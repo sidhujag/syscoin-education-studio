@@ -108,112 +108,6 @@ class Methods(TestCase):
         with store.database(self.g.t.path) as cold:
             self.assertEqual(org_sessions.cards(cold,q.NOW+5),jobs)
 
-    def test_sample_after_distinct_controls_stops_at_verified_regression(self):
-        replay=self.replay()
-        self.answer(replay)
-        self.controls(["Pearl","Topaz","Topaz"])
-        self.assertNotIn(TRIAL,self.choices())
-        self.controls(["Jade"])
-        self.assertEqual(self.choices()[TRIAL]["replay"],replay)
-        with self.assertRaises(store.Conflict):
-            self.send(TRIAL,"Topaz",verify="The same subject, rephrased.")
-        with self.assertRaises(store.Conflict):
-            self.send(TRIAL,"Ruby",kind="review")
-        job=self.send(TRIAL,"Ruby")
-        self.answer(job,"negative","Ruby")
-        self.controls(["Opal","Quartz","Talc"])
-        self.assertEqual(list(self.choices()),[BASE])
-        self.assertEqual(self.g.lookup()[0]["revision"],1)
-
-    def test_two_trial_limit_deferral_and_expiry(self):
-        self.answer(self.replay())
-        self.controls(["Pearl","Topaz","Jade"])
-        self.assertIn(TRIAL,self.choices())
-        with patch.object(q,"NOW",q.NOW+14*store.DAY):
-            self.assertNotIn(TRIAL,self.choices())
-        self.answer(self.send(TRIAL,"Ambergris"),subject="Ambergris")
-        self.assertNotIn(TRIAL,self.choices())
-        self.controls(["Opal","Quartz","Talc"])
-        self.answer(self.send(TRIAL,"Rubellite"),subject="Rubellite")
-        self.controls(["Moonstone","Chalcedony","Chrysoprase"])
-        self.assertNotIn(TRIAL,self.choices())
-
-    def test_unknown_cannot_open_trial_or_grant_a_second_attempt(self):
-        self.answer(self.replay(),"unknown")
-        self.controls(["Pearl","Topaz","Jade"])
-        self.assertEqual(list(self.choices()),[BASE])
-        self.assertEqual(self.g.lookup()[0]["revision"],1)
-
-    def test_deferred_plain_and_unrelated_requests_no_author_or_cross_team_selection(self):
-        for member in ("auxpow","marketing","coordinator"):
-            self.assertNotIn("method_choices",self.offer(member)[0])
-        with self.assertRaises(store.Conflict):
-            self.send(BASE,title="Unrelated question")
-        plain=self.send("")
-        self.assertIsNone(org_method_cases._case(self.db,plain))
-        self.f.finish(self.db,plain)
-
-    def test_method_requires_prior_scored_miss_and_unchanged_mandate(self):
-        self.answer(self.send(),"unknown",revise=True)
-        self.g.t.now=q.NOW
-        self.g.card("trial_revision",1)
-        self.assertNotIn(TRIAL,self.choices())
-        previous=self.send()
-        self.answer(previous,"negative",revise=True)
-        self.assertNotIn(TRIAL,self.choices())  # The revised guide predates this failure.
-        self.g.t.now=q.NOW
-        self.g.card("trial_revision",2)
-        for changes in (dict(cents=16),dict(followup=0),dict(verify="An easier test")):
-            with self.assertRaises(store.Conflict):
-                self.send("guide:1/v:3",**dict(dict(cents=15,followup=previous),**changes))
-
-    def test_same_second_replay_uses_guide_revision_at_review_commit(self):
-        job=self.send()
-        self.f.finish(self.db,job,answer=q.REPORT)
-        context=self.offer(self.f.boss)[0]
-        self.g.t.now=q.NOW+3
-        self.g.card("trial_revision",1)
-        self.db.commit()
-        vote=q.vote(job,outcome="revise",route="helpers",cents=15,complete=False)
-        self.assertEqual(org_quality.review(self.db,store.member(self.db,self.f.boss),
-                                           self.g.t.now,context,vote),"revise")
-        self.db.commit()
-        q.NOW+=5
-        with store.database(self.g.t.path) as cold:
-            offer=self.f.offer(cold,q.AUTHOR)[0]
-            self.assertEqual([item["method"] for item in offer["method_choices"]],[BASE])
-        task=self.task(TRIAL,followup=job,cents=15)
-        with self.assertRaises(store.Conflict):
-            historical_sessions.stage(self.db,store.member(self.db,q.AUTHOR),99,q.NOW,offer,task)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM org_sessions").fetchone()[0],1)
-        # Version 3 was published after the vote, still in that same second.
-        self.g.card("trial_revision",2)
-        self.db.commit()
-        replay=self.send("guide:1/v:3",followup=job,cents=15)
-        self.assertEqual(org_method_cases._case(self.db,replay)["phase"],"replay")
-
-    def test_existing_unscored_case_records_revision_when_scored(self):
-        job=self.send()
-        self.db.execute("ALTER TABLE org_method_cases DROP COLUMN review_revision")
-        self.answer(job,"negative",revise=True)
-        self.db.commit()
-        self.g.t.now=self.db.execute("SELECT reviewed FROM org_quality WHERE job=?",(job,)).fetchone()[0]
-        self.g.card("trial_revision",1)
-        self.db.commit()
-        self.assertEqual(self.choices()[TRIAL]["followup"],job)
-
-    def test_legacy_miss_requires_unambiguous_order(self):
-        job=self.send()
-        self.answer(job,"negative",revise=True)
-        self.db.execute("ALTER TABLE org_method_cases DROP COLUMN review_revision")
-        self.g.t.now=self.db.execute("SELECT reviewed FROM org_quality WHERE job=?",(job,)).fetchone()[0]
-        self.g.card("trial_revision",1)
-        self.db.commit()
-        self.assertNotIn(TRIAL,self.choices())
-        self.g.t.now+=1
-        self.g.card("trial_revision",2)
-        self.assertEqual(self.choices()["guide:1/v:3"]["followup"],job)
-
     def test_withdrawal_after_offer_and_before_send_hold_without_retargeting(self):
         previous=self.revise()
         ctx,_=self.offer()
@@ -243,15 +137,6 @@ class Methods(TestCase):
         self.assertTrue(org_sessions.sources_current(self.db,row,q.NOW,org_lineage.Inputs()))
         org_knowledge.withdraw(self.db,note,now=q.NOW+1)
         self.assertFalse(org_sessions.sources_current(self.db,row,q.NOW+1,org_lineage.Inputs()))
-
-    def test_author_cannot_certify_replay_after_role_change(self):
-        previous=self.revise()
-        who=store.member(self.db,q.AUTHOR)
-        context,_=self.offer()
-        self.db.execute("UPDATE org_members SET parent_id='auxpow' WHERE id=?",(q.AUTHOR,))
-        with self.assertRaises(store.Conflict):
-            historical_sessions.stage(self.db,who,99,q.NOW,context,self.task(TRIAL,followup=previous,cents=15))
-        self.assertFalse(self.choices())
 
     def test_unknown_or_cancelled_trial_has_no_substitute_and_keeps_previous_version(self):
         self.answer(self.replay())

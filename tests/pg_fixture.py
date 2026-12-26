@@ -14,7 +14,7 @@ from studio.pg_store import Pool
 
 
 @contextmanager
-def pg_pool():
+def pg_pool(*, shared=False):
     dsn = os.environ["STUDIO_TEST_PG_URL"]
     params = conninfo_to_dict(dsn)
     # libpq can fill an omitted hostaddr from the environment or a service
@@ -54,7 +54,7 @@ def pg_pool():
         pool_dsn = make_conninfo(local_dsn, host=host, hostaddr=address)
         conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
         try:
-            pool = Pool(pool_dsn, schema=name)
+            pool = Pool(pool_dsn, schema=name, shared=shared)
             # Fresh test processes and sibling pools must inherit the exact
             # endpoint that created this schema, not the raw environment DSN.
             pool.fixture_dsn = pool_dsn

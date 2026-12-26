@@ -27,7 +27,7 @@ class DepartureFollow(TestCase):
             invite = event(actor, w.now)
             with w.db(write=True) as db:
                 db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                    VALUES(?,'email','agentmail',?,?,'fixture',?)""", (actor, actor, invite.address, w.now))
+                    VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""", (actor, actor, invite.address, w.now))
 
             def unresolved(visit):
                 # A named participant was admitted, but its departure was not
@@ -76,12 +76,12 @@ class DepartureFollow(TestCase):
             self.assertEqual(changes(), [])
             self.assertEqual(page(), [before])
             with w.db(write=True) as db:
-                prior = dict(db.execute("SELECT * FROM org_attendance WHERE ticket=?", (current.ticket,)).fetchone())
-                old_row = db.execute("SELECT expires,bot FROM org_attendance WHERE ticket=?", (old.ticket,)).fetchone()
+                prior = dict(db.execute("SELECT * FROM org_attendance WHERE ticket=%s", (current.ticket,)).fetchone())
+                old_row = db.execute("SELECT expires,bot FROM org_attendance WHERE ticket=%s", (old.ticket,)).fetchone()
                 self.assertLess(old_row["expires"], w.now)
                 self.assertTrue(old_row["bot"])
                 org_attendance.cleared(db, old.ticket, w.now)
-                self.assertEqual(dict(db.execute("SELECT * FROM org_attendance WHERE ticket=?", (current.ticket,)).fetchone()), prior)
+                self.assertEqual(dict(db.execute("SELECT * FROM org_attendance WHERE ticket=%s", (current.ticket,)).fetchone()), prior)
             after, = page()
             self.assertEqual(after["reference"], before["reference"])
             self.assertEqual((after["state"], after["actions"]), ("ready", ["leave", "join"]))

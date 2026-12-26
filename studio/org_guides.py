@@ -24,7 +24,7 @@ fallback for a new peer trial. @guides:ID includes the candidate. References are
 
 
 def _installed(db,table):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone()
+    return db.table_exists(table)
 
 
 def _card(data):
@@ -68,17 +68,17 @@ def _source(db,note,url):
     if not note:
         return True
     if _installed(db,"org_brief_links") and db.execute(
-            "SELECT 1 FROM org_brief_links WHERE family='note' AND ref=?",(note,)).fetchone():
+            "SELECT 1 FROM org_brief_links WHERE family='note' AND ref=%s",(note,)).fetchone():
         return False
     return db.execute("""SELECT 1 FROM org_notes n JOIN org_authors a ON a.note_id=n.id
-        WHERE n.id=? AND n.shared=1 AND a.author='owner' AND n.source=?
+        WHERE n.id=%s AND n.shared=1 AND a.author='owner' AND n.source=%s
         AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL""",(note,url)).fetchone()
 
 
 def _bases(db,key=None):
     if _installed(db,"org_guide_bases"):
         sql="SELECT guide,card FROM org_guide_bases"
-        rows=db.execute(sql) if key is None else db.execute(sql+" WHERE guide=?",(key,))
+        rows=db.execute(sql) if key is None else db.execute(sql+" WHERE guide=%s",(key,))
         return {k:json.loads(card) for k,card in rows}
     return {}
 
@@ -97,7 +97,7 @@ def trial_pin(db,now,actor,artifact,*,new=False):
     if not match or not _installed(db,"org_guides"):
         raise store.Conflict("Use guide:<id>/v:<revision> from a current member reference.")
     key,revision=map(int,match.groups())
-    row=db.execute("SELECT * FROM org_guides WHERE id=? AND withdrawn=0",(key,)).fetchone()
+    row=db.execute("SELECT * FROM org_guides WHERE id=%s AND withdrawn=0",(key,)).fetchone()
     if row and row["revision"]!=revision and not new:
         row=_bases(db,key).get(key)
     person=org_skills._member(db,actor)
@@ -122,19 +122,24 @@ def _methods(db,now,*,adopters=False,key=None):
     # Only a current head or its retained fallback can be recommended.
     # Their reports still reopen all exact earlier evidence and ancestors.
     heads = "SELECT 'guide:'||id||'/v:'||revision FROM org_guides WHERE withdrawn=0"
-    bases = """SELECT 'guide:'||json_extract(b.card,'$.id')||'/v:'||json_extract(b.card,'$.revision')
+    bases = """SELECT 'guide:'||(b.card::jsonb->>'id')||'/v:'||(b.card::jsonb->>'revision')
         FROM org_guide_bases b JOIN org_guides g ON g.id=b.guide WHERE g.withdrawn=0"""
     has_bases = _installed(db,"org_guide_bases")
-    where = "json_extract(design,'$.guide_author') IS NOT NULL"
+    where = "(design::jsonb->>'guide_author') IS NOT NULL"
     args = ()
     if key is not None:
-        where += " AND json_extract(design,'$.artifact') GLOB ?"
-        args = (f"guide:{key}/v:*",key,key) if has_bases else (f"guide:{key}/v:*",key)
-        heads += " AND id=?"
-        bases += " AND g.id=?"
-    where += " AND json_extract(design,'$.artifact') IN ("+heads+(" UNION ALL "+bases if has_bases else "")+")"
-    for row in db.execute(f"""SELECT *,json_extract(design,'$.artifact') AS artifact FROM org_studies
-            WHERE {where} ORDER BY end DESC,id DESC""",args):
+        where += " AND (design::jsonb->>'artifact') LIKE %s"
+        args = (f"guide:{key}/v:%",key,key) if has_bases else (f"guide:{key}/v:%",key)
+        heads += " AND id=%s"
+        bases += " AND g.id=%s"
+        # At most one current head and one retained approved base exist for
+        # this key. Exact expression-index seeks avoid scanning other trials;
+        # keep both witnesses in this one statement and the same snapshot.
+        where += " AND (design::jsonb->>'artifact') IN (("+heads+")"+(",("+bases+")" if has_bases else "")+")"
+    else:
+        where += " AND (design::jsonb->>'artifact') IN ("+heads+(" UNION ALL "+bases if has_bases else "")+")"
+    for row in db.execute(f"""SELECT *,(design::jsonb->>'artifact') AS artifact FROM org_studies
+            WHERE {where} ORDER BY "end" DESC,id DESC""",args):
         artifact=row["artifact"]
         if artifact in retired or (not adopters and results.get(artifact)):
             continue
@@ -153,8 +158,8 @@ def _methods(db,now,*,adopters=False,key=None):
             if not results.get(artifact):
                 results[artifact]=(verdict,set())
             # Managers can decide for the study, but cannot endorse on a peer's behalf.
-            if adopters and db.execute("""SELECT 1 FROM org_study_history WHERE study=? AND action='decide'
-                    AND actor=? AND decision='adopt' AND round=? AND receipt=?""",
+            if adopters and db.execute("""SELECT 1 FROM org_study_history WHERE study=%s AND action='decide'
+                    AND actor=%s AND decision='adopt' AND round=%s AND receipt=%s""",
                     (row["id"],row["author"],row["round"],row["receipt"])).fetchone():
                 results[artifact][1].add(row["author"])
     return results
@@ -201,32 +206,33 @@ def apply(db,who,context,result,now):
         rev=store.integer(item["revision"],0,2**31-1,"revision")
         if (key==0)!=new or (rev==0)!=new:
             raise ValueError
-        db.execute("""CREATE TABLE IF NOT EXISTS org_guides(
-            id INTEGER PRIMARY KEY,author TEXT NOT NULL,sector TEXT NOT NULL,revision INTEGER NOT NULL,
-            title TEXT NOT NULL COLLATE NOCASE,url TEXT NOT NULL,summary TEXT NOT NULL,example TEXT NOT NULL,
-            source_note INTEGER NOT NULL,official TEXT NOT NULL,updated INTEGER NOT NULL,withdrawn INTEGER NOT NULL)""")
-        db.execute("""CREATE TABLE IF NOT EXISTS org_guide_bases(
-            guide INTEGER PRIMARY KEY REFERENCES org_guides(id),card TEXT NOT NULL)""")
+        if not _installed(db,"org_guides"):
+            db.execute("""CREATE TABLE IF NOT EXISTS org_guides(
+                id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,author TEXT NOT NULL,sector TEXT NOT NULL,revision INTEGER NOT NULL,
+                title TEXT NOT NULL,url TEXT NOT NULL,summary TEXT NOT NULL,example TEXT NOT NULL,
+                source_note BIGINT NOT NULL,official TEXT NOT NULL,updated BIGINT NOT NULL,withdrawn INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS org_guide_bases(
+                guide BIGINT PRIMARY KEY REFERENCES org_guides(id),card TEXT NOT NULL)""")
         if item["action"]=="share_studio":
             sector="*"
         elif not new:
             # An edit preserves the audience chosen at creation.
-            row=db.execute("SELECT * FROM org_guides WHERE id=? AND author=?",(key,author)).fetchone()
+            row=db.execute("SELECT * FROM org_guides WHERE id=%s AND author=%s",(key,author)).fetchone()
             if row and row["sector"]=="*":
                 sector="*"
         target=(key,rev,author,sector)
-        where=" WHERE id=? AND revision=? AND author=? AND sector=? AND withdrawn=0"
+        where=" WHERE id=%s AND revision=%s AND author=%s AND sector=%s AND withdrawn=0"
         if item["action"]=="withdraw":
             if db.execute("UPDATE org_guides SET withdrawn=1,revision=revision+1"+where,target).rowcount!=1:
                 raise ValueError
-            db.execute("DELETE FROM org_guide_bases WHERE guide=?",(key,))
+            db.execute("DELETE FROM org_guide_bases WHERE guide=%s",(key,))
             return f"Withdrew guide #{key} v{rev}."
         card=_card(item)
         note=store.integer(item["source_note"],0,2**63-1,"source note")
         if (sector=="*" and note) or not _source(db,note,card["url"]):
             raise ValueError
-        if db.execute("""SELECT 1 FROM org_guides WHERE author=? AND title=? AND withdrawn=0
-                          AND id!=?""",(author,card["title"],key)).fetchone():
+        if db.execute("""SELECT 1 FROM org_guides WHERE author=%s AND translate(title,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')=translate(%s,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz') AND withdrawn=0
+                          AND id!=%s""",(author,card["title"],key)).fetchone():
             raise ValueError
         linked=next((_pin(c) for c in _official(now,db) if c["url"]==card["url"]),"")
         prior=None if new else row
@@ -237,17 +243,17 @@ def apply(db,who,context,result,now):
         if trial and not (base:=_approved(row,_methods(db,now,key=key),_bases(db,key))):
             raise ValueError
         if new:
-            key=db.execute("INSERT INTO org_guides VALUES(NULL,?,?,1,?,?,?,?,?,?,?,0)",
-                           (author,sector,*values)).lastrowid
-        elif db.execute("""UPDATE org_guides SET title=?,url=?,summary=?,example=?,source_note=?,
-                  official=?,updated=?,revision=revision+1"""+where,(*values,*target)).rowcount!=1:
+            key=db.execute("INSERT INTO org_guides (author,sector,revision,title,url,summary,example,source_note,official,updated,withdrawn) VALUES(%s,%s,1,%s,%s,%s,%s,%s,%s,%s,0) RETURNING id",
+                           (author,sector,*values)).fetchone()[0]
+        elif db.execute("""UPDATE org_guides SET title=%s,url=%s,summary=%s,example=%s,source_note=%s,
+                  official=%s,updated=%s,revision=revision+1"""+where,(*values,*target)).rowcount!=1:
             raise ValueError
         origins.bind(db,"guide",key,rev+1,citations)
         if trial:
-            db.execute("INSERT OR REPLACE INTO org_guide_bases VALUES(?,?)",(key,store.compact(dict(base))))
+            db.execute("INSERT INTO org_guide_bases VALUES(%s,%s) ON CONFLICT(guide) DO UPDATE SET card=excluded.card",(key,store.compact(dict(base))))
             return f"Guide #{key} v{rev+1} available for an optional trial. Kept v{base['revision']}."
         if not new:
-            db.execute("DELETE FROM org_guide_bases WHERE guide=?",(key,))
+            db.execute("DELETE FROM org_guide_bases WHERE guide=%s",(key,))
         audience="Studio" if sector=="*" else "team"
         return f"Shared {audience} guide #{key} v{rev+1}. Member note, unverified."
     except ValueError:
@@ -265,7 +271,7 @@ def _visible(db,who,now,*,explicit=False,catalog=None,key=None):
     methods,bases=_methods(db,now,key=key),_bases(db,key)
     query = "SELECT * FROM org_guides WHERE withdrawn=0"
     if key is not None:
-        query += " AND id=?"
+        query += " AND id=%s"
     for head in db.execute(query+" ORDER BY updated DESC,id DESC", () if key is None else (key,)):
         if head["sector"]!="*" and (who is None or not org_skills._allowed(db,who,head)):
             continue
@@ -321,7 +327,7 @@ def study_audience(db,actor):
             if origins.hidden(db,"guide",dict(id=key,revision=int(match[2]))):
                 allowed[artifact]=None
                 return False
-            row=db.execute("SELECT author,sector FROM org_guides WHERE id=? AND withdrawn=0",(key,)).fetchone()
+            row=db.execute("SELECT author,sector FROM org_guides WHERE id=%s AND withdrawn=0",(key,)).fetchone()
             allowed[artifact]=row["author"] if row and (row["sector"]=="*" or org_skills._allowed(db,person,row)) else None
         return allowed[artifact]==study["guide_author"]
     return visible
@@ -346,7 +352,7 @@ def recommendations(db,now,actor):
         if not card or not repeat:
             return bool(card)
         return actor!=card["author"] and bool(db.execute("""SELECT 1 FROM org_guides
-            WHERE id=? AND revision=? AND withdrawn=0""",(card["id"],card["revision"])).fetchone())
+            WHERE id=%s AND revision=%s AND withdrawn=0""",(card["id"],card["revision"])).fetchone())
     return eligible
 
 
@@ -474,7 +480,7 @@ def references(db,now,actor,query,limit=4,*,shared=True,vector=None,citation="",
     if (not isinstance(query,str) or not query.strip() or type(limit) is not int or limit<1
             or not _installed(db,"org_arrivals")):
         return []
-    seat=db.execute("""SELECT state,sponsor,placed FROM org_arrivals WHERE member=?
+    seat=db.execute("""SELECT state,sponsor,placed FROM org_arrivals WHERE member=%s
         ORDER BY id DESC LIMIT 1""",(actor,)).fetchone()
     if not seat or seat["state"]!="placed" or seat["sponsor"] or seat["placed"]>now:
         return []
@@ -565,11 +571,11 @@ def remember(db,job,refs):
     if refs:
         db.execute("""CREATE TABLE IF NOT EXISTS org_guide_inputs(
             job INTEGER NOT NULL,pin TEXT NOT NULL,PRIMARY KEY(job,pin))""")
-        db.executemany("INSERT OR IGNORE INTO org_guide_inputs VALUES(?,?)",((job,pin) for _,pin in refs))
+        db.executemany("INSERT INTO org_guide_inputs VALUES(%s,%s) ON CONFLICT DO NOTHING",((job,pin) for _,pin in refs))
 
 
 def session_current(db,job,now,*,inputs=None):
     if not _installed(db,"org_guide_inputs"):
         return True
-    refs=[(job["actor"],r[0]) for r in db.execute("SELECT pin FROM org_guide_inputs WHERE job=?",(job["id"],))]
+    refs=[(job["actor"],r[0]) for r in db.execute("SELECT pin FROM org_guide_inputs WHERE job=%s",(job["id"],))]
     return current(db,refs,now,inputs=inputs)

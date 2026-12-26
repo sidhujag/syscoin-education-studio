@@ -1,4 +1,5 @@
 """Shared knowledge lookup and historical recall withdrawal, offline deterministic index."""
+import os
 import struct
 from unittest import TestCase
 from unittest.mock import patch
@@ -17,21 +18,21 @@ class SampleEncoder:
     def encode(self, texts, *, query=False):
         def sample(text):
             related = any(word in text.casefold() for word in ("amethyst", "crystalline"))
-            return self.tag, struct.pack("ff", related, not related)
+            return self.tag, struct.pack("ff", related, not related).ljust(1536,b"\0")
         return [sample(text) for text in texts]
 
 
 class RecallTests(TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
         self.f = scripted.History()
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()
 
     def restart(self):
-        from studio import pg_workspace
-        if isinstance(self.f.path,pg_workspace.Workspace):
-            self.f.path=pg_workspace.Workspace(self.f.path.pool,None)
+        previous=self.f.path
         self.f.restart()
+        previous.pool.close()
 
     def team_lesson(self):
         # A match is needed to bring this lesson back beyond the two most recent.
@@ -60,31 +61,50 @@ class RecallTests(TestCase):
                     group_ids=store.ancestors(db,who),vector=vector)
                 self.assertEqual(key in {note["id"] for note in notes},member!="marketing")
 
-    def test_historical_recall_traces_are_withdrawn_with_their_exact_source(self):
-        f=self.f
-        key=self.team_lesson()
-        with store.database(f.path,write=True) as db:
-            other=store.remember(db,f.now,"protocol","team",store.member(db,"protocol"),
-                "lesson","Other","Unrelated reference.","Team review")
-            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES(?,1,?,?,'fixture','completed')""",(ACTOR,f.now,f.now+60)).lastrowid
-            for pos,ref in enumerate((key,other)):
-                db.execute("INSERT INTO org_recalled VALUES(?,'note',?,1,?,?)",(ACTOR,ref,f.now,turn))
-                db.execute("INSERT INTO org_latest_recall VALUES(?,?,'note',?,'full','fixture','prior')",(ACTOR,pos,ref))
-        self.restart()
-        with store.database(f.path,write=True) as db:
-            org_knowledge.withdraw(db,key,now=f.now+1)
-        with store.database(f.path) as db:
-            for table in ("org_recalled","org_latest_recall"):
-                self.assertEqual([row[0] for row in db.execute(f"SELECT ref FROM {table}")],[other])
-            self.assertIsNotNone(db.execute("SELECT withdrawn_at FROM org_notes WHERE id=?",(key,)).fetchone()[0])
-
 
 class PostgresRecallTests(RecallTests):
     def setUp(self):
-        from tests.pg_fixture import pg_pool
-        from studio import pg_workspace
-        pool=self.enterContext(pg_pool())
         super().setUp()
-        with patch.object(pg_workspace,"_initial_image",return_value=self.f.path.read_bytes()):
-            self.f.path=self.f.swarm.db_path=pg_workspace.Workspace(pool,None)
+        self.restart()
+
+
+class IndependentRecall(TestCase):
+    def test_private_recall_and_exact_shared_source_withdrawal_after_cold_reopen(self):
+        from studio.agent import Agent
+        from studio import agent_cloud
+        from tests import test_agent_history as history
+        from tests.native_pg_fixture import reopen_workspace
+        from tests.native_signed_checks import stored_text
+        f=history.History()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        c=f.ctx
+        withdrawn=f.note()
+        with f.p.db() as db:
+            other=org_knowledge.remember(db,now=f.p.now,sector="engineering",kind="note",
+                title="Compiler independent check",body="Compiler build 714 requires review.",
+                source="https://example.org/control",shared=True)
+        local=c.actor.history("compiler")
+        before=c.actor.history("compiler",transport=f.p.exchange)
+        self.assertIn("Cedar",str(local["personal"]))
+        self.assertEqual(local["personal"],before["personal"])
+        self.assertIn("613",str(before["studio"]["library"]["notes"]))
+        self.assertIn("714",str(before["studio"]["library"]["notes"]))
+        with f.p.db() as db:
+            self.assertTrue(org_knowledge.withdraw(db,withdrawn,now=f.p.now+1))
+            self.assertFalse(db.table_exists("org_recalled"))
+            self.assertFalse(db.table_exists("org_latest_recall"))
+            self.assertNotIn("Cedar",stored_text(db))
+            self.assertIsNone(db.execute("SELECT withdrawn_at FROM org_notes WHERE id=%s",(other,)).fetchone()[0])
+        previous=f.p.path
+        f.p.path=f.p.service.swarm.db_path=reopen_workspace(self,previous)
+        f.p.service.pool=f.p.path.pool
+        previous.pool.close()
+        f.p.now+=2
+        c.f.fleet=agent_cloud.Fleet(c.f.fleet._pool,c.f.fleet._key)
+        actor=Agent(c.f.fleet.slot("agent"))
+        after=actor.history("compiler",transport=f.p.exchange)
+        self.assertEqual(after["personal"],local["personal"])
+        self.assertNotIn("613",str(after["studio"]["library"]["notes"]))
+        self.assertIn("714",str(after["studio"]["library"]["notes"]))
+        self.assertNotIn("Cedar",str(f.p.sent))

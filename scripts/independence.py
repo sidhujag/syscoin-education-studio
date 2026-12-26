@@ -1,9 +1,10 @@
 """Two offline-safe, inspectable demonstrations of independent agent work."""
 import argparse
-from contextlib import contextmanager
+from contextlib import closing
 from importlib.util import find_spec
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -11,7 +12,6 @@ import sys
 import time
 
 from studio import agent_inference as ai, agent_models, agent_store, agent_tools, agent_wasm, org_expenses, source_ref
-from tests import seeded_roster
 from studio.agent import Agent
 from studio.agent_store import digest
 
@@ -142,36 +142,34 @@ def _finish(root):
                 costs=state["costs"][training])
 
 
-def _links(root):
+def _links(workspace):
     from studio.agent_connector import Studio
-    workspace = root / "connected" / "studio.db"
     return Studio(workspace, AUTHOR), Studio(workspace, PEER)
 
 
 def _review(workspace, transfer, tag):
-    from studio import org_roster, org_store
+    from studio import org_portable_tools, org_roster, org_store
     _check(transfer.get("review") == "pending", "The candidate did not reach independent review.")
     # Holdouts are created after submission and never sent to the author.
     cases = [_case(tag, lane) for lane in "DE"]
     reviewer, tool, version = transfer["reviewer"], transfer["id"], transfer["version"]
     with org_store.database(workspace, write=True) as db:
-        observed = agent_tools.evaluate(db, reviewer, tool, version, cases, objective=OBJECTIVE,
+        observed = org_portable_tools.evaluate(db, reviewer, tool, version, cases, objective=OBJECTIVE,
                            request_id="independent:" + tool, now=_now())
         if observed["ok"]:
             # The demo scripts each separate decision in its fixed synthetic roster.
             for manager in org_roster._lineage(db, reviewer):
-                agent_tools.approve(db, manager["id"], tool, version, now=_now(),
+                org_portable_tools.approve(db, manager["id"], tool, version, now=_now(),
                                     reason="All fresh unseen logs matched their labels.")
     return dict(transfer=transfer, checks=cases, observed=observed)
 
 
-def _attach(root):
-    from studio import org_store
+def _attach(root, workspace):
+    from studio import org_portable_tools, org_store
     folder = root / "connected"
-    writer, reader = _links(root)
-    seeded_roster.init(writer.workspace)
+    writer, reader = _links(workspace)
     with org_store.database(writer.workspace, write=True) as db:
-        db.execute("UPDATE org_control SET goal=?", (GOAL,))
+        db.execute("UPDATE org_control SET goal=%s", (GOAL,))
     report = _read(root / "offline" / "report.json")
     method = _read(root / "offline" / "begin.json")["learned"]
     agent = Agent.restore(folder / "personal.db", root / "offline" / "portable.json")
@@ -196,7 +194,7 @@ def _attach(root):
     original, = agent.sync()
     candidate, = peer.sync()
     with org_store.database(writer.workspace) as db:
-        _check(not agent_tools.discover(db, PEER, shared_only=True), "An unreviewed method was visible.")
+        _check(not org_portable_tools.discover(db, PEER, shared_only=True), "An unreviewed method was visible.")
     reviews = [_review(writer.workspace, original, report["tag"]), _review(writer.workspace, candidate, peer_tag)]
     _check(all(review["observed"]["ok"] for review in reviews), "A method failed independent checks.")
     trial = _case(report["tag"], "F")
@@ -242,7 +240,7 @@ def _diagnose(person, log, *, shared, exact=True, scheduled=False):
                 source="peer" if tool.get("shared") else "personal", receipt=receipt)
 
 
-def _arm(root, cases, *, use_peer, exact):
+def _arm(root, cases, *, use_peer, exact, workspace=None):
     folder = root / "connected"
     arm = ("opted" if use_peer else "alone") + ("" if exact else "-summary")
     person = Agent.restore(folder / f"{arm}.db", root / "offline" / "portable.json")
@@ -258,7 +256,7 @@ def _arm(root, cases, *, use_peer, exact):
         allowance = dict(prior_calls=used, models=ai.discover(db, person.actor), model_calls=maximum,
                          max_tool_runs=len(cases), limits=agent_wasm.LIMITS, capabilities=[])
     if use_peer:
-        writer, _ = _links(root)
+        writer, _ = _links(workspace)
         person.connect(writer, reconcile=False)
     rows = [dict(id=case["id"], **_diagnose(person, case["log"], shared=use_peer,
                                              exact=exact, scheduled=True)) for case in cases]
@@ -282,12 +280,12 @@ def _arm(root, cases, *, use_peer, exact):
                 ledger_before=before, ledger_after=after)
 
 
-def _trial(root, *, use_peer):
+def _trial(root, *, use_peer, workspace=None):
     folder = root / "connected"
     cases = _read(folder / "workload.json")
     _check(digest(cases) == _read(folder / "commitment.json")["workload"], "Workload changed.")
-    matched = _arm(root, cases, use_peer=use_peer, exact=True)
-    matched["summarized"] = _arm(root, cases, use_peer=use_peer, exact=False)
+    matched = _arm(root, cases, use_peer=use_peer, exact=True, workspace=workspace)
+    matched["summarized"] = _arm(root, cases, use_peer=use_peer, exact=False, workspace=workspace)
     return matched
 
 
@@ -327,10 +325,10 @@ def _score(arm, expected):
                 peer_uses=sum(r.get("source") == "peer" for r in arm["rows"]))
 
 
-def _dispatch(root):
+def _dispatch(root, workspace):
     folder = root / "connected"
     agent, peer = Agent(folder / "personal.db"), Agent(folder / "peer.db")
-    writer, reader = _links(root)
+    writer, reader = _links(workspace)
     agent.connect(writer)
     peer.connect(reader)
     # Also consume from the continuing personal store, independently of the comparison copies.
@@ -372,12 +370,12 @@ def _resume(root):
                 queued=queued, correct=final["text"] == previous["expected"])
 
 
-def _reconcile(root):
+def _reconcile(root, workspace):
     from studio import org_store
     folder = root / "connected"
     offline = _read(folder / "resume.json")
     agent, peer = Agent(folder / "personal.db"), Agent(folder / "peer.db")
-    writer, reader = _links(root)
+    writer, reader = _links(workspace)
     delivered = agent.connect(writer)
     received = peer.connect(reader)
     acknowledgments = agent.sync()
@@ -410,55 +408,78 @@ def _reconcile(root):
 
 
 _OFFLINE = {"begin": _begin, "calibrate": _calibrate, "finish": _finish}
-_CONNECTED = {"attach": _attach, "alone": lambda root: _trial(root, use_peer=False),
-              "opted": lambda root: _trial(root, use_peer=True), "dispatch": _dispatch,
-              "resume": _resume, "reconcile": _reconcile}
+_OFFLINE_CONNECTED = {"alone": lambda root: _trial(root, use_peer=False), "resume": _resume}
+_ONLINE = {"attach": _attach, "opted": lambda root, workspace: _trial(root, use_peer=True, workspace=workspace),
+           "dispatch": _dispatch, "reconcile": _reconcile}
 
 
 def _worker(directory, stage):
     def reject_network(event, args):
         if event in ("socket.connect", "socket.sendto", "socket.getaddrinfo"):
-            raise RuntimeError("This demonstration does not use a network.")
+            raise RuntimeError("This demonstration does not use external network transport.")
     sys.addaudithook(reject_network)
     root = Path(directory)
-    workspace = root / "connected" / "studio.db"
-    present = workspace.exists()
-    if stage in _OFFLINE or stage in ("alone", "resume"):
-        _check(not present, "Studio must be absent for the offline demonstration.")
-    start = time.perf_counter_ns()
+    present = stage in _ONLINE
     if stage in ("alone", "opted"):
         _check(not (root / "connected" / "answer-key.json").exists(), "The label file is visible.")
-    result = (_OFFLINE | _CONNECTED)[stage](root)
+    start = time.perf_counter_ns()
+    if present:
+        # Only the connected child receives the exact disposable schema. The
+        # parent already pinned the literal loopback server and creates/deletes
+        # that schema, never a shared image or real Studio workspace.
+        from psycopg.conninfo import conninfo_to_dict
+        from studio import pg_workspace, org_store
+        from studio.pg_store import Pool
+        from tests.native_pg_fixture import SOURCES
+        dsn=os.environ["STUDIO_TEST_PG_URL"]
+        schema=os.environ["STUDIO_INDEPENDENCE_TEST_SCHEMA"]
+        params=conninfo_to_dict(dsn)
+        _check(params.get("hostaddr") in ("127.0.0.1","::1") and not params.get("service")
+               and re.fullmatch(r"test_[0-9a-f]{32}",schema), "Use an isolated local test workspace.")
+        with closing(Pool(dsn,schema=schema,shared=True)) as pool:
+            with pool.connection() as pg:
+                _check(pg.execute("SELECT to_regclass('org_members')").fetchone()[0],
+                       "The reviewed native workspace must already exist.")
+            workspace=pg_workspace.Workspace(pool,SOURCES)
+            result=_ONLINE[stage](root,workspace)
+            with org_store.database(workspace) as db:
+                remains=db.table_exists("org_members")
+    else:
+        _check("STUDIO_TEST_PG_URL" not in os.environ and "STUDIO_INDEPENDENCE_TEST_SCHEMA" not in os.environ,
+               "Studio must be absent for the offline demonstration.")
+        result=(_OFFLINE | _OFFLINE_CONNECTED)[stage](root)
+        remains=False
     result["process"] = dict(stage=stage, pid=os.getpid(), elapsed_ns=time.perf_counter_ns() - start,
-                             workspace_before=present, workspace_after=workspace.exists())
+                             workspace_before=present, workspace_after=remains)
     home = root / ("offline" if stage in _OFFLINE else "connected")
     _save(home / (stage + ".json"), result)
 
 
-def _cold(root, stage):
-    """Start a new interpreter with only this tree and the local engine dependency."""
+def _child_env(workspace):
+    if workspace is None:
+        return {}
+    with workspace.pool.connection() as pg:
+        schema,=pg.execute("SELECT current_schema()").fetchone()
+    return dict(STUDIO_TEST_PG_URL=workspace.pool.fixture_dsn,STUDIO_INDEPENDENCE_TEST_SCHEMA=schema)
+
+
+def _cold(root, stage, workspace=None):
+    """New isolated interpreter; no shared credential is passed for offline work."""
+    _check((stage in _ONLINE)==(workspace is not None), "Separate online and offline worker custody.")
     spec = find_spec("wasmtime")
     _check(spec and spec.origin, f"Install wasmtime=={agent_wasm.ENGINE} to run this demo.")
-    launcher = ("import sys; sys.path[:0] = sys.argv[1:3]; "
-                "from scripts.independence import _worker; _worker(*sys.argv[3:])")
-    subprocess.run([sys.executable, "-I", "-S", "-B", "-c", launcher, str(ROOT),
-                    str(Path(spec.origin).resolve().parent.parent), str(root), stage],
-                   cwd=ROOT, env={}, check=True, timeout=90)
+    paths=[str(ROOT),str(Path(spec.origin).resolve().parent.parent)]
+    if workspace is not None:
+        for name in ("psycopg","psycopg_pool","cryptography","bcrypt"):
+            dep=find_spec(name)
+            if dep and dep.origin:
+                paths.append(str(Path(dep.origin).resolve().parent.parent))
+    launcher = ("import json,sys; sys.path[:0] = json.loads(sys.argv[1]); "
+                "from scripts.independence import _worker; _worker(*sys.argv[2:])")
+    subprocess.run([sys.executable, "-I", "-S", "-B", "-c", launcher, json.dumps(list(dict.fromkeys(paths))),
+                    str(root), stage],cwd=ROOT, env=_child_env(workspace), check=True, timeout=90)
     home = root / ("offline" if stage in _OFFLINE else "connected")
     return _read(home / (stage + ".json"))
-
-
-@contextmanager
-def _detached(folder):
-    """The disposable SQLite workspace has no open handles between workers."""
-    workspace, parked = folder / "studio.db", folder / "parked.db"
-    _check(not parked.exists() and workspace.is_file(), "Could not take the test workspace offline.")
-    workspace.rename(parked)
-    try:
-        yield
-    finally:
-        _check(not workspace.exists(), "Unexpected workspace created while disconnected.")
-        parked.rename(workspace)
 
 
 def offline(directory):
@@ -487,41 +508,42 @@ def connected(directory):
     prior = _read(root / "offline" / "report.json")
     archive = _read(root / "offline" / "portable.json")
     _check(prior["sha256"] == digest(archive["data"]) == archive["sha256"], "Archive changed.")
-    folder.mkdir(mode=0o700)
-    attach = _cold(root, "attach")
-    expected = _workload(folder, (prior["tag"], attach["peer_tag"]))
-    with _detached(folder):
+    _check(os.getenv("STUDIO_TEST_PG_URL"), "Set STUDIO_TEST_PG_URL to a disposable loopback PostgreSQL server.")
+    from tests.native_pg_fixture import native_workspace
+    with native_workspace("demo") as workspace:
+        folder.mkdir(mode=0o700)
+        attach = _cold(root, "attach", workspace)
+        expected = _workload(folder, (prior["tag"], attach["peer_tag"]))
         alone = _cold(root, "alone")
-    opted = _cold(root, "opted")
-    _check(alone["allowance"] == opted["allowance"] and alone["workload"] == opted["workload"],
-           "Cannot compare different inputs or limits.")
-    _check(alone["summarized"]["allowance"] == opted["summarized"]["allowance"],
-           "Summary allowances differ.")
-    _check(digest(expected) == _read(folder / "commitment.json")["labels"], "Answer key changed.")
-    _save(folder / "answer-key.json", expected)
-    scores = dict(alone=_score(alone, expected), opted=_score(opted, expected))
-    summaries = {name: dict(scores=_score(row["summarized"], expected), usage=row["summarized"]["usage"])
-                 for name, row in (("alone", alone), ("opted", opted))}
-    gain = scores["opted"]["exact"] - scores["alone"]["exact"]
-    dispatch = _cold(root, "dispatch")
-    with _detached(folder):
+        opted = _cold(root, "opted", workspace)
+        _check(alone["allowance"] == opted["allowance"] and alone["workload"] == opted["workload"],
+               "Cannot compare different inputs or limits.")
+        _check(alone["summarized"]["allowance"] == opted["summarized"]["allowance"],
+               "Summary allowances differ.")
+        _check(digest(expected) == _read(folder / "commitment.json")["labels"], "Answer key changed.")
+        _save(folder / "answer-key.json", expected)
+        scores = dict(alone=_score(alone, expected), opted=_score(opted, expected))
+        summaries = {name: dict(scores=_score(row["summarized"], expected), usage=row["summarized"]["usage"])
+                     for name, row in (("alone", alone), ("opted", opted))}
+        gain = scores["opted"]["exact"] - scores["alone"]["exact"]
+        dispatch = _cold(root, "dispatch", workspace)
         resume = _cold(root, "resume")
-    reconciled = _cold(root, "reconcile")
-    runs = (attach, alone, opted, dispatch, resume, reconciled)
-    _check(all(v["identity"] == prior["identity"] for v in runs), "Agent changed.")
-    return _save(folder / "report.json", dict(
-        stage="connected", identity=prior["identity"], sha256=prior["sha256"],
-        processes=[v["process"] for v in runs], workload=alone["workload"],
-        reviewers=[r["transfer"]["reviewer"] for r in attach["reviews"]],
-        peer_used_local=attach["peer_use"]["ok"], used_peer=dispatch["consumed"]["ok"],
-        scores=scores, additional_exact=gain, summarized=summaries,
-        usage=dict(alone=alone["usage"], opted=opted["usage"]),
-        assignment=dispatch["operation"], offline_correct=resume["correct"],
-        assignment_state=reconciled["task"]["state"], hosted_turns=reconciled["hosted"],
-        relay_events=reconciled["events"], replay=reconciled["repeated"],
-        withdrawn_selection=reconciled["held"], workspace_costs=reconciled["workspace_costs"],
-        scope="Synthetic logs. Equal per-case ceilings. Preparation excluded from arm usage. "
-              "Local model prices are zero. Tool execution remains unpriced."))
+        reconciled = _cold(root, "reconcile", workspace)
+        runs = (attach, alone, opted, dispatch, resume, reconciled)
+        _check(all(v["identity"] == prior["identity"] for v in runs), "Agent changed.")
+        return _save(folder / "report.json", dict(
+            stage="connected", workspace_backend="postgresql", workspace_schema=_child_env(workspace)["STUDIO_INDEPENDENCE_TEST_SCHEMA"], identity=prior["identity"], sha256=prior["sha256"],
+            processes=[v["process"] for v in runs], workload=alone["workload"],
+            reviewers=[r["transfer"]["reviewer"] for r in attach["reviews"]],
+            peer_used_local=attach["peer_use"]["ok"], used_peer=dispatch["consumed"]["ok"],
+            scores=scores, additional_exact=gain, summarized=summaries,
+            usage=dict(alone=alone["usage"], opted=opted["usage"]),
+            assignment=dispatch["operation"], offline_correct=resume["correct"],
+            assignment_state=reconciled["task"]["state"], hosted_turns=reconciled["hosted"],
+            relay_events=reconciled["events"], replay=reconciled["repeated"],
+            withdrawn_selection=reconciled["held"], workspace_costs=reconciled["workspace_costs"],
+            scope="Synthetic logs. Equal per-case ceilings. Preparation excluded from arm usage. "
+                  "Local model prices are zero. Tool execution remains unpriced."))
 
 
 def main():

@@ -1,22 +1,30 @@
 """Read existing personal voice notes without replaying every recorded call."""
+from contextlib import ExitStack
 from unittest import TestCase
 
 from studio import org_spoken, org_store as store, org_voice_recall as recall
-from tests import test_org_dialogue as fixtures
+from tests.historical_workspace_fixture import History
+from tests.native_pg_metrics import measure_reads
 
 
 class VoiceWindow(TestCase):
     def setUp(self):
-        d=fixtures.Dialogue()
-        self.addCleanup(d.doCleanups)
-        d.setUp()
-        self.db,self.now=d.db,d.now
+        f=History()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.path,self.now=f.path,f.now
+        self.writes=ExitStack()
+        self.addCleanup(self.writes.close)
+        self.writer()
         org_spoken.install(self.db)
+
+    def writer(self):
+        self.db=self.writes.enter_context(store.database(self.path,write=True))
 
     def speak(self,actor,ticket,start,times):
         who=store.member(self.db,actor)
         call=self.db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,
-            status,revision,deployment) VALUES(?,?,'Studio call',?,?,?,'ended',1,'offline')
+            status,revision,deployment) VALUES(%s,%s,'Studio call',%s,%s,%s,'ended',1,'offline')
             RETURNING *""",(ticket,actor,who["sector"],start,start+1800)).fetchone()
         for i in range(0,len(times),20):
             lines=[dict(id=f"line-{t}",role="assistant",text=f"{ticket} phrase {t}",
@@ -31,11 +39,11 @@ class VoiceWindow(TestCase):
         db,now=self.db,self.now
         actor="coordinator"
         turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
-                            VALUES(?,0,?,?,'local','completed',?)""",(actor,now-5,now+5,now)).lastrowid
+                            VALUES(%s,0,%s,%s,'local','completed',%s) RETURNING id""",(actor,now-5,now+5,now)).fetchone()[0]
         db.execute("""CREATE TABLE org_member_performance(
-            member_id TEXT PRIMARY KEY REFERENCES org_members(id),turn_id INTEGER REFERENCES org_turns(id),style TEXT NOT NULL)""")
+            member_id TEXT PRIMARY KEY REFERENCES org_members(id),turn_id BIGINT REFERENCES org_turns(id),style TEXT NOT NULL)""")
         saved=dict(speaking="animated expressions",listening="calm, gentle head nods",expressivity=.9)
-        db.execute("INSERT INTO org_member_performance VALUES(?,?,?)",(actor,turn,store.compact(saved)))
+        db.execute("INSERT INTO org_member_performance VALUES(%s,%s,%s)",(actor,turn,store.compact(saved)))
         original=tuple(db.execute("SELECT * FROM org_member_performance").fetchone())
         self.assertIsNone(org_appearance.performance(db,actor))
         self.assertIsNone(org_appearance.performance(db,"protocol"))
@@ -57,15 +65,15 @@ class VoiceWindow(TestCase):
         call=db.execute("SELECT * FROM org_calls WHERE ticket='mood'").fetchone()
         who=store.member(db,"coordinator")
         db.execute("""CREATE TABLE org_delivery_style(
-            turn_id INTEGER PRIMARY KEY REFERENCES org_turns(id),
-            member_id TEXT NOT NULL REFERENCES org_members(id), at INTEGER NOT NULL,
-            feeling TEXT NOT NULL, through_note INTEGER)""")
+            turn_id BIGINT PRIMARY KEY REFERENCES org_turns(id),
+            member_id TEXT NOT NULL REFERENCES org_members(id), at BIGINT NOT NULL,
+            feeling TEXT NOT NULL, through_note BIGINT)""")
         db.execute("CREATE INDEX org_delivery_member ON org_delivery_style(member_id,turn_id DESC)")
 
         def typed(feeling):
             turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
-                VALUES(?,0,?,?,'local','completed',?)""",(who["id"],now-5,now+5,now)).lastrowid
-            db.execute("""INSERT INTO org_delivery_style VALUES(?,?,?,?,coalesce((SELECT max(id) FROM org_notes),0))""",
+                VALUES(%s,0,%s,%s,'local','completed',%s) RETURNING id""",(who["id"],now-5,now+5,now)).fetchone()[0]
+            db.execute("""INSERT INTO org_delivery_style VALUES(%s,%s,%s,%s,coalesce((SELECT max(id) FROM org_notes),0))""",
                        (turn,who["id"],now,feeling))
             return turn
 
@@ -75,18 +83,18 @@ class VoiceWindow(TestCase):
         original=[tuple(row) for row in db.execute("SELECT * FROM org_delivery_style ORDER BY turn_id")]
         self.assertLess(original[0][-1],answer)
         self.assertEqual(original[1][-1],answer)
-        old=json.loads(db.execute("SELECT result FROM org_voice_tools WHERE call=? AND request='one'",
+        old=json.loads(db.execute("SELECT result FROM org_voice_tools WHERE call=%s AND request='one'",
                                   (call["id"],)).fetchone()[0])
         self.assertEqual(old["note"],answer)
         self.assertEqual(old["feeling"],"warm")
         neutral=voice_note(db,call,who,now,"two","Review draft two","neutral")
         third=typed("playful")
         empty=voice_note(db,call,who,now,"three","Review draft three","")
-        original.append(tuple(db.execute("SELECT * FROM org_delivery_style WHERE turn_id=?",(third,)).fetchone()))
+        original.append(tuple(db.execute("SELECT * FROM org_delivery_style WHERE turn_id=%s",(third,)).fetchone()))
         self.assertEqual(original[-1][-1],neutral)
         self.assertGreater(empty,neutral)
         receipts=[json.loads(row[0]) for row in db.execute(
-            "SELECT result FROM org_voice_tools WHERE call=? ORDER BY json_extract(result,'$.note')",(call["id"],))]
+            "SELECT result FROM org_voice_tools WHERE call=%s ORDER BY (result::jsonb->>'note')::bigint",(call["id"],))]
         self.assertEqual([(r["note"],r.get("feeling")) for r in receipts],
                          [(answer,"warm"),(neutral,"neutral"),(empty,None)])
         for member in ("coordinator","protocol"):
@@ -107,29 +115,25 @@ class VoiceWindow(TestCase):
         self.speak("auxpow","third",self.now-200,range(0,80000,1000))
         self.assertEqual(len(recall.rows(self.db,"auxpow",self.now)),64)
         self.assertTrue(recall.current(self.db,"auxpow",previous,self.now))
-        self.db.execute("UPDATE org_notes SET withdrawn_at=? WHERE id=?",(self.now,previous[1]["id"]))
+        self.db.execute("UPDATE org_notes SET withdrawn_at=%s WHERE id=%s",(self.now,previous[1]["id"]))
         self.assertFalse(recall.current(self.db,"auxpow",previous,self.now))
         self.assertTrue(recall.current(self.db,"auxpow",previous[2:],self.now))
 
     def test_read_only_window_and_exact_validation_use_personal_index(self):
-        def measured(fn):
-            steps=0
-            def counter():
-                nonlocal steps
-                steps+=1
-                return 0
-            self.db.execute("PRAGMA query_only=ON")
-            self.db.set_progress_handler(counter,50)
-            try:
-                self.assertTrue(fn())
-            finally:
-                self.db.set_progress_handler(None,0)
-                self.db.execute("PRAGMA query_only=OFF")
-            return steps
-
         def cost():
-            return (measured(lambda:recall.rows(self.db,"auxpow",self.now)),
-                    measured(lambda:recall.current(self.db,"auxpow",first,self.now)))
+            # Commit only this synthetic writer before taking a genuine
+            # server-enforced read-only snapshot of the same native schema.
+            self.writes.close()
+            with store.database(self.path) as db:
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                def measured(fn):
+                    with measure_reads() as work:
+                        self.assertTrue(fn())
+                    return work.blocks
+                value=(measured(lambda:recall.rows(db,"auxpow",self.now)),
+                       measured(lambda:recall.current(db,"auxpow",first,self.now)))
+            self.writer()
+            return value
         self.speak("auxpow","opening",self.now-5000,[100,200])
         first=recall.rows(self.db,"auxpow",self.now)
         self.assertEqual(len(first),2)

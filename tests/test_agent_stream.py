@@ -182,7 +182,7 @@ class Connections(TestCase):
             wire.call(self.agent, "poll", {}, self.send)
         sent = peer.requests.get_nowait()["message"]
         with self.f.db() as db:
-            saved = db.execute("SELECT serial FROM org_arrivals WHERE reference=?",
+            saved = db.execute("SELECT serial FROM org_arrivals WHERE reference=%s",
                                (sent["reference"],)).fetchone()[0]
         self.assertEqual(saved, sent["serial"])
         replacement = self.ready()

@@ -13,6 +13,7 @@ class Dialogue(TestCase):
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.now = f.now
+        self.path=f.path
         self.db = self.enterContext(store.database(f.path,write=True))
 
     def send(self, author, peer, text, kind="handoff", **kwargs):
@@ -29,17 +30,17 @@ class Dialogue(TestCase):
         chat.mark_received(self.db,actor,dict(group_chats=[dict(id=key,posts=[dict(id=event)])]))
 
     def rows(self, actor):
-        changes = self.db.total_changes
-        result = org_dialogue.rows(self.db,actor,self.now)
-        self.assertTrue(org_dialogue.current(self.db,actor,result,self.now))
-        self.assertEqual(changes,self.db.total_changes)
-        return result
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            result=org_dialogue.rows(db,actor,self.now)
+            self.assertTrue(org_dialogue.current(db,actor,result,self.now))
+            return result
 
     def test_both_sides_of_a_real_exchange_only_after_receipt(self):
         first = self.send("protocol","auxpow","We chose Cedar.",notify=True)
         self.assertEqual(self.rows("auxpow"),[])
         self.assertEqual(self.rows("protocol")[0]["sender"],"you")
-        self.db.execute("UPDATE org_events SET unread=0 WHERE id=?",(first,))
+        self.db.execute("UPDATE org_events SET unread=0 WHERE id=%s",(first,))
         second = self.send("auxpow","protocol","That works for me.",reply_to=first)
         own, other = self.rows("auxpow")
         self.assertEqual(own,dict(id=second,at=self.now,via="member DM",sender="you",text="That works for me.",
@@ -50,7 +51,7 @@ class Dialogue(TestCase):
         self.assertEqual(self.rows("protocol")[0]["sender"],"auxpow")
         for outsider in ("coordinator","engineering","wallet-dev","unknown"):
             self.assertEqual(self.rows(outsider),[])
-        self.db.execute("UPDATE org_chat_log SET thread='pair:auxpow:marketing' WHERE event_id=?",(first,))
+        self.db.execute("UPDATE org_chat_log SET thread='pair:auxpow:marketing' WHERE event_id=%s",(first,))
         self.assertFalse(org_dialogue.current(self.db,"auxpow",[other],self.now))
         self.assertEqual(self.rows("marketing"),[])
 
@@ -70,7 +71,7 @@ class Dialogue(TestCase):
         self.assertEqual(reply["sender"],"you")
         self.assertEqual(request["sender"],"owner")
         self.assertEqual(request["via"],"owner DM")
-        self.db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=?",(report,))
+        self.db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",(report,))
         self.assertEqual(self.rows("marketing"),[request])
         self.assertFalse(self.rows("coordinator"))
 
@@ -118,8 +119,8 @@ class Dialogue(TestCase):
         linked = self.send("protocol","auxpow","Scoped brief.")
         held = self.send("protocol","auxpow","Deferred brief.")
         snapshot = self.rows("auxpow")
-        self.db.execute("INSERT INTO org_brief_links VALUES('event',?,?)",(linked,key))
-        self.db.execute("INSERT INTO org_held_events VALUES(?,?)",(held,self.now+60))
+        self.db.execute("INSERT INTO org_brief_links VALUES('event',%s,%s)",(linked,key))
+        self.db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(held,self.now+60))
         self.assertFalse(org_dialogue.current(self.db,"auxpow",snapshot,self.now))
         self.send("protocol","auxpow","An attachment.",work_id=1)
         self.send("owner","auxpow","Look at Work #6.",kind="message")
@@ -138,7 +139,7 @@ class Dialogue(TestCase):
         self.assertEqual(len(self.rows("auxpow")),64)
         self.assertEqual(self.rows("auxpow")[0]["text"],"Eligible 64.")
         self.assertTrue(org_dialogue.current(self.db,"auxpow",snapshot,self.now))
-        self.db.execute("UPDATE org_events SET body='Edited.' WHERE id=?",(first,))
+        self.db.execute("UPDATE org_events SET body='Edited.' WHERE id=%s",(first,))
         self.assertFalse(org_dialogue.current(self.db,"auxpow",snapshot,self.now))
 
     def test_successor_does_not_inherit_a_predecessors_chat(self):

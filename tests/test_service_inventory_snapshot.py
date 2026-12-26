@@ -1,11 +1,9 @@
 """Signed inventory reuses only the current reporting path within one read."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
 from copy import deepcopy
 import json
 import os
-import sqlite3
-from threading import Event, get_ident
+from threading import Event
 from time import monotonic, sleep
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
@@ -16,13 +14,20 @@ from tests.independent_fixtures import current, place
 from tests.test_org_grants import payload
 from tests.test_org_requests import profile
 from tests import test_peer_services
+from tests.native_pg_metrics import trace_statements
+from tests.native_pg_fixture import reopen_workspace
 
 
 class InventorySnapshot:
     def setUp(self):
         self.f = f = test_peer_services.SignedServices()
         self.addCleanup(f.doCleanups)
-        f.setUp(postgres=self.postgres)
+        f.setUp()
+        if not self.postgres:
+            previous=f.w.workspace
+            f.w.workspace=f.w.service.swarm.db_path=reopen_workspace(self,previous)
+            f.w.service.pool=f.w.workspace.pool
+            previous.pool.close()
         f.share()
 
     def deep_roster(self):
@@ -74,10 +79,9 @@ class InventorySnapshot:
             self.assertTrue(db.in_transaction)
             scope = org_peer_resources._scope(db,f.w.now,f.actor)
             seat = org_peer_services.binding(scope,f.deployment)
-            before = db.total_changes
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             with patch.object(org_grants,"_path",wraps=org_grants._path) as path:
                 result = org_peer_services._services(db,f.w.now,f.actor,f.deployment,seat,target=selected)
-            self.assertEqual(db.total_changes,before)
             self.assertEqual([r["target"] for r in result],targets)
             # Every current candidate still has its own grant decision, but
             # reporting-path validation depends only on this same actor/snapshot.
@@ -149,7 +153,7 @@ class InventorySnapshot:
 
 
 
-    def test_owner_permissions_reuse_current_paths_with_exact_legacy_parity(self):
+    def test_owner_permissions_reuse_current_paths_with_exact_authority_parity(self):
         f = self.f
         self.deep_roster()
         items = self.configure()
@@ -160,23 +164,27 @@ class InventorySnapshot:
         def check(*, paths, expected):
             with f.w.db() as db:
                 self.assertTrue(db.in_transaction)
-                before = db.total_changes
-                schema = db.execute("PRAGMA schema_version").fetchone()[0]
-                db.execute("PRAGMA query_only=ON")
-                # Exact old per-grant path validation remains the fallback
-                # outside a transaction, on the very same serialized image.
-                with closing(sqlite3.connect(":memory:")) as restored:
-                    restored.deserialize(db.serialize())
-                    restored.row_factory = sqlite3.Row
-                    restored.execute("PRAGMA query_only=ON")
-                    self.assertFalse(restored.in_transaction)
-                    old = org_grants.view(restored,f.w.now)
-                with patch.object(org_grants,"_path",wraps=org_grants._path) as lookup:
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                # Native snapshots are always transactional. Compare every
+                # grant's projection to the separate authoritative current
+                # per-grant lookup and lifetime accounting.
+                with trace_statements() as statements, patch.object(org_grants,"_path",wraps=org_grants._path) as lookup:
                     new = org_grants.view(db,f.w.now)
-                self.assertEqual(new,old)
                 self.assertEqual(lookup.call_count,paths)
-                self.assertEqual(db.total_changes,before)
-                self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+                self.assertFalse(any(q.lstrip().lower().startswith(("create ","alter ","drop ","insert ","update ","delete "))
+                                     for q in statements))
+                for row in db.execute("SELECT * FROM org_grants ORDER BY id DESC").fetchall():
+                    projected=next(item for item in new if item["id"]==row["id"])
+                    state=row["status"]
+                    if state!="revoked" and row["expires_at"]<=f.w.now:
+                        state="expired"
+                    elif state=="active":
+                        grant=org_grants.find(db,f.w.now,row["actor"],row["action"],row["target"])
+                        if not grant or grant["id"]!=row["id"]:
+                            state="paused"
+                    self.assertEqual(projected["status"],state)
+                    self.assertEqual((projected["spent_micros"],projected["held_micros"]),
+                                     org_grants._usage(db,f.w.now,row["id"])[:2])
                 actual={r["id"]:r["status"] for r in new}
                 for key,status in expected.items():
                     self.assertEqual(actual[key],status)
@@ -191,9 +199,9 @@ class InventorySnapshot:
             # Legacy/corrupt retained metadata is never a current path or
             # target. These synthetic rows exercise old find's fail-closed
             # guards, without weakening any signed admission.
-            db.execute("UPDATE org_grants SET action='unsupported' WHERE id=?",(receipts[2]["id"],))
-            db.execute("UPDATE org_grants SET target=? WHERE id=?",(b"legacy-target",receipts[3]["id"]))
-            db.execute("UPDATE org_members SET parent_id=? WHERE id=?",(other,f.actor))
+            db.execute("UPDATE org_grants SET action='unsupported' WHERE id=%s",(receipts[2]["id"],))
+            db.execute("UPDATE org_grants SET target=%s WHERE id=%s",("unregistered-target",receipts[3]["id"]))
+            db.execute("UPDATE org_members SET parent_id=%s WHERE id=%s",(other,f.actor))
             db.execute("DROP INDEX org_active_role")
         check(paths=2,expected={r["id"]:"paused" for r in receipts[1:]}|
               {receipts[0]["id"]:"revoked",separate:"active"})
@@ -206,11 +214,9 @@ class InventorySnapshot:
         original = f.menu()
         self.assertEqual(len(original["services"]),2)
         pool = f.w.service.pool
-        held, release, attempted, entered = Event(), Event(), Event(), Event()
+        held, release, attempted = Event(), Event(), Event()
         backends = {}
-        identity = {}
         lookup = org_grants._find_on_path
-        connect = pool.connection
 
         # Hold the actual signed receiver after its first exact grant lookup,
         # while its admission transaction is still open. Do not fake a grant
@@ -219,54 +225,37 @@ class InventorySnapshot:
             row = lookup(*args)
             if not held.is_set():
                 self.assertTrue(args[0].in_transaction)
-                if self.postgres:
-                    backends["reader"] = pool.local.connection.info.backend_pid
+                backends["reader"] = pool.local.connection.info.backend_pid
                 held.set()
                 if not release.wait(20):
                     raise AssertionError("Release the held inventory")
             return row
 
-        @contextmanager
-        def observe():
-            writer = identity.get("writer") == get_ident()
-            if writer and not self.postgres:
-                attempted.set()
-            with connect() as connection:
-                if writer and not self.postgres:
-                    entered.set()
-                yield connection
-
         def revoke():
-            identity["writer"] = get_ident()
             with pool.connection() as connection:
-                if self.postgres:
-                    backends["writer"] = connection.info.backend_pid
-                    attempted.set()
+                backends["writer"] = connection.info.backend_pid
+                attempted.set()
                 return f.approve(dict(receipts[1],action="revoke",request_id="concurrent-revoke"))
 
         with patch.object(org_grants,"_find_on_path",side_effect=pause), \
-                patch.object(pool,"connection",observe), ThreadPoolExecutor(max_workers=2) as workers:
+                ThreadPoolExecutor(max_workers=2) as workers:
             reading = workers.submit(f.menu)
             try:
                 self.assertTrue(held.wait(12))
                 writing = workers.submit(revoke)
                 self.assertTrue(attempted.wait(12))
-                if self.postgres:
-                    # Actual PostgreSQL row-lock contention, not an assumption
-                    # about transaction isolation or a timed-out future.
-                    self.assertNotEqual(backends["reader"],backends["writer"])
-                    with pool.connection() as probe:
-                        deadline = monotonic()+8
-                        while True:
-                            blockers = probe.execute("SELECT pg_blocking_pids(%s)",
-                                                     (backends["writer"],)).fetchone()[0]
-                            if backends["reader"] in blockers or monotonic()>=deadline:
-                                break
-                            sleep(.02)
-                    self.assertIn(backends["reader"],blockers)
-                else:
-                    self.assertTrue(pool.lock.locked())
-                    self.assertFalse(entered.is_set())
+                # Actual PostgreSQL lock contention, not an assumption
+                # about transaction isolation or a timed-out future.
+                self.assertNotEqual(backends["reader"],backends["writer"])
+                with pool.connection() as probe:
+                    deadline = monotonic()+8
+                    while True:
+                        blockers = probe.execute("SELECT pg_blocking_pids(%s)",
+                                                 (backends["writer"],)).fetchone()[0]
+                        if backends["reader"] in blockers or monotonic()>=deadline:
+                            break
+                        sleep(.02)
+                self.assertIn(backends["reader"],blockers)
                 self.assertFalse(writing.done())
             finally:
                 release.set()
@@ -276,7 +265,7 @@ class InventorySnapshot:
         f.transport.assert_not_called()
 
 
-class SQLiteInventorySnapshot(InventorySnapshot,TestCase):
+class ColdNativeInventorySnapshot(InventorySnapshot,TestCase):
     postgres=False
 
 

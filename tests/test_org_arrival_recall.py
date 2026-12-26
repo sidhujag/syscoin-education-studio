@@ -1,6 +1,5 @@
 """Signed, exact Studio sources on private owner mail. All placements are local fixtures."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import call, patch
 
 from studio import agent_arrival, agent_arrival_mail as mail, agent_history
@@ -9,6 +8,7 @@ from studio import org_review_links, org_store as store
 from studio.agent import Agent
 from studio.agent_store import digest
 from tests import test_arrival_context as context, test_arrival_semantic as semantic
+from tests.native_signed_checks import measured
 
 
 class Recall(TestCase):
@@ -60,7 +60,7 @@ class Recall(TestCase):
         current = {k:v for k,v in items[1].items() if k not in ("earlier", "earlier_check")}
         self.assertEqual([current, items[0], items[2]], page["items"])
         derived = self.deliver(dict(reply, body="We agreed to track Arm."))
-        store.init(self.p.path, self.p.now)
+        self.f.restart()
         third = self.ask("Who was following that?")
         again, reply = self.recall(third, [derived, *ids, third["event"]])
         self.assertEqual(again[:-1], [items[0], dict(current, earlier_check=digest(earlier)), items[2]])
@@ -92,32 +92,20 @@ class Recall(TestCase):
                             author="",before=2**63-1,exclude=0,ids=store.compact(ids))
                 names=org_agent_history._names(db)
                 work=[]
-                db.set_progress_handler(lambda:work.append(1) or 0,100)
-                try:
+                with measured(db,work=work):
                     rows=[dict(row) for row in org_agent_history._candidates(db,params,names)]
-                finally:
-                    db.set_progress_handler(None,0)
-                return rows,len(work)
+                return rows,sum(work)
         small=sample()
         with self.p.db() as db:
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                 personality,interests,active,created_at,retired_at,reason)
-                SELECT ?,parent_id,sector,rank,?,role,region,personality,interests,active,
-                       created_at,retired_at,reason FROM org_members WHERE id=?""",
+                SELECT %s,parent_id,sector,rank,%s,role,region,personality,interests,active,
+                       created_at,retired_at,reason FROM org_members WHERE id=%s""",
                 ((f"recall-peer-{i}",f"Synthetic recall peer {i}",self.f.d) for i in range(12000)))
         large=sample()
         self.assertEqual(large[0],small[0])
         self.assertLessEqual(large[1],small[1]+30)
         self.assertEqual(self.recall(current,ids),before)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_exact_signed_recall_seeks_known_messages_not_every_current_peer_postgres(self):
-        from studio import pg_workspace
-        from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
-        with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
-            self.p.path=self.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
-        self.test_exact_signed_recall_seeks_known_messages_not_every_current_peer()
 
     def test_exact_ids_preserve_order_past_the_first_page_and_reject_invalid_lists(self):
         events = []
@@ -154,7 +142,7 @@ class Recall(TestCase):
                 return store.event(db, self.p.now, f.b, "handoff", "Build", text, peer=f.d)
             isolated, held, sensitive = post("Hidden."), post("Waiting."), post("Email me@example.test.")
             org_personal.isolate(db, isolated, {})
-            db.execute("INSERT INTO org_held_events VALUES(?,?)", (held, self.p.now+60))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (held, self.p.now+60))
         source = self.ask()
         hidden = [other, earlier["event"], answer, isolated, held, sensitive]
         self.assertEqual(self.recall(source, hidden)[0], [])
@@ -192,7 +180,7 @@ class Recall(TestCase):
             self.f.owner("message", member_id=self.f.b, body="Use 0.125 SYS instead.", reply_to=old["event"],supersedes=old["event"])
             return self.p.exchange(packet)
         self.assertRaises(ValueError, agent_arrival.call, self.bob.agent, "deliver", reply, correct)
-        store.init(self.p.path, self.p.now)
+        self.f.restart()
         raw=self.recall(source,ids)[0]
         self.assertEqual(raw[0]["superseded_sources"],[old["event"]])
         self.assertIn("superseded_by",raw[1])
@@ -226,7 +214,7 @@ class Recall(TestCase):
         with self.p.db() as db:
             org_knowledge.withdraw(db, note, now=self.p.now+1)
         self.p.now += 2
-        store.init(self.p.path, self.p.now)
+        self.f.restart()
         self.assertEqual(self.receipt(reply), 0)
         for data in (reply, pending):
             self.assertRaises(ValueError, self.deliver, data)
@@ -259,8 +247,8 @@ class Recall(TestCase):
         with self.p.db() as db:
             job, note = f.evidence(db)
             org_review_links.bind(db, first, {job})
-            db.execute("CREATE TABLE org_group_titles(room INTEGER,event INTEGER,job INTEGER)")
-            db.execute("INSERT INTO org_group_titles VALUES(?,?,?)", (room, first, job))
+            db.execute("CREATE TABLE org_group_titles(room BIGINT,event BIGINT,job BIGINT)")
+            db.execute("INSERT INTO org_group_titles VALUES(%s,%s,%s)", (room, first, job))
         source = self.ask()
         items, reply = self.recall(source, [later])
         self.assertEqual(items[0]["title"], "Orchid release")
@@ -284,10 +272,10 @@ class Recall(TestCase):
         source = self.f.request(self.bob, source["event"])
         _, reply = self.recall(source, ids)
         with self.p.db() as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (self.f.b,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)", (self.f.b,))
         denied()
         with self.p.db() as db:
-            db.execute("DELETE FROM org_reading WHERE member_id=?", (self.f.b,))
+            db.execute("DELETE FROM org_reading WHERE member_id=%s", (self.f.b,))
         self.f.call(self.bob, "leave", {})
         denied()
 
@@ -321,7 +309,7 @@ class Recall(TestCase):
             self.p.exchange(packet)
             raise TimeoutError
         self.assertRaises(TimeoutError, agent_arrival.call, self.bob.agent, "deliver", reply, lose)
-        store.init(self.p.path, self.p.now)
+        self.f.restart()
         agent = Agent(self.bob.agent.path)
         data = dict(receipt=reply["event"], checksum=digest(reply))
         receipt = agent_arrival.call(agent, "poll", data, self.p.exchange)["result"]
@@ -338,7 +326,8 @@ class Recall(TestCase):
         _, reply = self.f.read(self.bob, source, context.WORK)
         self.assertEqual(self.receipt(reply), 0)
         with self.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrival_mail'").fetchone())
+            self.assertTrue(db.table_exists("org_arrival_mail"))
+            self.assertFalse(db.execute("SELECT 1 FROM org_arrival_mail").fetchone())
         self.assertEqual(self.f.request(self.bob, source["event"]), source)
         sent = self.deliver(reply)
         follow = self.ask("Was it checked?")
@@ -359,7 +348,7 @@ class Recall(TestCase):
         with self.p.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_chat_answers").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrival_mail").fetchone()[0], 1)
-            db.execute("UPDATE org_chat_log SET thread='trash:old' WHERE event_id=?", (sent,))
+            db.execute("UPDATE org_chat_log SET thread='trash:old' WHERE event_id=%s", (sent,))
         self.assertEqual(self.receipt(reply), 0)
 
     def test_receipt_confirms_only_the_exact_current_authored_group_reply_not_peer_mail(self):
@@ -400,7 +389,7 @@ class Recall(TestCase):
         self.assertEqual(self.receipt(reply), answer)
         with self.p.db() as db:
             db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES(?,0,?,?,'local','preparing')""", (self.f.b, self.p.now, self.p.now+5))
+                VALUES(%s,0,%s,%s,'local','preparing')""", (self.f.b, self.p.now, self.p.now+5))
         self.assertEqual(self.receipt(reply), 0)
         self.p.now += 6
         self.assertEqual(self.receipt(reply), answer)

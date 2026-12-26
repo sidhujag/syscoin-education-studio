@@ -582,7 +582,6 @@ class MetadataRecovery(TestCase):
 class PostgresMetadataRecovery(MetadataRecovery):
     def setUp(self):
         from studio.agent_postgres import Postgres
-        from studio import pg_workspace
         from tests.pg_fixture import pg_pool
         self.pool=self.enterContext(pg_pool())
         with self.pool.connection() as pg:
@@ -594,11 +593,8 @@ class PostgresMetadataRecovery(MetadataRecovery):
         with patch.object(Agent,"create",side_effect=lambda path,name,**kw:
                           original(Postgres(self.pool,"read-backoff",self.secret),name,**kw)):
             super().setUp()
-        # Also commit the signed Studio side in real PostgreSQL. Use the
-        # fixture's exact already-placed workspace, not a replacement identity.
-        f=self.turn.f
-        with patch.object(pg_workspace,"_initial_image",return_value=f.path.read_bytes()):
-            f.path=f.service.swarm.db_path=pg_workspace.Workspace(self.pool,None)
+        # The signed Studio side already uses the native shared workspace;
+        # keep that authoritative placement separate from this encrypted slot.
 
     def test_model_selected_signed_catalog_and_tool_pages(self):
         self.turn._catalogue_menu()
@@ -668,7 +664,7 @@ class ChannelCard(TestCase):
         self.assertEqual([p["data"]["action"] for p in team.sent[sent:] if p["action"]=="chat"],["card","card"])
         provider.assert_called_once()
         with team.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_coord_events WHERE json_extract(payload,'$.type')='card.response'").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_coord_events WHERE payload::jsonb->>'type'='card.response'").fetchone())
         for _ in range(2):
             self.assertEqual(Agent(bob.path).run(goal=goal,steps=1)["state"],"ready")
         self.assertEqual(Agent(bob.path).run(goal=goal,steps=1)["text"],"Responded.")
@@ -972,7 +968,7 @@ class ContactPreference(TestCase):
         # The exact originally offered peer is no longer an active placement.
         # The actual signed server must refuse the stale preference.
         with self.team.db() as db:
-            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id=?",(self.team.now,self.target))
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id=%s",(self.team.now,self.target))
         now=agent_local.now()
         with patch.object(agent_local,"now",return_value=now):
             result=Agent(self.agent.path).run(steps=1)

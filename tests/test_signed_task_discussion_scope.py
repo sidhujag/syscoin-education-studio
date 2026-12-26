@@ -1,6 +1,5 @@
 """One current signed scope for an exact task-linked discussion read."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, org_arrival_context, org_chat, org_peer_access
@@ -10,18 +9,12 @@ from tests.test_peer_records import need
 from tests.test_worklog import Worklog
 
 
-class TaskDiscussion:
+class TaskDiscussion(TestCase):
     def test_exact_task_page_and_private_check(self):
         f=Worklog()
         self.addCleanup(f.doCleanups)
         f.setUp()
         p=f.p
-        if self.postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
-                p.path=p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
         actor=f.person
         thread=org_chat.pair(actor,f.other)
         hidden="peer:"+str(f.t.post(f.t.bob,need(audience="team")))
@@ -47,21 +40,18 @@ class TaskDiscussion:
             def wrapped(db,*args,**kwargs):
                 def previous(d,a,n,data,**kw):
                     return original(d,a,n,data)
+                from tests.native_pg_metrics import trace_statements
                 def run(legacy):
-                    queries,work=[],[]
-                    db.set_trace_callback(lambda _:queries.append(1));db.set_progress_handler(lambda:work.append(1),100)
-                    try:
-                        with (patch.object(dialogue,"read",previous if legacy else original),
-                              patch.object(org_peer_access,"Scope",wraps=org_peer_access.Scope) as scopes):
-                            result=fn(db,*args,**kwargs)
-                    finally:
-                        db.set_trace_callback(None);db.set_progress_handler(None,0)
-                    return result,(scopes.call_count,len(queries),len(work))
-                changes=db.total_changes
+                    with (trace_statements() as queries,
+                          patch.object(dialogue,"read",previous if legacy else original),
+                          patch.object(org_peer_access,"Scope",wraps=org_peer_access.Scope) as scopes):
+                        result=fn(db,*args,**kwargs)
+                    self.assertFalse(any(q.lstrip().upper().startswith(("INSERT ","UPDATE ","DELETE ","CREATE "))
+                                         for q in queries))
+                    return result,(scopes.call_count,len(queries))
                 expected,before=run(True)
                 current,after=run(False)
                 self.assertEqual(expected,current)
-                self.assertEqual(db.total_changes,changes)
                 self.assertEqual((before[0],after[0]),(2,1))
                 self.assertLess(after[1],before[1]-5)
                 measurements.append((before,after))
@@ -110,12 +100,3 @@ class TaskDiscussion:
         p.share(True)
         self.assertEqual(read(f.bob,f.key),private_after["page"])
         self.assertGreaterEqual(len(measurements),10)
-
-
-class SQLiteDiscussion(TaskDiscussion,TestCase):
-    postgres=False
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL")
-class PostgresDiscussion(TaskDiscussion,TestCase):
-    postgres=True

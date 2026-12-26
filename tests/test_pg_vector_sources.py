@@ -4,15 +4,12 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_history, agent_resources, agent_shared, guide_sources
-from studio import org_episodes, org_semantic, org_store, pg_workspace
+from studio import org_semantic, org_store
 from tests import test_org_public_semantic as public
-from tests import seeded_roster, historical_workspace_fixture as hosted
+from tests.native_pg_fixture import native_workspace, reopen_workspace
 
 
-class Encoder(public.Encoder):
-    def encode(self, texts, *, query=False):
-        # Preserve the normalized fixture's inner products in vector(384).
-        return [(tag, raw.ljust(384 * 4, b"\0")) for tag, raw in super().encode(texts, query=query)]
+Encoder = public.Encoder
 
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback Postgres")
@@ -34,59 +31,30 @@ class VectorSources(TestCase):
         with self.f.pool.connection() as pg:
             return {r[0] for r in pg.execute("SELECT DISTINCT family FROM studio_vectors")}
 
-    def turn(self, db, member):
-        return db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-            VALUES(?,1,1,2,'test','completed')""", (member,)).lastrowid
-
-    def test_scoped_profiles_traits_and_past_outlooks(self):
-        with seeded_roster.workspace():
-            path = pg_workspace.Workspace(self.f.pool, None)
+    def test_scoped_public_profiles_never_index_private_dialogue(self):
+        path=self.enterContext(native_workspace("demo",now=1))
         with path.org_database(write=True) as db:
-            for member, marker in (("auxpow", "weakhit"), ("rpc", "stronghit")):
-                db.execute("UPDATE org_members SET interests=? WHERE id=?", (marker, member))
-                hosted.seed_trait(db,member,self.turn(db,member),2,marker+" habit","A recent test",marker+" outlook")
-            message = "The stronghit spindle arrived at noon."
-            org_store.event(db, 3, "owner", "message", "An inquiry", message, peer="rpc")
-        self.index.update(path, limit=500)
+            for member,marker in (("auxpow","weakhit"),("rpc","stronghit")):
+                db.execute("UPDATE org_members SET interests=%s WHERE id=%s",(marker,member))
+            message="The stronghit spindle arrived at noon."
+            org_store.event(db,3,"owner","message","An inquiry",message,peer="rpc")
+        self.index.update(path,limit=500)
         self.assertFalse(any(message in batch for batch in self.index.encoder.documents))
-        vector = self.index.query(public.QUERY)
-        cold = pg_workspace.Workspace(self.f.cold_pool(), None)
-        self.assertTrue({"person", "trait", "outlook"} <= self.indexed())
+        vector=self.index.query(public.QUERY)
+        cold=reopen_workspace(self,path)
         with cold.org_database() as db:
-            self.assertEqual(org_semantic.people(db, public.QUERY, vector, limit=1)[0]["id"], "rpc")
-            hit, = org_semantic.people(db, public.QUERY, vector, visible=["auxpow"])
-            self.assertEqual(hit["id"], "auxpow")
-            # Preserve exact vector source scope on the retained rows, without
-            # reconstructing an actor's now-local cognitive context centrally.
-            trait, = db.execute("SELECT id FROM org_traits WHERE member_id=? AND ended_by IS NULL",("auxpow",)).fetchall()
-            traits = org_semantic.matches(db, "trait", """SELECT t.id,v.part,v.vector AS link FROM org_traits t
-                JOIN org_vectors v ON v.family='trait' AND v.ref=t.id AND v.model=?
-                WHERE t.member_id=? AND t.ended_by IS NULL""", ("auxpow",), vector, 8)
-            self.assertEqual(set(traits), {trait["id"]})
-            outlooks = org_semantic.matches(db, "outlook", """SELECT o.id,v.part,v.vector AS link FROM org_outlooks o
-                JOIN org_vectors v ON v.family='outlook' AND v.ref=o.id AND v.model=?
-                WHERE o.member_id=?""", ("auxpow",), vector, 8)
-            self.assertEqual([db.execute("SELECT body FROM org_outlooks WHERE id=?",(key,)).fetchone()[0]
-                              for key in outlooks], ["weakhit outlook"])
-            # A private DM is searchable by its recipient in memory, never in studio_vectors.
-            episode, = org_episodes.statements(db, public.QUERY, 4, self.index, vector, member="rpc")
-            self.assertEqual(episode["text"], message)
-            self.assertTrue(any(message in batch for batch in self.index.encoder.documents))
-            self.assertFalse(org_episodes.statements(db, public.QUERY, 4, self.index, vector, member="auxpow"))
+            self.assertEqual(org_semantic.people(db,public.QUERY,vector,limit=1)[0]["id"],"rpc")
+            hit,=org_semantic.people(db,public.QUERY,vector,visible=["auxpow"])
+            self.assertEqual(hit["id"],"auxpow")
+            self.assertFalse(db.table_exists("org_traits"))
+            self.assertFalse(db.table_exists("org_outlooks"))
         with path.org_database(write=True) as db:
-            org_store.retire(db, 5, org_store.member(db, "rpc"), "Role ended", False)
-            ended=self.turn(db,"auxpow")
-            db.execute("""UPDATE org_traits SET ended_by=?,ended_at=5,ending_reason='No longer needed'
-                          WHERE id=? AND member_id='auxpow' AND ended_by IS NULL""",(ended,trait["id"]))
+            org_store.retire(db,5,org_store.member(db,"rpc"),"Role ended",False)
         with cold.org_database() as db:
-            self.assertEqual(tuple(db.execute("SELECT text,ended_by FROM org_traits WHERE id=?",(trait["id"],)).fetchone()),
-                             ("weakhit habit",ended))
-            self.assertEqual(db.execute("SELECT count(*) FROM org_traits WHERE member_id='rpc'").fetchone()[0],1)
-            self.assertFalse(org_semantic.people(db, public.QUERY, vector, visible=["rpc"]))
-        with self.f.pool.connection() as pg:
+            self.assertFalse(org_semantic.people(db,public.QUERY,vector,visible=["rpc"]))
+        with path.pool.connection() as pg:
             self.assertFalse(pg.execute("""SELECT 1 FROM studio_vectors WHERE family='episode'
-                OR (family='person' AND source='rpc') OR (family='trait' AND source=%s)""",
-                (str(trait["id"]),)).fetchone())
+                OR (family='person' AND source='rpc') OR family IN ('trait','outlook')""").fetchone())
 
     def test_signed_library_rechecks_model_and_withdrawal(self):
         self.apps.claim()

@@ -2,8 +2,22 @@
 import json
 
 from .agent_connector import Unavailable, _live
-from .agent_relay import _HOST, _ROOT, _content, _key, _present
+from .agent_relay import _HOST, _ROOT, _content, _key
 from .agent_store import digest, encode, identifier
+
+
+def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_portable_peers (
+        actor TEXT REFERENCES org_members(id), peer TEXT REFERENCES org_members(id),
+        hosted INTEGER NOT NULL, PRIMARY KEY(actor,peer))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_portable_relay (
+        operation TEXT PRIMARY KEY, event BIGINT UNIQUE NOT NULL REFERENCES org_events(id),
+        sender TEXT NOT NULL, recipient TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
+        kind TEXT NOT NULL, parent TEXT NOT NULL, checksum TEXT NOT NULL, received BIGINT,
+        origin TEXT NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS org_relay_received ON org_portable_relay(recipient,event)")
+    db.execute("CREATE INDEX IF NOT EXISTS org_relay_sent ON org_portable_relay(sender,event)")
+    db.execute("CREATE INDEX IF NOT EXISTS org_relay_children ON org_portable_relay(parent,kind)")
 
 
 def configure(db, actor, kinds, peers, hosted_peers):
@@ -11,36 +25,25 @@ def configure(db, actor, kinds, peers, hosted_peers):
     if "relay" not in kinds:
         if peers or hosted_peers:
             raise ValueError("Enable the relay before choosing contacts.")
-        if _present(db, "org_portable_peers"):
-            db.execute("DELETE FROM org_portable_peers WHERE actor=?", (actor,))
+        if db.table_exists("org_portable_peers"):
+            db.execute("DELETE FROM org_portable_peers WHERE actor=%s", (actor,))
         return
     if isinstance(peers, str) or isinstance(hosted_peers, str):
         raise ValueError("List each permitted contact separately.")
     remote, ordinary = set(peers), set(hosted_peers)
     if not remote | ordinary or remote & ordinary or actor in remote | ordinary:
         raise ValueError("Select distinct portable and hosted contacts.")
-    db.execute("""CREATE TABLE IF NOT EXISTS org_portable_peers (
-        actor TEXT REFERENCES org_members(id), peer TEXT REFERENCES org_members(id),
-        hosted INTEGER NOT NULL, PRIMARY KEY(actor,peer))""")
-    db.execute("""CREATE TABLE IF NOT EXISTS org_portable_relay (
-        operation TEXT PRIMARY KEY, event INTEGER UNIQUE NOT NULL REFERENCES org_events(id),
-        sender TEXT NOT NULL, recipient TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
-        kind TEXT NOT NULL, parent TEXT NOT NULL, checksum TEXT NOT NULL, received INTEGER,
-        origin TEXT NOT NULL)""")
-    db.execute("CREATE INDEX IF NOT EXISTS org_relay_received ON org_portable_relay(recipient,event)")
-    db.execute("CREATE INDEX IF NOT EXISTS org_relay_sent ON org_portable_relay(sender,event)")
-    db.execute("CREATE INDEX IF NOT EXISTS org_relay_children ON org_portable_relay(parent,kind)")
-    db.execute("DELETE FROM org_portable_peers WHERE actor=?", (actor,))
+    db.execute("DELETE FROM org_portable_peers WHERE actor=%s", (actor,))
     for peer in sorted(remote | ordinary):
         if not _member(db, identifier(peer)):
             raise ValueError("Choose an existing active collaborator.")
         if peer in ordinary and not _contact(db, actor, peer):
             raise ValueError("Choose an existing hosted contact from the reporting line.")
-        db.execute("INSERT INTO org_portable_peers VALUES(?,?,?)", (actor, peer, int(peer in ordinary)))
+        db.execute("INSERT INTO org_portable_peers VALUES(%s,%s,%s)", (actor, peer, int(peer in ordinary)))
 
 
 def _member(db, actor):
-    return db.execute("""SELECT 1 FROM org_members m WHERE id=? AND active=1
+    return db.execute("""SELECT 1 FROM org_members m WHERE id=%s AND active=1
         AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)""", (actor,)).fetchone()
 
 
@@ -54,10 +57,10 @@ def _stamp(actor, identity, revision):
 
 
 def _permission(db, actor, peer, now):
-    if not _present(db, "org_portable_peers"):
+    if not db.table_exists("org_portable_peers"):
         return None
     row = db.execute("""SELECT a.identity,p.hosted FROM org_portable_peers p
-        JOIN org_portable_access a ON a.actor=p.actor WHERE p.actor=? AND p.peer=?""", (actor, peer)).fetchone()
+        JOIN org_portable_access a ON a.actor=p.actor WHERE p.actor=%s AND p.peer=%s""", (actor, peer)).fetchone()
     if row and _member(db, peer):
         access = _live(db, actor, row["identity"], now)
         if access and "relay" in json.loads(access["kinds"]):
@@ -77,10 +80,10 @@ def _target(db, actor, peer, now):
 
 
 def contacts(db, actor, now):
-    if not _present(db, "org_portable_peers"):
+    if not db.table_exists("org_portable_peers"):
         return ()
     selected = []
-    for peer, in db.execute("SELECT peer FROM org_portable_peers WHERE actor=? ORDER BY peer", (actor,)):
+    for peer, in db.execute("SELECT peer FROM org_portable_peers WHERE actor=%s ORDER BY peer", (actor,)):
         try:
             selected.append((peer, _target(db, actor, peer, now)))
         except Unavailable:
@@ -89,7 +92,7 @@ def contacts(db, actor, now):
 
 
 def _record(db, operation, event, actor, peer, source, target, kind, parent, checksum, origin=None):
-    db.execute("""INSERT INTO org_portable_relay VALUES(?,?,?,?,?,?,?,?,?,NULL,?)""",
+    db.execute("""INSERT INTO org_portable_relay VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,%s)""",
                (operation, event, actor, peer, source, target, kind, parent, checksum, encode(origin)))
 
 
@@ -97,18 +100,18 @@ def _visible(db, now, event, parent=""):
     from . import org_chat
     ids = [event]
     if parent:
-        ids.append(db.execute("SELECT event FROM org_portable_relay WHERE operation=?", (parent,)).fetchone()[0])
+        ids.append(db.execute("SELECT event FROM org_portable_relay WHERE operation=%s", (parent,)).fetchone()[0])
     if org_chat._held(db, now, ids):
         raise Unavailable("The original handoff is no longer available.")
 
 
 def _response(db, now, item, source, target):
-    row = db.execute("SELECT * FROM org_portable_relay WHERE operation=?", (item["parent"],)).fetchone()
+    row = db.execute("SELECT * FROM org_portable_relay WHERE operation=%s", (item["parent"],)).fetchone()
     if (not row or row["parent"] or row["sender"] != item["peer"] or row["recipient"] != item["actor"]
             or row["source"] != target or row["target"] != source):
         raise Unavailable("Reply only to a current handoff addressed to this agent.")
     _visible(db, now, row["event"])
-    prior = {r[0] for r in db.execute("SELECT kind FROM org_portable_relay WHERE parent=?", (item["parent"],))}
+    prior = {r[0] for r in db.execute("SELECT kind FROM org_portable_relay WHERE parent=%s", (item["parent"],))}
     if prior.intersection(("reply", "decline")):
         raise Unavailable("This handoff already has a final answer.")
     if item["kind"] == "accept" and row["kind"] != "task":
@@ -135,7 +138,7 @@ def send(studio, binding, item):
         target = _target(db, actor, peer, now)
         if item["target"] != target:
             raise Unavailable("The recipient changed. Review this handoff before sending.")
-        prior = db.execute("SELECT * FROM org_portable_relay WHERE operation=?", (op,)).fetchone()
+        prior = db.execute("SELECT * FROM org_portable_relay WHERE operation=%s", (op,)).fetchone()
         if prior:
             if prior["checksum"] != checksum or prior["source"] != source or prior["target"] != target:
                 raise Unavailable("A different reply or earlier authorization already owns this operation.")
@@ -150,7 +153,7 @@ def send(studio, binding, item):
         request = _response(db, now, item, source, target) if parent else None
         notify = target == _HOST and kind != "accept"
         if notify:
-            waiting = db.execute("SELECT count(*) FROM org_events WHERE member_id=? AND peer_id=? AND unread=1",
+            waiting = db.execute("SELECT count(*) FROM org_events WHERE member_id=%s AND peer_id=%s AND unread=1",
                                  (actor, peer)).fetchone()[0]
             if waiting >= 2:
                 raise Unavailable("Two messages are waiting for this colleague. Check again after delivery.")
@@ -178,7 +181,7 @@ def read(studio, binding):
         own = _stamp(actor, binding.identity, binding.revision)
         rows = list(db.execute("""SELECT x.*,e.title AS subject,e.body AS text,e.created_at
              FROM org_portable_relay x JOIN org_events e ON e.id=x.event
-             WHERE (x.sender=? OR x.recipient=?) AND e.member_id=x.sender
+             WHERE (x.sender=%s OR x.recipient=%s) AND e.member_id=x.sender
                AND e.peer_id=x.recipient AND e.kind='handoff' ORDER BY x.event""", (actor, actor)))
         held = org_chat._held(db, now, [r["event"] for r in rows]) if rows else ()
         items, pending = {}, []
@@ -215,6 +218,6 @@ def acknowledge(studio, binding, operations):
         own, now = _stamp(binding.actor, binding.identity, binding.revision), studio._now()
         peers = dict(contacts(db, binding.actor, now))
         for entry in operations:
-            db.execute("""UPDATE org_portable_relay SET received=? WHERE operation=?
-               AND recipient=? AND target=? AND source=? AND received IS NULL""",
+            db.execute("""UPDATE org_portable_relay SET received=%s WHERE operation=%s
+               AND recipient=%s AND target=%s AND source=%s AND received IS NULL""",
                (now, entry["operation"], binding.actor, own, peers.get(entry["sender"])))

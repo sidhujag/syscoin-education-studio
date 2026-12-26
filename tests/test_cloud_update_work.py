@@ -4,8 +4,7 @@ from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
 from tests import test_cloud_portal_requests as web, test_org_owner_updates as updates
-from tests import test_org_review_memory as reviews
-from tests import historical_brain_fixture as org_brain
+from tests import test_cloud_direct_review as reviewed
 from studio import org_review_links, org_chat, org_store, org_work
 
 
@@ -38,8 +37,7 @@ class UpdateWork(TestCase):
         # revisions that the old author saw. No hosted worker is enabled.
         with org_store.database(t.f.path,write=True) as db:
             who=org_store.member(db,actor)
-            context,spec,_=org_brain.prepare(db,who,{},t.f.now)
-            org_brain.revision_choices(db,actor,context,spec)
+            context=updates.visible_update_context(db,who,t.f.now)
             self.assertIn(work,context["my_work"]["revisable_ids"])
             if reports:
                 self.assertEqual(len(reports),1)
@@ -60,6 +58,7 @@ class UpdateWork(TestCase):
         self.assertFalse(t.notes())
         f.restart()
         self.web.service.swarm=f.swarm
+        self.web.service.pool=f.path.pool
         for prefix in ("messages&member=","conversation&member=dm:"):
             page=self.get(prefix+member)
             item,=[m for m in page["items"] if m["member_id"]==member]
@@ -105,6 +104,7 @@ class UpdateWork(TestCase):
         self.assertEqual(len(t.notes()),1)
         f.restart()
         self.web.service.swarm=f.swarm
+        self.web.service.pool=f.path.pool
         for prefix in ("messages&member=","conversation&member=dm:"):
             first,_,reply=self.get(prefix+member)["items"]
             self.assertEqual(reply["answers"],[question])
@@ -118,11 +118,13 @@ class UpdateWork(TestCase):
         first=t.notes()[0][0]
         read=f"briefing&item=update:{first}"
         self.web.service.swarm=t.f.swarm
+        self.web.service.pool=t.f.path.pool
         self.assertEqual(self.get(read)["work"]["body"],"Old caption")
         t.f.restart()
         t.record("engineering",[updates.update("Correction.",attach_work=-1)],deliverable=brief("New caption",1))
         second=t.notes()[1][0]
         self.web.service.swarm=t.f.swarm
+        self.web.service.pool=t.f.path.pool
         self.get(read,409)
         ref=dict(id=2,version=2,title="Caption check")
         for stale,current in self.pages("engineering"):
@@ -136,28 +138,31 @@ class UpdateWork(TestCase):
         t.f.request.assert_not_called()
 
     def test_existing_reviewed_work_rechecks_withdrawal_when_opened(self):
-        t=self.fixture(reviews.ReviewMemory)
-        job,source=t.result()
-        context=t.reviewed(job)
+        t=self.fixture(reviewed.DirectReview)
+        author=reviewed.ACTOR
         with org_store.database(t.f.path,write=True) as db:
-            who=org_store.member(db,t.boss)
-            spec=org_work.prepare(dict(brief(reviews.FACT),code="",fixture=""),None)
+            who=org_store.member(db,author)
+            spec=org_work.prepare(dict(brief(reviewed.FACT),code="",fixture=""),None)
             work=org_work.save(db,t.f.now,who,spec,[])
-            org_review_links.bind_work(db,context,work,spec)
-            packet,schema,_=org_brain.prepare(db,who,{},t.f.now)
-            org_brain.revision_choices(db,t.boss,packet,schema)
+            # Explicitly restore the existing reviewed work's exact archived
+            # source receipt; the current owner never invents that dependency.
+            event=db.execute("SELECT id FROM org_events WHERE kind='work' AND work_id=%s",(work,)).fetchone()[0]
+            org_review_links.bind(db,event,{t.job})
+            packet=updates.visible_update_context(db,who,t.f.now)
             archived.owner_update(db,t.f.now,who,packet,updates.update("Compatibility check attached.",attach_work=work),None)
         key=t.f.one("SELECT id FROM org_events WHERE kind='owner_update'")[0]
         self.web.service.swarm=t.f.swarm
-        for item, in self.pages(t.boss):
+        self.web.service.pool=t.f.path.pool
+        for item, in self.pages(author):
             self.assertEqual(item["work"],dict(id=1,version=1,title="Caption check"))
         read=f"briefing&item=update:{key}"
-        self.assertEqual(self.get(read)["work"]["body"],reviews.FACT)
-        t.withdraw(source)
+        self.assertEqual(self.get(read)["work"]["body"],reviewed.FACT)
+        t.withdraw()
         t.f.restart()
         self.web.service.swarm=t.f.swarm
+        self.web.service.pool=t.f.path.pool
         self.get(read,409)
-        for item, in self.pages(t.boss):
+        for item, in self.pages(author):
             self.assertTrue(item["held"])
             self.assertNotIn("work",item)
             self.assertNotIn("Caption check",str(item))
@@ -167,6 +172,7 @@ class UpdateWork(TestCase):
         t.record("engineering",[updates.update(attach_work=-1)],deliverable=brief("Attached"))
         t.record("engineering",[updates.update("Separate update.")],deliverable=brief("Unattached"))
         self.web.service.swarm=t.f.swarm
+        self.web.service.pool=t.f.path.pool
         first,second=(item[0] for item in t.notes())
         for attached,plain in self.pages("engineering"):
             self.assertEqual(attached["work"]["id"],1)

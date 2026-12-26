@@ -1,6 +1,5 @@
 """Signed worker previews. Use the real mailbox with synthetic media rows."""
 from base64 import b64decode, b64encode
-from contextlib import ExitStack
 from hashlib import sha256
 import json
 from types import SimpleNamespace
@@ -9,35 +8,52 @@ from unittest.mock import patch
 from uuid import UUID, uuid4
 
 from studio import agent_arrival_mail, cloud, cloud_media, org_arrival_media as media
-from studio import org_meet_chat, org_store as store, pg_workspace
-from tests import independent_fixtures as assembly
+from studio import org_meet_chat, org_store as store, pg_org
 from tests import test_arrival_context as owner
-from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
+from tests.native_signed_checks import relations
 
 JPEG = b"\xff\xd8\xff" + b"synthetic" + b"\xff\xd9"
 
 
-class Files(ExitStack):
-    """Stand in for the portal's per-event marker and Postgres media rows."""
+class Files:
+    """Synthetic bytes in the actual disposable native attachment table."""
+    def __init__(self, workspace):
+        self.workspace = workspace
 
     def __enter__(self):
-        super().__enter__()
-        self.rows, self.events = {}, set()
-        marked = media._marked
-        self.enter_context(patch.object(media, "_marked",
-            lambda db, ids: marked(db, ids) | self.events.intersection(ids)))
-        self.enter_context(patch.object(media, "_rows", self._read))
         return self
 
-    def add(self, event, jpeg, slot=0, mime="image/png", size=1024):
-        self.events.add(event)
-        self.rows[event, slot] = (mime, size, jpeg)
+    def __exit__(self, *exc):
+        return False
 
-    def remove(self, event, slot=0):
-        del self.rows[event, slot]
+    def add(self, event, jpeg, slot=0, mime="image/png", size=1024, *, mark=True):
+        path=self.workspace()
+        if mark:
+            # Only a real owner DM carries the private source marker;
+            # group uploads use their existing explicit share marker.
+            with store.database(path,write=True) as db:
+                row=db.execute("SELECT member_id,kind FROM org_events WHERE id=%s",(event,)).fetchone()
+                if row and tuple(row)==("owner","message"):
+                    media.mark(db,event)
+        with path.pool.connection() as pg:
+            pg_org.fence(pg,"media",event)
+            pg.execute("""INSERT INTO studio_media(id,mime,size,preview,event_id,position)
+                VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(event_id,position) DO UPDATE SET
+                mime=excluded.mime,size=excluded.size,preview=excluded.preview""",
+                (uuid4(),mime,size,bytes(jpeg),event,slot))
 
-    def _read(self, path, ids):
-        return [(event, slot, *row) for (event, slot), row in sorted(self.rows.items()) if event in ids]
+    def remove(self,event,slot=0):
+        with self.workspace().pool.connection() as pg:
+            key=pg.execute("SELECT id FROM studio_media WHERE event_id=%s AND position=%s",(event,slot)).fetchone()[0]
+            cloud_media.remove(pg,dict(id=str(key),event_id=event,confirm=True))
+
+    def __setitem__(self,key,row):
+        event,slot=key;mime,size,jpeg=row
+        self.add(event,jpeg,slot,mime,size,mark=False)
+
+    def __delitem__(self,key):
+        self.remove(*key)
 
 
 class Mail(TestCase):
@@ -46,7 +62,7 @@ class Mail(TestCase):
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.bob = f.bob
-        self.files = self.enterContext(Files())
+        self.files = self.enterContext(Files(lambda:f.p.path))
         self.inbox(media_previews=True)
 
     def inbox(self, **data):
@@ -121,7 +137,7 @@ class Mail(TestCase):
         self.assertEqual(len(initial[0]["media_check"]), 64)
         self.assertNotIn("media", initial[0])
         sent = self.f.call(self.bob, "deliver", reply)
-        seeded_roster.init(self.f.p.path, self.f.p.now)
+        self.f.p.path = self.f.p.service.swarm.db_path = reopen_workspace(self,self.f.p.path)
         self.denied(dict(req, preview=0))
         second = self.f.ask(self.bob, "What did we agree?")
         items, follow = self.read(second, event, sent["event"])
@@ -162,37 +178,46 @@ class Mail(TestCase):
         for event in (pair, post):
             self.files.add(event, JPEG)
             self.denied(dict(f.request(self.bob, event), preview=0))
-        req = self.message()
+        # A current marked private media message cannot enter Meet's queue
+        # at all. Its own exact private preview remains available, not shared.
+        private = self.message()
+        with f.p.db() as db:
+            org_meet_chat.queue(db, f.p.now, f.b, private["event"], "a"*20)
+            self.assertFalse(db.execute("SELECT 1 FROM org_meet_chat WHERE message=%s",
+                                        (private["event"],)).fetchone())
+        self.assertEqual(b64decode(self.f.call(self.bob,"poll",dict(private,preview=0))["preview"]),JPEG)
+        # Prove refusal for a genuinely bound Meet queue record rather than
+        # a queue attempt which correctly did nothing due to private media.
+        req=f.ask(self.bob,"Check this Meet follow-up.")
         with f.p.db() as db:
             org_meet_chat.queue(db, f.p.now, f.b, req["event"], "a"*20)
+            self.assertTrue(db.execute("SELECT 1 FROM org_meet_chat WHERE message=%s",
+                                       (req["event"],)).fetchone())
+        self.files.add(req["event"],JPEG)
         self.denied(dict(req, preview=0))
         self.denied(dict(f.request(self.bob, req["event"]), preview=0))
 
-    def test_no_unavailable_or_analysis_preview(self):
+    def test_no_unavailable_or_oversized_preview(self):
         request = self.message()
         event = request["event"]
         for malformed in (b"", b"synthetic", JPEG[:-2], JPEG[:-2] + bytes(cloud_media.MAX_PREVIEW) + JPEG[-2:]):
             self.files.add(event, malformed)
             self.denied(dict(self.f.request(self.bob, event), preview=0))
         self.files.add(event, JPEG, mime="video/webm")
-        with self.f.p.db() as db:
-            from tests.legacy_media_fixture import SCHEMA
-            db.execute(SCHEMA)
-            db.execute("""INSERT INTO org_clip_access(event,actor,attachment,model,route,expires)
-                VALUES(?,?,?,?,?,?)""", (event,self.f.b,"example","model",1,self.f.p.now+600))
         current, = self.inbox()
-        self.assertTrue(current["media"][0]["withheld"])
-        self.denied(dict(self.f.request(self.bob, event), preview=0))
+        self.assertFalse(current["media"][0]["withheld"])
+        fresh=self.f.request(self.bob,event)
+        self.assertEqual(b64decode(self.f.call(self.bob,"poll",dict(fresh,preview=0))["preview"]),JPEG)
 
     def test_preview_rechecks_blind_reading_placement_and_leave(self):
         req = self.message()
         with self.f.p.db() as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (self.f.b,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)", (self.f.b,))
             self.assertFalse(media.available(db, self.f.b))
         self.denied(dict(req, preview=0))
         with self.f.p.db() as db:
-            db.execute("DELETE FROM org_reading WHERE member_id=?", (self.f.b,))
-            db.execute("UPDATE org_arrivals SET placed=? WHERE member=?", (self.f.p.now+1,self.f.b))
+            db.execute("DELETE FROM org_reading WHERE member_id=%s", (self.f.b,))
+            db.execute("UPDATE org_arrivals SET placed=%s WHERE member=%s", (self.f.p.now+1,self.f.b))
         self.f.p.now += 2
         self.denied(dict(req, preview=0))
         self.assertFalse(any(row.get("media") for row in self.inbox()))
@@ -212,7 +237,8 @@ class Mail(TestCase):
         f.setUp()
         f.f.call(f.bob, "poll", dict(media_previews=True))
         event = f.f.ask(f.bob)["event"]
-        self.files.add(event, JPEG)
+        files=self.enterContext(Files(lambda:f.f.p.path))
+        files.add(event, JPEG)
         req = f.f.request(f.bob, event)
         page, reply = f.f.read(f.bob, req, agent_history.selector(search.TOPIC))
         f.check_notes(page["library"])
@@ -220,7 +246,7 @@ class Mail(TestCase):
         view = f.f.call(f.bob, "poll", dict(req, recall=[event]))
         reply.update(recall=[event], recall_check=view["check"])
         def remove_between_search_and_commit(query):
-            self.files.remove(event)
+            files.remove(event)
             return search.VECTOR
         f.index.query.side_effect = remove_between_search_and_commit
         self.assertRaises(ValueError, f.f.call, f.bob, "deliver", reply)
@@ -228,38 +254,16 @@ class Mail(TestCase):
         self.assertNotEqual(f.f.request(f.bob, event), req)
 
 
-class _SQL(assembly._Blocks):
-    """Translate the media query dialect on the existing workspace fixture."""
-    def execute(self, sql, args=()):
-        if "FROM studio_media" in sql or "UPDATE studio_media" in sql:
-            if "position,mime,size,preview" in sql:
-                assert "FOR SHARE" in sql and "studio_media_chunk" not in sql
-            if "=ANY(%s)" in sql:
-                args, = args
-                sql = sql.replace("=ANY(%s)", " IN (" + ",".join(["%s"] * len(args)) + ")")
-            sql = sql.replace("now()-interval '1 day'", "0").replace("''::bytea", "x''")
-            args = tuple(str(a) if isinstance(a, UUID) else a for a in args)
-        return super().execute(sql, args)
-
-
 class Portal(TestCase):
-    """Real signed requests and owner handler share a synthetic transaction."""
+    """Real signed requests and owner handler share a native transaction."""
 
     def setUp(self):
         self.f = f = owner.Context()
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.enterContext(patch("time.time", side_effect=lambda: f.p.now))
-        self.enterContext(patch.object(assembly, "_Blocks", _SQL))
         s = self.service = f.p.service
-        p = s.pool = assembly._Pool()
-        self.addCleanup(p.db.close)
-        p.db.executescript("""ALTER TABLE studio_media ADD COLUMN mime;
-            ALTER TABLE studio_media ADD COLUMN position;
-            ALTER TABLE studio_media ADD COLUMN created DEFAULT 1;""")
-        with p.connection() as pg, f.p.db() as db:
-            pg_workspace._persist(pg, b"", db.serialize(), 2)
-        s.swarm.db_path = assembly._Workspace(p)
+        s.pool = f.p.path.pool
         s.swarm.org_deployment = s.config.deployment
         s.vault = SimpleNamespace(metadata=lambda:dict(configured=False))
 
@@ -276,10 +280,10 @@ class Portal(TestCase):
     def upload(self, mime="image/png", *, complete=True):
         key = str(uuid4())
         with self.service.pool.connection() as pg:
-            pg.db.execute("INSERT INTO studio_media(id,size,mime,preview) VALUES(?,1024,?,?)",
-                          (key, mime, JPEG if mime in media.VISUAL else b""))
+            pg.execute("INSERT INTO studio_media(id,size,mime,preview) VALUES(%s,1024,%s,%s)",
+                          (UUID(key), mime, JPEG if mime in media.VISUAL else b""))
             if complete:
-                pg.db.execute("INSERT INTO studio_media_chunk VALUES(?,0,?)", (key,b"original clip contents"))
+                pg.execute("INSERT INTO studio_media_chunk VALUES(%s,0,%s)", (UUID(key),b"original clip contents"))
         return key
 
     def poll(self, **fields):
@@ -293,7 +297,8 @@ class Portal(TestCase):
         self.poll(media_previews=True)
         self.assertTrue(self.portal()["media_previews"])
         event = self.portal("message", **data)["event_id"]
-        self.service.swarm.db_path = assembly._Workspace(self.service.pool)
+        self.f.p.path = self.service.swarm.db_path = reopen_workspace(self,self.f.p.path)
+        self.service.pool=self.f.p.path.pool
         self.assertEqual(self.portal("message", **data)["event_id"], event)
         msg, = self.poll()["messages"]
         self.assertNotIn(key, json.dumps(msg))
@@ -333,13 +338,19 @@ class Portal(TestCase):
         view = self.poll(**req, recall=[event])
         reply = dict(req, recall=[event], recall_check=view["check"], body="It says amber.")
         sent = self.f.call(self.f.bob, "deliver", reply)["event"]
-        self.service.swarm.db_path = assembly._Workspace(self.service.pool)
+        self.f.p.path = self.service.swarm.db_path = reopen_workspace(self,self.f.p.path)
+        self.service.pool=self.f.p.path.pool
         with store.database(self.service.swarm.db_path) as db:
             self.assertTrue(media.attached(db, event))
             self.assertTrue(media.attached(db, sent))
-            self.assertNotIn(JPEG, db.serialize())
-            self.assertNotIn(b64encode(JPEG), db.serialize())
-            self.assertNotIn(key.encode(), db.serialize())
+            # Actual normalized organization records only, not the isolated
+            # studio_media bytes which have their separate exact grant.
+            from psycopg import sql
+            rows="\n".join(row[0] for name in relations(db,"r") if name.startswith("org_")
+                for row in db.execute(sql.SQL("SELECT row_to_json(t)::text FROM {} t").format(sql.Identifier(name))))
+            self.assertNotIn(JPEG.hex(),rows)
+            self.assertNotIn(b64encode(JPEG).decode(),rows)
+            self.assertNotIn(key,rows)
         data = self.data(key)
         del data["media"]
         fresh = self.portal("message", **dict(data, body="Any updates?"))["event_id"]

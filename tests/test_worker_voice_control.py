@@ -38,8 +38,8 @@ class WorkerControl(TestCase):
                 self.browser(**payload)
         self.assertEqual(self.browser(tools=[],responses=[],speaking=True)['events'],[])
         with org_store.database(self.team.path) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE body=?",(args['body'],)).fetchone()[0],1)
-            self.assertEqual(db.execute('SELECT live_seconds FROM org_calls WHERE ticket=?',(self.ticket,)).fetchone()[0],None)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE body=%s",(args['body'],)).fetchone()[0],1)
+            self.assertEqual(db.execute('SELECT live_seconds FROM org_calls WHERE ticket=%s',(self.ticket,)).fetchone()[0],None)
 
     def test_deliberate_display_is_transient_and_no_browser_memory(self):
         deck={'title':'Chosen output','steps':[{'title':'Check','text':'One deliberately shared step.'}]}

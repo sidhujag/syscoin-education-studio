@@ -41,12 +41,26 @@ class CommitmentProgress(TypedDict):
     intervention: Intervention | None
 
 
+class ChartAxis(TypedDict):
+    start: int
+    count: int
+    next: int | None
+
+
+class NoticeSummary(TypedDict):
+    count: int
+    revision: str
+
+
 class PlacementView(TypedDict):
     goal: str
     grant: str
     stamp: str
     packet: dict[str, Any]
     notices: NotRequired[list[list[int | str]]]
+    chart: NotRequired[dict[str, ChartAxis]]
+    notice_summary: NotRequired[NoticeSummary]
+    more: NotRequired[int]
 
 
 class Assignment(TypedDict):
@@ -108,20 +122,70 @@ class Client(arrival.Connection):
         return self._exchange(channel, payload, settle=settle)
 
     def placements(self, *, standing: bool = False) -> PlacementView:
-        """Founder only. Read the current chart and, optionally, all review notices."""
+        """Founder only. Read one current bounded chart and optional visible notices."""
         request = dict(action="preview")
         if standing:
             request["standing"] = True
-        view = self._send(request, channel="placement")
-        page = view
-        while "more" in page:
-            start = len(view["notices"])
-            if page.pop("more") != start or not page["notices"]:
-                raise ValueError("Check the placement review page.")
-            request = dict(action="notices", stamp=view["stamp"], start=start)
-            page = self._send(request, channel="placement")
-            view["notices"].extend(page["notices"])
-        return view
+        return self._send(request, channel="placement")
+
+    @staticmethod
+    def _chart_axes(view):
+        chart=view.get("chart")
+        if not isinstance(chart,dict) or set(chart)!={"pending","current"}:
+            raise ValueError("Choose a paged current placement review.")
+        for axis in chart.values():
+            if (not isinstance(axis,dict) or set(axis)!={"start","count","next"}
+                    or type(axis["start"]) is not int or type(axis["count"]) is not int
+                    or not 0<=axis["start"]<=axis["count"]
+                    or axis["next"] is not None and (type(axis["next"]) is not int
+                        or not axis["start"]<axis["next"]<axis["count"])):
+                raise ValueError("Invalid current placement chart position.")
+        return chart
+
+    def placement_page(self, view: PlacementView, *, pending: int | None = None,
+                       current: int | None = None) -> PlacementView:
+        """Deliberately browse either chart axis under the same exact reviewed stamp."""
+        chart=self._chart_axes(view)
+        axes=dict(pending=chart["pending"]["start"] if pending is None else pending,
+                  current=chart["current"]["start"] if current is None else current)
+        for name,start in axes.items():
+            if type(start) is not int or not 0<=start<=chart[name]["count"]:
+                raise ValueError("Choose a current placement chart position.")
+        result=self._send(dict(action="chart",stamp=view["stamp"],standing="notices" in view,**axes),
+                          channel="placement")
+        updated=self._chart_axes(result)
+        if (any(result[field]!=view[field] for field in ("stamp","goal","grant"))
+                or any(updated[name]["start"]!=start or updated[name]["count"]!=chart[name]["count"]
+                       for name,start in axes.items())):
+            raise ValueError("The placement chart changed. Review current placements first.")
+        return result
+
+    def placement_pages(self, *, standing: bool = False):
+        """Explicit complete traversal, yielding bounded signed windows, never one large model input."""
+        first=self.placements(standing=standing)
+        yield first
+        if "chart" not in first:
+            return
+        chart=self._chart_axes(first)
+        for name,other in (("pending","current"),("current","pending")):
+            start=chart[name]["next"]
+            while start is not None:
+                page=self.placement_page(first,**{name:start,other:chart[other]["count"]})
+                yield page
+                start=page["chart"][name]["next"]
+
+    def placement_notices(self, view: PlacementView, start: int) -> dict:
+        """Open the next explicit marker page for the selected visible chart window."""
+        if "notices" not in view or type(start) is not int or start<0:
+            raise ValueError("Choose the current standing review position.")
+        request=dict(action="notices",stamp=view["stamp"],start=start)
+        if "chart" in view:
+            request.update({name:axis["start"] for name,axis in self._chart_axes(view).items()})
+        page=self._send(request,channel="placement")
+        if (not isinstance(page.get("notices"),list) or "more" in page
+                and (not page["notices"] or page["more"]!=start+len(page["notices"]))):
+            raise ValueError("Invalid current placement review page.")
+        return page
 
     def applicant(self, view: PlacementView, application: str) -> dict:
         """Read an unabridged application only while the review is current."""

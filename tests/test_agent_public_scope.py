@@ -307,7 +307,7 @@ class PublicScope(TestCase):
         self.assertEqual(self.staff.run(goal=self.goal,steps=3)["state"],"ready")
         member=agent_arrival.receipt(self.staff)["member"]
         with self.team.db() as db:
-            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id=?",(self.team.now,member))
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id=%s",(self.team.now,member))
         self.assertEqual(agent_arrival.receipt(self.staff)["state"],"placed")
         def answer(route,prompt,**kw):
             self.assertIn(self.private,prompt)

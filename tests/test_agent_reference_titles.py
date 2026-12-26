@@ -1,5 +1,5 @@
 """Cold, signed searches across departments with overlapping public titles."""
-from struct import pack
+import os
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -8,6 +8,7 @@ from studio.agent import Agent
 from studio.agent_resources import Client
 from tests import test_peer_tasks as placement
 from tests.test_org_guide_catalog import share
+from tests.test_org_agent_library import packed,publish
 from tests.test_peer_records import evidence, need, recipe
 
 
@@ -17,6 +18,7 @@ PURPOSE = "Check which compiler instructions apply."
 
 class ReferenceTitles(TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, STUDIO_PGVECTOR="1"))
         f = self.f = placement.Tasks()
         self.addCleanup(f.doCleanups)
         f.setUp()
@@ -64,7 +66,6 @@ class ReferenceTitles(TestCase):
 
     def test_complete_titles_without_index_terms_share_the_same_lookup(self):
         from tests import historical_hosted_receipts as archived
-        self.p._large_chart_backend()  # exercise the same SQLite/real PG path
         with self.p.db() as db:
             exact = self.note(db, "HTTPS")
             spaced = self.note(db, "HTTP   HTTPS", text="Transport setup.")
@@ -75,7 +76,7 @@ class ReferenceTitles(TestCase):
             org_knowledge.withdraw(db, retired, now=self.p.now)
             project = self.note(db, "HTTPS", text="Source-linked note.")
             job = archived.brief(db, self.p.now, dict(track="joint", title="Release", body="Review build"))
-            db.execute("INSERT INTO org_brief_links VALUES('note',?,?)", (project, job["project_id"]))
+            db.execute("INSERT INTO org_brief_links VALUES('note',%s,%s)", (project, job["project_id"]))
         pairs = (("HTTPS", exact), ('"HTTP HTTPS"', spaced),
                  ("e\u0301"*65, unicode), ("SS"*40, folded))
         for query, expected in pairs:
@@ -97,17 +98,15 @@ class ReferenceTitles(TestCase):
             self.assertIn(project, {r["id"] for r in org_knowledge.search(db, "")})  # owner audit
         # Semantic blending retains exact title priority and the same audience.
         index = self.p.service.swarm.org_index = Mock()
-        vector = index.query.return_value = ("fixture", pack("=ff", 1, 0))
+        vector = index.query.return_value = ("fixture", packed(1,0))
         with self.p.db() as db:
             related = self.note(db, "Related title")
-            db.executemany("INSERT INTO org_vectors VALUES('note',?,'0',?,?)",
-                           [(key, *vector) for key in (related, project)])
+            publish(db,vector[0],[(key,[vector[1]]) for key in (related,project)])
         self.assertEqual([r["id"] for r in self.history("HTTPS")["notes"]], [exact, related])
         page = self.reader.knowledge(grant=self.grant, query="HTTPS", purpose=PURPOSE)
         self.assertEqual([r["id"] for r in page["notes"]], [exact, related])
 
     def test_field_report_title_uses_the_same_normalized_lookup(self):
-        self.p._large_chart_backend()
         pairs = (("HTTP   HTTPS", '"HTTP HTTPS"'), ("É"*65, "e\u0301"*65),
                  ("ß"*40, "SS"*40))
         for i,(title,query) in enumerate(pairs):
@@ -138,12 +137,11 @@ class ReferenceTitles(TestCase):
 
     def test_exact_title_survives_a_full_page_of_semantic_matches(self):
         index = self.p.service.swarm.org_index = Mock()
-        vector = index.query.return_value = ("fixture", pack("=ff", 1, 0))
+        vector = index.query.return_value = ("fixture", packed(1,0))
         with self.p.db() as db:
             exact = self.note(db, TITLE)
             related = [self.note(db, f"Related topic {i}") for i in range(7)]
-            db.executemany("INSERT INTO org_vectors VALUES('note',?,'0',?,?)",
-                           [(key, *vector) for key in related])
+            publish(db,vector[0],[(key,[vector[1]]) for key in related])
         self.assertEqual([r["id"] for r in self.history(TITLE)["notes"]], [exact, *related[::-1][:5]])
         index.query.assert_called_once_with(TITLE)
         self.assertEqual([r["id"] for r in self.history("Other")["notes"]], related[::-1][:6])

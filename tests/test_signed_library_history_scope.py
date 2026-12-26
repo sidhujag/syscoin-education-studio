@@ -2,6 +2,9 @@
 import os
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
+from re import fullmatch
+from psycopg import sql
+from tests.native_signed_checks import measured
 
 from studio import agent_arrival, agent_history, org_arrival_context as context
 from studio import org_agent_library as library, org_knowledge, org_peer_resources as resources, org_store
@@ -40,26 +43,44 @@ class SignedLibraryScope:
                     def selected(*a, **k):
                         calls.append(1)
                         return access(*a, **k)
-                    db.set_trace_callback(lambda _: queries.append(1))
-                    db.set_progress_handler(lambda: work.append(1), 100)
-                    try:
-                        with patch.object(library, "_access", selected):
-                            if legacy:
-                                with patch.object(library, "history", previous):
-                                    result = original(db, *args, **kw)
-                            else:
-                                result = original(db, *args, **kw)
-                    finally:
-                        db.set_trace_callback(None)
-                        db.set_progress_handler(None, 0)
-                    return result, rows(db), (len(calls), len(queries), len(work))
+                    with measured(db,work=work,sql=queries),patch.object(library,"_access",selected):
+                        if legacy:
+                            with patch.object(library,"history",previous):
+                                result=original(db,*args,**kw)
+                        else:
+                            result=original(db,*args,**kw)
+                    return result, rows(db), (len(calls), len(queries), sum(work))
 
-                db.execute("SAVEPOINT prior_library")
-                try:
-                    old, recorded, before = run(True)
-                finally:
-                    db.execute("ROLLBACK TO prior_library")
-                    db.execute("RELEASE prior_library")
+                # The synthetic native workspace belongs only to this
+                # sequential fixture. A rolled-back alternative must not
+                # consume identity values or change any shared authority rows.
+                schema,=db.execute("SELECT current_schema()").fetchone()
+                self.assertTrue(fullmatch(r"test_[0-9a-f]{32}",schema))
+                def catalog():
+                    return list(map(tuple,db.execute("""SELECT relname,relkind FROM pg_class
+                        WHERE relnamespace=current_schema()::regnamespace ORDER BY relname""")))
+                relations=catalog()
+                names=[name for name,kind in relations if kind=="S"]
+                def sequences():
+                    return {name:tuple(db.execute(sql.SQL("SELECT last_value,is_called FROM {}").format(
+                        sql.Identifier(schema,name))).fetchone()) for name in names}
+                tables=[name for name,kind in relations if kind in ("r","p")]
+                def all_rows():
+                    return {name:tuple(r[0] for r in db.execute(sql.SQL(
+                        "SELECT row_to_json(t)::text FROM {} t ORDER BY row_to_json(t)::text"
+                    ).format(sql.Identifier(schema,name)))) for name in tables}
+                prior=all_rows()
+                identities=sequences()
+                with db.transaction(force_rollback=True):
+                    old,recorded,before=run(True)
+                self.assertEqual(catalog(),relations)
+                self.assertEqual(all_rows(),prior)
+                for name,value in sequences().items():
+                    if value!=identities[name]:
+                        self.assertTrue(db.write and not kw.get("checking"))
+                        db.execute("SELECT setval(%s::regclass,%s,%s)",
+                                   (sql.Identifier(schema,name).as_string(),*identities[name]))
+                self.assertEqual(sequences(),identities)
                 result, current, after = run()
                 self.assertEqual((result, current), (old, recorded))
                 self.assertEqual((before[0], after[0]), (2 if kw.get("checking") else 3, 1))
@@ -88,12 +109,12 @@ class SignedLibraryScope:
             # The recheck path remains a read, with no new usage receipts.
             with w.db() as db:
                 acquired = rows(db)
-                db.execute("PRAGMA query_only=ON")
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 checked = compare(db, w.now, actor, agent_history.selector("Orchard", limit=3), checking=True)
                 self.assertEqual(checked, topic)
                 self.assertEqual(rows(db), acquired)
             with w.db(write=True) as db:
-                use = db.execute("SELECT id FROM org_peer_use WHERE actor=? AND resource='knowledge' ORDER BY id LIMIT 1",
+                use = db.execute("SELECT id FROM org_peer_use WHERE actor=%s AND resource='knowledge' ORDER BY id LIMIT 1",
                                  (actor,)).fetchone()[0]
                 resources.restrict(db, None, w.now, use, "hold", "Review the resource use")
             held = signed(f"knowledge:{note}")

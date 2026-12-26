@@ -28,7 +28,7 @@ class Decisions(TestCase):
 
     def inbox(self):
         with store.database(self.f.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             return org_chat.inbox(db,self.f.now)
 
     def work(self):
@@ -59,7 +59,7 @@ class Decisions(TestCase):
             org_decisions.attach(db,store.member(db,"coordinator"),context,schema,f.now)
             self.assertEqual(context["decision_request"]["event_id"],event)
             org_decisions.answer(db,f.now,context,dict(team_decision=dict(action=action,body=body)),review_job=job)
-            return db.execute("SELECT answer_id FROM org_decision_queue WHERE event_id=?",(event,)).fetchone()[0]
+            return db.execute("SELECT answer_id FROM org_decision_queue WHERE event_id=%s",(event,)).fetchone()[0]
 
     def escalate(self,actor="engineering",**options):
         event=self.request(actor,**options)
@@ -104,7 +104,7 @@ class Decisions(TestCase):
     def test_exact_attached_work_and_unrouted_historical_recommendation(self):
         f=self.f
         item=self.escalate(draft=True)
-        f.update("UPDATE org_events SET peer_id=NULL,work_id=NULL WHERE id=?",item["revision"])
+        f.update("UPDATE org_events SET peer_id=NULL,work_id=NULL WHERE id=%s",item["revision"])
         f.restart()
         self.assertEqual(self.work(),[item])
         work=cloud_briefing.details(f.swarm,"decision:"+str(item["id"]),f.now)["work"]
@@ -114,7 +114,7 @@ class Decisions(TestCase):
             with self.assertRaises(store.Conflict):
                 self.answer(dict(payload,**edits))
         result=self.answer(payload)
-        self.assertEqual(f.one("SELECT work_id FROM org_events WHERE id=?",result["event_id"])[0],item["work_id"])
+        self.assertEqual(f.one("SELECT work_id FROM org_events WHERE id=%s",result["event_id"])[0],item["work_id"])
 
     def test_same_title_decisions_are_independent_even_if_one_dm_is_read(self):
         f=self.f
@@ -172,7 +172,7 @@ class Decisions(TestCase):
             self.answer(old)
         self.assertEqual(self.work(),[item])
         result=self.answer(self.payload(item))
-        recipient=f.one("SELECT peer_id FROM org_events WHERE id=?",result["event_id"])[0]
+        recipient=f.one("SELECT peer_id FROM org_events WHERE id=%s",result["event_id"])[0]
         self.assertEqual(recipient,"protocol")
         self.assertNotEqual(recipient,successor)
 
@@ -197,12 +197,12 @@ class Decisions(TestCase):
             rev=org_coordination.brief(db,project)["revision"]
             org_coordination.owner_review(db,f.now,dict(project_id=project,revision=rev,decision="archive"))
         for family,ref in (("event",item["id"]),("work",item["work_id"]),("event",item["revision"])):
-            f.update("INSERT INTO org_brief_links VALUES(?,?,?)",family,ref,project)
+            f.update("INSERT INTO org_brief_links VALUES(%s,%s,%s)",family,ref,project)
             self.assertEqual(self.inbox()["unread"],0)
             self.assertFalse(self.work())
             with self.assertRaises(store.Conflict):
                 cloud_briefing.details(f.swarm,"decision:"+str(item["id"]),f.now)
             with self.assertRaises(store.Conflict):
                 self.answer(self.payload(item))
-            f.update("DELETE FROM org_brief_links WHERE family=? AND ref=?",family,ref)
+            f.update("DELETE FROM org_brief_links WHERE family=%s AND ref=%s",family,ref)
         self.assertEqual(self.work(),[item])

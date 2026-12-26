@@ -1,7 +1,8 @@
 """Historical group source pins and current owner/history/audience projections."""
 from unittest import TestCase
+from tests import archived_review_fixture
 
-from tests import historical_brain_fixture as org_brain
+from tests import historical_delivery_fixture
 from studio import org_chat, org_groups, org_group_sources, org_knowledge, org_review_links, org_store as store
 from tests import test_org_quality as q, test_org_review_memory as memory
 
@@ -18,14 +19,19 @@ def room(title=TITLE,body=OPEN,member=PEER):
 
 class GroupSources(TestCase):
     def setUp(self):
-        self.t=memory.ReviewMemory()
+        self.t=archived_review_fixture.ArchivedReview()
         self.addCleanup(self.t.doCleanups)
         self.t.setUp()
         self.f,self.boss=self.t.f,self.t.boss
         self.job,self.source=self.t.result()
 
     def _context(self, db, actor):
-        return org_brain.prepare(db,store.member(db,actor),[],self.f.now)[0]
+        who=store.member(db,actor)
+        messages,work,projects=historical_delivery_fixture.packet(db,actor,now=self.f.now)
+        contacts=[dict(id=key) for key in {who["parent_id"],*(m.get("sender") for m in messages)} if key]
+        context=dict(you=dict(id=actor),contacts=contacts,messages=messages,my_work=work,projects=projects)
+        org_chat.prepare(db,who,context,now=self.f.now)
+        return context
 
     def launch(self,*posts):
         # Explicit earlier reviewed head and opening/coalesced subject. The
@@ -187,7 +193,24 @@ class GroupSources(TestCase):
         self.t.withdraw(other)
         with store.database(self.f.path) as db:
             self.assertTrue(org_group_sources.current(db,watch))
-        self.f.update("""UPDATE org_quality SET checks='{"failed":1}' WHERE job=?""",self.job)
+        # An immutable archived invalidation marker is already on record.
+        # The current read path must hold this exact title even without an
+        # old quality writer/trigger or an ordinary note withdrawal.
+        with store.database(self.f.path,write=True) as db:
+            db.execute("""CREATE TABLE org_task_provenance(
+                job BIGINT PRIMARY KEY REFERENCES org_task_tests(job), declared BIGINT NOT NULL,
+                observed TEXT NOT NULL DEFAULT '{}', credit TEXT NOT NULL DEFAULT '',
+                trial_rule TEXT NOT NULL DEFAULT '{}')""")
+            db.execute("""CREATE TABLE org_task_runs(
+                job BIGINT NOT NULL REFERENCES org_task_tests(job), request BIGINT NOT NULL,
+                execution BIGINT NOT NULL, source_note BIGINT NOT NULL, digest TEXT NOT NULL,
+                PRIMARY KEY(job,request), UNIQUE(job,execution))""")
+            db.execute("INSERT INTO org_task_provenance(job,declared) VALUES(%s,%s)",
+                       (self.job,self.f.now))
+            db.execute("INSERT INTO org_task_runs VALUES(%s,%s,%s,%s,'')",
+                       (self.job,1,1,self.source))
+            self.assertIsNone(db.execute("SELECT withdrawn_at FROM org_notes WHERE id=%s",
+                                         (self.source,)).fetchone()[0])
         with store.database(self.f.path) as db:
             self.assertFalse(org_group_sources.current(db,watch))
         self.assertNotIn(memory.FACT,str(self.history()))

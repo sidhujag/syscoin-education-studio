@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from studio import agent_arrival as wire, cloud_assembly, org_arrivals, org_fleet, org_peer_compute as cpu
 from studio import org_shared_work, org_store as store
 from tests import seeded_roster
+from tests.native_pg_metrics import measure_reads,index_exists,trace_statements
 
 
 NOW = 1800000000
@@ -28,7 +29,7 @@ class Applicant:
         self.workspace = wire._public(org_arrivals._signer(db))
         self.serial = 0
         db.execute("""INSERT INTO org_arrivals(batch,identity,public_key,name,state,member,
-            reference,invite_hash,expires,placed) VALUES(?,?,?,?,'placed',?,?,'',?,?)""",
+            reference,invite_hash,expires,placed) VALUES(%s,%s,%s,%s,'placed',%s,%s,'',%s,%s)""",
             (cloud_assembly.current(db)["batch"], self.identity, wire._public(self.key),
              actor, actor, self.reference, now+10000, now))
 
@@ -40,7 +41,7 @@ class Applicant:
 
     def call(self, db, now, **data):
         packet = self.sign(**data)
-        row = db.execute("SELECT * FROM org_arrivals WHERE reference=?", (self.reference,)).fetchone()
+        row = db.execute("SELECT * FROM org_arrivals WHERE reference=%s", (self.reference,)).fetchone()
         return cpu.exchange(db, now, row, packet["data"], org_arrivals._state(db,row), signed=packet)
 
     def submit(self, db, now, operation="job-1", program=PROGRAM, purpose=PURPOSE):
@@ -49,10 +50,8 @@ class Applicant:
 
 
 def prepare(db, now, actor="auxpow"):
-    org_arrivals.install(db)
-    db.execute(cloud_assembly._TABLE)
     db.execute("""INSERT INTO org_assembly(batch,state,created,version,roster,build,model,revision,cap)
-        VALUES('fixture','active',?,1,'existing','','',0,0)""",(now,))
+        VALUES('fixture','active',%s,1,'existing','','',0,0)""",(now,))
     goal=store.settings(db)["goal"]
     if not org_shared_work.access(db)["explicit"]:
         org_shared_work.change(db,now,goal,False,initial=True)
@@ -78,8 +77,7 @@ class Queue(TestCase):
     def setUp(self):
         for name in ("socket.socket.connect","socket.getaddrinfo"):
             self.enterContext(patch(name,side_effect=AssertionError("Offline workspace only")))
-        self.path = Path(self.enterContext(TemporaryDirectory()))/"workspace"
-        seeded_roster.init(self.path,NOW)
+        self.path = seeded_roster.init(self,NOW)
         with self.write() as db:
             self.member = prepare(db,NOW)
             sample(db,NOW)
@@ -107,9 +105,9 @@ class Queue(TestCase):
 
     def test_default_off_explicit_only_and_reporter_cannot_enable_ssh(self):
         with self.write() as db:
-            self.assertFalse(cpu.installed(db))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_grants").fetchone()[0],0)
             self.assertFalse(cpu.claim(db,NOW,SLOT,1,IMAGE,deployment="fixture"))
-            self.assertFalse(cpu.installed(db))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_grants").fetchone()[0],0)
             self.assertEqual(self.member.call(db,NOW,action="status"),dict(grants=[],jobs=[]))
             self.assertFalse(store.settings(db)["enabled"])
             original=tuple(db.execute("SELECT * FROM org_shared_work").fetchone())
@@ -117,18 +115,18 @@ class Queue(TestCase):
             db.execute("UPDATE org_control SET enabled=1")
             self.assertFalse(cpu.owner(db,NOW)["enabled"])
             self.assertFalse(cpu.offer(db,SLOT,1,NOW,IMAGE))
-            db.execute("INSERT INTO org_shared_work VALUES(?,?,?)",original)
+            db.execute("INSERT INTO org_shared_work VALUES(%s,%s,%s)",original)
             org_shared_work.change(db,NOW,store.settings(db)["goal"],True)
             org_fleet.sample(db,SLOT,1,"Reporter",NOW,HEALTH,offer=True)
             self.assertFalse(cpu.owner(db,NOW)["hosts"][0]["available"])
             with self.assertRaises(store.Conflict):
                 authorize(db,NOW)
-            self.assertFalse(cpu.installed(db))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_grants").fetchone()[0],0)
 
     def test_approval_exact_current_external_seat_and_slot(self):
         with self.write() as db:
             other = Applicant(db,NOW,"rpc")
-            db.execute("UPDATE org_arrivals SET sponsor='hosted' WHERE reference=?",(other.reference,))
+            db.execute("UPDATE org_arrivals SET sponsor='hosted' WHERE reference=%s",(other.reference,))
             view = cpu.owner(db,NOW,deployment="fixture")
             actor, = view["actors"]
             self.assertEqual(actor["actor"],"auxpow")
@@ -139,7 +137,7 @@ class Queue(TestCase):
                            dict(minutes=0),dict(scope="0"*64),dict(slot="other"),dict(revision=2)):
                 with self.subTest(change=change), self.assertRaises(ValueError):
                     cpu.decide(db,NOW,dict(data,**change),deployment="fixture")
-            self.assertFalse(cpu.installed(db))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_grants").fetchone()[0],0)
             receipt = cpu.decide(db,NOW,data,deployment="fixture")
             initial = cpu.owner(db,NOW,deployment="fixture")
             self.assertEqual(cpu.decide(db,NOW,data,deployment="fixture"),receipt)
@@ -153,23 +151,18 @@ class Queue(TestCase):
             self.assertEqual(len(initial["grants"]),1)
             self.assertEqual(initial["grants"][0]["expires"],NOW+600)
 
-    def test_signed_status_seeks_current_grants_on_legacy_ledgers(self):
+    def test_signed_status_seeks_current_grants_on_retained_ledgers(self):
         index = "org_peer_cpu_current_permissions"
 
-        def indexed(db):
-            return next((r for r in db.execute("PRAGMA index_list(org_peer_cpu_grants)")
-                         if r["name"]==index),None)
-
         with self.write() as db:
-            cpu._install(db)
-            self.assertIsNotNone(indexed(db))
+            self.assertTrue(index_exists(db,index))
             view=cpu._View(db,NOW,"fixture")
             name,binding,_,_=view.members[self.member.actor]
             # Preserve old grants, including identical expired index keys.
             # Neither an old receipt nor an expired permission is current.
             db.executemany("""INSERT INTO org_peer_cpu_grants(actor,name,binding,slot,revision,image,
                 deployment,created,expires,quota,revoked,revoker,reason)
-                VALUES(?,?,?,?,1,?,'fixture',?,?,1,?,?,?)""",
+                VALUES(%s,%s,%s,%s,1,%s,'fixture',%s,%s,1,%s,%s,%s)""",
                 ((self.member.actor,name,binding,SLOT,IMAGE,NOW-1_000_000+60*(i//2),
                   NOW-999_940+60*(i//2),0 if i%4<2 else NOW-900_000+60*(i//2),
                   "" if i%4<2 else "owner","" if i%4<2 else "Former permission.")
@@ -181,47 +174,34 @@ class Queue(TestCase):
             expected=self.member.call(db,NOW,action="status")
             self.assertEqual([g["grant"] for g in expected["grants"]],[self.token])
             self.assertEqual([j["id"] for j in expected["jobs"]],[second["id"],first["id"]])
-            db.execute("DROP INDEX "+index)
-            legacy_schema=db.execute("PRAGMA schema_version").fetchone()[0]
-
+            db.execute("ANALYZE org_peer_cpu_grants,org_peer_cpu_jobs")
         def read():
             with store.database(self.path) as db:
-                db.execute("PRAGMA query_only=ON")
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 view=cpu._View(db,NOW,"fixture")
-                ticks=[]
-                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-                try: result=cpu._status(view,self.member.actor)
-                finally: db.set_progress_handler(None,0)
+                with measure_reads() as work:
+                    result=cpu._status(view,self.member.actor)
                 self.assertEqual(result,expected)
-                return indexed(db),len(ticks),db.execute("PRAGMA schema_version").fetchone()[0]
-
-        absent,before,version=read()
-        self.assertIsNone(absent)
-        self.assertEqual(version,legacy_schema)
-        self.assertGreater(before,300)
-        # A signed status already settles expired jobs; the schema change
-        # belongs to that transaction, never a cold read or a failed write.
-        with self.assertRaisesRegex(RuntimeError,"abort migration"):
+                return work.blocks
+        after=read()
+        with self.write() as db:
+            db.execute("DROP INDEX "+index)
+        before=read()
+        self.assertGreater(before,after)
+        with self.assertRaisesRegex(RuntimeError,"abort receipt"):
             with self.write() as db:
                 self.assertEqual(self.member.call(db,NOW,action="status"),expected)
-                self.assertIsNotNone(indexed(db))
-                raise RuntimeError("abort migration")
-        absent,_,version=read()
-        self.assertIsNone(absent)
-        self.assertEqual(version,legacy_schema)
+                self.assertFalse(index_exists(db,index))
+                raise RuntimeError("abort receipt")
+        self.assertEqual(read(),before)
         with self.write() as db:
+            db.execute(cpu._PERMISSIONS_INDEX)
             packet=self.member.sign(action="status")
             reply=org_arrivals.exchange(db,NOW,packet,handler=True,deployment="fixture")
             self.assertEqual(wire._verify(self.member.workspace,b"reply",reply)["result"],expected)
-        present,after,upgraded=read()
-        self.assertEqual((present["unique"],present["partial"]),(0,1))
-        self.assertEqual(upgraded,legacy_schema+1)
-        self.assertLess(after,20)
-        with self.write() as db:
-            self.assertEqual(self.member.call(db,NOW,action="status"),expected)
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],upgraded)
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_grants").fetchone()[0],12001)
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_jobs").fetchone()[0],2)
+        self.assertLess(read(),before)
 
     def test_signed_submission_quota_retry_and_public_inspection(self):
         self.grant(limit=1)
@@ -286,7 +266,7 @@ class Queue(TestCase):
             replies = list(pool.map(send,requests))
         winner, = (i for i,reply in enumerate(replies) if reply)
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             self.assertEqual(cpu.owner(db,NOW)["grants"][0]["used"],1)
             self.assertEqual(cpu.inspect(db,NOW,1)["request"],requests[winner])
             self.assertEqual(len(cpu.overview(db,"protocol",NOW)["jobs"]),1)
@@ -352,13 +332,6 @@ class Queue(TestCase):
                 self.pull(db,NOW+2)
 
     def test_supervisor_history_limit_counts_only_current_visible_grants(self):
-        import os
-        if os.getenv("STUDIO_TEST_PG_URL"):
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=self.path.read_bytes()):
-                self.path = pg_workspace.Workspace(pool,None)
         with self.write() as db:
             manager = Applicant(db,NOW,"protocol")
             Applicant(db,NOW,"spanish-examples")
@@ -523,7 +496,7 @@ class Queue(TestCase):
         with self.write() as db:
             self.submit(db)
             db.execute("""INSERT INTO org_compute(actor,device,state,deadline,worker)
-                          VALUES('protocol','cpu','running',?,?)""",(NOW+5,SLOT+":0"))
+                          VALUES('protocol','cpu','running',%s,%s)""",(NOW+5,SLOT+":0"))
             self.assertIsNone(self.claim(db,NOW+4))
             task = self.claim(db,NOW+5)
             self.assertTrue(cpu.busy(db,NOW+49,SLOT))
@@ -543,7 +516,7 @@ class Queue(TestCase):
             self.assertEqual(cpu.inspect(db,NOW+1,1)["grant_state"],"stale")
             authorize(db,NOW+2,revision=2,operation="new")
             job = self.member.submit(db,NOW+2,"job-2")
-            db.execute("UPDATE org_arrivals SET state='left' WHERE reference=?",(self.member.reference,))
+            db.execute("UPDATE org_arrivals SET state='left' WHERE reference=%s",(self.member.reference,))
             replacement = Applicant(db,NOW+3)
             self.assertEqual(replacement.call(db,NOW+3,action="status")["grants"],[])
             self.assertIsNone(cpu.claim(db,NOW+3,SLOT,2,IMAGE,deployment="fixture"))

@@ -25,7 +25,7 @@ def _state(db):
 def _rows(db, job=None, before=None):
     # A mutable registry cannot prove whether a historical job was hosted.
     # Use only the marker written with the original approval.
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_cloud_jobs'").fetchone():
+    if not db.table_exists("org_cloud_jobs"):
         return []
     return db.execute("""SELECT j.*, h.sandbox_starts, c.title, m.name AS engineer, proof.patch_sha256,
           c.revision AS case_revision,proof.repo_digest,
@@ -40,8 +40,8 @@ def _rows(db, job=None, before=None):
           AND proof.case_id=j.case_id AND proof.base=j.base AND proof.head=j.head
         WHERE j.target=j.base
           AND j.submit_pr=0 AND j.pr_url='' AND j.marketing_requested=0 AND j.marketing_project IS NULL
-          AND (:job IS NULL OR j.id=:job) AND (:before IS NULL OR j.id<:before)
-        ORDER BY j.id DESC LIMIT :limit""", dict(job=job, before=before, limit=_PAGE + 1)).fetchall()
+          AND (%(job)s::bigint IS NULL OR j.id=%(job)s) AND (%(before)s::bigint IS NULL OR j.id<%(before)s)
+        ORDER BY j.id DESC LIMIT %(limit)s""", dict(job=job, before=before, limit=_PAGE + 1)).fetchall()
 
 
 def _pin(row):
@@ -99,8 +99,8 @@ def _job(db, row, repositories, *, detail=False):
     if valid and row["receipt_id"] and (tested or status == "failed"):
         summary = org_engineering.summary(db, row["case_id"])
         # A new job inherits the previous receipt ID until it records its own.
-        inherited = db.execute("""SELECT 1 FROM org_coding WHERE case_id=? AND id<?
-                                  AND receipt_id=?""", (row["case_id"], row["id"], row["receipt_id"])).fetchone()
+        inherited = db.execute("""SELECT 1 FROM org_coding WHERE case_id=%s AND id<%s
+                                  AND receipt_id=%s""", (row["case_id"], row["id"], row["receipt_id"])).fetchone()
         if (summary and not inherited and summary["current"] and summary["id"] == row["receipt_id"]
                 and summary["phase"] == "tested" and summary["base"] == row["base"]):
             receipt = {k: summary[k] for k in ("id", "phase", "head", "base", "patch_sha256",
@@ -117,14 +117,14 @@ def _job(db, row, repositories, *, detail=False):
         if tested and (pull:=cloud_pull.read(db,row)):
             item["pull"]=pull
         if automatic or row["repo"]==cloud_snapshot.REPO and db.execute(
-            "SELECT 1 FROM org_repositories WHERE registration=? AND path='deployment'",
+            "SELECT 1 FROM org_repositories WHERE registration=%s AND path='deployment'",
             (row["registration"],)).fetchone():
             item["scope"]="Regression and six core Python suites. Browser, database and live checks are separate."
-        elif runner:=db.execute("SELECT runner FROM org_repositories WHERE registration=? AND runner!=''",
+        elif runner:=db.execute("SELECT runner FROM org_repositories WHERE registration=%s AND runner!=''",
                                 (row["registration"],)).fetchone():
             from . import cloud_profiles
             item["native"]=cloud_profiles.scope(cloud_profiles.decode(runner[0]))
-        note = db.execute("SELECT note FROM org_code_reviews WHERE job_id=?", (row["id"],)).fetchone()
+        note = db.execute("SELECT note FROM org_code_reviews WHERE job_id=%s", (row["id"],)).fetchone()
         item.update(description=row["description"], summary=row["summary"],
                     patch=row["patch"] if tested else "", review_note=note[0] if note else "",
                     receipt=receipt)

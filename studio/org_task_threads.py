@@ -24,8 +24,14 @@ def _task(key):
     return match[1]
 
 
-def _tables(db):
-    return {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'org_%'")}
+def _tables(db, requested):
+    # Resolve just the current optional source relations the caller can use,
+    # by exact current namespace and name. No catalog-wide inventory or cache.
+    return {r[0] for r in db.execute("""SELECT k.name FROM unnest(%s::text[]) k(name)
+        CROSS JOIN LATERAL (SELECT 1 FROM pg_catalog.pg_class c
+            WHERE c.relnamespace=to_regnamespace(quote_ident(current_schema()))
+              AND c.relname=k.name AND c.relkind IN ('r','p') LIMIT 1) current_relation""",
+        (sorted(requested),))}
 
 
 def _communication_sources(db, rows):
@@ -33,41 +39,52 @@ def _communication_sources(db, rows):
     candidates={r["id"]:(r["member_id"],r["kind"]) for r in rows}
     if not candidates:
         return set()
-    tables=_tables(db)
+    tables=_tables(db,{"org_arrival_mail","org_arrival_receipts","org_people_posts","org_arrival_references"})
     found=set()
     # These are deliberately authored communications in existing transactions.
     # Do not infer provenance from a report's title, kind or a matching body.
     owner=[key for key,(actor,kind) in candidates.items()
            if actor=="owner" and kind in ("message","group")]
     if owner:
-        for key, in db.execute("""SELECT json_extract(response,'$.event_id') FROM org_receipts
-            WHERE json_type(response,'$.event_id')='integer' AND json_extract(response,'$.event_id')
-            IN (SELECT value FROM json_each(?))""",(store.compact(owner),)):
+        for key, in db.execute("""SELECT i.id FROM unnest(%s::bigint[]) i(id)
+            CROSS JOIN LATERAL (SELECT 1 FROM org_receipts r
+                WHERE r.response::jsonb->>'event_id'=i.id::text
+                  AND jsonb_typeof(r.response::jsonb->'event_id')='number'
+                  AND r.response::jsonb->'event_id'=to_jsonb(i.id)
+                  AND r.response::jsonb->>'event_id' ~ '^[1-9][0-9]*$' LIMIT 1) r""",(owner,)):
             found.add(key)
     signed=[key for key,(actor,kind) in candidates.items()
             if actor!="owner" and not actor.startswith("human-") and kind in ("handoff","progress","group")]
     if signed:
-        args=(store.compact(signed),)
+        args=(signed,)
         if "org_arrival_mail" in tables:
             for key,actor,operation in db.execute("""SELECT r.event,a.member,r.operation
-                FROM org_arrival_mail r JOIN org_arrivals a ON a.id=r.applicant
-                WHERE a.sponsor='' AND r.event IN (SELECT value FROM json_each(?))
-                  AND (r.operation LIKE 'post:%' OR r.operation LIKE 'reply:%')""",args):
+                FROM unnest(%s::bigint[]) k(event)
+                CROSS JOIN LATERAL (SELECT event,applicant,operation FROM org_arrival_mail r
+                    WHERE r.event=k.event AND (r.operation LIKE 'post:%%' OR r.operation LIKE 'reply:%%')
+                    OFFSET 0) r
+                CROSS JOIN LATERAL (SELECT member FROM org_arrivals a
+                    WHERE a.id=r.applicant AND a.sponsor='' LIMIT 1) a""",args):
                 author,kind=candidates[key]
                 if actor==author and (operation.startswith("reply:") or kind=="handoff"):
                     found.add(key)
         if "org_arrival_receipts" in tables:
-            for key,actor in db.execute("""SELECT json_extract(r.result,'$.event_id'),a.member
-                FROM org_arrival_receipts r JOIN org_arrivals a ON a.id=r.applicant
-                WHERE a.sponsor='' AND r.action='chat' AND json_type(r.result,'$.event_id')='integer'
-                AND json_extract(r.result,'$.event_id') IN (SELECT value FROM json_each(?))""",args):
+            for key,actor in db.execute("""SELECT i.id,a.member
+                FROM unnest(%s::bigint[]) i(id)
+                CROSS JOIN LATERAL (SELECT applicant FROM org_arrival_receipts r
+                    WHERE r.action='chat' AND jsonb_typeof(r.result::jsonb->'event_id')='number'
+                      AND r.result::jsonb->>'event_id'=i.id::text
+                      AND r.result::jsonb->'event_id'=to_jsonb(i.id)
+                      AND r.result::jsonb->>'event_id' ~ '^[1-9][0-9]*$' OFFSET 0) r
+                CROSS JOIN LATERAL (SELECT member FROM org_arrivals a
+                    WHERE a.id=r.applicant AND a.sponsor='' LIMIT 1) a""",args):
                 if candidates[key]==(actor,"group"):
                     found.add(key)
     people=[key for key,(actor,kind) in candidates.items()
             if actor.startswith("human-") and kind=="group"]
     if people and "org_people_posts" in tables:
         for key,actor in db.execute("""SELECT event,actor FROM org_people_posts
-            WHERE event IN (SELECT value FROM json_each(?))""",(store.compact(people),)):
+            WHERE event = ANY(%s::bigint[])""",(people,)):
             if candidates[key]==(actor,"group"):
                 found.add(key)
 
@@ -80,7 +97,7 @@ def _communication_sources(db, rows):
     # old semantic path for such answers; authorship never declassifies
     # their original context.
     origins = list(db.execute("""SELECT report,message FROM org_chat_answers
-        WHERE report IN (SELECT value FROM json_each(?))""",(store.compact(sorted(found)),))) if found else []
+        WHERE report = ANY(%s::bigint[])""",(sorted(found),))) if found else []
     scoped = found | {message for _,message in origins}
     ordinary = set(scoped)
     ordinary.difference_update(org_arrival_media._marked(db,sorted(ordinary)))
@@ -89,7 +106,7 @@ def _communication_sources(db, rows):
     ordinary.difference_update(key for key,_,_ in org_review_links.links(db,ordinary))
     if ordinary and "org_arrival_references" in tables:
         ordinary.difference_update(key for key, in db.execute("""SELECT report FROM org_arrival_references
-            WHERE report IN (SELECT value FROM json_each(?))""",(store.compact(sorted(ordinary)),)))
+            WHERE report = ANY(%s::bigint[])""",(sorted(ordinary),)))
     found.intersection_update(ordinary)
     found.difference_update(report for report,message in origins if message not in ordinary)
     return found
@@ -110,7 +127,7 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
     if not ids:
         return {}
     owner = actor=="owner"
-    if not owner and not db.execute("""SELECT 1 FROM org_members m WHERE id=? AND active
+    if not owner and not db.execute("""SELECT 1 FROM org_members m WHERE id=%s AND active=1
             AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""",(actor,)).fetchone():
         return {}
     if wire and (owner or writing or history is None):
@@ -128,34 +145,39 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
     if wire:
         from . import org_agent_history
         extra += org_agent_history.source_filter(db)
-    rows = list(db.execute("""SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
-        FROM json_each(?) i CROSS JOIN org_events e ON e.id=i.value
-        JOIN org_chat_log l ON l.event_id=e.id
-        WHERE NOT l.inferred AND e.id NOT IN (SELECT id FROM org_simulated_events)
-        AND e.created_at BETWEEN 1 AND ? AND length(e.body)>0"""+extra,(store.compact(list(ids)),now)))
+    # Each candidate has a unique event ID and at most one chat projection.
+    # The exact seek must not turn into a scan of unrelated retained events
+    # when PostgreSQL estimates a larger candidate batch.
+    rows = list(db.execute("""SELECT r.* FROM unnest(%s::bigint[]) i(id)
+        CROSS JOIN LATERAL (
+            SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
+            FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
+            WHERE e.id=i.id AND l.inferred=0 AND e.id NOT IN (SELECT id FROM org_simulated_events)
+            AND e.created_at BETWEEN 1 AND %s AND length(e.body)>0"""+extra+"""
+            LIMIT 1) r""",(list(ids),now)))
     held = chat._held(db,now,[r["id"] for r in rows])
     # Resolve only the actual message authors, peers and DM titles. Archived
     # names still qualify historical evidence; unrelated roster rows do not
     # need to be read for every bounded page.
     member_ids={key for row in rows for key in (row["member_id"],row["peer_id"],
                 row["thread"][3:] if row["thread"].startswith("dm:") else None) if key}
-    names=dict(db.execute("""SELECT m.id,m.name FROM json_each(?) i
-        CROSS JOIN org_members m ON m.id=i.value""",(store.compact(sorted(member_ids)),)))
+    names=dict(db.execute("""SELECT m.id,m.name FROM org_members m
+        WHERE m.id = ANY(%s::text[])""",(sorted(member_ids),)))
     # People are channel authors only. Never treat their IDs as team seats,
     # DM targets, pair participants or authority to read a task.
     people = org_people.names(db, {r["member_id"] for r in rows if r["kind"]=="group"}
                               - names.keys() - {"owner"})
-    threads = {r["thread"] for r in rows if r["thread"].startswith("group:")}
+    threads = {int(r["thread"][6:]) for r in rows if re.fullmatch("group:[1-9][0-9]{0,18}",r["thread"]) and int(r["thread"][6:])<=_MAX}
     rooms = {}
     if threads:
         # Seek only these rooms by ID, still requiring the exact canonical
         # thread label. A closed or unrelated room never enters the page.
         guard = org_chat_cleanup.exclude_closed(db,"g.id")
         rooms = {r["id"]:dict(r) for r in db.execute(f"""SELECT g.id,g.title,g.title original,g.created_at,c.joined_after
-            FROM json_each(?) i CROSS JOIN org_chat_groups g
-            ON g.id=CAST(substr(i.value,7) AS INTEGER) AND i.value='group:'||g.id{guard}
-            LEFT JOIN org_chat_members c ON c.group_id=g.id AND c.member_id=?""",
-            (store.compact(sorted(threads)),actor))}
+            FROM org_chat_groups g
+            LEFT JOIN org_chat_members c ON c.group_id=g.id AND c.member_id=%s
+            WHERE g.id = ANY(%s::bigint[]){guard}""",
+            (actor,sorted(threads)))}
         org_group_sources.mask(db,rooms)
     visible = {}
     scoped_branches = defaultdict(list)
@@ -224,6 +246,14 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
     return visible
 
 
+def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_task_threads(
+        task TEXT NOT NULL, event BIGINT NOT NULL REFERENCES org_chat_log(event_id) ON DELETE CASCADE,
+        thread TEXT NOT NULL, actor TEXT NOT NULL, created BIGINT NOT NULL,
+        PRIMARY KEY(task,event))""")
+    db.execute("CREATE INDEX IF NOT EXISTS org_message_tasks ON org_task_threads(event,created DESC)")
+
+
 def _change(db, now, actor, key, thread, event, adding):
     _task(key)
     store.integer(event,1,_MAX,"message")
@@ -234,18 +264,14 @@ def _change(db, now, actor, key, thread, event, adding):
         from . import org_chat_sources
         if event in org_chat_sources.replaced(db,[event]):
             raise store.Conflict("This message has been amended. Choose its current replacement.")
-        db.execute("""CREATE TABLE IF NOT EXISTS org_task_threads(
-            task TEXT NOT NULL, event INTEGER NOT NULL REFERENCES org_chat_log(event_id) ON DELETE CASCADE,
-            thread TEXT NOT NULL, actor TEXT NOT NULL, created INTEGER NOT NULL,
-            PRIMARY KEY(task,event)) WITHOUT ROWID""")
-        db.execute("CREATE INDEX IF NOT EXISTS org_message_tasks ON org_task_threads(event,created DESC)")
-        db.execute("INSERT OR IGNORE INTO org_task_threads VALUES(?,?,?,?,?)",(key,event,thread,actor,now))
-    elif "org_task_threads" in _tables(db):
-        old = db.execute("SELECT actor FROM org_task_threads WHERE task=? AND event=? AND thread=?",
+        db.execute("""INSERT INTO org_task_threads VALUES(%s,%s,%s,%s,%s)
+            ON CONFLICT(task,event) DO NOTHING""",(key,event,thread,actor,now))
+    else:
+        old = db.execute("SELECT actor FROM org_task_threads WHERE task=%s AND event=%s AND thread=%s",
                          (key,event,thread)).fetchone()
         if old and actor not in ("owner",old[0]):
             raise store.Conflict(_CHANGED)
-        db.execute("DELETE FROM org_task_threads WHERE task=? AND event=? AND thread=?",(key,event,thread))
+        db.execute("DELETE FROM org_task_threads WHERE task=%s AND event=%s AND thread=%s",(key,event,thread))
     return dict(key=key,thread=thread,event=event,linked=adding)
 
 
@@ -266,10 +292,9 @@ def _anchors(db, tables, key, ids):
     project=int(key[8:]) if key and key.startswith("project:") else None
     parts = []
     if "org_projects" in tables:
-        parts.append("SELECT 'project:'||id,assignment_id,NULL FROM org_projects WHERE assignment_id IS NOT NULL"+(" AND id=:project" if project is not None else ""))
-    if project is None and "org_coding" in tables and db.execute(
-            "SELECT 1 FROM pragma_table_info('org_coding') WHERE name='failure_event_id'").fetchone():
-        parts.append("SELECT 'job:'||id,failure_event_id,NULL FROM org_coding WHERE failure_event_id IS NOT NULL")
+        parts.append("SELECT 'project:'||id,assignment_id,NULL::bigint FROM org_projects WHERE assignment_id IS NOT NULL"+(" AND id=%(project)s" if project is not None else ""))
+    if project is None and "org_coding" in tables:
+        parts.append("SELECT 'job:'||id,failure_event_id,NULL::bigint FROM org_coding WHERE failure_event_id IS NOT NULL")
     sessions = []
     if project is None and "org_sessions" in tables:
         sessions.append("SELECT id job,event_id event FROM org_sessions")
@@ -278,11 +303,11 @@ def _anchors(db, tables, key, ids):
             sessions.append(f"SELECT job,event FROM {table}")
     if sessions:
         source = " UNION ALL ".join(sessions)
-        parts.append(f"SELECT 'session:'||job,event,NULL FROM ({source})")
+        parts.append(f"SELECT 'session:'||job,event,NULL::bigint FROM ({source})")
         if {"org_research_tasks","org_research_scopes"}<=tables:
-            parts.append(f"""SELECT 'research:'||r.scope,s.event,NULL FROM ({source}) s
+            parts.append(f"""SELECT 'research:'||r.scope,s.event,NULL::bigint FROM ({source}) s
                 JOIN org_research_tasks r ON r.job=s.job
-                JOIN org_research_scopes a ON a.id=r.scope AND a.revision=r.revision AND a.open""")
+                JOIN org_research_scopes a ON a.id=r.scope AND a.revision=r.revision AND a.open=1""")
     # Owner decision replies confirm a specific work revision independently
     # of the report that originally raised the question.
     attachments = ["""SELECT d.id event,d.work_id work FROM org_events d
@@ -299,13 +324,13 @@ def _anchors(db, tables, key, ids):
     source = " UNION ALL ".join(attachments)
     if project is None:
         parts.append(f"SELECT 'work:'||work,event,work FROM ({source})")
-    ordinary = " WHERE u.project_id=:project" if project is not None else ""
+    ordinary = " WHERE u.project_id=%(project)s" if project is not None else ""
     if "org_briefs_workflow" in tables:
         # A joint brief can have two concurrent deliverables. Returned
         # drafts are no longer a submission even if an old update was pinned.
         parts.append(f"""SELECT 'project:'||b.project_id,m.event,m.work FROM ({source}) m
             JOIN org_briefs_workflow b ON m.work IN (b.engineering_work,b.marketing_work)
-            WHERE b.phase!='archived'"""+(" AND b.project_id=:project" if project is not None else ""))
+            WHERE b.phase!='archived'"""+(" AND b.project_id=%(project)s" if project is not None else ""))
         ordinary += (" AND " if ordinary else " WHERE ") + "NOT EXISTS (SELECT 1 FROM org_briefs_workflow b WHERE b.project_id=u.project_id)"
     if {"org_attachment_pins","org_project_updates"}<=tables:
         parts.append(f"""SELECT 'project:'||u.project_id,m.event,m.work FROM ({source}) m
@@ -314,11 +339,11 @@ def _anchors(db, tables, key, ids):
             JOIN org_project_updates u ON u.id=p.ref AND u.work_id=w.id{ordinary}""")
     if not parts:
         return []
-    where = "task=:ref" if key else """origin IN (SELECT value FROM json_each(:ref))
-                                       OR e.reply_to IN (SELECT value FROM json_each(:ref))"""
+    where = "task=%(ref)s" if key else """origin = ANY(%(ref)s::bigint[])
+                                       OR e.reply_to = ANY(%(ref)s::bigint[])"""
     return list(db.execute(f"""WITH anchors(task,origin,work) AS ({" UNION ALL ".join(parts)})
-        SELECT task,origin,work,e.reply_to FROM anchors a CROSS JOIN org_events e ON e.id=a.origin
-        WHERE {where}""",dict(ref=key or store.compact(list(ids)),project=project)))
+        SELECT task,origin,work,e.reply_to FROM anchors a JOIN org_events e ON e.id=a.origin
+        WHERE {where}""",dict(ref=key or list(ids),project=project)))
 
 
 def _adjacent(db, tables, ids, *, page=False):
@@ -326,7 +351,7 @@ def _adjacent(db, tables, ids, *, page=False):
     related = defaultdict(set)
     if not ids:
         return related
-    arg = dict(ids=store.compact(list(ids)))
+    arg = dict(ids=list(ids))
     sources = [("org_events",("id","reply_to")),("org_chat_answers",("message","report")),
                ("org_chat_routes",("question","event","answer","report")),
                ("org_decision_queue",("event_id","answer_id"))]
@@ -336,7 +361,7 @@ def _adjacent(db, tables, ids, *, page=False):
         # On chat pages the reverse direction comes from the anchor row
         # itself. Never scan the entire events table for replies to the page.
         fields = ("id",) if page and table=="org_events" else cols
-        match = " OR ".join(f"{col} IN (SELECT value FROM json_each(:ids))" for col in fields)
+        match = " OR ".join(f"{col} = ANY(%(ids)s::bigint[])" for col in fields)
         for row in db.execute(f"SELECT {','.join(cols)} FROM {table} WHERE {match}",arg):
             refs = set(row)-{None}
             for origin in refs & ids:
@@ -345,13 +370,16 @@ def _adjacent(db, tables, ids, *, page=False):
 
 
 def _records(db, now, actor, *, key=None, ids=None):
-    tables = _tables(db)
+    tables = _tables(db,{"org_task_threads","org_projects","org_coding","org_sessions","org_steers",
+        "org_decision_reviews","org_review_events","org_research_tasks","org_research_scopes",
+        "org_chat_update_work","org_attachment_pins","org_briefs_workflow","org_project_updates",
+        "org_events","org_chat_answers","org_chat_routes","org_decision_queue","org_held_events"})
     result = defaultdict(dict)
     if "org_task_threads" in tables:
-        where = "t.task=?" if key else "t.event IN (SELECT value FROM json_each(?))"
+        where = "t.task=%s" if key else "t.event = ANY(%s::bigint[])"
         for task,event in db.execute(f"""SELECT t.task,t.event FROM org_task_threads t
                 JOIN org_chat_log l ON l.event_id=t.event AND l.thread=t.thread
-                WHERE {where} ORDER BY t.created DESC,t.event DESC""",(key or store.compact(list(ids)),)):
+                WHERE {where} ORDER BY t.created DESC,t.event DESC""",(key or list(ids),)):
             result[event][task] = True
     if key and _task(key) in ("peer","case"):
         return result
@@ -370,19 +398,19 @@ def _records(db, now, actor, *, key=None, ids=None):
             unavailable = org_lineage.Inputs().filter(db,now,"work",works)
             unavailable.update(org_coordination.withheld(db,now,works))
         unavailable.update(r[0] for r in db.execute(
-            "SELECT id FROM org_simulated_work WHERE id IN (SELECT value FROM json_each(?))",
-            (store.compact(list(works)),)))
+            "SELECT id FROM org_simulated_work WHERE id = ANY(%s::bigint[])",
+            (list(works),)))
     # Some assignments are internal notifications. Only a genuine chat reply
     # is displayable in that case. Hidden chat sources cannot seed new links.
     visible = set(_messages(db,now,actor,origins))
     held = (" AND NOT EXISTS(SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)"
             if "org_held_events" in tables else "")
     notices = {r[0] for r in db.execute("""SELECT e.id FROM org_events e
-        WHERE e.id IN (SELECT value FROM json_each(?)) AND e.created_at BETWEEN 1 AND ?
+        WHERE e.id = ANY(%s::bigint[]) AND e.created_at BETWEEN 1 AND %s
         AND e.kind IN ('session','case','project')
         AND e.id NOT IN (SELECT id FROM org_simulated_events)
         AND NOT EXISTS(SELECT 1 FROM org_chat_log l WHERE l.event_id=e.id)"""+held,
-        (store.compact(list(origins)),now))}
+        (list(origins),now))}
     visible.update(notices-chat._held(db,now,notices))
     if ids is None:
         targets = _adjacent(db,tables,visible)
@@ -402,33 +430,48 @@ def _records(db, now, actor, *, key=None, ids=None):
     return result
 
 
+def _explicit_batches(db, actor, key, before, size):
+    if not db.table_exists("org_task_threads"):
+        return
+    while True:
+        bound = " AND t.event<%s" if before else ""
+        args = (key,before) if before else (key,)
+        if actor != "owner":
+            # _messages never exposes another member's direct thread,
+            # including to a coordinator. Keep every other visibility check.
+            bound += " AND (left(t.thread,3)<>'dm:' OR t.thread=%s)"
+            args += ("dm:"+actor,)
+        # Seek the exact current chat projection and exclude inferred events
+        # before fetching the candidate batch. The remaining visibility checks
+        # still run for every candidate in _messages below.
+        batch = [r[0] for r in db.execute("""SELECT t.event FROM org_task_threads t
+            CROSS JOIN LATERAL (SELECT 1 FROM org_chat_log l
+                WHERE l.event_id=t.event AND l.thread=t.thread AND l.inferred=0 LIMIT 1) l
+            WHERE t.task=%s"""+bound+" ORDER BY t.event DESC LIMIT %s",(*args,size))]
+        if not batch:
+            return
+        yield batch
+        if len(batch)<size:
+            return
+        before=batch[-1]
+
+
 def linked(db, now, actor, key, before=0):
     """Newest visible messages first. Zero means no earlier page."""
     explicit = _task(key) in ("peer","case")
     store.integer(before,0,_MAX,"before")
     if explicit:
-        rows = ()
-        if "org_task_threads" in _tables(db):
-            bound = " AND t.event<?" if before else ""
-            args = (key,before) if before else (key,)
-            if actor != "owner":
-                # _messages never exposes another member's direct thread,
-                # including to a coordinator. Keep every other visibility check.
-                bound += " AND (t.thread NOT GLOB 'dm:*' OR t.thread=?)"
-                args += ("dm:"+actor,)
-            rows = db.execute("""SELECT t.event FROM org_task_threads t
-                JOIN org_chat_log l ON l.event_id=t.event AND l.thread=t.thread
-                WHERE t.task=?"""+bound+" ORDER BY t.event DESC",args)
-        ids = (row[0] for row in rows)
+        batches = _explicit_batches(db,actor,key,before,PAGE+1)
     else:
         records = _records(db,now,actor,key=key)
         ids = iter(sorted((i for i in records if not before or i<before),reverse=True))
+        batches = iter(lambda:list(islice(ids,64)),[])
     items = []
     def page(before):
         from . import org_chat_sources
         org_chat_sources.annotate(db,now,actor,items,task=True)
         return dict(items=items,before=before)
-    while batch := list(islice(ids,64)):
+    for batch in batches:
         visible = _messages(db,now,actor,batch)
         for event in batch:
             if event in visible:

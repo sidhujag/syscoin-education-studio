@@ -40,7 +40,7 @@ class CalendarBridge(TestCase):
                             approver=f.agents["coordinator"])["enabled"])
         with store.database(self.path, write=True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(?,'email','agentmail','inbox','engineering@example.org','fixture',?)""", (self.actor,f.now))
+                VALUES(%s,'email','agentmail','inbox','engineering@example.org','fixture',%s)""", (self.actor,f.now))
 
         def stamp(offset):
             return dict(dateTime=datetime.fromtimestamp(f.now+offset, timezone.utc).isoformat())
@@ -234,7 +234,7 @@ class CalendarBridge(TestCase):
         self.watch()
         def replace_mailbox():
             with store.database(self.path, write=True) as db:
-                db.execute("UPDATE org_accounts SET handle='changed@example.org' WHERE member_id=?", (self.actor,))
+                db.execute("UPDATE org_accounts SET handle='changed@example.org' WHERE member_id=%s", (self.actor,))
         self.after = replace_mailbox
         self.assertEqual(self.poll(), {})
         self.assertEqual(self.offers(), [])
@@ -322,7 +322,7 @@ class CalendarBridge(TestCase):
         self.assertNotIn("meet.google.com", self.wire)
         def replace_inbox():
             with store.database(self.path, write=True) as db:
-                db.execute("UPDATE org_accounts SET account_id='other' WHERE member_id=?", (self.actor,))
+                db.execute("UPDATE org_accounts SET account_id='other' WHERE member_id=%s", (self.actor,))
         self.after = replace_inbox
         self.assertEqual(self.poll(), {})
         self.assertEqual(self.offers(), [])

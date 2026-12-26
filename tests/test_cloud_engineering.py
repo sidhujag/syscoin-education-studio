@@ -32,14 +32,14 @@ class HistoricalEngineering(PriorEngineering):
         self.job()
         safe = [{"channel":"review", "text":"Tested report, local copy only."}]
         with store.database(self.path, write=True) as db:
-            db.execute("UPDATE org_coding SET drafts=? WHERE id=1", (json.dumps(safe),))
+            db.execute("UPDATE org_coding SET drafts=%s WHERE id=1", (json.dumps(safe),))
         detail, = cloud_engineering.read(self.service, {"job":"1"})["jobs"]
         self.assertEqual(detail["drafts"], safe)
         self.assertFalse(detail["reviewable"])
         for text in ("private api_key = dummy-value-1234567890", "Bearer fake-test-token-1234567890",
                      "x" * 12001):
             with self.subTest(text=text[:20]), store.database(self.path, write=True) as db:
-                db.execute("UPDATE org_coding SET drafts=? WHERE id=1", (json.dumps([dict(channel="review",text=text)]),))
+                db.execute("UPDATE org_coding SET drafts=%s WHERE id=1", (json.dumps([dict(channel="review",text=text)]),))
             detail, = cloud_engineering.read(self.service, {"job":"1"})["jobs"]
             self.assertNotIn("drafts", detail)
             self.assertEqual(detail["receipt"]["head"], HEAD)
@@ -59,7 +59,7 @@ class HistoricalEngineering(PriorEngineering):
         self.job(state="failed")
         with store.database(self.path,write=True) as db:
             db.execute("""INSERT INTO org_improve_jobs(job_id, case_id, grant_revision, issue, created_at)
-                          VALUES(1,1,1,'prior improvement',?)""", (self.now,))
+                          VALUES(1,1,1,'prior improvement',%s)""", (self.now,))
             db.execute("UPDATE org_coding SET head='' WHERE id=1")
         with patch("studio.cloud_snapshot.REPO", REPO):
             active,=cloud_engineering.read(self.service)["jobs"]
@@ -68,7 +68,7 @@ class HistoricalEngineering(PriorEngineering):
             with store.database(self.path,write=True) as db:
                 db.execute("""INSERT INTO org_case_history(case_id,revision,operation,note,evidence,at,
                               lead_id,status,request_id,details)
-                              VALUES(1,1,'close_improvement','','{}',?,'engineering','unanswered','closed','{}')""",
+                              VALUES(1,1,'close_improvement','','{}',%s,'engineering','unanswered','closed','{}')""",
                            (self.now,))
             archive,=cloud_engineering.read(self.service)["jobs"]
             self.assertTrue(archive["closed"])

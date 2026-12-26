@@ -1,5 +1,6 @@
 """Withdrawals follow exact reviewed excerpts without revoking independent tools."""
 from unittest import TestCase
+from tests import archived_review_fixture
 
 from studio import cloud_voice, org_guides, org_knowledge, org_lineage, org_skills, org_reference_sources, org_store as store
 from tests import test_org_review_memory as reviews, test_org_skills as tools
@@ -10,7 +11,7 @@ GUIDE=dict(action="share",id=0,revision=0,source_note=0,title="Samples",summary=
 
 class GuideSources(TestCase):
     def setUp(self):
-        self.t=t=reviews.ReviewMemory()
+        self.t=t=archived_review_fixture.ArchivedReview()
         self.addCleanup(t.doCleanups)
         t.setUp()
         self.f=t.f
@@ -95,21 +96,25 @@ class GuideSources(TestCase):
         self.share(summary=reviews.FACT)
         inputs=org_lineage.Inputs()
         self.assertTrue(self.lookup("marketing",inputs=inputs))
-        def start(db):
-            job=self.t.tasks.launch(db,"marketing")
-            org_guides.remember(db,job,inputs.guides)
-            return job
+        # Explicit archived lookup pins and current copied-source dependency,
+        # not the retired hosted stage/finish writer.
         with store.database(self.f.path,write=True) as db:
-            copied=self.t.tasks.finish(db,start(db),reviews.NOTE)
-            clean=self.t.tasks.finish(db,start(db),"Separate evidence.")
-            pending=start(db)
-            self.assertTrue(copied and clean)
+            who=store.member(db,"marketing")
+            copied=store.remember(db,self.f.now,"marketing","personal",who,"note","Copied example",
+                                  reviews.NOTE,"Exact observed guide")
+            clean=store.remember(db,self.f.now,"marketing","personal",who,"note","Separate evidence",
+                                 "Separate evidence.","Independent note")
+            for note,body in ((copied,reviews.NOTE),(clean,"Separate evidence.")):
+                org_knowledge.depends_on(db,note,org_reference_sources.dependencies(db,inputs,body))
+            org_guides.remember(db,self.job,inputs.guides)
+            pending=dict(id=self.job,actor="marketing")
+            self.assertTrue(org_guides.session_current(db,pending,self.f.now))
         self.t.withdraw(self.note)
         self.f.restart()
-        with store.database(self.f.path,write=True) as db:
-            self.assertIsNone(self.t.tasks.finish(db,pending,reviews.FACT))
+        with store.database(self.f.path) as db:
+            self.assertFalse(org_guides.session_current(db,pending,self.f.now))
             for note,live in ((copied,False),(clean,True)):
-                self.assertEqual(db.execute("SELECT withdrawn_at IS NULL FROM org_notes WHERE id=?",
+                self.assertEqual(db.execute("SELECT withdrawn_at IS NULL FROM org_notes WHERE id=%s",
                                             (note,)).fetchone()[0],live)
 
     def test_current_guide_only_links_the_observed_excerpt_to_another_card(self):

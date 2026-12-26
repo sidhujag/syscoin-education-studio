@@ -4,19 +4,19 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from types import SimpleNamespace
 
-from studio import agent_peers, cloud, cloud_identity, org_role_briefs, pg_workspace
+from studio import agent_peers, cloud, cloud_identity, org_role_briefs
 from tests.peer_workspace import peer_workspace
+from tests.native_pg_fixture import reopen_workspace
 
 
 class RoleGuidanceCommit(TestCase):
     def exercise(self, postgres, revoked, *, late=False):
-        with peer_workspace(postgres=postgres) as w:
+        with peer_workspace() as w:
             if not postgres:
-                # Use the actual file-backed transaction for local mode.
-                path=w.root/"role-guidance.sqlite"
-                with w.db() as db:
-                    path.write_bytes(db.serialize())
-                w.workspace=w.service.swarm.db_path=path
+                previous=w.workspace
+                w.workspace=w.service.swarm.db_path=reopen_workspace(self,previous)
+                w.service.pool=w.workspace.pool
+                previous.pool.close()
             service=w.service
             target=w.members[0]
             # A normal current owner need not recently confirm this guidance.
@@ -30,14 +30,22 @@ class RoleGuidanceCommit(TestCase):
                 self.assertFalse(fresh)
                 return current if token=="owner" else viewer
 
+            late_change=None
             def commit(token,expected,pg,*,fresh=True):
+                nonlocal current
                 from psycopg.pq import TransactionStatus
-                self.assertTrue(postgres)
                 self.assertIs(service.pool.local.connection,pg)
                 self.assertFalse(pg.autocommit)
                 self.assertEqual(pg.info.transaction_status,TransactionStatus.INTRANS)
                 self.assertFalse(fresh)
                 checks.append(expected)
+                if late_change is not None:
+                    # The actual role row has been written and its inner
+                    # savepoint released; owner confirmation still precedes
+                    # the outer database commit. Revision publishes only
+                    # on outer commit, so read the exact staged role here.
+                    staged.append(pg.execute("SELECT revision,body FROM org_role_briefs WHERE actor=%s",(target,)).fetchone())
+                    current=late_change[0]
                 return token=="owner" and current==expected
 
             service.identity=SimpleNamespace(validate=validate,confirm_owner_commit=commit)
@@ -59,20 +67,14 @@ class RoleGuidanceCommit(TestCase):
             self.assertEqual(signed(),request["text"])
             prior=profile()
             request=dict(prior,text="Review the current examples.")
-            revision=w.workspace.revision() if postgres else w.workspace.read_bytes()
+            revision=w.workspace.revision()
             checks.clear()
             later=None if revoked else rotated
             staged=[]
             if late:
-                persist=pg_workspace._persist
-                def after_persist(pg,*args,**kwargs):
-                    nonlocal current
-                    checksum=persist(pg,*args,**kwargs)
-                    if checksum:
-                        staged.append(pg.execute("SELECT revision FROM studio_workspace WHERE id=1").fetchone()[0])
-                        current=later
-                    return checksum
-                changed=patch.object(pg_workspace,"_persist",side_effect=after_persist)
+                late_change=(later,)
+                denied=post(request)
+                late_change=None
             else:
                 save=org_role_briefs.save
                 def after_save(*args,**kwargs):
@@ -80,15 +82,17 @@ class RoleGuidanceCommit(TestCase):
                     result=save(*args,**kwargs)
                     current=later
                     return result
-                changed=patch.object(org_role_briefs,"save",side_effect=after_save)
-            with changed:
-                denied=post(request)
+                with patch.object(org_role_briefs,"save",side_effect=after_save):
+                    denied=post(request)
             self.assertEqual(denied.status_code,401)
-            self.assertEqual(w.workspace.revision() if postgres else w.workspace.read_bytes(),revision)
+            self.assertEqual(w.workspace.revision(),revision)
             if late:
-                self.assertEqual(staged,[revision+1])
+                self.assertEqual(staged,[(prior["revision"]+1,request["text"])])
                 self.assertEqual(checks,[owner])
-                w.workspace=service.swarm.db_path=pg_workspace.Workspace(service.pool,None)
+                previous=w.workspace
+                w.workspace=service.swarm.db_path=reopen_workspace(self,previous)
+                service.pool=w.workspace.pool
+                previous.pool.close()
             else:
                 self.assertEqual(checks,[])
             self.assertEqual(profile(),prior)
@@ -100,10 +104,10 @@ class RoleGuidanceCommit(TestCase):
             self.assertEqual(post(request).status_code,200)
             self.assertEqual(profile(),dict(request,revision=prior["revision"]+1))
             self.assertEqual(signed(),request["text"])
-            self.assertEqual(checks,[owner] if postgres else [])
+            self.assertEqual(checks,[owner])
 
-    def test_local_logout(self): self.exercise(False,True)
-    def test_local_rotation(self): self.exercise(False,False)
+    def test_cold_native_logout(self): self.exercise(False,True)
+    def test_cold_native_rotation(self): self.exercise(False,False)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable loopback PostgreSQL.")
     def test_postgres_logout(self): self.exercise(True,True)

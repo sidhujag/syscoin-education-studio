@@ -23,13 +23,13 @@ _STALE="This private record changed. Refresh before continuing."
 _MISMATCH="This private record has a different purpose."
 _SCHEMA="""CREATE TABLE IF NOT EXISTS org_private_records(
     actor TEXT NOT NULL REFERENCES org_members(id), slot TEXT NOT NULL,
-    revision INTEGER NOT NULL, kind TEXT NOT NULL, binding TEXT NOT NULL,
-    label BLOB NOT NULL, value BLOB NOT NULL, PRIMARY KEY(actor,slot)) WITHOUT ROWID"""
+    revision BIGINT NOT NULL, kind TEXT NOT NULL, binding TEXT NOT NULL,
+    label BYTEA NOT NULL, value BYTEA NOT NULL, PRIMARY KEY(actor,slot))"""
 # The empty ID is reserved for a fixed workspace check. It authenticates the
 # injected key even on a member's first write and never contains member data.
 _WORKSPACE=""
 _INDEX="""CREATE TABLE IF NOT EXISTS org_private_index(
-    actor TEXT PRIMARY KEY,seal BLOB NOT NULL) WITHOUT ROWID"""
+    actor TEXT PRIMARY KEY,seal BYTEA NOT NULL)"""
 
 
 def _binding(pair):
@@ -111,16 +111,18 @@ class Records:
             raise ValueError("Choose a current member.")
         store.member(db,actor)
         cipher=self._cipher(actor)
-        tables=db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'
-            AND name IN ('org_private_records','org_private_index')""").fetchone()[0]
+        tables=db.execute("""SELECT count(*) FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname=current_schema() AND c.relkind IN ('r','p')
+            AND c.relname IN ('org_private_records','org_private_index')""").fetchone()[0]
         if not tables:
             return cipher,{}
         if tables!=2:
             raise Unavailable(_LOCKED)
-        guards=dict(db.execute("SELECT actor,seal FROM org_private_index WHERE actor IN (?,?)",(_WORKSPACE,actor)))
+        guards=dict(db.execute("SELECT actor,seal FROM org_private_index WHERE actor IN (%s,%s)",(_WORKSPACE,actor)))
         self._open(self._workspace_cipher,guards.get(_WORKSPACE),b"workspace")
         rows={r["slot"]:r for r in db.execute(
-            "SELECT * FROM org_private_records WHERE actor=? ORDER BY slot",(actor,))}
+            'SELECT * FROM org_private_records WHERE actor=%s ORDER BY slot COLLATE "C"',(actor,))}
         if rows or actor in guards:
             self._open(cipher,guards.get(actor),self._index(actor,rows))
         return cipher,rows
@@ -144,8 +146,12 @@ class Records:
             raise ValueError(_MISMATCH)
 
     def _save(self,db,actor,slot,revision,kind,binding,label,value,*,notes_only=False):
-        if not db.in_transaction:
+        if not db.in_transaction or not db.write:
             raise RuntimeError("Use a Studio write transaction.")
+        # Current trusted writers use the coarse Workspace authority fence.
+        # If a scoped caller is admitted, serialize this authenticated index
+        # from first schema creation through the existing exact revision CAS.
+        db.lock_scope("private-records")
         cipher,old,rows=self._get(db,actor,slot,revision,put=kind!="forgotten")
         # A note turn may create a new slot or change a live note. Only the
         # trusted store can repurpose a tombstone or remove a service binding.
@@ -161,22 +167,21 @@ class Records:
         header=(*header,sealed)
         aad=store.compact(header).encode()
         fields=self._seal(cipher,label.encode(),aad+b":label"),self._seal(cipher,value,aad+b":value")
-        db.execute("SAVEPOINT private_record")
-        try:
-            if not rows:
+        with db.transaction():
+            if not rows and not db.table_exists("org_private_records"):
+                # A truly absent pair may be initialized once. A present
+                # empty/damaged guard never enters here: _rows rejects it.
                 db.execute(_SCHEMA)
                 db.execute(_INDEX)
-                db.execute("INSERT OR IGNORE INTO org_private_index VALUES(?,?)",
+                db.execute("INSERT INTO org_private_index VALUES(%s,%s) ON CONFLICT(actor) DO NOTHING",
                            (_WORKSPACE,self._seal(self._workspace_cipher,b"",b"workspace")))
             rows[slot]=(*header,*fields)
-            db.execute("INSERT OR REPLACE INTO org_private_records VALUES(?,?,?,?,?,?,?)",rows[slot])
-            db.execute("INSERT OR REPLACE INTO org_private_index VALUES(?,?)",
+            db.execute("""INSERT INTO org_private_records VALUES(%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT(actor,slot) DO UPDATE SET revision=excluded.revision,kind=excluded.kind,
+                binding=excluded.binding,label=excluded.label,value=excluded.value""",rows[slot])
+            db.execute("""INSERT INTO org_private_index VALUES(%s,%s)
+                ON CONFLICT(actor) DO UPDATE SET seal=excluded.seal""",
                        (actor,self._seal(cipher,b"",self._index(actor,rows))))
-        except Exception:
-            db.execute("ROLLBACK TO private_record")
-            raise
-        finally:
-            db.execute("RELEASE private_record")
         result=dict(slot=slot,revision=revision+1)
         if kind!="forgotten":
             result.update(kind=kind,label=label)

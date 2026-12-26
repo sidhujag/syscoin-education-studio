@@ -1,6 +1,5 @@
 """Exact current signed card offers from a single inbox read snapshot."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_arrival_mail as mail, org_peer_access as access, org_store as store
@@ -8,8 +7,8 @@ from tests import test_agent_chat as chat
 
 
 class InboxCardScope(TestCase):
-    def _scenario(self, hosted=False):
-        f = chat.PostgresChannels() if hosted else chat.Channels()
+    def _scenario(self):
+        f = chat.Channels()
         self.addCleanup(f.doCleanups)
         f.setUp()
         actor = f.ids["Bob"]
@@ -91,18 +90,14 @@ class InboxCardScope(TestCase):
         self.assertEqual(f.ada.chat.card(result["event"])["data"], card["data"])
         self.assertRaises(ValueError, f.dan.chat.card, result["event"])
         with f.team.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_arrival_mail WHERE event=?",
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrival_mail WHERE event=%s",
                                        (result["event"],)).fetchone()[0], 1)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_app_cards WHERE event=?",
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_cards WHERE event=%s",
                                        (result["event"],)).fetchone()[0], 1)
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
     def test_signed_inbox_current_scope_and_exact_card_receipt(self):
         self._scenario()
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_signed_inbox_current_scope_and_exact_card_receipt_postgres(self):
-        self._scenario(hosted=True)
 
     def test_reject_foreign_read_only_and_wrong_transaction_scope(self):
         f = chat.Channels()
@@ -110,7 +105,7 @@ class InboxCardScope(TestCase):
         f.setUp()
         actor, now = f.ids["Bob"], f.team.now
         with f.team.db() as db:
-            applicant = db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'", (actor,)).fetchone()
+            applicant = db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'", (actor,)).fetchone()
             scope = access.Scope(db, now, actor)
             expected = mail._card_audience(db, now, applicant, None)
             self.assertTrue(expected)

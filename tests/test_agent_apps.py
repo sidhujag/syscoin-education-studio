@@ -30,7 +30,7 @@ class Delivery(TestCase):
     def signed(self, request):
         with self.f.db() as db:
             fields, ref, signer = org_arrivals._verified(db, request)
-            seat = db.execute("SELECT * FROM org_arrivals WHERE reference=?", (fields["reference"],)).fetchone()
+            seat = db.execute("SELECT * FROM org_arrivals WHERE reference=%s", (fields["reference"],)).fetchone()
         self.assertEqual(fields["action"], "apps")
         self.assertEqual((fields["public_key"], fields["identity"]), (seat["public_key"], seat["identity"]))
         self.sent.append(fields["data"])
@@ -158,6 +158,9 @@ class Delivery(TestCase):
         with patch.object(agent_stream, "request", side_effect=lambda origin, msg: self.f.send(msg)) as send:
             agent_arrival.join(agent, token, fixture.PROFILE, original)
             with self.f.db() as db:
+                # This protocol-only fixture contains the original synthetic
+                # seat. A separate active seat is required for this signer.
+                db.execute("INSERT INTO org_members VALUES('second',1)")
                 db.execute("UPDATE org_arrivals SET state='placed', member='second' WHERE state='submitted'")
             agent_arrival.call(agent, "status", {}, original)
             client = agent_apps.Client(agent, original)
@@ -207,19 +210,21 @@ class SignedApps(TestCase):
 
     def setUp(self):
         from studio import org_apps
+        from tests.native_pg_fixture import native_workspace
         for path in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.Popen"):
             self.enterContext(patch(path, side_effect=AssertionError("Offline only")))
         self.enterContext(patch.object(agent_models, "complete", side_effect=AssertionError("No inference")))
         self.home = Path(self.enterContext(TemporaryDirectory()))
-        self.path = self.home / "workspace"
-        self.path.write_bytes(org_founder.initial(None))
+        self.path = self.enterContext(native_workspace("independent"))
         self.agent = Agent.create(self.home / "agent", "Tala")
         self.agent.remember("Personal notebook only.")
         self.access = "agent:" + agent_arrival.public_key(self.agent)
         self.config = self.home / "apps.json"
         self.install()
-        self.service = SimpleNamespace(swarm=SimpleNamespace(db_path=self.path, model_provider="local"),
-                                       config=SimpleNamespace(deployment="offline"), apps=org_apps.Hub(str(self.config)))
+        hub=org_apps.Hub(str(self.config))
+        self.service = SimpleNamespace(pool=self.path.pool,
+                                       swarm=SimpleNamespace(db_path=self.path, model_provider="local", org_apps=hub),
+                                       config=SimpleNamespace(deployment="offline"), apps=hub)
         self.sent, self.calls = [], []
         now = int(time.time())
         with org_store.database(self.path, write=True) as db:

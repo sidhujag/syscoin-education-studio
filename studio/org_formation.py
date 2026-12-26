@@ -9,7 +9,7 @@ from . import model, org_arrivals, org_grants, org_roster as roster, org_store a
 from .client_roster import placement_schema as _schema
 
 
-_MAX_ACTIVE = 100
+PLACEMENT_BATCH = 40
 _PROFILE = ("name", "role", "region", "qualifications", "introduction")
 _RANK = re.compile(r"\b(?:(?:team )?(?:lead(?:er)?|manager)|director|coordinator|staff|supervisor|head)\b", re.I)
 
@@ -92,13 +92,13 @@ def _snapshot(db, batch, now, reorganize, *, bounded=False):
     founder = active.get(founder_id)
     if not founder or (founder["parent_id"], founder["sector"], founder["rank"]) != (None, "studio", "coordinator"):
         raise store.Conflict("The founder changed. Review the roster.")
-    paths = {key:[m["id"] for m in roster._lineage(db, key)] for key in active}
-    installed = db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrivals'").fetchone()
+    paths = {key:[m["id"] for m in roster._lineage(db, key, members=active)] for key in active}
+    installed = db.table_exists("org_arrivals")
     rows = []
     if installed and (batch or not reorganize):
         rows = list(db.execute("""SELECT id,sponsor,identity,public_key,name,role,region,
             qualifications,introduction,member FROM org_arrivals
-            WHERE batch=? AND state='submitted' ORDER BY id""", (batch,)))
+            WHERE batch=%s AND state='submitted' ORDER BY id""", (batch,)))
     if not rows and not reorganize:
         raise store.Conflict("No submitted applications remain in this batch.")
     sponsors = [r["sponsor"] for r in rows if r["sponsor"]]
@@ -129,14 +129,6 @@ def _snapshot(db, batch, now, reorganize, *, bounded=False):
     if planned:
         basis.append(planned)
     stamp = sha256(store.compact(basis).encode()).digest()
-    remaining = 0
-    if bounded and not formation:
-        # A current chart counts toward the review size. Pending applications
-        # outside this chronological window stay submitted, never declined.
-        # At capacity the founder can still review a pending application.
-        limit = max(1, _MAX_ACTIVE - len(active))
-        remaining = max(0, len(rows) - limit)
-        rows = rows[:limit]
     def ref(kind, key):
         return kind + sha256(stamp + str(key).encode()).hexdigest()[:12]
 
@@ -181,10 +173,9 @@ def _snapshot(db, batch, now, reorganize, *, bounded=False):
     departments.update(d["name"] for d in planned)
     rules = dict(sectors=["studio", *sorted(departments, key=roster._name_key)],
                  max_reports=roster.MAX_REPORTS, max_depth=roster.MAX_DEPTH,
-                 max_active=_MAX_ACTIVE, available_places=_MAX_ACTIVE-(1 if formation else len(active)),
                  text_only=sorted(text_only))
     if bounded and not formation:
-        rules.update(partial=True, remaining_applications=remaining)
+        rules.update(partial=True, remaining_applications=0)
     if planned:
         rules["planned_departments"] = planned
     if any("method_use" in item for item in facts.values()):
@@ -217,9 +208,11 @@ def _validate(db, offer, now, plan):
     choices = {r["application"]:r for r in plan["placements"]}
     if len(plan["placements"]) != len(choices) or not choices.keys() <= expected:
         raise ValueError("Decide on each application at most once.")
+    if rules.get("partial") and len(choices)>PLACEMENT_BATCH:
+        raise ValueError("Choose a bounded set of placements.")
     if partial:
-        if offer.arrivals and not choices.keys() & offer.arrivals.keys():
-            raise ValueError("Decide at least one reviewed pending applicant.")
+        if offer.arrivals and not choices:
+            raise ValueError("Choose at least one reviewed placement.")
         # Omitted current members keep their exact original positions.
         # Feed those unchanged positions into the same full graph validator:
         # a move cannot strand existing reports or revive old permissions.
@@ -245,8 +238,6 @@ def _validate(db, offer, now, plan):
     # count existing reports, sector leads and depth before adding anyone.
     fixed = {k:v for k,v in offer.members.items() if k == "founder" or
              not (offer.packet["formation"] or offer.packet["reorganize"])}
-    if len(fixed) + len(assignments) > _MAX_ACTIVE:
-        raise ValueError("Defer applicants to keep the roster within its limit.")
     paths = {k:offer.paths[v] for k,v in fixed.items()}
     placed = {k:offer.active[v] for k,v in fixed.items()}
     reports = Counter(row["parent_id"] for row in placed.values())
@@ -286,7 +277,7 @@ def _validate(db, offer, now, plan):
     if org_grants.installed(db):
         proposed = {offer.members[k]:p for k,p in paths.items() if k in offer.members}
         for member, pinned in db.execute("""SELECT m.member,m.path FROM org_grant_members m
-                JOIN org_grants g ON g.id=m.grant_id WHERE g.status='active' AND g.expires_at>?""", (now,)):
+                JOIN org_grants g ON g.id=m.grant_id WHERE g.status='active' AND g.expires_at>%s""", (now,)):
             if (member in proposed and proposed[member] != offer.paths[member]
                     and store.compact(proposed[member]) == pinned):
                 raise store.Conflict("Review the previous target permission before restoring that reporting line.")
@@ -302,14 +293,14 @@ def _join(db, now, profile, row, parent):
     name = roster._label(profile["name"], "name", 60)
     key = roster._name_key(name)
     if key in ("", "owner", "studio") or db.execute(
-            "SELECT 1 FROM org_reserved_names WHERE name_key=?", (key,)).fetchone():
+            "SELECT 1 FROM org_reserved_names WHERE name_key=%s", (key,)).fetchone():
         name = ""
     alias = roster._identity(db, name)
     ident = "member-" + uuid4().hex
     region = roster._label(profile["region"], "audience focus", 80)
     db.execute(roster._INSERT, (ident, parent, row["sector"], row["rank"], alias, row["role"], region,
                                 "", "", now))
-    db.execute("INSERT INTO org_minds(id) VALUES(?)", (ident,))
+    db.execute("INSERT INTO org_minds(id) VALUES(%s)", (ident,))
     return ident
 
 
@@ -325,8 +316,8 @@ def _write(db, offer, now, placements):
         if retired:
             from . import org_portraits
             org_portraits.preserve(db)
-        db.executemany("""UPDATE org_members SET active=0,retired_at=?,reason='Not placed during formation.'
-            WHERE id=? AND active=1""", ((now, actor) for actor in retired))
+        db.executemany("""UPDATE org_members SET active=0,retired_at=%s,reason='Not placed during formation.'
+            WHERE id=%s AND active=1""", ((now, actor) for actor in retired))
     # Release only displaced top-level seats before a swap. No history,
     # account, permission, review or funding data moves with a seat.
     for item in accepted:
@@ -334,7 +325,7 @@ def _write(db, offer, now, placements):
         old = offer.active.get(actor)
         if (old and old["parent_id"] == founder_id and old["sector"] != "studio"
                 and (item["sector"] != old["sector"] or item["manager"] != "founder")):
-            db.execute("UPDATE org_members SET sector='studio' WHERE id=?", (actor,))
+            db.execute("UPDATE org_members SET sector='studio' WHERE id=%s", (actor,))
     targets = {}
     for item in accepted:
         key = item["application"]
@@ -343,8 +334,8 @@ def _write(db, offer, now, placements):
         if key not in members:
             members[key] = _join(db, now, offer.arrivals[key], item, parent)
         elif values != _position(offer.active[members[key]]):
-            db.execute("""UPDATE org_members SET parent_id=?,sector=?,rank=?,role=?
-                        WHERE id=? AND active=1""", (*values, members[key]))
+            db.execute("""UPDATE org_members SET parent_id=%s,sector=%s,rank=%s,role=%s
+                        WHERE id=%s AND active=1""", (*values, members[key]))
         targets[members[key]] = values
     joined = []
     decided = {p["application"] for p in placements}
@@ -354,19 +345,20 @@ def _write(db, offer, now, placements):
         if key not in decided:
             continue  # explicitly unreviewed in a partial placement
         actor = members[key] if key in kept else ""
-        if not db.execute("""UPDATE org_arrivals SET state=?,member=?,placed=?
-            WHERE id=? AND state='submitted' AND member=''""",
+        if not db.execute("""UPDATE org_arrivals SET state=%s,member=%s,placed=%s
+            WHERE id=%s AND state='submitted' AND member=''""",
             ("placed" if actor else "declined", actor, now if actor else 0, row["id"])).rowcount:
             raise store.Conflict("The submitted application changed.")
         if actor:
             joined.append(dict(application=key, member=actor))
-    final = {r["id"]:_position(r) for r in db.execute("""SELECT id,parent_id,sector,rank,role
+    current_members = {r["id"]:r for r in db.execute("""SELECT id,parent_id,sector,rank,role
         FROM org_members WHERE active=1""")}
+    final = {key:_position(row) for key,row in current_members.items()}
     original = {k:_position(v) for k,v in offer.active.items() if k not in retired}
     if final != original | targets:
         raise store.Conflict("The active roster changed.")
     changed = [k for k in original if final[k] != original[k] or
-               [r["id"] for r in roster._lineage(db, k)] != offer.paths[k]]
+               [r["id"] for r in roster._lineage(db, k, members=current_members)] != offer.paths[k]]
     db.execute("UPDATE org_control SET version=version+1 WHERE id=1")
     return dict(formation=offer.packet["formation"], placed=len(joined), declined=len(decided.intersection(offer.arrivals))-len(joined),
                 active=len(final), members=joined, retired=retired, changed=changed)

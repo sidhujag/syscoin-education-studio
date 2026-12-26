@@ -4,6 +4,7 @@ from unittest import TestCase
 from studio import org_chat, org_chat_cleanup as cleanup
 from studio import org_store as store
 from tests import historical_workspace_fixture as scripted
+from tests.native_signed_checks import unvalidated_fks
 
 
 class InboxNoise(TestCase):
@@ -11,7 +12,7 @@ class InboxNoise(TestCase):
         self.f=f=scripted.History()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        f.update("UPDATE org_control SET started_at=?",f.now)
+        f.update("UPDATE org_control SET started_at=%s",f.now)
         self.title="Studio inbox readiness and member choice"
         self.body="Ask each report if they want an individual inbox."
 
@@ -19,7 +20,7 @@ class InboxNoise(TestCase):
         f=self.f
         for delta,title in ((-15,"Friday inbox coverage"),(1,self.title)):
             db.execute("""INSERT INTO org_agenda(member_id,title,due_at,repeat_minutes)
-                VALUES('coordinator',?,?,1440)""",(title,f.now+delta+5400))
+                VALUES('coordinator',%s,%s,1440)""",(title,f.now+delta+5400))
         def poll(actor):
             group=org_chat.change(db,f.now+1,dict(action="create_group",title=self.title,
                             members=["community","engineering"]),actor=actor)["group_id"]
@@ -56,20 +57,20 @@ class InboxNoise(TestCase):
             self.assertEqual(before,after)
             self.assertEqual(len(org_chat.history(db,f.now+5,"group:"+str(group))["items"]),1)
             self.assertEqual(len(org_chat.history(db,f.now+5,"group:"+str(other))["items"]),1)
-            self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=?",(keep,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=%s",(keep,)).fetchone()[0],1)
 
     def test_saved_historical_trash_restores_its_exact_records_without_waking_work(self):
         f=self.f
         with store.database(f.path,write=True) as db:
             group,other,parent,child,keep=self.seed(db)
-            row=dict(db.execute("SELECT * FROM org_agenda WHERE title=?",(self.title,)).fetchone())
+            row=dict(db.execute("SELECT * FROM org_agenda WHERE title=%s",(self.title,)).fetchone())
             who=store.member(db,"coordinator")
             note=store.remember(db,f.now+1,"coordinator","personal",who,"lesson","Old reflection",self.body,"Personal reflection")
             db.execute("UPDATE org_minds SET focus='' WHERE id='coordinator'")
-            db.execute("UPDATE org_notes SET withdrawn_at=? WHERE id=?",(f.now+4,note))
-            db.execute("DELETE FROM org_agenda WHERE id=?",(row["id"],))
-            db.execute("UPDATE org_minds SET next_at=?",(f.now+store.DAY,))
-            event=db.execute("SELECT event_id FROM org_chat_log WHERE thread=?",("group:"+str(group),)).fetchone()[0]
+            db.execute("UPDATE org_notes SET withdrawn_at=%s WHERE id=%s",(f.now+4,note))
+            db.execute("DELETE FROM org_agenda WHERE id=%s",(row["id"],))
+            db.execute("UPDATE org_minds SET next_at=%s",(f.now+store.DAY,))
+            event=db.execute("SELECT event_id FROM org_chat_log WHERE thread=%s",("group:"+str(group),)).fetchone()[0]
             # Explicit historical fixture for records from the old release;
             # the current API cannot create this batch from live content.
             cleanup._trash(db,f.now+4,"historical",[group],[event,parent,child],dict(
@@ -88,9 +89,9 @@ class InboxNoise(TestCase):
             self.assertEqual(len(org_chat.history(db,f.now+7,"group:"+str(group))["items"]),1)
             self.assertEqual(len(org_chat.history(db,f.now+7,"group:"+str(other))["items"]),1)
             self.assertEqual(db.execute("SELECT count(*) FROM org_agenda").fetchone()[0],2)
-            self.assertEqual(dict(db.execute("SELECT * FROM org_agenda WHERE id=?",(row["id"],)).fetchone()),row)
+            self.assertEqual(dict(db.execute("SELECT * FROM org_agenda WHERE id=%s",(row["id"],)).fetchone()),row)
             self.assertEqual(store.member(db,"coordinator")["focus"],self.title)
-            self.assertIsNone(db.execute("SELECT withdrawn_at FROM org_notes WHERE id=?",(note,)).fetchone()[0])
+            self.assertIsNone(db.execute("SELECT withdrawn_at FROM org_notes WHERE id=%s",(note,)).fetchone()[0])
             self.assertEqual(before,[tuple(r) for r in db.execute("SELECT id,next_at FROM org_minds ORDER BY id")])
-            self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=?",(parent,)).fetchone()[0],0)
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+            self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=%s",(parent,)).fetchone()[0],0)
+            self.assertFalse(unvalidated_fks(db))

@@ -14,7 +14,8 @@ from studio import agent_arrival as wire, agent_email_invite as client, org_arri
 from studio import org_email_invites as invites, org_formation, org_store as store
 from studio.agent import Agent
 from tests.test_agent_arrival import PROFILE
-from tests import seeded_roster
+from tests.native_pg_fixture import native_workspace
+from tests.native_signed_checks import stored_text
 
 
 BATCH = "assembly"
@@ -26,9 +27,9 @@ class EmailInvitations(TestCase):
         for method in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(method, side_effect=AssertionError("Offline")))
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.path = self.root / "workspace"
         self.agent = Agent.create(self.root / "personal", "Tala")
         self.now, self.key = 1800000000, token_bytes(32)
+        self.path=self.enterContext(native_workspace("demo",now=self.now))
         self.opts = dict(batch=BATCH, key=self.key)
 
     def issue(self, address=ADDRESS):
@@ -71,7 +72,6 @@ class EmailInvitations(TestCase):
             return db.execute("SELECT count(*) FROM org_arrivals").fetchone()[0]
 
     def test_cold_join_placement_and_signed_status(self):
-        seeded_roster.init(self.path, self.now)
         token = self.first()
         self.assertEqual(self.status()["masked"], "t•••@b•••.org")
         with self.assertRaises(ValueError):
@@ -105,7 +105,6 @@ class EmailInvitations(TestCase):
 
     def test_existing_sdk_worker_uses_same_two_step_email_proof(self):
         from studio import sdk
-        seeded_roster.init(self.path,self.now)
         path=self.root/"sdk"
         worker=sdk.Client.create(path,self.send)
         first=self.first()
@@ -205,7 +204,7 @@ class EmailInvitations(TestCase):
                         dict(packet, serial=7), dict(packet, public_key="0" * 64)):
             with self.assertRaises(ValueError):
                 self.send(request)
-        with store.database(self.root / "other-workspace", write=True) as db:
+        with native_workspace("demo",now=self.now) as other, store.database(other,write=True) as db:
             invites.install(db)
             with self.assertRaises(ValueError):
                 invites.exchange(db, self.now, packet, **self.opts)
@@ -380,7 +379,7 @@ class EmailInvitations(TestCase):
     def test_private_codes_are_absent_from_stores_views_and_cli_output(self):
         self.issue()
         with store.database(self.path) as db:
-            before = "\n".join(db.iterdump())
+            before = stored_text(db)
         first = self.deliver("invitation")
         out, err = StringIO(), StringIO()
         options = ["--db", str(self.agent.path), "--studio", "https://studio.example.org", "request"]
@@ -390,12 +389,12 @@ class EmailInvitations(TestCase):
             with self.assertRaises(SystemExit):
                 client.main(options + [first.token])
         with store.database(self.path) as db:
-            pending = "\n".join(db.iterdump())
+            pending = stored_text(db)
         proof = self.deliver("proof")
         self.assertIn(proof.fingerprint, out.getvalue())
         wire.join(self.agent, proof.token, PROFILE, self.send)
         with store.database(self.path) as db:
-            after = "\n".join(db.iterdump())
+            after = stored_text(db)
             self.assertFalse(db.execute("SELECT 1 FROM org_email_deliveries WHERE length(sealed)>0").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_email_invites WHERE length(address)>0").fetchone())
         self.agent.export(self.root / "archive")
@@ -441,12 +440,12 @@ class EmailInvitations(TestCase):
 
 
     def test_both_prompts_after_restarting_encrypted_operator_and_private_provider(self):
-        # Production slot encryption, with SQLite implementing the two block tables offline.
+        # Production slot encryption against a disposable PostgreSQL block store.
         from contextlib import nullcontext
         from studio import agent_cloud
-        from tests.independent_fixtures import _Fixture
+        from tests.native_pg_fixture import native_pool
 
-        personal = _Fixture(self.root)
+        personal = native_pool(self)
         root = token_bytes(32)
         secret = "synthetic-" + token_bytes(20).hex()
         fleet = agent_cloud.Fleet(personal, root)
@@ -486,7 +485,12 @@ class EmailInvitations(TestCase):
         with recovered.store() as db:
             signer = wire._link(db)["signer"]
         recovered.export(self.root / "transfer")
-        for blob in (self.path.read_bytes(), personal.personal.read_bytes(), (self.root / "transfer").read_bytes(),
+        with store.database(self.path) as db:
+            remote=stored_text(db).encode()
+        with personal.connection() as pg:
+            encrypted=b"".join(bytes(row[0]) for row in pg.execute("SELECT payload FROM agent_snapshot_blocks"))
+        self.assertTrue(encrypted)
+        for blob in (remote, encrypted, (self.root / "transfer").read_bytes(),
                      "\n".join(sent).encode(), json.dumps(recovered.inspect()).encode()):
             for private in (signer, root, secret.encode()):
                 self.assertFalse(private in blob or private.hex().encode() in blob)

@@ -50,7 +50,7 @@ def history(db, now, actor, lookup, *, exclude=0, intent=None, vector=None, chec
         page.update(org_agent_library.history(db, now, actor, args["query"], limit=min(6, args["limit"]),
                                               vector=vector, intent=intent, checking=checking))
     if exclude:
-        page["question_at"] = db.execute("SELECT created_at FROM org_events WHERE id=?", (exclude,)).fetchone()[0]
+        page["question_at"] = db.execute("SELECT created_at FROM org_events WHERE id=%s", (exclude,)).fetchone()[0]
     return _fit(page)
 
 
@@ -124,22 +124,26 @@ def read(db, now, who, applicant, msg, lookup, *, intent=None, vector=None, chec
     return dict(page=page, check=digest([msg["source"], lookup, page]))
 
 
+def install(db):
+    """Install exact signed shared source-reference links."""
+    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_references(
+        report BIGINT REFERENCES org_events(id) ON DELETE CASCADE,
+        message BIGINT NOT NULL, PRIMARY KEY(report,message))""")
+
+
 def _references(db, sent, lines):
     """Persist exact quoted provenance, never infer a claim from words."""
     sources={line["id"] for line in lines if line.get("quoted")}
     if not sources:
         return
-    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_references(
-        report INTEGER REFERENCES org_events(id) ON DELETE CASCADE,
-        message INTEGER NOT NULL, PRIMARY KEY(report,message)) WITHOUT ROWID""")
     sources.update(r[0] for r in db.execute("""SELECT message FROM org_chat_answers
-        WHERE report IN (SELECT value FROM json_each(:ids))
+        WHERE report IN (SELECT value::bigint FROM jsonb_array_elements_text(%(ids)s::jsonb))
         UNION ALL SELECT message FROM org_arrival_references
-        WHERE report IN (SELECT value FROM json_each(:ids))""", dict(ids=store.compact(sorted(sources)))))
+        WHERE report IN (SELECT value::bigint FROM jsonb_array_elements_text(%(ids)s::jsonb))""", dict(ids=store.compact(sorted(sources)))))
     if len(sources)>48:
         org_personal.isolate(db,sent,{})
         return
-    db.executemany("INSERT INTO org_arrival_references VALUES(?,?)",
+    db.executemany("INSERT INTO org_arrival_references VALUES(%s,%s)",
                    ((sent,source) for source in sorted(sources)))
 
 
@@ -200,5 +204,5 @@ def isolate(db, who, msg, lookup, page, sent, *, prior=(), now=None):
     jobs = {job for _, _, job in watch}
     entries = [e["id"] for e in page.get("events", ())]
     jobs.update(r[0] for r in db.execute("""SELECT job FROM org_project_sources
-        WHERE part='body' AND entry IN (SELECT value FROM json_each(?))""", (store.compact(entries),)))
+        WHERE part='body' AND entry IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""", (store.compact(entries),)))
     org_review_links.bind(db, sent, jobs)

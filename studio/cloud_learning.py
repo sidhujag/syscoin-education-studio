@@ -7,7 +7,7 @@ from hashlib import sha256
 import json
 import re
 
-from . import org_grants, org_learning, org_public, org_store as store
+from . import org_grants, org_learning, org_store as store
 
 
 def _digest(data):
@@ -55,7 +55,7 @@ def _approval_scope(db,now,*,deployment=""):
     roster=[dict(r,simulated=bool(r["simulated"])) for r in db.execute("""
         SELECT id,name,role,rank,parent_id AS manager_id,
                EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id) AS simulated
-        FROM org_members m WHERE active ORDER BY id""")]
+        FROM org_members m WHERE active=1 ORDER BY id""")]
     offers=_targets(db,now)
     changes=(list(map(tuple,db.execute("SELECT id,revision FROM org_grants ORDER BY id")))
              if org_grants.installed(db) else [])
@@ -73,7 +73,6 @@ def _approval_scope(db,now,*,deployment=""):
 
 
 def _permissions(db,now,targets):
-    from . import org_initiative
     grants=org_grants.view(db,now)
     by_id={g["id"]:g for g in grants}
     for g in grants:
@@ -85,7 +84,6 @@ def _permissions(db,now,targets):
         g["available"]=any(t["action"]==g["action"] and t["target"]==g["target"]
             and t["minimum_micros"]<=g["max_micros"]
             and ("operator" not in t or t["operator"] in g["members"]) for t in targets)
-    org_initiative.annotate(db,grants,now)
     return grants
 
 
@@ -106,16 +104,6 @@ def _outcomes(db,now,studies):
             contributions=_count(earned,"verified contribution")
             allocations=_count(len(score["allocations"]),"active priority allocation")
             yield dict(title="Shared tools",source="Studio",status="verified",detail=f"{contributions} · {allocations}")
-    for provider in org_public.PROVIDERS:
-        a=org_public.account(db,provider)
-        if not a or a["state"]=="disconnected":
-            continue
-        counts=org_public.outcomes(db,now,a)
-        if counts["questions"] or counts["accepted"] or counts["uncertain"]:
-            yield dict(title=f"Project account · {org_public.target(a)}",source=provider,status="observed",
-                detail=f"Last 30 days · Questions {counts['questions']} · Requester confirmations "
-                       f"{counts['requester_confirmed']} · Accepted posts {counts['accepted']} · "
-                       f"Unconfirmed posts {counts['uncertain']}")
 
 
 def _grant(db,now,data,*,deployment=""):
@@ -140,13 +128,7 @@ def _grant(db,now,data,*,deployment=""):
 
 def suspend(db,now,action,key,revision):
     """A missing integration must never prevent suspension of an old permission."""
-    receipt=org_grants.manage(db,now,dict(action=action,id=key,revision=revision),[])
-    from . import org_initiative, org_coding
-    if org_initiative.installed(db):
-        for job, in db.execute("SELECT job FROM org_patch_proposals WHERE grant_id=? AND job IS NOT NULL",
-                               (receipt["id"],)):
-            org_coding.expire(db,now,only=job)
-    return receipt
+    return org_grants.manage(db,now,dict(action=action,id=key,revision=revision),[])
 
 
 def _apply(db,now,data,*,deployment=""):
@@ -160,9 +142,6 @@ def _apply(db,now,data,*,deployment=""):
     if action=="service_review":
         from . import org_service_receipts
         return org_service_receipts.record(db,now,data)
-    if action in ("mail_contact","mail_withdraw","mail_cancel"):
-        from . import org_correspondence
-        return org_correspondence.edit(db,now,data)
     if action=="grant":
         return _grant(db,now,data,deployment=deployment)
     if action in ("pause","revoke") and set(data)=={"action","id","revision"}:
@@ -180,20 +159,20 @@ def decide(db,now,data,*,deployment=""):
             or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}",request)):
         raise ValueError("Use a stable request ID.")
     digest=_digest(["learning_action",data])
-    old=db.execute("SELECT * FROM org_receipts WHERE request_id=?",(request,)).fetchone()
+    old=db.execute("SELECT * FROM org_receipts WHERE request_id=%s",(request,)).fetchone()
     if old:
         if old["digest"]!=digest:
             raise store.Conflict("Use a new request ID for a different decision.")
         result=json.loads(old["response"])
     else:
         result=_apply(db,now,{k:v for k,v in data.items() if k!="request_id"},deployment=deployment)
-        db.execute("INSERT INTO org_receipts VALUES(?,?,?,?)",(request,digest,store.compact(result),now))
+        db.execute("INSERT INTO org_receipts VALUES(%s,%s,%s,%s)",(request,digest,store.compact(result),now))
     return dict(request_id=request,result=result)
 
 
 def view(db,now,*,deployment=""):
     """Always read current state, including after a retry of an older decision."""
-    from . import org_correspondence, org_cost_sources, org_outcome_costs, org_service_receipts, org_peer_services
+    from . import org_cost_sources, org_outcome_costs, org_service_receipts, org_peer_services
     board,approval=_approval_scope(db,now,deployment=deployment)
     grants=_permissions(db,now,board["targets"])
     stale=org_peer_services.stale_approvals(db,now,deployment,
@@ -209,6 +188,6 @@ def view(db,now,*,deployment=""):
     return dict(now=now,**board,actions=list(org_grants.ACTIONS),costs=costs,
                 objectives=objectives,**receipts.view(),
                 progress=org_outcome_costs.progress(db,now,studies),
-                mail=org_correspondence.view(db,now),service_reviews=org_service_receipts.reviews(db),
+                mail=dict(inquiries=[],contacts=[],items=[]),service_reviews=org_service_receipts.reviews(db),
                 studies=[_study(s,db) for s in owner_page],
                 grants=grants,outcomes=list(_outcomes(db,now,studies)))

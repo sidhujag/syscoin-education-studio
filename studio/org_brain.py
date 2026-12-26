@@ -20,11 +20,11 @@ def _contacts(db, who, incoming=(), *, activity=True):
     head_id = org_roster.coordinator(db)
     parent = who["parent_id"]
     if parent:
-        row = db.execute(f"SELECT {fields} FROM org_members WHERE active AND id=?", (parent,)).fetchone()
+        row = db.execute(f"SELECT {fields} FROM org_members WHERE active=1 AND id=%s", (parent,)).fetchone()
         if row:
             contacts[parent] = dict(row, relation="manager")
     if who["rank"] != "staff":
-        for r in db.execute(f"SELECT {fields} FROM org_members WHERE active AND parent_id=? AND sector!='studio'", (head_id,)):
+        for r in db.execute(f"SELECT {fields} FROM org_members WHERE active=1 AND parent_id=%s AND sector!='studio'", (head_id,)):
             if r["id"] not in (parent, who["id"]):
                 contacts[r["id"]] = dict(r,relation="sector lead")
         # Managers see activity and explicit handoffs. A report's next
@@ -37,7 +37,7 @@ def _contacts(db, who, incoming=(), *, activity=True):
                  (SELECT kind FROM org_events WHERE member_id=m.id AND kind IN
                    ('progress','waiting','blocked','owner') ORDER BY id DESC LIMIT 1) AS signal""" if activity else ""
         for r in db.execute(f"""SELECT m.id,m.name,m.role,m.sector,m.rank,m.region{details}
-                 FROM org_members m JOIN org_minds b ON b.id=m.id WHERE m.parent_id=? AND m.active""",
+                 FROM org_members m JOIN org_minds b ON b.id=m.id WHERE m.parent_id=%s AND m.active=1""",
                  (who["id"],)):
             contacts[r["id"]] = dict(r,relation="direct report")
         # A lead may reply on this turn to a manager who just contacted
@@ -48,7 +48,7 @@ def _contacts(db, who, incoming=(), *, activity=True):
                 if sender in contacts or msg.get("kind")!="handoff":
                     continue
                 source=db.execute(f"""SELECT {fields} FROM org_members
-                    WHERE id=? AND active AND rank='manager'""",(sender,)).fetchone()
+                    WHERE id=%s AND active=1 AND rank='manager'""",(sender,)).fetchone()
                 if source:
                     contacts[sender]=dict(source,relation="reply only")
     if incoming and head_id not in contacts:

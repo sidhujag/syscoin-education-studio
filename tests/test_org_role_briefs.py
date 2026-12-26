@@ -21,35 +21,26 @@ class Assignments(TestCase):
         self.addCleanup(self.team.doCleanups)
         self.team.setUp()
 
-    def test_habit_follows_the_member_but_private_context_stays_out_of_meet(self):
+    def test_current_appointment_guidance_is_not_a_central_private_memory(self):
         from studio import client_dialogue
-        habit="Check who is waiting before proposing a handoff."
         thought="I should ask privately about the Rowan decision."
-        incident="A discussion about the cobalt rehearsal."
-        with store.database(self.team.path, write=True) as db:
+        with store.database(self.team.path,write=True) as db:
             actor="rpc"
             assign(db,actor)
-            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES(?,1,?,?,?,'completed')""",(actor,self.team.now,self.team.now+30,"test")).lastrowid
-            hosted.seed_trait(db,actor,turn,self.team.now,habit,incident,thought)
-            db.execute("UPDATE org_minds SET outlook=? WHERE id=?",(thought,actor))
-            db.execute("UPDATE org_members SET name='Brook' WHERE id=?",(actor,))
+            db.execute("UPDATE org_minds SET outlook=%s WHERE id=%s",(thought,actor))
+            db.execute("UPDATE org_members SET name='Brook' WHERE id=%s",(actor,))
         self.team.restart()
         with store.database(self.team.path) as db:
-            self.assertEqual(tuple(db.execute("SELECT member_id,text,why FROM org_traits WHERE id=?",(turn,)).fetchone()),
-                             (actor,habit,incident))
-            self.assertEqual(db.execute("SELECT body FROM org_outlooks WHERE id=?",(turn,)).fetchone()[0],thought)
+            self.assertFalse(db.table_exists("org_traits"))
+            self.assertFalse(db.table_exists("org_outlooks"))
             for shared in (True,False):
                 for name in (actor,"auxpow"):
                     who=store.member(db,name)
                     profile=cloud_voice.setup(db,who,self.team.now+60,"offline",shared=shared)
-                    text=profile["instructions"]
-                    self.assertIn(client_dialogue.JUDGMENT,text)
-                    self.assertNotIn(habit,text)
-                    self.assertEqual(GUIDANCE in text, name==actor)
+                    self.assertIn(client_dialogue.JUDGMENT,profile["instructions"])
+                    self.assertEqual(GUIDANCE in profile["instructions"],name==actor)
                     self.assertNotIn(thought,str(profile))
-                    self.assertNotIn(incident,str(profile))
-        self.assertEqual(self.team.usage()["calls"],0)
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns WHERE charged=1").fetchone())
 
     def test_one_current_recipient_in_text_and_calls_after_restart(self):
         with store.database(self.team.path, write=True) as db:
@@ -60,7 +51,7 @@ class Assignments(TestCase):
             self.assertFalse(briefs.current(db, actor))
             saved = assign(db, actor)
             self.assertEqual(saved, assign(db, actor))
-            db.execute("UPDATE org_members SET name='Finley' WHERE id=?", (actor,))
+            db.execute("UPDATE org_members SET name='Finley' WHERE id=%s", (actor,))
         self.team.restart()
         with store.database(self.team.path, write=True) as db:
             who = store.member(db, actor)
@@ -80,7 +71,7 @@ class Assignments(TestCase):
             self.assertNotEqual(briefs.current(db,actor),ctx["role_brief"])
             with self.assertRaises(store.Conflict):
                 briefs.save(db, saved)
-        self.assertEqual(self.team.usage()["calls"], 0)
+        self.assertFalse(self.team.rows("SELECT 1 FROM org_turns WHERE charged=1"))
 
     def test_new_role_then_return_and_replacement_do_not_inherit_instructions(self):
         with store.database(self.team.path, write=True) as db:
@@ -88,7 +79,7 @@ class Assignments(TestCase):
             who = store.member(db, actor)
             saved = assign(db, actor)
             for role in ("Coordination", who["role"]):
-                db.execute("UPDATE org_members SET role=? WHERE id=?", (role, actor))
+                db.execute("UPDATE org_members SET role=%s WHERE id=%s", (role, actor))
                 self.assertEqual(briefs.current(db, actor), "")
                 self.assertEqual(briefs.profile(db, actor)["text"], "")
                 with self.assertRaises(store.Conflict):
@@ -108,7 +99,7 @@ class Assignments(TestCase):
             saved = assign(db, actor)
             assign(db, manager, "Check dates before scheduling.")
             self.assertEqual(briefs.current(db, actor), GUIDANCE)
-            db.execute("UPDATE org_members SET role='New duty' WHERE id=?", (manager,))
+            db.execute("UPDATE org_members SET role='New duty' WHERE id=%s", (manager,))
             self.assertFalse(briefs.current(db, actor))
             self.assertFalse(briefs.current(db, manager))
             self.assertEqual(store.settings(db)["goal"], goal)
@@ -123,7 +114,7 @@ class Assignments(TestCase):
                 with self.subTest(keys=list(extra)), self.assertRaises(ValueError):
                     briefs.save(db, profile | extra)
             self.assertEqual(briefs.profile(db, "coordinator"), profile)
-            self.assertFalse(db.execute("SELECT name FROM sqlite_master WHERE name='org_role_briefs'").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_role_briefs").fetchone())
 
 
 class Independent(TestCase):

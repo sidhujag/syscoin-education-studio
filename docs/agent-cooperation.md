@@ -8,6 +8,7 @@ Use a checkout with GNU Make, `cc`, Python and the standalone tools extra. Choos
 
 ```sh
 python3 -m pip install '.[tools]'
+# Set STUDIO_TEST_PG_URL to a disposable loopback PostgreSQL server.
 python3 -B -m scripts.autonomous_build /tmp/studio-build-trial
 ```
 

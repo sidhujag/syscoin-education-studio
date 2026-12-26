@@ -111,7 +111,7 @@ class Stream(IsolatedAsyncioTestCase):
         with store.database(self.service.swarm.db_path,write=True) as db:
             db.executemany("""INSERT INTO org_accounts
                 (member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(?,'email','agentmail',?,?,'agentmail',?)""",
+                VALUES(%s,'email','agentmail',%s,%s,'agentmail',%s)""",
                 [(actor,actor,email,f.now) for actor,email in self.names.items()])
         self.frames=[]
         self.errors=[]
@@ -135,15 +135,15 @@ class Stream(IsolatedAsyncioTestCase):
         with store.database(calendar.workspace,write=True) as db:
             db.executemany("""INSERT INTO org_accounts
                 (member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(?,'email','agentmail',?,?,'agentmail',?)""",[
+                VALUES(%s,'email','agentmail',%s,%s,'agentmail',%s)""",[
                      (self.marketing,"one","ethel@example.invalid",now),
                      (self.engineer,"two","engineering@example.invalid",None)])
         self.assertEqual(set(calendar.poll(now+20)),{self.marketing})
         with store.database(calendar.workspace,write=True) as db:
-            db.execute("UPDATE org_accounts SET checked_at=?",(now+30,))
+            db.execute("UPDATE org_accounts SET checked_at=%s",(now+30,))
         self.assertEqual(set(calendar.poll(now+40)),{self.engineer,self.marketing})
         with store.database(calendar.workspace,write=True) as db:
-            db.execute("UPDATE org_accounts SET issue='Invalid address' WHERE member_id=?",(self.engineer,))
+            db.execute("UPDATE org_accounts SET issue='Invalid address' WHERE member_id=%s",(self.engineer,))
             store.retire(db,now+50,store.member(db,self.marketing),"Role ended",False,owner=True)
         self.assertEqual(calendar.poll(now+60),{})
         self.assertEqual(calendar.session.get.call_count,4)
@@ -163,7 +163,7 @@ class Stream(IsolatedAsyncioTestCase):
 
     async def test_stale_address_prevents_attendee_and_late_reassignment_stops_voice(self):
         with store.database(self.service.swarm.db_path,write=True) as db:
-            db.execute("UPDATE org_accounts SET issue='Address unavailable' WHERE member_id=?",(self.engineer,))
+            db.execute("UPDATE org_accounts SET issue='Address unavailable' WHERE member_id=%s",(self.engineer,))
         api=Mock()
         with self.assertRaises(store.Conflict):
             await cloud_meet.visit(self.service,api,cloud_meet.Lobby("ws://127.0.0.1:8164"),

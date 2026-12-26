@@ -51,7 +51,7 @@ class FirstClaim(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ))
         os.environ.pop("STUDIO_INITIAL_ROSTER", None)
-        self.pool = self.enterContext(pg_pool())
+        self.pool = self.enterContext(pg_pool(shared=True))
         with self.pool.connection() as db:
             self.schema, = db.execute("SELECT current_schema()").fetchone()
         self.cfg = cloud.Config(self.origin, CLIENT, OWNER, (VIEWER,),
@@ -59,7 +59,7 @@ class FirstClaim(TestCase):
                                 "", deployment="first-claim")
 
     def cold_pool(self):
-        pool = Pool(self.pool.fixture_dsn, schema=self.schema)
+        pool = Pool(self.pool.fixture_dsn, schema=self.schema, shared=True)
         self.addCleanup(pool.close)
         return pool
 
@@ -75,21 +75,30 @@ class FirstClaim(TestCase):
         return dict(action="invite", batch=team["batch"], founder=True,
                     founder_revision=team["founder_revision"])
 
+    def assert_staged_invitation(self,pg,data,revision):
+        batch,ref,expires,staged,claimed=pg.execute("SELECT batch,reference,expires,revision,claimed FROM org_founder WHERE singleton=1").fetchone()
+        self.assertEqual((batch,staged,claimed),(data["batch"],data["founder_revision"]+1,None))
+        self.assertTrue(ref)
+        self.assertGreater(expires,0)
+        self.assertEqual(pg.execute("SELECT revision FROM studio_workspace WHERE id=1").fetchone()[0],revision)
+        self.assertTrue(pg.execute("SELECT 1 FROM org_arrivals WHERE batch=%s AND reference=%s AND expires=%s",(batch,ref,expires)).fetchone())
+
     def test_assembly_final_confirmation_checks_freshness_after_persistence(self):
         data = self._pending_invitation()
         session = self.portal.cookies.get(cloud.SESSION)
         principal = self.service.identity.validate(session, fresh=True)
         revision = self.workspace.revision()
-        persist = pg_workspace._persist
-        # Simulate time passing during local persistence, without sleeping
-        # or making an identity/network call.
+        confirm = self.service.identity.confirm_owner_commit
+        # Stage the actual native invitation, then expire freshness before the
+        # current outer transaction's exact owner confirmation.
         with patch.object(self.service.identity, "_clock", return_value=principal.fresh_until-1) as clock:
-            def elapsed(*args, **kwargs):
-                result = persist(*args, **kwargs)
+            def elapsed(token, expected, pg, **kwargs):
+                self.assert_staged_invitation(pg,data,revision)
                 clock.return_value = principal.fresh_until
-                return result
-            with patch.object(pg_workspace, "_persist", side_effect=elapsed):
+                return confirm(token,expected,pg,**kwargs)
+            with patch.object(self.service.identity, "confirm_owner_commit", side_effect=elapsed) as checked:
                 self.api(data, status=428)
+                checked.assert_called_once()
         self.assertEqual(self.workspace.revision(), revision)
         self.assertEqual(self.api()["founder_manual_expires"], 0)
         self.assertEqual(pg_workspace.Workspace(self.cold_pool(), None).revision(), revision)
@@ -139,13 +148,15 @@ class FirstClaim(TestCase):
         session = self.portal.cookies.get(cloud.SESSION)
         other = cloud_identity.Identity(CLIENT, OWNER, (VIEWER,), pool=self.cold_pool())
         revision = self.workspace.revision()
-        persist = pg_workspace._persist
-        def finish_session(*args, **kwargs):
-            result = persist(*args, **kwargs)
+        confirm = self.service.identity.confirm_owner_commit
+        def finish_session(token, expected, pg, **kwargs):
+            self.assert_staged_invitation(pg,data,revision)
             other.logout(session)
-            return result
-        with patch.object(pg_workspace, "_persist", side_effect=finish_session):
+            self.assertIsNone(other.validate(session))
+            return confirm(token,expected,pg,**kwargs)
+        with patch.object(self.service.identity, "confirm_owner_commit", side_effect=finish_session) as checked:
             self.api(data, status=428)
+            checked.assert_called_once()
         self.assertIsNone(self.service.identity.validate(session))
         self.assertEqual(self.workspace.revision(), revision)
         self.assertEqual(pg_workspace.Workspace(self.cold_pool(), None).revision(), revision)
@@ -173,7 +184,7 @@ class FirstClaim(TestCase):
         for copy in copies:
             self.assertEqual(copy.revision(), 1)
             with copy.org_database() as db:
-                self.assertEqual([r[0] for r in db.execute("SELECT id FROM org_members WHERE active")], ["coordinator"])
+                self.assertEqual([r[0] for r in db.execute("SELECT id FROM org_members WHERE active=1")], ["coordinator"])
                 self.assertTrue(org_founder.pending(db))
                 self.assertEqual(org_arrival_mail.external(db), {"coordinator"})
                 self.assertEqual(db.execute("SELECT batch FROM org_founder").fetchone()[0], team["batch"])
@@ -186,7 +197,7 @@ class FirstClaim(TestCase):
             image=pg_workspace.Workspace(self.cold_pool(),None)
         with image.org_database() as db:
             self.assertFalse(org_founder.independent(db))
-            roster=dict(db.execute("SELECT id,name FROM org_members WHERE active"))
+            roster=dict(db.execute("SELECT id,name FROM org_members WHERE active=1"))
             self.assertEqual(len(roster),42)
         revision=image.revision()
         self.assertNotIn("STUDIO_INITIAL_ROSTER",os.environ)
@@ -197,7 +208,7 @@ class FirstClaim(TestCase):
                     self.open_service()
             self.assertEqual(image.revision(),revision)
             with image.org_database() as db:
-                self.assertEqual(dict(db.execute("SELECT id,name FROM org_members WHERE active")),roster)
+                self.assertEqual(dict(db.execute("SELECT id,name FROM org_members WHERE active=1")),roster)
                 self.assertFalse(org_founder.independent(db))
                 self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 

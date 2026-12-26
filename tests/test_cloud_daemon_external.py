@@ -40,6 +40,7 @@ class Encoder:
 
 class External(TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, STUDIO_PGVECTOR="1"))
         f = self.f = IndependentService()
         self.addCleanup(f.doCleanups)
         f.setUp()

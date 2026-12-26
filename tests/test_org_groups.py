@@ -3,6 +3,7 @@ import json
 from unittest import TestCase
 
 from tests import historical_brain_fixture as org_brain
+from studio.org_brain import _object, _choice
 from studio import org_chat, org_chat_cleanup, org_groups, org_replies, org_store as store
 from studio import model, organization
 from tests import historical_workspace_fixture as scripted
@@ -34,7 +35,15 @@ class Groups(TestCase):
 
     def packet(self,actor):
         with self.db() as db:
-            return org_brain.prepare(db,store.member(db,actor),[],self.f.now)[:2]
+            # Exercise the retained current group projection itself, not
+            # the retired whole hosted turn/context composer.
+            who=store.member(db,actor)
+            context=dict(you=dict(id=actor),contacts=[],messages=[],
+                         review_due=bool(who["rank"]!="staff" and 0<who["review_at"]<=self.f.now))
+            org_chat.prepare(db,who,context,now=self.f.now)
+            spec=org_brain.schema(who["rank"]!="staff",{})
+            org_groups.guidance(context,spec,_object,_choice)
+            return context,spec
 
     def decide(self,g,actor,action="conclude_group",packet=None,**more):
         if actor=="owner":
@@ -77,7 +86,8 @@ class Groups(TestCase):
             self.assertTrue(all(r in org_replies.pending(db,self.f.now) for r in pending))
             self.assertEqual(inbox,org_chat.inbox(db,self.f.now))
         self.assertEqual(len(self.page(g)["items"]),1)
-        self.assertEqual(self.f.usage()["calls"],0)
+        self.assertFalse(self.f.rows("SELECT 1 FROM org_turns"))
+        self.f.request.assert_not_called()
         self.decide(g,"owner","restore_group")
         with self.db() as db:
             self.assertFalse(org_groups.quiet(db,self.f.now))
@@ -112,7 +122,7 @@ class Groups(TestCase):
 
     def test_pending_reply_seen_by_review_without_message_text_or_new_turn(self):
         f=self.f
-        f.update("UPDATE org_minds SET next_at=?,review_at=?",f.now+86400,f.now)
+        f.update("UPDATE org_minds SET next_at=%s,review_at=%s",f.now+86400,f.now)
         g=f.owner_action("create_group",title="Sensitive launch",members=["spanish-examples","engineering"])["group_id"]
         first=f.owner_action("group_message",group_id=g,revision=1,body="@Kiko Can you check turquoise?")["event_id"]
         self.assertFalse(self.status(g)["stale"])
@@ -129,7 +139,8 @@ class Groups(TestCase):
         self.decide(g,lead,"check_group",member_id="spanish-examples")
         self.assertEqual(len(self.page(g)["items"]),1)
         self.assertEqual(self.page(g)["group"]["changes"][-1]["action"],"checked")
-        self.assertEqual(f.usage()["calls"],0)
+        self.assertFalse(f.rows("SELECT 1 FROM org_turns"))
+        f.request.assert_not_called()
         f.restart()
         with self.assertRaises(store.Conflict):
             self.decide(g,lead,"check_group",packet=packet,member_id="spanish-examples")

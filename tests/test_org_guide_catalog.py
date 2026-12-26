@@ -1,14 +1,11 @@
 """Local and hosted workspace upgrades, then reference reads for real signed seats."""
-from tests import seeded_roster
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, agent_resources, guide_sources, org_coordination, org_founder
-from studio import org_guide_catalog as catalog, org_guides as guides, org_lineage, org_store as store, pg_workspace
+from studio import agent_arrival, agent_resources, guide_sources, org_coordination
+from studio import org_guide_catalog as catalog, org_guides as guides, org_lineage, org_store as store
 from tests import test_peer_placement
-from tests.independent_fixtures import _Pool, _Workspace
+from tests.native_pg_fixture import native_workspace, reopen_workspace
 
 
 NOW = 1_800_000_000
@@ -25,49 +22,43 @@ def share(db, actor, title, *, studio=True, url=FIRST["url"]):
 
 class Catalog(TestCase):
     def setUp(self):
-        self.path = Path(self.enterContext(TemporaryDirectory())) / "office"
         self.enterContext(patch.object(guide_sources, "OFFICIAL", (FIRST,)))
+        self.path = self.enterContext(native_workspace("demo", now=NOW))
 
     def previous(self):
-        with patch.object(catalog, "upgrade"):
-            seeded_roster.init(self.path, NOW)
         with store.database(self.path, write=True) as db:
             self.assertIn("Shared Studio", share(db, "auxpow", "First steps"))
-            self.assertIsNone(catalog._head(db))
             return dict(db.execute("SELECT * FROM org_guides").fetchone())
 
     def test_init_preserves_existing_authored_card_and_its_exact_source(self):
         member = self.previous()
-        seeded_roster.init(self.path, NOW)
+        with patch.object(catalog, "_manifest", side_effect=AssertionError("No reseed")):
+            self.path = reopen_workspace(self, self.path)
         with store.database(self.path) as db:
             revision, stamp = catalog._head(db)
             self.assertEqual((revision, len(stamp)), (catalog.REVISION, 64))
             self.assertEqual(db.execute("SELECT title FROM org_guide_catalog").fetchone()[0], FIRST["title"])
             self.assertEqual(dict(db.execute("SELECT * FROM org_guides").fetchone()), member)
-            trace = []
-            db.set_trace_callback(trace.append)
-            with patch.object(catalog, "_manifest", side_effect=AssertionError("No reseed")):
-                catalog.upgrade(db)
             officials = list(guides._official(NOW, db))
             self.assertEqual(officials, list(guides._official(NOW)))
-            self.assertTrue(all(sql.startswith("SELECT") for sql in trace))
             self.assertEqual(member["official"], guides._pin(officials[0]))
             self.assertEqual([c["title"] for c in guides._visible(db, store.member(db, "rpc"), NOW)],
                              [FIRST["title"], member["title"]])
 
     def test_higher_revision_wins_through_rollback_and_forward_deploy(self):
         member = self.previous()
-        seeded_roster.init(self.path, NOW)
-        original = self.path.read_bytes()
+        with store.database(self.path) as db:
+            original = tuple(catalog._head(db))
         version = catalog.REVISION + 1
         newer = dict(FIRST, version="2")
         with patch.object(guide_sources, "OFFICIAL", (newer,)), patch.object(catalog, "REVISION", version):
-            with patch.object(org_coordination, "upgrade", side_effect=InterruptedError), \
-                 self.assertRaises(InterruptedError):
-                seeded_roster.init(self.path, NOW)
-            self.assertEqual(self.path.read_bytes(), original)
-            seeded_roster.init(self.path, NOW)
-        seeded_roster.init(self.path, NOW)  # Older installer runs after the newer one.
+            with self.assertRaises(InterruptedError), store.database(self.path, write=True) as db:
+                catalog.upgrade(db)
+                raise InterruptedError
+            with store.database(self.path) as db:
+                self.assertEqual(tuple(catalog._head(db)), original)
+            self.path = reopen_workspace(self, self.path)
+        self.path = reopen_workspace(self, self.path)
         with store.database(self.path) as db:
             stamp = tuple(catalog._head(db))
             self.assertEqual(stamp[0], version)
@@ -77,46 +68,36 @@ class Catalog(TestCase):
             self.assertFalse(guides.current(db, [("rpc", member["official"])], NOW))
             self.assertFalse(any(c.get("author") for c in guides._visible(db, store.member(db, "rpc"), NOW)))
         with patch.object(guide_sources, "OFFICIAL", (newer,)), patch.object(catalog, "REVISION", version):
-            seeded_roster.init(self.path, NOW)
+            self.path = reopen_workspace(self, self.path)
             with store.database(self.path) as db:
                 self.assertEqual(tuple(catalog._head(db)), stamp)
 
-    def test_first_historical_workspace_write_is_atomic_and_reader_never_seeds(self):
+    def test_cold_read_uses_installed_catalog_and_never_seeds(self):
         member = self.previous()
-        pool = _Pool(workspace_image=self.path.read_bytes())
-        self.addCleanup(pool.db.close)
-        with store.database(_Workspace(pool)) as db:
+        other = reopen_workspace(self, self.path)
+        before = self.path.revision()
+        with patch.object(catalog, "upgrade", side_effect=AssertionError("No writer bootstrap on read")), store.database(other) as db:
             self.assertEqual(list(guides._official(NOW, db)), list(guides._official(NOW)))
-            self.assertIsNone(catalog._head(db))
-        with self.assertRaises(InterruptedError), store.database(_Workspace(pool), write=True) as db:
             self.assertIsNotNone(catalog._head(db))
-            raise InterruptedError
-        with store.database(_Workspace(pool)) as db:
-            self.assertIsNone(catalog._head(db))
-        with store.database(_Workspace(pool), write=True) as db:
-            self.assertIsNotNone(catalog._head(db))
-        with store.database(_Workspace(pool), write=True) as db:
-            self.assertEqual(db.total_changes, 0)
             self.assertEqual(dict(db.execute("SELECT * FROM org_guides").fetchone()), member)
+        self.assertEqual(self.path.revision(), before)
 
     def test_runtime_removal_revokes_pins_without_mutating_catalog_or_member_rows(self):
-        seeded_roster.init(self.path, NOW)
-        with store.database(self.path, write=True) as db:
-            share(db, "auxpow", "Pinned link")
+        self.previous()
+        before = self.path.revision()
+        with store.database(self.path) as db:
             who = store.member(db, "rpc")
             official, member = guides._visible(db, who, NOW)
-            before = db.total_changes
             with patch.object(guide_sources, "OFFICIAL", ()):
                 for card in (official, member):
                     self.assertFalse(guides.current(db, [("rpc", guides._pin(card))], NOW))
                 self.assertEqual(list(guides._visible(db, who, NOW)), [])
-            self.assertEqual(db.total_changes, before)
             self.assertEqual(list(guides._visible(db, who, NOW)), [official, member])
+        self.assertEqual(self.path.revision(), before)
 
     def test_changed_package_without_a_revision_cannot_overwrite_published_rows(self):
-        seeded_roster.init(self.path, NOW)
         with patch.object(guide_sources, "OFFICIAL", ()):
-            seeded_roster.init(self.path, NOW)
+            self.path = reopen_workspace(self, self.path)
         with store.database(self.path) as db:
             self.assertEqual(db.execute("SELECT title FROM org_guide_catalog").fetchone()[0], FIRST["title"])
             self.assertEqual(list(guides._official(NOW, db)), list(guides._official(NOW)))
@@ -290,14 +271,15 @@ class References(TestCase):
         self.assertEqual(client.resource(dict(request, operation="recheck"))["cards"], [])
 
     def test_unclaimed_departed_or_reading_seat_cannot_browse_public_cards(self):
-        old = self.f.root / "unclaimed"
-        old.write_bytes(org_founder.initial(None))
+        old=self.enterContext(native_workspace("independent",now=NOW))
         with store.database(old) as db:
+            from studio import org_founder
+            self.assertTrue(org_founder.pending(db))
             self.assertEqual(guides.references(db, NOW, "coordinator", "@guides"), [])
         with self.f.db() as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (self.member,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)", (self.member,))
             self.assertEqual(guides.references(db, NOW, self.member, "@guides"), [])
-            db.execute("DELETE FROM org_reading WHERE member_id=?", (self.member,))
+            db.execute("DELETE FROM org_reading WHERE member_id=%s", (self.member,))
         self.assertTrue(self.read("Gemini"))
         agent_arrival.call(self.agent, "leave", {}, self.f.exchange)
         self.assertEqual(self.read("Gemini"), [])

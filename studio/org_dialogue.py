@@ -8,6 +8,8 @@ from itertools import islice
 
 from . import org_conversation, org_chat, org_coordination, org_delivery, org_meet_history, org_readers, org_store
 
+_WINDOW = 64
+
 
 def _channel(row, actor):
     sender, peer, kind = row["member_id"], row["peer_id"], row["kind"]
@@ -25,10 +27,10 @@ def _channel(row, actor):
 
 
 def _eligible(db, actor, now, ids=None, *, direct=False, pending=False):
-    who = db.execute("SELECT parent_id,sector,rank FROM org_members WHERE id=? AND active",(actor,)).fetchone()
+    who = db.execute("SELECT parent_id,sector,rank FROM org_members WHERE id=%s AND active=1",(actor,)).fetchone()
     if not who:
         return
-    reader = db.execute("SELECT 1 FROM org_reading WHERE member_id=?",(actor,)).fetchone() is not None
+    reader = db.execute("SELECT 1 FROM org_reading WHERE member_id=%s",(actor,)).fetchone() is not None
     # A new join starts a new visibility interval. An author's own posts are
     # known immediately, even while other incoming mail waits for a turn.
     from . import org_review_links
@@ -42,32 +44,53 @@ def _eligible(db, actor, now, ids=None, *, direct=False, pending=False):
     # Drive each cursor by its existing descending index. Sorting all visible
     # events together would visit the entire history before yielding one row.
     def stream(source,scope,order="e.id",*,group=None,revision=None,**params):
-        exact = f" AND {order} IN (SELECT value FROM json_each(:ids))" if ids is not None else ""
-        return db.execute(f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.created_at,e.title,e.body,e.reply_to,
-               l.thread,:group_id AS group_id,:revision AS revision,
+        exact = f" AND {order} IN (SELECT value::bigint FROM jsonb_array_elements_text(%(ids)s::jsonb))" if ids is not None else ""
+        query=f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.created_at,e.title,e.body,e.reply_to,
+               l.thread,%(group_id)s::bigint AS group_id,%(revision)s::bigint AS revision,
                m.name AS author_name,recipient.name AS recipient_name,
                e.id IN (SELECT id FROM org_simulated_events) AS simulated,
-               EXISTS(SELECT 1 FROM org_chat_answers a CROSS JOIN org_events q ON q.id=a.message
-                      WHERE a.report=e.id AND q.member_id='owner' AND q.peer_id=:actor
-                      AND q.kind IN ('message','decision')) AS answered
+               EXISTS(SELECT 1 FROM org_chat_answers a WHERE a.report=e.id AND (
+                      SELECT q.member_id='owner' AND q.peer_id=%(actor)s
+                        AND q.kind IN ('message','decision')
+                      FROM org_events q WHERE q.id=a.message)) AS answered
             FROM {source}
               LEFT JOIN org_members m ON m.id=e.member_id
               LEFT JOIN org_members recipient ON recipient.id=e.peer_id
             WHERE {scope} {exact} AND l.inferred=0 AND e.work_id IS NULL
-              AND (m.id IS NOT NULL OR e.member_id='owner') AND e.created_at BETWEEN 1 AND :now
-              AND length(e.body) BETWEEN 1 AND 1200 {restrictions}
-            ORDER BY {order} DESC""",dict(actor=actor,now=now,ids=org_store.compact(ids),
-                direct=direct,pending=pending,group_id=group,revision=revision,**params))
+              AND (m.id IS NOT NULL OR e.member_id='owner') AND e.created_at BETWEEN 1 AND %(now)s
+              AND length(e.body) BETWEEN 1 AND 1200 {restrictions}"""
+        values=dict(actor=actor,now=now,ids=org_store.compact(ids),
+                    direct=direct,pending=pending,group_id=group,revision=revision,**params)
+        ordering=f" ORDER BY {order} DESC"
+        if ids is not None:
+            return db.execute(query+ordering,values)
+        # A regular PG result materializes its complete statement. Read one
+        # indexed batch from each stream, then continue on its own exact key
+        # only if merge and the eligibility checks actually consume that batch.
+        # This is not the visible limit: hidden rows can span arbitrarily many
+        # batches, while exact-ID revalidation above retains its old query.
+        values["batch"]=_WINDOW
+        first=list(db.execute(query+ordering+" LIMIT %(batch)s",values))
+        def batches(page):
+            while page:
+                yield from page
+                if len(page)<_WINDOW:
+                    return
+                before=page[-1]["id"]
+                # e.id and l.event_id are the same unique joined event ID.
+                page=list(db.execute(query+f" AND {order}<%(before)s"+ordering+" LIMIT %(batch)s",
+                                     dict(values,before=before)))
+        return batches(first)
 
-    private="org_events e CROSS JOIN org_chat_log l ON l.event_id=e.id"
-    streams=[stream(private,"e.member_id=:actor AND e.kind!='group'"),
-             stream(private,"""e.peer_id=:actor AND e.member_id!=:actor AND e.kind!='group'
-                AND (e.unread=0 OR (:direct AND e.member_id='owner' AND e.kind IN ('message','decision')))""")]
+    private="org_events e JOIN org_chat_log l ON l.event_id=e.id"
+    streams=[stream(private,"e.member_id=%(actor)s AND e.kind!='group'"),
+             stream(private,"""e.peer_id=%(actor)s AND e.member_id!=%(actor)s AND e.kind!='group'
+                AND (e.unread=0 OR (%(direct)s AND e.member_id='owner' AND e.kind IN ('message','decision')))""")]
     for group in db.execute("""SELECT g.id,g.revision,g.created_at,c.joined_after,c.seen FROM org_chat_members c
-            JOIN org_chat_groups g ON g.id=c.group_id WHERE c.member_id=?""",(actor,)):
-        streams.append(stream("org_chat_log l CROSS JOIN org_events e ON e.id=l.event_id",
-            """l.thread=:thread AND l.event_id>:joined AND e.created_at>=:created
-               AND (l.event_id<=:seen OR e.member_id=:actor OR :pending)""","l.event_id",
+            JOIN org_chat_groups g ON g.id=c.group_id WHERE c.member_id=%s""",(actor,)):
+        streams.append(stream("org_chat_log l JOIN org_events e ON e.id=l.event_id",
+            """l.thread=%(thread)s AND l.event_id>%(joined)s AND e.created_at>=%(created)s
+               AND (l.event_id<=%(seen)s OR e.member_id=%(actor)s OR %(pending)s)""","l.event_id",
             group=group["id"],revision=group["revision"],thread="group:"+str(group["id"]),
             joined=group["joined_after"],seen=group["seen"],created=group["created_at"]))
     # Apply the limit after every SQL and text filter, not before them.
@@ -106,7 +129,7 @@ def _eligible(db, actor, now, ids=None, *, direct=False, pending=False):
 
 def _read(db, actor, now, ids=None, *, direct=False):
     records=_eligible(db,actor,now,ids,direct=direct)
-    items=list(islice(records,64)) if ids is None else list(records)
+    items=list(islice(records,_WINDOW)) if ids is None else list(records)
     # Fetch only original, visible sources in this member's current interval.
     # Never copy a quote into another message, or recursively expand a chain.
     targets={item["reply_to"] for item in items if item.get("reply_to")}
@@ -122,8 +145,8 @@ def _read(db, actor, now, ids=None, *, direct=False):
 def amended(db, actor, now, cursor, sources):
     if not sources:
         return False
-    rows=db.execute("""SELECT id FROM org_events WHERE id>? AND member_id!=?
-        AND reply_to IN (SELECT value FROM json_each(?))""",
+    rows=db.execute("""SELECT id FROM org_events WHERE id>%s AND member_id!=%s
+        AND reply_to IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",
         (cursor,actor,org_store.compact(sorted(sources))))
     ids=[r[0] for r in rows]
     return bool(ids) and any(_eligible(db,actor,now,ids,direct=True,pending=True))

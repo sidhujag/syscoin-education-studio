@@ -13,8 +13,8 @@ def observed(db, who, query, inputs, now):
         options["only_scope"]="team"
     elif query=="@reflections":
         options["ids"]=[r[0] for r in db.execute("""SELECT n.id FROM org_notes n JOIN org_authors a ON a.note_id=n.id
-            WHERE n.member_id=? AND a.author=n.member_id AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
-            AND (n.source='Personal reflection' OR n.source LIKE 'Personal reflection · %')
+            WHERE n.member_id=%s AND a.author=n.member_id AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
+            AND (n.source='Personal reflection' OR n.source LIKE 'Personal reflection · %%')
             ORDER BY n.id DESC LIMIT 6""",(who["id"],))]
     elif query.startswith("@notes:"):
         options["ids"]=[int(x) for x in query[7:].split(",")]

@@ -1,6 +1,6 @@
 """The current signed handoff duplicate window skips acknowledged history."""
 import os
-import sqlite3
+from psycopg import IntegrityError
 from contextlib import contextmanager
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
@@ -8,6 +8,8 @@ from unittest.mock import patch
 from studio import agent_messages, org_agent_history, org_store as store
 from studio.agent_store import digest
 from tests.peer_workspace import peer_workspace
+from tests.native_signed_checks import schema, measured
+from tests.native_pg_metrics import index_exists
 from tests.test_peer_records import HTTPStatusError
 
 
@@ -30,39 +32,34 @@ class HandoffHistory(TestCase):
             self.assertEqual(agent_messages.deliver(agent,event,"",w.transport,source=msg["source"])["result"]["state"],"read")
 
         def measure(body,operation):
-            steps,queries,duplicates=[],[],[]
+            work,queries,duplicates=[],[],[]
             database=store.database
             @contextmanager
-            def counted(path,write=False):
-                with database(path,write=write) as db:
-                    last=[None,0]
-                    ticks=[0]
-                    def progress():
-                        steps.append(1)
-                        ticks[0]+=1
-                        return 0
-                    def finish():
-                        if last[0] is not None and "AND body=" in last[0] and "reply_to IS" in last[0]:
-                            duplicates.append(ticks[0]-last[1])
-                    def trace(query):
-                        finish()
-                        queries.append(query)
-                        last[:]=[query,ticks[0]]
-                    db.set_progress_handler(progress,100)
-                    db.set_trace_callback(trace)
-                    try:
-                        yield db
-                    finally:
-                        finish()
-                        db.set_progress_handler(None,0)
-                        db.set_trace_callback(None)
+            def counted(path,write=False,**kwargs):
+                with database(path,write=write,**kwargs) as db:
+                    original=db.execute
+                    # The same bounded duplicate SELECT is measured separately,
+                    # including rejected rows and actual native index traversal.
+                    def execute(query,params=None):
+                        if query.lstrip().upper().startswith("SELECT") and "AND body=" in query and "reply_to IS" in query:
+                            plan=original("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query,params).fetchone()[0][0]["Plan"]
+                            blocks=sum(plan.get(key,0) for key in ("Shared Hit Blocks","Shared Read Blocks",
+                                "Local Hit Blocks","Local Read Blocks","Temp Read Blocks","Temp Written Blocks"))
+                            def indices(node):
+                                return ([node["Index Name"]] if "Index Name" in node else [])+[
+                                    name for child in node.get("Plans",[]) for name in indices(child)]
+                            duplicates.append((blocks,indices(plan)))
+                        return original(query,params)
+                    with patch.object(db,"execute",side_effect=execute):
+                        with measured(db,work=work,sql=queries):
+                            yield db
             with patch.object(store,"database",counted):
                 value=post(body,operation)
             self.assertEqual(len(duplicates),1)
-            return value,len(steps),duplicates[0],queries
+            return value,sum(work),duplicates[0],queries
 
         def has_index(db):
-            return db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",(index,)).fetchone()
+            return index_exists(db,index)
 
         first,small,small_duplicate,_=measure("A genuine release note.","first")
         self.assertEqual(first["state"],"delivered")
@@ -71,18 +68,18 @@ class HandoffHistory(TestCase):
             # A restored workspace need not have this later writer index.
             db.execute(f"DROP INDEX IF EXISTS {index}")
             start=w.now
-            applicant=db.execute("SELECT applicant FROM org_arrival_mail WHERE event=?",(first["event"],)).fetchone()[0]
+            applicant=db.execute("SELECT applicant FROM org_arrival_mail WHERE event=%s",(first["event"],)).fetchone()[0]
             for i in range(4000):
                 when=start+120*i+1
                 body=f"Retained release note {i}."
                 key=store.event(db,when,actor,"handoff","Release note",body,peer=recipient,notify=False)
                 operation=f"archived-{i}"
                 data=dict(to=recipient,body=body,operation=operation,subject="Release note",needs_reply=False)
-                db.execute("INSERT INTO org_arrival_mail VALUES(?,?,?,?)",
+                db.execute("INSERT INTO org_arrival_mail VALUES(%s,%s,%s,%s)",
                            (applicant,"post:"+operation,digest(data),key))
             w.now=when+300
             db.execute("ANALYZE")
-            schema=db.execute("PRAGMA schema_version").fetchone()[0]
+            before_schema=schema(db)
         # Current poll/read is not a migration. A same-text duplicate with a
         # different subject is still refused at this time, and changes no row.
         agent_messages.poll(b,w.transport)
@@ -90,20 +87,28 @@ class HandoffHistory(TestCase):
             post("Retained release note 3999.","duplicate","Different subject")
         with w.db() as db:
             self.assertFalse(has_index(db))
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+            self.assertEqual(schema(db),before_schema)
         with w.db(write=True) as db:
+            db.execute("""CREATE FUNCTION fixture_abort_handoff() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                  IF NEW.operation='post:rollback' THEN
+                    RAISE EXCEPTION 'Synthetic rollback' USING ERRCODE='23514';
+                  END IF;
+                  RETURN NEW;
+                END $$""")
             db.execute("""CREATE TRIGGER fixture_abort_handoff BEFORE INSERT ON org_arrival_mail
-                WHEN NEW.operation='post:rollback' BEGIN SELECT RAISE(ABORT,'Synthetic rollback'); END""")
+                FOR EACH ROW EXECUTE FUNCTION fixture_abort_handoff()""")
             counts=tuple(db.execute("SELECT (SELECT count(*) FROM org_events),(SELECT count(*) FROM org_arrival_mail)").fetchone())
-            schema=db.execute("PRAGMA schema_version").fetchone()[0]
-        with self.assertRaises((sqlite3.IntegrityError,HTTPStatusError)):
+            before_schema=schema(db)
+        with self.assertRaises((IntegrityError,HTTPStatusError)):
             post("A new ordinary release note.","rollback")
         with w.db() as db:
             self.assertFalse(has_index(db))
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+            self.assertEqual(schema(db),before_schema)
             self.assertEqual(tuple(db.execute("SELECT (SELECT count(*) FROM org_events),(SELECT count(*) FROM org_arrival_mail)").fetchone()),counts)
         with w.db(write=True) as db:
-            db.execute("DROP TRIGGER fixture_abort_handoff")
+            db.execute("DROP TRIGGER fixture_abort_handoff ON org_arrival_mail")
+            db.execute("DROP FUNCTION fixture_abort_handoff()")
         installed=post("A new ordinary release note.","rollback")
         self.assertEqual(installed["state"],"delivered")
         ack(b,installed["event"])
@@ -111,11 +116,11 @@ class HandoffHistory(TestCase):
         self.assertEqual(novel["state"],"delivered")
         # The first successful cold writer installs the sparse exact seek;
         # subsequent full signed posts no longer scan the unrelated age suffix.
-        self.assertLessEqual(duplicate_work,small_duplicate+20,(small_duplicate,duplicate_work))
+        self.assertLessEqual(duplicate_work[0],small_duplicate[0]+20,(small_duplicate,duplicate_work))
         # The acknowledged exact authored observation is also a bounded
         # point read, even with the thread's mature historical statistics.
         self.assertLessEqual(work,small+100,(small,work))
-        self.assertTrue(any(f"INDEXED BY {index}" in q for q in queries))
+        self.assertIn(index,duplicate_work[1],duplicate_work)
         self.assertFalse(any(f"CREATE INDEX IF NOT EXISTS {index}" in q for q in queries))
         with w.db() as db:
             self.assertTrue(has_index(db))
@@ -142,7 +147,7 @@ class HandoffHistory(TestCase):
         reply=agent_messages.deliver(a,question,"Retained release note 3999.",w.transport,source=msg["source"])["result"]
         self.assertEqual(reply["state"],"delivered")
         with w.db() as db:
-            self.assertEqual(tuple(db.execute("SELECT peer_id,reply_to FROM org_events WHERE id=?",(reply["event"],)).fetchone()),
+            self.assertEqual(tuple(db.execute("SELECT peer_id,reply_to FROM org_events WHERE id=%s",(reply["event"],)).fetchone()),
                              (recipient,question))
         ack(b,reply["event"])
         w.service.swarm.org_api_request.assert_not_called()
@@ -165,16 +170,14 @@ class HandoffHistory(TestCase):
         self.assertEqual(next(m["id"] for m in agent_messages.poll(
             w.reopen(0),w.transport)["result"]["messages"] if m["id"]==event),event)
         with w.db() as db:
-            db.execute("PRAGMA query_only=ON")
             question,=org_agent_history.anchors(db,w.now,actor,event,[event])
             self.assertEqual(question["reply_to"],quoted)
             self.assertEqual([r["id"] for r in question["earlier"]],[quoted,event-4,event-3,event-2,event-1])
             self.assertTrue(question["earlier"][0]["quoted"])
             self.assertEqual(question["earlier"][0]["text"],"Use the amber revision identifier.")
         with w.db(write=True) as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)",(quoted,w.now+1))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(quoted,w.now+1))
         with w.db() as db:
-            db.execute("PRAGMA query_only=ON")
             question,=org_agent_history.anchors(db,w.now,actor,event,[event])
             self.assertNotIn("earlier",question)
             self.assertNotIn("reply_to",question)

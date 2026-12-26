@@ -1,37 +1,29 @@
 """Reuse an exact, current Storyboard only within its authorized preview read."""
-import os
 import time
-from unittest import TestCase, skipUnless
+from unittest import TestCase
+from tests.native_pg_metrics import trace_statements
 from unittest.mock import patch
 
 from studio import org_storyboard as media, org_store as store
 from tests import test_storyboard as fixture
 
 
-class Projection:
+class Projection(TestCase):
     def setUp(self):
         self.board=b=fixture.Board()
         self.addCleanup(b.doCleanups)
         b.setUp()
-        if self.postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=b.swarm.db_path.read_bytes()):
-                b.swarm.db_path=pg_workspace.Workspace(pool,None)
 
     def measured(self,run):
         original=media._load
         loads=[]
         def observe(db,*args,**kwargs):
-            statements=[]
-            db.set_trace_callback(statements.append)
             start=time.process_time_ns()
-            try:
-                return original(db,*args,**kwargs)
-            finally:
-                loads.append((len(statements),time.process_time_ns()-start))
-                db.set_trace_callback(None)
+            with trace_statements() as statements:
+                try:
+                    return original(db,*args,**kwargs)
+                finally:
+                    loads.append((len(statements),time.process_time_ns()-start))
         with patch.object(media,"_load",side_effect=observe):
             result=run()
         return result,loads
@@ -47,7 +39,7 @@ class Projection:
         fields=b.args()
         preview,owner=self.measured(lambda:b.action(fields,language="es"))
         with store.database(b.swarm.db_path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             packet,direct=self.measured(lambda:media.export(db,fixture.NOW+15,b.project,
                 fields["work_id"],fields["pin"],"es"))
         self.assertEqual(preview,packet)
@@ -93,12 +85,3 @@ class Projection:
         self.assertRaisesRegex(store.Conflict,"needs review",b.publish,b.args())
         b.save(title="New reviewed draft")
         self.assertRaisesRegex(store.Conflict,"no longer current",b.action,held_fields,language="es")
-
-
-class SQLite(Projection,TestCase):
-    postgres=False
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable PostgreSQL workspace")
-class Postgres(Projection,TestCase):
-    postgres=True

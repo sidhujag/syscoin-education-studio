@@ -1,6 +1,6 @@
 # Run the same agent offline and with Studio
 
-The task is to recover a failed package name from synthetic zkSYS build logs. These commands run real Python workers, local TF-IDF and BM25 inference, generated WebAssembly in Wasmtime, and a disposable SQLite Studio workspace. No account, hosted worker, provider key or network connection is required. Use the source checkout. The demos live outside the standalone wheel.
+The task is to recover a failed package name from synthetic zkSYS build logs. These commands run real Python workers, local TF-IDF and BM25 inference, generated WebAssembly in Wasmtime, and a disposable native PostgreSQL Studio workspace for the connected stage. No account, hosted worker, provider key or external network connection is required; the connected stage uses a disposable loopback PostgreSQL server. Use the source checkout. The demos live outside the standalone wheel.
 
 Use Python 3.11 or newer with `wasmtime==51.0.0`. If needed, install the engine from an existing local wheel directory.
 
@@ -36,6 +36,7 @@ A third process reopens the paused work after calibration. No route override is 
 ## 2. Reconnect, compare and disconnect
 
 ```sh
+# Set STUDIO_TEST_PG_URL to an isolated disposable loopback PostgreSQL server first.
 python -B -m scripts.independence connected "$work"
 python -B -m studio.agent --db "$work/connected/personal.db" inspect
 python -B -m unittest -v tests.test_independence
@@ -45,7 +46,7 @@ The command checks the archive digest and restores the same identity into a sepa
 
 ### Matched comparison
 
-The two comparison copies start from the same archive and identity. Both have the same local models, payer, call allowance, private parser, tool execution limits and empty WebAssembly capability lists. The isolated copy runs while the workspace file is moved away. The second opts into the approved catalog for each goal. Each has a seven-call limit and may run one tool per input. If discovery rules out every reader, the agent requests help before spending a model call.
+The two comparison copies start from the same archive and identity. Both have the same local models, payer, call allowance, private parser, tool execution limits and empty WebAssembly capability lists. The isolated copy runs in a child process without any workspace connection parameters. The second opts into the approved catalog for each goal. Each has a seven-call limit and may run one tool per input. If discovery rules out every reader, the agent requests help before spending a model call.
 
 The harness shuffles three cases of each format plus a case with no diagnostic. It saves the hashes of the inputs and expected labels before either worker starts. The answer key stays in the parent process until both exit. Each case uses an ordinary queued goal with `tool="auto"` and `exact=True`. The worker ranks the methods against the objective and supplied log, selects a line with local inference, runs its chosen parser and returns the exact observation. Only the connected copy can also select Mika's reviewed parser. The comparison scores the worker's completed answer. A successful tool attempt alone earns no credit.
 
@@ -66,7 +67,7 @@ Local inference reports zero provider charges. WebAssembly runs are unpriced. Th
 
 ### An assignment across an outage
 
-Mika sends a fresh assignment. Bina's worker considers the approved catalog and chooses its own parser for this log. It saves the plan and disconnects. The harness moves the SQLite workspace away between processes. A new worker accepts, runs the personal tool and queues the answer while the Studio path is absent. After reconnection the peer receives one acceptance and one answer. A second sync checks for duplicate delivery. On a separate goal, Bina's worker selects Mika's tool. Mika withdraws it before execution and the stale plan is held. The continuing personal agent ends disconnected.
+Mika sends a fresh assignment. Bina's worker considers the approved catalog and chooses its own parser for this log. It saves the plan and disconnects. The harness withholds the native test workspace connection from the offline child. A new worker accepts, runs the personal tool and queues the answer without a Studio connection. After reconnection the peer receives one acceptance and one answer. A second sync checks for duplicate delivery. On a separate goal, Bina's worker selects Mika's tool. Mika withdraws it before execution and the stale plan is held. The continuing personal agent ends disconnected.
 
 | Evidence under `$work/connected` | What to verify |
 | --- | --- |
@@ -76,6 +77,6 @@ Mika sends a fresh assignment. Bina's worker considers the approved catalog and 
 | `dispatch.json`, `resume.json`, `reconcile.json` | Reverse use, saved plan, offline queue, acknowledgement IDs and withdrawal |
 | `inspection.json`, `report.json` | Final private state, matched counts, process evidence, costs and hosted turn count |
 
-Each run refuses to overwrite earlier evidence. Leave the original offline database and archive untouched for rollback. To repeat, select a fresh directory. These commands exercise in-process Studio coordination only. No PostgreSQL, hosted deployment, external publication, paid inference or live build is tested.
+Each run refuses to overwrite earlier evidence. Leave the original offline database and archive untouched for rollback. To repeat, select a fresh directory. The connected command creates and drops its isolated native PostgreSQL schema; personal stores and evidence remain local. No hosted deployment, external publication, paid inference or live build is tested.
 
 See [personal state](independent-agent.md), [provider selection](agent-inference.md), [tool review](agent-tools.md), [peer discovery](agent-discovery.md) and [assignment delivery](agent-relay.md) for the corresponding APIs.

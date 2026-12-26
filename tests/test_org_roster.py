@@ -1,49 +1,58 @@
 """Local membership changes and reporting invariants, with no workers or services."""
 from collections import Counter, deque
 from pathlib import Path
-import sqlite3
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_projects, org_roster as roster
+from studio import org_arrivals, org_founder, org_projects, org_roster as roster, org_portraits, pg_org, pg_workspace
+from tests.pg_fixture import pg_pool
+from psycopg import errors
 from tests import seeded_roster
 
 
 class RosterTests(TestCase):
     def test_workspace_bootstrap_rolls_back_schema_and_team_together(self):
         from studio import org_store
-        with TemporaryDirectory() as tmp:
-            path=Path(tmp)/"workspace.db"
-            with patch("studio.org_chat.upgrade",side_effect=RuntimeError("interrupted")):
-                with self.assertRaisesRegex(RuntimeError,"interrupted"):
-                    seeded_roster.init(path,100)
-            with org_store.database(path) as db:
-                self.assertFalse(db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'org_%'").fetchone())
-            seeded_roster.init(path,101)
-            seeded_roster.init(path,102)
-            with org_store.database(path) as db:
+        with pg_pool(shared=True) as pool:
+            with seeded_roster.workspace("demo",now=100):
+                with patch("studio.org_chat.upgrade",side_effect=RuntimeError("interrupted")):
+                    with self.assertRaisesRegex(RuntimeError,"interrupted"):
+                        pg_workspace.Workspace(pool,None)
+                with pool.connection() as pg:
+                    self.assertIsNone(pg.execute("SELECT to_regclass('org_members')").fetchone()[0])
+                w=pg_workspace.Workspace(pool,None)
+                cold=pg_workspace.Workspace(pool,None)
+            with org_store.database(cold) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM org_members").fetchone()[0],len(self.members()))
-                self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0],"ok")
 
     def setUp(self):
-        self.db = self.open_db(":memory:")
-        seeded_roster.bootstrap(self.db, 100)
-        self.db.commit()
+        self.pool=self.enterContext(pg_pool())
+        self.pg=self.enterContext(self.pool.connection())
+        self.db=pg_org.Database(self.pg,write=True)
+        roster.install(self.db)
+        org_portraits.install(self.db)
+        org_arrivals.install(self.db)
+        org_founder.install(self.db)
+        seeded_roster.bootstrap(self.db,100)
+        self.pg.commit()
 
-    def open_db(self, path):
-        db = sqlite3.connect(path)
-        self.addCleanup(db.close)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
-        db.executescript(roster.SCHEMA)
-        return db
+    def open_db(self):
+        pool=self.enterContext(pg_pool())
+        pg=self.enterContext(pool.connection())
+        db=pg_org.Database(pg,write=True)
+        roster.install(db)
+        org_portraits.install(db)
+        org_arrivals.install(db)
+        org_founder.install(db)
+        pg.commit()
+        return pool,pg,db
 
     def add(self, parent, rank="staff", name="", role="", region=""):
         return roster.add(self.db, parent, rank, name, role, region, 120)
 
     def member(self, key):
-        return self.db.execute("SELECT * FROM org_members WHERE id=?", (key,)).fetchone()
+        return self.db.execute("SELECT * FROM org_members WHERE id=%s", (key,)).fetchone()
 
     def members(self):
         return {r["id"]: r for r in self.db.execute("SELECT * FROM org_members WHERE active=1")}
@@ -69,7 +78,8 @@ class RosterTests(TestCase):
                 row = parent
             self.assertEqual(row["id"], "coordinator")
             self.assertLessEqual(len(visited), roster.MAX_DEPTH)
-        self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertFalse(self.db.execute("""SELECT 1 FROM org_members m LEFT JOIN org_members p ON p.id=m.parent_id
+            WHERE m.parent_id IS NOT NULL AND p.id IS NULL""").fetchone())
 
     def test_seed_includes_distinct_specialists_and_regional_teams(self):
         self.check_tree()
@@ -105,19 +115,21 @@ class RosterTests(TestCase):
             self.assertTrue(all(m["sector"] == "engineering" for m in staff))
 
     def test_restart_preserves_replacements_retirements_and_parent_links(self):
-        folder = self.enterContext(TemporaryDirectory())
-        path = Path(folder) / "roster.sqlite"
-        db = self.open_db(path)
-        with db:
-            seeded_roster.bootstrap(db, 100)
-            roster.retire(db, "wallet-dev", "Project wrapped up.", 110)
-            lead = roster.retire(db, "developers", "New focus.", 120)
-            custom = roster.add(db, lead, "staff", "Rin Poe", "Mobile developer", "", 125)
-        snapshot = db.execute("SELECT * FROM org_members ORDER BY id").fetchall()
-        db.close()
-        self.db = self.open_db(path)
-        roster.bootstrap(self.db, 200)
-        roster.bootstrap(self.db, 300)
+        pool,pg,db=self.open_db()
+        seeded_roster.bootstrap(db,100)
+        roster.retire(db,"wallet-dev","Project wrapped up.",110)
+        lead=roster.retire(db,"developers","New focus.",120)
+        custom=roster.add(db,lead,"staff","Rin Poe","Mobile developer","",125)
+        snapshot=db.execute("SELECT * FROM org_members ORDER BY id").fetchall()
+        schema=pg.execute("SELECT current_schema()").fetchone()[0]
+        pg.commit()
+        from studio.pg_store import Pool
+        cold=Pool(pool.fixture_dsn,schema=schema)
+        self.addCleanup(cold.close)
+        self.pg=self.enterContext(cold.connection())
+        self.db=pg_org.Database(self.pg,write=True)
+        roster.bootstrap(self.db,200)
+        roster.bootstrap(self.db,300)
         self.assertEqual(self.db.execute("SELECT * FROM org_members ORDER BY id").fetchall(), snapshot)
         self.assertEqual(self.member("developer-products")["parent_id"], lead)
         self.assertEqual(self.member(custom)["parent_id"], lead)
@@ -127,12 +139,11 @@ class RosterTests(TestCase):
         self.check_tree()
 
     def test_caller_owns_transaction_including_bootstrap(self):
-        db = self.open_db(":memory:")
-        db.execute("BEGIN IMMEDIATE")
+        _,pg,db=self.open_db()
         seeded_roster.bootstrap(db, 100)
         roster.add(db, "protocol", "manager", "", "", "", 101)
         roster.retire(db, "engineering", "Change lead.", 102)
-        db.rollback()
+        pg.rollback()
         self.assertEqual(db.execute("SELECT count(*) FROM org_members").fetchone()[0], 0)
 
     def test_new_members_inherit_focus_and_can_specialize_without_changing_sector(self):
@@ -221,23 +232,16 @@ class RosterTests(TestCase):
                 self.add("coordinator", name=label)
         self.assertEqual(self.member(self.add("design", name="Studio Moss"))["name"], "Studio Moss")
 
-    def test_upgrade_reserves_ambiguous_legacy_names_without_rewriting_history(self):
-        first = self.add("protocol", name="Élodie Rowe")
-        second = self.add("design", name="Legacy spelling")
-        former = self.add("design", name="Léon O’Neill")
-        roster.retire(self.db, former, "Completed the project.", 135)
-        # Recreate a pre-upgrade roster. SQLite's own NOCASE accepts both spellings.
-        self.db.execute("DROP TABLE org_reserved_names")
-        self.db.execute("UPDATE org_members SET name='élodie rowe' WHERE id=?", (second,))
-        before = self.db.execute("SELECT * FROM org_members ORDER BY id").fetchall()
-        self.db.executescript(roster.SCHEMA)
-        roster.bootstrap(self.db, 140)
-        roster.bootstrap(self.db, 150)
-        self.assertEqual(self.db.execute("SELECT * FROM org_members ORDER BY id").fetchall(), before)
-        self.assertNotEqual(self.member(first)["name"], self.member(second)["name"])
-        for reserved in ("ELODIE ROWE", "Leon O'Neill"):
-            with self.subTest(reserved=reserved), self.assertRaises(ValueError):
-                self.add("engineering-team", name=reserved)
+    def test_fresh_canonical_name_reservations_survive_retirement_and_reopen(self):
+        first=self.add("protocol",name="Élodie Rowe")
+        former=self.add("design",name="Léon O’Neill")
+        roster.retire(self.db,former,"Completed the project.",135)
+        self.pg.commit()
+        roster.bootstrap(self.db,140)
+        self.assertEqual(self.member(first)["name"],"Élodie Rowe")
+        for reserved in ("ELODIE ROWE","Leon O'Neill"):
+            with self.subTest(reserved=reserved),self.assertRaises(ValueError):
+                self.add("engineering-team",name=reserved)
 
     def test_replacement_skips_reserved_spellings_once_even_across_restart(self):
         # Reserve the next twelve aliases after these twelve manual hires.
@@ -250,7 +254,7 @@ class RosterTests(TestCase):
             self.assertEqual(generate.call_count, len(reserved) + 1)
             self.assertNotIn(roster._name_key(self.member(replacement)["name"]),
                              {roster._name_key(n) for n in reserved})
-            self.db.commit()
+            self.pg.commit()
             roster.bootstrap(self.db, 140)
             generate.reset_mock()
             self.add("protocol")
@@ -258,10 +262,17 @@ class RosterTests(TestCase):
 
     def test_caller_rollback_releases_custom_and_generated_names(self):
         self.add("design", name="Élodie Rowe")
-        alias = self.member(self.add("design"))["name"]
-        self.db.rollback()
+        original=self.member(self.add("design"))
+        alias=original["name"]
+        self.pg.rollback()
+        self.assertIsNone(self.member(original["id"]))
+        self.assertIsNone(self.db.execute("SELECT 1 FROM org_reserved_names WHERE name_key=%s",
+                                        (roster._name_key(alias),)).fetchone())
         self.add("design", name="Elodie Rowe")
-        self.assertEqual(self.member(self.add("design"))["name"], alias)
+        retried=self.member(self.add("design"))
+        self.assertEqual(retried["name"],alias)
+        self.assertNotEqual(retried["id"],original["id"])
+        self.assertGreater(retried["ordinal"],original["ordinal"])
 
     def test_invalid_turnover_options_cannot_modify_members(self):
         before = self.members()
@@ -333,9 +344,9 @@ class RosterTests(TestCase):
         self.check_tree()
         # Simulate a damaged preexisting path. A cycle, cross-sector link or staff parent
         # must never receive a new member or be used to move reports on retirement.
-        self.db.commit()
+        self.pg.commit()
         for bad_parent in (parent, "marketing", "rpc"):
-            self.db.execute("UPDATE org_members SET parent_id=? WHERE id='protocol'", (bad_parent,))
+            self.db.execute("UPDATE org_members SET parent_id=%s WHERE id='protocol'", (bad_parent,))
             self.assertFalse(roster.capacity(self.db, "protocol", "staff"))
             with self.assertRaises(ValueError):
                 self.add("protocol")
@@ -343,7 +354,7 @@ class RosterTests(TestCase):
                 roster.retire(self.db, "protocol", "Move.", 150)
             with self.assertRaises(ValueError):
                 roster.retire(self.db, bad_parent, "Move.", 150)
-            self.db.rollback()
+            self.pg.rollback()
             self.check_tree()
 
     def test_roster_keeps_growing_past_5000_while_preserving_reporting_limits(self):
@@ -367,22 +378,19 @@ class RosterTests(TestCase):
         # Two similar names should not differ only by a generated middle initial at this scale.
         pairs = {(row["name"].split()[0], row["name"].split()[-1]) for row in people.values()}
         self.assertEqual(len(pairs), target)
-        # The project tree must not scan all members at each level. Count SQLite
-        # operations instead of testing wall time, which varies across machines.
-        operations = 0
-
-        def progress():
-            nonlocal operations
-            operations += 1000
-            return False
-
-        self.db.set_progress_handler(progress, 1000)
-        try:
-            query = org_projects._BRANCH + "SELECT count(*) FROM branch"
-            self.assertEqual(self.db.execute(query, {"who": "coordinator"}).fetchone()[0], target)
-        finally:
-            self.db.set_progress_handler(None, 0)
-        self.assertLess(operations, target * 200)
+        # Real native query work: recursive branch follows its indexed
+        # parent edges, without a full member table scan at each depth.
+        query=org_projects._BRANCH+"SELECT count(*) FROM branch"
+        params={"who":"coordinator"}
+        self.assertEqual(self.db.execute(query,params).fetchone()[0],target)
+        plan=self.db.execute("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) "+query,params).fetchone()[0][0]["Plan"]
+        def nodes(p):
+            yield p
+            for child in p.get("Plans",()):
+                yield from nodes(child)
+        self.assertTrue(all(p.get("Actual Loops",0)<roster.MAX_DEPTH+2
+            for p in nodes(plan) if p.get("Node Type")=="Seq Scan" and p.get("Relation Name")=="org_members"))
+        self.assertLess(plan.get("Shared Hit Blocks",0)+plan.get("Shared Read Blocks",0),target*12)
         self.assertTrue(roster.capacity(self.db, "developers", "staff"))
         self.add("developers")
         self.assertTrue(roster.capacity(self.db, "community", "manager"))
@@ -392,3 +400,33 @@ class RosterTests(TestCase):
         self.assertEqual(len(self.members()), target + 1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM org_members").fetchone()[0], target + 3)
         self.check_tree()
+
+
+class NativeAliasConcurrency(TestCase):
+    def test_aborted_name_reservation_then_two_current_roster_writers_remain_distinct(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from studio import org_store as store
+        from tests.native_pg_fixture import native_workspace
+        workspace=self.enterContext(native_workspace("demo",now=100))
+        with self.assertRaises(InterruptedError),store.database(workspace,write=True) as db:
+            key=roster.add(db,"design","staff","","","",120)
+            aborted=tuple(db.execute("SELECT id,name,ordinal FROM org_members WHERE id=%s",(key,)).fetchone())
+            raise InterruptedError
+        barrier=Barrier(2)
+        def add(_):
+            barrier.wait(timeout=5)
+            with store.database(workspace,write=True) as db:
+                key=roster.add(db,"design","staff","","","",121)
+                return tuple(db.execute("SELECT id,name,ordinal FROM org_members WHERE id=%s",(key,)).fetchone())
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results=list(workers.map(add,range(2)))
+        self.assertIn(aborted[1],{row[1] for row in results})
+        self.assertEqual(len({row[1] for row in results}),2)
+        self.assertEqual(len({row[0] for row in results}),2)
+        self.assertTrue(all(row[0]!=aborted[0] and row[2]>aborted[2] for row in results))
+        with store.database(workspace) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_members WHERE id=%s",(aborted[0],)).fetchone())
+            for key,name,_ in results:
+                self.assertTrue(db.execute("SELECT 1 FROM org_reserved_names WHERE name_key=%s",
+                                           (roster._name_key(name),)).fetchone())

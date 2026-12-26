@@ -7,6 +7,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from scripts import developer_sample
 from studio import catalog, cloud_identity, developer_evidence, org_community, org_developers, org_learning, org_projects, org_store as store, org_work
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 
 OBJECTIVE = "Increase the number of developers who successfully build and return to a zkSYS sample."
 CONTROL = "Build the sample on the test network. Diagnose the second RPC batch with the original app."
@@ -20,12 +21,11 @@ WEEK = 7 * store.DAY
 class HistoricalDeveloper:
     """Test exact invitation, consent, local sample artifact and historical credit records."""
 
-    def __init__(self, directory, objective=OBJECTIVE, budget=96):
+    def __init__(self, testcase, directory, objective=OBJECTIVE, budget=96):
         self.directory = Path(directory)
-        self.path = self.directory / "developer.sqlite"
-        if self.path.exists():
-            raise FileExistsError("Use a fresh output directory.")
+        self.testcase=testcase
         self.now = 1_800_000_000
+        self.path=seeded_roster.init(testcase,self.now)
         self.secret = Ed25519PrivateKey.generate()
         self.public = developer_sample.public_key(self.secret)
         self.owner = self.principal("owner", "owner")
@@ -34,17 +34,19 @@ class HistoricalDeveloper:
         self.runs, self.moves, self.decisions = [], [], []
         self.counts = dict(invitations=0, consents=0, witnessed_runs=0, owner_cost_reports=0, withdrawals=0)
         self.artifact = self.reused = None
-        seeded_roster.init(self.path,self.now)
         with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET goal=?,budget=?",(objective,budget))
-        self.restart()
+            db.execute("UPDATE org_control SET goal=%s,budget=%s",(objective,budget))
+        self.restart(cold=False)
 
     def principal(self, name, role="viewer"):
         deadline = self.now + 90 * store.DAY
         return cloud_identity.Principal(name+"@example.invalid", role, deadline, deadline)
 
-    def restart(self):
-        store.init(self.path, self.now)
+    def restart(self, *, cold=True):
+        if cold:
+            previous=self.path
+            self.path=reopen_workspace(self.testcase,previous)
+            previous.pool.close()
         self.swarm = SimpleNamespace(
             db_path=self.path,
             catalog=catalog._load_catalog(Path(__file__).resolve().parents[1]/"sources"),

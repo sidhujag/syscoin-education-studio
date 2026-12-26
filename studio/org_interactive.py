@@ -20,7 +20,7 @@ def _pin(db, room, applicant, scope):
 
 
 def available(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_app_interactive' AND type='index'").fetchone() is not None
+    return bool(db.execute("SELECT 1 FROM org_app_cards WHERE mode='interactive' LIMIT 1").fetchone())
 
 
 def pointers(db,now,actor,items):
@@ -28,8 +28,8 @@ def pointers(db,now,actor,items):
     if not ids or not available(db):
         return
     from . import org_app_chat
-    rows=list(org_app_chat._rows(db,"c.mode='interactive' AND c.event IN (SELECT value FROM json_each(?))",
-                                (store.compact(ids),)))
+    rows=list(org_app_chat._rows(db,"c.mode='interactive' AND c.event = ANY(%s)",
+                                (ids,)))
     view=org_app_chat._View(db,now,None,actor,rows)
     cards={row["event"]:card["revision"] for row in rows if (card:=view.card(row))}
     for item in items:
@@ -55,9 +55,9 @@ def add(db, now, applicant, scope, room, post, event, body):
         # Only an already committed independent reply to its own owner DM.
         # The owner alone may explicitly submit a bounded private response.
         if (not parent or not db.execute("""SELECT 1 FROM org_chat_answers a
-                JOIN org_events q ON q.id=a.message AND q.member_id='owner' AND q.peer_id=? AND q.kind='message'
-                JOIN org_events r ON r.id=a.report AND r.member_id=? AND r.kind='progress'
-                WHERE a.message=? AND a.report=? AND r.reply_to=q.id""",(owner,owner,parent,event)).fetchone()):
+                JOIN org_events q ON q.id=a.message AND q.member_id='owner' AND q.peer_id=%s AND q.kind='message'
+                JOIN org_events r ON r.id=a.report AND r.member_id=%s AND r.kind='progress'
+                WHERE a.message=%s AND a.report=%s AND r.reply_to=q.id""",(owner,owner,parent,event)).fetchone()):
             raise store.Conflict(_CHANGED)
         thread="owner:"+owner
         native="dm:"+owner
@@ -75,10 +75,8 @@ def add(db, now, applicant, scope, room, post, event, body):
         raise store.Conflict("The receiver cannot read this message.")
     source=dict(body=body,applicant=applicant["id"],pin=pin)
     checksum=digest(source)
-    cards._install(db)
-    db.execute("CREATE INDEX IF NOT EXISTS org_app_interactive ON org_app_cards(event) WHERE mode='interactive'")
     db.execute("""INSERT INTO org_app_cards(event,actor,thread,root,parent,app,revision,source,checksum,mode,updated)
-        VALUES(?,?,?,?,?,'',?,?,?,'interactive',?)""",
+        VALUES(%s,%s,%s,%s,%s,'',%s,%s,%s,'interactive',%s)""",
         (event,owner,thread,root,parent,checksum,encode(source),checksum,now))
 
 
@@ -106,7 +104,7 @@ def _author_source(db,now,row,*,scope=None):
 def own_display(db,now,applicant,event,parent):
     """Existing exact authored DM receipt may survive isolated ambient history."""
     from . import org_app_chat as cards
-    row=next(cards._rows(db,"c.event=? AND c.mode='interactive' AND c.parent=?",
+    row=next(cards._rows(db,"c.event=%s AND c.mode='interactive' AND c.parent=%s",
                          (event,parent)),None)
     if not row or row["thread"]!="owner:"+applicant["member"] or row["actor"]!=applicant["member"]:
         return
@@ -170,14 +168,14 @@ def project(view, row, audience, *, scope=None):
     # identities of other submitters, count or room-level aggregate.
     if actor=="owner" or actor.startswith("human-"):
         card["sent"]=bool(db.execute("""SELECT 1 FROM org_app_posts
-            WHERE event=? AND actor=? LIMIT 1""",(row["event"],actor)).fetchone())
+            WHERE event=%s AND actor=%s LIMIT 1""",(row["event"],actor)).fetchone())
     return card
 
 
 def current(db, now, actor, event):
     from . import org_app_chat as cards
     event=store.integer(event,1,_MAX,"card")
-    row=next(cards._rows(db,"c.event=? AND c.mode='interactive'",(event,)),None)
+    row=next(cards._rows(db,"c.event=%s AND c.mode='interactive'",(event,)),None)
     view=cards._View(db,now,None,actor)
     card=row and view.card(row)
     if not card:
@@ -210,7 +208,7 @@ def respond(db, now, actor, data):
         revision=row["event"]
     else:
         room=int(row["thread"][6:])
-        revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+        revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
     org_coord_events.emit(db,now,actor,"card.response","card:"+str(row["event"]),
                           revision,dict(button=choice["id"],values=values),{source["applicant"]:pin})
     return dict(event=row["event"],submitted=True)
@@ -223,15 +221,14 @@ def portal(db,now,actor,data):
     from .org_apps import fields,request_id
     fields(data,"event stamp button values request_id")
     request=request_id(data)
-    cards._install(db)
     checksum=digest(data)
-    prior=db.execute("SELECT checksum,event FROM org_app_posts WHERE actor=? AND request=?",(actor,request)).fetchone()
+    prior=db.execute("SELECT checksum,event FROM org_app_posts WHERE actor=%s AND request=%s",(actor,request)).fetchone()
     if prior:
         if prior["checksum"]!=checksum:
             raise store.Conflict(_CHANGED)
         return dict(event=prior["event"],submitted=True)
     result=respond(db,now,actor,data)
-    db.execute("INSERT INTO org_app_posts(actor,request,checksum,event) VALUES(?,?,?,?)",
+    db.execute("INSERT INTO org_app_posts(actor,request,checksum,event) VALUES(%s,%s,%s,%s)",
                (actor,request,checksum,result["event"]))
     return result
 
@@ -243,7 +240,7 @@ def event_visible(db,now,applicant,payload,pin,*,scope=None):
     from . import org_app_chat as cards
     try:
         key=int(payload["object"][5:])
-        row=next(cards._rows(db,"c.event=? AND c.mode='interactive'",(key,)),None)
+        row=next(cards._rows(db,"c.event=%s AND c.mode='interactive'",(key,)),None)
         if not row:
             return False
         source=_source(row)

@@ -1,11 +1,11 @@
 """Real signed SDK channels, no provider/model/router. Same scenarios on PG."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import (cloud_updates, org_arrivals, org_chat, org_peer_dialogue,
                     org_task_threads, sdk, org_store as store)
 from tests import test_peer_placement, test_peer_tasks
+from tests.native_signed_checks import advance_identity, measured, relations, schema, unvalidated_fks, reopen
 
 
 class Scenarios:
@@ -84,24 +84,21 @@ class Scenarios:
                 self.assertEqual(list(narrow.items()),list(mail._contact_view(broad,actor).items()))
             who=store.member(db,self.ids["Dan"])
             ticks=[]
-            db.set_progress_handler(lambda: ticks.append(1) or 0,100)
-            try:
+            with measured(db,work=ticks):
                 result=mail._contacts(db,who)
-            finally:
-                db.set_progress_handler(None,0)
-            return result,len(ticks)
+            return result,sum(ticks)
         with self.team.db() as db:
             initial,baseline=snapshot(db)
             # A retired member can retain an old placed applicant and reading
             # history. Neither may grow a current staff contact projection.
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                     personality,interests,active,created_at,retired_at)
-                VALUES(?,?,'engineering','staff',?,'Old role','Global','','',0,1,2)""",
+                VALUES(%s,%s,'engineering','staff',%s,'Old role','Global','','',0,1,2)""",
                 ((f"archive-{i}",self.ids["Ada"],f"Archived member {i}") for i in range(4000)))
             db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
-                VALUES(?,'placed',?,?,?,1)""",
+                VALUES(%s,'placed',%s,%s,%s,1)""",
                 ((self.team.batch,f"archive-{i}",f"archive-ref-{i}","old") for i in range(4000)))
-            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(%s)",
                 ((f"archive-{i}",) for i in range(4000)))
             current,work=snapshot(db)
             self.assertEqual(current,initial)
@@ -122,17 +119,18 @@ class Scenarios:
         with self.team.db() as db:
             sample=db.execute("""SELECT c.payload,a.pin,a.applicant,e.member_id FROM org_coord_events c
                 JOIN org_coord_audience a ON c.event=a.event JOIN org_events e ON e.id=c.event
-                WHERE c.event=?""", (original["id"],)).fetchone()
+                WHERE c.event=%s""", (original["id"],)).fetchone()
             base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
             count=12000
             # The exact immutable expired payload and recipient pin, not new
             # invitations or invented access. Scale the old delivery history.
             db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
-                VALUES(?,?,'coordination','Coordination update','',?)""",
+                VALUES(%s,%s,'coordination','Coordination update','',%s)""",
                 ((base+i+1,sample["member_id"],self.team.now-100) for i in range(count)))
-            db.executemany("INSERT INTO org_coord_events VALUES(?,?)",
+            advance_identity(db,"org_events")
+            db.executemany("INSERT INTO org_coord_events VALUES(%s,%s)",
                 ((base+i+1,sample["payload"]) for i in range(count)))
-            db.executemany("INSERT INTO org_coord_audience VALUES(?,?,?)",
+            db.executemany("INSERT INTO org_coord_audience VALUES(%s,%s,%s)",
                 ((sample["applicant"],base+i+1,sample["pin"]) for i in range(count)))
         with patch.object(coord,"visible",wraps=coord.visible) as check:
             self.assertEqual(self.bob.events(after=0),before)
@@ -174,39 +172,37 @@ class Scenarios:
         with self.team.db() as db:
             row=db.execute("SELECT event,payload FROM org_coord_events ORDER BY event DESC LIMIT 1").fetchone()
             event=row["event"]
-            sample=db.execute("SELECT applicant,pin FROM org_coord_audience WHERE event=?",(event,)).fetchone()
-            sender=db.execute("SELECT member_id FROM org_events WHERE id=?",(event,)).fetchone()[0]
+            sample=db.execute("SELECT applicant,pin FROM org_coord_audience WHERE event=%s",(event,)).fetchone()
+            sender=db.execute("SELECT member_id FROM org_events WHERE id=%s",(event,)).fetchone()[0]
             placed=org_updates._placed(db)
             def check():
                 ticks=[]
-                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-                try:
+                with measured(db,work=ticks):
                     self.assertEqual(list(coord.recipients(db,self.team.now,event,placed)),[self.ids["Bob"]])
-                finally:
-                    db.set_progress_handler(None,0)
-                return len(ticks)
+                return sum(ticks)
             baseline=check()
             db.execute("ANALYZE")
             count=4000
             base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                     personality,interests,active,created_at,retired_at)
-                VALUES(?,?,'engineering','staff',?,'Old role','Global','','',0,1,2)""",
+                VALUES(%s,%s,'engineering','staff',%s,'Old role','Global','','',0,1,2)""",
                 ((f"hint-archive-{i}",self.ids["Ada"],f"Archived member {i}") for i in range(count)))
             db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
-                VALUES(?,'placed',?,?,?,1)""",
+                VALUES(%s,'placed',%s,%s,%s,1)""",
                 ((self.team.batch,f"hint-archive-{i}",f"hint-ref-{i}","old") for i in range(count)))
             people=[r[0] for r in db.execute("SELECT id FROM org_arrivals WHERE reference LIKE 'hint-ref-%' ORDER BY id")]
             db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
-                VALUES(?,?,'coordination','Coordination update','',?)""",
+                VALUES(%s,%s,'coordination','Coordination update','',%s)""",
                 ((base+i+1,sender,self.team.now-100) for i in range(count)))
-            db.executemany("INSERT INTO org_coord_events VALUES(?,?)",
+            advance_identity(db,"org_events")
+            db.executemany("INSERT INTO org_coord_events VALUES(%s,%s)",
                 ((base+i+1,row["payload"]) for i in range(count)))
-            db.executemany("INSERT INTO org_coord_audience VALUES(?,?,?)",
+            db.executemany("INSERT INTO org_coord_audience VALUES(%s,%s,%s)",
                 ((applicant,base+i+1,sample["pin"]) for i,applicant in enumerate(people)))
             # An old, no longer active recipient of this exact event is not
             # a wake, even if its historical arrival is still marked placed.
-            db.execute("INSERT INTO org_coord_audience VALUES(?,?,?)",(people[0],event,sample["pin"]))
+            db.execute("INSERT INTO org_coord_audience VALUES(%s,%s,%s)",(people[0],event,sample["pin"]))
             check() # exact visibility also holds with stale query statistics
             db.execute("ANALYZE")
             self.assertEqual(org_updates._placed(db),placed)
@@ -235,7 +231,7 @@ class Scenarios:
             db.execute("DROP INDEX org_active_role")
         self.assertEqual(snapshot(),before)
         with store.database(self.team.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+            self.assertFalse('org_active_role' in relations(db,'i'))
 
     def test_resource_pages_keep_exact_original_and_current_supervision(self):
         from studio import org_peer_resources, org_peer_access
@@ -253,8 +249,8 @@ class Scenarios:
             for source,key in ((current[0],"f"*64),(unrelated,current_key)):
                 db.execute("""INSERT INTO org_peer_use(at,actor,name,resource,purpose,summary,reference,
                     binding,supervisors,request,result_digest,operation)
-                    SELECT at,actor,name,resource,purpose,summary,reference,binding,?,request,result_digest,
-                    'older-'||?||'-'||value FROM org_peer_use, json_each(?) WHERE org_peer_use.id=?""",
+                    SELECT at,actor,name,resource,purpose,summary,reference,binding,%s,request,result_digest,
+                    'older-'||%s||'-'||value FROM org_peer_use, jsonb_array_elements_text(%s::jsonb) WHERE org_peer_use.id=%s""",
                     (encode({self.ids["Ada"]:key}),source,encode(list(range(64))),source))
             latest=db.execute("SELECT max(id) FROM org_peer_use").fetchone()[0]
             self.assertEqual(org_peer_resources.overview(db,None,self.team.now)["events"][0]["id"],latest)
@@ -283,17 +279,58 @@ class Scenarios:
         invitation=next(x for x in target.chat.invitations()["items"] if x["id"]==result["invitation"])
         return target.chat.accept(invitation,operation=operation+"-accept")
 
-    def test_scope_projects_only_current_members_without_reviving_old_placements(self):
+    def test_full_scope_native_roster_matches_exact_active_lineage_projection(self):
         from studio import org_peer_access as access, org_roster
+        from studio import org_store as store
+        with self.team.db() as db:
+            without_arrival=org_roster.add(db,"coordinator","staff","No arrival fixture",
+                                         "Fixture reviewer","Global",self.team.now)
+            reader=self.ids["Dan"]
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(reader,))
+            superseded=self.ids["Ada"]
+            db.execute("""INSERT INTO org_arrivals(batch,identity,state,member,reference,invite_hash,expires)
+                VALUES(%s,'newer-nonplaced-fixture','left',%s,'newer-nonplaced-reference','fixture',0)""",
+                (self.team.batch,superseded))
+            db.execute("INSERT INTO org_peer_operators VALUES('newer-nonplaced-fixture',%s)",("0"*64,))
+            db.execute("UPDATE org_members SET role='Fixture role revised' WHERE id=%s",(without_arrival,))
+        with store.database(self.team.path) as db:
+            rows=list(db.execute("""SELECT id,name,rank,role,parent_id,sector,created_at
+                FROM org_members WHERE active=1 ORDER BY ordinal"""))
+            full=access.Scope(db,self.team.now,"coordinator",owner=True,read_only=True)
+            prior=access.Scope(db,self.team.now,"coordinator",owner=True,read_only=True,_lineage=rows)
+            self.assertEqual(list(full._members),list(prior._members))
+            self.assertEqual({k:dict(v) for k,v in full._members.items()},
+                             {k:dict(v) for k,v in prior._members.items()})
+            self.assertEqual(list(full._arrivals.items()),list(prior._arrivals.items()))
+            self.assertEqual(list(full._ops.items()),list(prior._ops.items()))
+            self.assertEqual(full._changes,prior._changes)
+            self.assertEqual(full._readers,prior._readers)
+            for actor in full._members:
+                self.assertEqual(full.seat(actor),prior.seat(actor))
+                self.assertEqual(full.eligible_seat(actor),prior.eligible_seat(actor))
+            self.assertNotIn(without_arrival,full._arrivals)
+            self.assertEqual(full.seat(without_arrival).operator,"hosted")
+            self.assertIsNotNone(full._changes.get(without_arrival))
+            self.assertIn(reader,full._readers)
+            self.assertIsNone(full.eligible_seat(reader))
+            self.assertEqual(full._arrivals[superseded],
+                ("newer-nonplaced-fixture","newer-nonplaced-reference","left"))
+            self.assertEqual(full._ops[superseded],"unattributed")
+            self.assertIsNone(full.seat(superseded))
+            ordinary=access.Scope(db,self.team.now,"coordinator")
+            self.assertEqual(ordinary.grant,prior.seat("coordinator").grant)
+
+    def test_scope_projects_only_current_members_without_reviving_old_placements(self):
+        from studio import org_peer_access as access, org_roster, org_coord_events, org_arrival_mail
         before=self.lead.work.sync()
         with self.team.db() as db:
             archived="historical-seat"
             db.execute(org_roster._INSERT,(archived,"coordinator","studio","staff","Previous agent",
                        "Former role","Global","","",self.team.now))
-            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id=?",(self.team.now,archived))
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id=%s",(self.team.now,archived))
             db.execute("""INSERT INTO org_arrivals(batch,identity,state,member,reference,invite_hash,expires)
-                VALUES(?,'retired-fixture','placed',?,'old-reference','fixture',0)""",(self.team.batch,archived))
-            db.execute("INSERT INTO org_peer_operators VALUES('retired-fixture',?)",("a"*64,))
+                VALUES(%s,'retired-fixture','placed',%s,'old-reference','fixture',0)""",(self.team.batch,archived))
+            db.execute("INSERT INTO org_peer_operators VALUES('retired-fixture',%s)",("a"*64,))
             scope=access.Scope(db,self.team.now,"coordinator")
             active=set(scope._members)
             # Compare the former two independent scans, including all states
@@ -307,16 +344,30 @@ class Scenarios:
             self.assertEqual(scope._arrivals,{k:v for k,v in prior.items() if k in active})
             self.assertEqual(scope._ops,{k:v for k,v in operators.items() if k in active})
             self.assertIsNone(scope.seat(archived))
+            actor=self.ids["Ada"]
+            exact=org_coord_events.current_placements(db,[actor])
+            self.assertEqual(set(exact),{actor})
+            self.assertEqual(org_coord_events.current_placements(db,[actor,actor,"missing-member",archived]),exact)
+            roster,_,siblings,_=org_arrival_mail._contact_roster(db)
+            self.assertIn(actor,siblings)
+            self.assertEqual(roster[actor]["joined_at"],exact[actor]["placed"])
+            self.assertNotIn(archived,roster)
         self.assertEqual(self.lead.work.sync(),before)
         with self.team.db() as db:
             # A more recent non-placed row for a current member must still
             # disqualify the previous active arrival, not be filtered away.
             actor=self.ids["Ada"]
             db.execute("""INSERT INTO org_arrivals(batch,identity,state,member,reference,invite_hash,expires)
-                VALUES(?,'replacement-fixture','left',?,'later-reference','fixture',0)""",(self.team.batch,actor))
+                VALUES(%s,'replacement-fixture','left',%s,'later-reference','fixture',0)""",(self.team.batch,actor))
             scope=access.Scope(db,self.team.now,"coordinator")
             self.assertEqual(scope._arrivals[actor],("replacement-fixture","later-reference","left"))
             self.assertIsNone(scope.seat(actor))
+            self.assertEqual(org_coord_events.current_placements(db,[actor,actor]),{})
+            roster,_,siblings,_=org_arrival_mail._contact_roster(db)
+            self.assertNotIn(actor,siblings)
+            self.assertNotIn("joined_at",roster[actor])
+            self.assertNotIn(actor,org_arrival_mail._contact_view(
+                org_arrival_mail._contact_roster(db,actor=self.ids["Dan"],ids=[actor]),self.ids["Dan"]))
         with self.assertRaises(ValueError):
             self.ada.work.sync()
 
@@ -329,20 +380,16 @@ class Scenarios:
             work=[]
             database=store.database
             @contextmanager
-            def measured(path,write=False):
-                with database(path,write=write) as db:
-                    db.set_progress_handler(lambda:work.append(1) or 0,100)
-                    try:
-                        yield db
-                    finally:
-                        db.set_progress_handler(None,0)
-            with patch.object(store,"database",measured):
+            def counted(path,write=False,**options):
+                with database(path,write=write,**options) as db, measured(db,work=work):
+                    yield db
+            with patch.object(store,"database",counted):
                 page=self.ada.work.sync()
                 with store.database(self.team.path) as db:
                     owner=org_worklog.View(db,self.team.now,"owner").page()
             self.assertIn(task,{row["id"] for row in page["records"]})
             self.assertIn(f"peer:{task}",{row["key"] for row in owner["items"]})
-            return (page,owner),len(work)
+            return (page,owner),sum(work)
         before,small=read()
         prior=self.lead.work.placements()
         with self.team.db() as db:
@@ -351,15 +398,15 @@ class Scenarios:
             count=6000
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                 personality,interests,active,created_at,retired_at)
-                VALUES(?,?,'engineering','staff',?,'Old role','Global','','',0,1,2)""",
+                VALUES(%s,%s,'engineering','staff',%s,'Old role','Global','','',0,1,2)""",
                 ((f"scope-old-{i}",self.ids["Ada"],f"Former colleague {i}") for i in range(count)))
             db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
-                VALUES(?,?,?,?, 'old',1)""",
+                VALUES(%s,%s,%s,%s, 'old',1)""",
                 ((self.team.batch,"left" if i%2 else "placed",f"scope-old-{i}",f"old-scope-ref-{i}")
                  for i in range(count)))
-            db.executemany("INSERT INTO org_peer_positions VALUES(?,2)",
+            db.executemany("INSERT INTO org_peer_positions VALUES(%s,2)",
                 ((f"scope-old-{i}",) for i in range(count)))
-            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(%s)",
                 ((f"scope-old-{i}",) for i in range(count)))
         after,large=read()
         self.assertEqual(after,before)
@@ -381,23 +428,24 @@ class Scenarios:
         self.assertEqual(read()[0],before)
 
     def test_current_work_scope_reads_legacy_indexless_roster_without_upgrading(self):
-        from studio import org_peer_access as access
+        from studio import org_peer_access as access, org_coord_events, org_arrival_mail
         def snapshot(db):
             scope=access.Scope(db,self.team.now,self.ids["Ada"])
             communication=access.Scope(db,self.team.now,self.ids["Ada"],read_only=True)
             return (list(scope._members), scope._arrivals, scope._ops, scope.grant,
                     {actor:scope.seat(actor) for actor in scope._members},
-                    {actor:communication.seat(actor) for actor in communication._members})
+                    {actor:communication.seat(actor) for actor in communication._members},
+                    org_coord_events.current_placements(db,list(scope._members)),
+                    org_arrival_mail._contact_roster(db))
         with self.team.db() as db:
             before=snapshot(db)
             db.execute("DROP INDEX org_active_role")
             db.execute("DROP INDEX org_arrival_member_latest")
         with store.database(self.team.path) as db:
-            db.execute("PRAGMA query_only=ON")
-            schema=db.execute("PRAGMA schema_version").fetchone()[0]
+            before_schema=schema(db)
             self.assertEqual(snapshot(db),before)
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name IN ('org_active_role','org_arrival_member_latest')").fetchone())
+            self.assertEqual(schema(db),before_schema)
+            self.assertFalse({"org_active_role","org_arrival_member_latest"}.intersection(relations(db,"i")))
 
     def test_exact_contacts_reuse_current_relationships_and_hide_ineligible_ids(self):
         for sender in self.clients.values():
@@ -478,8 +526,8 @@ class Scenarios:
         # Match the supported retained incomplete application layout in Find.
         for target in (manager,peer):
             with self.team.db() as db:
-                old=db.execute("SELECT public_key FROM org_arrivals WHERE member=?",(target,)).fetchone()[0]
-                db.execute("UPDATE org_arrivals SET public_key='' WHERE member=?",(target,))
+                old=db.execute("SELECT public_key FROM org_arrivals WHERE member=%s",(target,)).fetchone()[0]
+                db.execute("UPDATE org_arrivals SET public_key='' WHERE member=%s",(target,))
             try:
                 inbox=compare()
                 self.assertNotIn(target,inbox)
@@ -489,7 +537,7 @@ class Scenarios:
                     actor.post(target,"No current contact.",operation="ineligible-inbox-"+target)
             finally:
                 with self.team.db() as db:
-                    db.execute("UPDATE org_arrivals SET public_key=? WHERE member=?",(old,target))
+                    db.execute("UPDATE org_arrivals SET public_key=%s WHERE member=%s",(old,target))
         self.assertEqual(compare(),original)
         actor.chat.preference(self.contact(actor,self.dan),"muted",operation="inbox-contact-mute")
         self.assertEqual(self.contact(actor,self.dan)["preference"],"muted")
@@ -564,7 +612,7 @@ class Scenarios:
         old=store.database
         def legacy(db, room):
             return [dict(person,after=db.execute("""SELECT joined_after FROM org_people_channels
-                WHERE group_id=? AND person=?""",(room,person["id"])).fetchone()[0])
+                WHERE group_id=%s AND person=%s""",(room,person["id"])).fetchone()[0])
                 for person in org_people.people(db,room)]
 
         def read():
@@ -579,22 +627,23 @@ class Scenarios:
                 prior=read()
             trace=[]
             @contextmanager
-            def measured(path,write=False):
-                with old(path,write=write) as db:
-                    db.set_trace_callback(trace.append)
-                    try:yield db
-                    finally:db.set_trace_callback(None)
-            with patch.object(store,"database",measured):
+            def counted(path,write=False,**options):
+                with old(path,write=write,**options) as db, measured(db,sql=trace):
+                    yield db
+            with patch.object(store,"database",counted):
                 current=read()
             self.assertEqual(current,prior)
             self.assertEqual(current["people"],public)
             self.assertFalse(any("SELECT joined_after FROM org_people_channels" in q for q in trace))
-            self.assertEqual(sum("c.joined_after AS after FROM org_people_channels" in q for q in trace),int(bool(public)))
+            # The native eager relation exists even for an empty room:
+            # one exact joined query proves emptiness without an N+1 lookup.
+            self.assertEqual(sum("c.joined_after AS after FROM org_people_channels" in q for q in trace),1)
+            self.assertFalse(any(q.lstrip().upper().startswith(("CREATE","ALTER","DROP")) for q in trace))
             return current
 
         def change(action, **data):
             with p.db() as db:
-                revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+                revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
                 return org_people.change(db,p.now,dict(action=action,group_id=room,revision=revision,**data),
                                          owner="owner@example.invalid")["id"]
 
@@ -630,17 +679,14 @@ class Scenarios:
         def bounded(fn):
             original=store.database;work=[]
             @contextmanager
-            def measured(path,write=False):
-                with original(path,write=write) as db:
-                    db.set_progress_handler(lambda:work.append(1),100)
-                    try:yield db
-                    finally:db.set_progress_handler(None,0)
-            with patch.object(store,"database",measured):result=fn()
-            return result,len(work)
+            def counted(path,write=False,**options):
+                with original(path,write=write,**options) as db, measured(db,work=work):
+                    yield db
+            with patch.object(store,"database",counted):result=fn()
+            return result,sum(work)
         def read():return self.bob.chat.get(room)
         def members():
             with store.database(p.path) as db:
-                db.execute("PRAGMA query_only=ON")
                 scope=org_peer_access.Scope(db,p.now,self.ids["Bob"],read_only=True)
                 result=channels._members(db,room,scope)
                 return result
@@ -653,16 +699,16 @@ class Scenarios:
         with p.db() as db:
             # A currently absent member's genuine retained join/removal sequence.
             def marker(action):
-                return dict(db.execute("""SELECT * FROM org_chat_changes WHERE room=? AND action=?
-                AND EXISTS(SELECT 1 FROM json_each(members) WHERE value=?)
+                return dict(db.execute("""SELECT * FROM org_chat_changes WHERE room=%s AND action=%s
+                AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(members::jsonb) WHERE value=%s)
                 ORDER BY revision DESC LIMIT 1""",(room,action,self.ids["Cam"])).fetchone())
             added,removed=marker("added"),marker("removed")
-            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
-            boundary=db.execute("SELECT max(event_id) FROM org_chat_log WHERE thread=?",(f"group:{room}",)).fetchone()[0]
+            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
+            boundary=db.execute("SELECT max(event_id) FROM org_chat_log WHERE thread=%s",(f"group:{room}",)).fetchone()[0]
             n=6000
-            sql="INSERT INTO org_chat_changes("+",".join(added)+") VALUES("+",".join(":"+k for k in added)+")"
+            sql="INSERT INTO org_chat_changes("+",".join(added)+") VALUES("+",".join("%("+k+")s" for k in added)+")"
             db.executemany(sql,(dict(added if i%2 else removed,revision=revision+i,after_event=boundary) for i in range(1,n+1)))
-            db.execute("UPDATE org_chat_groups SET revision=? WHERE id=?",(revision+n,room))
+            db.execute("UPDATE org_chat_groups SET revision=%s WHERE id=%s",(revision+n,room))
             db.execute("ANALYZE")
         after,work=bounded(read)
         self.assertEqual(after["members"],initial["members"])
@@ -695,7 +741,7 @@ class Scenarios:
         self.assertEqual(rows(),snapshot)
         self.ada.chat.remove(self.ada.chat.get(room),self.ids["Cam"],operation="stay-remove-new")
         with p.db() as db:
-            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
             org_people.change(db,p.now,dict(action="add",group_id=room,revision=revision,email="pat@example.invalid",name="Pat Person"),
                              owner="owner@example.invalid")
         snapshot=rows()
@@ -723,12 +769,12 @@ class Scenarios:
             other=org_chat.change(db,p.now,dict(action="create_group",title="Owner audience",
                            members=[self.ids["Bob"],self.ids["lead"]]))["group_id"]
             actor=self.ids["Bob"]
-            boundary=db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=? AND member_id=?",(other,actor)).fetchone()[0]
+            boundary=db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=%s AND member_id=%s",(other,actor)).fetchone()[0]
             old=channels._stay(db,other,actor)
-            version=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(other,)).fetchone()[0]
+            version=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(other,)).fetchone()[0]
             org_chat.change(db,p.now,dict(action="remove_group",group_id=other,revision=version,members=[actor]))
             org_chat.change(db,p.now,dict(action="add_group",group_id=other,revision=version+1,members=[actor]))
-            self.assertEqual(db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=? AND member_id=?",(other,actor)).fetchone()[0],boundary)
+            self.assertEqual(db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=%s AND member_id=%s",(other,actor)).fetchone()[0],boundary)
             scope=org_peer_access.Scope(db,p.now,actor,read_only=True)
             after={m["id"]:m["stay"] for m in channels._members(db,other,scope)}
             self.assertEqual(after[actor],channels._stay(db,other,actor))
@@ -760,7 +806,7 @@ class Scenarios:
             from studio import org_peer_access
             actor=self.ids["Bob"]
             db.execute("""INSERT INTO org_arrivals(batch,identity,state,member,reference,invite_hash,expires)
-                VALUES(?,'retired-projection','left',?,'retired-projection','fixture',0)""",(self.team.batch,actor))
+                VALUES(%s,'retired-projection','left',%s,'retired-projection','fixture',0)""",(self.team.batch,actor))
             scope=org_peer_access.Scope(db,self.team.now,self.ids["Ada"])
             self.assertIsNone(org_coord_events.placement(db,actor,scope))
             self.assertNotIn(actor,org_coord_events.placements(db,[actor,self.ids["Ada"]],scope))
@@ -932,9 +978,9 @@ class Scenarios:
             target=self.ids[name]
             with self.team.db() as db:
                 if kind=="reader":
-                    db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(target,))
+                    db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(target,))
                 else:
-                    db.execute("UPDATE org_arrivals SET state='left' WHERE member=?",(target,))
+                    db.execute("UPDATE org_arrivals SET state='left' WHERE member=%s",(target,))
             self.assertNotIn(target,{c["id"] for c in self.ada.chat.contacts()["items"]})
             with self.assertRaises(ValueError):
                 self.ada.post(target,"No access.",operation="deny-"+kind)
@@ -979,29 +1025,28 @@ class Scenarios:
             work=[]
             database=store.database
             @contextmanager
-            def count(path,write=False):
-                with database(path,write=write) as db:
-                    db.set_progress_handler(lambda:work.append(1) or 0,100)
-                    try:yield db
-                    finally:db.set_progress_handler(None,0)
+            def count(path,write=False,**options):
+                with database(path,write=write,**options) as db, measured(db,work=work):
+                    yield db
             with patch.object(store,"database",count):
                 page=read()
-            return page,len(work)
+            return page,sum(work)
         small,small_work=measure(lambda:read(query="No matching phrase."))
         self.assertEqual(small,dict(items=[],before=0))
         self.assertEqual([r["id"] for r in read()["items"]],[initial])
         self.ada.chat.remove(self.ada.chat.get(room),self.ids["Bob"],operation="history-exit")
         with self.team.db() as db:
-            sample=dict(db.execute("SELECT * FROM org_events WHERE id=?",(root,)).fetchone())
+            sample=dict(db.execute("SELECT * FROM org_events WHERE id=%s",(root,)).fetchone())
             base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
-            db.executemany("INSERT INTO org_events("+",".join(sample)+") VALUES("+",".join(":"+k for k in sample)+")",
+            db.executemany("INSERT INTO org_events("+",".join(sample)+") VALUES("+",".join("%("+k+")s" for k in sample)+")",
                            (dict(sample,id=base+i+1) for i in range(12000)))
-            db.executemany("INSERT INTO org_chat_log(event_id,thread,inferred) VALUES(?,?,0)",
+            advance_identity(db,"org_events")
+            db.executemany("INSERT INTO org_chat_log(event_id,thread,inferred) VALUES(%s,%s,0)",
                            ((base+i+1,"group:"+str(room)) for i in range(12000)))
         self.join(room,self.ada,self.bob,"current-history-bob-again")
         view=self.ada.chat.get(room)
         with self.team.db() as db:
-            self.assertGreaterEqual(db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=? AND member_id=?",
+            self.assertGreaterEqual(db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=%s AND member_id=%s",
                 (room,self.ids["Bob"])).fetchone()[0],base+12000)
             child=org_chat.post(db,self.team.now,dict(group_id=room,revision=view["revision"],
                 body="New child of hidden branch.",reply_to=root),actor="owner",answer=True)["event_id"]
@@ -1021,9 +1066,9 @@ class Scenarios:
         self.assertEqual(self.dan.history(group=str(room)),dict(items=[],before=0))
         with self.team.db() as db:
             db.execute("DROP INDEX org_active_role")
-            schema=db.execute("PRAGMA schema_version").fetchone()[0]
+            before_schema=schema(db)
             self.assertEqual(history.page(db,self.team.now,self.ids["Bob"],"",group=str(room),wire=True),full)
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+            self.assertEqual(schema(db),before_schema)
         self.ada.chat.remove(self.ada.chat.get(room),self.ids["Bob"],operation="history-exit-again")
         self.assertEqual(read(),dict(items=[],before=0))
         self.join(room,self.ada,self.bob,"current-history-bob-third")
@@ -1064,13 +1109,13 @@ class Scenarios:
             org_chat_cleanup._trash(db,self.team.now,"history",[old],[],{})
             start=db.execute("SELECT max(id) FROM org_chat_groups").fetchone()[0]
             count=12000
-            db.executemany("INSERT INTO org_chat_groups VALUES(?,'Old archive','owner',?,2)",
+            db.executemany("INSERT INTO org_chat_groups(id,title,creator,created_at,revision) VALUES(%s,'Old archive','owner',%s,2)",
                 ((start+i+1,self.team.now-100) for i in range(count)))
-            db.executemany("INSERT INTO org_closed_chats VALUES(?,'history')",
+            db.executemany("INSERT INTO org_closed_chats VALUES(%s,'history')",
                 ((start+i+1,) for i in range(count)))
             # Even an inconsistent remaining membership cannot resurrect a
             # deleted room. The exact closed check must win over that edge.
-            db.execute("INSERT INTO org_chat_members VALUES(?,?,0,0)",(old,self.ids["Bob"]))
+            db.execute("INSERT INTO org_chat_members VALUES(%s,%s,0,0)",(old,self.ids["Bob"]))
         with patch.object(org_chat_cleanup,"rooms",side_effect=AssertionError("Unbounded archive read")):
             self.assertEqual(self.bob.chat.get(room),expected)
             self.assertEqual(self.bob.chat.list(),expected_list)
@@ -1143,10 +1188,10 @@ class Scenarios:
                 body="Nested check.",mentions=[self.ids["Cam"]]),actor=self.ids["Bob"],
                 question=dict(event=root))["event_id"]
             db.executemany("""INSERT INTO org_events(member_id,kind,title,body,created_at)
-                VALUES('owner','group','Synthetic unrelated',?,?)""",((f"Unrelated request {i}",now) for i in range(300)))
-            db.execute("""INSERT INTO org_chat_log(event_id,thread) SELECT id,? FROM org_events
+                VALUES('owner','group','Synthetic unrelated',%s,%s)""",((f"Unrelated request {i}",now) for i in range(300)))
+            db.execute("""INSERT INTO org_chat_log(event_id,thread) SELECT id,%s FROM org_events
                 WHERE kind='group' AND title='Synthetic unrelated'""",(f"group:{other}",))
-            db.execute("""INSERT INTO org_chat_routes(event,member,room) SELECT id,?,? FROM org_events
+            db.execute("""INSERT INTO org_chat_routes(event,member,room) SELECT id,%s,%s FROM org_events
                 WHERE kind='group' AND title='Synthetic unrelated'""",(self.ids["Cam"],other))
             def compare():
                 all_routes=org_replies.pending(db,now,include_waiting=True,group_status=True)
@@ -1162,7 +1207,7 @@ class Scenarios:
                 return {r["event"] for r in actual}
             self.assertEqual(compare(),{root,child})
             # Exact source correction still excludes the root and its child.
-            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
             org_chat.post(db,now,dict(group_id=room,revision=revision,body="Revised context.",
                 supersedes=root),actor=self.ids["Ada"],passive=True)
             self.assertEqual(compare(),set())
@@ -1185,10 +1230,12 @@ class Scenarios:
             # route must not change which exact original IDs are returned.
             keys=[*events,a,*range(10000,10300)]
             expected={key:{r[0] for r in db.execute("""WITH RECURSIVE origins(id) AS (
-                VALUES (?) UNION SELECT r.question FROM origins o JOIN org_chat_routes r ON r.event=o.id
+                VALUES (%s::bigint) UNION SELECT r.question FROM origins o JOIN org_chat_routes r ON r.event=o.id
                 WHERE r.question IS NOT NULL) SELECT id FROM origins""",(key,))} for key in keys}
             class Count:
                 calls=0
+                def table_exists(self,name):
+                    return db.table_exists(name)
                 def execute(self,sql,args=()):
                     if "WITH RECURSIVE origins" in sql:
                         self.calls+=1
@@ -1251,7 +1298,7 @@ class Scenarios:
                     # constructor checks its own placement before rendering.
                     self.assertLessEqual(used.call_count,1)
                 independent=cards._View(db,self.team.now,None,actor)
-                rows=list(cards._rows(db,"c.thread=? AND c.root=0",(destination["thread"],),"ORDER BY c.event DESC"))
+                rows=list(cards._rows(db,"c.thread=%s AND c.root=0",(destination["thread"],),"ORDER BY c.event DESC"))
                 fresh=[]
                 for row in rows:
                     single=independent.card(row,interactive_scope=access.Scope(db,self.team.now,None,owner=True))
@@ -1266,7 +1313,7 @@ class Scenarios:
                     from studio.agent_store import digest
                     hub=org_apps.Hub().read()
                     view=cards._View(db,self.team.now,hub,actor)
-                    latest=next((row["seq"] for row in cards._rows(db,"1",(),"ORDER BY c.seq DESC")
+                    latest=next((row["seq"] for row in cards._rows(db,"TRUE",(),"ORDER BY c.seq DESC")
                                  if view.card(row)),0)
                     self.assertEqual(cards.stamp(db,self.team.now,hub,actor,None),
                                      digest([hub.policy(db,self.team.now,actor),latest]))
@@ -1341,7 +1388,7 @@ class Scenarios:
             owner=org_app_chat._View(db,self.team.now,None,"owner").exact(key)
             self.assertNotIn(values["note"],str(owner))
             self.assertNotIn(values["note"],str(org_chat.history(db,self.team.now,"group:"+str(room))))
-            self.assertFalse(db.execute("SELECT 1 FROM org_chat_log WHERE event_id=?",(event["id"],)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_log WHERE event_id=%s",(event["id"],)).fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
         # An already submitted answer isn't unsent by its sender leaving.
         self.bob.chat.leave(self.bob.chat.get(room),operation="leave")
@@ -1383,8 +1430,8 @@ class Scenarios:
         with self.team.db() as db:
             actor=self.ids["Cam"]
             role=store.member(db,actor)["role"]
-            db.execute("UPDATE org_members SET role='Changed role' WHERE id=?",(actor,))
-            db.execute("UPDATE org_members SET role=? WHERE id=?",(role,actor))
+            db.execute("UPDATE org_members SET role='Changed role' WHERE id=%s",(actor,))
+            db.execute("UPDATE org_members SET role=%s WHERE id=%s",(role,actor))
         self.assertRaises(ValueError,self.ada.chat.respond,live,"choose",dict(note="Hi",count=0),operation="old-role")
         live=self.ada.chat.card(key)
         self.owner_group(room,"archive_group")
@@ -1443,7 +1490,7 @@ class Scenarios:
             with self.assertRaises(ValueError):
                 send(invalid)
         with self.team.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers WHERE message=?",(event,)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers WHERE message=%s",(event,)).fetchone())
         self.join(room,self.ada,self.cam,"cam")
         with self.assertRaises(ValueError):
             send(payload)
@@ -1474,8 +1521,8 @@ class Scenarios:
         # reply branch, even if the card was posted after they joined.
         self.assertRaises(ValueError,self.cam.chat.card,reply)
         with self.team.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_answers WHERE message=?",(event,)).fetchone()[0],1)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_app_cards WHERE event=?",(reply,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_answers WHERE message=%s",(event,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_cards WHERE event=%s",(reply,)).fetchone()[0],1)
         checksum=digest(payload)
         expected=dict(event=reply,observation=result["observation"])
         for field in ("receipt","delivered"):
@@ -1533,7 +1580,7 @@ class Scenarios:
             shown=page["items"][-1]["app_card"]
             self.assertEqual(shown["data"],card["data"])
             self.assertFalse(shown["can_respond"])
-            self.assertEqual(db.execute("SELECT count(*) FROM org_app_cards WHERE event=?",(reply,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_cards WHERE event=%s",(reply,)).fetchone()[0],1)
         self.team.share(False)
         # A known exact committed reply is still acknowledged, but current
         # shared-card revocation does not reopen its raw card content.
@@ -1582,7 +1629,7 @@ class Scenarios:
         self.assertEqual(self.callbacks(self.lead),[])
         with self.team.db() as db:
             self.assertFalse(org_coord_events.owner_visible(db,callback["id"]))
-            self.assertFalse(db.execute("SELECT 1 FROM org_chat_log WHERE event_id=?",(callback["id"],)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_log WHERE event_id=%s",(callback["id"],)).fetchone())
             after=owner["expires"]+1
             self.assertFalse(org_app_chat._View(db,after,None,"owner").exact(key)["can_respond"])
             self.assertRaises(ValueError,org_app_chat.dispatch,db,after,None,"owner",dict(response,request_id="private_reply_002"))
@@ -1595,7 +1642,6 @@ class Scenarios:
 
     def test_owner_dm_callback_replay_reuses_current_page_authority(self):
         from studio import org_agent_history,org_app_chat,org_chat_sources
-        from tests.test_event_replay_scale import instruction_count
         member=self.ids["Bob"]
         card={k:v for k,v in self.attachment("Bob").items() if k in ("title","text","data","actions")}
         original=[]
@@ -1614,27 +1660,33 @@ class Scenarios:
                     org_app_chat.dispatch(db,self.team.now,None,"owner",dict(action="respond",event=key,
                         stamp=owner["stamp"],button="choose",values=dict(note=f"Private choice {i}",count=0),
                         request_id=f"private_choice_{key}_{i}"))
-            applicant=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(member,)).fetchone()
+            applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(member,)).fetchone()
             def read():
                 return org_agent_history.events(db,self.team.now,applicant,dict(after=after,limit=20))
-            first,baseline=instruction_count(db,read)
+            first_work=[]
+            with measured(db,work=first_work):
+                first=read()
+            baseline=sum(first_work)
             self.assertEqual([e["coordination"]["object"] for e in first["events"]],
                              [f"card:{key}" for _,key in original for _ in range(5)])
             # Retired placements, position versions and historical reading
             # rows must not be loaded again for each callback in a page.
-            count=200 if isinstance(self,PostgresChannels) else 24000
+            count=24000
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                 personality,interests,active,created_at,retired_at)
-                VALUES(?,'coordinator','engineering','staff',?,'Old role','Global','','',0,1,2)""",
+                VALUES(%s,'coordinator','engineering','staff',%s,'Old role','Global','','',0,1,2)""",
                 ((f"card-archive-{i}",f"Archived member {i}") for i in range(count)))
             db.executemany("""INSERT INTO org_arrivals(batch,reference,invite_hash,expires,state,member)
-                VALUES(?,?,?,1,'left',?)""",((self.team.batch,f"archived-ref-{i}",f"archived-hash-{i}",
+                VALUES(%s,%s,%s,1,'left',%s)""",((self.team.batch,f"archived-ref-{i}",f"archived-hash-{i}",
                     f"card-archive-{i}") for i in range(count)))
-            db.executemany("INSERT INTO org_peer_positions(actor,revision) VALUES(?,1)",
+            db.executemany("INSERT INTO org_peer_positions(actor,revision) VALUES(%s,1)",
                            ((f"card-archive-{i}",) for i in range(count)))
-            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(%s)",
                            ((f"card-archive-{i}",) for i in range(count)))
-            second,work=instruction_count(db,read)
+            archive_work=[]
+            with measured(db,work=archive_work):
+                second=read()
+            work=sum(archive_work)
             self.assertEqual(second,first)
             self.assertLess(work,baseline+count//2+1000,(baseline,work,count))
         self.assertEqual(self.bob.events(after=after)["events"],first["events"])
@@ -1667,7 +1719,7 @@ class Scenarios:
         group=next(m for m in self.bob.inbox()["result"]["messages"] if m["id"]==post)
         self.assertRaises(ValueError,self.bob.reply,post,source=group["source"],attachment=card,reply_card=group["reply_card"])
         with self.team.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers WHERE message=?",(post,)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers WHERE message=%s",(post,)).fetchone())
 
     def test_owner_card_offer_is_bound_to_exact_original_question(self):
         member=self.ids["Bob"]
@@ -1718,7 +1770,7 @@ class Scenarios:
         self.assertEqual(result["observation"]["card_content"],card)
         self.assertNotIn(reply,{r["id"] for r in self.bob.events(after=0)["events"]})
         with self.team.db() as db:
-            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=?",(reply,)).fetchone())
+            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=%s",(reply,)).fetchone())
             shown,_,_=cloud_briefing.owner_history(db,self.team.now,"dm:"+member,None,
                                                     apps=org_apps.Hub(owner="owner@example.org"))
             self.assertEqual(shown["items"][-1]["app_card"]["data"],card["data"])
@@ -1792,12 +1844,12 @@ class Scenarios:
         # A held source no longer authorizes a current read or response,
         # including a previous private response. Restore the exact source.
         with self.team.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)",(key,self.team.now+60))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(key,self.team.now+60))
         self.assertRaises(ValueError,self.bob.chat.respond,card,"choose",
                           dict(note="Held.",count=1),operation="held-response")
         self.assertEqual(self.callbacks(self.ada),[])
         with self.team.db() as db:
-            db.execute("DELETE FROM org_held_events WHERE event_id=?",(key,))
+            db.execute("DELETE FROM org_held_events WHERE event_id=%s",(key,))
         self.assertEqual(self.callbacks(self.ada),[reply])
         self.owner_group(room,"archive_group")
         self.assertEqual(self.callbacks(self.ada),[reply])
@@ -1808,7 +1860,7 @@ class Scenarios:
         room=self.create()
         self.join(room,self.ada,self.bob)
         with self.team.db() as db:
-            rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
             human=org_people.change(db,self.team.now,dict(action="add",group_id=room,revision=rev,
                      email="pat@example.org",name="Pat Person"),owner="owner@example.org")["id"]
         attachment=self.attachment()
@@ -1877,20 +1929,20 @@ class Scenarios:
             # damage only the historical payloads, not audience pins, actors,
             # receipt IDs, ordering or signed provenance.
             import json
-            source=json.loads(db.execute("SELECT source FROM org_app_cards WHERE event=?", (old,)).fetchone()[0])
+            source=json.loads(db.execute("SELECT source FROM org_app_cards WHERE event=%s", (old,)).fetchone()[0])
             source["body"]["data"]={"invitation":invite}
             checksum=digest(source)
-            db.execute("UPDATE org_app_cards SET source=?,checksum=?,revision=? WHERE event=?",
+            db.execute("UPDATE org_app_cards SET source=%s,checksum=%s,revision=%s WHERE event=%s",
                        (encode(source),checksum,checksum,old))
-            payload=json.loads(db.execute("SELECT payload FROM org_coord_events WHERE event=?",(first["id"],)).fetchone()[0])
+            payload=json.loads(db.execute("SELECT payload FROM org_coord_events WHERE event=%s",(first["id"],)).fetchone()[0])
             payload["facts"]["values"]["note"]=invite
-            db.execute("UPDATE org_coord_events SET payload=? WHERE event=?",(encode(payload),first["id"]))
+            db.execute("UPDATE org_coord_events SET payload=%s WHERE event=%s",(encode(payload),first["id"]))
         self.restart_workspace()
         self.assertRaises(ValueError,self.bob.chat.card,old)
         with self.team.db() as db:
             self.assertRaises(ValueError,org_interactive.current,db,self.team.now,"owner",old)
-            self.assertIn(invite,db.execute("SELECT source FROM org_app_cards WHERE event=?",(old,)).fetchone()[0])
-            self.assertIn(invite,db.execute("SELECT payload FROM org_coord_events WHERE event=?",(first["id"],)).fetchone()[0])
+            self.assertIn(invite,db.execute("SELECT source FROM org_app_cards WHERE event=%s",(old,)).fetchone()[0])
+            self.assertIn(invite,db.execute("SELECT payload FROM org_coord_events WHERE event=%s",(first["id"],)).fetchone()[0])
         self.assertEqual(self.bob.chat.card(fresh),card)
         self.assertEqual(self.callbacks(self.ada),[second])
         self.assertNotIn(invite,str(self.ada.events(after=0)))
@@ -1979,7 +2031,7 @@ class Scenarios:
         self.owner_group(room,"archive_group")
         with self.team.db() as db:
             self.assertFalse(listed(db))
-            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
             org_chat.post(db,self.team.now,dict(group_id=room,revision=revision,body="Fresh owner post."))
             self.assertFalse(org_groups.groups(db,self.team.now,[room])[room]["archived"])
             self.assertTrue(listed(db))
@@ -1992,7 +2044,7 @@ class Scenarios:
         # The existing owner/agent reply route remains a generic explicit
         # request. Archiving must not leave it offered for new inference.
         with self.team.db() as db:
-            rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
             q=org_chat.post(db,self.team.now,dict(group_id=room,revision=rev,body="@Bob Can you check?"))["event_id"]
         original,=self.bob.inbox()["result"]["messages"]
         self.assertEqual(original["id"],q)
@@ -2092,7 +2144,7 @@ class Scenarios:
         def compare():
             with self.team.db() as db:
                 actor=self.ids["Bob"]
-                applicant=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(actor,)).fetchone()
+                applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(actor,)).fetchone()
                 with patch.object(org_peer_access,"Scope",wraps=org_peer_access.Scope) as scopes:
                     current=org_agent_history.events(db,self.team.now,applicant,dict(after=0,limit=20))
                 self.assertEqual(sum(c.kwargs.get("read_only") is True and c.args[2]==actor
@@ -2199,21 +2251,18 @@ class Scenarios:
             store.event(db,self.team.now,"owner","message","Question","Check today?",peer=actor,notify=True)
 
         def read(db):
-            applicant=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(actor,)).fetchone()
-            def measured():
+            applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(actor,)).fetchone()
+            def snapshot():
                 scope=org_peer_access.Scope(db,self.team.now,actor,read_only=True)
                 return ([scope.seat(member) for member in self.ids.values()],
                         org_agent_history.events(db,self.team.now,applicant,dict(after=0,limit=20)))
-            measured()
+            snapshot()
             ticks=[]
-            db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-            try:
-                result=measured()
-            finally:
-                db.set_progress_handler(None,0)
+            with measured(db,work=ticks):
+                result=snapshot()
             broad=org_peer_access.Scope(db,self.team.now,None,owner=True)
             self.assertEqual(result[0],[broad.seat(member) for member in self.ids.values()])
-            return result,len(ticks)
+            return result,sum(ticks)
 
         expected_events=self.bob.events(after=0)
         expected_contacts=self.bob.chat.contacts()
@@ -2221,14 +2270,14 @@ class Scenarios:
             initial,baseline=read(db)
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                     personality,interests,active,created_at,retired_at)
-                VALUES(?,?,'engineering','staff',?,'Old role','Global','','',0,1,2)""",
+                VALUES(%s,%s,'engineering','staff',%s,'Old role','Global','','',0,1,2)""",
                 ((f"archive-scope-{i}",self.ids["Ada"],f"Archived member {i}") for i in range(12000)))
             db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
-                VALUES(?,'placed',?,?,?,1)""",
+                VALUES(%s,'placed',%s,%s,%s,1)""",
                 ((self.team.batch,f"archive-scope-{i}",f"ref-scope-{i}","old") for i in range(12000)))
-            db.executemany("INSERT INTO org_peer_positions VALUES(?,1)",
+            db.executemany("INSERT INTO org_peer_positions VALUES(%s,1)",
                 ((f"archive-scope-{i}",) for i in range(12000)))
-            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(%s)",
                 ((f"archive-scope-{i}",) for i in range(12000)))
             current,work=read(db)
             self.assertEqual(current,initial)
@@ -2239,7 +2288,7 @@ class Scenarios:
             broad=org_peer_access.Scope(db,self.team.now,None,owner=True)
             self.assertNotIn("archive-scope-11999",broad._changes)
             self.assertEqual(org_peer_access.position_revisions(db)["archive-scope-11999"],1)
-            founder=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",
+            founder=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",
                                (self.ids["lead"],)).fetchone()
             with patch.object(org_peer_placement,"digest",wraps=org_peer_placement.digest) as pin:
                 preview=org_peer_placement._preview(db,self.team.now,founder,False)
@@ -2250,7 +2299,7 @@ class Scenarios:
             # application was placed. Neither scope may revive its seat.
             db.execute("SAVEPOINT superseded_scope")
             db.execute("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
-                VALUES(?,'left',?,'superseded-scope-ref','old',1)""",(self.team.batch,self.ids["Cam"]))
+                VALUES(%s,'left',%s,'superseded-scope-ref','old',1)""",(self.team.batch,self.ids["Cam"]))
             self.assertIsNone(org_peer_access.Scope(db,self.team.now,actor,read_only=True).seat(self.ids["Cam"]))
             self.assertIsNone(org_peer_access.Scope(db,self.team.now,None,owner=True).seat(self.ids["Cam"]))
             db.execute("ROLLBACK TO superseded_scope")
@@ -2332,7 +2381,7 @@ class Scenarios:
             def post(body,parent=None):
                 key=store.event(db,self.team.now,self.ids["Ada"],"group",
                                 "Release discussion",body,reply_to=parent)
-                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",(key,thread))
+                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",(key,thread))
                 return key
             hidden=post("zirconium hidden parent",before)
             unrelated=[post(f"Ordinary release update {i}.") for i in range(40)]
@@ -2352,7 +2401,7 @@ class Scenarios:
                 self.assertFalse({call.args[3] for call in check.call_args_list}.intersection(unrelated))
             self.assertNotIn(before,{r["id"] for r in read("zirconium")["items"]})
             self.assertNotIn(hidden,{r["id"] for r in read("zirconium")["items"]})
-            db.execute("INSERT INTO org_held_events VALUES(?,?)",(valid,self.team.now+60))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(valid,self.team.now+60))
             self.assertEqual(read("zirconium")["items"],[])
 
     def test_opt_in_audience_prejoin_no_model_and_explicit_conclusion(self):
@@ -2402,7 +2451,7 @@ class Scenarios:
         self.assertRaises(ValueError,self.bob.chat.post,self.bob.chat.get(room),"Closed",operation="closed")
         with self.team.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+            self.assertFalse(unvalidated_fks(db))
         self.assertTrue(second>first)
 
     def test_native_conclusion_reopens_after_explicit_owner_restore(self):
@@ -2431,7 +2480,7 @@ class Scenarios:
             with self.team.db() as db:
                 current=org_groups.groups(db,self.team.now,[room])[room]
                 rows=[tuple(r) for r in db.execute(
-                    "SELECT action,after_event FROM org_group_actions WHERE room=? ORDER BY id",(room,))]
+                    "SELECT action,after_event FROM org_group_actions WHERE room=%s ORDER BY id",(room,))]
                 return current["status"],current["last"],rows
         status,last,rows=facts()
         self.assertEqual(last,first)
@@ -2529,7 +2578,7 @@ class Scenarios:
         self.invite(room,self.ada,self.cam,"role")
         stale=self.cam.chat.invitations()["items"][0]
         with self.team.db() as db:
-            db.execute("UPDATE org_members SET role='New role' WHERE id=?",(self.ids["Cam"],))
+            db.execute("UPDATE org_members SET role='New role' WHERE id=%s",(self.ids["Cam"],))
         self.assertRaises(ValueError,self.cam.chat.accept,stale,operation="stale-role")
         self.assertFalse(self.cam.chat.invitations()["items"])
         self.invite(room,self.ada,self.cam,"expire")
@@ -2578,28 +2627,15 @@ class Scenarios:
 
 
 class Channels(Scenarios,TestCase):
-    pass
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresChannels(Scenarios,TestCase):
     def setUp(self):
         super().setUp()
-        from studio import pg_workspace
-        from tests.pg_fixture import pg_pool
-        p=self.team
-        pool=self.enterContext(pg_pool())
-        with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
-            self.ws=pg_workspace.Workspace(pool,None)
-        p.path=p.service.swarm.db_path=self.ws
-        # Both cold workspaces and the actual signed SDK use existing schema;
-        # the first invitation/event/source tables are lazily installed.
-        self.pool=pool
+        self.ws=self.team.path
+        self.pool=self.ws.pool
         self.hints=self.enterContext(patch.object(cloud_updates,"publish"))
 
     def restart_workspace(self):
-        from studio import pg_workspace
-        self.team.path=self.team.service.swarm.db_path=pg_workspace.Workspace(self.pool,None)
+        self.team.path=self.team.service.swarm.db_path=reopen(self.ws)
+        self.ws=self.team.path
 
     def test_exact_event_stamps_read_one_snapshot_during_concurrent_withdrawal(self):
         import threading
@@ -2617,22 +2653,22 @@ class PostgresChannels(Scenarios,TestCase):
         cursor=agent_messages.observations(self.bob)["acknowledged"]
         entered,writing=threading.Event(),threading.Event()
         original=org_agent_history._items
-        load=self.ws._load
+        checkout=self.ws.org_database
         def items(db,now,params,names,terms,**kwargs):
             for item in original(db,now,params,names,terms,**kwargs):
                 if params.get("ids") and item["id"]==first and not entered.is_set():
                     entered.set()
                     self.assertTrue(writing.wait(5))
                 yield item
-        def checkout(pg,write,publish):
+        def entering(write=False,**options):
             if write and entered.is_set():
                 writing.set()
-            return load(pg,write,publish)
+            return checkout(write=write,**options)
         def withdraw():
             self.assertTrue(entered.wait(5))
             return self.ada.chat.remove(self.ada.chat.get(room),self.ids["Bob"],operation="withdraw")
         with patch.object(org_agent_history,"_items",side_effect=items), \
-                patch.object(self.ws,"_load",side_effect=checkout), ThreadPoolExecutor(2) as executor:
+                patch.object(self.ws,"org_database",side_effect=entering), ThreadPoolExecutor(2) as executor:
             reader=executor.submit(self.bob.event_stamps,[first,second])
             writer=executor.submit(withdraw)
             self.assertEqual(reader.result(timeout=10),expected)
@@ -2693,13 +2729,13 @@ class PostgresChannels(Scenarios,TestCase):
         self.join(room,self.ada,self.cam,"cam")
         with self.team.db() as db:
             rev=db.execute(
-                "SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+                "SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
             human=org_people.change(db,self.team.now,dict(action="add",group_id=room,revision=rev,
                      email="pat@example.org",name="Pat Person"),owner="owner@example.org")["id"]
         self.hints.reset_mock()
         with patch.object(org_updates,"time",SimpleNamespace(time=lambda:self.team.now)):
             with self.team.db() as db:
-                rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+                rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
                 child=org_chat.post(db,self.team.now,dict(group_id=room,revision=rev,body="Later child.",
                                            reply_to=root),answer=True)["event_id"]
             self.hints.assert_called_once()

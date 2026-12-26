@@ -5,7 +5,7 @@ from unittest.mock import patch
 from studio import agent_arrival, agent_arrival_mail as mail, agent_models, org_chat, org_groups, org_people
 from studio import org_people_chat as chat, org_people_view, org_replies, org_store as store
 from tests import test_agent_worker_mail as worker
-from tests import seeded_roster
+from tests.native_signed_checks import reopen, unvalidated_fks
 
 
 class HumanChat(TestCase):
@@ -69,10 +69,10 @@ class HumanChat(TestCase):
             self.assertEqual((answer["member_id"], answer["reply_to"], answer["answers"]),
                              (self.t.member, event, [event]))
             self.assertEqual(org_chat.inbox(db, self.p.now)["unread"], 0)
-            self.assertFalse(db.execute("SELECT 1 FROM org_members WHERE id=?", (self.actor,)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_members WHERE id=%s", (self.actor,)).fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             self.assertFalse(org_replies.pending(db, self.p.now))
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+            self.assertFalse(unvalidated_fks(db))
 
     def test_signed_group_keeps_the_audience_warning_on_an_owner_tag(self):
         self.t.private_model()
@@ -141,7 +141,7 @@ class HumanChat(TestCase):
 
     def test_lost_receipt_after_join_and_actor_scoped_retry(self):
         first = self.post("@Leo Grey Please check.")
-        seeded_roster.init(self.p.path, now=self.p.now)
+        self.p.path = self.p.service.swarm.db_path = reopen(self.p.path)
         other = self.add(self.room, 2, "Jo Lane", "jo@example.org")
         self.assertEqual(self.post("@Leo Grey Please check."), first)
         with self.assertRaises(store.Conflict):
@@ -206,7 +206,7 @@ class HumanChat(TestCase):
         dm = self.t.owner(body="Private message")["event_id"]
         held = self.post("Update", "update", revision=3)["event_id"]
         with self.p.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)", (held, self.p.now+90))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (held, self.p.now+90))
         for target in (old, cross, dm, held):
             with self.subTest(target=target), self.assertRaises(store.Conflict):
                 self.post(actor=guest, revision=3, reply_to=target)
@@ -318,7 +318,7 @@ class HumanChat(TestCase):
                 store.retire(db, self.p.now, store.member(db, self.t.member), "New role.", False, owner=True)
         else:
             self.assertEqual(agent_arrival.call(self.t.a, "leave", {}, self.p.exchange)["state"], "left")
-        seeded_roster.init(self.p.path, now=self.p.now)
+        self.p.path = self.p.service.swarm.db_path = reopen(self.p.path)
         self.active_channel(self.room)
         first = self.post("When do we start?", revision=4)["event_id"]
         with self.assertRaises(store.Conflict):

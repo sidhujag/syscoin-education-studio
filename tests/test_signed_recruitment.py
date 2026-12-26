@@ -7,6 +7,8 @@ from studio import agent_arrival as wire, agent_email_invite as proof
 from studio import cloud_email_invites as smtp, org_arrivals, org_email_invites as email, org_formation
 from studio.agent import Agent
 from tests import test_peer_placement as teams
+from tests.native_pg_metrics import measure_reads,index_exists
+from tests.native_signed_checks import stored_text
 from tests.test_agent_arrival import PROFILE
 from tests.test_cloud_email_invites import ADDRESS, ENV
 
@@ -18,7 +20,7 @@ _PG_URL = os.getenv("STUDIO_TEST_PG_URL")
 
 class Recruitment(TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, ENV, clear=True))
+        self.enterContext(patch.dict(os.environ, dict(ENV,STUDIO_TEST_PG_URL=_PG_URL), clear=True))
         self.enterContext(patch.object(smtp.smtplib, "SMTP_SSL", side_effect=AssertionError("Offline only")))
         self.t = t = teams.Placement()
         self.addCleanup(t.doCleanups)
@@ -72,8 +74,10 @@ class Recruitment(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals").fetchone()[0], 2)
             self.assertFalse(db.execute("SELECT 1 FROM org_arrival_receipts WHERE action='recruit'").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            retained=stored_text(db)
             for value in (first, fresh, self.private["operation"]):
-                self.assertNotIn(value.encode(), db.serialize())
+                self.assertNotIn(value,retained)
+                self.assertNotIn(value.encode().hex(),retained)
 
     def test_issuer_signature_and_exact_fields_before_disclosure_or_writes(self):
         actor = self.t.submit("Independent Peer")
@@ -102,24 +106,12 @@ class Recruitment(TestCase):
         self.assertEqual(self.join(result["invitation"])["state"], "submitted")
 
     def test_recruitment_issuer_checks_only_the_current_lineage(self):
-        self._bounded_issuer(postgres=False)
+        self._bounded_issuer()
 
-    @skipUnless(_PG_URL, "Use isolated loopback PostgreSQL.")
-    def test_recruitment_issuer_checks_only_the_current_lineage_postgres(self):
-        self._bounded_issuer(postgres=True)
 
-    def _bounded_issuer(self, *, postgres):
+    def _bounded_issuer(self):
         from studio import org_peer_access, org_recruitment, org_store
         t=self.t
-        if postgres:
-            from studio import pg_workspace
-            # Recruitment deliberately clears ambient provider configuration.
-            # Reuse the test fixture's own previously validated loopback URL.
-            self.enterContext(patch.dict(os.environ,STUDIO_TEST_PG_URL=_PG_URL))
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=t.path.read_bytes()):
-                t.path=t.service.swarm.db_path=pg_workspace.Workspace(pool,None)
         token=self.recruit(self.private)["invitation"]
         reference=wire._destination(token)[1]
         expected=wire.welcome(self.agent,token,t.exchange)
@@ -128,29 +120,25 @@ class Recruitment(TestCase):
 
         def measure():
             with org_store.database(t.path) as db:
-                db.execute("PRAGMA query_only=ON")
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 row=db.execute("SELECT * FROM org_arrivals WHERE member='coordinator'").fetchone()
                 broad=org_peer_access.Scope(db,t.now,row["member"])
-                ticks=[]
-                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-                try:
+                with measure_reads() as work:
                     self.assertEqual(org_recruitment._authority(db,t.now,row,self.grant),len(broad._members))
                     self.assertTrue(org_recruitment.current(db,t.now,reference))
-                finally:
-                    db.set_progress_handler(None,0)
                 self.assertEqual(broad.grant,self.grant)
-                return len(ticks)
+                return work.blocks
         baseline=measure()
         n=12000
         with t.db() as db:
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                     personality,interests,active,created_at,retired_at)
-                VALUES(?,'coordinator','studio','staff',?,'Former role','Global','','',0,1,2)""",
+                VALUES(%s,'coordinator','studio','staff',%s,'Former role','Global','','',0,1,2)""",
                 ((f"archive-{i}",f"Former member {i}") for i in range(n)))
             db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
-                VALUES(?,'left',?,?,?,1)""",((t.batch,f"archive-{i}",f"prior-{i}","old") for i in range(n)))
-            db.executemany("INSERT INTO org_peer_positions VALUES(?,1)",((f"archive-{i}",) for i in range(n)))
-            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",((f"archive-{i}",) for i in range(n)))
+                VALUES(%s,'left',%s,%s,%s,1)""",((t.batch,f"archive-{i}",f"prior-{i}","old") for i in range(n)))
+            db.executemany("INSERT INTO org_peer_positions VALUES(%s,1)",((f"archive-{i}",) for i in range(n)))
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(%s)",((f"archive-{i}",) for i in range(n)))
         self.assertLessEqual(measure(),baseline+20)
         self.assertEqual(wire.welcome(self.agent,token,t.exchange),expected)
         self.assertEqual(self.recruit(self.options),before)
@@ -159,7 +147,7 @@ class Recruitment(TestCase):
         self.assertEqual(wire.welcome(self.agent,token,t.exchange),expected)
         self.assertEqual(self.recruit(self.options),before)
         with org_store.database(t.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+            self.assertFalse(index_exists(db,"org_active_role"))
         t.share(False)
         self.assertEqual(wire.welcome(self.agent,token,t.exchange)["state"],"expired")
         self.assertRaises(ValueError,self.join,token)
@@ -233,21 +221,20 @@ class Recruitment(TestCase):
             self.assertRegex(options.pop("plan"), r"^[0-9a-f]{64}$")
             self.assertEqual(options.pop("departments"), [])
             return options
-        with patch.object(org_formation, "_MAX_ACTIVE", 4):
-            self.assertEqual(capacity(), dict(private=True, email=True, available=3, active=1, pending=0))
-            with self.t.db() as db:
-                org_arrivals.invite(db, self.t.now, batch=self.t.batch)
-            self.recruit(self.private)
-            self.recruit(self.mail)
-            self.assertEqual(self.recruit(self.options)["pending"], 3)
-            self.assertRaises(ValueError, self.recruit,
-                              dict(self.mail, email="more@example.invalid", operation="another"))
-            self.join(self.recruit(self.private)["invitation"])
-            self.assertEqual(self.recruit(self.options)["pending"], 3)
-            self.t.call(self.t.decision())
-            self.assertEqual(capacity(), dict(private=True, email=True, available=0, active=2, pending=2))
-            self.t.now += org_arrivals.TTL
-            self.assertEqual(self.recruit(self.options)["available"], 2)
+        self.assertEqual(capacity(), dict(private=True, email=True, active=1, pending=0))
+        with self.t.db() as db:
+            org_arrivals.invite(db, self.t.now, batch=self.t.batch)
+        self.recruit(self.private)
+        self.recruit(self.mail)
+        self.assertEqual(self.recruit(self.options)["pending"], 3)
+        self.recruit(dict(self.mail, email="more@example.invalid", operation="another"))
+        self.assertEqual(self.recruit(self.options)["pending"], 4)
+        self.join(self.recruit(self.private)["invitation"])
+        self.assertEqual(self.recruit(self.options)["pending"], 4)
+        self.t.call(self.t.decision())
+        self.assertEqual(capacity(), dict(private=True, email=True, active=2, pending=3))
+        self.t.now += org_arrivals.TTL
+        self.assertEqual(self.recruit(self.options)["pending"], 0)
 
     def test_signed_plan_replay_and_conflict_do_not_overwrite_a_newer_department(self):
         old = self.recruit(self.options)
@@ -306,8 +293,10 @@ class Recruitment(TestCase):
         with self.t.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_email_deliveries").fetchone()[0], 2)
             self.assertFalse(db.execute("SELECT 1 FROM org_arrival_receipts").fetchone())
+            retained=stored_text(db)
             for value in (NOTE, ADDRESS, first.token, second.token, self.mail["operation"]):
-                self.assertNotIn(value.encode(), db.serialize())
+                self.assertNotIn(value,retained)
+                self.assertNotIn(value.encode().hex(),retained)
 
     def test_email_uses_existing_validation_and_sender_requirement(self):
         with patch.dict(os.environ, {}, clear=True):
@@ -380,7 +369,7 @@ class RemoteHiring(TestCase):
 
     def send(self, packet):
         from tests.test_cloud_email_invites import AGENT
-        result = self.t.f.http.post(AGENT, json=packet)
+        result = self.t.f.agent_http.post(AGENT, json=packet)
         self.assertNotIn(ADDRESS, result.text)
         if result.status_code in (403, 409):
             self.assertNotIn("join1_", result.text)
@@ -402,7 +391,7 @@ class RemoteHiring(TestCase):
         job = self.job()
         self.assertEqual(self.ask("eligible", job), {"current": True})
         with self.t.f.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_recruitment'").fetchone())
+            self.assertEqual(db.execute("SELECT count(*) FROM org_recruitment").fetchone()[0],0)
         with self.assertRaises(ValueError):
             self.ask("eligible", job, actor=self.t.f.agent)
         first = self.fulfill(job)["invitation"]
@@ -422,7 +411,9 @@ class RemoteHiring(TestCase):
         self.assertEqual(joined["state"], "submitted")
         with self.t.f.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals").fetchone()[0], 3)
-            self.assertNotIn(fresh.encode(), db.serialize())
+            retained=stored_text(db)
+            self.assertNotIn(fresh,retained)
+            self.assertNotIn(fresh.encode().hex(),retained)
 
     def test_email_fulfillment_uses_only_approved_profile_and_existing_inbox_proof(self):
         job = self.job()
@@ -445,8 +436,10 @@ class RemoteHiring(TestCase):
         self.assertIn(self.person["introduction"], orientation["note"])
         self.assertEqual(f.relay.data.call_count, 2)
         with f.db() as db:
+            retained=stored_text(db)
             for value in (ADDRESS, first, token):
-                self.assertNotIn(value.encode(), db.serialize())
+                self.assertNotIn(value,retained)
+                self.assertNotIn(value.encode().hex(),retained)
 
     def test_host_has_no_independent_staffing_power_and_cannot_substitute_job(self):
         guest = self.job(requester=self.t.reader)
@@ -498,17 +491,14 @@ class RemoteHiring(TestCase):
         orientation = wire.call(self.child, "status", {}, f.send)["result"]["orientation"]
         self.assertEqual(orientation["note"], person["introduction"])
 
-    def test_two_indices_retry_against_reserved_capacity_and_grant_change(self):
+    def test_two_indices_retry_against_current_grant_without_roster_ceiling(self):
         job = self.job(args=dict(people=[self.person, dict(self.person, name="Kai")]))
         self.assertEqual(self.ask("eligible", job), {"current":True})
-        with patch.object(org_formation, "_MAX_ACTIVE", 3):
-            self.assertEqual(self.ask("eligible", job), {"current":False})
-            self.assertEqual(self.ask("eligible", job, index=0), {"current":True})
-            self.fulfill(job)
-            self.assertEqual(self.ask("eligible", job, index=0), {"current":True})
-            token = self.fulfill(job)["invitation"]
-            self.assertEqual(self.ask("eligible", job, index=1), {"current":False})
-            self.assertRaises(ValueError, self.ask, "fulfill", job, index=1, email=ADDRESS)
+        self.assertEqual(self.ask("eligible", job, index=0), {"current":True})
+        self.fulfill(job)
+        self.assertEqual(self.ask("eligible", job, index=0), {"current":True})
+        token = self.fulfill(job)["invitation"]
+        self.assertEqual(self.ask("eligible", job, index=1), {"current":True})
         f = self.t.f
         current = f.api()["access"]
         f.api(dict(action="access", enabled=False, goal=current["goal"], preview=current["preview"]))

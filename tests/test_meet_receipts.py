@@ -1,10 +1,8 @@
-"""Offline Meet receipts. Real relay and visit, in-process queues, disposable SQLite only."""
+"""Offline Meet receipts. Real relay and visit, in-process queues, disposable PostgreSQL only."""
 import asyncio
 from base64 import b64decode, b64encode
 from contextlib import asynccontextmanager
 import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
 import threading
 import time
 from types import SimpleNamespace as Item
@@ -13,7 +11,8 @@ from unittest.mock import patch
 
 from studio import cloud_calendar, cloud_meet as meet, cloud_usage, cloud_voice, cloud_operator_live
 from studio import cloud_captions, org_improve, org_knowledge, org_spoken, org_store, org_voice_recall
-from tests import seeded_roster, meet_fixtures
+from tests import meet_fixtures
+from tests.native_pg_fixture import native_workspace
 
 
 def words(text, start, end, who="output"):
@@ -31,7 +30,7 @@ def signed_meet(case,*,child=False,worker=False,now=None,room="fixture"):
     email="invited@example.invalid"
     with org_store.database(team.path,write=True) as db:
         db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,
-                   key_ref,checked_at) VALUES(?,'email','agentmail','member',?,'fixture',?)""",(actor,email,now))
+                   key_ref,checked_at) VALUES(%s,'email','agentmail','member',%s,'fixture',%s)""",(actor,email,now))
     invite=cloud_calendar.Invitation(actor,room,"https://meet.google.com/abc-defg-hij",now-10,now+120,email)
     return team.path,team.service,invite,now
 
@@ -1233,10 +1232,12 @@ class Departures(IsolatedAsyncioTestCase):
         path,service,invite,now=signed_meet(self,worker=True)
         with org_store.database(path,write=True) as db:
             org_spoken.install(db)
-            db.execute("ALTER TABLE org_calls DROP COLUMN usage_final")
+            # The current schema represents an absent final receipt as NULL;
+            # the older interrupted row below deliberately omits usage_final.
             db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
-                remote,deployment,live_seconds) VALUES ('old','coordinator','Meet','team',?,?,
+                remote,deployment,live_seconds) VALUES ('old','coordinator','Meet','team',%s,%s,
                 'interrupted',1,'prior','test',7)""",(now-10,now))
+            self.assertIsNone(db.execute("SELECT usage_final FROM org_calls WHERE ticket='old'").fetchone()[0])
             self.assertEqual(cloud_usage.summary(db,now)["voice_unreported"],1)
         for failed in (False,True):
             ticket="private_fixture_ticket_"+str(failed)
@@ -1267,7 +1268,7 @@ class ReturnWatch(IsolatedAsyncioTestCase):
                                                self.now-15,self.now+420,email)
         with org_store.database(self.path,write=True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,
-                   key_ref,checked_at) VALUES(?,'email','agentmail','member',?,'fixture',?)""",
+                   key_ref,checked_at) VALUES(%s,'email','agentmail','member',%s,'fixture',%s)""",
                    (self.actor,email,self.now))
         self.stop=asyncio.Event()
         self.calendar=Item(poll=lambda _, *, replies:{self.actor:self.invite})
@@ -1466,21 +1467,20 @@ class CaptionParts(TestCase):
     last="0025 SYS, not 25."
 
     def setUp(self):
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"test.db"
-        seeded_roster.init(self.path)
         now=int(time.time())
+        self.path=self.enterContext(native_workspace("demo",now=now))
         self.now=now+10
         with org_store.database(self.path,write=True) as db:
             org_spoken.install(db)
             db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,deployment,room)
-                        VALUES(?,'coordinator','Meet','studio',?,?,'live',1,'historical','pali')""",
+                        VALUES(%s,'coordinator','Meet','studio',%s,%s,'live',1,'historical','pali')""",
                        (self.ticket,now,now+120))
         self.track=cloud_captions.Captions(None,"test",0)
         lines=[{"id":"one","role":"user","from":200,"to":710,"text":self.first},
                {"id":"two","role":"user","from":955,"to":1550,"text":self.last}]
         self.track.spacing(lines)
         with org_store.database(self.path,write=True) as db:
-            call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(self.ticket,)).fetchone()
+            call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(self.ticket,)).fetchone()
             org_spoken.write(db,call,org_store.member(db,"coordinator"),lines,self.now)
             # Seed historical notes only: new Meet receipts never write speech.
 
@@ -1501,7 +1501,7 @@ class CaptionParts(TestCase):
         line=dict(id="three",role="user",text=first+" "+second)
         line.update({"from":2200,"to":5200})
         with org_store.database(self.path,write=True) as db:
-            call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(self.ticket,)).fetchone()
+            call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(self.ticket,)).fetchone()
             org_spoken.write(db,call,org_store.member(db,"coordinator"),[line],self.now)
         def caption(uid,name,start,end,text):
             return dict(speaker_uuid=uid,timestamp_ms=start,duration_ms=end-start,

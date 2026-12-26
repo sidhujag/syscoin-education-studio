@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 import json
 import sqlite3
 
-from . import agent_inference, agent_local, agent_models, agent_outcomes, agent_practice, agent_relay, agent_review, agent_tools, org_expenses
+from . import agent_inference, agent_local, agent_models, agent_outcomes, agent_practice, agent_relay, agent_review, agent_tools, org_expenses, org_portable_tools
 from .agent_connector import Unavailable
 from .agent_mission import Mission
 from .agent_store import digest, identifier, text
@@ -172,7 +172,7 @@ class Challenge:
                     return False
                 if workspace is not None and review:
                     recipient._studio._check_method_access(workspace, recipient._binding)
-                    if not agent_tools._active(workspace, review["tool"], review["version"], author._studio._now()):
+                    if not org_portable_tools._active(workspace, review["tool"], review["version"], author._studio._now()):
                         raise Unavailable("The reviewed method is no longer available.")
                 return True
 

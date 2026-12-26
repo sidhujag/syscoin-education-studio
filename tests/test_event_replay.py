@@ -63,7 +63,7 @@ class Events(TestCase):
         self.assertEqual([e["id"] for e in self.reopen().events(after=0)["events"]],ids[:20])
         with self.team.db() as db:
             # Delivery ACK is private, and does not change pending owner questions.
-            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE peer_id=? AND kind='message' AND unread=1",
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE peer_id=%s AND kind='message' AND unread=1",
                                         (self.member,)).fetchone()[0],17)
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrival_receipts WHERE action='events'").fetchone()[0],0)
         with fresh.store() as db:
@@ -137,6 +137,28 @@ class Events(TestCase):
         self.assertNotIn(before,current)
         self.assertNotIn(included,current)
         self.assertNotIn(other,current)
+
+    def test_small_signed_page_continues_past_multiple_held_sources_across_threads(self):
+        room=self.room(["coordinator",self.member])
+        hidden=[self.post(room,f"Held source number {i}.") for i in range(5)]
+        direct=self.dm("Visible owner question?")
+        shared=self.post(room,"Visible update in the same room.")
+        last=self.dm("Next visible owner question?")
+        with self.team.db() as db:
+            db.executemany("INSERT INTO org_held_events VALUES(%s,%s)",
+                           [(key,self.team.now+60) for key in hidden])
+        fresh=self.reopen()
+        pages=list(fresh.event_pages(limit=1))
+        self.assertEqual([item["id"] for page in pages for item in page["events"]],
+                         [direct,shared,last])
+        self.assertEqual([page["more"] for page in pages],[True,True,False])
+        self.assertEqual(fresh.events(limit=1),pages[0])
+        self.assertEqual(fresh.events(cursor=pages[0]["cursor"],limit=1),pages[1])
+        for expected,page in zip((direct,shared,last),pages):
+            self.assertEqual(self.reopen().acknowledge_events(page["cursor"]),expected)
+        self.assertEqual(fresh.events(limit=20)["events"],[])
+        self.assertEqual([item["id"] for item in fresh.events(after=0,limit=20)["events"]],
+                         [direct,shared,last])
 
     def test_paused_work_keeps_authorized_replay_and_conversation(self):
         key=self.dm("Original visible question?")

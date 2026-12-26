@@ -9,11 +9,12 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from tests.tool_signatures import sign_release
-from studio import agent_tools, org_expenses, org_store
+from studio import agent_tools, org_portable_tools, org_expenses, org_store
 from studio.agent import Agent
 from studio.agent_connector import Studio, Unavailable
 from studio.agent_store import digest
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace, native_pool
 
 
 NOW = 1_800_000_000
@@ -63,8 +64,7 @@ class Connector(TestCase):
             self.enterContext(patch(target, side_effect=AssertionError("Must stay offline.")))
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.now = NOW
-        self.workspace = self.root / "workspace"
-        seeded_roster.init(self.workspace, self.now)
+        self.workspace = seeded_roster.init(self,self.now)
         self.a = Agent.create(self.root / "author", "Bina")
         self.b = Agent.create(self.root / "consumer", "Mika")
         self.operator = Operator()
@@ -170,8 +170,7 @@ class Connector(TestCase):
 
     def test_preexisting_archives_do_not_retarget_another_workspace(self):
         self.arm()
-        other = self.root / "other"
-        seeded_roster.init(other, self.now)
+        other = seeded_roster.init(self,self.now)
         service = Studio(other, "auxpow", transport=self.operator, clock=lambda: self.now)
         service.authorize(self.a, kinds=["publication"], expires=NOW + 500)
         self.assertEqual(self.a.connect(service)[0]["state"], "held")
@@ -347,8 +346,7 @@ class Connector(TestCase):
         reopened.export(self.root / "cancelled")
         restored = Agent.restore(self.root / "moved", self.root / "cancelled")
 
-        other = self.root / "other"
-        seeded_roster.init(other, self.now)
+        other = seeded_roster.init(self,self.now)
         alternate = Studio(other, "auxpow", clock=lambda: self.now)
         alternate.authorize(restored, kinds=["tool"], expires=NOW + 500)
         self.assertEqual(restored.connect(alternate)[0]["state"], "withdrawing")
@@ -361,7 +359,7 @@ class Connector(TestCase):
             self.assertEqual(restored.sync()[0]["state"], "withdrawn")
             self.assertEqual(old.connect(self.host)[0]["state"], "withdrawn")
         self.assertTrue(restored.inspect()["tools"][0]["personal"])
-        with patch.object(agent_tools, "import_candidate", side_effect=AssertionError("Late delivery")):
+        with patch.object(org_portable_tools, "import_candidate", side_effect=AssertionError("Late delivery")):
             self.assertEqual(self.host.send(*delayed.call_args.args)["state"], "withdrawn")
         with org_store.database(self.workspace) as db:
             record, = db.execute("SELECT state,material,receipt FROM org_portable_operations")
@@ -476,12 +474,12 @@ class Connector(TestCase):
         with org_store.database(self.workspace, write=True) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_versions").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs").fetchone()[0], 0)
-            self.assertEqual(agent_tools.discover(db, "auxpow", "crate", now=NOW), [])
-            reviewed = agent_tools.evaluate(db, "protocol", tid, version,
+            self.assertEqual(org_portable_tools.discover(db, "auxpow", "crate", now=NOW), [])
+            reviewed = org_portable_tools.evaluate(db, "protocol", tid, version,
                      [dict(input="c crate[log].rs", output="log"), dict(input="d crate[min] zz", output="min")],
                      objective=QUESTION, request_id="check", now=NOW)
             self.assertTrue(reviewed["ok"])
-            sign_release(db, "protocol", tid, version, now=NOW, reason="Verified separately.")
+            sign_release(db, "protocol", tid, version, now=NOW, reason="Verified separately.",registry=org_portable_tools)
         reopened = Agent(self.b.path)
         reopened.connect(self.reader)
         item, = reopened.search("crate")
@@ -527,38 +525,40 @@ class Connector(TestCase):
         self.assertEqual(self.summary()["outcomes"], 0)
 
 
-    def test_workspace_disappears_midway_without_creating_an_empty_replacement(self):
+    def test_workspace_disconnect_midway_preserves_exact_namespace_and_receipt(self):
         op = self.arm()
-        offline = self.root / "unmounted"
-        self.workspace.rename(offline)
+        replacement = reopen_workspace(self,self.workspace)
+        self.assertEqual(replacement.record_namespace,self.workspace.record_namespace)
+        self.workspace.pool.close()
         receipt, = self.a.sync()
         self.assertEqual([receipt["operation"], receipt["state"]], [op, "held"])
-        self.assertFalse(self.workspace.exists())
+        self.assertTrue(self.workspace.pool._connections.closed)
         self.assertEqual(self.operator.posts, [])
         goal = self.a.goal(QUESTION, text="Packaging failed on step 3.")
         self.assertEqual(Agent(self.a.path).run(goal=goal)["text"], "Packaging failed on step 3.")
-        offline.rename(self.workspace)
+        self.workspace = self.host.workspace = replacement
         self.assertEqual(self.a.connect(self.host)[0]["state"], "unknown")
         self.assertEqual(self.operator.posts, [DRAFT])
 
     def test_unavailable_workspace_after_a_confirmed_submission_keeps_reconciliation_pending(self):
         operation = self.arm()
-        closed = self.root / "closed"
+        replacement = reopen_workspace(self,self.workspace)
+        self.assertEqual(replacement.record_namespace,self.workspace.record_namespace)
         real_submit = self.operator.submit
 
         def accepted(**params):
             try:
                 real_submit(**params)
             except TimeoutError:
-                self.workspace.rename(closed)
+                self.workspace.pool.close()
                 return self.operator.actual
 
         with patch.object(self.operator, "submit", side_effect=accepted):
             first, = self.a.sync()
         self.assertEqual((first["operation"], first["state"]), (operation, "unknown"))
         self.assertEqual(self.a.sync()[0]["state"], "unknown")
-        self.assertFalse(self.workspace.exists())
-        closed.rename(self.workspace)
+        self.assertTrue(self.workspace.pool._connections.closed)
+        self.workspace = self.host.workspace = replacement
         self.operator.observe = self.operator.actual
         result, = Agent(self.a.path).connect(self.host)
         self.assertEqual((result["operation"], result["state"]), (operation, "accepted"))
@@ -579,44 +579,30 @@ class OfflineWithdrawal(TestCase):
     """The other store can disappear while the independent personal worker stays open."""
     def journey(self, *, postgres):
         root=Path(self.enterContext(TemporaryDirectory()))
-        path=root/"team"
-        seeded_roster.init(path,NOW)
+        workspace=seeded_roster.init(self,NOW)
+        replacement=reopen_workspace(self,workspace)
+        self.assertEqual(replacement.record_namespace,workspace.record_namespace)
         if postgres:
             from studio.agent_postgres import Postgres
             from studio.pg_store import Pool
-            from studio.pg_workspace import Workspace
-            from tests.pg_fixture import pg_pool
-            personal=self.enterContext(pg_pool())
-            remote=self.enterContext(pg_pool())
+            personal=native_pool(self)
             key=os.urandom(32)
-            with remote.connection() as db:
-                shared_schema=db.execute("SELECT current_schema()").fetchone()[0]
             with personal.connection() as db:
                 local_schema=db.execute("SELECT current_schema()").fetchone()[0]
-            with patch("studio.pg_workspace._initial_image",return_value=path.read_bytes()):
-                workspace=Workspace(remote,None)
             a=Agent.create(Postgres(personal,"author",key),"Author")
             b=Agent.create(Postgres(personal,"reader",key),"Reader")
             def reopen(agent,slot):
                 pool=Pool(personal.fixture_dsn,schema=local_schema)
                 self.addCleanup(pool.close)
                 return Agent(Postgres(pool,slot,key))
-            offline=remote.close
-            def reconnect():
-                pool=Pool(remote.fixture_dsn,schema=shared_schema)
-                self.addCleanup(pool.close)
-                return Workspace(pool,None)
         else:
-            workspace=path
             a=Agent.create(root/"author","Author")
             b=Agent.create(root/"reader","Reader")
             def reopen(agent,slot):
                 return Agent(agent.path)
-            def offline():
-                path.rename(root/"offline")
-            def reconnect():
-                (root/"offline").rename(path)
-                return path
+        offline=workspace.pool.close
+        def reconnect():
+            return replacement
         def host(space):
             return Studio(space,"auxpow",clock=lambda:NOW)
         def reader(space):
@@ -660,9 +646,9 @@ class OfflineWithdrawal(TestCase):
             cold.withdraw(denied)
         self.assertEqual({r["operation"]:r["state"] for r in cold.inspect()["selected"]}[denied],"withdrawing")
 
-    def test_missing_workspace_file_leaves_local_withdrawal_pending(self):
+    def test_closed_workspace_pool_leaves_sqlite_actor_withdrawal_pending(self):
         self.journey(postgres=False)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_closed_workspace_pool_leaves_local_withdrawal_pending(self):
+    def test_closed_workspace_pool_leaves_encrypted_actor_withdrawal_pending(self):
         self.journey(postgres=True)

@@ -10,60 +10,55 @@ _OVERDUE = "Capacity report overdue"
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_servers'").fetchone()
+    return db.table_exists("org_servers")
 
 
 def install(db):
-    if installed(db):
-        return
-    org_compute.install(db)
     db.execute("""CREATE TABLE org_servers(
-        slot TEXT PRIMARY KEY, revision INTEGER, label TEXT, created INTEGER, seen INTEGER DEFAULT 0,
-        service TEXT DEFAULT '', metrics TEXT DEFAULT '{}', issue TEXT DEFAULT '', since INTEGER DEFAULT 0,
-        notice INTEGER DEFAULT 0, job_mode INTEGER DEFAULT 0, missing_notice INTEGER DEFAULT 0)""")
+        slot TEXT PRIMARY KEY, revision BIGINT, label TEXT, created BIGINT, seen BIGINT DEFAULT 0,
+        service TEXT DEFAULT '', metrics TEXT DEFAULT '{}', issue TEXT DEFAULT '', since BIGINT DEFAULT 0,
+        notice BIGINT DEFAULT 0, job_mode INTEGER DEFAULT 0, missing_notice BIGINT DEFAULT 0, attempted BIGINT NOT NULL DEFAULT 0)""")
     # Retain the revision after removal so late probes cannot reopen a slot.
     db.execute("""CREATE TABLE org_server_observations(
-        slot TEXT PRIMARY KEY, revision INTEGER NOT NULL, generation INTEGER NOT NULL DEFAULT 0,
-        checked INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0,
-        sampled INTEGER NOT NULL DEFAULT 0)""")
+        slot TEXT PRIMARY KEY, revision BIGINT NOT NULL, generation BIGINT NOT NULL DEFAULT 0,
+        checked BIGINT NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0,
+        sampled BIGINT NOT NULL DEFAULT 0)""")
 
 
 def begin_probe(db, slot, revision):
     """Order worker and on-demand checks before either leaves the workspace."""
-    install(db)
-    row = db.execute("""INSERT INTO org_server_observations(slot,revision,generation) VALUES(?,?,1)
-        ON CONFLICT(slot) DO UPDATE SET generation=generation+1
-        WHERE revision=excluded.revision AND NOT removed RETURNING generation""",(slot,revision)).fetchone()
+    row = db.execute("""INSERT INTO org_server_observations(slot,revision,generation) VALUES(%s,%s,1)
+        ON CONFLICT(slot) DO UPDATE SET generation=org_server_observations.generation+1
+        WHERE org_server_observations.revision=excluded.revision AND org_server_observations.removed=0 RETURNING generation""",(slot,revision)).fetchone()
     return row[0] if row else None
 
 
 def current_probe(db, slot, revision, probe):
     return db.execute("""SELECT 1 FROM org_server_observations
-        WHERE slot=? AND revision=? AND generation=? AND NOT removed""",(slot,revision,probe)).fetchone()
+        WHERE slot=%s AND revision=%s AND generation=%s AND removed=0""",(slot,revision,probe)).fetchone()
 
 
 def _clear(db, notice, now):
     if notice:
-        db.execute("""UPDATE org_events SET unread=0, resolved_at=?
-                      WHERE id=? AND kind='infrastructure'""",(now,notice))
+        db.execute("""UPDATE org_events SET unread=0, resolved_at=%s
+                      WHERE id=%s AND kind='infrastructure'""",(now,notice))
 
 
 def configure(db, slot, revision, label, now):
-    install(db)
-    if not db.execute("""INSERT INTO org_server_observations(slot,revision,checked,removed) VALUES(?,?,?,?)
-        ON CONFLICT(slot) DO UPDATE SET revision=excluded.revision,generation=generation+1,
+    if not db.execute("""INSERT INTO org_server_observations(slot,revision,checked,removed) VALUES(%s,%s,%s,%s)
+        ON CONFLICT(slot) DO UPDATE SET revision=excluded.revision,generation=org_server_observations.generation+1,
             checked=excluded.checked,removed=excluded.removed
-        WHERE revision<excluded.revision OR (revision=excluded.revision AND NOT removed AND checked<=excluded.checked)
+        WHERE org_server_observations.revision<excluded.revision OR (org_server_observations.revision=excluded.revision AND org_server_observations.removed=0 AND org_server_observations.checked<=excluded.checked)
         """,(slot,revision,now,int(not label))).rowcount:
         return
-    prior = db.execute("SELECT notice,missing_notice FROM org_servers WHERE slot=?",(slot,)).fetchone()
+    prior = db.execute("SELECT notice,missing_notice FROM org_servers WHERE slot=%s",(slot,)).fetchone()
     if prior:
         for notice in prior:
             _clear(db,notice,now)
-    db.execute("DELETE FROM org_compute_hosts WHERE slot=?",(slot,))
-    db.execute("DELETE FROM org_servers WHERE slot=?",(slot,))
+    db.execute("DELETE FROM org_compute_hosts WHERE slot=%s",(slot,))
+    db.execute("DELETE FROM org_servers WHERE slot=%s",(slot,))
     if label:
-        db.execute("INSERT INTO org_servers(slot,revision,label,created) VALUES(?,?,?,?)",
+        db.execute("INSERT INTO org_servers(slot,revision,label,created) VALUES(%s,%s,%s,%s)",
                    (slot,revision,label,now))
 
 
@@ -87,14 +82,13 @@ def _reading(metrics, service, previous):
 
 
 def sample(db, slot, revision, label, now, metrics, *, service="", offer=False, jobs=False, probe=None):
-    install(db)
     if probe is not None and not current_probe(db,slot,revision,probe):
         return False
-    order = db.execute("SELECT * FROM org_server_observations WHERE slot=?",(slot,)).fetchone()
+    order = db.execute("SELECT * FROM org_server_observations WHERE slot=%s",(slot,)).fetchone()
     if order and (revision < order["revision"] or
                   (revision == order["revision"] and (order["removed"] or now < order["checked"]))):
         return False
-    row = db.execute("SELECT * FROM org_servers WHERE slot=?",(slot,)).fetchone()
+    row = db.execute("SELECT * FROM org_servers WHERE slot=%s",(slot,)).fetchone()
     if not row or revision!=row["revision"]:
         configure(db, slot, revision, label, now)
     elif row["service"] and not service:
@@ -102,15 +96,15 @@ def sample(db, slot, revision, label, now, metrics, *, service="", offer=False, 
         service = "unknown"
     # Track when the accepted reading began, separately from the latest
     # check in flight. Several checks can share the same second.
-    db.execute("""UPDATE org_server_observations SET generation=generation+1,checked=?,
-                  sampled=coalesce(?,generation+1) WHERE slot=?""",(now,probe,slot))
-    db.execute("""UPDATE org_servers SET seen=?,metrics=?,service=?,job_mode=? WHERE slot=?""",
+    db.execute("""UPDATE org_server_observations SET generation=generation+1,checked=%s,
+                  sampled=coalesce(%s,generation+1) WHERE slot=%s""",(now,probe,slot))
+    db.execute("""UPDATE org_servers SET seen=%s,metrics=%s,service=%s,job_mode=%s WHERE slot=%s""",
                (now,store.compact(metrics),service,int(jobs or offer),slot))
-    db.execute("DELETE FROM org_compute_hosts WHERE slot=?",(slot,))
-    latest = db.execute("SELECT * FROM org_servers WHERE slot=?",(slot,)).fetchone()
+    db.execute("DELETE FROM org_compute_hosts WHERE slot=%s",(slot,))
+    latest = db.execute("SELECT * FROM org_servers WHERE slot=%s",(slot,)).fetchone()
     reading = _reading(metrics,service,latest["issue"])
     if offer and not reading:
-        db.execute("INSERT INTO org_compute_hosts VALUES(?,?,?)",(slot,revision,now))
+        db.execute("INSERT INTO org_compute_hosts VALUES(%s,%s,%s)",(slot,revision,now))
     _update(db,now,latest,reading)
     from . import org_peer_cpu_alerts
     org_peer_cpu_alerts.observe(db,slot,revision,now,metrics)
@@ -123,7 +117,7 @@ def _missing(row,now):
 
 
 def _lead(db):
-    leader=db.execute("""SELECT id FROM org_members WHERE active AND sector='engineering'
+    leader=db.execute("""SELECT id FROM org_members WHERE active=1 AND sector='engineering'
                          AND parent_id=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator') ORDER BY id LIMIT 1""").fetchone()
     return leader[0] if leader else org_roster.coordinator(db)
 
@@ -133,15 +127,15 @@ def _notify(db, now, row, notice, issue):
     title = row["label"] + " · " + issue
     target = _lead(db)
     if notice:
-        event = db.execute("SELECT peer_id,title FROM org_events WHERE id=? AND kind='infrastructure'",
+        event = db.execute("SELECT peer_id,title FROM org_events WHERE id=%s AND kind='infrastructure'",
                            (notice,)).fetchone()
         if event:
             if event["peer_id"] != target:
-                db.execute("UPDATE org_events SET peer_id=?,title=?,unread=1 WHERE id=?",
+                db.execute("UPDATE org_events SET peer_id=%s,title=%s,unread=1 WHERE id=%s",
                            (target,title,notice))
-                db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?", (now,target))
+                db.execute("UPDATE org_minds SET next_at=least(next_at,%s) WHERE id=%s", (now,target))
             elif event["title"] != title:
-                db.execute("UPDATE org_events SET title=? WHERE id=?", (title,notice))
+                db.execute("UPDATE org_events SET title=%s WHERE id=%s", (title,notice))
             return notice
     body = ("Check the reporting path. An overdue reading alone cannot confirm an outage."
             if issue == _OVERDUE else
@@ -172,16 +166,16 @@ def _update(db, now, row, reading=None):
             gap = _notify(db,now,row,gap,_OVERDUE)
     state = issue,since,notice,gap
     if state != (row["issue"],row["since"],row["notice"],row["missing_notice"]):
-        db.execute("UPDATE org_servers SET issue=?,since=?,notice=?,missing_notice=? WHERE slot=?",
+        db.execute("UPDATE org_servers SET issue=%s,since=%s,notice=%s,missing_notice=%s WHERE slot=%s",
                    (*state,row["slot"]))
 
 
 def watch(db, now):
     if installed(db):
         for row in db.execute("""SELECT s.* FROM org_servers s JOIN org_server_observations o
-                                 ON s.slot=o.slot WHERE o.checked<=?""",(now,)).fetchall():
+                                 ON s.slot=o.slot WHERE o.checked<=%s""",(now,)).fetchall():
             _update(db, now, row)
-        db.execute("UPDATE org_server_observations SET checked=? WHERE NOT removed AND checked<?",(now,now))
+        db.execute("UPDATE org_server_observations SET checked=%s WHERE removed=0 AND checked<%s",(now,now))
 
 
 def inventory(db,now,*,revisions=None):

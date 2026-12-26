@@ -2,9 +2,10 @@
 import json
 from unittest import TestCase
 
-from studio import org_experiments as experiments, org_guides, org_learning as studies
+from studio import org_guides, org_learning as studies
 from studio import org_knowledge, org_store as store, org_study_evidence as pins
-from tests import test_org_experiments as history, test_org_guide_methods as methods
+from tests import test_org_guide_methods as methods
+from tests.native_signed_checks import measured
 
 
 DECISION = dict(reason="Check the control again.",share=True,lesson="Hold the cobalt variant.")
@@ -90,24 +91,33 @@ class Audience(TestCase):
         actor="marketing"
         self.assertEqual(self.lessons(actor),[row["id"]])
         self.assertEqual(self.read(row,actor)["lesson"],row["lesson"])
-        self.db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(actor,))
+        self.db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(actor,))
         self.assertFalse(self.lessons(actor))
         with self.assertRaises((ValueError,PermissionError)):
             self.read(row,actor)
         self.assertFalse(org_guides.study_audience(self.db,actor)(row))
         self.assertEqual(studies.get(self.db,self.t.now,row["id"])["lesson"],row["lesson"])
 
-    def test_historical_unassigned_review_is_readable_only_by_current_recipient(self):
+    def test_unassigned_outside_review_requires_a_current_explicit_recipient(self):
         row=self.f.measured(1,count=2)
-        history.historical_offers(self.db)
-        actor,step=experiments._route(self.db,row,experiments._people(self.db))
-        self.assertEqual(step,"review")
+        actor="marketing"
         self.assertNotEqual(store.member(self.db,actor)["sector"],"engineering")
-        self.assertEqual(self.read(row,actor)["receipt"],row["receipt"])
-        self.assertFalse(self.db.execute("SELECT 1 FROM org_turns").fetchone())
-        self.t.verify(row,actor)
+        self.assertFalse(row["assigned_reviewers"])
+        self.assertFalse(self.db.table_exists("org_study_offers"))
         with self.assertRaises(store.Conflict):
             self.read(row,actor)
+        self.assertEqual(self.read(row,"operations")["receipt"],row["receipt"])
+        assigned=self.t.call(row,"resolve","coordinator",reviewers=[actor],
+                             reason="Assign a current independent reviewer.")
+        self.assertEqual(assigned["assigned_reviewers"],[actor])
+        self.assertEqual(self.read(assigned,actor)["receipt"],assigned["receipt"])
+        with self.assertRaises(store.Conflict):
+            self.read(assigned,"community")
+        checked=self.t.verify(assigned,actor)
+        rejected=self.t.call(checked,"decide",decision="reject",**DECISION)
+        with self.assertRaises(store.Conflict):
+            self.read(rejected,actor)
+        self.assertFalse(self.db.execute("SELECT 1 FROM org_turns").fetchone())
 
     def test_outside_reviewer_can_verify_without_gaining_following_outcomes(self):
         actor="marketing"
@@ -136,10 +146,9 @@ class Audience(TestCase):
 
     def test_audience_check_is_lazy_and_reuses_one_lookup_per_guide(self):
         row=self.negative()
-        design=json.loads(self.db.execute("SELECT design FROM org_studies WHERE id=?",(row["id"],)).fetchone()[0])
+        design=json.loads(self.db.execute("SELECT design FROM org_studies WHERE id=%s",(row["id"],)).fetchone()[0])
         calls=[]
-        self.db.set_trace_callback(calls.append)
-        try:
+        with measured(self.db,sql=calls):
             visible=org_guides.study_audience(self.db,"operations")
             self.assertTrue(visible({"artifact":"activity"}))
             self.assertFalse(calls)
@@ -147,8 +156,6 @@ class Audience(TestCase):
             before=len(calls)
             self.assertTrue(visible(design))
             self.assertEqual(len(calls),before)
-        finally:
-            self.db.set_trace_callback(None)
         self.assertEqual(self.read(row,"operations")["lesson"],row["lesson"])
         self.db.execute("UPDATE org_members SET sector='marketing' WHERE id='operations'")
         self.hidden(row,"operations")

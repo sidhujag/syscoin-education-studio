@@ -215,9 +215,9 @@ def _available(db, actor, row):
         return True
     m = row["member"]
     return (db is not None and m["actor"] == actor and
-            db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_private_records'").fetchone() and
+            db.table_exists("org_private_records") and
             db.execute("""SELECT 1 FROM org_private_records r JOIN org_members a ON a.id=r.actor
-                WHERE a.active AND r.actor=? AND r.slot=? AND r.revision=? AND r.kind='credential'""",
+                WHERE a.active=1 AND r.actor=%s AND r.slot=%s AND r.revision=%s AND r.kind='credential'""",
                 (actor, m["slot"], m["revision"])).fetchone() is not None)
 
 

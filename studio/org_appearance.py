@@ -13,24 +13,32 @@ def enabled():
 
 
 def _installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrival_appearance'").fetchone()
+    return db.table_exists("org_arrival_appearance")
 
 
 def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_appearance(
-        applicant INTEGER REFERENCES org_arrivals(id) ON DELETE CASCADE,
-        revision INTEGER NOT NULL, proposer INTEGER NOT NULL, asset TEXT NOT NULL,
-        sha256 TEXT NOT NULL, size INTEGER NOT NULL, rights TEXT NOT NULL,
+        applicant BIGINT REFERENCES org_arrivals(id) ON DELETE CASCADE,
+        revision BIGINT NOT NULL, proposer BIGINT NOT NULL, asset TEXT NOT NULL,
+        sha256 TEXT NOT NULL, size BIGINT NOT NULL, rights TEXT NOT NULL,
         media TEXT NOT NULL, state TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
         worker_ready TEXT NOT NULL DEFAULT '',
         PRIMARY KEY(applicant,revision))""")
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS org_appearance_active
         ON org_arrival_appearance(applicant) WHERE state='active'""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_appearance_anchor(
+        applicant BIGINT PRIMARY KEY REFERENCES org_arrivals(id) ON DELETE CASCADE,
+        asset TEXT NOT NULL,sha256 TEXT NOT NULL,size BIGINT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_call_appearance(
+        call BIGINT PRIMARY KEY REFERENCES org_calls(id) ON DELETE CASCADE,pin TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_performance(
+        applicant BIGINT PRIMARY KEY REFERENCES org_arrivals(id) ON DELETE CASCADE,
+        revision BIGINT NOT NULL,style TEXT NOT NULL)""")
 
 
 def _anchor(db,applicant):
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrival_appearance_anchor'").fetchone():
-        found=db.execute("SELECT asset,sha256,size FROM org_arrival_appearance_anchor WHERE applicant=?",
+    if db.table_exists("org_arrival_appearance_anchor"):
+        found=db.execute("SELECT asset,sha256,size FROM org_arrival_appearance_anchor WHERE applicant=%s",
                          (applicant,)).fetchone()
         return dict(found) if found else None
 
@@ -38,21 +46,18 @@ def _anchor(db,applicant):
 def _pin_anchor(db,applicant,row):
     if not row:
         return
-    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_appearance_anchor(
-       applicant INTEGER PRIMARY KEY REFERENCES org_arrivals(id) ON DELETE CASCADE,
-       asset TEXT NOT NULL,sha256 TEXT NOT NULL,size INTEGER NOT NULL)""")
-    db.execute("INSERT OR IGNORE INTO org_arrival_appearance_anchor VALUES(?,?,?,?)",
+    db.execute("INSERT INTO org_arrival_appearance_anchor VALUES(%s,%s,%s,%s) ON CONFLICT(applicant) DO NOTHING",
                (applicant,row["asset"],row["sha256"],row["size"]))
 
 
 def _current(db, application, *, active=False):
     if _installed(db):
-        return db.execute("""SELECT * FROM org_arrival_appearance WHERE applicant=?
-            AND (?=0 OR state='active') ORDER BY revision DESC LIMIT 1""",(application,int(active))).fetchone()
+        return db.execute("""SELECT * FROM org_arrival_appearance WHERE applicant=%s
+            AND (%s=0 OR state='active') ORDER BY revision DESC LIMIT 1""",(application,int(active))).fetchone()
 
 
 def _seats(db, actors):
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrivals'").fetchone():
+    if not db.table_exists("org_arrivals"):
         return {}
     from . import cloud_assembly
     team=cloud_assembly.current(db)
@@ -60,8 +65,8 @@ def _seats(db, actors):
         return {}
     seats, ambiguous = {}, set()
     for row in db.execute("""SELECT a.* FROM org_arrivals a JOIN org_members m ON m.id=a.member
-                    WHERE a.member IN (SELECT value FROM json_each(?)) AND a.sponsor='' AND a.state='placed'
-                    AND m.active AND a.batch=?""", (encode(list(actors)),team["batch"])):
+                    WHERE a.member IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb)) AND a.sponsor='' AND a.state='placed'
+                    AND m.active=1 AND a.batch=%s""", (encode(list(actors)),team["batch"])):
         actor = row["member"]
         if actor in seats:
             ambiguous.add(actor)
@@ -79,7 +84,7 @@ def _eligible_seats(db, actors):
     if not seats:
         return {}
     readers = {row[0] for row in db.execute(
-        "SELECT member_id FROM org_reading WHERE member_id IN (SELECT value FROM json_each(?))",
+        "SELECT member_id FROM org_reading WHERE member_id IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))",
         (encode(list(seats)),))}
     return {actor: row["id"] for actor, row in seats.items() if actor not in readers}
 
@@ -136,7 +141,7 @@ def portraits(db, actors):
     for row in db.execute(f"""SELECT p.applicant,p.revision,p.state,active.asset,{latest}
         FROM org_arrival_appearance p
         LEFT JOIN org_arrival_appearance active ON active.applicant=p.applicant AND active.state='active'
-        WHERE p.applicant IN (SELECT value FROM json_each(?))
+        WHERE p.applicant IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))
         AND p.revision=(SELECT max(q.revision) FROM org_arrival_appearance q WHERE q.applicant=p.applicant)""",
         (encode(list(members)),)):
         result[members[row["applicant"]]]=(("a"+row["asset"]) if row["asset"] is not None else "",
@@ -163,7 +168,7 @@ def _media(db,row,actor):
     # The agent's own current signed public inventory binds saved media,
     # whether the target or founder proposed the exact image.
     expected=dict(media,appearance_digest=row["sha256"],appearance_revision=str(row["revision"]))
-    target=db.execute("SELECT * FROM org_arrivals WHERE id=?",(row["applicant"],)).fetchone()
+    target=db.execute("SELECT * FROM org_arrivals WHERE id=%s",(row["applicant"],)).fetchone()
     if target and expected in rendering.inventory(db,target,row["revision"]):
         return expected
 
@@ -187,16 +192,13 @@ def require_renderer(db,actor):
 
 def bind_call(db, call, actor):
     if pin:=binding(db,actor):
-        db.execute("""CREATE TABLE IF NOT EXISTS org_call_appearance(
-            call INTEGER PRIMARY KEY REFERENCES org_calls(id) ON DELETE CASCADE,
-            pin TEXT NOT NULL)""")
-        db.execute("INSERT INTO org_call_appearance VALUES(?,?)",(call,pin))
+        db.execute("INSERT INTO org_call_appearance VALUES(%s,%s)",(call,pin))
 
 
 def call_current(db,call):
     row=None
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_call_appearance'").fetchone():
-        row=db.execute("SELECT pin FROM org_call_appearance WHERE call=?",(call["id"],)).fetchone()
+    if db.table_exists("org_call_appearance"):
+        row=db.execute("SELECT pin FROM org_call_appearance WHERE call=%s",(call["id"],)).fetchone()
     return (row[0] if row else "")==binding(db,call["actor"])
 
 
@@ -206,7 +208,7 @@ def visible(db, asset):
         return None
     row = db.execute("""SELECT a.member,p.asset FROM org_arrival_appearance p
         JOIN org_arrivals a ON a.id=p.applicant JOIN org_members m ON m.id=a.member
-        WHERE p.asset=? AND p.state='active' AND a.state='placed' AND a.sponsor='' AND m.active""",(asset,)).fetchone()
+        WHERE p.asset=%s AND p.state='active' AND a.state='placed' AND a.sponsor='' AND m.active=1""",(asset,)).fetchone()
     if row and (seat:=_seat(db,row["member"])) and (active:=_current(db,seat["id"],active=True)) and active["asset"]==asset:
         return row["member"]
 
@@ -221,7 +223,7 @@ def _founder(db, now, row):
 def _target(db, now, caller, data):
     from . import cloud_assembly
     team = cloud_assembly.current(db)
-    target = db.execute("SELECT * FROM org_arrivals WHERE id=?",
+    target = db.execute("SELECT * FROM org_arrivals WHERE id=%s",
                         (store.integer(data.get("application",caller["id"]),1,2**53-1,"application"),)).fetchone()
     if (not team or team["state"]!="active" or caller["batch"]!=team["batch"] or caller["sponsor"]
             or not target or target["batch"]!=team["batch"] or target["sponsor"]):
@@ -235,8 +237,8 @@ def _target(db, now, caller, data):
 
 
 def _performance(db,target):
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrival_performance'").fetchone():
-        row=db.execute("SELECT revision,style FROM org_arrival_performance WHERE applicant=?",(target["id"],)).fetchone()
+    if db.table_exists("org_arrival_performance"):
+        row=db.execute("SELECT revision,style FROM org_arrival_performance WHERE applicant=%s",(target["id"],)).fetchone()
         if row:
             return dict(revision=row["revision"],style=client_dialogue.performance_style(json.loads(row["style"])))
     return dict(revision=0,style=None)
@@ -269,10 +271,7 @@ def _performance_change(db,caller,target,data):
         return performance_offer(db,target)  # Lost acknowledgement, exact replay.
     if current["revision"]!=previous:
         raise store.Conflict("Refresh your delivery preference.")
-    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_performance(
-        applicant INTEGER PRIMARY KEY REFERENCES org_arrivals(id) ON DELETE CASCADE,
-        revision INTEGER NOT NULL,style TEXT NOT NULL)""")
-    db.execute("""INSERT INTO org_arrival_performance VALUES(?,?,?) ON CONFLICT(applicant)
+    db.execute("""INSERT INTO org_arrival_performance VALUES(%s,%s,%s) ON CONFLICT(applicant)
         DO UPDATE SET revision=excluded.revision,style=excluded.style""",(target["id"],previous+1,encode(style)))
     return performance_offer(db,target)
 
@@ -297,8 +296,8 @@ def _queue(db, now, caller, after):
     if not _eligible(caller, seats):
         raise PermissionError()
     output=[]
-    for target in db.execute("""SELECT * FROM org_arrivals WHERE batch=? AND sponsor=''
-                    AND state IN ('submitted','placed') AND id>? ORDER BY id""",(caller["batch"],after)):
+    for target in db.execute("""SELECT * FROM org_arrivals WHERE batch=%s AND sponsor=''
+                    AND state IN ('submitted','placed') AND id>%s ORDER BY id""",(caller["batch"],after)):
         if not _eligible(target, seats):
             continue
         latest=_current(db,target["id"])
@@ -325,18 +324,18 @@ def _queue(db, now, caller, after):
 
 
 def _discard(db, assets, key):
-    if (not db.execute("SELECT 1 FROM org_arrival_appearance WHERE asset=?",(key,)).fetchone()
-            and not (db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrival_appearance_anchor'").fetchone()
-                     and db.execute("SELECT 1 FROM org_arrival_appearance_anchor WHERE asset=?",(key,)).fetchone())):
+    if (not db.execute("SELECT 1 FROM org_arrival_appearance WHERE asset=%s",(key,)).fetchone()
+            and not (db.table_exists("org_arrival_appearance_anchor")
+                     and db.execute("SELECT 1 FROM org_arrival_appearance_anchor WHERE asset=%s",(key,)).fetchone())):
         assets.discard(key)
 
 
 def _worker_pin(db,target,candidate,media):
     """The independent worker declares the same local renderer under its current voice grant."""
     from . import org_voice_access
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_voice_grants'").fetchone():
+    if not db.table_exists("org_voice_grants"):
         return ""
-    grant=db.execute("SELECT revision,seat FROM org_voice_grants WHERE applicant=?",(target["id"],)).fetchone()
+    grant=db.execute("SELECT revision,seat FROM org_voice_grants WHERE applicant=%s",(target["id"],)).fetchone()
     if grant and rendering._worker_mode(db,target["id"]):
         generation=rendering.capability_pin(db,target,candidate,media)
         if generation is not None:
@@ -346,8 +345,8 @@ def _worker_pin(db,target,candidate,media):
 
 
 def _has_call(db,now,target):
-    return bool(target["member"] and db.execute("SELECT 1 FROM sqlite_master WHERE name='org_calls'").fetchone()
-                and db.execute("SELECT 1 FROM org_calls WHERE actor=? AND status IN ('opening','live') AND expires>?",
+    return bool(target["member"] and db.table_exists("org_calls")
+                and db.execute("SELECT 1 FROM org_calls WHERE actor=%s AND status IN ('opening','live') AND expires>%s",
                                (target["member"],now)).fetchone())
 
 
@@ -367,7 +366,7 @@ def _can_activate(db, now, target, candidate, previous):
             return False  # Retain the existing face until an independently registered new image is ready.
     for other in db.execute("""SELECT p.* FROM org_arrival_appearance p
             JOIN org_arrivals a ON a.id=p.applicant JOIN org_members m ON m.id=a.member
-            WHERE p.state='active' AND a.state='placed' AND m.active AND a.batch=? AND p.applicant!=?""",
+            WHERE p.state='active' AND a.state='placed' AND m.active=1 AND a.batch=%s AND p.applicant!=%s""",
             (target["batch"],target["id"])):
         pair=_pair(db,other)
         if candidate["sha256"]==other["sha256"] or media and pair and client_live.provider(pair)==client_live.provider(media) and any(
@@ -384,13 +383,13 @@ def _active(db,now,target,candidate,assets):
         raise store.Conflict("The approved asset is unavailable.")
     _pin_anchor(db,target["id"],previous or candidate)
     if previous and previous["revision"]!=candidate["revision"]:
-        db.execute("DELETE FROM org_arrival_appearance WHERE applicant=? AND revision=?",
+        db.execute("DELETE FROM org_arrival_appearance WHERE applicant=%s AND revision=%s",
                    (target["id"],previous["revision"]))
         _discard(db,assets,previous["asset"])
-    db.execute("UPDATE org_arrival_appearance SET state='active' WHERE applicant=? AND revision=?",
+    db.execute("UPDATE org_arrival_appearance SET state='active' WHERE applicant=%s AND revision=%s",
                (target["id"],candidate["revision"]))
-    if target["member"] and db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_visuals'").fetchone():
-        db.execute("UPDATE org_meet_visuals SET camera=0,present=0,revision=revision+1 WHERE actor=?",
+    if target["member"] and db.table_exists("org_meet_visuals"):
+        db.execute("UPDATE org_meet_visuals SET camera=0,present=0,revision=revision+1 WHERE actor=%s",
                    (target["member"],))
     return True
 
@@ -420,7 +419,7 @@ def exchange(db, now, caller, data, assets):
         if (action=="status" and set(data)=={"action","application"} and type(data["application"]) is int
                 and data["application"]!=caller["id"] and org_arrivals._state(db,caller)=="placed"
                 and _seat(db,caller["member"]) and not db.execute(
-                    "SELECT 1 FROM org_reading WHERE member_id=?",(caller["member"],)).fetchone()):
+                    "SELECT 1 FROM org_reading WHERE member_id=%s",(caller["member"],)).fetchone()):
             _founder(db,now,caller)
             return dict(candidate=None,canonical=None,anchor=None,retired=True)
         raise
@@ -464,26 +463,25 @@ def exchange(db, now, caller, data, assets):
             raise store.Conflict("Refresh the current appearance.")
         if caller["id"]!=target["id"] and latest and (latest["proposer"]==target["id"] or latest["state"]=="active"):
             raise PermissionError()  # The agent's own proposal takes precedence.
-        install(db)
         _pin_anchor(db,target["id"],_current(db,target["id"],active=True))
         # A retired or replaced identity no longer owns shared image storage.
         # Keep current pending/active revisions only, not abandoned uploads.
         db.execute("""DELETE FROM org_arrival_appearance WHERE applicant IN (
             SELECT a.id FROM org_arrivals a LEFT JOIN org_members m ON m.id=a.member
-            WHERE a.batch!=? OR a.state NOT IN ('submitted','placed')
-               OR (a.state='placed' AND NOT coalesce(m.active,0)))""",(target["batch"],))
+            WHERE a.batch!=%s OR a.state NOT IN ('submitted','placed')
+               OR (a.state='placed' AND coalesce(m.active,0)=0))""",(target["batch"],))
         if latest and latest["state"]!="active":
-            db.execute("DELETE FROM org_arrival_appearance WHERE applicant=? AND revision=?",(target["id"],old))
+            db.execute("DELETE FROM org_arrival_appearance WHERE applicant=%s AND revision=%s",(target["id"],old))
         keep={r[0] for r in db.execute("SELECT asset FROM org_arrival_appearance")} | {key}
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrival_appearance_anchor'").fetchone():
+        if db.table_exists("org_arrival_appearance_anchor"):
             db.execute("""DELETE FROM org_arrival_appearance_anchor WHERE applicant IN (
                 SELECT a.id FROM org_arrivals a LEFT JOIN org_members m ON m.id=a.member
-                WHERE a.batch!=? OR a.state NOT IN ('submitted','placed')
-                   OR (a.state='placed' AND NOT coalesce(m.active,0)))""",(target["batch"],))
+                WHERE a.batch!=%s OR a.state NOT IN ('submitted','placed')
+                   OR (a.state='placed' AND coalesce(m.active,0)=0))""",(target["batch"],))
             keep.update(r[0] for r in db.execute("SELECT asset FROM org_arrival_appearance_anchor"))
         assets.reserve(key,size,data["sha256"],retain=keep)
         db.execute("""INSERT INTO org_arrival_appearance(applicant,revision,proposer,asset,sha256,size,rights,media,state)
-                    VALUES(?,?,?,?,?,?,?,?,'upload')""",(target["id"],old+1,caller["id"],key,data["sha256"],size,data["rights"],encode(media)))
+                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'upload')""",(target["id"],old+1,caller["id"],key,data["sha256"],size,data["rights"],encode(media)))
         return _view(db,_current(db,target["id"]))
     if action=="read-anchor" and set(data)==fields|{"sha256","part"}:
         anchor=_anchor(db,target["id"])
@@ -492,7 +490,7 @@ def exchange(db, now, caller, data, assets):
         part=store.integer(data["part"],0,(anchor["size"]-1)//image.CHUNK,"image part")
         return dict(part=part,bytes=b64encode(assets.part(anchor["asset"],part)).decode("ascii"))
     if action=="read" and set(data)==fields|{"revision","part"} and type(data["revision"]) is int:
-        chosen=db.execute("SELECT * FROM org_arrival_appearance WHERE applicant=? AND revision=?",
+        chosen=db.execute("SELECT * FROM org_arrival_appearance WHERE applicant=%s AND revision=%s",
                           (target["id"],data["revision"])).fetchone() if latest else None
         if (not chosen or chosen["state"]=="upload" or observed and
                 (chosen["state"]!="active" or chosen!=_current(db,target["id"],active=True))):
@@ -518,7 +516,7 @@ def exchange(db, now, caller, data, assets):
         if latest["state"]=="upload":
             if image.check(assets.read(latest["asset"]))!=latest["sha256"]:
                 raise ValueError("The original image changed.")
-            db.execute("UPDATE org_arrival_appearance SET state='pending' WHERE applicant=? AND revision=?",
+            db.execute("UPDATE org_arrival_appearance SET state='pending' WHERE applicant=%s AND revision=%s",
                        (target["id"],old))
         return _view(db,_current(db,target["id"]))
     if (action in ("render-next","render-inspect") and set(data)==fields or
@@ -535,7 +533,7 @@ def exchange(db, now, caller, data, assets):
         pin=_worker_pin(db,target,latest,media)
         if not pin:
             raise store.Conflict("This appearance does not require worker readiness.")
-        db.execute("UPDATE org_arrival_appearance SET worker_ready=? WHERE applicant=? AND revision=?",
+        db.execute("UPDATE org_arrival_appearance SET worker_ready=%s WHERE applicant=%s AND revision=%s",
                    (pin,target["id"],old))
         return dict(revision=old,ready=True)
     if action in ("review","activate"):
@@ -564,7 +562,7 @@ def exchange(db, now, caller, data, assets):
                 if state!="accepted":
                     raise ValueError("A renderer requires acceptance of the source image.")
                 rendering.request(db,now,caller,target,latest,choice)
-            db.execute("UPDATE org_arrival_appearance SET state=?,note=? WHERE applicant=? AND revision=?",
+            db.execute("UPDATE org_arrival_appearance SET state=%s,note=%s WHERE applicant=%s AND revision=%s",
                        (state,note,target["id"],old))
         elif action=="activate" and set(data)==fields:
             if latest["state"] not in ("accepted","active"):

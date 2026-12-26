@@ -5,7 +5,7 @@ explicitly injected only for the fixture; production still requires TURN.
 """
 import asyncio
 from base64 import b64decode,b64encode
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager,contextmanager
 import json
 from secrets import token_hex
 import os
@@ -638,7 +638,7 @@ class ActorAudio(IsolatedAsyncioTestCase):
                 packet["action"]=="voice" and data.get("sources",{}).get("native")):
                 changed=True
                 with self.hiring.db() as db:
-                    db.execute("UPDATE org_calls SET status='ended' WHERE ticket=?",(self.grant.ticket,))
+                    db.execute("UPDATE org_calls SET status='ended' WHERE ticket=%s",(self.grant.ticket,))
             return original(packet)
         self.exchange=exchange
         await self.native_choice(selected,"read")
@@ -664,7 +664,7 @@ class ActorAudio(IsolatedAsyncioTestCase):
                     or packet["action"]=="voice" and data.get("sources",{}).get("native")):
                 changed=True
                 with self.hiring.db() as db:
-                    db.execute("UPDATE org_calls SET status='ended' WHERE ticket=?",(self.grant.ticket,))
+                    db.execute("UPDATE org_calls SET status='ended' WHERE ticket=%s",(self.grant.ticket,))
             return original(packet)
         self.exchange=exchange
         with self.assertRaisesRegex(ValueError,"Check the current call authority"):
@@ -894,7 +894,7 @@ class ActorAudio(IsolatedAsyncioTestCase):
             # The worker has not received a local voice withdrawal. The
             # original server observer is already revoked.
             with self.hiring.db() as db:
-                db.execute("UPDATE org_calls SET status='ended' WHERE ticket=?",(self.grant.ticket,))
+                db.execute("UPDATE org_calls SET status='ended' WHERE ticket=%s",(self.grant.ticket,))
         finally:
             release.set()
         async with asyncio.timeout(8):
@@ -926,12 +926,13 @@ class ActorAudio(IsolatedAsyncioTestCase):
 @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"),"Use disposable PostgreSQL")
 class PostgresActorAudio(ActorAudio):
     async def test_atomic_source_voice_snapshot_survives_concurrent_queued_withdrawal(self):
-        from threading import Event
-        from studio import cloud_apps,agent_observation_turn as attention,pg_workspace
-        # Use actual PostgreSQL for both workspace snapshot and sealed actor.
-        with patch.object(pg_workspace,"_initial_image",return_value=self.hiring.path.read_bytes()):
-            ws=pg_workspace.Workspace(self.workspace_pool,None)
-        self.hiring.path=ws
+        from threading import Event,get_ident
+        from studio import cloud_apps,agent_observation_turn as attention
+        from tests.native_pg_fixture import reopen_workspace
+        # Cold shared authority is the same native workspace, not an image copy.
+        previous=self.hiring.path
+        ws=self.hiring.path=reopen_workspace(self,previous)
+        previous.pool.close()
         selected,calls=await self.native_measurement()
         self.native_source_event=self.owner("Native source remains current.")
         await self.native_choice(selected,"read")
@@ -945,18 +946,23 @@ class PostgresActorAudio(ActorAudio):
         page=self.grant.current_recall(raw["result"],raw["pins"],raw["shared"])
         relay.remember_recall("recall",page,raw)
         entered,writing=Event(),Event()
-        original,load=cloud_apps.current_native_sources,ws._load
+        original,open_scope=cloud_apps.current_native_sources,ws.org_database
+        writer_id=None
         def check(db,now,service,applicant,checks):
-            self.assertTrue(db.execute("SELECT 1 FROM org_calls WHERE ticket=? AND status='live'",
+            self.assertTrue(db.execute("SELECT 1 FROM org_calls WHERE ticket=%s AND status='live'",
                                        (self.grant.ticket,)).fetchone())
             entered.set()
             self.assertTrue(writing.wait(5))
             return original(db,now,service,applicant,checks)
-        def checkout(pg,write,publish):
-            if write and entered.is_set(): writing.set()
-            return load(pg,write,publish)
+        @contextmanager
+        def checkout(write=False,**options):
+            if write and get_ident()==writer_id and entered.is_set(): writing.set()
+            with open_scope(write=write,**options) as db:
+                yield db
         def withdraw():
+            nonlocal writer_id
             self.assertTrue(entered.wait(5))
+            writer_id=get_ident()
             for event in (self.native_source_event,first):
                 with self.hiring.db() as db:
                     revision=org_store.settings(db)["version"]
@@ -964,7 +970,7 @@ class PostgresActorAudio(ActorAudio):
                 organization.act(NS(db_path=ws,model_provider="local"),
                     dict(action="message",version=revision,request_id=token_hex(16),member_id="coordinator",
                          body="Corrected original source.",supersedes=event),now=self.live_fixture.now)
-        with patch.object(cloud_apps,"current_native_sources",side_effect=check),patch.object(ws,"_load",side_effect=checkout):
+        with patch.object(cloud_apps,"current_native_sources",side_effect=check),patch.object(ws,"org_database",side_effect=checkout):
             reader=asyncio.create_task(asyncio.to_thread(relay.current_tool_results,{"recall","read"}))
             writer=asyncio.create_task(asyncio.to_thread(withdraw))
             self.assertEqual(await asyncio.wait_for(reader,10),{"recall","read"})
@@ -975,12 +981,8 @@ class PostgresActorAudio(ActorAudio):
             await asyncio.to_thread(relay.current_tool_results,{"recall","read"})
         self.assertEqual(calls,[{}])
 
-    def prepare_store(self):
-        from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
-        if self._testMethodName=="test_atomic_source_voice_snapshot_survives_concurrent_queued_withdrawal":
-            self.workspace_pool=self.enterContext(pg_pool())
-        class FixturePool:
-            db=NS(close=lambda:None)
-            connection=pool.connection
-        self.enterContext(patch("tests.test_agent_hiring._Pool",return_value=FixturePool()))
+    async def asyncSetUp(self):
+        from tests.test_agent_anam_transport import cold_renderer
+        await super().asyncSetUp()
+        cold_renderer(self,self.live_fixture,self.live_fixture.record()["member"])
+        self.agent=self.live_fixture.agent

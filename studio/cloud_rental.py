@@ -12,7 +12,7 @@ def key_changed(service,provider):
             return
         field="runpod_key" if provider=="runpod" else "clore_key"
         if jobs.policy(db)[field]:
-            db.execute(f"UPDATE org_compute_policy SET revision=revision+1,{field}=0,issue=?,retry=0",
+            db.execute(f"UPDATE org_compute_policy SET revision=revision+1,{field}=0,issue=%s,retry=0",
                        ("Hosted rental retired; review existing provider receipts.",))
             jobs.expire(db,int(time.time()))
 
@@ -23,9 +23,9 @@ def exchange(service,token,data,clock=time.time):
         raise PermissionError()
     with store.database(service.swarm.db_path,write=True) as db:
         now=int(clock())
-        if not jobs.installed(db):
+        if not jobs.installed(db) or not db.table_exists("org_rentals"):
             raise PermissionError()
-        row=db.execute("SELECT * FROM org_rentals WHERE verifier=?",
+        row=db.execute("SELECT * FROM org_rentals WHERE verifier=%s",
                        (sha256(token.encode("ascii")).hexdigest(),)).fetchone()
         if not row or row["until"]<=now or row["state"] in ("declined","released","stopping"):
             raise PermissionError()

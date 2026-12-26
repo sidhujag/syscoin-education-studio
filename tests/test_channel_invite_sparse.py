@@ -1,14 +1,14 @@
 """Bound the real signed invitation inbox by a complete small set of rooms."""
 import json
-import os
 from contextlib import contextmanager
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_store as store
 from studio.client_invites import TTL
 from tests import test_agent_chat
 from tests.independent_fixtures import place
+from tests.native_signed_checks import advance_identity, measured, relations
 
 
 class Scenario:
@@ -34,20 +34,21 @@ class Scenario:
         # long after their creation, without thousands of unnecessary SDK hops.
         count=12000
         with self.team.db() as db:
-            invite=dict(db.execute("SELECT * FROM org_channel_invites WHERE event=?",(source,)).fetchone())
-            event=dict(db.execute("SELECT * FROM org_events WHERE id=?",(source,)).fetchone())
-            payload=json.loads(db.execute("SELECT payload FROM org_coord_events WHERE event=?",(source,)).fetchone()[0])
-            audience=list(db.execute("SELECT applicant,pin FROM org_coord_audience WHERE event=?",(source,)))
+            invite=dict(db.execute("SELECT * FROM org_channel_invites WHERE event=%s",(source,)).fetchone())
+            event=dict(db.execute("SELECT * FROM org_events WHERE id=%s",(source,)).fetchone())
+            payload=json.loads(db.execute("SELECT payload FROM org_coord_events WHERE event=%s",(source,)).fetchone()[0])
+            audience=list(db.execute("SELECT applicant,pin FROM org_coord_audience WHERE event=%s",(source,)))
             start=db.execute("SELECT max(id) FROM org_events").fetchone()[0]+1
             keys=range(start,start+count)
             def at(k):
                 return self.team.now-(count//len(rooms)-(k-start)//len(rooms)+3)*TTL
-            db.executemany("INSERT INTO org_events("+",".join(event)+") VALUES("+",".join("?" for _ in event)+")",
+            db.executemany("INSERT INTO org_events("+",".join(event)+") VALUES("+",".join("%s" for _ in event)+")",
                 (tuple(dict(event,id=k,created_at=at(k))[field] for field in event) for k in keys))
-            db.executemany("INSERT INTO org_coord_events(event,payload) VALUES(?,?)",
+            advance_identity(db,"org_events")
+            db.executemany("INSERT INTO org_coord_events(event,payload) VALUES(%s,%s)",
                 ((k,store.compact(dict(payload,object=f"group:{rooms[(k-start)%len(rooms)]}",expires=at(k)+TTL))) for k in keys))
-            db.executemany("INSERT INTO org_coord_audience VALUES(?,?,?)",((a,k,pin) for k in keys for a,pin in audience))
-            db.executemany("INSERT INTO org_channel_invites("+",".join(invite)+") VALUES("+",".join("?" for _ in invite)+")",
+            db.executemany("INSERT INTO org_coord_audience VALUES(%s,%s,%s)",((a,k,pin) for k in keys for a,pin in audience))
+            db.executemany("INSERT INTO org_channel_invites("+",".join(invite)+") VALUES("+",".join("%s" for _ in invite)+")",
                 (tuple(dict(invite,event=k,room=rooms[(k-start)%len(rooms)],expires=at(k)+TTL,state=state)[field]
                        for field in invite) for k in keys))
 
@@ -55,22 +56,16 @@ class Scenario:
         original=store.database
         work,sql=[],[]
         @contextmanager
-        def counted(path,write=False):
-            with original(path,write=write) as db:
-                db.set_progress_handler(lambda:work.append(1) or 0,100)
-                db.set_trace_callback(sql.append)
-                try:
-                    yield db
-                finally:
-                    db.set_progress_handler(None,0)
-                    db.set_trace_callback(None)
+        def counted(path,write=False,**options):
+            with original(path,write=write,**options) as db, measured(db,work=work,sql=sql):
+                yield db
         with patch.object(store,"database",counted):
             page=self.target.chat.invitations(before=before)
         query=[q for q in sql if "SELECT * FROM org_channel_invites" in q and "ORDER BY event DESC" in q]
         self.assertEqual(len(query),1)
-        self.assertEqual("INDEXED BY org_channel_invite_room" in query[0],complete)
+        self.assertEqual("AND room IN" in query[0],complete)
         self.assertFalse(any(q.lstrip().upper().startswith(("CREATE INDEX","CREATE TABLE","DROP INDEX")) for q in sql))
-        return page,len(work)
+        return page,sum(work)
 
     def test_sparse_invite_history_and_exact_dense_fallback(self):
         f,p=self.fixture,self.team
@@ -93,15 +88,15 @@ class Scenario:
         self.assertEqual(f.dan.chat.invitations(),dict(items=[],before=0))
         self.assertRaises(ValueError,self.target.chat.get,room)
 
-        # Older images may lack the existing room index. The signed read must
-        # use the original stream, identical preview, and never migrate it.
+        # A removed optional index changes only the native planner's path,
+        # not the complete selected-room predicate, preview or read-only scope.
         with p.db() as db:
             db.execute("DROP INDEX org_channel_invite_room")
-        old,legacy_work=self.inbox(complete=False)
+        old,legacy_work=self.inbox()
         self.assertEqual(old,page)
         self.assertLess(work,legacy_work//2)
         with p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM pragma_index_list('org_channel_invites') WHERE name='org_channel_invite_room'").fetchone())
+            self.assertFalse("org_channel_invite_room" in relations(db,"i"))
         # The already-supported ordinary invite writer recreates the index.
         self.sender.chat.withdraw(fresh,operation="withdraw-fresh")
         _,fresh=self.invite(room=room)
@@ -134,11 +129,6 @@ class Scenario:
 
 class SparseInvites(Scenario,TestCase):
     fixture_type=test_agent_chat.Channels
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresSparseInvites(Scenario,TestCase):
-    fixture_type=test_agent_chat.PostgresChannels
 
     def setUp(self):
         super().setUp()

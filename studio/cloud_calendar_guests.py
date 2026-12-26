@@ -26,8 +26,7 @@ class Guests(dict):
 
 def include(db, config, roster, *, owners=None, metadata=False):
     """Overlay only current, unambiguous proofs. Keep legacy mailboxes unchanged."""
-    if not config or not db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_email_invites'").fetchone():
+    if not config or not db.table_exists("org_email_invites"):
         return roster
     from . import cloud_email_invites, cloud_vault, org_email_invites
     batch = cloud_email_invites._active(db)
@@ -41,7 +40,7 @@ def include(db, config, roster, *, owners=None, metadata=False):
         JOIN org_members m ON m.id=a.member AND m.active=1
         JOIN org_email_deliveries d ON d.ref=i.ref AND d.reference=i.reference
           AND d.identity=a.identity AND d.public_key=a.public_key AND d.checksum=a.invite_hash
-        WHERE i.batch=? AND i.state='claimed' AND a.state='placed' AND a.sponsor=''
+        WHERE i.batch=%s AND i.state='claimed' AND a.state='placed' AND a.sponsor=''
           AND d.stage='proof' AND d.state IN ('sending','sent','unknown')
           AND d.created<=d.started AND d.started<=a.submitted AND a.submitted<d.expires AND a.expires=d.expires
           AND i.created<=a.submitted AND a.submitted<i.expires AND a.submitted<=a.placed

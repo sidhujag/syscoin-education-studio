@@ -11,6 +11,7 @@ from studio import operations, org_briefs, org_observations, org_store, research
 from studio.pg_workspace import Workspace
 from studio.catalog import _load_catalog
 from tests import seeded_roster
+from tests.native_signed_checks import relations
 
 
 SOURCES = Path(__file__).resolve().parents[1] / "sources"
@@ -21,7 +22,7 @@ NOW = 1_796_420_000
 class CloudReadings(TestCase):
     def setUp(self):
         from tests.pg_fixture import pg_pool
-        self.pool = self.enterContext(pg_pool())
+        self.pool = self.enterContext(pg_pool(shared=True))
         self.enterContext(patch.dict(os.environ, STUDIO_MONITOR="1"))
         self.enterContext(seeded_roster.workspace("demo"))
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("Offline fixture only")))
@@ -39,8 +40,14 @@ class CloudReadings(TestCase):
                 for i, (method, _) in enumerate(calls, 1)]
 
     def state(self):
-        with self.pool.connection() as pg:
-            return pg.execute("SELECT revision,digest FROM studio_workspace").fetchone()
+        # The retired workspace image digest represented every stored row.
+        # Native PostgreSQL has no image/digest; compare actual committed
+        # revision and all synthetic table contents, independent of row order.
+        with org_store.database(self.swarm.db_path) as db:
+            revision,=db.execute("SELECT revision FROM studio_workspace WHERE id=1").fetchone()
+            rows={name:sorted(r[0] for r in db.execute('SELECT row_to_json(t)::text FROM "'+name+'" t'))
+                  for name in relations(db,'r')}
+            return revision,rows
 
     def monitor(self, when=NOW):
         with org_store.database(self.swarm.db_path) as db:
@@ -72,12 +79,14 @@ class CloudReadings(TestCase):
         with org_store.database(self.swarm.db_path, write=True) as db:
             db.execute(research_feed.SCHEMA)
             db.execute("""INSERT INTO research_activity(repo,route,last_success,items)
-                VALUES('syscoin/syscoin','pulls',?,?)""", (NOW-1, json.dumps(entries)))
-            db.executescript(operations.SCHEMA)
+                VALUES('syscoin/syscoin','pulls',%s,%s)""", (NOW-1, json.dumps(entries)))
+            db.execute(operations.SCHEMA)
             db.executemany("""INSERT INTO operations_samples(check_id,at,observed_at,status,detail,head,delta)
-                VALUES(?,?,?,'healthy','excluded-text',1234,3)""",
+                VALUES(%s,%s,%s,'healthy','excluded-text',1234,3)""",
                 [(key, NOW, NOW) for key in ("zksys_rpc", "zksys_head", "sequencer")])
-        self.swarm.db_path = Workspace(self.pool, SOURCES)
+        from tests.native_pg_fixture import reopen_workspace
+        self.swarm.db_path = reopen_workspace(self,self.swarm.db_path)
+        self.pool=self.swarm.db_path.pool
         before = self.state()
         for read in (org_briefs.engineering, org_briefs.developers):
             report = read(self.swarm.db_path,NOW)

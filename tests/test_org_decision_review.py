@@ -1,5 +1,6 @@
 """Historical reviewed questions and their recommendations preserve exact source pins."""
-from tests import historical_hosted_receipts as archived
+from tests import historical_hosted_receipts as archived, historical_session_fixture as receipts
+from types import SimpleNamespace
 from unittest import TestCase
 from studio import cloud_briefing, org_chat, org_decisions, org_knowledge, org_store as store
 from tests import test_org_quality as q, test_org_decisions as route
@@ -10,22 +11,16 @@ RECOMMEND="Keep this guide internal until the sources have been checked."
 
 class DecisionReview(TestCase):
     def setUp(self):
-        self.tasks=q.Quality()
-        self.addCleanup(self.tasks.doCleanups)
-        self.tasks.setUp()
         self.route=route.Decisions()
         self.addCleanup(self.route.doCleanups)
         self.route.setUp()
         self.f=self.route.f
-        self.f.path=self.tasks.path
-        self.f.restart()
-        with store.database(self.f.path,write=True) as db:
-            org_decisions.configure(db,self.f.now,dict(enabled=True))
+        with store.database(self.f.path) as db:
+            self.tasks=SimpleNamespace(boss=store.member(db,q.AUTHOR)["parent_id"])
 
     def result(self,actor=q.AUTHOR):
         with store.database(self.f.path,write=True) as db:
-            job=self.tasks.launch(db,actor)
-            return job,self.tasks.finish(db,job)
+            return receipts.seed_completed(db,self.f.now,actor,q.REPORT)
 
     def withdraw(self,source):
         with store.database(self.f.path,write=True) as db:
@@ -53,7 +48,7 @@ class DecisionReview(TestCase):
         f.restart()
         self.assertNotIn(item["id"],[x["id"] for x in self.work()])
         with store.database(f.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             self.assertNotIn(item["revision"],[i["id"] for i in org_chat.inbox(db,f.now)["latest"]
                                               if i["kind"]=="decision"])
             rows=[{"id":item["id"]}]
@@ -64,7 +59,7 @@ class DecisionReview(TestCase):
             cloud_briefing.details(f.swarm,"decision:"+str(item["id"]),f.now)
         with self.assertRaises(store.Conflict):
             self.submit(item)
-        self.assertFalse(f.rows("SELECT id FROM org_events WHERE member_id='owner' AND reply_to=?",item["id"]))
+        self.assertFalse(f.rows("SELECT id FROM org_events WHERE member_id='owner' AND reply_to=%s",item["id"]))
 
 
     def test_withdrawal_after_recommendation_rejects_a_previously_open_card(self):
@@ -77,6 +72,27 @@ class DecisionReview(TestCase):
                          (answer,job,source))
         self.withdraw(source)
         self.stale(item)
+
+
+    def test_linked_question_review_withdrawal_in_bulk(self):
+        job,source=self.result("engineering")
+        ident=self.route.request("marketing",draft=True,body=QUESTION)
+        answer=self.recommend(ident,q.vote(job))
+        item,=self.work()
+        self.assertEqual((item["id"],item["revision"],item["work_version"]),(ident,answer,1))
+        self.assertTrue(item["work_id"])
+        self.assertEqual(tuple(self.f.one("SELECT event,job,source FROM org_decision_reviews")),(answer,job,source))
+        plain=self.route.request("engineering",direct=True)
+        with store.database(self.f.path) as db:
+            self.assertEqual(db.execute("SHOW transaction_isolation").fetchone()[0],"repeatable read")
+            rows=list(org_decisions._routed(db,self.f.now))
+            visible=org_decisions._visible(db,self.f.now,rows,{})
+            scalar=[org_decisions._card(db,row) for row in rows if row["id"] in visible]
+            self.assertEqual(list(org_decisions.owner_requests(db,self.f.now)),scalar)
+            self.assertEqual({card["id"] for card in scalar},{ident,plain})
+        self.withdraw(source)
+        self.stale(item)
+        self.assertEqual([card["id"] for card in self.work()],[plain])
 
 
     def paired(self):
@@ -149,7 +165,7 @@ class DecisionReview(TestCase):
         with store.database(self.f.path,write=True) as db:
             project=archived.brief(db,self.f.now,dict(track="engineering",title="Findings",
                                             body="Check the results."))["project_id"]
-            db.execute("INSERT INTO org_brief_links VALUES('note',?,?)",(source,project))
+            db.execute("INSERT INTO org_brief_links VALUES('note',%s,%s)",(source,project))
             revision=org_coordination.brief(db,project)["revision"]
             org_coordination.owner_review(db,self.f.now,dict(project_id=project,revision=revision,decision="archive"))
         self.stale(item)

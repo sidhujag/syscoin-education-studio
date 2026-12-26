@@ -1,20 +1,22 @@
 """Real signed Studio reads with a deterministic, offline reference index."""
 from contextlib import contextmanager
-from struct import pack
+import os
 from unittest import TestCase
 from unittest.mock import Mock, call, patch
 
 from studio import agent_arrival as wire, agent_arrival_mail as mail, agent_history as history
 from studio import cloud_voice, org_knowledge, org_store as store
 from tests import test_arrival_context as context
+from tests.test_org_agent_library import packed,publish
 
 
 TOPIC = "shoreline"
-VECTOR = ("fixture", pack("=ff", 1, 0))
+VECTOR = ("fixture", packed(1,0))
 
 
 class Semantic(TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
         f = self.f = context.Context()
         self.addCleanup(f.doCleanups)
         f.setUp()
@@ -28,7 +30,7 @@ class Semantic(TestCase):
             def note(body, **scope):
                 key = org_knowledge.remember(db, sector="engineering", kind="note", title="Canary",
                     body=body, source="Build log", now=self.p.now, **scope)
-                db.execute("INSERT INTO org_vectors VALUES('note',?,'0',?,?)", (key, *VECTOR))
+                publish(db,VECTOR[0],[(key,[VECTOR[1]])])
                 return key
             self.shared = note("The artifact passed.", shared=True)
             note("Private draft.", member_id="coordinator")
@@ -48,10 +50,10 @@ class Semantic(TestCase):
         events = []
 
         @contextmanager
-        def traced(path, write=False):
-            with database(path, write=write) as db:
+        def traced(path, write=False, **options):
+            with database(path, write=write, **options) as db:
                 if not write:
-                    db.execute("PRAGMA query_only=ON")
+                    self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 events.append("write" if write else "read")
                 yield db
             events.append("closed")
@@ -138,14 +140,14 @@ class Semantic(TestCase):
         owner = self.f.ask(self.bob)
         self.assertRaises(ValueError, self.f.read, self.bob, dict(owner, source="0" * 64), lookup)
         with self.p.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)", (owner["event"], self.p.now + 300))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (owner["event"], self.p.now + 300))
         self.assertRaises(ValueError, self.f.read, self.bob, owner, lookup)
         self.index.query.assert_not_called()
 
     def test_busy_member_never_encodes(self):
         with self.p.db() as db:
             db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES(?,0,?,?,'local','preparing')""", (self.f.b, self.p.now, self.p.now+60))
+                VALUES(%s,0,%s,%s,'local','preparing')""", (self.f.b, self.p.now, self.p.now+60))
         self.assertRaises(ValueError, self.page)
         self.index.query.assert_not_called()
 

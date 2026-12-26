@@ -10,6 +10,8 @@ from studio import org_peer_resources as resources, org_peers, org_shared_work, 
 from studio.agent_store import digest, encode
 from studio.app_native import Context
 from tests import peer_reviews
+from tests.native_pg_metrics import advance_fixture_identity
+from tests.native_signed_checks import measured, assert_read_only, unvalidated_fks
 from tests.peer_workspace import peer_workspace
 from tests.test_agent_peer_tools import BLIND, TRAIN, USE, echo
 from tests.test_peer_records import evidence, need, recipe
@@ -36,7 +38,7 @@ class Knowledge(TestCase):
     def tools(self, index):
         with self.w.db() as db:
             member = self.w.members[index]
-            row = db.execute("SELECT * FROM org_arrivals WHERE member=? ORDER BY id DESC", (member,)).fetchone()
+            row = db.execute("SELECT * FROM org_arrivals WHERE member=%s ORDER BY id DESC", (member,)).fetchone()
             c = Context(db, self.w.now, member, row=row)
             return {tool.name: tool for tool in app.APP.offer(c)}
 
@@ -64,7 +66,7 @@ class Knowledge(TestCase):
             signed = agent_history.verify_intent(packet)[1] if tool.channel == "reference-search" else packet
             c = Context(db, self.w.now, row["member"], row=row, signed=signed, request_id=request)
             result = tool.handler(c, args)
-            db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
+            db.execute("UPDATE org_arrivals SET serial=%s WHERE id=%s", (fields["serial"], row["id"]))
             if rollback:
                 raise InterruptedError()
             return result.data
@@ -350,15 +352,16 @@ class Knowledge(TestCase):
         output=self.a.publish(recipe(archive),grant=self.grants[0],operation="archive-output")["id"]
         self.a.close(archive,grant=self.grants[0],operation="archive-close")
         def bounded(fn):
-            database=store.database;steps=[]
+            database=store.database;work=[]
             @contextmanager
-            def measured(path,write=False):
-                with database(path,write=write) as db:
-                    db.set_progress_handler(lambda:steps.append(1),100)
-                    try:yield db
-                    finally:db.set_progress_handler(None,0)
-            with patch.object(store,"database",measured):result=fn()
-            return result,len(steps)
+            def observed(path,write=False,**options):
+                with database(path,write=write,**options) as db:
+                    with measured(db,work=work):
+                        yield db
+            with patch.object(store,"database",observed):
+                result=fn()
+            self.assertTrue(work)
+            return result,sum(work)
         def counters():
             return self.count("org_peer_writes"),self.count("org_coord_events"),self.count("org_coord_audience")
         def claim(index,*,recovered=False):
@@ -382,16 +385,17 @@ class Knowledge(TestCase):
         self.assertEqual(ended["data"],dict(id=keys[0],state="open"))
         with w.db(write=True) as db:
             # A genuine neighboring closed root and output, not a new worker run.
-            entry=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=?",(archive,)).fetchone())
-            contribution=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=?",(output,)).fetchone())
+            entry=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=%s",(archive,)).fetchone())
+            contribution=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=%s",(output,)).fetchone())
             base=db.execute("SELECT max(id) FROM org_peer_entries").fetchone()[0]
             n=6000
-            fields=",".join(entry);values=",".join(":"+k for k in entry)
+            fields=",".join(entry);values=",".join("%("+k+")s" for k in entry)
             sql="INSERT INTO org_peer_entries("+fields+") VALUES("+values+")"
             db.executemany(sql,(dict(entry,id=base+i) for i in range(1,n+1)))
             db.executemany(sql,(dict(contribution,id=base+n+i,target=base+i) for i in range(1,n+1)))
             db.execute("ANALYZE")
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+            advance_fixture_identity(db,"org_peer_entries")
+            self.assertFalse(unvalidated_fks(db))
         fresh,cost=claim(2)
         self.assertLess(cost,small_claim+500)
         native,cost=claim(3,recovered=True)
@@ -430,9 +434,9 @@ class Knowledge(TestCase):
         self.assertEqual(stale,dict(id=keys[4],state="ended"))
         self.assertEqual(self.b.reconcile(request),{k:v for k,v in live.items() if k!="lease"})
         with w.db() as db:
-            saved=db.execute("SELECT result FROM org_peer_writes WHERE operation=?",(request,)).fetchone()[0]
+            saved=db.execute("SELECT result FROM org_peer_writes WHERE operation=%s",(request,)).fetchone()[0]
             self.assertEqual(json.loads(saved),live)
-            self.assertEqual(db.execute("SELECT lease FROM org_peer_claims WHERE entry=?",(keys[4],)).fetchone()[0],replacement["lease"])
+            self.assertEqual(db.execute("SELECT lease FROM org_peer_claims WHERE entry=%s",(keys[4],)).fetchone()[0],replacement["lease"])
 
     def test_lost_apps_reply_recovers_only_the_exact_live_reservation(self):
         target = self.a.publish(need(exclusive=True), grant=self.grants[0], operation="exclusive")["id"]
@@ -568,39 +572,41 @@ class Knowledge(TestCase):
         self.assertEqual(self.count("org_peer_use"), 1)
 
     def test_metadata_only_and_ten_thousand_unrelated_tasks(self):
-        from sqlite3 import SQLITE_DENY, SQLITE_OK, SQLITE_READ
+        import re
         item = dict(recipe(self.target), format="tool", artifact=echo())
         target = self.publish(item)["id"]
+        key=f"tool:{target}"
+        def inspect():
+            work,sql=[],[]
+            # Native standalone snapshot is server-enforced read only.
+            with self.w.db() as db, measured(db,work=work,sql=sql):
+                c = Context(db, self.w.now, "owner")
+                offered = {t.name: t for t in app.offer(c)}
+                result = offered["search"].handler(c, {"query": "first error"}).data
+                self.assertEqual(result["items"][0]["key"], key)
+                opened=offered["open_reference"].handler(c, {"query": key}).data
+                self.assertEqual(opened["key"], key)
+                actor = self.w.members[1]
+                row = db.execute("SELECT * FROM org_arrivals WHERE member=%s", (actor,)).fetchone()
+                worker = Context(db, self.w.now, actor, row=row)
+                with patch.object(org_peers, "Board", side_effect=AssertionError("Metadata only")):
+                    items = [tool.describe() for tool in app.offer(worker)]
+                    self.assertTrue(any(t["name"] == "acquire_tool" for t in items))
+                    self.assertNotIn(item["title"], encode(items))
+            assert_read_only(sql)
+            self.assertFalse(any(re.search(r"\b(?:org_peer_artifacts|org_peer_task_events)\b",q,re.I)
+                                 for q in sql),sql)
+            self.assertTrue(work)
+            return (result,opened,items),sum(work)
+        small,small_cost=inspect()
         with self.w.db(write=True) as db:
-            db.execute("""WITH RECURSIVE d(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM d WHERE i<10000)
-                INSERT INTO org_peer_entries(goal,actor,seat,name,created,kind,target,audience,circle,details,state)
-                SELECT goal,actor,seat,name,created,kind,target,audience,circle,details,state
-                FROM org_peer_entries, d WHERE id=?""", (self.target,))
-        def authorizer(action, table, *_):
-            if action == SQLITE_READ and table in ("org_peer_artifacts", "org_peer_task_events"):
-                return SQLITE_DENY
-            return SQLITE_OK
-        with self.w.db() as db:
-            db.execute("PRAGMA query_only=ON")
-            db.set_authorizer(authorizer)
-            steps = []
-            db.set_progress_handler(lambda: steps.append(1), 1000)
-            before = db.total_changes
-            c = Context(db, self.w.now, "owner")
-            offered = {t.name: t for t in app.offer(c)}
-            result = offered["search"].handler(c, {"query": "first error"}).data
-            key = f"tool:{target}"
-            self.assertEqual(result["items"][0]["key"], key)
-            self.assertEqual(offered["open_reference"].handler(c, {"query": key}).data["key"], key)
-            actor = self.w.members[1]
-            row = db.execute("SELECT * FROM org_arrivals WHERE member=?", (actor,)).fetchone()
-            worker = Context(db, self.w.now, actor, row=row)
-            with patch.object(org_peers, "Board", side_effect=AssertionError("Metadata only")):
-                items = [tool.describe() for tool in app.offer(worker)]
-                self.assertTrue(any(t["name"] == "acquire_tool" for t in items))
-                self.assertNotIn(item["title"], encode(items))
-            self.assertEqual(before, db.total_changes)
-            self.assertLess(len(steps), 60)
+            db.execute("""INSERT INTO org_peer_entries(goal,actor,seat,name,created,kind,target,audience,circle,details,state,title_key)
+                SELECT goal,actor,seat,name,created,kind,target,audience,circle,details,state,title_key
+                FROM org_peer_entries CROSS JOIN generate_series(1,10000) WHERE id=%s""", (self.target,))
+            db.execute("ANALYZE")
+        large,large_cost=inspect()
+        self.assertEqual(large,small)
+        self.assertLess(large_cost,small_cost+500)
         with patch.object(org_peers.org_peer_tasks, "attach", side_effect=AssertionError("No task scan")):
             self.assertEqual(self.call(1, "search", query=key)["tools"][0]["id"], target)
             self.assertEqual(self.acquire(target)["artifact"], echo())

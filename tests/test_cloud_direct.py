@@ -3,8 +3,6 @@ from unittest import TestCase
 from studio import org_store as store
 from tests import test_cloud_portal_requests as portal
 API=portal.API
-# Existing pure historical readers share this neutral pool fixture.
-from tests.neutral_portal_fixture import Pool  # noqa: F401
 
 
 class OwnerMessages(TestCase):

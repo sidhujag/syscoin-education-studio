@@ -465,7 +465,7 @@ class Provision(TestCase):
         # charge an intact local paying host twice under the same operation.
         with self.f.team.db() as db:
             db.execute("""UPDATE org_arrival_render_jobs SET state='requested',attempts=0,charged=0,
-                          avatar='',next_at=?""",(self.f.team.now,))
+                          avatar='',next_at=%s""",(self.f.team.now,))
         self.assertEqual(self.advance(),"held")
         self.assertEqual(len(self.wire.posts),1)
         self.f.team.now+=30

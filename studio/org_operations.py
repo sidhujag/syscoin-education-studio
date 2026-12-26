@@ -15,7 +15,7 @@ _DETAIL = {"verified": "Candidate serving verified.", "rolled_back": "Previous v
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_operations'").fetchone() is not None
+    return db.table_exists("org_operations")
 
 
 def owner_notices(db):
@@ -23,7 +23,7 @@ def owner_notices(db):
     if not installed(db):
         return
     for key, actor, state, updated in db.execute("""
-            SELECT o.id,o.actor,o.state,max(o.updated,m.retired_at)
+            SELECT o.id,o.actor,o.state,greatest(o.updated,m.retired_at)
               FROM org_operations o JOIN org_members m ON m.id=o.actor
              WHERE m.active=0 AND o.state IN ('attention','unknown') ORDER BY o.id DESC"""):
         # Show only the rollout number and fixed guidance, never the plan or private receipt.
@@ -33,11 +33,11 @@ def owner_notices(db):
 
 def _install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_operations(
-        id INTEGER PRIMARY KEY, job_id TEXT UNIQUE NOT NULL, actor TEXT NOT NULL REFERENCES org_members(id),
+        id BIGINT PRIMARY KEY, job_id TEXT UNIQUE NOT NULL, actor TEXT NOT NULL REFERENCES org_members(id),
         target TEXT NOT NULL, peer TEXT NOT NULL, scope TEXT NOT NULL, plan TEXT NOT NULL,
-        reference TEXT UNIQUE NOT NULL, claim INTEGER UNIQUE NOT NULL REFERENCES org_grant_claims(id),
-        epoch INTEGER NOT NULL, created INTEGER NOT NULL, deadline INTEGER,
-        state TEXT NOT NULL DEFAULT 'queued', reason TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL,
+        reference TEXT UNIQUE NOT NULL, claim BIGINT UNIQUE NOT NULL REFERENCES org_grant_claims(id),
+        epoch BIGINT NOT NULL, created BIGINT NOT NULL, deadline BIGINT,
+        state TEXT NOT NULL DEFAULT 'queued', reason TEXT NOT NULL DEFAULT '', updated BIGINT NOT NULL,
         receipt TEXT NOT NULL DEFAULT '{}', resolution TEXT NOT NULL DEFAULT '{}')""")
 
 
@@ -53,8 +53,8 @@ def report(db, now, row, receipt):
     else:
         outcome = "succeeded" if state in ("verified","recovered") else "failed"
     proof = asdict(receipt)
-    if not db.execute("""UPDATE org_operations SET state=?,reason=?,updated=?,receipt=?
-             WHERE claim=? AND (state IN ('queued','dispatch') OR (state='unknown' AND reason='worker_interrupted'))""",
+    if not db.execute("""UPDATE org_operations SET state=%s,reason=%s,updated=%s,receipt=%s
+             WHERE claim=%s AND (state IN ('queued','dispatch') OR (state='unknown' AND reason='worker_interrupted'))""",
              (state, receipt.reason, now, store.compact(proof), row["claim"])).rowcount:
         return
     org_grants.finish(db, now, row["claim"], outcome, spent_micros=cost if cost or not receipt.cost_unconfirmed else None,
@@ -71,7 +71,7 @@ def reconcile(db, now, *, claim, reference, serving, spent_micros, journal_diges
     if (not installed(db) or serving not in ("previous", "candidate") or type(claim) is not int
             or not isinstance(journal_digest, str) or not re.fullmatch("[a-f0-9]{64}", journal_digest)):
         raise ValueError("Check the operator receipt and confirmed serving version.")
-    row = db.execute("""SELECT * FROM org_operations WHERE claim=? AND reference=?
+    row = db.execute("""SELECT * FROM org_operations WHERE claim=%s AND reference=%s
                         AND state IN ('unknown','attention')""", (claim, reference)).fetchone()
     if not row:
         raise store.Conflict("Choose the exact unresolved operation.")
@@ -84,7 +84,7 @@ def reconcile(db, now, *, claim, reference, serving, spent_micros, journal_diges
     outcome = "succeeded" if serving == "candidate" or restart else "failed"
     if not org_grants.finish(db, now, claim, outcome, spent_micros=spent_micros, receipt=journal_digest):
         raise store.Conflict("The original claim already changed.")
-    db.execute("UPDATE org_operations SET state='reconciled',updated=?,resolution=? WHERE claim=?",
+    db.execute("UPDATE org_operations SET state='reconciled',updated=%s,resolution=%s WHERE claim=%s",
                (now, store.compact(result), claim))
     store.event(db, now, "infrastructure", "infrastructure", f"Testnet RPC rollout #{row['id']} reconciled",
                 f"The operator confirmed the {serving} version is serving.", peer=row["actor"], notify=True)

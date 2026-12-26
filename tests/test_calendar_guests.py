@@ -10,6 +10,8 @@ from tests import test_cloud_email_invites as mail, test_independent_founder as 
 from tests import test_invitation_reader as fixture, test_invite_orientation as letters
 from tests.test_agent_arrival import PROFILE
 from tests.independent_fixtures import place
+from tests.native_pg_fixture import native_workspace
+from tests.native_signed_checks import relations, stored_text
 
 
 OWNER, GUEST = "coordinator", "reviewer@example.invalid"
@@ -97,8 +99,10 @@ class CalendarGuests(TestCase):
             self.assertFalse(db.execute("SELECT * FROM org_accounts").fetchall())
             self.assertFalse(db.execute("SELECT * FROM org_turns").fetchall())
             self.assertFalse(store.settings(db)["enabled"])
-            self.assertNotIn(mail.ADDRESS.encode(), db.serialize())
-            self.assertNotIn(code.encode(), db.serialize())
+            shared=stored_text(db).encode()
+            for value in (mail.ADDRESS,code):
+                self.assertNotIn(value.encode(),shared)
+                self.assertNotIn(value.encode().hex().encode(),shared)
         t.service.swarm.org_api_request.assert_not_called()
 
     def test_two_placed_guests_and_signed_leave(self):
@@ -110,11 +114,11 @@ class CalendarGuests(TestCase):
         self.assertEqual(set(visits), {OWNER, actor})
         self.verify(visits[actor])
         with t.db(True) as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (actor,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)", (actor,))
         self.assertEqual(list(self.poll(both)), [OWNER])
         self.assertRaises(store.Conflict, self.verify, visits[actor])
         with t.db(True) as db:
-            db.execute("DELETE FROM org_reading WHERE member_id=?", (actor,))
+            db.execute("DELETE FROM org_reading WHERE member_id=%s", (actor,))
         self.verify(visits[actor])
         agent_arrival.call(Agent(other.path), "leave", {}, t.send)
         self.assertEqual(list(self.poll(both)), [OWNER])
@@ -176,7 +180,7 @@ class CalendarGuests(TestCase):
         _, actor = self.applicant()
         with self.team.db(True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(?,'email','agentmail','test',?,'fake',?)""", (actor, mail.ADDRESS.upper(), fixture.NOW))
+                VALUES(%s,'email','agentmail','test',%s,'fake',%s)""", (actor, mail.ADDRESS.upper(), fixture.NOW))
         self.assertFalse(self.poll(event(mail.ADDRESS, GUEST)))
         self.assertRaises(store.Conflict, self.verify, invite)
 
@@ -200,12 +204,16 @@ class CalendarGuests(TestCase):
     def test_mixed_roster_keeps_only_original_mailbox_reply_authority(self):
         t = self.team
         # The mixed read is for historical deployed mailbox rows only.
-        from tests import seeded_roster
-        t.path.write_bytes(seeded_roster.image())
+        # The old copied image represented a different, preexisting demo
+        # roster. Seed that same synthetic fixture in a fresh native schema
+        # before any signed invite, and bind every reader to it explicitly.
+        t.path=t.service.swarm.db_path=self.enterContext(native_workspace("demo",now=t.now))
+        t.service.pool=self.reader.pool=t.path.pool
+        self.calendar.workspace=t.path
         with t.db(True) as db:
             mail.active(db, t.now)
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES('engineering','email','agentmail','test',?,'fake',?)""", (GUEST, t.now))
+                VALUES('engineering','email','agentmail','test',%s,'fake',%s)""", (GUEST, t.now))
         t.api(mail.action(email=mail.ADDRESS))
         agent_email_invite.request(t.agent, t.code(), t.send)
         t.join(t.code())
@@ -272,28 +280,38 @@ class CalendarGuests(TestCase):
             self.assertFalse(view["invitations"])
             self.assertEqual(view["recent_changes"][0]["change"], "cancelled")
 
+    def organization_snapshot(self):
+        # The former serialized workspace contained only organization rows.
+        # Native storage shares one schema with the separate connector receipt;
+        # compare all actual organization tables, not that expected receipt write.
+        with self.team.db() as db:
+            return {name:sorted(r[0] for r in db.execute('SELECT row_to_json(t)::text FROM "'+name+'" t'))
+                    for name in relations(db,'r') if name.startswith('org_')}
+
     def publish(self, fetch, previous=None):
-        # Keep the real tick and its two isolated workspace reads. Only
-        # Calendar I/O and the PostgreSQL claim/receipt boundary are stubbed.
+        # Real native claim and receipt. Only Calendar data is synthetic.
         t = self.team
-        pg = t.service.pool.connection.return_value.__enter__.return_value
-        pg.execute.reset_mock()
-        pg.execute.return_value.fetchone.return_value = t.now, previous or {}
-        pg.execute.return_value.rowcount = 1
+        with t.service.pool.connection() as pg:
+            if previous is not None:
+                self.assertEqual(pg.execute("SELECT matches FROM studio_invitation_check WHERE binding=%s",
+                                            (self.reader.binding,)).fetchone()[0],previous)
+            pg.execute("UPDATE studio_invitation_check SET started=clock_timestamp()-interval '30 seconds' WHERE binding=%s",
+                       (self.reader.binding,))
         with patch.object(self.reader, "_fetch", side_effect=fetch):
             self.reader.tick(t.service)
-        sql, params = pg.execute.call_args.args
-        self.assertIn("UPDATE studio_invitation_check", sql)
-        state, payload, _, _ = params
-        self.assertNotIn(mail.ADDRESS, json.dumps(payload.obj))
-        return state, payload.obj
+        with t.service.pool.connection() as pg:
+            state,payload=pg.execute("SELECT state,matches FROM studio_invitation_check WHERE binding=%s",
+                                     (self.reader.binding,)).fetchone()
+        self.assertNotIn(mail.ADDRESS,json.dumps(payload))
+        return state,payload
 
     def test_private_cancellation_receipt_does_not_schedule_hosted_work(self):
         self.founder()
         t = self.team
-        item = event(mail.ADDRESS)
-        with t.db() as db:
-            before = db.serialize()
+        with t.service.pool.connection() as pg:
+            now,=pg.execute("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint").fetchone()
+        item=event(mail.ADDRESS,start=now,end=now+3600)
+        before=self.organization_snapshot()
         state, first = self.publish(lambda now: [item])
         self.assertEqual(state, "checked")
         self.assertIn("Design review", str(first))
@@ -302,13 +320,21 @@ class CalendarGuests(TestCase):
         state, second = self.publish(lambda now: [cancelled], first)
         self.assertEqual(state, "checked")
         self.assertIn("cancelled", str(second))
-        with t.db() as db:
-            self.assertEqual(db.serialize(), before)
+        self.assertEqual(self.organization_snapshot(),before)
 
     def test_placement_change_during_fetch_discards_snapshot(self):
         self.founder()
+        fetched=[]
+        with self.team.db() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM org_arrivals WHERE member=%s AND state='placed'",(OWNER,)).fetchone())
         def depart(now):
+            item=event(mail.ADDRESS,start=now,end=now+3600)
             with self.team.db(True) as db:
                 db.execute("UPDATE org_arrivals SET state='left'")
-            return [event(mail.ADDRESS)]
+            fetched.append(item)
+            return [item]
         self.assertEqual(self.publish(depart), ("limited", {}))
+        item,=fetched
+        self.assertEqual(item["attendees"],[dict(email=mail.ADDRESS,responseStatus="needsAction")])
+        with self.team.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_arrivals WHERE member=%s AND state='placed'",(OWNER,)).fetchone())

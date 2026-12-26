@@ -1,7 +1,5 @@
 """One signed backlog continuation per slot; never another decision."""
-from types import SimpleNamespace
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_online, org_chat, org_people
@@ -9,16 +7,7 @@ from tests import test_agent_online as fixture
 
 
 class Backlog(TestCase):
-    postgres = False
-
     def setUp(self):
-        if self.postgres:
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            class Pool:
-                db = SimpleNamespace(close=lambda: None)
-                connection = pool.connection
-            self.enterContext(patch("tests.test_agent_hiring._Pool", return_value=Pool()))
         self.f = fixture.Wake()
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()
@@ -120,10 +109,6 @@ class Backlog(TestCase):
         self.assertEqual(self.captured(self.agents[0],ids),ids)
         self.f.model.assert_not_called()
 
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable PostgreSQL")
-class PostgresBacklog(Backlog):
-    postgres = True
 
 class MailTools(TestCase):
     def test_followup_replays_new_addressed_message_without_answering_it(self):

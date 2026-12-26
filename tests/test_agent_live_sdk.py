@@ -7,15 +7,12 @@ import time
 from importlib.util import find_spec
 import json
 import os
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest import SkipTest, TestCase
 from unittest.mock import patch
 
 from studio import agent_live_sdk as sdk, cloud_live_screen, cloud_voice, org_arrival_mail, org_store as store,agent_camera
 from studio.agent_store import digest
 from tests.test_live_connection import audio_sdp,TURN_RELAY
-from tests import seeded_roster
 
 if not all(find_spec(m) for m in ("agents","openai","httpx2","websockets")):
     raise SkipTest("Use the voice SDK test environment.")
@@ -107,9 +104,9 @@ class Live(TestCase):
     @classmethod
     def setUpClass(cls):
         cls.config = {}
-        with TemporaryDirectory() as tmp, patch.object(org_arrival_mail,"external",return_value={"coordinator"}):
-            path = Path(tmp)/"db"
-            seeded_roster.init(path,1800000000)
+        from tests.native_pg_fixture import native_workspace
+        with native_workspace("demo",now=1800000000) as path, \
+                patch.object(org_arrival_mail,"external",return_value={"coordinator"}):
             with store.database(path) as db:
                 for shared in (True, False):
                     profile = cloud_voice.setup(db,store.member(db,"coordinator"),1800000000,
@@ -119,7 +116,10 @@ class Live(TestCase):
                     cls.config[shared] = profile
 
     def setUp(self):
-        self.enterContext(patch.dict(os.environ,{"ANAM_TURN":json.dumps(TURN_RELAY)},clear=True))
+        fixture_env={"ANAM_TURN":json.dumps(TURN_RELAY)}
+        if endpoint:=os.environ.get("STUDIO_TEST_PG_URL"):
+            fixture_env["STUDIO_TEST_PG_URL"]=endpoint
+        self.enterContext(patch.dict(os.environ,fixture_env,clear=True))
         self.enterContext(patch("socket.socket.connect",side_effect=AssertionError("No real provider.")))
         self.enterContext(patch("socket.getaddrinfo",side_effect=AssertionError("No DNS.")))
         self.enterContext(patch.object(openai,"DefaultHttpxClient",side_effect=lambda **kw:

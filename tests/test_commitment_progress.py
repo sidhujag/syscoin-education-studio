@@ -243,12 +243,11 @@ class Progress(TestCase):
                 db.execute(org_roster._INSERT,(actor,parent,"studio","staff" if n%16 else "manager",
                     "🎨"*58+f"{n:02}","🎨"*100,"Global","Helpful","Art",self.p.now))
             scope=org_peer_access.Scope(db,self.p.now,"coordinator")
-            org_peer_tasks._install(db)
             # The scope, immutable event schema and all maximum body/name
             # values mirror a fully occupied supported roster.
             db.executemany("""INSERT INTO org_peer_task_events
                 (target,actor,seat,name,at,step,member,recipient,body,through,output,submission,reservation,progress)
-                VALUES(?,?,?,?,?,?,'','',?,?,0,0,'',?)""",
+                VALUES(%s,%s,%s,%s,%s,%s,'','',%s,%s,0,0,'',%s)""",
                 [(self.key,a,scope.seat(a).key,scope.seat(a).name,self.p.now,step,"🎨"*300,self.key,
                   encode(progress) if step=="volunteer" else None)
                  for a in scope._members if scope.eligible_seat(a) for step in ("interest","volunteer")])
@@ -260,25 +259,9 @@ class Progress(TestCase):
         self.assertLessEqual(size,248000)
         print(f"100-seat signed task with reported status: {size} bytes")
 
-    def postgres(self, test):
-        from studio import pg_workspace
-        from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
-        with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
-            self.p.path=self.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
-        test()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_status_lifecycle_postgres(self):
-        self.postgres(self.test_signed_status_stays_original_audience_receipt_and_current_seat)
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_help_notice_postgres(self):
-        self.postgres(self.test_only_new_explicit_help_consumes_manager_notice)
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_no_action_help_postgres(self):
-        self.postgres(self.test_help_stays_visible_without_paid_skip_only_turn)
 
 
 class PersonalProgress(TestCase):

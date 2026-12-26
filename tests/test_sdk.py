@@ -194,7 +194,7 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
         with self.assertRaises(ValueError):
             fresh.work.place(view, {"placements": []}, operation=key)
         with team.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_placement_receipts WHERE operation=?", (key,)).fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_placement_receipts WHERE operation=%s", (key,)).fetchone()[0], 1)
 
     def test_unfinished_reply_survives_a_retry_but_does_not_adopt_a_changed_context(self):
         from studio import organization, org_role_briefs, org_store

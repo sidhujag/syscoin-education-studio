@@ -96,7 +96,7 @@ class AppTurn(TestCase):
 
     def answers(self):
         with org_store.database(self.f.path) as db:
-            return [r[0] for r in db.execute("SELECT body FROM org_events WHERE member_id=? AND kind='progress'"
+            return [r[0] for r in db.execute("SELECT body FROM org_events WHERE member_id=%s AND kind='progress'"
                                             " AND reply_to IS NOT NULL ORDER BY id", (self.f.client.member,))]
 
     def test_report_source_withdrawal_fences_reply_without_repeating_app_call(self):

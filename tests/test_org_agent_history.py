@@ -6,6 +6,7 @@ from studio import agent_arrival, agent_history, agent_messages, agent_arrival_m
 from studio import org_chat, org_knowledge, org_personal, org_review_links, org_store as store
 from studio.agent_store import encode
 from tests import test_arrival_context as context
+from tests.native_signed_checks import reopen
 
 
 class History(TestCase):
@@ -19,7 +20,6 @@ class History(TestCase):
 
     def page(self, query="", *, actor=None, **options):
         with store.database(self.p.path) as db:
-            db.execute("PRAGMA query_only=ON")
             return history.page(db, self.p.now, actor or self.bob, query, **options)
 
     def ids(self, *args, **options):
@@ -45,7 +45,7 @@ class History(TestCase):
         mail.poll(self.f.ada.agent, self.p.exchange)
         reply = mail.deliver(self.f.ada.agent, ask, "Alpine passed.", self.p.exchange)["result"]["event"]
         original = self.page(person=" aDA ")
-        store.init(self.p.path, self.p.now)
+        self.p.path = self.p.service.swarm.db_path = reopen(self.p.path)
         self.assertEqual(self.page(person=self.ada), original)
         self.assertEqual([r["id"] for r in original["items"]], [reply, ask, fyi])
         row = original["items"][-1]
@@ -91,7 +91,7 @@ class History(TestCase):
         self.assertEqual(self.ids(), [])
         self.f.owner("add_group", members=[self.bob], group_id=room, revision=2)
         latest = self.post(room, "Current interval.", 3)
-        store.init(self.p.path, self.p.now)
+        self.p.path = self.p.service.swarm.db_path = reopen(self.p.path)
         self.assertEqual(self.ids(), [latest])
         self.assertEqual(self.ids(group="Build room", person="owner"), [latest])
         self.assertEqual(self.ids(group=str(room), person=self.ada), [])
@@ -140,7 +140,7 @@ class History(TestCase):
         with self.p.db() as db:
             second = org_chat.change(db, self.p.now, dict(action="create_group", title="Build room",
                                      members=[self.bob]), actor=self.ada)["group_id"]
-            db.execute("UPDATE org_members SET name='Ａｄａ' WHERE id=?", (self.dan,))
+            db.execute("UPDATE org_members SET name='Ａｄａ' WHERE id=%s", (self.dan,))
             contact = store.event(db, self.p.now, self.ada, "handoff", "Summary", "Good.", peer=self.bob)
         post = self.post(first, "One.")
         self.post(second, "Two.")
@@ -180,7 +180,7 @@ class History(TestCase):
             job, note = self.f.evidence(db)
             org_review_links.bind(db, original, {job})
             db.execute("CREATE TABLE org_group_titles(room INTEGER,event INTEGER,job INTEGER)")
-            db.execute("INSERT INTO org_group_titles VALUES(?,?,?)", (room, original, job))
+            db.execute("INSERT INTO org_group_titles VALUES(%s,%s,%s)", (room, original, job))
         self.assertEqual(self.ids(group="Poppy release"), [later, original])
         with self.p.db() as db:
             org_knowledge.withdraw(db, note, now=self.p.now+1)
@@ -208,9 +208,9 @@ class History(TestCase):
         with self.p.db() as db:
             def add(text, title="Timeline"):
                 return store.event(db, self.p.now, self.ada, "handoff", title, text, peer=self.bob)
-            db.execute("INSERT INTO org_simulated_events VALUES(?)", (add("Exercise."),))
-            db.execute("INSERT INTO org_held_events VALUES(?,?)", (add("Waiting."), self.p.now+300))
-            db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=?", (add("Guessed."),))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)", (add("Exercise."),))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (add("Waiting."), self.p.now+300))
+            db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s", (add("Guessed."),))
             org_personal.isolate(db, add("Directory lookup."), {})
             add("Unremarkable body.", "Confidential release")
             for unsafe in ("Private design.", "Call 555-123-4567.", "See Work #3.", "Try someone@example.test."):
@@ -245,10 +245,10 @@ class History(TestCase):
         self.assertRaises(store.Conflict, self.page)
         self.p.share(True)
         with self.p.db() as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (self.bob,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)", (self.bob,))
         self.assertRaises(store.Conflict, self.page)
         with self.p.db() as db:
-            db.execute("DELETE FROM org_reading WHERE member_id=?", (self.bob,))
+            db.execute("DELETE FROM org_reading WHERE member_id=%s", (self.bob,))
         self.assertTrue(self.ids())
         self.f.call(self.f.bob, "leave", {})
         self.assertRaises(store.Conflict, self.page)
@@ -274,7 +274,6 @@ class History(TestCase):
         self.assertEqual(found, ids[::-1])
 
     def test_signed_history_and_event_pages_count_complete_utf8_rows_once(self):
-        self.p._large_chart_backend()
         with self.p.db() as db:
             after = db.execute("SELECT max(id) FROM org_events").fetchone()[0] or 0
         bodies = ["🌊"*700 + f' release check {i} "quoted" \\ notes' for i in range(24)]

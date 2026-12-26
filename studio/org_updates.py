@@ -1,13 +1,13 @@
 """Transaction-local invalidations. Never copy chat, work, or grant contents.
 
-TEMP triggers participate in the caller's savepoints but never in the serialized
-workspace. A hint only asks an existing client to check its normal signed reads.
+Native triggers capture only references in the writer's temporary journal.
+Journal rows participate in the caller's savepoints and never survive commit.
+A hint only asks an existing client to check its normal signed reads.
 """
 
 from . import org_roster
 from collections import defaultdict
 import json
-import sqlite3
 import time
 
 from . import org_expenses, org_peer_access, org_shared_work
@@ -27,8 +27,6 @@ _WATCH = {
     "work": ("id", ""),
     "cases": ("id", "status"),
     "decision_queue": ("event_id", "action"),
-    "patch_proposals": ("id", "decision"),
-    "invite_proposals": ("id", "resolved"),
     "email_invites": ("ref", "state"),
     "assembly": ("batch", "state"),
     "arrivals": ("id", "state member"),
@@ -55,80 +53,82 @@ _WATCH = {
 _CHAT = {"chat_log", "chat_groups", "group_actions", "people_channels", "coord_audience"}
 
 
-def _tables(db):
-    return {name[4:] for name, in db.execute("""SELECT name FROM sqlite_master
-        WHERE type='table' AND name IN (SELECT value FROM json_each(?))""",
-        (json.dumps(["org_"+name for name in _WATCH]),))}
+def install(db):
+    """Install native static triggers once, after the fresh shared schema."""
+    for name, (key, fields) in _WATCH.items():
+        changes = fields.split()
+        active_appearance = name == "arrival_appearance"
+        actions = [("INSERT", "NEW", "NEW.state='active'" if active_appearance else "")]
+        if changes:
+            when = " OR ".join(f"OLD.{c} IS DISTINCT FROM NEW.{c}" for c in changes)
+            if active_appearance:
+                when = f"({when}) AND NEW.state='active'"
+            elif name == "grants":
+                when = f"({when}) AND (OLD.status='active' OR NEW.status='active')"
+            elif name == "peer_entries":
+                # A same-state explicit tool endorsement can advance review.
+                when += (" OR (NEW.state='checked' AND NEW.kind='contribution' "
+                         "AND NEW.audience='studio' AND NEW.details::jsonb->>'format'='tool')")
+            actions.append(("UPDATE OF " + ",".join(changes), "NEW", when))
+        if name in ("peer_claims", "people_channels", "team_plan"):
+            actions.append(("DELETE", "OLD", ""))
+        capture = []
+        for op, row, when in actions:
+            event = op.split()[0]
+            ref = f"{row}.{key}"
+            prior = "NULL"
+            if name == "control" and event == "UPDATE":
+                ref = "CASE WHEN OLD.staffing IS DISTINCT FROM NEW.staffing THEN 'staffing'::text END"
+            elif name == "members" and event == "UPDATE":
+                # Preserve the original roster descriptor and integer flags.
+                prior = """json_build_array(OLD.parent_id,OLD.active,OLD.name,OLD.role,OLD.rank,OLD.sector,
+                    (EXISTS(SELECT 1 FROM org_minds WHERE id=OLD.id))::int)::text"""
+            elif name == "arrivals" and event == "UPDATE":
+                prior = "json_build_array(OLD.member,OLD.state,OLD.sponsor,OLD.batch,OLD.identity)::text"
+            elif name == "peer_entries" and event == "UPDATE":
+                prior = "OLD.state"
+            capture.append(f"""IF TG_OP='{event}' THEN
+                INSERT INTO pg_temp.studio_changes(source,ref,prior)
+                VALUES('{name}',to_jsonb({ref}),{prior});
+            END IF;""")
+        # The function uses only fixed table/column expressions above: no
+        # row-to-JSON conversion of private bodies and no dynamic runtime SQL.
+        db.execute(f"""CREATE FUNCTION studio_watch_{name}() RETURNS trigger
+            LANGUAGE plpgsql AS $$ BEGIN
+            IF current_setting('studio.watch',true) IS DISTINCT FROM 'on' THEN
+                RETURN NULL;
+            END IF;
+            {" ".join(capture)}
+            RETURN NULL;
+            END; $$""")
+        for op, _, when in actions:
+            event = op.split()[0]
+            guard = f"WHEN ({when})" if when else ""
+            db.execute(f"""CREATE TRIGGER studio_watch_{event.lower()}
+                AFTER {op} ON org_{name} FOR EACH ROW {guard}
+                EXECUTE FUNCTION studio_watch_{name}()""")
 
 
 def watch(db):
-    """Install before the caller's writes. No changes to main, even on upgrades."""
-    tables = _tables(db)
-    db.execute("CREATE TEMP TABLE studio_changes(source TEXT, ref, prior)")
-    for name in tables:
-        key, fields = _WATCH[name]
-        changes = fields.split()
-        # Skip incompatible older table layouts before installing a trigger
-        # which could otherwise interfere with a legitimate write.
-        try:
-            db.execute(f"SELECT {','.join([key,*changes])} FROM main.org_{name} LIMIT 0")
-        except sqlite3.OperationalError:
-            continue
-        active_appearance = name=="arrival_appearance"
-        actions = [("INSERT", "NEW", "WHEN NEW.state='active'" if active_appearance else "")]
-        if changes:
-            when = " OR ".join(f"OLD.{c} IS NOT NEW.{c}" for c in changes)
-            if active_appearance:
-                # Private proposals/reviews do not change the active roster face.
-                when = f"({when}) AND NEW.state='active'"
-            elif name=="grants":
-                # Revoking an already paused approval changes only its audit
-                # state, not the signed current resource inventory.
-                when = f"({when}) AND (OLD.status='active' OR NEW.status='active')"
-            elif name=="peer_entries":
-                # An explicit tool endorsement advances the awaiting reviewer
-                # while the entry remains checked, possibly in the same second.
-                when += (" OR (NEW.state='checked' AND NEW.kind='contribution' AND NEW.audience='studio'"
-                         " AND json_extract(NEW.details,'$.format')='tool')")
-            actions.append(("UPDATE OF "+",".join(changes), "NEW", "WHEN "+when))
-        if name in ("peer_claims", "people_channels", "team_plan"):
-            actions.append(("DELETE", "OLD", ""))
-        for op, row, clause in actions:
-            ref = f"{row}.{key}"
-            if name == "control" and clause:
-                # The hosted Start switch does not govern explicit sharing.
-                ref = "CASE WHEN OLD.staffing IS NOT NEW.staffing THEN 'staffing' END"
-            # Existing reporting paths must be invalidated alongside their
-            # replacements. Capture only the affected old edge (savepoint
-            # rollback also removes it); private drafts retain only their old state.
-            prior = "NULL"
-            if name=="members" and op.startswith("UPDATE"):
-                # First old roster descriptor, plus the old direct-report eligibility.
-                prior = """json_array(OLD.parent_id,OLD.active,OLD.name,OLD.role,OLD.rank,OLD.sector,
-                    EXISTS(SELECT 1 FROM org_minds WHERE id=OLD.id))"""
-            elif name=="arrivals" and op.startswith("UPDATE"):
-                prior = "json_array(OLD.member,OLD.state,OLD.sponsor,OLD.batch,OLD.identity)"
-            elif name=="peer_entries" and op.startswith("UPDATE"):
-                prior = "OLD.state"
-            db.execute(f"""CREATE TEMP TRIGGER notify_{name}_{op.split()[0]}
-                AFTER {op} ON main.org_{name} {clause} BEGIN
-                INSERT INTO studio_changes VALUES('{name}',{ref},{prior});
-            END""")
-    return tables, db.execute("PRAGMA main.schema_version").fetchone()[0]
+    """Start one logical writer's transaction-local journal."""
+    db.execute("""CREATE TEMP TABLE IF NOT EXISTS pg_temp.studio_changes(
+        seq bigint GENERATED ALWAYS AS IDENTITY, source text NOT NULL,
+        ref jsonb, prior text) ON COMMIT DELETE ROWS""")
+    # Sequential writer scopes within one enclosing control transaction
+    # each start from an empty journal; a savepoint rollback restores it.
+    db.execute("DELETE FROM pg_temp.studio_changes")
+    db.execute("SELECT set_config('studio.watch','on',true)")
+    return True
+
+
+def stop(db):
+    db.execute("SELECT set_config('studio.watch','off',true)")
 
 
 def _changed(db, watched):
-    tables, version = watched
     result = defaultdict(set)
-    for name, key in db.execute("SELECT source,ref FROM temp.studio_changes"):
+    for name, key in db.execute("SELECT source,ref FROM pg_temp.studio_changes"):
         result[name].add(key)
-    if db.execute("PRAGMA main.schema_version").fetchone()[0] != version:
-        # Optional tables are created by the first operation using them.
-        # Only *new* tables can contain unobserved rows, all from this edit.
-        for name in _tables(db)-tables:
-            current = " WHERE state='active'" if name=="arrival_appearance" else ""
-            for key, in db.execute(f"SELECT {_WATCH[name][0]} FROM org_{name}{current}"):
-                result[name].add(key)
     # General hosted approvals are not signed outside resource permissions.
     # Only the direct binding installed in the same transaction can change
     # the independent resource catalog (including a later revoke or pause).
@@ -136,7 +136,7 @@ def _changed(db, watched):
         direct = set()
         if org_peer_access.installed(db,"org_peer_service_grants"):
             direct = {r[0] for r in db.execute("""SELECT grant_id FROM org_peer_service_grants
-                WHERE grant_id IN (SELECT value FROM json_each(?))""",(json.dumps(sorted(keys)),))}
+                WHERE grant_id=ANY(%s)""",(sorted(keys),))}
         if direct:
             result["grants"] = direct
         else:
@@ -144,17 +144,24 @@ def _changed(db, watched):
     return result
 
 
-def _placed(db):
+def _placed(db, *, actors=None):
+    # An exact independently established candidate audience never needs to
+    # materialize the rest of the current roster. None retains the original
+    # full placed set for authority changes and broadcast projections.
+    if actors is not None and not actors:
+        return {}
     from . import cloud_assembly
     team = cloud_assembly.current(db)
     if not team or team["state"] != "active" or not org_peer_access.installed(db,"org_arrivals"):
         return {}
     # The partial index covers live applicants, not the invitation archive.
+    selected = "" if actors is None else " AND a.member=ANY(%s::text[])"
+    args = (team["batch"],) if actors is None else (team["batch"],list(actors))
     return dict(db.execute("""SELECT a.member,a.id FROM org_arrivals a
-        JOIN org_members m ON m.id=a.member AND m.active
-        WHERE a.batch=? AND a.identity!='' AND a.state IN ('submitted','placed')
+        JOIN org_members m ON m.id=a.member AND m.active=1
+        WHERE a.batch=%s AND a.identity!='' AND a.state IN ('submitted','placed')
         AND a.state='placed' AND a.sponsor=''
-        AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=a.member)""", (team["batch"],)))
+        AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=a.member)"""+selected, args))
 
 
 def _visible_stays(db, now, room, parent, recipients):
@@ -171,7 +178,7 @@ def _chat(db, now, key):
     from . import org_agent_chat, org_app_chat, org_chat
     row = db.execute(f"""SELECT l.thread,e.member_id,e.peer_id,e.kind,e.reply_to,e.unread
         FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
-        WHERE l.event_id=? AND NOT l.inferred AND e.work_id IS NULL
+        WHERE l.event_id=%s AND l.inferred=0 AND e.work_id IS NULL
         {org_app_chat.request_filter(db,include_interactive=True)}
         AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)""", (key,)).fetchone()
     if not row:
@@ -186,16 +193,25 @@ def _chat(db, now, key):
     elif kind=="group" and thread.startswith("group:"):
         room = int(thread[6:])
         recipients = db.execute("""SELECT member_id,joined_after FROM org_chat_members
-            WHERE group_id=? AND joined_after<? AND member_id!=?""", (room,key,sender))
+            WHERE group_id=%s AND joined_after<%s AND member_id!=%s""", (room,key,sender))
         yield from _visible_stays(db,now,room,parent if org_agent_chat.native(db,room) else None,recipients)
+
+
+def _chat_targets(db, now, keys, sharing):
+    # This is the existing current conversation eligibility and branch
+    # projection, not an admission or wake grant. Deduplicate only hints
+    # within this transaction, preserving candidate traversal order.
+    if not (sharing["explicit"] or sharing["enabled"]):
+        return ()
+    return tuple(dict.fromkeys(actor for key in keys for actor in _chat(db,now,key)))
 
 
 def _group_state(db, now, rooms, placed):
     """Refresh only presently authorized room members, including a paused workspace."""
     from . import org_chat_cleanup, org_coord_events
     actors = [r[0] for r in db.execute("""SELECT DISTINCT c.member_id FROM org_chat_members c
-        WHERE c.group_id IN (SELECT value FROM json_each(?))""" +
-        org_chat_cleanup.exclude_closed(db,"c.group_id"), (json.dumps(sorted(rooms)),)) if r[0] in placed]
+        WHERE c.group_id=ANY(%s)""" +
+        org_chat_cleanup.exclude_closed(db,"c.group_id"), (sorted(rooms),)) if r[0] in placed]
     if actors:
         scope = org_peer_access.Scope(db,now,None,owner=True)
         for actor,row in org_coord_events.placements(db,actors,scope,capture=True).items():
@@ -212,8 +228,8 @@ def _draft_recipients(db, goal, key, row):
     if methods.published(db, key, details):
         return None
     actors = {row["actor"]}
-    old = db.execute("""SELECT prior FROM temp.studio_changes
-        WHERE source='peer_entries' AND ref=? ORDER BY rowid LIMIT 1""", (key,)).fetchone()
+    old = db.execute("""SELECT prior FROM pg_temp.studio_changes
+        WHERE source='peer_entries' AND ref=to_jsonb(%s::bigint) ORDER BY seq LIMIT 1""", (key,)).fetchone()
     prior = old[0] if old else None
     state = row["state"] if row["state"] in ("pending", "checked") else prior
     if state in ("pending", "checked"):
@@ -241,12 +257,12 @@ def _board(db, keys, placed):
     for key in keys:
         row = db.execute("""SELECT e.audience,e.circle,e.actor,e.seat,e.state,
             CASE WHEN e.kind='contribution' AND e.audience='studio' AND e.state<>'active'
-                 AND json_extract(e.details,'$.format')='tool' THEN e.details END AS draft,
+                 AND e.details::jsonb->>'format'='tool' THEN e.details END AS draft,
             CASE e.kind WHEN 'opportunity' THEN e.id WHEN 'contribution' THEN e.target
                 WHEN 'evidence' THEN p.target END AS root
             FROM org_peer_entries e LEFT JOIN org_peer_entries p
             ON e.kind='evidence' AND p.id=e.target AND p.goal=e.goal AND p.kind='contribution'
-            WHERE e.id=? AND e.goal=?""", (key,goal)).fetchone()
+            WHERE e.id=%s AND e.goal=%s""", (key,goal)).fetchone()
         if row and row["audience"]=="studio":
             private = _draft_recipients(db, goal, key, row)
             if private is not None:
@@ -264,7 +280,7 @@ def _board(db, keys, placed):
             # strict supervisors outside the circle. Only those task branches
             # expose contributions and evidence counts, not ordinary records.
             root = db.execute("""SELECT actor,seat FROM org_peer_entries
-                WHERE id=? AND goal=? AND kind='opportunity' AND audience='team'""",
+                WHERE id=%s AND goal=%s AND kind='opportunity' AND audience='team'""",
                 (row["root"],goal)).fetchone() if row["root"] else None
             if root and scope.current(root["actor"],root["seat"]):
                 for actor in scope.supervisors(root["actor"]):
@@ -290,8 +306,8 @@ def _contact_changes(db, changed, placed):
     grants={actor:scope.seat(actor).grant for actor in org_coord_events.placements(db,roster,scope,capture=True)}
     old={key:row for key,row in roster.items() if key not in changed}
     seen=set()
-    for actor,prior in db.execute("""SELECT ref,prior FROM temp.studio_changes
-            WHERE source='members' ORDER BY rowid"""):
+    for actor,prior in db.execute("""SELECT ref,prior FROM pg_temp.studio_changes
+            WHERE source='members' ORDER BY seq"""):
         if actor in seen:
             continue
         seen.add(actor)
@@ -308,12 +324,12 @@ def _contact_changes(db, changed, placed):
     # watched arrival transition. A new placement cannot enter the old view.
     team=cloud_assembly.current(db)
     seen=set()
-    for key,prior in db.execute("""SELECT ref,prior FROM temp.studio_changes
-            WHERE source='arrivals' ORDER BY rowid"""):
+    for key,prior in db.execute("""SELECT ref,prior FROM pg_temp.studio_changes
+            WHERE source='arrivals' ORDER BY seq"""):
         if key in seen:
             continue
         seen.add(key)
-        row=db.execute("SELECT member,state FROM org_arrivals WHERE id=?",(key,)).fetchone()
+        row=db.execute("SELECT member,state FROM org_arrivals WHERE id=%s",(key,)).fetchone()
         if row and row["member"] not in old:
             old_siblings.discard(row["member"])
         if prior:
@@ -343,11 +359,11 @@ def _reporting_changes(db, changed, placed):
     """Current reporting-line readers whose exact seat or reports changed."""
     if not changed:
         return
-    current = dict(db.execute("SELECT id,parent_id FROM org_members WHERE active"))
+    current = dict(db.execute("SELECT id,parent_id FROM org_members WHERE active=1"))
     before = {key:parent for key,parent in current.items() if key not in changed}
     seen = set()
-    for actor, prior in db.execute("""SELECT ref,prior FROM temp.studio_changes
-            WHERE source='members' ORDER BY rowid"""):
+    for actor, prior in db.execute("""SELECT ref,prior FROM pg_temp.studio_changes
+            WHERE source='members' ORDER BY seq"""):
         # The first committed change supplies the original edge even when a
         # member was moved multiple times in this transaction. New seats
         # have no old edge; an intermediate manager is not a recipient.
@@ -376,7 +392,7 @@ def _permission_changes(db, now, changes, placed):
         from . import org_coord_events, org_peer_services
         rows = db.execute("""SELECT g.actor,p.seat,p.deployment FROM org_grants g
             JOIN org_peer_service_grants p ON p.grant_id=g.id
-            WHERE g.id IN (SELECT value FROM json_each(?))""",(json.dumps(sorted(keys)),)).fetchall()
+            WHERE g.id=ANY(%s)""",(sorted(keys),)).fetchall()
         scope = org_peer_access.Scope(db,now,None,owner=True)
         current = org_coord_events.placements(db,{r["actor"] for r in rows},scope)
         for row in rows:
@@ -387,14 +403,14 @@ def _permission_changes(db, now, changes, placed):
     cpu = set()
     if keys := changes.get("peer_cpu_grants"):
         cpu.update(map(tuple,db.execute("""SELECT actor,binding FROM org_peer_cpu_grants
-                WHERE id IN (SELECT value FROM json_each(?)) AND expires>?""",(json.dumps(sorted(keys)),now))))
+                WHERE id=ANY(%s) AND expires>%s""",(sorted(keys),now))))
     if keys := changes.get("peer_cpu_jobs"):
         # Terminal receipts outlive a grant for the owner's audit. They do
         # not notify a new seat which cannot read the original job.
         cpu.update(map(tuple,db.execute("""SELECT g.actor,g.binding FROM org_peer_cpu_jobs j
             JOIN org_peer_cpu_grants g ON g.id=j.grant_id
-            WHERE j.id IN (SELECT value FROM json_each(?)) AND j.state NOT IN ('queued','claimed','running')""",
-            (json.dumps(sorted(keys)),))))
+            WHERE j.id=ANY(%s) AND j.state NOT IN ('queued','claimed','running')""",
+            (sorted(keys),))))
     if cpu:
         from . import org_peer_compute
         view = org_peer_compute._View(db,now)
@@ -406,12 +422,15 @@ def _permission_changes(db, now, changes, placed):
 def collect(db, watched):
     """Resolve recipient IDs from the final image, after per-action rollback."""
     changes = _changed(db, watched)
+    # Capture the original meaningful journal classes before the existing
+    # defaultdict reads insert empty categories or group markers are filtered.
+    chat_only = changes.keys() <= {"chat_log","people_channels"}
     # Administrative channel state is visible to current members. Private
     # supervisor check markers are not a group refresh (nor a new message).
     if keys := changes.get("group_actions"):
         rooms = {r[0] for r in db.execute("""SELECT DISTINCT room FROM org_group_actions
-            WHERE id IN (SELECT value FROM json_each(?))
-            AND action IN ('archived','restored','agreed','concluded')""", (json.dumps(sorted(keys)),))}
+            WHERE id=ANY(%s)
+            AND action IN ('archived','restored','agreed','concluded')""", (sorted(keys),))}
         if rooms:
             changes["group_actions"] = rooms
         else:
@@ -435,28 +454,29 @@ def collect(db, watched):
         cards = changes["chat_log"] and org_peer_access.installed(db, "org_app_cards")
         for key in changes["chat_log"]:
             row = db.execute("""SELECT l.thread,e.reply_to FROM org_chat_log l
-                JOIN org_events e ON e.id=l.event_id WHERE l.event_id=?""", (key,)).fetchone()
+                JOIN org_events e ON e.id=l.event_id WHERE l.event_id=%s""", (key,)).fetchone()
             if row and row[0].startswith("group:"):
                 group = int(row[0][6:])
-                if cards and (card := db.execute("SELECT root FROM org_app_cards WHERE event=?", (key,)).fetchone()):
+                if cards and (card := db.execute("SELECT root FROM org_app_cards WHERE event=%s", (key,)).fetchone()):
                     # A reply in a pre-join thread is invisible even if posted today.
                     for person, in db.execute("""SELECT person FROM org_people_channels
-                            WHERE group_id=? AND joined_after<?""", (group, card[0] or key)):
+                            WHERE group_id=%s AND joined_after<%s""", (group, card[0] or key)):
                         members[person] = "chat"
                 else:
                     from . import org_agent_chat
                     if org_agent_chat.native(db,group):
                         recipients = db.execute("""SELECT person,joined_after FROM org_people_channels
-                            WHERE group_id=? AND joined_after<?""", (group,key))
+                            WHERE group_id=%s AND joined_after<%s""", (group,key))
                         for person in _visible_stays(db,now,group,row[1],recipients):
                             members[person] = "chat"
                     else:
                         rooms.add(group)
         for group in rooms:
-            for person, in db.execute("SELECT person FROM org_people_channels WHERE group_id=?", (group,)):
+            for person, in db.execute("SELECT person FROM org_people_channels WHERE group_id=%s", (group,)):
                 members[person] = "chat"
-    placed = _placed(db)
     sharing = org_shared_work.access(db)
+    chat = _chat_targets(db,now,changes["chat_log"],sharing) if chat_only else None
+    placed = _placed(db,actors=chat) if chat is not None else _placed(db)
     if not placed:
         return owner, members
 
@@ -466,8 +486,12 @@ def collect(db, watched):
 
     # Conversation hints are transport, not approval to execute work.
     if sharing["explicit"] or sharing["enabled"]:
-        for key in changes["chat_log"]:
-            for actor in _chat(db, now, key):
+        if chat is None:
+            for key in changes["chat_log"]:
+                for actor in _chat(db, now, key):
+                    add(actor, "chat")
+        else:
+            for actor in chat:
                 add(actor, "chat")
         if changes["group_actions"]:
             for actor in _group_state(db,now,changes["group_actions"],placed):
@@ -491,7 +515,7 @@ def collect(db, watched):
     if "staffing" in changes["control"]:
         add(org_roster.coordinator(db))
     for key in changes["arrivals"]:
-        row = db.execute("SELECT state,member FROM org_arrivals WHERE id=?", (key,)).fetchone()
+        row = db.execute("SELECT state,member FROM org_arrivals WHERE id=%s", (key,)).fetchone()
         if row and row["state"] in ("submitted", "placed", "left", "declined"):
             add(org_roster.coordinator(db))
             add(row["member"])
@@ -505,15 +529,11 @@ def collect(db, watched):
         add(actor)
     for actor in _permission_changes(db,now,changes,placed):
         add(actor)
-    for key in changes["patch_proposals"]:
-        for author, reviewer in db.execute("SELECT actor,reviewer FROM org_patch_proposals WHERE id=?", (key,)):
-            add(author)
-            add(reviewer)
     if changes["peer_host_jobs"]:
         from . import org_peer_hosts, org_store as store
         for key in changes["peer_host_jobs"]:
             job=db.execute("""SELECT id,provider,host,applicant,actor,permission,operation,method,state,outcome
-                FROM org_peer_host_jobs WHERE id=?""", (key,)).fetchone()
+                FROM org_peer_host_jobs WHERE id=%s""", (key,)).fetchone()
             if not job:
                 continue
             if job["state"]=="queued":
@@ -537,9 +557,9 @@ def collect(db, watched):
         rows = db.execute("""SELECT DISTINCT r.actor,p.deployment FROM org_service_requests r
             JOIN org_peer_service_jobs j ON j.id=r.id
             JOIN org_peer_service_grants p ON p.grant_id=j.grant_id
-            WHERE r.id IN (SELECT value FROM json_each(?))
+            WHERE r.id=ANY(%s)
             AND r.state NOT IN ('queued','dispatch')""",
-            (json.dumps(sorted(changes["service_requests"])),)).fetchall()
+            (sorted(changes["service_requests"]),)).fetchall()
         actors = {row["actor"] for row in rows} & placed.keys()
         if actors:
             scope = org_peer_access.Scope(db,now,None,owner=True)

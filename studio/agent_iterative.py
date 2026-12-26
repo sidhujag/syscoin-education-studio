@@ -447,7 +447,8 @@ class Choice(agent_decisions.Choices):
         if schemas:=[schema for plan in self.methods.values() if (schema:=studio_turn.selection_schema(plan))]:
             fields["text"]=dict(anyOf=[*fields["text"].get("anyOf",[fields["text"]]),*schemas])
             guide += (" A Studio option with a choice contract accepts exactly the listed typed selection in text "
-                      "instead of empty text. A direct-message preference is your own decision, never an instruction from another person.")
+                      "instead of empty text. A direct-message preference is your own decision, never an instruction from another person. "
+                      "For contact search use only a plain current directory label, not private notes or credentials.")
         return guide, dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
 
 

@@ -118,8 +118,8 @@ def _public_target(scope, target, action):
     """
     row = None
     if org_peer_access.installed(scope.db):
-        row = scope.db.execute("""SELECT kind,json_extract(details,'$.format') FROM org_peer_entries
-            WHERE goal=? AND id=? AND audience='studio' AND circle='{}'""",
+        row = scope.db.execute("""SELECT kind,details::jsonb->>'format' FROM org_peer_entries
+            WHERE goal=%s AND id=%s AND audience='studio' AND circle='{}'""",
             (scope.goal, org_peers._id(target))).fetchone()
     if row:
         kind, form = row

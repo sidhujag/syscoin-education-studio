@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from tests.tool_signatures import sign_release
-from studio import agent_decisions, agent_discovery, agent_local, agent_models, agent_tools, agent_wasm, org_store
+from studio import agent_decisions, agent_discovery, agent_local, agent_models, agent_tools, agent_wasm, org_store, org_portable_tools as registry
 from studio import agent_synthesis, source_ref
 from studio.agent import Agent
 from tests import test_agent_decisions as fixture, test_agent_discovery as shared
@@ -698,16 +698,15 @@ class Providers(TestCase):
         def examples(a, b):
             return [dict(input=f"q package[{a}] @3", output=a), dict(input=f"z:package[{b}]!", output=b)]
 
+        tool=t.publish_tool("protocol",name=shared.NAME,examples=examples("sun","moon"),
+                            purpose="Read a crate name",objective=shared.NAME,request_id="second")
+        pair=tool["id"],tool["version"]
+        reviewer=tool["reviewer"]
         with org_store.database(t.team, write=True) as db:
-            tool = agent_tools.synthesize(db, "protocol", shared.NAME, examples("sun", "moon"),
-                                          purpose="Read a crate name", objective=shared.NAME,
-                                          request_id="second", now=t.now)
-            pair = tool["id"], tool["version"]
-            reviewer = agent_tools.submit(db, "protocol", *pair, now=t.now)
-            result = agent_tools.evaluate(db, reviewer, *pair, examples("star", "planet"),
+            result = registry.evaluate(db, reviewer, *pair, examples("star", "planet"),
                                           objective=shared.NAME, request_id="second-review", now=t.now)
             self.assertTrue(result["ok"])
-            sign_release(db, reviewer, *pair, now=t.now, reason="Independent tests passed.")
+            sign_release(db, reviewer, *pair, now=t.now, reason="Independent tests passed.",registry=registry)
         goal = self.goal()
         with t.agent.store() as db:
             row = db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()
@@ -744,7 +743,7 @@ class Providers(TestCase):
         t.h.reply(next(key for key, method in self.menu.items() if method["provider"] == "protocol"))
         pin = t.decision(goal)["tool"]
         with org_store.database(t.team, write=True) as db:
-            agent_tools.withdraw(db, "protocol", pin["id"], pin["version"], now=t.now, reason="Retired.")
+            registry.withdraw(db, "protocol", pin["id"], pin["version"], now=t.now, reason="Retired.")
         t.reopen()
         with patch.object(t.reader, "use_shared", side_effect=AssertionError("Switched provider")):
             self.assertEqual(t.agent.run(goal=goal, steps=2)["state"], "help")
@@ -788,15 +787,15 @@ class Providers(TestCase):
     def test_shared_whole_document_operation_keeps_the_complete_argument(self):
         t = self.t
         methods = dict(copy_tool(), tests=[dict(input=s, output=s) for s in ("one", "two")])
+        tool=t.publish_tool("protocol",proposal=methods,objective="echo",request_id="all")
+        pair=tool["id"],tool["version"]
+        reviewer=tool["reviewer"]
         with org_store.database(t.team, write=True) as db:
-            tool = agent_tools.author(db, "protocol", methods, objective="echo", request_id="all", now=t.now)
-            pair = tool["id"], tool["version"]
-            reviewer = agent_tools.submit(db, "protocol", *pair, now=t.now)
             blind = [dict(input=s, output=s) for s in ("three", "four")]
-            result = agent_tools.evaluate(db, reviewer, *pair, blind, objective="echo",
+            result = registry.evaluate(db, reviewer, *pair, blind, objective="echo",
                                           request_id="all-review", now=t.now)
             self.assertTrue(result["ok"])
-            sign_release(db, reviewer, *pair, now=t.now, reason="Independent tests passed.")
+            sign_release(db, reviewer, *pair, now=t.now, reason="Independent tests passed.",registry=registry)
         packet = "run 22: crate[other].\nrun 23: crate[driver]"
         goal = t.agent.goal("Return the full report about run 23.", args=packet,
                             tool="echo", shared=True, exact=True, contacts={})
@@ -864,10 +863,10 @@ class PortableReader(shared.Connected):
         reviewer = transfer["reviewer"]
         pair = transfer["id"], transfer["version"]
         with org_store.database(self.team, write=True) as db:
-            result = agent_tools.evaluate(db, reviewer, *pair, samples("riscv", "mips"),
+            result = registry.evaluate(db, reviewer, *pair, samples("riscv", "mips"),
                                           objective="Architecture", request_id="check", now=self.now)
             self.assertTrue(result["ok"])
-            sign_release(db, reviewer, *pair, now=self.now, reason="Fresh tests passed.")
+            sign_release(db, reviewer, *pair, now=self.now, reason="Fresh tests passed.",registry=registry)
 
     def test_verified_field_with_unrelated_title_survives_transfer_and_restart(self):
         card, = self.agent.search("Architecture")
@@ -912,15 +911,15 @@ class PortableReader(shared.Connected):
 class FormattedReaders(shared.Connected):
     def compare(self, title, purpose, question, source, key, missing, expected, samples, *, remote):
         if remote:
+            tool=self.publish_tool("auxpow",name=title,examples=samples("aaa","bbb"),
+                                   purpose=purpose,objective=title,request_id="train")
+            pair=tool["id"],tool["version"]
+            reviewer=tool["reviewer"]
             with org_store.database(self.team, write=True) as db:
-                tool = agent_tools.synthesize(db, "auxpow", title, samples("aaa", "bbb"), now=self.now,
-                                              purpose=purpose, objective=title, request_id="train")
-                pair = tool["id"], tool["version"]
-                reviewer = agent_tools.submit(db, "auxpow", *pair, now=self.now)
-                checked = agent_tools.evaluate(db, reviewer, *pair, samples("ccc", "ddd"),
+                checked = registry.evaluate(db, reviewer, *pair, samples("ccc", "ddd"),
                                                objective=title, request_id="review", now=self.now)
                 self.assertTrue(checked["ok"])
-                sign_release(db, reviewer, *pair, now=self.now, reason="Checked.")
+                sign_release(db, reviewer, *pair, now=self.now, reason="Checked.",registry=registry)
         else:
             result = self.agent.synthesize(title, samples("aaa", "bbb"), objective=title, purpose=purpose)
             self.assertTrue(result["ok"])
@@ -1128,9 +1127,9 @@ class FormattedReaders(shared.Connected):
         with org_store.database(self.team, write=True) as db:
             independent = [dict(input=f"{label}[mips]", output="mips"),
                            dict(input=f"{label}[riscv]", output="riscv")]
-            self.assertTrue(agent_tools.evaluate(db, reviewer, *pair, independent, objective="Architecture",
+            self.assertTrue(registry.evaluate(db, reviewer, *pair, independent, objective="Architecture",
                                                 request_id="review", now=self.now)["ok"])
-            sign_release(db, reviewer, *pair, now=self.now, reason="Fresh tests passed.")
+            sign_release(db, reviewer, *pair, now=self.now, reason="Fresh tests passed.",registry=registry)
         released, = self.agent.search("Architecture")
         self.assertTrue(released["manual_only"])
         row = f"build 8: prior_successful_build_architecture_id[east] {label}[west]."
@@ -1168,15 +1167,14 @@ class QualifiedFields(shared.Connected):
                                             purpose="Read hardware identifier")
         proposal["source"] = agent_synthesis._compile([("target[", "]")])
         self.assertTrue(self.agent.author(proposal, objective="Target")["ok"])
+        tool=self.publish_tool("auxpow",proposal=proposal,request_id="train",objective="Target")
+        pair=tool["id"],tool["version"]
+        reviewer=tool["reviewer"]
         with org_store.database(self.team, write=True) as db:
-            tool = agent_tools.author(db, "auxpow", proposal, request_id="train",
-                                      now=self.now, objective="Target")
-            pair = tool["id"], tool["version"]
-            reviewer = agent_tools.submit(db, "auxpow", *pair, now=self.now)
-            checked = agent_tools.evaluate(db, reviewer, *pair, examples("riscv", "mips"),
+            checked = registry.evaluate(db, reviewer, *pair, examples("riscv", "mips"),
                                            objective="Target", request_id="review", now=self.now)
             self.assertTrue(checked["ok"])
-            sign_release(db, reviewer, *pair, now=self.now, reason="Checked.")
+            sign_release(db, reviewer, *pair, now=self.now, reason="Checked.",registry=registry)
         self.shared_id = tool["id"]
 
     def test_qualified_sibling_cannot_answer_for_either_provider_after_reopen(self):

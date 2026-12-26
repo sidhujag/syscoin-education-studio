@@ -17,11 +17,11 @@ class PublicTaskSuccession(TestCase):
             private=publish('Team-only checklist','old-team','team')
             with team.db(True) as db:
                 room=org_chat.change(db,team.now,dict(action='create_group',title='Open tasks',members=list(team.members)))['group_id']
-                revision=db.execute('SELECT revision FROM org_chat_groups WHERE id=?',(room,)).fetchone()[0]
+                revision=db.execute('SELECT revision FROM org_chat_groups WHERE id=%s',(room,)).fetchone()[0]
                 visitor=org_people.change(db,team.now,dict(action='add',group_id=room,revision=revision,name='Sample Guest',email='sample@example.org'),owner='owner@example.org')['id']
                 thread=f'group:{room}'
             def link_task(db,ref,body):
-                revision=db.execute('SELECT revision FROM org_chat_groups WHERE id=?',(room,)).fetchone()[0]
+                revision=db.execute('SELECT revision FROM org_chat_groups WHERE id=%s',(room,)).fetchone()[0]
                 event=org_chat.post(db,team.now,dict(group_id=room,revision=revision,body=body),actor='owner')['event_id']
                 org_task_threads.bind(db,team.now,'owner',f'peer:{ref}',thread,event)
                 return event
@@ -29,7 +29,7 @@ class PublicTaskSuccession(TestCase):
                 original_event=link_task(db,old,'Public checklist discussion.')
             def overview(**kwargs):
                 with team.db() as db:
-                    db.execute('PRAGMA query_only=ON')
+                    self.assertEqual(db.execute('SHOW transaction_read_only').fetchone()[0],'on')
                     return org_people_view.overview(db,team.now,visitor,**kwargs)
             current=overview()['tasks']
             self.assertEqual([t['key'] for t in current],[f'peer:{old}'])
@@ -65,7 +65,7 @@ class PublicTaskSuccession(TestCase):
                     live.append(publish(f'Current task {i}',f'current-{i}'))
             after=overview()
             with team.db() as db:
-                db.execute('PRAGMA query_only=ON')
+                self.assertEqual(db.execute('SHOW transaction_read_only').fetchone()[0],'on')
                 owner=org_worklog.View(db,team.now,'owner')
                 held=owner.detail(f'peer:{old}')
                 self.assertEqual(held['card']['state'],'held')
@@ -96,7 +96,7 @@ class PublicTaskSuccession(TestCase):
             # Leaving the only current channel denies the participant view;
             # neither the historical owner record nor current work is changed.
             with team.db(True) as db:
-                revision=db.execute('SELECT revision FROM org_chat_groups WHERE id=?',(room,)).fetchone()[0]
+                revision=db.execute('SELECT revision FROM org_chat_groups WHERE id=%s',(room,)).fetchone()[0]
                 org_people.change(db,team.now,dict(action='remove',group_id=room,revision=revision,id=visitor),owner='owner@example.org')
             with self.assertRaises(PermissionError): overview()
 

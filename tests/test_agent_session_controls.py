@@ -528,6 +528,6 @@ class Owner(_Wire,TestCase):
         self.assertEqual(len(self.records),1)
         self.assertEqual(len(self.posts),1)
         with self.host.f.db() as db:
-            replies = [r[0] for r in db.execute("""SELECT body FROM org_events WHERE member_id=?
+            replies = [r[0] for r in db.execute("""SELECT body FROM org_events WHERE member_id=%s
                 AND kind='progress' AND reply_to IS NOT NULL ORDER BY id""", (self.member,))]
         self.assertEqual(replies,["I queued your correction.",self.answer])

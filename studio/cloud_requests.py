@@ -8,8 +8,8 @@ from . import cloud_services, org_grants, org_readers, org_requests as requests,
 
 _LEASE=120
 _NEXT="""SELECT * FROM org_service_requests
-         WHERE (state='queued' OR (state='dispatch' AND deadline<=?))
-         AND (substr(request,1,5)='peer:' OR NOT (SELECT enabled FROM org_control WHERE id=1)
+         WHERE (state='queued' OR (state='dispatch' AND deadline<=%s))
+         AND (substr(request,1,5)='peer:' OR (SELECT enabled FROM org_control WHERE id=1)=0
               OR (epoch>=0 AND epoch!=(SELECT epoch FROM org_control WHERE id=1)))
          ORDER BY state='dispatch' DESC,id LIMIT 1"""
 
@@ -30,8 +30,8 @@ def _current(db,swarm,row,plan,now,response=None):
     who=store.member(db,row["actor"],active=False)
     if not who["active"] or org_readers.reading(who) or requests.role(who)!=row["role"]:
         return False
-    if not db.execute("""SELECT 1 FROM org_grant_claims WHERE id=? AND actor=? AND action=? AND target=?
-            AND request_id=? AND evidence=?""",(row["claim"],row["actor"],row["action"],row["target"],
+    if not db.execute("""SELECT 1 FROM org_grant_claims WHERE id=%s AND actor=%s AND action=%s AND target=%s
+            AND request_id=%s AND evidence=%s""",(row["claim"],row["actor"],row["action"],row["target"],
             org_grants._digest(row["request"]),org_grants._digest(row["digest"]))).fetchone():
         return False
     try:
@@ -103,14 +103,14 @@ def tick(service,clock=time.time):
             requests.report(db,row,now,"held",spent=0)
             return True
         deadline=now+_LEASE
-        db.execute("UPDATE org_service_requests SET state='dispatch',deadline=?,updated=? WHERE id=?",
+        db.execute("UPDATE org_service_requests SET state='dispatch',deadline=%s,updated=%s WHERE id=%s",
                    (deadline,now,row["id"]))
 
     def authorized():
         with store.database(swarm.db_path) as db:
             now=int(clock())
-            pending=db.execute("""SELECT 1 FROM org_service_requests WHERE id=? AND claim=?
-                AND state='dispatch' AND deadline=? AND deadline>? AND digest=?""",
+            pending=db.execute("""SELECT 1 FROM org_service_requests WHERE id=%s AND claim=%s
+                AND state='dispatch' AND deadline=%s AND deadline>%s AND digest=%s""",
                 (row["id"],row["claim"],deadline,now,row["digest"]))
             return bool(pending.fetchone() and _current(db,swarm,row,plan,now))
 
@@ -126,7 +126,7 @@ def tick(service,clock=time.time):
         # Expiry leaves an unsigned unknown. A verified pending response can
         # still carry a charge. Never replace a later receipt or another lease.
         active=db.execute("""SELECT r.* FROM org_service_requests r JOIN org_grant_claims c ON c.id=r.claim
-            WHERE r.id=? AND r.claim=? AND r.digest=? AND r.deadline=?
+            WHERE r.id=%s AND r.claim=%s AND r.digest=%s AND r.deadline=%s
             AND coalesce(r.receipt,'')='' AND c.receipt=''
             AND ((r.state='dispatch' AND c.outcome='pending')
               OR (r.state='unknown' AND c.outcome='unknown'))""",

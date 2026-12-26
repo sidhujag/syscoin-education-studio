@@ -5,6 +5,7 @@ from studio import cloud_inspection, org_expenses as expenses, org_grants, org_o
 from studio import org_store as store
 from tests import test_cloud_learning as desk, test_org_grants as permissions
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 
 
 class PortableExpenses(desk.Fixture):
@@ -14,9 +15,11 @@ class PortableExpenses(desk.Fixture):
 
     def reopen(self):
         self.now += 1
-        seeded_roster.init(self.path, self.now)
+        previous=self.path
+        self.path=self.swarm.db_path=reopen_workspace(self,previous)
+        previous.pool.close()
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             expected=org_outcome_costs.snapshot(db,self.now,members=True,objectives=[])
             with patch.object(expenses,"Ledger",side_effect=AssertionError("Category-only projection")):
                 self.assertEqual(org_outcome_costs.snapshot(db,self.now,members=True),expected)
@@ -25,10 +28,8 @@ class PortableExpenses(desk.Fixture):
     def test_shared_cost_in_both_import_orders_with_replay_and_cold_member_views(self):
         results = []
         for order in (("rpc", "operations"), ("operations", "rpc")):
-            self.path = self.path.with_name(order[0] + ".sqlite")
-            self.swarm.db_path = self.path
+            self.path = self.swarm.db_path = seeded_roster.init(self,self.now)
             self.swarm.org_api_model = "test-local"
-            seeded_roster.init(self.path, self.now)
             with self.write() as db:
                 goal = expenses.current(db)
                 self.record(db, order[0], "use:" + order[0], price=1_250_000)
@@ -48,7 +49,7 @@ class PortableExpenses(desk.Fixture):
             self.assertEqual((goal_row["charges"], goal_row["per_outcome_micros"]), (1, 1_250_000))
             self.assertEqual((category["shared_invoices"], category["unallocated_micros"]), (1, 1_250_000))
             with store.database(self.path) as db:
-                db.execute("PRAGMA query_only=ON")
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 self.assertEqual(expenses.totals(db, self.now), [goal_row])
                 oversight = org_outcome_costs.oversight(db, self.now)
                 self.assertEqual(oversight["objectives"], [goal_row])

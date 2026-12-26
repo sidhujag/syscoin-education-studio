@@ -49,14 +49,14 @@ def story_sources(db, actor, spec, context, project, attachment, links):
         return links
     prior = None
     if spec["revision_of"]:
-        prior = db.execute("""SELECT sources FROM org_work WHERE id=? AND member_id=?
+        prior = db.execute("""SELECT sources FROM org_work WHERE id=%s AND member_id=%s
                            AND kind='storyboard'""",(spec["revision_of"],actor)).fetchone()
     elif project.get("action")=="update" and attachment==-1:
         # A successor can create their own corrected version from an assigned,
         # delivered attachment. They cannot edit another author's private work.
         key = project["id"]
         prior = db.execute("""SELECT w.sources,w.id FROM org_projects p JOIN org_work w ON p.work_id=w.id
-                           WHERE p.id=? AND p.lead_id=? AND w.member_id!=? AND w.kind='storyboard'""",
+                           WHERE p.id=%s AND p.lead_id=%s AND w.member_id!=%s AND w.kind='storyboard'""",
                            (key,actor,actor)).fetchone()
         if prior:
             packet = context.get("my_work",{})
@@ -129,31 +129,31 @@ def save(db, now, who, spec, links, reader=""):
         return None
     version, root = 1, None
     if spec["revision_of"]:
-        prior = db.execute("SELECT * FROM org_work WHERE id=? AND member_id=?",
+        prior = db.execute("SELECT * FROM org_work WHERE id=%s AND member_id=%s",
                            (spec["revision_of"],who["id"])).fetchone()
         if not prior:
             raise ValueError("Only an author can revise their work.")
         if (prior["kind"]=="funding") != (spec["kind"]=="funding"):
             raise ValueError("Keep a funding plan separate from other work.")
         version, root = prior["version"]+1, prior["root"]
-        if db.execute("SELECT 1 FROM org_work WHERE root=? AND version>=?", (root,version)).fetchone():
+        if db.execute("SELECT 1 FROM org_work WHERE root=%s AND version>=%s", (root,version)).fetchone():
             raise ValueError("Use the latest revision.")
     if story := spec.get("story"):
         for frame in story["frames"]:
             for person in frame["member_ids"]:
-                if not db.execute("SELECT 1 FROM org_members WHERE id=? AND active=1",(person,)).fetchone():
+                if not db.execute("SELECT 1 FROM org_members WHERE id=%s AND active=1",(person,)).fetchone():
                     raise ValueError("Use current team members in a storyboard.")
     key = db.execute("""INSERT INTO org_work(member_id,root,version,created_at,kind,title,body,
-           source_code,input_data,output,ok,chart,sources,reader,story) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           source_code,input_data,output,ok,chart,sources,reader,story) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
            (who["id"],root,version,now,spec["kind"],spec["title"],spec["body"],spec["source_code"],
-            spec["input_data"],spec["output"],spec["ok"],compact(spec["chart"]),compact(links),reader,compact(story))).lastrowid
+            spec["input_data"],spec["output"],int(spec["ok"]) if spec["ok"] is not None else None,compact(spec["chart"]),compact(links),reader,compact(story))).fetchone()[0]
     if not root:
-        db.execute("UPDATE org_work SET root=id WHERE id=?", (key,))
+        db.execute("UPDATE org_work SET root=id WHERE id=%s", (key,))
     else:
         # Retain the original request and recommendation for history, but
         # neither Aster nor the owner can answer for the replacement revision.
-        db.execute("""UPDATE org_events SET resolved_at=? WHERE attention=1 AND resolved_at IS NULL
-                      AND work_id=? AND id IN (SELECT event_id FROM org_decision_queue
+        db.execute("""UPDATE org_events SET resolved_at=%s WHERE attention=1 AND resolved_at IS NULL
+                      AND work_id=%s AND id IN (SELECT event_id FROM org_decision_queue
                       WHERE action IN ('escalate','direct') OR (action IS NULL AND org_events.kind='delegate'))""",
                    (now,spec["revision_of"]))
     if story:
@@ -173,7 +173,7 @@ def attachment(db, context, choice, produced):
             raise ValueError("Save a deliverable before attaching it.")
         return produced
     if choice not in context["my_work"]["revisable_ids"] or not db.execute("""
-            SELECT 1 FROM org_work w WHERE w.id=? AND w.member_id=?
+            SELECT 1 FROM org_work w WHERE w.id=%s AND w.member_id=%s
             AND NOT EXISTS (SELECT 1 FROM org_work newer WHERE newer.root=w.root AND newer.version>w.version)
             AND NOT EXISTS (SELECT 1 FROM org_simulated_work s WHERE s.id=w.id)""",
             (choice,context["you"]["id"])).fetchone():

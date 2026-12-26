@@ -12,7 +12,9 @@ from studio import agent_arrival, agent_arrival_mail as mail, cloud, cloud_assem
 from studio import org_compute, org_founder, org_peers, org_store as store, org_work, organization
 from studio.agent import Agent
 from studio.agent_peers import Client
-from tests.independent_fixtures import ROOT, NOW, _Pool, _Workspace
+from tests.independent_fixtures import ROOT, NOW
+from tests.native_pg_fixture import native_workspace, reopen_workspace
+from psycopg.pq import TransactionStatus
 from tests.peer_workspace import peer_workspace
 
 ORIGIN="https://shared.example.invalid"
@@ -30,7 +32,7 @@ class SharedWork(TestCase):
             self.enterContext(patch(target,side_effect=AssertionError("Stay offline.")))
 
     def portal(self, pool, swarm, config, vault):
-        self.owner=SimpleNamespace(role="owner")
+        self.owner=SimpleNamespace(role="owner",email="owner@example.invalid",expires_at=2**60,fresh_until=2**60)
         self.fresh=True
         self.service=service=object.__new__(cloud.Service)
         service.config,service.pool,service.swarm,service.vault=config,pool,swarm,vault
@@ -40,10 +42,10 @@ class SharedWork(TestCase):
         def validate(token, *, fresh=False):
             if token==self.session and (self.fresh or not fresh):
                 return self.owner
-        def confirm_owner_commit(token, expected, pg):
+        def confirm_owner_commit(token, expected, pg, *, fresh=True):
             return (token==self.session and expected==self.owner and expected.role=="owner"
-                    and self.fresh and getattr(pool.local,"connection",None) is pg
-                    and pg.db.in_transaction)
+                    and (self.fresh or not fresh) and getattr(service.pool.local,"connection",None) is pg
+                    and pg.info.transaction_status == TransactionStatus.INTRANS)
         service.identity=SimpleNamespace(validate=validate,confirm_owner_commit=confirm_owner_commit)
         app=cloud.routes(service)
         self.http=self.enterContext(TestClient(app,base_url=config.origin))
@@ -51,10 +53,10 @@ class SharedWork(TestCase):
         self.peer_http=self.enterContext(TestClient(app,base_url=config.origin))
 
     def setup_team(self, *, claim=True):
-        pool=_Pool(workspace_image=org_founder.initial(None))
-        self.addCleanup(pool.db.close)
+        workspace=self.enterContext(native_workspace("independent",now=NOW))
+        pool=workspace.pool
         config=cloud.Config(ORIGIN,"fixture","owner@example.invalid",(),ROOT,"", deployment="test")
-        swarm=SimpleNamespace(db_path=_Workspace(pool),org_deployment="test")
+        swarm=SimpleNamespace(db_path=workspace,org_deployment="test")
         self.now=NOW
         self.enterContext(patch.object(assembly,"time",SimpleNamespace(time=lambda:self.now)))
         self.portal(pool,swarm,config,SimpleNamespace(metadata=lambda:dict(configured=False,revision=0)))
@@ -84,7 +86,7 @@ class SharedWork(TestCase):
         return reply.json()
 
     def placed(self):
-        team=self.enterContext(peer_workspace(GOAL,postgres=False))
+        team=self.enterContext(peer_workspace(GOAL))
         self.team=team
         self.portal(team.service.pool,team.service.swarm,team.service.config,team.service.vault)
         self.agent=team.reopen(0)
@@ -102,9 +104,12 @@ class SharedWork(TestCase):
             version=version,member_id=self.member,body=body),now=self.team.now)["event_id"]
 
     def restart(self):
-        self.service.swarm.db_path=_Workspace(self.service.pool)
+        workspace=reopen_workspace(self,self.service.swarm.db_path)
+        self.service.swarm.db_path=workspace
+        self.service.pool=workspace.pool
         if hasattr(self,"team"):
-            self.team.workspace=self.service.swarm.db_path
+            self.team.workspace=self.team.service.swarm.db_path=workspace
+            self.team.service.pool=workspace.pool
             self.agent=self.team.reopen(0)
             self.board=Client(self.agent,self.transport)
 
@@ -125,9 +130,11 @@ class SharedWork(TestCase):
             org_work.save(db,self.team.now,store.member(db,self.member),historic,[])
         def retained():
             with self.db() as db:
-                statements=("SELECT * FROM org_members", "SELECT id,focus,outlook,review_at,last_at,turns,last_change,tool FROM org_minds",
-                            "SELECT * FROM org_work","SELECT * FROM org_compute_policy","SELECT * FROM org_turns")
-                return [list(map(tuple,db.execute(f"{sql} ORDER BY rowid"))) for sql in statements]
+                statements=("SELECT * FROM org_members ORDER BY ordinal",
+                            "SELECT id,focus,outlook,review_at,last_at,turns,last_change,tool FROM org_minds ORDER BY id",
+                            "SELECT * FROM org_work ORDER BY id","SELECT * FROM org_compute_policy ORDER BY id",
+                            "SELECT * FROM org_turns ORDER BY id")
+                return [list(map(tuple,db.execute(sql))) for sql in statements]
         before=retained()
         original=self.api()["batch"]
         self.assertFalse(self.change(False)["access"]["enabled"])
@@ -164,7 +171,7 @@ class SharedWork(TestCase):
         for revoke in (False,True):
             def after_serialization(token,expected,pg):
                 self.assertIs(self.service.pool.local.connection,pg)
-                self.assertTrue(pg.db.in_transaction)
+                self.assertEqual(pg.info.transaction_status,TransactionStatus.INTRANS)
                 if revoke:
                     self.session=uuid4().hex
                 else:
@@ -227,7 +234,7 @@ class SharedWork(TestCase):
             agent_arrival.call(self.agent,"deliver",dict(event=event,source=old["source"],body="Reply"),self.transport)
         with self.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_shared_work").fetchone())
-            self.assertTrue(db.execute("SELECT 1 FROM org_events WHERE id=? AND unread=1",(event,)).fetchone())
+            self.assertTrue(db.execute("SELECT 1 FROM org_events WHERE id=%s AND unread=1",(event,)).fetchone())
 
     def test_independent_exchange_survives_server_restart_and_pause_rotates_both_grants(self):
         self.placed()
@@ -315,8 +322,8 @@ class SharedWork(TestCase):
         self.assertNotEqual(self.board.sync()["grant"],grant)
         self.no_hosted()
 
-    def _check_goal_character_count(self, postgres):
-        with peer_workspace(GOAL, postgres=postgres) as team:
+    def test_owner_goal_character_count_postgres(self):
+        with peer_workspace(GOAL) as team:
             intro = "Review the exhibit captions for all readers, including the Japanese names 𠮷 and 𠮷野 and the reference symbols 🧭🔍. "
             tail = "Keep the final annotated caption distinct."
             goal = intro * 8 + "A" * (1200 - len(intro * 8 + tail)) + tail
@@ -338,20 +345,14 @@ class SharedWork(TestCase):
             ascii_goal = "A" * 1200
             self.assertEqual(team.share(True, ascii_goal)["access"]["goal"], ascii_goal)
 
-    def test_owner_goal_character_count_local(self):
-        self._check_goal_character_count(False)
-
-    def test_owner_goal_character_count_postgres(self):
-        self._check_goal_character_count(True)
-
-    def _check_goal_whitespace_contract(self, postgres):
+    def test_owner_goal_whitespace_contract_postgres(self):
         from studio.text_rules import CONTROLS
         # The Python strip set has four more C0 separators than Unicode
         # White_Space; the server rejects those before normalization.
         padding = "\t\n\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
         allowed = {chr(c) for c in range(0x110000) if chr(c).isspace() and not CONTROLS.search(chr(c))}
         self.assertEqual(set(padding), allowed)
-        with peer_workspace(GOAL, postgres=postgres) as team:
+        with peer_workspace(GOAL) as team:
             goal = "𠮷" + "A" * 1198 + "Z"
             saved = team.share(True, padding + goal + padding)["access"]
             self.assertEqual(saved["goal"].encode("utf-8"), goal.encode("utf-8"))
@@ -370,12 +371,6 @@ class SharedWork(TestCase):
             with team.db() as db:
                 self.assertEqual(store.settings(db)["goal"].encode("utf-8"), feff.encode("utf-8"))
                 self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
-
-    def test_owner_goal_whitespace_contract_local(self):
-        self._check_goal_whitespace_contract(False)
-
-    def test_owner_goal_whitespace_contract_postgres(self):
-        self._check_goal_whitespace_contract(True)
 
     def test_owner_switches_goals_without_reusing_peer_permissions(self):
         self.placed()
@@ -418,6 +413,6 @@ class SharedWork(TestCase):
         self.assertEqual(self.board.sync()["records"][0]["state"],"claimed")
         sent=mail.post(self.agent,"coordinator","Please review the labels.",self.transport,operation="labels",needs_reply=True)["result"]
         with self.db() as db:
-            posted=db.execute("SELECT member_id,peer_id,unread FROM org_events WHERE id=?",(sent["event"],))
+            posted=db.execute("SELECT member_id,peer_id,unread FROM org_events WHERE id=%s",(sent["event"],))
             self.assertEqual(tuple(posted.fetchone()),(team.members[0],"coordinator",1))
         self.no_hosted()

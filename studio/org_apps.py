@@ -199,7 +199,7 @@ class Access:
 
 def placement(db, actor):
     return db.execute("""SELECT * FROM org_arrivals
-        WHERE member=? AND state='placed' AND sponsor='' ORDER BY id DESC LIMIT 1""", (actor,)).fetchone()
+        WHERE member=%s AND state='placed' AND sponsor='' ORDER BY id DESC LIMIT 1""", (actor,)).fetchone()
 
 
 def _identity(db, now, actor, owner, *, local=False, ctx=None, shared=None):
@@ -207,7 +207,7 @@ def _identity(db, now, actor, owner, *, local=False, ctx=None, shared=None):
         return actor, owner
     if actor.startswith("human-"):
         if seats.installed(db, "org_people_channels"):
-            row = db.execute("""SELECT id,address FROM org_people WHERE id=? AND EXISTS
+            row = db.execute("""SELECT id,address FROM org_people WHERE id=%s AND EXISTS
                 (SELECT 1 FROM org_people_channels WHERE person=org_people.id)""", (actor,)).fetchone()
             if row:
                 return actor, digest(tuple(row))
@@ -235,13 +235,20 @@ def _identity(db, now, actor, owner, *, local=False, ctx=None, shared=None):
     return "agent:" + row["public_key"], digest(binding)
 
 
+def install(db):
+    db.execute("""CREATE TABLE org_app_preferences(
+        actor TEXT NOT NULL, app TEXT NOT NULL, binding TEXT NOT NULL, epoch BIGINT NOT NULL,
+        enabled INTEGER NOT NULL, pinned INTEGER NOT NULL, subscribed INTEGER NOT NULL, floor BIGINT NOT NULL,
+        PRIMARY KEY(actor,app))""")
+
+
 _DEFAULT = dict(epoch=0, enabled=0, pinned=0, subscribed=0, floor=0)
 
 
 def availability(db, actor, name):
     """Built-in background work also checks its original grant and identity."""
     if seats.installed(db, "org_app_preferences"):
-        row = db.execute("SELECT enabled,epoch FROM org_app_preferences WHERE actor=? AND app=?",
+        row = db.execute("SELECT enabled,epoch FROM org_app_preferences WHERE actor=%s AND app=%s",
                          (actor, name)).fetchone()
         if row:
             return row["epoch"] if row["enabled"] else None
@@ -250,7 +257,7 @@ def availability(db, actor, name):
 
 def _preferences(db, actor):
     return {r["app"]: dict(r) for r in db.execute(
-        "SELECT * FROM org_app_preferences WHERE actor=?", (actor,))}
+        "SELECT * FROM org_app_preferences WHERE actor=%s", (actor,))}
 
 
 def owner_preferences_stamp(db):
@@ -443,19 +450,17 @@ class Directory:
             require(item.permits("subscribe"))
         if state["subscribed"] and not old["subscribed"] and seats.installed(db, "org_app_cards"):
             state["floor"] = db.execute("SELECT coalesce(max(seq),0) FROM org_app_cards").fetchone()[0]
-        db.execute("""CREATE TABLE IF NOT EXISTS org_app_preferences(
-            actor TEXT NOT NULL, app TEXT NOT NULL, binding TEXT NOT NULL, epoch INTEGER NOT NULL,
-            enabled INTEGER NOT NULL, pinned INTEGER NOT NULL, subscribed INTEGER NOT NULL, floor INTEGER NOT NULL,
-            PRIMARY KEY(actor,app)) WITHOUT ROWID""")
         prior = self._principals[actor][1].get(data["app"], _DEFAULT)
         rebound = "binding" in prior and prior["binding"] != item.binding
         epoch = prior["epoch"] + int(rebound or item.enabled != bool(state["enabled"]))
         if state["subscribed"] != old["subscribed"]:
             from . import app_native
             app_native.follow(db, replace(item, prefs=dict(state, epoch=epoch)), state["subscribed"])
-        db.execute("""INSERT OR REPLACE INTO org_app_preferences VALUES(?,?,?,?,?,?,?,?)""",
-                   (actor, data["app"], item.binding, epoch, state["enabled"], state["pinned"],
-                    state["subscribed"], state["floor"]))
+        db.execute("""INSERT INTO org_app_preferences VALUES(%s,%s,%s,%s,%s,%s,%s,%s)
+                   ON CONFLICT(actor,app) DO UPDATE SET binding=excluded.binding,epoch=excluded.epoch,
+                   enabled=excluded.enabled,pinned=excluded.pinned,subscribed=excluded.subscribed,floor=excluded.floor""",
+                   (actor, data["app"], item.binding, epoch, int(state["enabled"]), int(state["pinned"]),
+                    int(state["subscribed"]), state["floor"]))
         self.installations(db).preferences = True
         del self._principals[actor]
         return dict(item=self.viewer(db, now, actor, data["app"]))

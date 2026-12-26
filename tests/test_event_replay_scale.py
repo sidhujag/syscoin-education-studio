@@ -4,10 +4,16 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import org_agent_history
-from tests import test_event_replay
 
 
 def instruction_count(db, read):
+    if not hasattr(db,"set_progress_handler"):
+        from tests.native_signed_checks import measured
+        work = []
+        with measured(db, work=work):
+            value = read()
+        return value, sum(work)
+    # Actor-local SQLite tests deliberately use their own genuine VM metric.
     ticks = []
     db.set_progress_handler(lambda: ticks.append(1) or 0, 100)
     try:
@@ -18,6 +24,7 @@ def instruction_count(db, read):
 
 class ReplayScaleCases:
     def fixture(self):
+        from tests import test_event_replay
         f = test_event_replay.Events()
         self.addCleanup(f.doCleanups)
         f.setUp()
@@ -25,29 +32,33 @@ class ReplayScaleCases:
 
     def seed(self, db, f, count, peer):
         """Bulk equivalent of ordinary owner chat records; no provider or unread effects."""
-        first = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+        from tests.native_signed_checks import advance_identity
+        first = db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
         db.executemany("""INSERT INTO org_events(id,member_id,peer_id,kind,title,body,created_at)
-            VALUES(?,'owner',?,'message','Update','Synthetic conversation.',?)""",
+            VALUES(%s,'owner',%s,'message','Update','Synthetic conversation.',%s)""",
                        ((first+i+1, peer, f.team.now) for i in range(count)))
-        db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",
+        db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",
                        ((first+i+1, "dm:"+peer) for i in range(count)))
+        advance_identity(db,"org_events")
 
     def seed_rooms(self, db, f, count, *, closed):
         """Retained room metadata, including an ordinary bulk archive batch."""
         from studio import org_store
-        first = db.execute("SELECT max(id) FROM org_chat_groups").fetchone()[0]
+        from tests.native_signed_checks import advance_identity
+        first = db.execute("SELECT coalesce(max(id),0) FROM org_chat_groups").fetchone()[0]
         prefix = "Closed archive" if closed else "Other workshop"
         db.executemany("""INSERT INTO org_chat_groups(id,title,creator,created_at,revision)
-            VALUES(?,?,'coordinator',?,?)""",((first+i+1,f"{prefix} {i}",
+            VALUES(%s,%s,'coordinator',%s,%s)""",((first+i+1,f"{prefix} {i}",
             f.team.now-86400,2 if closed else 1) for i in range(count)))
         if closed:
             ids = list(range(first+1,first+count+1))
-            db.execute("INSERT INTO org_chat_trash VALUES(?,?,?,0,?)",
+            db.execute("INSERT INTO org_chat_trash VALUES(%s,%s,%s,0,%s)",
                 ("archive-probe",f.team.now,count,org_store.compact(dict(archives=ids,messages=[],members=[]))))
-            db.executemany("INSERT INTO org_closed_chats VALUES(?,'archive-probe')",((i,) for i in ids))
+            db.executemany("INSERT INTO org_closed_chats VALUES(%s,'archive-probe')",((i,) for i in ids))
         else:
-            db.executemany("INSERT INTO org_chat_members VALUES(?,'coordinator',0,0)",
+            db.executemany("INSERT INTO org_chat_members(group_id,member_id,joined_after,seen) VALUES(%s,'coordinator',0,0)",
                            ((first+i+1,) for i in range(count)))
+        advance_identity(db,"org_chat_groups")
 
     def test_exact_room_metadata_skips_unrelated_and_closed_history(self):
         from studio import org_chat_cleanup, org_store, org_task_threads
@@ -65,8 +76,8 @@ class ReplayScaleCases:
 
         def sample():
             with org_store.database(f.team.path) as db:
-                db.execute("PRAGMA query_only=ON")
-                who=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(f.member,)).fetchone()
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                who=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(f.member,)).fetchone()
                 readers = (
                     lambda:org_agent_history.events(db,f.team.now,who,dict(after=0,limit=20)),
                     lambda:org_agent_history.page(db,f.team.now,f.member,"Packaging",group=str(room),wire=True),
@@ -106,7 +117,7 @@ class ReplayScaleCases:
             room=f.act("create_group",title=title,members=["coordinator",f.member])["group_id"]
             ids=[f.post(room,f"Packaging ordinary update {i}.") for i in range(22)]
             with org_store.database(f.team.path) as db:
-                db.execute("PRAGMA query_only=ON")
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 def read():
                     return org_agent_history.page(db,f.team.now,f.member,"Packaging",group=str(room),limit=20,wire=True)
                 read()
@@ -133,7 +144,7 @@ class ReplayScaleCases:
         start = f.dm("My original question?")
         f.client.acknowledge_events(f.client.events()["cursor"])
         with f.team.db() as db:
-            who = db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'", (f.member,)).fetchone()
+            who = db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'", (f.member,)).fetchone()
             def replay():
                 return org_agent_history.events(db,f.team.now,who,dict(after=start,limit=20))
             empty, baseline = instruction_count(db,replay)
@@ -157,28 +168,30 @@ class ReplayScaleCases:
 
     def test_signed_replay_cursor_bounds_old_unanswered_group_routes(self):
         from studio import org_replies, org_chat_sources
+        from tests.native_signed_checks import advance_identity
         f = self.fixture()
         room = f.room(["coordinator", f.member])
         f.post(room,"Initial conversation.")
         with f.team.db() as db:
-            base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            base=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
             count=10000
             db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
-                VALUES(?,'owner','group','Workshop','Synthetic addressed group.',?)""",
+                VALUES(%s,'owner','group','Workshop','Synthetic addressed group.',%s)""",
                 ((base+i+1,f.team.now) for i in range(count+3)))
-            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",
+            advance_identity(db,"org_events")
+            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",
                 ((base+i+1,"group:"+str(room)) for i in range(count+3)))
             org_replies._save(db,base+1,f.member,room,None)
-            db.executemany("INSERT INTO org_chat_routes(event,member,room) VALUES(?,?,?)",
+            db.executemany("INSERT INTO org_chat_routes(event,member,room) VALUES(%s,%s,%s)",
                 ((base+i+1,f.member,room) for i in range(1,count+3)))
             # A newer route is linked to an amended source before the cursor.
             # The cursor only filters candidate roots, not their ancestry.
             org_chat_sources.add(db,f.team.now,"owner",base+2,base+1)
-            db.execute("UPDATE org_chat_routes SET question=? WHERE event=? AND member=?",
+            db.execute("UPDATE org_chat_routes SET question=%s WHERE event=%s AND member=%s",
                        (base+1,base+count+2,f.member))
-            db.execute("UPDATE org_chat_routes SET answer=event WHERE event=? AND member=?",
+            db.execute("UPDATE org_chat_routes SET answer=event WHERE event=%s AND member=%s",
                        (base+count+3,f.member))
-            who=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(f.member,)).fetchone()
+            who=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(f.member,)).fetchone()
             after=base+count
             def replay():
                 return org_agent_history.events(db,f.team.now,who,dict(after=after,limit=20))
@@ -211,16 +224,16 @@ class ReplayScaleCases:
         other=f.act("create_group",title="Unrelated workshop",members=["coordinator"])["group_id"]
         old=f.post(room,"Original addressed request.")
         with f.team.db() as db:
-            after=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            after=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
         current=f.post(room,"Current addressed request.")
         amended=f.post(room,"Updated context.")
         with f.team.db() as db:
             for key in (old,current,amended):
-                if not org_replies._installed(db) or not db.execute("SELECT 1 FROM org_chat_routes WHERE event=? AND member=?",(key,f.member)).fetchone():
+                if not org_replies._installed(db) or not db.execute("SELECT 1 FROM org_chat_routes WHERE event=%s AND member=%s",(key,f.member)).fetchone():
                     org_replies._save(db,key,f.member,room,None)
             org_chat_sources.add(db,f.team.now,"owner",amended,old)
             who=org_store.member(db,f.member)
-            applicant=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(f.member,)).fetchone()
+            applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(f.member,)).fetchone()
             def replay():
                 return org_agent_history.events(db,f.team.now,applicant,dict(after=after,limit=20))
             def inbox():
@@ -233,14 +246,14 @@ class ReplayScaleCases:
             self.assertIn(current,[r["id"] for r in small[0][0]["events"]])
             self.assertIn(current,[r["id"] for r in small[1][0]])
             self.assertNotIn(old,[r["id"] for r in small[1][0]])
-            start=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            start=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
             db.executemany("""INSERT INTO org_events(member_id,kind,title,body,created_at)
-                VALUES('owner','group','Unrelated addressed','Other request.',?)""",
+                VALUES('owner','group','Unrelated addressed','Other request.',%s)""",
                 ((f.team.now,) for _ in range(12000)))
             db.execute("""INSERT INTO org_chat_log(event_id,thread)
-                SELECT id,? FROM org_events WHERE id>?""",(f"group:{other}",start))
+                SELECT id,%s FROM org_events WHERE id>%s""",(f"group:{other}",start))
             db.execute("""INSERT INTO org_chat_routes(event,member,room)
-                SELECT id,'coordinator',? FROM org_events WHERE id>?""",(other,start))
+                SELECT id,'coordinator',%s FROM org_events WHERE id>%s""",(other,start))
             with patch.object(org_replies,"pending",side_effect=prior):
                 baseline=[instruction_count(db,reader) for reader in (replay,inbox)]
             scoped=[instruction_count(db,reader) for reader in (replay,inbox)]
@@ -262,12 +275,12 @@ class ReplayScaleCases:
             def seed_archived(identity,name,active):
                 db.execute("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                     personality,interests,active,created_at,retired_at)
-                    VALUES(?,?,'engineering','staff',?,'Old role','Global','','',?,1,?)""",
+                    VALUES(%s,%s,'engineering','staff',%s,'Old role','Global','','',%s,1,%s)""",
                     (identity,f.member,name,active,None if active else 2))
             seed_archived("former-author","Former Author",1)
             prior=org_store.event(db,f.team.now,"former-author","handoff","Report",
                                   "Historical evidence.",peer=f.member)
-            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id='former-author'",(f.team.now,))
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id='former-author'",(f.team.now,))
             def exact():
                 return org_task_threads._messages(db,f.team.now,"owner",[own,prior],history=True)
             before, baseline=instruction_count(db,exact)
@@ -275,7 +288,7 @@ class ReplayScaleCases:
             self.assertIn("Former Author",before[prior]["title"])
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                 personality,interests,active,created_at,retired_at)
-                VALUES(?,?,'engineering','staff',?,'Old role','Global','','',0,1,2)""",
+                VALUES(%s,%s,'engineering','staff',%s,'Old role','Global','','',0,1,2)""",
                 ((f"archived-{i}",f.member,f"Retired {i}") for i in range(50000)))
             after, archive=instruction_count(db,exact)
             self.assertEqual(after,before)
@@ -285,6 +298,7 @@ class ReplayScaleCases:
 
     def test_pair_streams_seek_only_nonempty_current_event_intervals(self):
         from studio import org_chat, org_roster, org_store
+        from tests.native_signed_checks import measured, schema, relations
         f=self.fixture()
         room=f.room(["coordinator",f.member])
         group=f.post(room,"Current package group.")
@@ -303,8 +317,8 @@ class ReplayScaleCases:
 
         def snapshot(*, sparse=False, idle=peer):
             with org_store.database(f.team.path) as db:
-                db.execute("PRAGMA query_only=ON")
-                applicant=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(f.member,)).fetchone()
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(f.member,)).fetchone()
                 checks=(
                     lambda:org_agent_history.events(db,f.team.now,applicant,dict(after=idle,limit=20)),
                     lambda:org_agent_history.events(db,f.team.now,applicant,dict(after=0,limit=2)),
@@ -313,16 +327,16 @@ class ReplayScaleCases:
                 )
                 def all_pairs(db,params,names,indexed):
                     return [org_chat.pair(params["actor"],other) for other in names if other!=params["actor"]]
-                def measured(read):
+                def capture(read):
                     queries=[]
-                    db.set_trace_callback(queries.append)
-                    try:return read(),len(queries)
-                    finally:db.set_trace_callback(None)
+                    with measured(db,sql=queries):
+                        value=read()
+                    return value,len(queries)
                 values=[]
                 for read in checks:
                     with patch.object(org_agent_history,"_pair_threads",all_pairs):
-                        expected,old_queries=measured(read)
-                    actual,new_queries=measured(read)
+                        expected,old_queries=capture(read)
+                    actual,new_queries=capture(read)
                     self.assertEqual(actual,expected)
                     if sparse:
                         self.assertLess(new_queries,old_queries-80)
@@ -344,9 +358,9 @@ class ReplayScaleCases:
             for i in range(90):
                 sender=f"chart-peer-{i}"
                 key=db.execute("""INSERT INTO org_events(member_id,peer_id,kind,title,body,created_at)
-                    VALUES(?,?,'handoff','Package','Current package report',?)""",
-                    (sender,f.member,f.team.now)).lastrowid
-                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",
+                    VALUES(%s,%s,'handoff','Package','Current package report',%s) RETURNING id""",
+                    (sender,f.member,f.team.now)).fetchone()[0]
+                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",
                            (key,org_chat.pair(f.member,sender)))
                 dense.append(key)
             db.execute("ANALYZE")
@@ -356,19 +370,19 @@ class ReplayScaleCases:
         self.assertEqual([r["id"] for r in f.client.history(before=current[2]["before"],limit=20)["items"]],
                          dense[-40:-20][::-1])
         with f.team.db() as db:
-            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id='chart-peer-89'",(f.team.now,))
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id='chart-peer-89'",(f.team.now,))
             db.execute("DROP INDEX org_chat_history")
         # Missing optional restored-image index: no DDL during a pure read,
         # and exactly the same visible dense page minus the retired peer.
         with org_store.database(f.team.path) as db:
-            db.execute("PRAGMA query_only=ON")
-            schema=db.execute("PRAGMA schema_version").fetchone()[0]
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            before_schema=schema(db)
             fallback=org_agent_history.page(db,f.team.now,f.member,"",limit=20,wire=True)
             self.assertEqual([r["id"] for r in fallback["items"]],dense[-21:-1][::-1])
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
-            self.assertFalse(db.execute("SELECT 1 FROM pragma_index_list('org_chat_log') WHERE name='org_chat_history'").fetchone())
+            self.assertEqual(schema(db),before_schema)
+            self.assertNotIn("org_chat_history",relations(db,"i"))
         with f.team.db() as db:
-            db.execute("CREATE INDEX IF NOT EXISTS org_chat_history ON org_chat_log(thread,event_id DESC)")
+            db.execute("CREATE INDEX IF NOT EXISTS org_chat_history ON org_chat_log(thread,event_id)")
         self.assertEqual(f.client.history(limit=20),fallback)
         f.act("remove_group",group_id=room,revision=1,members=[f.member])
         f.act("add_group",group_id=room,revision=2,members=[f.member])
@@ -409,10 +423,7 @@ class ReplayScope(ReplayScaleCases,TestCase):
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
 class PostgresReplayScope(ReplayScaleCases,TestCase):
     def fixture(self):
-        from studio import pg_workspace
-        from tests.pg_fixture import pg_pool
+        from tests.native_pg_fixture import reopen_workspace
         f=super().fixture()
-        pool=self.enterContext(pg_pool())
-        with patch.object(pg_workspace,"_initial_image",return_value=f.team.path.read_bytes()):
-            f.team.path=f.team.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        f.team.path=f.team.service.swarm.db_path=reopen_workspace(self,f.team.path)
         return f

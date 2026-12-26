@@ -1,11 +1,11 @@
 """Optional, read-only evidence for agents. These tools never queue or approve work."""
-from contextlib import closing, nullcontext
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
-import sqlite3
+import psycopg
 
 from . import documents, research_feed
 
@@ -88,19 +88,13 @@ def _activity(db_path, now):
     from . import cloud_readings
     repos = cloud_readings.REPOS if cloud_readings.enabled() else tuple(research_feed.PROJECTS)
     try:
-        if isinstance(db_path, sqlite3.Connection):
-            reader = nullcontext(db_path)
-        elif hasattr(db_path, "org_database"):
-            reader = db_path.org_database()
-        else:
-            uri = Path(db_path).resolve().as_uri() + "?mode=ro"
-            reader = closing(sqlite3.connect(uri, uri=True, timeout=0.25))
+        reader = db_path.org_database() if hasattr(db_path,"org_database") else nullcontext(db_path)
         with reader as db:
-            rows = db.execute(f"""SELECT repo,route,last_success,items FROM research_activity
-                WHERE repo IN ({','.join('?' for _ in repos)}) AND route IN ('pulls','releases')
-                AND failures=0 AND problem='' AND last_success>? AND last_success<=?
-                AND length(items)<=8192""", (*repos, max(0, now - 2 * research_feed.INTERVAL), now)).fetchall()
-    except (OSError, sqlite3.Error):
+            rows = db.execute("""SELECT repo,route,last_success,items FROM research_activity
+                WHERE repo=ANY(%s) AND route IN ('pulls','releases')
+                AND failures=0 AND problem='' AND last_success>%s AND last_success<=%s
+                AND length(items)<=8192""", (list(repos), max(0, now - 2 * research_feed.INTERVAL), now)).fetchall()
+    except (OSError, psycopg.Error):
         rows = []
     if not rows:
         return [], "No fresh public GitHub snapshot is available locally."

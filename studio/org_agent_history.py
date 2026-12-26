@@ -1,6 +1,7 @@
 """Private, read-only Studio history for the authenticated independent member."""
 from heapq import merge
 from itertools import islice
+import json
 
 from . import agent_history, org_chat, org_chat_cleanup, org_chat_sources, org_dialogue, org_group_sources
 from . import org_peer_access, org_peer_dialogue as dialogue, org_people, org_review_links
@@ -10,7 +11,7 @@ from .agent_store import digest, encode
 
 def _placed_at(db, actor):
     if org_peer_access.installed(db, "org_arrivals"):
-        row = db.execute("""SELECT placed FROM org_arrivals WHERE member=? AND sponsor=''
+        row = db.execute("""SELECT placed FROM org_arrivals WHERE member=%s AND sponsor=''
             AND state='placed' ORDER BY id DESC LIMIT 1""", (actor,)).fetchone()
         if row:
             return row["placed"]
@@ -24,7 +25,9 @@ def _placement_scope(db, now, actor, *, communication=False):
 
 
 def _placement(db, now, actor, *, communication=False):
-    return _placement_scope(db,now,actor,communication=communication)[0]
+    placed=_placed_at(db,actor)
+    org_peer_access.Scope.current_actors(db,now,actor,read_only=communication)
+    return placed
 
 
 def _resolve(selector, labels):
@@ -37,10 +40,10 @@ def _resolve(selector, labels):
 
 def _room(db, actor, group, *, wire=False):
     def labels(room_id=None):
-        scope = "" if room_id is None else " AND g.id=?"
+        scope = "" if room_id is None else " AND g.id=%s"
         args = (actor,) if room_id is None else (actor,room_id)
         rooms = {row["id"]: dict(row) for row in db.execute("""SELECT g.id,g.title FROM org_chat_groups g
-            JOIN org_chat_members c ON c.group_id=g.id WHERE c.member_id=?"""+
+            JOIN org_chat_members c ON c.group_id=g.id WHERE c.member_id=%s"""+
             org_chat_cleanup.exclude_closed(db,"g.id")+scope, args)}
         org_group_sources.mask(db, rooms)
         # Explicit participant history uses the current communication text
@@ -80,13 +83,23 @@ def _pair_threads(db, params, names, indexed):
         return pairs
     # One covering seek discards empty pair intervals before preparing their
     # full history cursors. Only the existing stream decides event visibility.
-    floor = " AND l.event_id>?" if "after" in params else ""
-    args = [store.compact(pairs), params["before"]]
+    floor = " AND l.event_id>%s" if "after" in params else ""
+    args = [pairs, params["before"]]
     if floor:
         args.append(params["after"])
-    return [row[0] for row in db.execute(f"""SELECT value FROM json_each(?) p
-        WHERE EXISTS (SELECT 1 FROM org_chat_log l INDEXED BY org_chat_history
-                      WHERE l.thread=p.value AND l.event_id<?{floor})""", args)]
+    return [row[0] for row in db.execute(f"""SELECT p.value FROM unnest(%s::text[]) p(value)
+        CROSS JOIN LATERAL (SELECT 1 FROM org_chat_log l
+             WHERE l.thread=p.value AND l.event_id<%s{floor} LIMIT 1) candidate""", args)]
+
+
+def _group_key(thread):
+    # Only trusted SQL references are passed here. Keep the exact canonical
+    # thread equality at the caller; a cast alone accepts alternate spellings.
+    # Cast after CASE: a constant explicit thread can otherwise make the
+    # planner fold an invalid cast in an unselected arm before execution.
+    return (f"(CASE WHEN starts_with({thread},'group:') "
+            f"AND pg_input_is_valid(substr({thread},7),'bigint') "
+            f"THEN substr({thread},7) END)::bigint")
 
 
 def _candidates(db, params, names):
@@ -95,53 +108,76 @@ def _candidates(db, params, names):
     common = org_chat.replay_filter(db) + source_filter(db)
     if params.get("visit"):
         common += """ AND EXISTS (SELECT 1 FROM org_meet_chat c WHERE c.message=e.id
-            AND c.call=:visit_call AND c.reference=:visit_reference)"""
+            AND c.call=%(visit_call)s AND c.reference=%(visit_reference)s)"""
     if params.get("ambient") and org_peer_access.installed(db, "org_private_media"):
         common += " AND e.id NOT IN (SELECT event FROM org_private_media)"
     if "ids" in params:
-        common += " AND e.id IN (SELECT value FROM json_each(:ids))"
+        # Every exact history path below uses this same typed event anchor.
+        params=dict(params,exact_ids=json.loads(params["ids"]))
     forward = "after" in params
     if forward:
-        common += " AND e.id>:after"
+        common += " AND e.id>%(after)s"
     if params.get("recent"):
         common += """ AND ((e.member_id='owner' AND e.kind='message') OR
-            (e.member_id=:actor AND EXISTS (SELECT 1 FROM org_chat_answers WHERE report=e.id)))"""
-    def stream(scope,values,source=None):
-        if source is None:
-            # An explicit thread can also name exact events (an own post or
-            # quoted source). Seek those IDs first, not its entire history.
-            source=("json_each(:ids) i CROSS JOIN org_events e ON e.id=i.value CROSS JOIN org_chat_log l ON l.event_id=e.id"
-                    if "ids" in values else "org_chat_log l JOIN org_events e ON e.id=l.event_id")
-        return db.execute(f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.reply_to,l.thread,
-                CASE WHEN :search AND l.thread=:direct AND (e.member_id=:actor OR
-                     (e.member_id='owner' AND e.peer_id=:actor AND e.reply_to IS NULL)) THEN e.body END AS hint,
-                CASE WHEN e.kind='group' AND EXISTS (SELECT 1 FROM org_chat_groups g
-                     WHERE g.id=CAST(substr(l.thread,7) AS INTEGER)
-                       AND l.thread='group:'||g.id AND g.title=e.title) THEN '' ELSE e.title END AS subject,
-                NULL AS group_id, EXISTS(SELECT 1 FROM org_chat_answers WHERE report=e.id) AS answered
+            (e.member_id=%(actor)s AND EXISTS (SELECT 1 FROM org_chat_answers WHERE report=e.id)))"""
+    def stream(scope,values,thread=None):
+        exact = "ids" in values
+        if exact:
+            # An exact reply or own post starts at its requested event IDs.
+            source="""unnest(%(exact_ids)s::bigint[]) i(id)
+                    CROSS JOIN LATERAL (SELECT * FROM org_events WHERE id=i.id LIMIT 1) e
+                    CROSS JOIN LATERAL (SELECT * FROM org_chat_log WHERE event_id=e.id LIMIT 1) l"""
+        else:
+            # Every ordinary stream names one authorized thread. Seek the
+            # ordered room log first, then its exact source event.
+            source="""org_chat_log l CROSS JOIN LATERAL
+                    (SELECT * FROM org_events WHERE id=l.event_id LIMIT 1) e"""
+            values=dict(values,stream_thread=thread,edge=values["after"] if forward else values["before"])
+            comparison=">" if forward else "<"
+            scope+=f" AND l.thread=%(stream_thread)s AND l.event_id{comparison}%(edge)s"
+            scope+=" AND l.event_id<%(before)s"
+        query=f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.reply_to,l.thread,
+                CASE WHEN %(search)s AND l.thread=%(direct)s AND (e.member_id=%(actor)s OR
+                     (e.member_id='owner' AND e.peer_id=%(actor)s AND e.reply_to IS NULL)) THEN e.body END AS hint,
+                CASE WHEN e.kind='group' AND (SELECT true FROM org_chat_groups g
+                     WHERE g.id={_group_key("l.thread")} AND l.thread='group:'||g.id
+                           AND g.title=e.title LIMIT 1) IS TRUE THEN '' ELSE e.title END AS subject,
+                NULL::bigint AS group_id, EXISTS(SELECT 1 FROM org_chat_answers WHERE report=e.id) AS answered
         FROM {source}
-        WHERE {scope}{common} AND e.id<:before AND e.id!=:exclude AND e.created_at BETWEEN :placed AND :now
-          AND NOT l.inferred AND e.work_id IS NULL AND e.id NOT IN (SELECT id FROM org_simulated_events)
-          AND (:direction='both' OR (:direction='sent')=(e.member_id=:actor))
-          AND (:author='' OR e.member_id=:author)
-        ORDER BY l.event_id {"ASC" if forward else "DESC"}""", values)
+        WHERE {scope}{common} AND e.id<%(before)s AND e.id!=%(exclude)s AND e.created_at BETWEEN %(placed)s AND %(now)s
+          AND l.inferred=0 AND e.work_id IS NULL AND e.id NOT IN (SELECT id FROM org_simulated_events)
+          AND (%(direction)s='both' OR (%(direction)s='sent')=(e.member_id=%(actor)s))
+          AND (%(author)s='' OR e.member_id=%(author)s)
+        ORDER BY l.event_id {"ASC" if forward else "DESC"}"""
+        if exact:
+            yield from db.execute(query,values)
+            return
+        # This is a per-stream SQL page, not a total history limit. The same
+        # read snapshot and SQL eligibility apply to each successive page.
+        size=values.get("batch",20)
+        values=dict(values,batch=size)
+        while batch:=db.execute(query+" LIMIT %(batch)s",values).fetchall():
+            yield from batch
+            if len(batch)<size:
+                break
+            values["edge"]=batch[-1]["id"]
 
     if params["thread"]:
-        scope="l.thread=:thread"
+        scope="l.thread=%(thread)s"
         if params["thread"].startswith("group:"):
-            scope += """ AND l.event_id>(SELECT joined_after FROM org_chat_members
-                WHERE group_id=CAST(substr(:thread,7) AS INTEGER)
-                AND :thread='group:'||group_id AND member_id=:actor)"""
-        yield from stream(scope,params)
+            scope += f""" AND l.event_id>(SELECT joined_after FROM org_chat_members
+                WHERE group_id={_group_key("%(thread)s::text")} AND %(thread)s='group:'||group_id
+                      AND member_id=%(actor)s)"""
+        yield from stream(scope,params,params["thread"])
         return
     if "ids" in params:
         # Exact source checks already have their event keys. Retain the
         # direct, group join watermark and current pair prefilters.
         actor=params["actor"]
-        scope="""(l.thread=:direct OR EXISTS(SELECT 1 FROM org_chat_members c
-            WHERE c.group_id=CAST(substr(l.thread,7) AS INTEGER) AND c.member_id=:actor
-            AND l.thread='group:'||c.group_id AND l.event_id>c.joined_after)
-            OR (l.thread LIKE 'pair:%' AND :actor IN (e.member_id,e.peer_id)))"""
+        scope=f"""(l.thread=%(direct)s OR (SELECT true FROM org_chat_members c
+            WHERE c.group_id={_group_key("l.thread")} AND l.thread='group:'||c.group_id
+              AND c.member_id=%(actor)s AND l.event_id>c.joined_after LIMIT 1) IS TRUE
+            OR (starts_with(l.thread,'pair:') AND %(actor)s IN (e.member_id,e.peer_id)))"""
         for row in stream(scope,params):
             thread=row["thread"]
             if thread==params["direct"] or thread.startswith("group:"):
@@ -155,17 +191,16 @@ def _candidates(db, params, names):
     # Seek only those exact pair threads and current group memberships, then
     # merge each existing thread index lazily in event order. No shared
     # conversation outside this actor's scope needs to be scanned.
-    indexed = bool(db.execute("SELECT 1 FROM pragma_index_list('org_chat_log') WHERE name='org_chat_history'").fetchone())
-    source = "org_chat_log l" + (" INDEXED BY org_chat_history" if indexed else "") + " JOIN org_events e ON e.id=l.event_id"
-    streams=[stream("l.thread=:direct",params,source)]
-    for room,after in db.execute("SELECT group_id,joined_after FROM org_chat_members WHERE member_id=?",
+    indexed = True  # Native current schema always installs the history index.
+    streams=[stream("l.thread=%(direct)s",params,params["direct"])]
+    for room,after in db.execute("SELECT group_id,joined_after FROM org_chat_members WHERE member_id=%s",
                                  (params["actor"],)):
         # A pre-join event cannot pass the final membership check.
-        streams.append(stream("l.thread=:selected AND l.event_id>:joined",dict(
-            params,selected="group:"+str(room),joined=after),source))
+        streams.append(stream("l.thread=%(selected)s AND l.event_id>%(joined)s",dict(
+            params,selected="group:"+str(room),joined=after),"group:"+str(room)))
     for selected in _pair_threads(db, params, names, indexed):
-        streams.append(stream("l.thread=:selected AND :actor IN (e.member_id,e.peer_id)",
-            dict(params,selected=selected),source))
+        streams.append(stream("l.thread=%(selected)s AND %(actor)s IN (e.member_id,e.peer_id)",
+            dict(params,selected=selected),selected))
     yield from merge(*streams,key=lambda r:r["id"],reverse=not forward)
 
 
@@ -176,15 +211,16 @@ def _items(db, now, params, names, terms, *, annotate=True):
         # Match literal words only; a reply never inherits a guessed subject.
         rows = (r for r in rows if r["hint"] is None or _matches(
             terms, names.get(r["member_id"]), names[actor], r["subject"], r["hint"]))
-    while batch := list(islice(rows, 4 if params.get("recent") else 20)):
+    size=params.get("batch",4 if params.get("recent") else 20)
+    while batch := list(islice(rows,size)):
         origins = {}
         ids = {r["id"] for r in batch}
         ids.update(r["reply_to"] for r in batch if r["reply_to"])
         sources = """SELECT report,message FROM org_chat_answers
-            WHERE report IN (SELECT value FROM json_each(:ids))"""
+            WHERE report IN (SELECT value::bigint FROM jsonb_array_elements_text(%(ids)s::jsonb))"""
         if org_peer_access.installed(db, "org_arrival_references"):
             sources += """ UNION ALL SELECT report,message FROM org_arrival_references
-                WHERE report IN (SELECT value FROM json_each(:ids))"""
+                WHERE report IN (SELECT value::bigint FROM jsonb_array_elements_text(%(ids)s::jsonb))"""
         for report, source in db.execute(sources, dict(ids=store.compact(sorted(ids)))):
             origins.setdefault(report, set()).add(source)
             ids.add(source)
@@ -234,7 +270,7 @@ def own_post(db,now,applicant,event,kind):
         return
     actor=applicant["member"]
     row=db.execute("""SELECT l.thread,e.peer_id FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
-        WHERE e.id=? AND e.member_id=? AND e.kind=? AND NOT l.inferred""",(event,actor,kind)).fetchone()
+        WHERE e.id=%s AND e.member_id=%s AND e.kind=%s AND l.inferred=0""",(event,actor,kind)).fetchone()
     if not row:
         return
     try:
@@ -244,7 +280,7 @@ def own_post(db,now,applicant,event,kind):
     params=dict(placed=placed,now=now,search=False,actor=actor,direct="dm:"+actor,
                 thread=row[0],direction="sent",author=actor,before=2**63-1,
                 exclude=0,after=0,wire=True,ids=store.compact([event]))
-    names={"owner":"Owner",**dict(db.execute("""SELECT id,name FROM org_members m WHERE id IN (?,?) AND active
+    names={"owner":"Owner",**dict(db.execute("""SELECT id,name FROM org_members m WHERE id IN (%s,%s) AND active=1
         AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""",(actor,row["peer_id"])))}
     item=next(_items(db,now,params,names,()),None)
     if not item or item["sender"]!=actor or item["kind"]!=kind:
@@ -275,7 +311,7 @@ def _adjacent_speech(db, row, candidates):
     # transcript order as _current_speech and gap as the private call client.
     pair = db.execute(f"""SELECT p.note,p.start_ms-s.end_ms,s.start_ms-p.end_ms
         FROM org_spoken s JOIN org_spoken p ON p.call=s.call
-        WHERE s.note=? AND (p.start_ms,p.note){op}(s.start_ms,s.note)
+        WHERE s.note=%s AND (p.start_ms,p.note){op}(s.start_ms,s.note)
         ORDER BY p.start_ms {order},p.note {order} LIMIT 1""", (row["id"],)).fetchone()
     if pair and 0 <= pair[1 if owner else 2] <= 900:
         other = candidates.get(pair[0])
@@ -317,12 +353,12 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     original = set()
     if question and org_peer_access.installed(db, "org_voice_followups"):
         original = {r[0] for r in db.execute(
-            "SELECT note FROM org_voice_followups WHERE message=?", (question["id"],))}
+            "SELECT note FROM org_voice_followups WHERE message=%s", (question["id"],))}
     calls = {key:(start,end,via) for key,start,end,via in db.execute("""
-        SELECT c.id,c.start,min(c.expires,coalesce(c.finished,c.expires)),c.channel FROM org_calls c
+        SELECT c.id,c.start,least(c.expires,coalesce(c.finished,c.expires)),c.channel FROM org_calls c
         JOIN org_voice_call_grants g ON g.call=c.id JOIN org_arrivals a ON a.id=g.applicant
-        WHERE c.actor=? AND a.member=c.actor AND a.sponsor='' AND a.state='placed'
-        AND c.start>=a.placed AND c.id IN (SELECT value FROM json_each(?))
+        WHERE c.actor=%s AND a.member=c.actor AND a.sponsor='' AND a.state='placed'
+        AND c.start>=a.placed AND c.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))
         AND ((c.channel='Studio call' AND c.room='') OR (c.channel='Meet' AND c.room!=''))""",
         (actor, store.compact(sorted({r["room_id"] for r in rows}))))}
     # Reconstruct the call at the time of the question, including when
@@ -453,7 +489,7 @@ def _earlier(db, now, params, names, question):
     text = question["text"]
     restricted = (org_episodes.scope(text) in ("current", "previous")
                   or org_conversation.reference_source(text) == "Studio call")
-    parent = db.execute("SELECT reply_to FROM org_events WHERE id=? AND kind='message'",
+    parent = db.execute("SELECT reply_to FROM org_events WHERE id=%s AND kind='message'",
                         (question["id"],)).fetchone()
     if not parent:
         return []
@@ -620,6 +656,11 @@ def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
                   author="", before=2**63-1, exclude=0, after=after, wire=True)
     if ids is not None:
         params["ids"]=store.compact(ids)
+    else:
+        # The signed caller already requests its visible lookahead. Each
+        # internal stream and source-check batch need not prefetch beyond it;
+        # continue paging past rejected sources until the same visible limit.
+        params["batch"]=max(1,min(20,limit))
     # Current inbox delivery can include an addressed private message whose
     # text must not be reopened as historical context. Include precisely the
     # existing eligible delivery, not arbitrary private historical text.
@@ -632,7 +673,7 @@ def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
         if mail["id"] in visible:
             continue
         key,sender,kind = mail["id"],mail["sender"],mail["kind"]
-        at, = db.execute("SELECT created_at FROM org_events WHERE id=?",(key,)).fetchone()
+        at, = db.execute("SELECT created_at FROM org_events WHERE id=%s",(key,)).fetchone()
         thread = ("group:"+str(mail["group_id"]) if kind=="group" else params["direct"]
                   if sender=="owner" else org_chat.pair(actor,sender))
         visible[key] = dict(id=key,at=at,kind=kind,thread=thread,sender=sender,

@@ -41,15 +41,14 @@ def _rooms(db, before):
         heads = """SELECT g.id,g.title,g.revision,coalesce(d.last,0) AS last,
                 coalesce(d.stamp,g.created_at) AS updated_at
             FROM org_chat_groups g LEFT JOIN org_discussion_rooms d ON d.thread='group:'||g.id"""
-    elif (db.execute("SELECT 1 FROM sqlite_master WHERE name='org_discussion_rooms'").fetchone()
-          and db.execute("SELECT 1 FROM pragma_index_list('org_chat_log') WHERE name='org_chat_history'").fetchone()):
+    elif db.table_exists("org_discussion_rooms"):
         # Trash, restore or an older correction can dirty one room until the
         # next writer repairs it. Read only that room's indexed original posts.
         heads = """SELECT g.id,g.title,g.revision,
                 CASE WHEN d.dirty=1 THEN coalesce((SELECT max(event_id) FROM org_chat_log
                     WHERE thread='group:'||g.id),0) ELSE coalesce(d.last,0) END AS last,
                 CASE WHEN d.dirty=1 THEN coalesce((SELECT max(e.created_at)
-                    FROM org_chat_log l CROSS JOIN org_events e ON e.id=l.event_id
+                    FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
                     WHERE l.thread='group:'||g.id),g.created_at)
                     ELSE coalesce(d.stamp,g.created_at) END AS updated_at
             FROM org_chat_groups g LEFT JOIN org_discussion_rooms d ON d.thread='group:'||g.id"""
@@ -69,17 +68,20 @@ def _rooms(db, before):
                   if org_peer_access.installed(db,"org_agent_channels") else "")
         where.append(f"""(SELECT a.action FROM org_group_actions a
             WHERE a.room=h.id AND (a.after_event=h.last{native})
-              AND a.action IN ('archived','restored') ORDER BY a.id DESC LIMIT 1) IS NOT 'archived'""")
+              AND a.action IN ('archived','restored') ORDER BY a.id DESC LIMIT 1) IS DISTINCT FROM 'archived'""")
     if org_chat_cleanup.installed(db):
         where.append("NOT EXISTS(SELECT 1 FROM org_closed_chats c WHERE c.id=h.id)")
     # Match org_chat.index including empty rooms and multiple posts in one second.
     if before:
-        where.append("(updated_at,last=0,coalesce(nullif(last,0),id)) < (?,?,?)")
+        where.append("(updated_at,last=0,coalesce(nullif(last,0),id)) < (%s,%s,%s)")
     query = "WITH heads AS (" + heads + ") SELECT id,title,updated_at,last FROM heads h"
     if where:
         query += " WHERE " + " AND ".join(where)
     query += " ORDER BY updated_at DESC,(last=0) DESC,coalesce(nullif(last,0),id) DESC"
-    rows = db.execute(query, before or ())
+    # The cursor's compact byte is a 0/1 integer; the SQL sort expression
+    # is native boolean. Keep the same ordered key and bind its exact type.
+    args=(before[0],bool(before[1]),before[2]) if before else ()
+    rows = db.execute(query, args)
     while batch := rows.fetchmany(_SIZE+1):
         rooms = {row["id"]:dict(row) for row in batch}
         org_group_sources.mask(db, rooms)
@@ -103,7 +105,7 @@ def page(db, *, before=None, search=""):
         key = room["updated_at"], last == 0, last or room["id"]
         channels.append(room)
     recent = [r[0] for r in db.execute("""SELECT m.id FROM org_members m
-        CROSS JOIN org_events e ON e.id=(
+        JOIN org_events e ON e.id=(
             SELECT max(l.event_id) FROM org_chat_log l WHERE l.thread='dm:'||m.id)
-        WHERE m.active ORDER BY e.created_at DESC,e.id DESC LIMIT ?""", (_SIZE,))]
+        WHERE m.active=1 ORDER BY e.created_at DESC,e.id DESC LIMIT %s""", (_SIZE,))]
     return dict(channels=channels, before=cursor, recent=recent)

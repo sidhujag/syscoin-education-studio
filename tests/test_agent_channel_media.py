@@ -5,11 +5,10 @@ from types import SimpleNamespace
 from unittest import TestCase
 from uuid import uuid4
 
-from studio import agent_arrival, cloud_media, cloud_understand, org_arrival_media, organization
+from studio import agent_arrival, cloud_media, org_arrival_media, organization
 from studio import org_meet_chat, org_store as store
 from tests import test_arrival_context as owner, test_arrival_media as uploads
-from tests.legacy_media_fixture import SCHEMA
-from tests import test_agent_mail_media as worker, media_storage_fixture as storage
+from tests import test_agent_mail_media as worker
 
 
 def post(f, room, text, *, parent=None, revision=1):
@@ -28,7 +27,7 @@ class Channel(TestCase):
         self.f = f = owner.Context()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        self.files = self.enterContext(uploads.Files())
+        self.files = self.enterContext(uploads.Files(lambda:f.p.path))
         self.room = f.owner("create_group", title="Build", members=[f.b,f.d])["group_id"]
         for actor in (f.bob,f.dan,f.ada):
             f.call(actor,"poll",dict(media_previews=True))
@@ -108,7 +107,7 @@ class Channel(TestCase):
         source = self.source(parent=second)
         f.call(f.bob,"poll",dict(source,preview=0))
         with f.p.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)",(first,f.p.now+5))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(first,f.p.now+5))
         self.stale(source)
         self.assertFalse(any(item.get("media") for item in f.call(f.bob,"poll",{})["messages"]))
 
@@ -126,29 +125,25 @@ class Channel(TestCase):
         self.assertNotIn(source["event"],[m["id"] for m in messages])
         self.assertEqual([m["id"] for m in messages],[new])
 
-    def test_unavailable_for_recording_or_blind_assignment(self):
+    def test_unavailable_for_blind_assignment_and_current_recheck(self):
         f = self.f
         source = self.source()
         with f.p.db() as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(f.b,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(f.b,))
         self.stale(source)
         with f.p.db() as db:
-            db.execute("DELETE FROM org_reading WHERE member_id=?",(f.b,))
-            db.execute(SCHEMA)
-            db.execute("""INSERT INTO org_clip_access(event,actor,attachment,model,route,expires)
-                VALUES(?,?,?,?,?,?)""",(source["event"],f.b,"clip","model",1,f.p.now+600))
-        self.stale(source)
-        self.assertNotIn("media",f.call(f.bob,"poll",{})["messages"][0])
+            db.execute("DELETE FROM org_reading WHERE member_id=%s",(f.b,))
+        fresh=f.request(f.bob,source["event"])
+        self.assertTrue(f.call(f.bob,"poll",dict(fresh,preview=0))["preview"])
 
     def test_hosted_unread_context_requires_tag_even_without_explicit_db(self):
         f = self.f
         public = self.share("For people.")
         tagged = self.share()
         legacy = f.owner("group_message",group_id=self.room,revision=1,body="Historical.")["event_id"]
-        path = storage.Files(f.p.path)
-        path.files = {e:SimpleNamespace(mime="image/png",preview=uploads.JPEG)
-                      for e in (public,tagged,legacy)}
-        posts = [dict(id=e,body="Current.") for e in path.files]
+        path = f.p.path
+        self.files.add(legacy,uploads.JPEG,mark=False)
+        posts = [dict(id=e,body="Current.") for e in (public,tagged,legacy)]
         def preview(actor,db=None):
             context = dict(messages=[],group_chats=[dict(posts=posts)],you=dict(id=actor))
             return [p.event for p in cloud_media.previews(path,context,db,now=f.p.now)]
@@ -156,7 +151,7 @@ class Channel(TestCase):
         self.assertEqual(preview(f.d),[legacy])
         with f.p.db() as db:
             self.assertEqual(preview(f.b,db),[tagged,legacy])
-            db.execute("INSERT INTO org_held_events VALUES(?,?)",(tagged,f.p.now+5))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(tagged,f.p.now+5))
             self.assertEqual(preview(f.b,db),[legacy])
 
 

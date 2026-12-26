@@ -15,7 +15,7 @@ from tests.test_agent_cooperation import charter, OBJECTIVE
 class VolunteerAllowance(TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.terms = dict(include_update=False, caps=(1, 1))
+        self.terms = dict(include_update=False, caps=(1, 1),workspace=seeded_roster.init(self))
         self.prepare()
         charter(self.root, create=True, **self.terms)
 
@@ -90,11 +90,5 @@ class VolunteerAllowance(TestCase):
 class PostgresVolunteerAllowance(VolunteerAllowance):
     def prepare(self):
         from studio.agent_cloud import Fleet
-        from studio.pg_workspace import Workspace
         from tests.pg_fixture import pg_pool
-
-        personal = self.enterContext(pg_pool())
-        shared = self.enterContext(pg_pool())
-        self.enterContext(seeded_roster.workspace())
-        self.terms.update(workspace=Workspace(shared, Path(__file__).resolve().parents[1] / "sources"),
-                          slots=Fleet(personal, os.urandom(32)))
+        self.terms.update(slots=Fleet(self.enterContext(pg_pool()), os.urandom(32)))

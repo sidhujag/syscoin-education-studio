@@ -59,18 +59,19 @@ class Calendar(TestCase):
         t.service.swarm.org_api_request.assert_not_called()
 
     def test_calendar_follow_uses_connector_health_only_for_current_invitations(self):
-        # Local workspace and real native read/projection; only the hosted
-        # snapshot boundary is synthetic here (covered by the PG integration).
+        # Real native synthetic connector receipt and projection, no provider.
         t,f=self.team,self.f
-        snapshot=f.publish([tags.event(self.tag)])
-        pg=t.service.pool.connection.return_value.__enter__.return_value
+        f.publish([tags.event(self.tag)])
+        t.service.calendar_checked(True)
         with t.db() as db:
             c=owner(t.service,db,t.now)
             read=tools(c)["invitations"]
             name=store.member(db,tags.ACTOR)["name"]
             checked=app_meet.changes(c)
             self.assertEqual(read.handler(c,{"member":name}).data["calendar"]["meet_connector"],"checked")
-            pg.execute.return_value.fetchone.return_value=(t.now,"checked",snapshot,"failed")
+        t.service.calendar_checked(False)
+        with t.db() as db:
+            c=owner(t.service,db,t.now)
             self.assertEqual(read.handler(c,{"member":name}).data["calendar"]["meet_connector"],"failed")
             failed=app_meet.changes(c)
             self.assertNotEqual(failed,checked)
@@ -83,7 +84,9 @@ class Calendar(TestCase):
             c=owner(t.service,db,t.now)
             self.assertIsNone(read.handler(c,{"member":name}).data["calendar"])
             empty=app_meet.changes(c)
-            pg.execute.return_value.fetchone.return_value=(t.now,"checked",snapshot,"checked")
+        t.service.calendar_checked(True)
+        with t.db() as db:
+            c=owner(t.service,db,t.now)
             self.assertEqual(app_meet.changes(c),empty)
         f.api.assert_not_called()
 
@@ -94,7 +97,7 @@ class Calendar(TestCase):
         f.publish([event])
         f.watch(event)
         first = f.messages()
-        with t.db() as db:
+        with t.db(write=True) as db:
             ctx = owner(t.service, db, t.now)
             change = tools(ctx)["attend"]
             args = dict(member=tags.ACTOR, reference=first["meet"]["reference"], intent="leave")

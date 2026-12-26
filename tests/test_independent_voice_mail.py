@@ -1,5 +1,4 @@
 """Signed private memory, an admitted Meet and a private Live call. No remote services."""
-from contextlib import nullcontext
 from dataclasses import replace
 from importlib.util import find_spec
 import asyncio
@@ -38,7 +37,7 @@ class VoiceMail(TestCase):
         s.swarm.org_deployment = s.config.deployment
         s.swarm.org_index = SimpleNamespace(query=lambda q:None)
         s.vault = SimpleNamespace(metadata=lambda:dict(configured=True,revision=1))
-        s.pool = SimpleNamespace(connection=lambda:nullcontext(SimpleNamespace(execute=lambda *args:[])))
+        s.pool = self.p.path.pool
         self.route = self.operator()
         self.sent, self.frames = [], []
 
@@ -77,8 +76,8 @@ class VoiceMail(TestCase):
     def join(self):
         v = self.visit = replace(attendance.event(self.actor, self.p.now), room=f"visit-{self.p.now}")
         with self.p.db() as db:
-            db.execute("""INSERT OR IGNORE INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(?,'email','agentmail',?,?,'test',?)""", (self.actor,self.actor,v.address,self.p.now))
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                VALUES(%s,'email','agentmail',%s,%s,'test',%s) ON CONFLICT DO NOTHING""", (self.actor,self.actor,v.address,self.p.now))
         voice.reserve(self.service, self.actor, v.ticket, room=v.room, expiry=v.end, invitation=v)
         cloud_meet._name(self.service, v)
         cloud_meet._bot(self.service, v.ticket, "test_bot")
@@ -164,7 +163,7 @@ class VoiceMail(TestCase):
         self.assertIn("answer_meet",self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"])
         self.assertNotIn("delivery",self.worker.c.requests("deliver")[-1])
         with self.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_meet_chat WHERE message=?",(private["id"],)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_meet_chat WHERE message=%s",(private["id"],)).fetchone())
         self.pump()
         self.assertEqual(len(self.frames),1)
         self.assertNotIn("Magnolia",str(self.frames))
@@ -242,7 +241,7 @@ class VoiceMail(TestCase):
             agent_messages.deliver(self.f.a,event,None,self.p.exchange,source=msg["source"],
                 attachment={"title":"Card","text":"No spoken display.","data":{"ready":True}})
         with self.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers WHERE message=?",(event,)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers WHERE message=%s",(event,)).fetchone())
         voice.end(self.service,ticket,departed=True)
         self.p.now+=960
         fresh=self.worker.ask("Show a new private status.")
@@ -304,7 +303,7 @@ class VoiceMail(TestCase):
         row = self.reply("I can reopen that in private Studio chat.")
         self.assert_recent("Magnolia")
         with self.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_meet_chat WHERE message=?",(row["id"],)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_meet_chat WHERE message=%s",(row["id"],)).fetchone())
         self.pump()
         self.pump()
         self.assertEqual(len(self.frames), 1)
@@ -432,7 +431,7 @@ class VoiceMail(TestCase):
         self.assertEqual(seed(self.service,self.visit.ticket,[calls.line(line)],now=self.p.now),1)
         with self.p.db() as db:
             return db.execute("""SELECT s.note FROM org_spoken s JOIN org_calls c ON c.id=s.call
-                WHERE c.ticket=?""",(self.visit.ticket,)).fetchone()[0]
+                WHERE c.ticket=%s""",(self.visit.ticket,)).fetchone()[0]
 
     def legacy_discussion(self):
         self.join()
@@ -554,7 +553,7 @@ class VoiceMail(TestCase):
     def test_signed_preview_and_its_reply_stay_off_meet_after_file_removal(self):
         from studio import agent_inference, org_arrival_media
         from tests import test_arrival_media as uploads
-        files = self.enterContext(uploads.Files())
+        files = self.enterContext(uploads.Files(lambda:self.p.path))
         self.enterContext(patch.dict(os.environ, DM_TEST_PROVIDER="synthetic-preview-provider"))
         route = "openai:gpt-6.3-astra"
         with self.f.a.store(write=True) as db:
@@ -661,7 +660,7 @@ class VoiceMail(TestCase):
         report=self.reply("Magnolia is the target tomorrow.")
         self.assertIn("Magnolia",str(self.worker.packet()))
         with self.p.db() as db:
-            found={r[0] for r in db.execute("SELECT source FROM org_meet_context_sources WHERE report=?",(report["id"],))}
+            found={r[0] for r in db.execute("SELECT source FROM org_meet_context_sources WHERE report=%s",(report["id"],))}
             self.assertIn(intermediate["id"],found)
             self.assertNotIn(source,found)
         return source
@@ -715,7 +714,7 @@ class VoiceMail(TestCase):
         report=self.reply("Magnolia is still the target.")
         self.assertIn("Magnolia",str(self.worker.packet()))
         with self.p.db() as db:
-            self.assertTrue(db.execute("SELECT 1 FROM org_meet_context_sources WHERE report=? AND source=?",
+            self.assertTrue(db.execute("SELECT 1 FROM org_meet_context_sources WHERE report=%s AND source=%s",
                                       (report["id"],source)).fetchone())
         claim=self.guide._claim
         def bind():
@@ -761,7 +760,7 @@ class VoiceMail(TestCase):
         self.pump()
         response = self.reply("Magnolia is the compiler target.")
         with self.p.db() as db:
-            self.assertTrue(db.execute("SELECT 1 FROM org_arrival_references WHERE report=? AND message=?",
+            self.assertTrue(db.execute("SELECT 1 FROM org_arrival_references WHERE report=%s AND message=%s",
                                        (response["id"],source)).fetchone())
         self.mark_private_media(source)
         self.pump()
@@ -794,4 +793,4 @@ class VoiceMail(TestCase):
         self.assertNotIn(speech,str((self.frames,self.chat(),self.p.sent)))
         with self.p.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
-            self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body=?",(speech,)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body=%s",(speech,)).fetchone())

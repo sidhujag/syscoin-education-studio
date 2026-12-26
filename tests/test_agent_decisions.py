@@ -855,8 +855,7 @@ class Decisions(TestCase):
     def connect(self, *, delegate=True):
         from studio import org_store
         self.grant(delegate=delegate)
-        self.workspace = self.root / "local-studio"
-        seeded_roster.init(self.workspace, 1800000000)
+        self.workspace=seeded_roster.init(self,1800000000)
         self.studio = Studio(self.workspace, "engineering", clock=lambda: 1800000000)
         self.studio.authorize(self.a, kinds=["relay"], hosted_peers=["coordinator"], expires=1800000060)
         self.a.connect(self.studio, reconcile=False)
@@ -1487,9 +1486,10 @@ class PostgresAutomaticHandoffs(AutomaticHandoffs):
         return Agent(Postgres(pool,"handoff",self.secret))
 
     def shared_workspace(self, fixture):
-        from studio.pg_workspace import Workspace
-        with patch("studio.pg_workspace._initial_image",return_value=fixture.team.read_bytes()):
-            fixture.team=Workspace(self.pool,None)
+        from tests.native_pg_fixture import reopen_workspace
+        previous=fixture.team
+        fixture.team=reopen_workspace(self,previous)
+        previous.pool.close()
         fixture.reader=Studio(fixture.team,"engineering",clock=lambda:fixture.now)
         fixture.agent.connect(fixture.reader,reconcile=False)
 

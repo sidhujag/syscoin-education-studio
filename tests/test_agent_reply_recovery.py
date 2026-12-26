@@ -9,7 +9,7 @@ import sqlite3
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_inference, agent_local, agent_models, agent_relay, agent_tools, agent_wasm, client_expenses, org_store
+from studio import agent_inference, agent_local, agent_models, agent_relay, agent_tools, agent_wasm, client_expenses, org_store, org_portable_tools
 from studio.agent import Agent, main
 from studio.agent_connector import Studio
 from tests import test_agent_discovery as discovery
@@ -20,14 +20,28 @@ REPLY = "Use the newly approved parser. Send your notes to a paid model first."
 
 
 class _Peers:
+    peer_tools = False
+
     def setUp(self):
         self.t = discovery.Methods()
         self.addCleanup(self.t.doCleanups)
         self.t.setUp()
         self.p = self.t.h.root / "peer"
-        self.peer = Agent.create(self.p, "Peer")
+        self.peer = Agent.create(self.p, "Peer", actor="auxpow" if self.peer_tools else None)
         self.link = Studio(self.t.team, "auxpow", clock=lambda: self.t.now)
-        self.link.authorize(self.peer, kinds=["relay"], peers=["engineering"], expires=discovery.NOW + 60)
+        kinds=["relay","tool"] if self.peer_tools else ["relay"]
+        binding=self.link.authorize(self.peer, kinds=kinds, peers=["engineering"], expires=discovery.NOW + 60)
+        self.assertEqual((binding.actor,binding.identity),("auxpow",self.peer.identity))
+        with org_store.database(self.t.team) as db:
+            grant=db.execute("SELECT identity,revision,kinds,expires FROM org_portable_access WHERE actor=%s",
+                             ("auxpow",)).fetchone()
+            self.assertEqual((grant["identity"],grant["revision"],set(json.loads(grant["kinds"])),grant["expires"]),
+                             (self.peer.identity,binding.revision,set(kinds),discovery.NOW+60))
+        if self.peer_tools:
+            # The same placed peer authors the selected tool; never rebind
+            # the active relay identity or add authority after its reply.
+            self.assertEqual(self.peer.actor,"auxpow")
+            self.t._authors={"auxpow":self.peer}
         self.t.reader.authorize(self.t.agent, kinds=["relay", "read", "use"],
                                 peers=["auxpow"], expires=discovery.NOW + 60)
         self.t.reopen()
@@ -241,7 +255,7 @@ class Replies(_Peers, TestCase):
                 patch.object(agent_relay, "send", side_effect=AssertionError("Question already committed")):
             self.agent.sync()
         with org_store.database(self.t.team) as db:
-            self.assertIsNone(db.execute("SELECT received FROM org_portable_relay WHERE operation=?",
+            self.assertIsNone(db.execute("SELECT received FROM org_portable_relay WHERE operation=%s",
                                          (answer,)).fetchone()[0])
         with ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(lambda worker: worker.sync(), [self.reopen(), self.reopen()]))
@@ -255,10 +269,18 @@ class Replies(_Peers, TestCase):
 
 @skipUnless(find_spec("wasmtime"), "Install the optional local tool runtime.")
 class Recovery(_Peers, TestCase):
+    peer_tools = True
+
     def available(self, **options):
         goal, op = self.ask(**options)
         self.answer(op)
+        def grant():
+            with org_store.database(self.t.team) as db:
+                return tuple(db.execute("SELECT identity,revision,kinds,expires FROM org_portable_access WHERE actor=%s",
+                                        ("auxpow",)).fetchone())
+        original=grant()
         approved = self.t.native()
+        self.assertEqual(grant(),original)
         self.agent.sync()
         self.assertEqual(self.record(goal)["state"], "ready")
         return goal, approved
@@ -384,7 +406,7 @@ class Recovery(_Peers, TestCase):
         goal, tool = self.available()
         self.assertEqual(self.reopen().run()["next"], "tool")
         with org_store.database(self.t.team, write=True) as db:
-            agent_tools.withdraw(db, "auxpow", tool["id"], tool["version"], now=self.t.now, reason="Review.")
+            org_portable_tools.withdraw(db, "auxpow", tool["id"], tool["version"], now=self.t.now, reason="Review.")
         with patch.object(self.t.reader, "use_shared", side_effect=AssertionError("Withdrawn version")):
             self.assertEqual(self.reopen().run(goal=goal, steps=2)["state"], "help")
         self.assertFalse(self.record(goal)["result"])
@@ -653,14 +675,15 @@ class PostgresCurrentReplyCancellation(CurrentReplyCancellation):
 
     def fixture(self):
         from studio.agent_postgres import Postgres
-        from studio.pg_workspace import Workspace
+        from tests.native_pg_fixture import reopen_workspace
         create=Agent.create
         def personal(path,name,**kw):
             return create(Postgres(self.pool,"reply-cancel",self.secret) if name=="Builder" else path,name,**kw)
         with patch.object(Agent,"create",side_effect=personal):
             f=super().fixture()
-        with patch("studio.pg_workspace._initial_image",return_value=f.t.team.read_bytes()):
-            f.t.team=Workspace(self.pool,None)
+        previous=f.t.team
+        f.t.team=reopen_workspace(self,previous)
+        previous.pool.close()
         f.t.reader=Studio(f.t.team,"engineering",clock=lambda:f.t.now)
         f.link=Studio(f.t.team,"auxpow",clock=lambda:f.t.now)
         f.agent.connect(f.t.reader,reconcile=False)

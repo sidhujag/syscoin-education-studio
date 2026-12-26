@@ -1,9 +1,7 @@
 """A lost Meet opening needs both a trusted charge receipt and an expired ticket."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-import os
-from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_cloud, agent_inference as ai, agent_live as live, client_expenses, client_live
@@ -224,18 +222,3 @@ class Recovery(TestCase):
         with self.cold.store() as db:
             self.assertEqual(live._row(db,self.original["ticket"])["state"],"expired")
             self.assertEqual(live._row(db,current.ticket)["state"],"ended")
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresHistoryPolling(TestCase):
-    def test_cold_poll_seeks_recoverable_tickets_not_retained_history(self):
-        from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
-        class FixturePool:
-            db=SimpleNamespace(close=lambda:None)
-            connection=pool.connection
-        test=Recovery("test_cold_poll_seeks_recoverable_tickets_not_retained_history")
-        self.addCleanup(test.doCleanups)
-        with patch("tests.test_agent_hiring._Pool",return_value=FixturePool()):
-            test.setUp()
-        test.test_cold_poll_seeks_recoverable_tickets_not_retained_history()

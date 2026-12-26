@@ -3,6 +3,7 @@ from itertools import islice
 import os
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
+from tests.native_pg_metrics import measure_reads,index_exists,advance_fixture_identity
 
 from studio import org_peer_access, org_peer_tasks, org_peers, org_people_view, org_worklog, org_store
 from tests import test_org_people_view as people
@@ -28,7 +29,7 @@ class Pages(TestCase):
         with self.t.p.db() as db:
             self.fill(db, 110)
             db.execute("""INSERT INTO org_projects(proposer_id,manager_id,lead_id,title,body,status,
-                created_at,updated_at) VALUES(?,'coordinator',?,'Legacy','Check the output.','active',?,?)""",
+                created_at,updated_at) VALUES(%s,'coordinator',%s,'Legacy','Check the output.','active',%s,%s)""",
                 (self.author, self.f.worker, NOW, NOW))
             full = org_worklog.View(db, NOW, "owner")
             self.assertEqual(len(full.board.records), 112)
@@ -99,32 +100,21 @@ class Pages(TestCase):
         proof("open", NOW+30)
 
     def test_public_task_links_skip_prejoin_archive(self):
-        self._public_task_links(postgres=False)
+        self._public_task_links()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable PostgreSQL")
-    def test_public_task_links_skip_prejoin_archive_postgres(self):
-        self._public_task_links(postgres=True)
 
-    def _public_task_links(self, *, postgres):
+    def _public_task_links(self):
         from studio import org_task_threads as threads
         f,p=self.f,self.t.p
-        if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
-                p.path=p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
 
         def read(actor):
             with org_store.database(p.path) as db:
-                db.execute("PRAGMA query_only=ON")
-                work=[]
-                db.set_progress_handler(lambda:work.append(1) or 0,100)
-                try:
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                with measure_reads() as work:
                     data=org_people_view.overview(db,NOW,actor)
-                finally:
-                    db.set_progress_handler(None,0)
-                return data,len(work),db.execute("PRAGMA schema_version").fetchone()[0]
+                self.assertFalse(any(q.lstrip().upper().startswith(("CREATE ","ALTER ","DROP ","INSERT ","UPDATE ","DELETE "))
+                                     for q in work.statements))
+                return data,work.blocks,None
 
         def links(data):
             card,=data["tasks"]
@@ -145,20 +135,21 @@ class Pages(TestCase):
         with p.db() as db:
             count=12000
             base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
-            sample=dict(db.execute("SELECT * FROM org_events WHERE id=?",(f.item,)).fetchone())
-            source=dict(db.execute("SELECT * FROM org_task_threads WHERE task=? AND event=?",(f.key,f.item)).fetchone())
+            sample=dict(db.execute("SELECT * FROM org_events WHERE id=%s",(f.item,)).fetchone())
+            source=dict(db.execute("SELECT * FROM org_task_threads WHERE task=%s AND event=%s",(f.key,f.item)).fetchone())
             keys=range(base+1,base+count+1)
-            db.executemany("INSERT INTO org_events("+",".join(sample)+") VALUES("+",".join(":"+k for k in sample)+")",
+            db.executemany("INSERT INTO org_events("+",".join(sample)+") VALUES("+",".join("%("+k+")s" for k in sample)+")",
                            (dict(sample,id=key) for key in keys))
-            db.executemany("INSERT INTO org_chat_log(event_id,thread,inferred) VALUES(?,?,0)",((key,f.thread) for key in keys))
-            db.executemany("INSERT INTO org_task_threads("+",".join(source)+") VALUES("+",".join(":"+k for k in source)+")",
+            db.executemany("INSERT INTO org_chat_log(event_id,thread,inferred) VALUES(%s,%s,0)",((key,f.thread) for key in keys))
+            db.executemany("INSERT INTO org_task_threads("+",".join(source)+") VALUES("+",".join("%("+k+")s" for k in source)+")",
                            (dict(source,event=key) for key in keys))
+            advance_fixture_identity(db,"org_events")
             fresh=people.add(db,f.g,"Fresh Person")
             self.assertEqual(people.add(db,f.g,"Mixed Person"),mixed)
         for analyze in (False,True):
             if analyze:
                 with p.db() as db:
-                    db.execute("ANALYZE")
+                    db.execute("ANALYZE org_events,org_chat_log,org_task_threads")
             empty,work,_=read(fresh)
             self.assertEqual(links(empty),[])
             self.assertLessEqual(work,small+300)
@@ -173,7 +164,7 @@ class Pages(TestCase):
             link(db,visible)
             hidden=people.post(db,f.g,"Held current post.")
             link(db,hidden)
-            db.execute("INSERT INTO org_held_events VALUES(?,?)",(hidden,NOW+10))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(hidden,NOW+10))
             held_child=people.post(db,f.g,"New child of held root.",parent=hidden)
             link(db,held_child)
         self.assertEqual(links(read(fresh)[0]),[dict(thread=f.thread,id=visible)])
@@ -184,36 +175,18 @@ class Pages(TestCase):
             threads.unbind(db,NOW,"owner",f.key,f.thread,visible)
         self.assertEqual(links(read(fresh)[0]),[])
         self.assertEqual(links(read(mixed)[0]),links(initial))
-        # Old read-only snapshots without the optional discussion index
-        # keep the same current floor and original parent/hold checks.
+        # The current workspace already installed its discussion projection.
+        # Repeated reads must preserve the same access floor and no read DDL.
         expected=[read(actor)[0] for actor in (fresh,mixed)]
-        with p.db() as db:
-            for name, in db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'org_discussion_*'").fetchall():
-                db.execute("DROP TRIGGER "+name)
-            db.execute("DROP TABLE org_discussion_posts")
-            db.execute("DROP TABLE org_discussion_rooms")
-        with org_store.database(p.path) as db:
-            schema=db.execute("PRAGMA schema_version").fetchone()[0]
         for actor,data in zip((fresh,mixed),expected):
-            actual,_,after=read(actor)
-            self.assertEqual(actual,data)
-            self.assertEqual(after,schema)
+            self.assertEqual(read(actor)[0],data)
 
     def test_older_work_cursor_skips_younger_outputs(self):
-        self._cursor_archive(postgres=False)
+        self._cursor_archive()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable PostgreSQL")
-    def test_older_work_cursor_skips_younger_outputs_postgres(self):
-        self._cursor_archive(postgres=True)
 
-    def _cursor_archive(self, *, postgres):
+    def _cursor_archive(self):
         p = self.t.p
-        if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
-                p.path = p.service.swarm.db_path = pg_workspace.Workspace(pool,None)
         output = self.t.post(self.t.dan,recipe(self.t.key))
         with p.db() as db:
             self.fill(db,90)
@@ -222,42 +195,42 @@ class Pages(TestCase):
         self.assertTrue(owner_before and public_before)
         def sample():
             with org_store.database(p.path) as db:
-                db.execute("PRAGMA query_only=ON")
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 scope=org_peer_access.Scope(db,NOW,"owner",owner=True)
                 results=[]
                 for public,cursor,limit in ((False,org_worklog._cursor(owner_before),34),
                     (True,tuple(map(int,public_before.split(":"))),82)):
-                    work=[]
-                    db.set_progress_handler(lambda:work.append(1) or 0,100)
-                    try:
+                    with measure_reads() as work:
                         candidates=list(islice(org_worklog._candidates(scope,cursor,public=public),limit))
-                    finally:
-                        db.set_progress_handler(None,0)
-                    results.append((candidates,len(work)))
+                    results.append((candidates,work.blocks))
                 owner=org_worklog.View(db,NOW,"owner").page(before=owner_before)
                 public=org_people_view.overview(db,NOW,self.f.sam,before=public_before)
                 return results,(owner["items"],owner["before"],public["tasks"],public.get("before"))
         original=sample()[1]
         count=6000
         with p.db() as db:
-            root=db.execute("SELECT * FROM org_peer_entries WHERE id=?",(self.t.key,)).fetchone()
+            root=db.execute("SELECT * FROM org_peer_entries WHERE id=%s",(self.t.key,)).fetchone()
             first=db.execute("SELECT max(id) FROM org_peer_entries").fetchone()[0]
             # These ordinary current/closed roots are all too young for the
             # saved cursor, regardless of whether they later receive outputs.
             db.executemany("""INSERT INTO org_peer_entries(id,goal,actor,seat,name,created,kind,target,
-                audience,circle,details,state,reason,changed) VALUES(?,?,?,?,?,?,'opportunity',0,?,?,?,?,'',?)""",
+                audience,circle,details,state,reason,changed,title_key) VALUES(%s,%s,%s,%s,%s,%s,'opportunity',0,%s,%s,%s,%s,'',%s,%s)""",
                 ((first+i+1,root["goal"],root["actor"],root["seat"],root["name"],NOW+10,
-                  root["audience"],root["circle"],root["details"],"closed" if i%2 else "open",NOW+10)
+                  root["audience"],root["circle"],root["details"],"closed" if i%2 else "open",NOW+10,root["title_key"])
                  for i in range(count)))
+            advance_fixture_identity(db,"org_peer_entries")
+            db.execute("ANALYZE org_peer_entries")
         before,rows=sample()
         self.assertEqual(rows,original)
         with p.db() as db:
-            source=db.execute("SELECT * FROM org_peer_entries WHERE id=?",(output,)).fetchone()
+            source=db.execute("SELECT * FROM org_peer_entries WHERE id=%s",(output,)).fetchone()
             db.executemany("""INSERT INTO org_peer_entries(id,goal,actor,seat,name,created,kind,target,
-                audience,circle,details,state,reason,changed) VALUES(?,?,?,?,?,?,'contribution',?,?,?,?, 'active','',?)""",
+                audience,circle,details,state,reason,changed) VALUES(%s,%s,%s,%s,%s,%s,'contribution',%s,%s,%s,%s, 'active','',%s)""",
                 ((first+count+i+1,source["goal"],source["actor"],source["seat"],source["name"],NOW+10,
                   first+i+1,source["audience"],source["circle"],source["details"],NOW+10)
                  for i in range(count)))
+            advance_fixture_identity(db,"org_peer_entries")
+            db.execute("ANALYZE org_peer_entries")
         after,rows=sample()
         self.assertEqual(rows,original)
         for (keys,small),(current,large) in zip(before,after):
@@ -271,18 +244,18 @@ class Pages(TestCase):
         self.assertEqual(rows,original)
         self.assertEqual([r[0] for r in legacy],[r[0] for r in after])
         with org_store.database(p.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_references'").fetchone())
+            self.assertFalse(index_exists(db,"org_peer_references"))
         with p.db() as db:
             org_peers.install(db)
         self.assertEqual(sample()[1],original)
 
-    def test_previous_schema_stale_author_and_closed_history(self):
+    def test_current_stale_author_and_closed_history(self):
         self.t.bob.close(self.t.key, grant=self.t.bob.sync()["grant"], operation="retire")
         with self.t.p.db() as db:
-            db.execute("ALTER TABLE org_peer_task_events RENAME TO old_task_events")
             self.fill(db, 100)
             other, = self.fill(db, 1, self.f.worker)
-            db.execute("UPDATE org_members SET role='New seat' WHERE id=?", (self.author,))
+            self.assertFalse(db.execute("SELECT 1 FROM org_peer_task_events WHERE target=%s",(other,)).fetchone())
+            db.execute("UPDATE org_members SET role='New seat' WHERE id=%s", (self.author,))
             owner = org_worklog.View(db, NOW, "owner").page()["items"]
             self.assertEqual({r["key"] for r in owner}, {self.f.key, f"peer:{other}"})
             public = org_people_view.overview(db, NOW, self.f.sam)

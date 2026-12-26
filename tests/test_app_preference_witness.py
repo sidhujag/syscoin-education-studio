@@ -1,20 +1,16 @@
 """Metadata-only personal preference decisions after same-scope grant reissue."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 from studio import org_apps
 from tests import test_studio_apps as fixture
 
 
-class Local(TestCase):
-    postgres = False
+class Native(TestCase):
 
     def setUp(self):
         f = fixture.Apps()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        if self.postgres:
-            f.p._large_chart_backend()
         self.p, self.client, self.entry, self.key, self.room = f.p, f.client, f.entry, f.key, f.room
         self.api, self.install = f.api, f.install
         self.transport, self.discovery = f.transport, f.discovery
@@ -221,8 +217,3 @@ class Local(TestCase):
             self.assertIsNone(cursor)
         self.transport.assert_not_called()
         self.discovery.assert_not_called()
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-class Postgres(Local):
-    postgres = True

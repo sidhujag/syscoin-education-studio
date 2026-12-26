@@ -1772,14 +1772,26 @@ class Mailbox(TestCase):
 @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
 class PostgresSent(TestCase):
     def setUp(self):
-        from types import SimpleNamespace
-        from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
-        class FixturePool:
-            db=SimpleNamespace(close=lambda:None)
-            connection=pool.connection
-        self.enterContext(patch("tests.test_agent_hiring._Pool",return_value=FixturePool()))
+        from studio.agent import Agent
+        from studio.pg_store import Pool
+        from tests.test_agent_hiring import PARENT
         Mailbox.setUp(self)
+        # The common fixture now already uses a real sealed PostgreSQL slot.
+        # This second suite exercises a cold pool on the same encrypted
+        # schema and original operator key, not a fake Pool shim.
+        hiring=self.f.f
+        previous=hiring.personal
+        with previous.connection() as pg:
+            schema,=pg.execute("SELECT current_schema()").fetchone()
+        fresh=Pool(previous.fixture_dsn,schema=schema)
+        fresh.fixture_dsn=previous.fixture_dsn
+        self.addCleanup(fresh.close)
+        identity=self.agent.identity
+        hiring.personal=fresh
+        hiring.fleet=agent_cloud.Fleet(fresh,hiring.key)
+        self.agent=self.f.agent=hiring.agent=Agent(hiring.fleet.slot(PARENT))
+        self.assertEqual(self.agent.identity,identity)
+        previous.close()
 
     provider=Mailbox.provider
     configure=Mailbox.configure

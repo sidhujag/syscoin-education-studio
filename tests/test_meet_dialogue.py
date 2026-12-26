@@ -79,7 +79,7 @@ class SignedMeetDialogue(TestCase):
             key=self.v.worker.ask("Private note "+str(i))
             # Previously consumed typed records; no model calls just to seed history.
             with self.p.db() as db:
-                db.execute("UPDATE org_events SET unread=0 WHERE id=?",(key,))
+                db.execute("UPDATE org_events SET unread=0 WHERE id=%s",(key,))
         packet=self.ask()
         self.assertIn(QUESTION,str(packet))
         self.no_speech()

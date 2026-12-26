@@ -1,7 +1,6 @@
 """A private lesson can depend on both a live DM and an explicit history lookup."""
 import json
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_inference, agent_store
@@ -330,22 +329,3 @@ class LivePointers(MixedMemory):
 
     def test_live_never_projects_away_context_to_accept_a_search_pointer(self):
         self.check_call(direct=False)
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL.")
-class PostgresPointerUpgrade(MixedMemory):
-    def setUp(self):
-        from types import SimpleNamespace
-        from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
-        class FixturePool:
-            db=SimpleNamespace(close=lambda:None)
-            connection=pool.connection
-        self.enterContext(patch("tests.test_agent_worker_mail._Pool",return_value=FixturePool()))
-        Pointers.setUp(self)
-
-    test_old_source_only_pointer_and_pending_hint_survive_literal_refresh=Pointers.test_old_source_only_pointer_and_pending_hint_survive_literal_refresh
-    test_legacy_pending_pointer_recovers_original_signed_receipt_only=Pointers.test_legacy_pending_pointer_recovers_original_signed_receipt_only
-    test_old_learned_source_labels_remain_exact_not_lexical_aliases=Pointers.test_old_learned_source_labels_remain_exact_not_lexical_aliases
-
-    test_discarding_signed_owner_source_erases_its_learned_local_lesson=Pointers.test_discarding_signed_owner_source_erases_its_learned_local_lesson

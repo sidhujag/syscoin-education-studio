@@ -8,7 +8,7 @@ from studio import agent_resources, org_arrivals, org_arrival_mail, org_email_in
 from studio.agent import Agent
 from tests import test_agent_hiring as fixture
 from tests.test_agent_arrival import PROFILE
-from tests.independent_fixtures import _Pool
+from tests.native_pg_fixture import native_pool
 
 
 class Host(TestCase):
@@ -33,8 +33,7 @@ class Host(TestCase):
         self.client = agent_resources.Client(f.agent, send)
 
     def second_host(self, *, allow=True):
-        pool = _Pool()
-        self.addCleanup(pool.db.close)
+        pool = native_pool(self)
         self.fleet = agent_cloud.Fleet(pool, token_bytes(32))
         self.provider = Agent.create(self.fleet.slot("provider"), "Nova Vale")
         with self.f.db() as db:

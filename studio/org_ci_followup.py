@@ -5,7 +5,7 @@ from . import cloud_github, cloud_pull, org_grants, org_store as store
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_ci_followups'").fetchone()
+    return db.table_exists("org_ci_followups")
 
 
 def _proof(db,job,now,*,parked=False):
@@ -47,7 +47,7 @@ def _fresh(db,row,now):
 
 def linked(db,proposal):
     if installed(db):
-        return db.execute("SELECT * FROM org_ci_followups WHERE proposal=?",(proposal,)).fetchone()
+        return db.execute("SELECT * FROM org_ci_followups WHERE proposal=%s",(proposal,)).fetchone()
 
 
 def current(db,proposal,now):
@@ -73,7 +73,7 @@ def receipt(db,job,now):
         JOIN org_drafts d ON d.job=f.job
         LEFT JOIN org_patch_proposals p ON p.id=f.proposal
         LEFT JOIN org_coding j ON j.id=(SELECT max(id) FROM org_coding WHERE case_id=p.case_id)
-        WHERE f.job=? AND f.proof!=''""",(job,)).fetchone()
+        WHERE f.job=%s AND f.proof!=''""",(job,)).fetchone()
     if row:
         if row["case_id"]:
             if row["draft"]=="prior":

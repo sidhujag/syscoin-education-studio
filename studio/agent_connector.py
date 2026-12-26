@@ -12,9 +12,9 @@ import re
 import time
 from uuid import uuid4
 
-from . import agent_tools, org_expenses
+from . import org_portable_tools as agent_tools, org_expenses
 from .client_connector import Unavailable, WorkspaceOffline, operation_key
-from .agent_store import database, digest, encode, identifier, text
+from .agent_store import digest, encode, identifier, text
 
 
 _KINDS = {"memory", "result", "tool", "read", "use", "publication", "relay", "review", "tool_signoff"}
@@ -24,23 +24,23 @@ _SCHEMA = (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS org_portable_access (
         actor TEXT PRIMARY KEY REFERENCES org_members(id), identity TEXT UNIQUE NOT NULL,
-        revision INTEGER NOT NULL, kinds TEXT NOT NULL, expires INTEGER NOT NULL)""",
+        revision BIGINT NOT NULL, kinds TEXT NOT NULL, expires BIGINT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS org_portable_operations (
         operation TEXT PRIMARY KEY, actor TEXT NOT NULL REFERENCES org_members(id), identity TEXT NOT NULL,
-        kind TEXT NOT NULL, digest TEXT NOT NULL, revision INTEGER NOT NULL, objective TEXT NOT NULL,
-        state TEXT NOT NULL, material TEXT NOT NULL, receipt TEXT NOT NULL, created INTEGER NOT NULL)"""
+        kind TEXT NOT NULL, digest TEXT NOT NULL, revision BIGINT NOT NULL, objective TEXT NOT NULL,
+        state TEXT NOT NULL, material TEXT NOT NULL, receipt TEXT NOT NULL, created BIGINT NOT NULL, ordinal BIGINT GENERATED ALWAYS AS IDENTITY UNIQUE NOT NULL)"""
 )
 
 
 def install(db):
     for statement in _SCHEMA:
         db.execute(statement)
-    db.execute("INSERT OR IGNORE INTO org_portable_space VALUES(1,?)", (uuid4().hex,))
+    db.execute("INSERT INTO org_portable_space VALUES(1,%s) ON CONFLICT(singleton) DO NOTHING", (uuid4().hex,))
     return db.execute("SELECT id FROM org_portable_space").fetchone()[0]
 
 
 def _present(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_portable_access'").fetchone()
+    return db.table_exists("org_portable_access")
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +63,7 @@ class Binding:
 
 def _live(db, actor, identity, now):
     return db.execute("""SELECT a.* FROM org_portable_access a JOIN org_members m ON m.id=a.actor
-        WHERE a.actor=? AND a.identity=? AND a.expires>? AND m.active=1 AND NOT EXISTS(
+        WHERE a.actor=%s AND a.identity=%s AND a.expires>%s AND m.active=1 AND NOT EXISTS(
             SELECT 1 FROM org_reading r WHERE r.member_id=m.id)""", (actor, identity, now)).fetchone()
 
 
@@ -88,13 +88,10 @@ def _hosted_database(workspace, write):
 
 
 def workspace_database(workspace, *, write=False):
-    """Use an existing store only, including across disconnects and mount changes."""
-    if hasattr(workspace, "org_database"):
-        return _hosted_database(workspace, write)
-    from pathlib import Path
-    if not Path(workspace).is_file():
-        raise WorkspaceOffline("The Studio workspace is offline. Reconnect to the original workspace.")
-    return database(workspace, write=write)
+    """Use the authorized shared workspace, including across reconnects."""
+    if not hasattr(workspace, "org_database"):
+        raise WorkspaceOffline("Reconnect to the original Studio workspace.")
+    return _hosted_database(workspace, write)
 
 
 class Studio:
@@ -115,16 +112,15 @@ class Studio:
         if (not kinds or not set(kinds) <= _KINDS or type(expires) is not int or expires <= self._now()):
             raise ValueError("Specify the allowed operations and an expiration time.")
         with self._db(write=True) as db:
-            install(db)
-            prior = db.execute("SELECT * FROM org_portable_access WHERE actor=?", (self.actor,)).fetchone()
+            prior = db.execute("SELECT * FROM org_portable_access WHERE actor=%s", (self.actor,)).fetchone()
             revision = 1
             if prior:
                 if prior["identity"] != agent.identity and prior["expires"] > self._now():
                     raise Unavailable("Revoke the earlier association before switching agents.")
                 revision = prior["revision"] + 1
-            if not db.execute("SELECT 1 FROM org_members WHERE id=? AND active=1", (self.actor,)).fetchone():
+            if not db.execute("SELECT 1 FROM org_members WHERE id=%s AND active=1", (self.actor,)).fetchone():
                 raise Unavailable("Choose an active Studio member.")
-            db.execute("""INSERT INTO org_portable_access VALUES(?,?,?,?,?)
+            db.execute("""INSERT INTO org_portable_access VALUES(%s,%s,%s,%s,%s)
                 ON CONFLICT(actor) DO UPDATE SET identity=excluded.identity, revision=excluded.revision,
                 kinds=excluded.kinds, expires=excluded.expires""",
                 (self.actor, agent.identity, revision, encode(kinds), expires))
@@ -137,13 +133,13 @@ class Studio:
             if not _present(db):
                 return False
             return bool(db.execute("""UPDATE org_portable_access SET revision=revision+1,expires=0,kinds='[]'
-                WHERE actor=? AND identity=? AND expires>0""", (self.actor, agent.identity)).rowcount)
+                WHERE actor=%s AND identity=%s AND expires>0""", (self.actor, agent.identity)).rowcount)
 
     def bump(self, agent):
         """Invalidate offline selections after a change to scope or destination."""
         with self._db(write=True) as db:
             self._check(db, agent.identity)
-            db.execute("UPDATE org_portable_access SET revision=revision+1 WHERE actor=?", (self.actor,))
+            db.execute("UPDATE org_portable_access SET revision=revision+1 WHERE actor=%s", (self.actor,))
             return self._check(db, agent.identity)
 
     def _check(self, db, identity, *kinds, expected=None):
@@ -199,7 +195,7 @@ class Studio:
         for op, checksum, kind in ((operation, question, "question"), (final, reply, "reply")):
             row = db.execute("""SELECT x.*,e.title,e.body FROM org_portable_relay x JOIN org_events e
                 ON e.id=x.event AND e.member_id=x.sender AND e.peer_id=x.recipient AND e.kind='handoff'
-                WHERE x.operation=? AND x.kind=? AND x.checksum=?""", (op, kind, checksum)).fetchone()
+                WHERE x.operation=%s AND x.kind=%s AND x.checksum=%s""", (op, kind, checksum)).fetchone()
             if (not row or _content(row["sender"], row["recipient"], kind, row["parent"],
                                     row["title"], row["body"]) != checksum):
                 raise Unavailable("The original peer reply is no longer available.")
@@ -218,7 +214,7 @@ class Studio:
         from . import org_agent_relay
         with self._db() as db:
             self._check(db, binding.identity, "relay", expected=binding)
-            return {peer: (target, db.execute("SELECT role FROM org_members WHERE id=?", (peer,)).fetchone()[0])
+            return {peer: (target, db.execute("SELECT role FROM org_members WHERE id=%s", (peer,)).fetchone()[0])
                     for peer, target in org_agent_relay.contacts(db, self.actor, self._now())}
 
     def _entries(self, db, binding, *, operation="", tools_only=False):
@@ -227,8 +223,8 @@ class Studio:
         for card in agent_tools.discover(db, self.actor, shared_only=True, now=self._now()):
             tools[(card["author"], card["id"], card["version"], card["digest"])] = card
         for row in db.execute("""SELECT * FROM org_portable_operations
-            WHERE state='shared' AND (?='' OR operation=?) AND (NOT ? OR kind='tool')
-            ORDER BY rowid DESC""", (operation, operation, tools_only)):
+            WHERE state='shared' AND (%s='' OR operation=%s) AND (NOT %s OR kind='tool')
+            ORDER BY ordinal DESC""", (operation, operation, tools_only)):
             grant = _live(db, row["actor"], row["identity"], self._now())
             if (not grant or grant["revision"] != row["revision"]
                     or row["kind"] not in json.loads(grant["kinds"])):
@@ -249,7 +245,7 @@ class Studio:
             source = "studio:" + digest([binding.workspace, card["id"], card["version"], card["digest"]])
             if operation and source != operation:
                 continue
-            origin, = db.execute("SELECT origin FROM agent_tool_versions WHERE tool=? AND version=?",
+            origin, = db.execute("SELECT origin FROM agent_tool_versions WHERE tool=%s AND version=%s",
                                  (card["id"], card["version"])).fetchone()
             if origin != "transfer":
                 yield dict(card, operation=source, actor=card["author"], kind="tool", revision=card["version"])
@@ -301,7 +297,7 @@ class Studio:
             if not agent_tools.installed(db):
                 return None
             row = db.execute("""SELECT tool, version, digest, actor, decision, created
-                FROM agent_tool_decisions WHERE actor=? AND tool=? AND version=?
+                FROM agent_tool_decisions WHERE actor=%s AND tool=%s AND version=%s
                 AND decision IN ('checked','rejected','endorse','approve','reject') ORDER BY id DESC LIMIT 1""",
                 (self.actor, key, version)).fetchone()
             return dict(row) if row else None
@@ -362,7 +358,7 @@ class Studio:
         with self._db() as db:
             self._check(db, binding.identity, expected=binding)
             return bool(db.execute("""SELECT 1 FROM org_portable_operations
-                WHERE operation=? AND actor=? AND identity=? AND state='withdrawn'""",
+                WHERE operation=%s AND actor=%s AND identity=%s AND state='withdrawn'""",
                 (operation, self.actor, binding.identity)).fetchone())
 
     def withdraw(self, binding, operation, selection=None):
@@ -370,7 +366,7 @@ class Studio:
         with self._db(write=True) as db:
             self._check(db, binding.identity, expected=binding)
             row = db.execute("""SELECT kind,state,receipt FROM org_portable_operations
-                WHERE operation=? AND actor=? AND identity=?""",
+                WHERE operation=%s AND actor=%s AND identity=%s""",
                 (operation, self.actor, binding.identity)).fetchone()
             if not row:
                 if selection is None:
@@ -382,7 +378,7 @@ class Studio:
                 self._check(db, binding.identity, kind, expected=binding)
                 # A delayed sender or an older personal archive can still hold the
                 # original selection. Fence it before accepting any material.
-                db.execute("INSERT INTO org_portable_operations VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                db.execute("INSERT INTO org_portable_operations(operation,actor,identity,kind,digest,revision,objective,state,material,receipt,created) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                     (operation, self.actor, binding.identity, kind, selection["digest"], binding.revision,
                      "", "withdrawn", "", "{}", self._now()))
                 return True
@@ -392,13 +388,13 @@ class Studio:
                 details = json.loads(row["receipt"])
                 agent_tools.withdraw(db, self.actor, details["id"], details["version"],
                                      now=self._now(), reason="The contributor withdrew this version.")
-            db.execute("UPDATE org_portable_operations SET state='withdrawn',material='' WHERE operation=?",
+            db.execute("UPDATE org_portable_operations SET state='withdrawn',material='' WHERE operation=%s",
                        (operation,))
             return True
 
     def _prior(self, db, binding, item):
         self._check(db, binding.identity, item["kind"], expected=binding)
-        row = db.execute("SELECT * FROM org_portable_operations WHERE operation=?",
+        row = db.execute("SELECT * FROM org_portable_operations WHERE operation=%s",
                          (item["operation"],)).fetchone()
         if row and (row["actor"], row["identity"], row["kind"], row["digest"]) != (
                 self.actor, binding.identity, item["kind"], item["digest"]):
@@ -433,7 +429,7 @@ class Studio:
                             raise Unavailable("Reselect this item for the new workspace revision.")
                         # Only a new, explicit and byte-identical selection can
                         # refresh visibility. Retain the prior review and receipt.
-                        db.execute("UPDATE org_portable_operations SET revision=? WHERE operation=?",
+                        db.execute("UPDATE org_portable_operations SET revision=%s WHERE operation=%s",
                                    (binding.revision, operation))
                     return _receipt(prior)
                 # A process might have died at any instruction after reserving
@@ -474,7 +470,7 @@ class Studio:
                                             usage_ref="publication:" + operation, state="pending")
                 else:
                     material = text(payload["text"], 64000)
-                db.execute("INSERT INTO org_portable_operations VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                db.execute("INSERT INTO org_portable_operations(operation,actor,identity,kind,digest,revision,objective,state,material,receipt,created) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                     (operation, self.actor, binding.identity, kind, item["digest"], binding.revision,
                      objective, state, material, encode(metadata), now))
                 if kind != "publication":
@@ -503,7 +499,7 @@ class Studio:
         if receipt is None:
             return unknown
         with self._db(write=True) as db:
-            old = db.execute("SELECT * FROM org_portable_operations WHERE operation=?", (operation,)).fetchone()
+            old = db.execute("SELECT * FROM org_portable_operations WHERE operation=%s", (operation,)).fetchone()
             if old["state"] != "unknown":
                 return _receipt(old)
             if (not isinstance(receipt, dict) or any(receipt.get(k) != value for k, value in args.items())
@@ -530,7 +526,7 @@ class Studio:
                 evidence = self.verify_outcome(db, old["objective"], receipt)
                 if evidence:
                     org_expenses.outcome(db, now, objective=old["objective"], evidence_ref=identifier(evidence))
-            db.execute("UPDATE org_portable_operations SET state=?,receipt=? WHERE operation=?",
+            db.execute("UPDATE org_portable_operations SET state=%s,receipt=%s WHERE operation=%s",
                        (receipt["state"], encode(details), operation))
             return dict(details, operation=operation, state=receipt["state"])
 

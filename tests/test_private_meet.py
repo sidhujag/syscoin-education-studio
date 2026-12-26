@@ -19,7 +19,7 @@ class Privacy(IsolatedAsyncioTestCase):
         self.ticket=invite.ticket
         with org_store.database(self.path,write=True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                       VALUES(?,'email','agentmail','fixture',?,'fixture',?)""",
+                       VALUES(%s,'email','agentmail','fixture',%s,'fixture',%s)""",
                        (self.actor,invite.address,int(time.time())))
         cloud_voice.reserve(self.service,self.actor,self.ticket,room=invite.room,invitation=invite)
         binding=cloud_voice.credential(self.service,self.ticket,address=invite.address)
@@ -59,7 +59,7 @@ class Privacy(IsolatedAsyncioTestCase):
         self.assertNotIn("Actually played.",str(records))
         self.assertNotIn("not a confirmed word",str(records))
         with org_store.database(self.path) as db:
-            call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(self.ticket,)).fetchone()
+            call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(self.ticket,)).fetchone()
             self.assertTrue(org_voice_access.private_transcript(db,call))
             self.assertEqual((call["live_seconds"],call["usage_final"]),(4,1))
             self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)

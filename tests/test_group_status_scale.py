@@ -1,14 +1,14 @@
 """Current owner group pages should read the same collaboration controls once."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 
-from studio import org_chat, org_groups
+from studio import org_chat, org_groups, org_store as store
 from tests import test_agent_chat as fixture
+from tests.native_signed_checks import measured as measure_sql, assert_read_only
 
 
 class GroupStatusScale(TestCase):
-    def check(self, postgres):
-        f = (fixture.PostgresChannels if postgres else fixture.Channels)()
+    def check(self):
+        f = fixture.Channels()
         self.addCleanup(f.doCleanups)
         f.setUp()
         p = f.team
@@ -24,22 +24,18 @@ class GroupStatusScale(TestCase):
         native = f.ada.chat.create("Native pending",operation="pending")["group_id"]
         f.join(native,f.ada,f.bob,"native-pending")
         with p.db() as db:
-            rev = db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(native,)).fetchone()[0]
+            rev = db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(native,)).fetchone()[0]
             org_chat.post(db,p.now,dict(group_id=native,revision=rev,body="@Bob Can you check?"))
         archived = f.ada.chat.create("Archived native",operation="archived")["group_id"]
         f.owner_group(archived,"archive_group")
         current = [legacy,native] + [f.ada.chat.create(
             f"Current channel {i:03d}",operation=f"bulk-{i:03d}")["group_id"] for i in range(128)]
         def measured(read):
-            with p.db() as db:
+            with store.database(p.path) as db:
                 sql = []
-                changes = db.total_changes
-                db.set_trace_callback(sql.append)
-                try:
+                with measure_sql(db,sql=sql):
                     result = read(db)
-                finally:
-                    db.set_trace_callback(None)
-                self.assertEqual(db.total_changes,changes)
+                assert_read_only(sql)
             # The current native IDs and shared switch do not depend on the
             # number of groups in the owner index or selected status read.
             self.assertLessEqual(sum("org_agent_channels" in line for line in sql),2)
@@ -76,9 +72,5 @@ class GroupStatusScale(TestCase):
         self.assertNotIn(f.ids["Bob"],updated[native]["status"]["waiting"])
         self.assertIn(f.ids["Bob"],updated[legacy]["members"])
 
-    def test_local_group_index_reuses_current_shared_controls(self):
-        self.check(False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_postgres_group_index_reuses_current_shared_controls(self):
-        self.check(True)
+    def test_group_index_reuses_current_shared_controls(self):
+        self.check()

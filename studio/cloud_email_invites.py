@@ -51,10 +51,10 @@ def _active(db):
 
 
 def _proposals(db,batch):
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_invite_proposals'").fetchone():
+    if not db.table_exists("org_invite_proposals"):
         return []
     return [dict(r) for r in db.execute("""SELECT id,role,reason,created FROM org_invite_proposals
-                           WHERE batch=? AND resolved='' ORDER BY id""",(batch,))]
+                           WHERE batch=%s AND resolved='' ORDER BY id""",(batch,))]
 
 
 def status(service,db,now,batch):
@@ -84,9 +84,7 @@ def change(service,db,now,old,data):
         return hmac.digest(key,store.compact(["email-request-v1",value]).encode(),"sha256")
     receipt=digest(request)
     body=digest(sorted(data.items()))
-    db.execute("""CREATE TABLE IF NOT EXISTS org_invite_receipts(
-               request BLOB PRIMARY KEY, body BLOB NOT NULL)""")
-    previous=db.execute("SELECT body FROM org_invite_receipts WHERE request=?",(receipt,)).fetchone()
+    previous=db.execute("SELECT body FROM org_invite_receipts WHERE request=%s",(receipt,)).fetchone()
     if previous:
         if not hmac.compare_digest(previous[0],body):
             raise store.Conflict(_CHANGED)
@@ -110,9 +108,9 @@ def change(service,db,now,old,data):
         else:
             invites.revoke(db,now,ref,batch=batch,revision=revision)
     if "proposal" in fields:
-        db.execute("UPDATE org_invite_proposals SET resolved=? WHERE batch=? AND id=?",
+        db.execute("UPDATE org_invite_proposals SET resolved=%s WHERE batch=%s AND id=%s",
                    (action,batch,item))
-    db.execute("INSERT INTO org_invite_receipts VALUES(?,?)",(receipt,body))
+    db.execute("INSERT INTO org_invite_receipts VALUES(%s,%s)",(receipt,body))
     return {"email":status(service,db,now,batch)}
 
 

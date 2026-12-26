@@ -49,7 +49,6 @@ class DatabaseReadiness(TestCase):
         self.now = datetime.fromtimestamp(NOW, timezone.utc)
         self.db.create_function("clock_timestamp", 0, lambda: self.now.isoformat())
         self.db.execute("CREATE TABLE studio_presence_workers(deployment,model,capacity,seen)")
-        self.db.execute("CREATE TABLE studio_presence(id,deployment,model,capacity,seen)")
         self.pg = MagicMock()
         self.pg.read_only = False
         self.connect = MagicMock()
@@ -75,10 +74,9 @@ class DatabaseReadiness(TestCase):
             return SimpleNamespace(fetchone=lambda: row)
         self.pg.execute.side_effect = execute
 
-    def heartbeat(self, age, *, deployment="dpl_expected", model="", capacity=8, legacy=False):
-        insert = ("INSERT INTO studio_presence VALUES(1,?,?,?,?)" if legacy else
-                  "INSERT INTO studio_presence_workers VALUES(?,?,?,?)")
-        self.db.execute(insert, (deployment,model,capacity,(self.now-timedelta(seconds=age)).isoformat()))
+    def heartbeat(self, age, *, deployment="dpl_expected", model="", capacity=8):
+        self.db.execute("""INSERT INTO studio_presence_workers VALUES(?,?,?,?)""",
+                        (deployment,model,capacity,(self.now-timedelta(seconds=age)).isoformat()))
 
     def probe(self, expected, message, args=("--database",)):
         source, output, errors = io.BytesIO(b"private owner input"), io.StringIO(), io.StringIO()
@@ -101,12 +99,15 @@ class DatabaseReadiness(TestCase):
         self.assertTrue(self.queries[1][1].startswith("SELECT "))
         self.now += timedelta(microseconds=1)
         self.probe(1,"stale")
-        self.heartbeat(0,legacy=True)
+        # Another current deployment does not revive the expired exact worker.
+        self.heartbeat(0,deployment="other")
+        self.probe(1,"stale")
+        self.heartbeat(0)
         self.probe(0,"current")
 
     def test_fresh_other_worker_cannot_hide_expired_exact_match(self):
         self.heartbeat(0,deployment="other")
-        self.heartbeat(1,model="another",legacy=True)
+        self.heartbeat(1,model="another")
         self.heartbeat(2,capacity=4)
         self.probe(1,"different build")
         self.heartbeat(100)

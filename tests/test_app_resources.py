@@ -1,10 +1,10 @@
 """Offline Apps adapters and their original signed receivers, on disposable workspaces."""
 
-from contextlib import closing
 from dataclasses import replace
 import json
 import os
-import sqlite3
+from re import fullmatch
+from psycopg import sql
 from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
@@ -18,6 +18,7 @@ from studio.app_native import ConfirmAccount, Context
 from tests import test_agent_host, test_peer_compute as sample, test_peer_resources, test_peer_services
 from tests.test_agent_arrival import PROFILE
 from tests.test_agent_hiring import NOW
+from tests.native_pg_metrics import measure_reads
 
 
 def menu(ctx):
@@ -25,7 +26,7 @@ def menu(ctx):
 
 
 def member(db, now, deployment, agent):
-    row = db.execute("SELECT * FROM org_arrivals WHERE identity=? AND state='placed'", (agent.identity,)).fetchone()
+    row = db.execute("SELECT * FROM org_arrivals WHERE identity=%s AND state='placed'", (agent.identity,)).fetchone()
     return Context(db, now, row["member"], deployment=deployment, row=row)
 
 
@@ -44,22 +45,59 @@ def selected(ctx, name):
     return access.native, access.native.tools[command].describe()
 
 
+def _native_comparison(db, now, packet, deployment):
+    """Run the actual domain handler against the same untouched native state.
+
+    Only this isolated, exclusive test schema may restore its own sequence
+    positions after rolling back the comparison. PostgreSQL sequence allocation
+    is deliberately nontransactional; the real signed App must receive exactly
+    the same identity values that the original signed domain request received.
+    """
+    schema,=db.execute("SELECT current_schema()").fetchone()
+    assert db.write and not db.scoped and fullmatch(r"test_[0-9a-f]{32}",schema)
+    # Verify all persistent shared rows, receipts, grants and revision after
+    # rollback. This is test-only synthetic data; no copied database image.
+    def catalog():
+        return list(map(tuple,db.execute("""SELECT relname,relkind FROM pg_class c JOIN pg_namespace n ON
+            n.oid=c.relnamespace WHERE n.nspname=%s ORDER BY relname""",(schema,))))
+    prior_catalog=catalog()
+    tables=[name for name,kind in prior_catalog if kind in ("r","p")]
+    rows_query=sql.SQL(" UNION ALL ").join(sql.SQL("SELECT {} AS name, coalesce(array_agg(to_jsonb(r)::text "
+        "ORDER BY to_jsonb(r)::text),ARRAY[]::text[]) FROM {} r").format(sql.Literal(name),sql.Identifier(schema,name))
+        for name in tables)
+    def rows():
+        return dict(map(tuple,db.execute(rows_query)))
+    names=[name for name,kind in prior_catalog if kind=="S"]
+    def sequences():
+        return {name:tuple(db.execute(sql.SQL("SELECT last_value,is_called FROM {}").format(
+            sql.Identifier(schema,name))).fetchone()) for name in names}
+    prior_rows,prior_sequences=rows(),sequences()
+    try:
+        with db.transaction(force_rollback=True):
+            receipt=org_arrivals.exchange(db,now,packet,handler=True,deployment=deployment)
+            expected=wire._verify(packet["workspace"],b"reply",receipt)["result"]
+    except ValueError as exc:
+        expected=type(exc)
+    finally:
+        assert catalog()==prior_catalog, "Native comparison changed fixture schema"
+        for name,current in sequences().items():
+            if current!=prior_sequences[name]:
+                db.execute("SELECT setval(%s::regclass,%s,%s)",(
+                    sql.Identifier(schema,name).as_string(),*prior_sequences[name]))
+        assert sequences()==prior_sequences, "Native comparison changed fixture identity allocation"
+        assert rows()==prior_rows, "Native comparison changed fixture authority or receipts"
+    return expected
+
+
 def signed(db, now, deployment, agent, name, *, key="", **args):
-    """Use the real connector. Compare its signed operation on an isolated legacy copy."""
+    """Compare the actual signed native App with its actual domain receiver."""
     ctx = member(db, now, deployment, agent)
     offer, tool = selected(ctx, name)
 
     def transport(request):
         row, fields, request_id, signer = org_arrivals.application(db, request)
         packet = dict(agent_apps.domain(fields), signature=fields["data"]["proof"])
-        with closing(sqlite3.connect(":memory:")) as original:
-            original.row_factory = sqlite3.Row
-            original.deserialize(db.serialize())
-            try:
-                receipt = org_arrivals.exchange(original, now, packet, handler=True, deployment=deployment)
-                expected = wire._verify(packet["workspace"], b"reply", receipt)["result"]
-            except ValueError as exc:
-                expected = type(exc)
+        expected = _native_comparison(db,now,packet,deployment)
         current, _ = selected(replace(ctx, row=row), name)
         try:
             result = current.execute(fields["data"], SimpleNamespace(fields=fields)).data
@@ -68,15 +106,14 @@ def signed(db, now, deployment, agent, name, *, key="", **args):
                 raise
             raise AssertionError("Only the native tool refused this request.") from exc
         if expected != result:
-            raise AssertionError("The native and legacy receipts differ.")
-        db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
+            raise AssertionError("The native and direct signed receipts differ.")
+        db.execute("UPDATE org_arrivals SET serial=%s WHERE id=%s", (fields["serial"], row["id"]))
         return org_arrivals.reply(row, "placed", request_id, signer, dict(item=result))
 
     with agent.store() as local:
         transport.studio_origin = wire._link(local)["origin"]
     return agent_apps.Client(agent, transport).call(offer.app.profile(), tool, args,
                                                     request_id=key or agent_apps.request_id())
-
 
 def tools(client, name):
     app = next(a for a in client.catalog()["items"] if a["id"] == "studio." + name)
@@ -110,8 +147,7 @@ class Resources(TestCase):
         f = self.f
         with f.db() as db:
             ctx = member(db, f.now, f.service.config.deployment, self.agent)
-            db.execute("PRAGMA query_only=ON")
-            before = db.total_changes
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             tools = menu(ctx)
             self.assertIn("studio.resources.catalog", tools)
             self.assertIn("studio.compute.status", tools)
@@ -125,8 +161,9 @@ class Resources(TestCase):
             self.assertFalse(menu(replace(ctx, actor="coordinator")))
             self.assertFalse(any(t.command.startswith("host_") and t.command != "host_result"
                                  for t in tools.values()))
-            self.assertEqual(db.total_changes, before)
-            self.assertFalse(cpu.installed(db))
+            self.assertTrue(cpu.installed(db))
+            self.assertFalse(db.execute("SELECT 1 FROM org_peer_cpu_grants LIMIT 1").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_peer_cpu_jobs LIMIT 1").fetchone())
 
     def test_owner_controls_require_fresh_session_and_control_lock(self):
         event = self.read()["use"]
@@ -493,7 +530,7 @@ class Services(TestCase):
                 self.assertEqual(preview, [s.deployment, expected])
                 self.assertEqual(snapshots.call_count, 1)
         with s.w.db(write=True) as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (s.w.members[1],))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)", (s.w.members[1],))
             _, changed = org_peer_services.approval(db, s.w.now, s.deployment)
             self.assertEqual(changed, [(member, None if member == s.w.members[1] else scope)
                                       for member, scope in expected])
@@ -572,31 +609,27 @@ class CurrentResourceCohort(TestCase):
         def snapshot():
             with w.db() as db:
                 scope=org_peer_access.Scope(db,w.now,"owner",owner=True)
-                ticks=[]
-                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-                try:
+                with measure_reads() as work:
                     rows=org_coord_events.current_placements(db,scope._members)
-                finally:
-                    db.set_progress_handler(None,0)
                 approval=org_peer_services.approval(db,w.now,deployment)
                 compute=cpu._View(db,w.now,deployment).members
                 board=cloud_learning._scope(db,w.now,deployment=deployment)
-                return rows,approval,compute,board,len(ticks)
+                return rows,approval,compute,board,work.blocks
 
         baseline=snapshot()
         with w.db(write=True) as db:
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                personality,interests,active,created_at,retired_at)
-               VALUES(?,'coordinator','engineering','staff',?,'Old role','Global','','',0,1,2)""",
+               VALUES(%s,'coordinator','engineering','staff',%s,'Old role','Global','','',0,1,2)""",
                ((f"archive-{i}",f"Former person {i}") for i in range(10000)))
             db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
-               VALUES(?,'placed',?,?,?,1)""",
+               VALUES(%s,'placed',%s,%s,%s,1)""",
                ((w.batch,f"archive-{i}",f"archive-ref-{i}","old") for i in range(10000)))
         again=snapshot()
         self.assertEqual(again[:4],baseline[:4])
         self.assertLessEqual(again[4],baseline[4]+2)
         with w.db(write=True) as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(reader,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(reader,))
         current=snapshot()
         self.assertIn(reader,current[0])
         self.assertIsNone(dict(current[1][1])[reader])
@@ -619,7 +652,7 @@ class CurrentResourceCohort(TestCase):
         # A later non-placed receipt cannot resurrect the old placement.
         with w.db(write=True) as db:
             db.execute("""INSERT INTO org_arrivals(batch,identity,state,member,reference,invite_hash,expires)
-                VALUES(?,'retired-projection','left',?,'retired-projection','fixture',0)""",(w.batch,reader))
+                VALUES(%s,'retired-projection','left',%s,'retired-projection','fixture',0)""",(w.batch,reader))
         latest=snapshot()
         self.assertNotIn(reader,latest[0])
         self.assertNotIn(reader,dict(latest[1][1]))

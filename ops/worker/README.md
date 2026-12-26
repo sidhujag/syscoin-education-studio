@@ -28,7 +28,7 @@ docker compose exec -T scheduler python -B -c '
 import os
 from studio import cloud_worker as w, pg_store, pg_tls
 w.credentials()
-pool = pg_store.Pool(pg_tls.settings(os.environ))
+pool = pg_store.Pool(pg_tls.settings(os.environ),shared=True)
 try:
     channel = w.Channel(pool, os.environ["STUDIO_PORTAL_ORIGIN"], os.environ["VERCEL_DEPLOYMENT_ID"])
     print(channel("probe"))

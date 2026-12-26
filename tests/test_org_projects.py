@@ -1,16 +1,12 @@
 """Local project history, assignment boundaries and succession in a temporary Studio."""
 from tests import historical_delivery_fixture as historical_delivery
 
-from contextlib import closing
 import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_delivery, org_projects as projects, org_readers, org_store as store, org_work
-from studio.org_store import connect
 from tests import seeded_roster
 
 
@@ -18,11 +14,38 @@ class OrganizationProjects(TestCase):
     def setUp(self):
         for target in ("socket.socket.connect", "subprocess.Popen"):
             self.enterContext(patch(target,side_effect=AssertionError("Project changes stay local.")))
-        self.path = Path(self.enterContext(TemporaryDirectory())) / "organization.db"
-        self.now = 1_800_000_000
-        seeded_roster.init(self.path,self.now)
-        self.db = self.enterContext(closing(connect(self.path)))
-        self.db.execute("PRAGMA foreign_keys=ON")
+        self.now=1_800_000_000
+        self.path=seeded_roster.init(self,self.now)
+        self._writer=None
+        self.begin()
+
+    def begin(self):
+        assert self._writer is None
+        self._writer=store.database(self.path,write=True)
+        self.db=self._writer.__enter__()
+        # A cold replacement registers its pool cleanup first; finish the
+        # writer before any such pool is closed, including repeated checkpoints.
+        self.addCleanup(self.finish)
+
+    def finish(self, error=None):
+        writer,self._writer=self._writer,None
+        if writer is not None:
+            writer.__exit__(type(error) if error is not None else None,error,
+                            error.__traceback__ if error is not None else None)
+
+    def checkpoint(self, *, cold=False, write=True):
+        self.finish()
+        if cold:
+            from tests.native_pg_fixture import reopen_workspace
+            original=self.path
+            self.path=reopen_workspace(self,original)
+            original.pool.close()
+        if write:
+            self.begin()
+
+    def rollback(self):
+        self.finish(RuntimeError("Rollback the original fixture transaction."))
+        self.begin()
 
     def person(self, key):
         return store.member(self.db,key)
@@ -80,7 +103,7 @@ class OrganizationProjects(TestCase):
         self.assertEqual(self.board()[0]["status"], "paused")
 
     def test_new_assignment_wakes_only_the_new_lead_and_retries_dont_duplicate_it(self):
-        self.db.execute("UPDATE org_minds SET next_at=?", (self.now+7200,))
+        self.db.execute("UPDATE org_minds SET next_at=%s", (self.now+7200,))
         key = self.decide("engineering",title="Compatibility")
         self.assertFalse(self.db.execute("SELECT id FROM org_events WHERE kind='project'").fetchall())
         self.decide("engineering",key,lead="protocol")
@@ -165,8 +188,7 @@ class OrganizationProjects(TestCase):
         third = self.work("auxpow",previous=second,ok=True)
         self.decide("auxpow",key,work=third,body="Correct count is 100.")
         self.decide("protocol",key,status="done",body="Reviewed 100.")
-        self.db.commit()
-        seeded_roster.init(self.path,self.now)
+        self.checkpoint(cold=True)
         done, = self.board()
         self.assertEqual((done["status"],done["work_id"]),("done",third))
         reviews = [(u["reviewed_work_id"],u["reviewed_work_version"],u["work_id"])
@@ -202,7 +224,7 @@ class OrganizationProjects(TestCase):
                for i in range(projects.BOARD_LIMIT+6)]
         for step in range(projects.UPDATE_LIMIT+3):
             self.decide("protocol",ids[-1],body=f"Measure {step}.")
-        self.db.commit()
+        self.checkpoint(write=False)
         swarm = SimpleNamespace(db_path=self.path)
 
         def page(actor="engineering", **query):
@@ -216,8 +238,9 @@ class OrganizationProjects(TestCase):
         self.assertEqual(card["id"],ids[-1])
         self.assertEqual(card["next_update_before"],card["updates"][-1]["id"])
         # A newer edit on the first page cannot shift either older boundary.
+        self.begin()
         self.decide("protocol",ids[-1],body="Another checkpoint.")
-        self.db.commit()
+        self.checkpoint(write=False)
         more = page(before=first["next_before"])
         self.assertEqual(more["total"],len(ids))
         self.assertEqual([p["id"] for p in first["items"]+more["items"]],ids[::-1])
@@ -293,7 +316,12 @@ class OrganizationProjects(TestCase):
         inherited = next(p for p in self.board(successor) if p["id"]==owned)
         self.assertEqual(inherited["lead_id"],successor)
         self.assertEqual(projects.reassign(self.db,"auxpow",successor,self.now),0)
-        self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchall())
+        # Native FK enforcement must reject a non-existent current lead
+        # without damaging the successfully reassigned project or history.
+        from psycopg import IntegrityError
+        with self.assertRaises(IntegrityError),self.db.transaction():
+            self.db.execute("UPDATE org_projects SET lead_id=%s WHERE id=%s",("missing-fixture-member",owned))
+        self.assertEqual(next(p for p in self.board(successor) if p["id"]==owned)["lead_id"],successor)
 
     def test_lead_replaced_then_manager_retired_does_not_strand_work(self):
         key = self.decide("protocol",title="Testnet guide",lead="auxpow")
@@ -306,16 +334,16 @@ class OrganizationProjects(TestCase):
             self.assertEqual((context["last_update"],context["updated_by"]),(correction,"protocol"))
         current, = self.board("engineering")
         self.assertEqual((current["manager_id"],current["lead_id"]),("engineering",replacement))
-        unread = self.db.execute("SELECT peer_id FROM org_events WHERE kind='project' AND unread").fetchall()
+        unread = self.db.execute("SELECT peer_id FROM org_events WHERE kind='project' AND unread=1").fetchall()
         self.assertEqual([r[0] for r in unread],[replacement])
         work = self.work(replacement)
         self.decide(replacement,key,work=work)
         self.decide("engineering",key,status="done",body="Reviewed the guide.")
-        self.db.commit()
-        with closing(connect(self.path)) as db:
+        self.checkpoint(cold=True,write=False)
+        with store.database(self.path) as db:
             card, = projects.board(db,"engineering")["items"]
             self.assertEqual((card["status"],card["work_id"],card["work_ok"]), ("done",work,None))
-            self.assertFalse(db.execute("SELECT * FROM org_events WHERE kind='project' AND unread").fetchall())
+            self.assertFalse(db.execute("SELECT * FROM org_events WHERE kind='project' AND unread=1").fetchall())
 
     def test_malformed_decisions_and_rollback_leave_no_project_or_message(self):
         who = self.person("protocol")
@@ -328,6 +356,6 @@ class OrganizationProjects(TestCase):
                 projects.apply(self.db,who,self.now,{**decision,**bad})
         self.assertEqual(self.board(),[])
         projects.apply(self.db,who,self.now,decision)
-        self.db.rollback()
+        self.rollback()
         self.assertEqual(self.board(),[])
         self.assertFalse(self.db.execute("SELECT 1 FROM org_events").fetchall())

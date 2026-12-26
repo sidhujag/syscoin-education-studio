@@ -1,7 +1,7 @@
 """Read-only history across private and room streams with interleaved event IDs."""
 from unittest import TestCase
 
-from studio import org_chat, org_dialogue, org_episodes, org_store as store
+from studio import org_chat, org_dialogue, org_store as store
 from tests import test_org_dialogue as fixtures
 
 
@@ -57,28 +57,64 @@ class DialogueWindow(TestCase):
         self.assertTrue(org_dialogue.amended(d.db,"auxpow",d.now,wrong,[key]))
         self.assertFalse(org_dialogue.amended(d.db,"protocol",d.now,wrong,[key]))
 
+    def test_answer_proof_requires_the_exact_owner_message_and_recipient(self):
+        d=self.d
+        report=store.event(d.db,d.now,"auxpow","progress","Answer","Ready answer.")
+        # A stored report-to-chat mapping alone is not an owner answer.
+        d.db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,'dm:auxpow')",(report,))
+        def visible():
+            return [r for r in org_dialogue.rows(d.db,"auxpow",d.now,direct=True) if r["id"]==report]
+        self.assertFalse(visible())
+        unrelated=(
+            d.send("owner","marketing","Another recipient.",kind="message"),
+            d.send("protocol","auxpow","Another sender.",kind="message"),
+            d.send("owner","auxpow","Another kind.",kind="owner_update"),
+            d.send("owner",None,"No recipient.",kind="message"),
+        )
+        # Synthetic malformed associations model retained data. Revalidation
+        # must reject every wrong source even with an exact report ID.
+        d.db.executemany("INSERT INTO org_chat_answers VALUES(%s,%s)",((report,key) for key in unrelated))
+        self.assertFalse(visible())
+        questions=(d.send("owner","auxpow","Which answer?",kind="message"),
+                   d.send("owner","auxpow","Is it confirmed?",kind="decision"))
+        org_chat.answer(d.db,"auxpow",report,[dict(id=key,body="Question") for key in questions])
+        row,=visible()
+        self.assertEqual((row["via"],row["sender"],row["text"]),("owner DM","you","Ready answer."))
+        d.db.execute("DELETE FROM org_chat_answers WHERE report=%s AND message=%s",(report,questions[0]))
+        self.assertEqual(visible(),[row])
+        d.db.execute("DELETE FROM org_chat_answers WHERE report=%s AND message=%s",(report,questions[1]))
+        self.assertFalse(visible())
+
+    def test_private_streams_continue_past_multiple_ineligible_batches(self):
+        d=self.d
+        expected=[]
+        for i in range(40):
+            expected.append(d.send("auxpow","protocol",f"Outgoing eligible sample {i}."))
+            expected.append(d.send("protocol","auxpow",f"Incoming eligible sample {i}."))
+        # Both native streams have more than two complete batches of rows
+        # which match the SQL audience but fail the existing body filter.
+        for i in range(130):
+            d.send("auxpow","protocol",f"Confidential. Outgoing hidden {i}.")
+            d.send("protocol","auxpow",f"Confidential. Incoming hidden {i}.")
+        visible=org_dialogue.rows(d.db,"auxpow",d.now,direct=True)
+        self.assertEqual([r["id"] for r in visible],expected[::-1][:64])
+        self.assertTrue(org_dialogue.current(d.db,"auxpow",visible,d.now))
+        self.assertFalse(org_dialogue.current(d.db,"marketing",visible,d.now))
+
     def test_read_only_window_does_not_sort_the_entire_private_history(self):
         d=self.d
-        # No continuity index is required, even for a workspace from before its introduction.
+        # The current native bounded history query cannot rescan every older row.
         def grow(start,end):
             for i in range(start,end):
                 key=d.send("owner","auxpow",f"How is diagram {i}?",kind="message")
                 reply=store.event(d.db,d.now,"auxpow","progress","Diagram",f"Juniper sample {i} is ready.")
                 org_chat.answer(d.db,"auxpow",reply,[dict(id=key,body="Question")])
         def steps():
-            count=0
-            def sample():
-                nonlocal count
-                count+=1
-                return 0
-            d.db.execute("PRAGMA query_only=ON")
-            d.db.set_progress_handler(sample,100)
-            try:
-                self.assertTrue(org_episodes.statements(d.db,"Juniper",d.now,member="auxpow",direct=True))
-            finally:
-                d.db.set_progress_handler(None,0)
-                d.db.execute("PRAGMA query_only=OFF")
-            return count
+            from tests.native_pg_metrics import measure_reads
+            with measure_reads() as work:
+                rows=org_dialogue.rows(d.db,"auxpow",d.now,direct=True)
+                self.assertTrue(any("Juniper" in row["text"] for row in rows))
+            return work.blocks
         grow(0,500)
         first=steps()
         grow(500,5000)

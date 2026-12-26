@@ -1,8 +1,7 @@
 """Owner permission inspection reads one exact reporting path per snapshot."""
 import json
 import os
-import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from types import MethodType, SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
@@ -12,6 +11,7 @@ from studio import org_grants, org_store as store
 from tests import test_peer_services as fixtures
 from tests.test_org_requests import profile
 from tests.independent_fixtures import current
+from tests.native_pg_metrics import trace_statements
 
 
 class CurrentPermissions(TestCase):
@@ -20,7 +20,7 @@ class CurrentPermissions(TestCase):
     def setUp(self):
         self.s = s = fixtures.SignedServices()
         self.addCleanup(s.doCleanups)
-        s.setUp(postgres=self.postgres)
+        s.setUp()
         self.w = w = s.w
         if not hasattr(w.service, "handle"):
             w.service.handle = MethodType(cloud.Service.handle, w.service)
@@ -58,12 +58,12 @@ class CurrentPermissions(TestCase):
         w = self.w
         database = store.database
         @contextmanager
-        def observe(path, write=False):
-            with database(path,write=write) as db:
+        def observe(path, write=False, **kwargs):
+            with database(path,write=write,**kwargs) as db:
                 if path is w.workspace:
                     self.assertFalse(write)
                     self.assertTrue(db.in_transaction)
-                    db.execute("PRAGMA query_only=ON")
+                    self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 yield db
         with patch.object(store,"database",observe), patch.object(
                 org_grants,"_path",wraps=org_grants._path) as path:
@@ -131,37 +131,29 @@ class CurrentPermissions(TestCase):
             "viewer@example.invalid","viewer",w.now+900,w.now+300)
         self.assertEqual(self.read(expected=403)[1],0)
 
-    def test_current_role_move_invalidates_path_and_legacy_fallback_remains_exact(self):
+    def test_current_role_move_invalidates_path_and_direct_read_remains_exact(self):
         s,w = self.s,self.w
         for target in self.targets[:3]:
             self.approve(target)
         first,probes = self.read()
         self.assertEqual(probes,1)
         self.assertEqual(len(first["permissions"]),3)
-        # An older direct caller without a read transaction retains the original
-        # fresh per-grant path qualification. No schema or policy migration.
+        # Every native shared scope is transactional. A direct current caller
+        # reads the very same exact path as the owner endpoint, without DDL
+        # or a private/legacy nontransactional database image.
         with w.db() as db:
-            image = db.serialize()
-        with closing(sqlite3.connect(":memory:")) as db:
-            db.row_factory = sqlite3.Row
-            db.deserialize(image)
-            self.assertFalse(db.in_transaction)
-            schema = db.execute("PRAGMA schema_version").fetchone()[0]
-            with patch.object(org_grants,"_path",wraps=org_grants._path) as path:
+            self.assertTrue(db.in_transaction)
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            with trace_statements() as statements, patch.object(org_grants,"_path",wraps=org_grants._path) as path:
                 self.assertEqual(list(cloud_inspection._permissions(db,s.actor,w.now,
                     deployment=s.deployment)),first["permissions"])
-                self.assertEqual(path.call_count,3)
-            self.assertFalse(db.in_transaction)
-            db.execute("PRAGMA query_only=ON")
-            db.execute("BEGIN")
-            self.assertEqual(list(cloud_inspection._permissions(db,s.actor,w.now,
-                deployment=s.deployment)),first["permissions"])
-            self.assertEqual(list(cloud_inspection._permissions(db,"missing",w.now,
-                deployment=s.deployment)),[])
-            self.assertEqual(list(cloud_inspection._permissions(db,s.actor,float(w.now),
-                deployment=s.deployment)),[])
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
-            db.rollback()
+                self.assertEqual(path.call_count,1)
+                self.assertEqual(list(cloud_inspection._permissions(db,"missing",w.now,
+                    deployment=s.deployment)),[])
+                self.assertEqual(list(cloud_inspection._permissions(db,s.actor,float(w.now),
+                    deployment=s.deployment)),[])
+            self.assertFalse(any(q.lstrip().lower().startswith(("create ","alter ","drop ","insert ","update ","delete "))
+                                 for q in statements))
 
         # A same actor with a real current placement change loses his old paths.
         w.now+=1

@@ -18,13 +18,13 @@ AVAILABLE=all(find_spec(name) for name in ("anam","av","aiortc","openai","webrtc
 @skipUnless(AVAILABLE,"Install optional call media dependencies")
 class RendererBoundary(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.prepare_store()
         f=self.f=fixture.Live()
         f.setUp()
         self.addCleanup(f.doCleanups)
         self.agent=f.agent
         agent_anam_account.configure(self.agent,"renderer","test-org",
             value="synthetic-local-renderer-key",media=MEDIA)
+        self.prepare_store()
         self.session=Session()
         self.replies,self.requests=[],[]
         self.text=await self.enterAsyncContext(text_client(self.replies,self.requests))
@@ -209,9 +209,6 @@ class RendererBoundary(IsolatedAsyncioTestCase):
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
 class PostgresRendererBoundary(RendererBoundary):
     def prepare_store(self):
-        from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
-        class FixturePool:
-            db=SimpleNamespace(close=lambda:None)
-            connection=pool.connection
-        self.enterContext(patch("tests.test_agent_hiring._Pool",return_value=FixturePool()))
+        from tests.test_agent_anam_transport import cold_renderer
+        cold_renderer(self,self.f,self.f.record()["member"])
+        self.agent=self.f.agent

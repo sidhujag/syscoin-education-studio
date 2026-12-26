@@ -11,14 +11,18 @@ from . import org_store as store
 
 
 _TABLE = """CREATE TABLE IF NOT EXISTS org_tutorial_readings(
-    study INTEGER NOT NULL REFERENCES org_studies(id),
-    member INTEGER NOT NULL REFERENCES org_community_members(id),
-    confirmed INTEGER NOT NULL, checked_at INTEGER, head INTEGER,
+    study BIGINT NOT NULL REFERENCES org_studies(id),
+    member BIGINT NOT NULL REFERENCES org_community_members(id),
+    confirmed BIGINT NOT NULL, checked_at BIGINT, head BIGINT,
     PRIMARY KEY(member,study))"""
 
 
 def _installed(db):
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_tutorial_readings'").fetchone())
+    return db.table_exists('org_tutorial_readings')
+
+
+def install(db):
+    db.execute(_TABLE)
 
 
 def register(db, design, metric):
@@ -33,13 +37,13 @@ def register(db, design, metric):
     artifact=design["artifact"]
     match=re.fullmatch(r"project:\d+/work:(\d+)/v:(\d+)",artifact)
     if match:
-        row=db.execute("SELECT body FROM org_work WHERE id=? AND kind='brief'",(match[1],)).fetchone()
+        row=db.execute("SELECT body FROM org_work WHERE id=%s AND kind='brief'",(int(match[1]),)).fetchone()
     elif design.get("adoption") and (match:=re.fullmatch(r"guide:(\d+)/v:(\d+)",artifact)):
-        row=db.execute("""SELECT summary FROM org_guides WHERE id=? AND revision=? AND sector='*'
-                          AND withdrawn=0 AND example=''""",match.groups()).fetchone()
+        row=db.execute("""SELECT summary FROM org_guides WHERE id=%s AND revision=%s AND sector='*'
+                          AND withdrawn=0 AND example=''""",tuple(map(int,match.groups()))).fetchone()
     else:
         return
-    if row and db.execute("SELECT 1 FROM org_community_projects WHERE id=? AND brief=?",
+    if row and db.execute("SELECT 1 FROM org_community_projects WHERE id=%s AND brief=%s",
                           (design["subject"],row[0])).fetchone():
         design["tutorial_revision"]=int(match[2])
 
@@ -49,8 +53,8 @@ def _choices(db, member, now):
     if not org_learning.installed(db) or member["first_action"] or member["state"]!="active":
         return []
     rows=db.execute("""SELECT * FROM org_studies WHERE source='community' AND status='running'
-        AND predeclared=1 AND contested=0 AND started<=? AND start<=?
-        AND json_extract(design,'$.subject')=? AND json_extract(design,'$.tutorial_revision') IS NOT NULL
+        AND predeclared=1 AND contested=0 AND started<=%s AND start<=%s
+        AND design::jsonb->>'subject'=%s AND design::jsonb->>'tutorial_revision' IS NOT NULL
         ORDER BY id""",(now,now,member["project"])).fetchall()
     if not rows:
         return []
@@ -77,7 +81,7 @@ def _offer(db, member, now):
 def card(db,member,now):
     offer,active=_offer(db,member,now)
     if offer and _installed(db):
-        confirmed={r[0] for r in db.execute("SELECT study FROM org_tutorial_readings WHERE member=?",
+        confirmed={r[0] for r in db.execute("SELECT study FROM org_tutorial_readings WHERE member=%s",
                                             (member["id"],))}
         if confirmed:
             return {"confirmed":True} if any(r[0] in confirmed for r in active) else None
@@ -89,22 +93,21 @@ def confirm(db,member,now,data):
     offer,active=_offer(db,member,now)
     if (not offer or data.get("scope")!=offer["scope"] or data.get("confirmed") is not True):
         raise store.Conflict("Check the current tutorial before starting.")
-    db.execute(_TABLE)
-    if db.execute("SELECT 1 FROM org_tutorial_readings WHERE member=?",(member["id"],)).fetchone():
+    if db.execute("SELECT 1 FROM org_tutorial_readings WHERE member=%s",(member["id"],)).fetchone():
         raise store.Conflict("The tutorial was already confirmed.")
     # Freeze an optional dated Operations observation. No new poll or participant
     # telemetry. The public sample does not establish that the viewer used RPC.
     sample=cloud_readings.network(db,now,"zksys")["items"][0]
     for ident,_,started,_,_ in active:
         fresh=sample["status"]=="observed" and started<=sample["observed_at"]<=now
-        db.execute("INSERT INTO org_tutorial_readings VALUES(?,?,?,?,?)",
+        db.execute("INSERT INTO org_tutorial_readings VALUES(%s,%s,%s,%s,%s)",
                    (ident,member["id"],now,sample["observed_at"] if fresh else None,
                     sample["head"] if fresh else None))
 
 
 def forget(db,person):
     if _installed(db):
-        db.execute("DELETE FROM org_tutorial_readings WHERE member=?",(person,))
+        db.execute("DELETE FROM org_tutorial_readings WHERE member=%s",(person,))
 
 
 def _aggregate(db,row,design,now):
@@ -117,9 +120,9 @@ def _aggregate(db,row,design,now):
         return result
     records=db.execute("""SELECT r.checked_at,r.head,m.first_action,m.attempted,m.stopped,m.completed,m.returned
         FROM org_tutorial_readings r JOIN org_community_members m ON m.id=r.member
-        WHERE r.study=? AND m.project=? AND m.state='active' AND m.joined<=r.confirmed
+        WHERE r.study=%s AND m.project=%s AND m.state='active' AND m.joined<=r.confirmed
         AND (m.first_action IS NULL OR m.first_action>=r.confirmed)
-        AND r.confirmed>=? AND r.confirmed<? AND m.updated<=? ORDER BY r.checked_at DESC""",
+        AND r.confirmed>=%s AND r.confirmed<%s AND m.updated<=%s ORDER BY r.checked_at DESC NULLS LAST, r.member DESC""",
         (row["id"],design["subject"],row["started"],row["start"]+org_community.WEEK,now)).fetchall()
     completion=row["metric"]=="onboarding_completion"
     users=[r for r in records if r["attempted" if completion else "first_action"]]
@@ -137,7 +140,7 @@ def summary(db,row,design,now):
     origin=design.get("adoption")
     if origin and result["status"]=="observed":
         # The study already validates this adoption and its complete ancestry.
-        prior=db.execute("SELECT * FROM org_studies WHERE id=?",(origin["id"],)).fetchone()
+        prior=db.execute("SELECT * FROM org_studies WHERE id=%s",(origin["id"],)).fetchone()
         previous=json.loads(prior["design"])
         if (previous.get("tutorial_revision") and previous["cohort"]==design["cohort"]
                 and prior["metric"]==row["metric"]

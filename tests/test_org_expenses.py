@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_learning, cloud_usage, cloud_voice, org_expenses as costs
+from studio import cloud_learning, cloud_usage, cloud_voice, client_expenses, org_expenses as costs
 from studio import org_grants, org_knowledge, org_learning, org_outcome_costs as board
 from studio import org_sessions, org_skills, org_store as store
 from tests import test_cloud_learning as desk
@@ -23,54 +23,54 @@ NOW=studies.NOW
 class Portable(TestCase):
     def setUp(self):
         self.db=self.enterContext(closing(sqlite3.connect(":memory:")))
-        self.goal=costs.objective_id("Build a sample")
+        self.goal=client_expenses.objective_id("Build a sample")
         self.args=dict(objective=self.goal,kind="helper",actor="research",usage_ref="personal:1",
                        charge_ref="provider:one")
 
     def test_duplicate_charge_distinct_usage_retries_and_retired_evidence(self):
         db=self.db
-        self.assertEqual(costs.totals(db,NOW),[])
-        costs.record(db,NOW,**self.args,state="pending")
-        costs.record(db,NOW+1,**self.args,state="failed",inputs=3,outputs=1)
+        self.assertEqual(client_expenses.Ledger(db).rows,{})
+        client_expenses.record(db,NOW,**self.args,state="pending")
+        client_expenses.record(db,NOW+1,**self.args,state="failed",inputs=3,outputs=1)
         retry=dict(self.args,usage_ref="personal:2")
-        costs.record(db,NOW+2,**retry,inputs=5,outputs=2)
-        costs.record(db,NOW+3,**retry,inputs=5,outputs=2)
+        client_expenses.record(db,NOW+2,**retry,inputs=5,outputs=2)
+        client_expenses.record(db,NOW+3,**retry,inputs=5,outputs=2)
         for _ in range(2):
-            costs.outcome(db,NOW+4,objective=self.goal,evidence_ref="independent:9")
-        row=costs.summary(db,self.goal)
+            client_expenses.outcome(db,NOW+4,objective=self.goal,evidence_ref="independent:9")
+        row=client_expenses.summary(db,self.goal)
         self.assertEqual((row["attempts"],row["failed"],row["pending"],row["charges"],row["unknown"]),(2,1,0,1,1))
         self.assertEqual((row["inputs"],row["outputs"],row["outcomes"]),(8,3,1))
         self.assertIsNone(row["reported_micros"])
         self.assertIsNone(row["per_outcome_micros"])
-        self.assertTrue(costs.settle(db,NOW+5,"provider:one",115))
-        self.assertFalse(costs.settle(db,NOW+6,"provider:one",115))
-        self.assertEqual(costs.summary(db,self.goal)["per_outcome_micros"],115)
-        costs.outcome(db,NOW+7,objective=self.goal,evidence_ref="independent:9",withdrawn=True)
-        costs.outcome(db,NOW+8,objective=self.goal,evidence_ref="independent:9")
-        item,=costs.totals(db,NOW+9)
+        self.assertTrue(client_expenses.settle(db,NOW+5,"provider:one",115))
+        self.assertFalse(client_expenses.settle(db,NOW+6,"provider:one",115))
+        self.assertEqual(client_expenses.summary(db,self.goal)["per_outcome_micros"],115)
+        client_expenses.outcome(db,NOW+7,objective=self.goal,evidence_ref="independent:9",withdrawn=True)
+        client_expenses.outcome(db,NOW+8,objective=self.goal,evidence_ref="independent:9")
+        item=client_expenses.summary(db,self.goal)
         self.assertEqual((item["reported_micros"],item["outcomes"]),(115,0))
         self.assertIsNone(item["per_outcome_micros"])
 
     def test_replay_cannot_change_usage_or_move_a_charge_to_another_goal(self):
         db=self.db
-        costs.record(db,NOW,**self.args,inputs=41,cost_micros=120)
+        client_expenses.record(db,NOW,**self.args,inputs=41,cost_micros=120)
         for changes in (dict(actor="another"),dict(kind="ordinary"),dict(inputs=46),dict(charge_ref="new"),
                         dict(state="failed"),dict(usage_ref="personal:2",objective="second"),
                         dict(usage_ref="personal:3",cost_micros=121),dict(cost_micros=False),
                         dict(usage_ref="turn:10"),dict(charge_ref="voice:1"),
                         dict(cost_micros=-1),dict(cost_micros=2**53)):
             with self.subTest(changes=changes),self.assertRaises(ValueError):
-                costs.record(db,NOW+1,**dict(self.args,**changes))
-        self.assertEqual(costs.summary(db,self.goal)["attempts"],1)
+                client_expenses.record(db,NOW+1,**dict(self.args,**changes))
+        self.assertEqual(client_expenses.summary(db,self.goal)["attempts"],1)
         with self.assertRaises(ValueError):
-            costs.settle(db,NOW+1,"absent",1)
+            client_expenses.settle(db,NOW+1,"absent",1)
 
     def test_goal_whitespace_and_non_usd_observation(self):
-        self.assertEqual(self.goal,costs.objective_id("  Build a  sample  "))
-        self.assertNotEqual(self.goal,costs.objective_id("Build a second sample"))
-        costs.record(self.db,NOW,**self.args,state="unknown")
-        costs.record(self.db,NOW+1,**self.args,state="completed",cost_micros=0)
-        row=costs.summary(self.db,self.goal)
+        self.assertEqual(self.goal,client_expenses.objective_id("  Build a  sample  "))
+        self.assertNotEqual(self.goal,client_expenses.objective_id("Build a second sample"))
+        client_expenses.record(self.db,NOW,**self.args,state="unknown")
+        client_expenses.record(self.db,NOW+1,**self.args,state="completed",cost_micros=0)
+        row=client_expenses.summary(self.db,self.goal)
         self.assertEqual((row["reported_micros"],row["unknown"],row["pending"]),(0,0,0))
 
 

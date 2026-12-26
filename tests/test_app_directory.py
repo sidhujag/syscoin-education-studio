@@ -1,13 +1,14 @@
 """Admin review is independent of personal use, grant issuance and provider effects."""
 from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival, app_native, cloud_apps, org_apps, org_store as store
 from tests import test_studio_apps as setup
+from tests.app_pg_observe import indexes, advance_identity
+from tests.native_signed_checks import unvalidated_fks
 
 
 _LIST = dict(action="managed")
@@ -85,7 +86,7 @@ class SharedApps(TestCase):
 
     def test_current_catalog_seeks_exact_installation_journal_and_keeps_old_requests(self):
         from studio import app_directory
-        from tests.test_event_replay_scale import instruction_count
+        from tests.app_pg_observe import measured_read
         original=self.plan()
         installed=self.api(original)["receipt"]
         target=self.open()
@@ -96,16 +97,19 @@ class SharedApps(TestCase):
                 hub=self.service.apps.read()
                 view=app_directory.Installations(db,hub)
                 return (view.active,view.stamp)
-            expected,small=instruction_count(db,state)
+            expected,small=measured_read(db,state)
             count=30000
             db.executemany("""INSERT INTO org_app_installations(app,policy,installed,epoch,curator,request,checksum,updated)
-                VALUES(?,?,?,?,?,?,?,?)""",((f"archived-{i%101}",current["policy"],i%2,str(i),current["curator"],
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",((f"archived-{i%101}",current["policy"],i%2,str(i),current["curator"],
                 f"archived_{i:016d}",current["checksum"],current["updated"]) for i in range(count)))
-            actual,large=instruction_count(db,state)
+            actual,large=measured_read(db,state)
             self.assertEqual(actual,expected)
             self.assertLess(large,small*2+30)
             # No explicit INDEXED BY: a historical schema without the index
             # still has the same exact current installation and policy.
+            # Flush native deferred integrity checks before index DDL in the
+            # same transaction. Do not disable any constraint or trigger.
+            db.execute("SET CONSTRAINTS ALL IMMEDIATE")
             db.execute("DROP INDEX org_app_latest")
             self.assertEqual(state(),expected)
             db.execute("CREATE INDEX org_app_latest ON org_app_installations(app,id)")
@@ -234,7 +238,7 @@ class SharedApps(TestCase):
         # the same seat, without changing either signed account or profile.
         with self.p.db() as db:
             db.execute("""UPDATE org_arrivals SET member=CASE WHEN member='coordinator'
-                          THEN ? ELSE 'coordinator' END WHERE state='placed' AND member IN ('coordinator',?)""",
+                          THEN %s ELSE 'coordinator' END WHERE state='placed' AND member IN ('coordinator',%s)""",
                        (self.t.room.t.member, self.t.room.t.member))
         self.assertNotIn("manage", self.api(_CATALOG,"coordinator"))
         self.assertRaises(_DENIED, self.api, plan, "coordinator")
@@ -405,7 +409,7 @@ class SharedApps(TestCase):
                 self.assertEqual(org_app_chat.stamp(db,self.p.now,hub,actor,self.t.room.room),
                     digest([hub.policy(db,self.p.now,actor),expected]))
         with self.p.db() as db:
-            sequence=db.execute("SELECT seq FROM org_app_cards WHERE event=?",(card["event"],)).fetchone()[0]
+            sequence=db.execute("SELECT seq FROM org_app_cards WHERE event=%s",(card["event"],)).fetchone()[0]
         assert_stamp(sequence)
         with self.p.db() as db:
             old = self.service.apps.read().policy(db,self.p.now,"guest")
@@ -494,7 +498,7 @@ class SharedApps(TestCase):
         with self.p.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_app_installations").fetchone()[0],2)
             self.assertEqual(tuple(db.execute("SELECT state,summary,data FROM org_app_results").fetchone()),original)
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+            self.assertFalse(unvalidated_fks(db))
     def test_invalid_config_flags_fail_closed(self):
         for flags in (dict(managed=1), dict(coordinator="yes"), dict(managed=False,coordinator=True)):
             self.entry.update(managed=True,coordinator=True)
@@ -506,57 +510,49 @@ class SharedApps(TestCase):
         self.t.install(*(dict(self.entry,id="many-"+str(i)) for i in range(200)))
         self.api(self.plan())
         with store.database(self.p.path) as db:
+            from tests.native_signed_checks import measured
             statements=[]
-            db.set_trace_callback(statements.append)
-            rows = self.service.apps.read().catalog(db,self.p.now,"owner",_CATALOG)
+            with measured(db,sql=statements):
+                rows = self.service.apps.read().catalog(db,self.p.now,"owner",_CATALOG)
             self.assertEqual(len(rows["items"]),1)
             self.assertLessEqual(len(statements),2)
 
     def test_plain_configuration_adds_no_catalog_queries(self):
         self.entry.pop("managed")
         self.entry.pop("coordinator")
-        self.t.install(*(dict(self.entry, id="other-"+str(i)) for i in range(200)))
-        with store.database(self.p.path) as db:
-            statements = []
-            db.set_trace_callback(statements.append)
-            rows = self.service.apps.read().catalog(db, self.p.now, "owner", _CATALOG)
-            self.assertTrue(rows["items"])
-            self.assertNotIn("manage", rows)
-            self.assertEqual(len(statements), 1)
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
-class PostgresInstallJournal(TestCase):
-    def test_current_catalog_and_original_requests(self):
-        from studio import pg_workspace
-        from tests.pg_fixture import pg_pool
-        method="test_current_catalog_seeks_exact_installation_journal_and_keeps_old_requests"
-        f=SharedApps(method)
-        self.addCleanup(f.doCleanups)
-        f.setUp()
-        pool=self.enterContext(pg_pool())
-        with patch.object(pg_workspace,"_initial_image",return_value=f.p.path.read_bytes()):
-            f.p.path=f.service.swarm.db_path=pg_workspace.Workspace(pool,None)
-        getattr(f,method)()
+        # The native journal and preferences tables are always installed. Even
+        # plain configuration must not reactivate a removed managed ID, or
+        # discard an owner's existing preference. Exactly two bounded domain
+        # reads cover the whole catalog, independent of configuration size.
+        for count in (1, 200):
+            with self.subTest(count=count):
+                self.t.install(*(dict(self.entry, id="other-"+str(i)) for i in range(count-1)))
+                with store.database(self.p.path) as db:
+                    statements=[]
+                    execute=db.execute
+                    def capture(query, params=None):
+                        statements.append((" ".join(query.split()),params))
+                        return execute(query, params)
+                    with patch.object(db,"execute",side_effect=capture):
+                        rows = self.service.apps.read().catalog(db, self.p.now, "owner", _CATALOG)
+                    self.assertTrue(rows["items"])
+                    self.assertNotIn("manage", rows)
+                    journal, preferences = statements
+                    self.assertEqual(journal[0], "SELECT i.app,i.policy,i.installed,i.epoch FROM unnest(%s::text[]) AS k(app) JOIN LATERAL (SELECT app,policy,installed,epoch FROM org_app_installations WHERE app=k.app ORDER BY id DESC LIMIT 1) i ON TRUE")
+                    self.assertEqual(journal[1], ([self.entry["id"]]+["other-"+str(i) for i in range(count-1)],))
+                    self.assertEqual(preferences,("SELECT * FROM org_app_preferences WHERE actor=%s",("owner",)))
 
 
 class InstallationAudience(TestCase):
-    def _check(self, postgres=False):
+    def _check(self):
         from contextlib import contextmanager
         from studio import app_directory, agent_peers, org_arrivals
-        from tests.independent_fixtures import current, place
+        from tests.independent_fixtures import place
         from tests.test_agent_arrival import PROFILE
         f=SharedApps()
         self.addCleanup(f.doCleanups)
         f.setUp()
         p=f.p
-        if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
-                p.path=f.service.swarm.db_path=pg_workspace.Workspace(pool,None)
-
         def scalar(db,now,hub,item):
             actors=[key for key in item.access if not key.startswith("agent:")]
             actors += [name for name,key in db.execute(
@@ -570,15 +566,13 @@ class InstallationAudience(TestCase):
             steps=[]
             @contextmanager
             def counted(path,write=False):
+                from tests.native_signed_checks import measured
                 with original(path,write=write) as db:
-                    db.set_progress_handler(lambda:steps.append(1) or 0,100)
-                    try:
+                    with measured(db,work=steps):
                         yield db
-                    finally:
-                        db.set_progress_handler(None,0)
             with patch.object(store,"database",counted), patch.object(app_directory,"_audience",candidate):
                 result=f.review(actor=actor)
-            return result,len(steps)
+            return result,sum(steps)
 
         def compare(actor="owner",wide=False):
             old,prior=measure(actor,scalar)
@@ -593,12 +587,22 @@ class InstallationAudience(TestCase):
         # the app configured for their own exact public keys.
         agents=[p.submit(f"Colleague {i:02d}") for i in range(94)]
         founder=agent_peers.Client(p.agent,p.exchange)
-        chart=founder.placements()
-        refs={row["name"]:row["application"] for row in chart["packet"]["applications"]}
-        managers=[place(refs[f"Colleague {i:02d}"],sector=f"Department {i}",rank="manager") for i in range(6)]
-        reports=[place(refs[f"Colleague {i:02d}"],refs[f"Colleague {(i-6)//15:02d}"],
-                       sector=f"Department {(i-6)//15}") for i in range(6,94)]
-        self.assertEqual(founder.place(chart,dict(partial=True,placements=managers+reports),operation="wide")["placed"],94)
+        def reviewed():
+            # This test is an explicit external SDK traversal, not an agent
+            # model prompt. Each mutation uses fresh exact signed chart pages.
+            pages=list(founder.placement_pages())
+            self.assertTrue(all(page["stamp"]==pages[0]["stamp"] for page in pages))
+            rows={row["name"]:row for page in pages for row in page["packet"]["applications"]}
+            return pages[0],rows
+        chart,rows=reviewed()
+        managers=[place(rows[f"Colleague {i:02d}"]["application"],sector=f"Department {i}",rank="manager")
+                  for i in range(6)]
+        self.assertEqual(founder.place(chart,dict(partial=True,placements=managers),operation="wide-managers")["placed"],6)
+        for start in range(6,94,40):
+            chart,rows=reviewed()
+            reports=[place(rows[f"Colleague {i:02d}"]["application"],rows[f"Colleague {(i-6)//15:02d}"]["application"],
+                           sector=f"Department {(i-6)//15}") for i in range(start,min(start+40,94))]
+            self.assertEqual(founder.place(chart,dict(partial=True,placements=reports),operation=f"wide-{start}")["placed"],len(reports))
         for agent in agents:
             self.assertEqual(agent_arrival.call(agent,"status",{},p.exchange)["state"],"placed")
             f.entry["access"]["agent:"+agent_arrival.public_key(agent)]=f.entry["access"][f.t.key]
@@ -619,10 +623,13 @@ class InstallationAudience(TestCase):
         with p.db() as db:
             invitation=org_arrivals.invite(db,p.now,batch=p.batch)
         self.assertEqual(agent_arrival.join(agents[-1],invitation,dict(PROFILE,name="Colleague 93"),p.exchange)["state"],"submitted")
-        chart=founder.placements()
-        plan=current(chart["packet"])
-        pending=next(row["application"] for row in chart["packet"]["applications"] if not row["current"])
-        founder.place(chart,dict(partial=True,placements=[place(pending,plan["Colleague 05"]["application"],"Department 5")]),operation="rejoin")
+        chart,rows=reviewed()
+        replacement=rows["Colleague 93"]
+        self.assertFalse(replacement["current"])
+        manager=rows["Colleague 05"]
+        self.assertTrue(manager["current"])
+        self.assertEqual(founder.place(chart,dict(partial=True,placements=[
+            place(replacement["application"],manager["application"],"Department 5")]),operation="rejoin")["placed"],1)
         self.assertEqual(compare(wide=True)[0]["affected"],97)
         self.assertRaises(_DENIED,f.api,old)
 
@@ -637,33 +644,30 @@ class InstallationAudience(TestCase):
             base=db.execute("SELECT max(id) FROM org_arrivals").fetchone()[0]
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                 personality,interests,active,created_at,retired_at)
-                VALUES(?,'coordinator','engineering','staff',?,'Former researcher','Global','','',0,1,2)""",
+                VALUES(%s,'coordinator','engineering','staff',%s,'Former researcher','Global','','',0,1,2)""",
                 ((f"retired-{i}",f"Retired {i}") for i in range(12000)))
-            db.executemany(f"INSERT INTO org_arrivals({','.join(cols)}) VALUES({','.join('?' for _ in cols)})",
+            db.executemany(f"INSERT INTO org_arrivals({','.join(cols)}) VALUES({','.join('%s' for _ in cols)})",
                 (tuple(dict(row,id=base+i+1,member=f"retired-{i}",name=f"Retired {i}",
                     identity=f"{i+1:032x}",public_key=f"{i+1:064x}",reference=f"{i+100000:032x}")[k] for k in cols)
                  for i in range(12000)))
+            advance_identity(db,"org_arrivals")
             db.execute("ANALYZE")
-            schema=db.execute("PRAGMA schema_version").fetchone()[0]
+            schema=indexes(db)
         actual,large=compare()
         self.assertEqual(actual,expected)
         self.assertLessEqual(large,small+100)
         with store.database(p.path) as db:
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+            self.assertEqual(indexes(db),schema)
         with p.db() as db:
             for index in ("org_active_role","org_arrival_placed_member","org_arrival_member_latest"):
                 db.execute("DROP INDEX "+index)
-            schema=db.execute("PRAGMA schema_version").fetchone()[0]
+            schema=indexes(db)
         self.assertEqual(compare()[0],expected)
         with store.database(p.path) as db:
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+            self.assertEqual(indexes(db),schema)
+            self.assertFalse(unvalidated_fks(db))
         f.t.transport.assert_not_called()
         f.t.discovery.assert_not_called()
 
     def test_installation_audience_reuses_current_scope(self):
         self._check()
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable PostgreSQL")
-    def test_installation_audience_reuses_current_scope_postgres(self):
-        self._check(postgres=True)

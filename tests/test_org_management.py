@@ -8,6 +8,7 @@ from unittest.mock import patch
 from studio import org_knowledge as knowledge
 from studio import org_store as store
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 
 NOW = 1_800_000_000
 
@@ -23,12 +24,11 @@ def visible(db, actor):
 
 class ManagementTests(TestCase):
     def setUp(self):
-        for target in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.Popen"):
-            self.enterContext(patch(target, side_effect=AssertionError("offline test")))
-        self.path = Path(self.enterContext(TemporaryDirectory())) / "organization.sqlite"
+        self.path=seeded_roster.init(self,NOW-30)
+        for target in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen"):
+            self.enterContext(patch(target,side_effect=AssertionError("offline test")))
         self.swarm = SimpleNamespace(db_path=self.path, model_provider="api", catalog={},
                                      models={"worker": "local-a", "analyst": "local-b", "lead": "local-c"})
-        seeded_roster.init(self.path, NOW - 30)
         with store.database(self.path, write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")
 
@@ -51,7 +51,8 @@ class ManagementTests(TestCase):
                                      "Discard this approach.", "Team review")
             knowledge.withdraw(db, retired, now=NOW + 4)
             successor = store.retire(db, NOW + 5, manager, "Change team leadership.", True, owner=True)
-        seeded_roster.init(self.path, NOW + 10)
+        self.path=reopen_workspace(self,self.path)
+        self.swarm.db_path=self.path
         with store.database(self.path) as db:
             new = store.member(db, successor)
             self.assertEqual((new["focus"], new["outlook"], new["turns"], new["last_at"]), ("", "", 0, None))
@@ -61,7 +62,7 @@ class ManagementTests(TestCase):
                 notes = [n for n in visible(db, actor) if n["group_id"] == successor]
                 self.assertCountEqual((n["title"] for n in notes), expected)
                 for note in notes:
-                    author = db.execute("SELECT author FROM org_authors WHERE note_id=?", (note["id"],)).fetchone()[0]
+                    author = db.execute("SELECT author FROM org_authors WHERE note_id=%s", (note["id"],)).fetchone()[0]
                     self.assertEqual(author, expected[note["title"]])
                 self.assertFalse(any(n["member_id"] == "protocol" for n in visible(db, actor)))
             self.assertFalse(any(n["group_id"] == successor for n in visible(db, "rpc")))
@@ -81,7 +82,8 @@ class ManagementTests(TestCase):
                            "Private journal", "Personal observations.", "Diary")
             self.assertIsNone(store.retire(db, NOW + 1, manager, "Merge teams.", False, owner=True))
             new_peer = store.hire(db, NOW + 2, store.member(db, "engineering"), "staff")
-        seeded_roster.init(self.path, NOW + 3)
+        self.path=reopen_workspace(self,self.path)
+        self.swarm.db_path=self.path
         with store.database(self.path, write=True) as db:
             readers = ("engineering", "auxpow", branch, child)
             outsiders = ("engineering-team", "rpc", new_peer, "marketing", "coordinator")
@@ -96,7 +98,7 @@ class ManagementTests(TestCase):
                 ids = {m["id"] for m in visible(db, actor)}
                 self.assertNotIn(note, ids)
                 self.assertEqual(updated in ids, actor in readers)
-            self.assertEqual(db.execute("SELECT author FROM org_authors WHERE note_id=?",(updated,)).fetchone()[0],
+            self.assertEqual(db.execute("SELECT author FROM org_authors WHERE note_id=%s",(updated,)).fetchone()[0],
                              manager["id"])
         with store.database(self.path, write=True) as db:
             knowledge.withdraw(db, updated, now=NOW + 6)

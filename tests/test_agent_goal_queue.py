@@ -1,7 +1,7 @@
 """The personal worker's candidate scan should not grow with finished goals."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 import os
 
 from studio import agent_cloud, agent_store
@@ -171,16 +171,7 @@ class SQLiteQueue(QueueChecks, TestCase):
         self.setup_agent(Path(self.enterContext(TemporaryDirectory())) / "personal")
 
 
-class EncryptedImageQueue(QueueChecks, TestCase):
-    def setUp(self):
-        from tests.independent_fixtures import _Pool
-        pool = _Pool()
-        self.addCleanup(pool.db.close)
-        self.setup_agent(agent_cloud.Fleet(pool, os.urandom(32)).slot("personal"))
-
-
-@skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL")
 class PostgresQueue(QueueChecks, TestCase):
     def setUp(self):
-        from tests.pg_fixture import pg_pool
-        self.setup_agent(agent_cloud.Fleet(self.enterContext(pg_pool()), os.urandom(32)).slot("personal"))
+        from tests.native_pg_fixture import native_pool
+        self.setup_agent(agent_cloud.Fleet(native_pool(self), os.urandom(32)).slot("personal"))

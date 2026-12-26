@@ -1130,7 +1130,7 @@ async def _status(api,bot,joined):
 
 def _bot(service,ticket,bot):
     with store.database(service.swarm.db_path,write=True) as db:
-        db.execute("UPDATE org_attendance SET bot=? WHERE ticket=?",(bot,ticket))
+        db.execute("UPDATE org_attendance SET bot=%s WHERE ticket=%s",(bot,ticket))
         deployment=getattr(getattr(service,"config",None),"deployment","")
         active=org_attendance.allowed(db,ticket,int(time.time())) and org_voice_access.connected(db,ticket,deployment)
     if not active:
@@ -1461,7 +1461,7 @@ def _name(service,invite,*,stage=None):
         cloud_voice.current(db,service,invite.ticket,now,status="opening")
         org_attendance.check(db,invite.ticket,now)
         # A lost create receipt has an unknown outcome. Never POST again.
-        if not db.execute("""UPDATE org_attendance SET bot='?' WHERE ticket=?
+        if not db.execute("""UPDATE org_attendance SET bot='?' WHERE ticket=%s
                          AND state='active' AND bot=''""",(invite.ticket,)).rowcount:
             raise store.Conflict("This visit is already pending or has ended.")
         if stage:
@@ -1473,12 +1473,12 @@ def _abandoned(workspace,ticket,now):
     """Recheck the creation marker under the same lock as _name before releasing a slot."""
     with store.database(workspace,write=True) as db:
         row=db.execute("""SELECT a.state,a.bot,a.attempt,c.expires FROM org_attendance a
-                    JOIN org_calls c USING(ticket) WHERE a.ticket=? AND c.status='opening'
-                    AND a.bot IN ('','?') AND (c.start<=? OR c.expires<=?)""",
+                    JOIN org_calls c USING(ticket) WHERE a.ticket=%s AND c.status='opening'
+                    AND a.bot IN ('','?') AND (c.start<=%s OR c.expires<=%s)""",
                     (ticket,now-325,now-cloud_voice.FINAL_RECEIPT_GRACE)).fetchone()
         if not row:
             return
-        db.execute("UPDATE org_calls SET status='interrupted',finished=? WHERE ticket=?",(now,ticket))
+        db.execute("UPDATE org_calls SET status='interrupted',finished=%s WHERE ticket=%s",(now,ticket))
         if row["state"]=="active":
             # An empty marker proves no create could have left this process.
             # An unknown receipt retains its marker and cannot authorize a return.
@@ -1494,7 +1494,7 @@ def _reconcile(service,api,now,running):
             return False
         waiting=db.execute("""SELECT a.ticket,a.bot,a.state,c.status,coalesce(c.last_ping,c.start),c.expires
                       FROM org_attendance a JOIN org_calls c ON c.ticket=a.ticket
-                      WHERE a.cleanup_until>? AND (a.bot!='' OR c.status='opening')""",(now,)).fetchall()
+                      WHERE a.cleanup_until>%s AND (a.bot!='' OR c.status='opening')""",(now,)).fetchall()
     api=participants(api)
     for ticket,bot,intent,status,seen,expires in waiting:
         if ticket in running:
@@ -1532,15 +1532,18 @@ class _Retained(dict):
     """A superseded poll may keep current visits but cannot publish health."""
 
 
+def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_calendar_poll(
+        id INTEGER PRIMARY KEY CHECK(id=1), generation BIGINT NOT NULL)""")
+
+
 def _poll(service,calendar,api,now,running):
     workspace=service.swarm.db_path
     # Allocate the ordering fence before external I/O. An empty Calendar is
     # just as authoritative as a populated one, including on first startup.
     with store.database(workspace,write=True) as db:
-        db.execute("""CREATE TABLE IF NOT EXISTS org_calendar_poll(
-                    id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL)""")
         generation=db.execute("""INSERT INTO org_calendar_poll VALUES(1,1)
-                    ON CONFLICT(id) DO UPDATE SET generation=generation+1 RETURNING generation""").fetchone()[0]
+                    ON CONFLICT(id) DO UPDATE SET generation=org_calendar_poll.generation+1 RETURNING generation""").fetchone()[0]
         following=org_attendance.following(db,now)
     _reconcile(service,api,now,running)
     error=None
@@ -1560,7 +1563,7 @@ def _poll(service,calendar,api,now,running):
             retained=_Retained()
             for ticket in running:
                 if org_attendance.installed(db) and org_attendance.allowed(db,ticket,stamp):
-                    row=db.execute("SELECT expires FROM org_attendance WHERE ticket=?",(ticket,)).fetchone()
+                    row=db.execute("SELECT expires FROM org_attendance WHERE ticket=%s",(ticket,)).fetchone()
                     if row:
                         invite=running[ticket]
                         retained[invite.actor]=replace(invite,end=min(invite.end,row[0]))
@@ -1573,7 +1576,7 @@ def _poll(service,calendar,api,now,running):
         # Never schedule an active ticket belonging to a different watcher.
         for actor,invite in list(choices.items()):
             if invite.ticket not in running and db.execute(
-                    "SELECT 1 FROM org_calls WHERE ticket=?",(invite.ticket,)).fetchone():
+                    "SELECT 1 FROM org_calls WHERE ticket=%s",(invite.ticket,)).fetchone():
                 del choices[actor]
     if error is not None:
         raise error

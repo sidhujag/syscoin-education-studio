@@ -26,10 +26,10 @@ class HistoricalDeployment(PriorEngineering):
                                     [dict(action="draft_pr",target=REPO)])
             claim=db.execute("""INSERT INTO org_grant_claims(grant_id,revision,actor,action,target,request_id,
                 evidence,started,max_micros,outcome,spent_micros,receipt,reported)
-                VALUES(?,1,'rpc','draft_pr',?,?,?,?,0,'succeeded',0,?,?)""",
+                VALUES(%s,1,'rpc','draft_pr',%s,%s,%s,%s,0,'succeeded',0,%s,%s) RETURNING id""",
                 (grant["id"],REPO,org_grants._digest("prior-draft"),org_grants._digest(HEAD),self.now,
-                 org_grants._digest("pull-5"),self.now)).lastrowid
-            db.execute("UPDATE org_drafts SET scope=?,claim=? WHERE job=1",(cloud_github.fingerprint(REPO),claim))
+                 org_grants._digest("pull-5"),self.now)).fetchone()[0]
+            db.execute("UPDATE org_drafts SET scope=%s,claim=%s WHERE job=1",(cloud_github.fingerprint(REPO),claim))
 
     def design(self,db,actor="rpc"):
         offer,=pins.deployments(db,self.now,actor)
@@ -47,9 +47,9 @@ class HistoricalDeployment(PriorEngineering):
             self.assertNotIn("Private historical patch",str(offered))
             self.assertNotIn("Original issue",str(offered))
             for change in ("UPDATE org_drafts SET tries=1", "UPDATE org_drafts SET binding='stale'",
-                           "UPDATE org_drafts SET scope='changed'", "UPDATE org_drafts SET report=json_set(report,'$.ci','failed')",
-                           "UPDATE org_drafts SET report=json_remove(report,'$.release')",
-                           "UPDATE org_drafts SET report=json_set(report,'$.environment','prod')",
+                           "UPDATE org_drafts SET scope='changed'", "UPDATE org_drafts SET report=jsonb_set(report::jsonb,'{ci}',to_jsonb('failed'::text))::text",
+                           "UPDATE org_drafts SET report=(report::jsonb - 'release')::text",
+                           "UPDATE org_drafts SET report=jsonb_set(report::jsonb,'{environment}',to_jsonb('prod'::text))::text",
                            "UPDATE org_grant_claims SET outcome='unknown'", "UPDATE org_grant_claims SET receipt='unrelated'",
                            "UPDATE org_coding SET patch='corrected diff'", "UPDATE org_engineering_receipts SET phase='stale'",
                            "UPDATE org_cases SET revision=revision+1"):
@@ -71,7 +71,7 @@ class HistoricalDeployment(PriorEngineering):
             for actor,source in (("marketing","owner"),("rpc","simulation")):
                 with self.subTest(actor=actor,source=source),self.assertRaises(store.Conflict):
                     org_learning.act(db,self.now,actor,dict(design,action="propose",source=source))
-            db.execute("UPDATE org_drafts SET report=json_set(report,'$.release',?)",("e"*40,))
+            db.execute("UPDATE org_drafts SET report=jsonb_set(report::jsonb,'{release}',to_jsonb(%s::text))::text",("e"*40,))
             self.assertNotEqual(pins.deployments(db,self.now,"rpc")[0]["artifact"],offer["artifact"])
             with self.assertRaises(store.Conflict):
                 org_learning.act(db,self.now,"rpc",dict(design,action="propose"))

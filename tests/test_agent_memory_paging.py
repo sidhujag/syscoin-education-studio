@@ -343,7 +343,7 @@ class CardPagingCases:
         self.assertEqual(len(c.requests("deliver")),1)
         self.assertEqual(c.model.call_count,1)
         with c.p.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_answers WHERE message=?",(event,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_answers WHERE message=%s",(event,)).fetchone()[0],1)
 
     def test_plain_group_receipt_preserves_authored_memory_before_replay(self):
         self.plain_group_reply()
@@ -368,15 +368,13 @@ class CardPaging(CardPagingCases,TestCase):
     pass
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresCardPaging(CardPagingCases,TestCase):
+class ColdCardPaging(CardPagingCases,TestCase):
     def context(self):
-        from studio import pg_workspace
-        from tests.pg_fixture import pg_pool
+        from tests.native_pg_fixture import reopen_workspace
         c=super().context()
-        pool=self.enterContext(pg_pool())
-        with patch.object(pg_workspace,"_initial_image",return_value=c.p.path.read_bytes()):
-            c.p.path=c.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        c.p.path=c.p.service.swarm.db_path=reopen_workspace(self,c.p.path)
+        if hasattr(c.p.service,"pool"):
+            c.p.service.pool=c.p.path.pool
         return c
 
 

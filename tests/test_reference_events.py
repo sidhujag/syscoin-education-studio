@@ -65,7 +65,7 @@ class LocalObservations(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM arrival_observations").fetchone()[0],len(ids))
             self.assertEqual(db.execute("SELECT count(*) FROM memories").fetchone()[0],0)
         with self.team.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE peer_id=? AND kind='message' AND unread=1",
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE peer_id=%s AND kind='message' AND unread=1",
                                         (self.actor,)).fetchone()[0],22)
 
     def test_paused_work_still_replays_current_conversations_and_resumes_without_loss(self):
@@ -95,7 +95,7 @@ class LocalObservations(TestCase):
         self.assertEqual([i["id"] for i in all_items["items"]],[before,paused_dm,paused_group,resumed])
         self.assertEqual(all_items["acknowledged"],resumed)
         with self.team.db() as db:
-            self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=?",(paused_dm,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=%s",(paused_dm,)).fetchone()[0],1)
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
     def test_pause_does_not_widen_group_audience_or_rejoin_history(self):
@@ -236,7 +236,7 @@ class LocalObservations(TestCase):
         self.assertEqual(agent_messages.observations(self.agent)["items"],[])
         self.assertFalse(any(packet["action"]=="deliver" for packet in self.team.sent))
         with self.team.db() as db:
-            self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=?",(key,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=%s",(key,)).fetchone()[0],1)
         # The original message remains eligible for a new local capture.
         agent_messages.poll(self.agent,self.team.exchange,observe=True)
         self.assertEqual(agent_messages.observations(self.agent)["items"][0]["id"],key)

@@ -5,6 +5,7 @@ from studio import org_guide_catalog
 from studio.agent import Agent
 from studio.agent_resources import Client
 from tests import test_peer_resources as resources
+from tests.native_signed_checks import unvalidated_fks
 
 
 TITLE = "Compiler checks at startup"
@@ -53,7 +54,7 @@ class Lessons(TestCase):
         self.assertNotIn(TEXT,str(self.manager.sync()))
         with self.f.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_field_reports").fetchone()[0],2)
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+            self.assertFalse(unvalidated_fks(db))
 
     def test_changed_topic_or_withdrawn_source_cannot_support_a_post(self):
         own = self.append("first")
@@ -144,7 +145,6 @@ class RejoiningLessons(TestCase):
 
         f = Tasks(); f.setUp(); self.addCleanup(f.doCleanups)
         p = f.p
-        p._large_chart_backend()  # also exercises the actual PostgreSQL store
         original = Client(f.bob.agent,p.exchange)
         old = original.sync()["actor"]
         def publish(client, operation):
@@ -180,11 +180,11 @@ class RejoiningLessons(TestCase):
         self.assertFalse(other.guides(f"report:{item['id']}",purpose=PURPOSE,operation="former",
                                      grant=other.catalog()["resources"]["knowledge"])["cards"])
         with p.db() as db:
-            row=db.execute("SELECT author,identity,withdrawn FROM org_field_reports WHERE id=?",(item["id"],)).fetchone()
+            row=db.execute("SELECT author,identity,withdrawn FROM org_field_reports WHERE id=%s",(item["id"],)).fetchone()
             self.assertEqual(row["author"],old)
             self.assertIsNotNone(row["withdrawn"])
-            old_identity,new_identity=[tuple(db.execute("SELECT identity,public_key FROM org_arrivals WHERE member=?",
+            old_identity,new_identity=[tuple(db.execute("SELECT identity,public_key FROM org_arrivals WHERE member=%s",
                 (member,)).fetchone()) for member in (old,current["member"])]
             self.assertEqual(old_identity,new_identity)
             self.assertEqual(row["identity"],old_identity[0])
-            self.assertEqual(db.execute("SELECT actor FROM org_peer_entries WHERE id=?",(item["id"],)).fetchone()[0],old)
+            self.assertEqual(db.execute("SELECT actor FROM org_peer_entries WHERE id=%s",(item["id"],)).fetchone()[0],old)

@@ -1,13 +1,13 @@
 """Authorized app refresh hints in actual local and independent signed workspaces."""
 import json
-import os
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival, app_mcp, cloud_apps, cloud_identity, cloud_people
 from studio import org_app_chat, org_apps, org_chat, org_people
 from tests.peer_workspace import peer_workspace
+from tests.app_pg_observe import measured_read, indexes, advance_identity
 from tests.test_studio_apps import ANSWER, CALL, GRANT, REQ, TOOL, reviewed_preference
 
 
@@ -16,14 +16,14 @@ class Refresh:
         from studio import agent_chat, app_native
         from studio.agent_store import digest
 
-        with peer_workspace(postgres=self.postgres) as w:
+        with peer_workspace() as w:
             worker=w.agents[0]
             chat=agent_chat.Client(worker,w.transport)
             room=chat.create("Shared forms",operation="archive-form-room")["group_id"]
             with w.db(write=True) as db:
                 guest = org_people.change(db,w.now,dict(action="add",group_id=room,revision=1,
                     email="reader@example.invalid",name="Human Reader"),owner="owner@example.invalid")["id"]
-                rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+                rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
                 root=org_chat.post(db,w.now,dict(group_id=room,revision=rev,body="Can you share the form?",
                     mentions=[w.members[0]]))["event_id"]
             key = "agent:" + agent_arrival.public_key(worker)
@@ -61,7 +61,7 @@ class Refresh:
                             channel=org_app_chat.channel_stamps(db,w.now,hub,guest,[
                                 dict(id=room,joined_after=org_app_chat._stay(db,guest,room))])[room]
                         latest=form["event"] if witnesses else interactive
-                        seq=db.execute("SELECT seq FROM org_app_cards WHERE event=?",(latest,)).fetchone()[0]
+                        seq=db.execute("SELECT seq FROM org_app_cards WHERE event=%s",(latest,)).fetchone()[0]
                         expected=tuple(digest([hub.policy(db,w.now,actor),seq]+witnesses)
                                        for actor in ("owner",guest))
                         self.assertEqual((owner,channel),expected)
@@ -87,17 +87,16 @@ class Refresh:
                     db.execute("DROP INDEX org_app_updates")
                 self.assertEqual(stamps([]),(unrelated,0))
                 with w.db() as db:
-                    self.assertFalse(db.execute("SELECT 1 FROM pragma_index_list('org_app_cards') "
-                                                "WHERE name='org_app_updates'").fetchone())
+                    self.assertNotIn("org_app_updates",dict(indexes(db)))
                 with w.db(write=True) as db:
                     org_app_chat._install(db)
                 self.assertEqual(stamps([]),(unrelated,0))
                 self.assertEqual(apps.shared(dest)["items"],[])
                 self.assertEqual([item["event"] for item in apps.shared(dict(dest,root=0))["items"]],[interactive])
                 with w.db() as db:
-                    self.assertTrue(db.execute("SELECT 1 FROM org_app_posts WHERE event=? AND request=?",
+                    self.assertTrue(db.execute("SELECT 1 FROM org_app_posts WHERE event=%s AND request=%s",
                                                (form["event"],request)).fetchone())
-                    self.assertTrue(db.execute("SELECT 1 FROM org_app_cards WHERE event=? AND mode='form'",
+                    self.assertTrue(db.execute("SELECT 1 FROM org_app_cards WHERE event=%s AND mode='form'",
                                                (form["event"],)).fetchone())
                 # The original non-managed installation can be restored from
                 # the same config; the current form again affects the stamp.
@@ -113,7 +112,7 @@ class Refresh:
         except ImportError:
             from httpx import HTTPStatusError
 
-        with peer_workspace(postgres=self.postgres) as w:
+        with peer_workspace() as w:
             with w.db(write=True) as db:
                 room = org_chat.change(db,w.now,dict(action="create_group",title="Shared forms",
                     members=["coordinator",w.members[0]]))["group_id"]
@@ -191,7 +190,7 @@ class Refresh:
                 self.assertFalse(any(c.get("can_fill") for c in disabled["items"]))
                 client.preferences(app,enabled=True)
                 with w.db(write=True) as db:
-                    rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+                    rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
                     org_people.change(db,w.now,dict(action="remove",id=guest,group_id=room,revision=rev),
                                       owner="owner@example.invalid")
                 current=measured(lambda:client.shared(dest(room)))
@@ -199,7 +198,7 @@ class Refresh:
                                  sorted([c["event"] for c in owners],reverse=True)[:12])
                 self.assertTrue(all(c["author"]=="Owner" for c in current["items"]))
                 with w.db(write=True) as db:
-                    rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+                    rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
                     org_chat.change(db,w.now,dict(action="remove_group",group_id=room,revision=rev,
                                                   members=[w.members[0]]))
                 with self.assertRaises(HTTPStatusError) as removed:
@@ -208,7 +207,7 @@ class Refresh:
                 invoke.assert_not_called()
 
     def test_older_form_author_withdrawal_is_visible_to_existing_readers(self):
-        with peer_workspace(postgres=self.postgres) as w:
+        with peer_workspace() as w:
             service = w.service
             with w.db(write=True) as db:
                 rooms = []
@@ -349,52 +348,41 @@ class Refresh:
                 self.assertEqual(visible_ids,[newest["event"],new["event"],snapshot["event"]])
                 self.assertEqual(len(calls),1)
 
-                # A cold pre-index workspace still reads exactly the same
-                # cards. The next real publication installs the sparse index.
+                # The eager native schema owns both indexes. A diagnostic
+                # drop cannot change authorized content or trigger runtime DDL.
                 def indexed(db, name="org_app_form_refresh"):
-                    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
-                                           (name,)).fetchone())
+                    return name in dict(indexes(db))
 
                 def work(room=rooms[1]):
                     with w.db() as db:
-                        steps = []
-                        if not self.postgres:
-                            db.set_progress_handler(lambda: steps.append(1) or 0,100)
-                        try:
-                            value = org_app_chat.stamp(db,w.now,service.apps.read(),guest_id,room)
-                        finally:
-                            if not self.postgres:
-                                db.set_progress_handler(None,0)
-                        return value,len(steps)
+                        return measured_read(db,lambda:org_app_chat.stamp(
+                            db,w.now,service.apps.read(),guest_id,room))
 
                 def retain(room, example, count):
                     with w.db(write=True) as db:
                         floor = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
-                        db.execute("""WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?)
-                            INSERT INTO org_events(id,member_id,kind,title,body,created_at)
-                            SELECT ?+i,e.member_id,e.kind,e.title,e.body,e.created_at FROM n CROSS JOIN org_events e
-                            WHERE e.id=?""",(count,floor,example))
+                        db.execute("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
+                            SELECT %s+i,e.member_id,e.kind,e.title,e.body,e.created_at
+                            FROM generate_series(1,%s) n(i) CROSS JOIN org_events e WHERE e.id=%s""",(floor,count,example))
+                        advance_identity(db,"org_events")
                         db.execute("""INSERT INTO org_chat_log(event_id,thread,inferred)
-                            SELECT id,?,0 FROM org_events WHERE id>?""",(destination(room)["thread"],floor))
+                            SELECT id,%s,0 FROM org_events WHERE id>%s""",(destination(room)["thread"],floor))
                         db.execute("""INSERT INTO org_app_cards(event,actor,thread,root,parent,app,revision,source,checksum,mode,updated,seq)
                             SELECT e.id,c.actor,c.thread,c.root,c.parent,c.app,c.revision,c.source,c.checksum,c.mode,c.updated,0
-                            FROM org_events e CROSS JOIN org_app_cards c WHERE c.event=? AND e.id>?""",(example,floor))
+                            FROM org_events e CROSS JOIN org_app_cards c WHERE c.event=%s AND e.id>%s""",(example,floor))
                         db.execute("""INSERT INTO org_app_posts(actor,request,checksum,event)
-                            SELECT actor,'retained_app_request_'||event,checksum,event FROM org_app_cards WHERE event>?""",(floor,))
+                            SELECT actor,'retained_app_request_'||event,checksum,event FROM org_app_cards WHERE event>%s""",(floor,))
                         db.execute("""UPDATE org_app_cards SET seq=(SELECT id FROM org_app_posts p WHERE p.event=org_app_cards.event)
-                            WHERE event>?""",(floor,))
+                            WHERE event>%s""",(floor,))
 
                 before, small_work = work()
-                if not self.postgres:
-                    with w.db() as db:
-                        example = db.execute("SELECT max(event) FROM org_app_cards WHERE thread=? AND mode='snapshot'",
-                                             (destination(rooms[1])["thread"],)).fetchone()[0]
-                    retain(rooms[1],example,12000)
-                    after, large_work = work()
-                    self.assertNotEqual(before,after)
-                    self.assertLess(large_work,small_work+30)
-                else:
-                    after = before
+                with w.db() as db:
+                    example = db.execute("SELECT max(event) FROM org_app_cards WHERE thread=%s AND mode='snapshot'",
+                                         (destination(rooms[1])["thread"],)).fetchone()[0]
+                retain(rooms[1],example,12000)
+                after, large_work = work()
+                self.assertNotEqual(before,after)
+                self.assertLess(large_work,small_work+30)
                 with w.db(write=True) as db:
                     self.assertTrue(indexed(db))
                     db.execute("DROP INDEX org_app_form_refresh")
@@ -405,14 +393,53 @@ class Refresh:
                     db.execute("RELEASE index_upgrade")
                     self.assertFalse(indexed(db))
                 # This read must not recreate the index or change its hint.
-                legacy, old_work = work()
+                legacy, _ = work()
                 self.assertEqual(legacy,after)
                 with w.db() as db:
                     self.assertFalse(indexed(db))
-                if not self.postgres:
-                    self.assertGreater(old_work,large_work+100)
-                previous_event = post(rooms[0],REQ,"snapshot")["event"]
+                # The structural heads now accelerate this witness even when
+                # the old native form index is absent. Remove that actual
+                # acceleration as well for the same physical negative control.
+                from studio import org_app_heads
+                from tests.native_signed_checks import measured,assert_read_only
+                from tests.app_pg_observe import relation_revision
+                def projected(db):
+                    # Rebuilding may assign fresh internal range IDs. The
+                    # exact source and raw head, not that surrogate, is the
+                    # semantic derived projection.
+                    return sorted(tuple(r) for r in db.execute("""SELECT h.app,h.revision,h.thread,h.actor,h.mode,
+                        h.is_range,h.checksum,coalesce(c.source,''),h.event_head,h.seq,h.seq_event
+                        FROM studio_app_card_heads h LEFT JOIN org_app_cards c
+                            ON h.is_range AND c.event=h.event_head"""))
                 with w.db() as db:
+                    original_heads=projected(db)
+                    original_revision=relation_revision(db)
+                    self.assertFalse(indexed(db))
+                with w.db(write=True) as db:
+                    db.execute("DROP TABLE studio_app_card_heads")
+                try:
+                    with w.db() as db:
+                        steps,sql=[],[]
+                        with measured(db,work=steps,sql=sql):
+                            fallback=org_app_chat.stamp(db,w.now,service.apps.read(),guest_id,rooms[1])
+                        assert_read_only(sql)
+                        self.assertEqual(fallback,after)
+                        self.assertFalse(org_app_heads.installed(db))
+                        self.assertFalse(indexed(db))
+                    old_work=sum(steps)
+                finally:
+                    with w.db(write=True) as db:
+                        org_app_heads.install(db)
+                        self.assertEqual(projected(db),original_heads)
+                        self.assertFalse(indexed(db))
+                with w.db() as db:
+                    self.assertEqual(relation_revision(db),original_revision)
+                self.assertEqual(work()[0],after)
+                self.assertGreater(old_work,large_work+100)
+                previous_event = post(rooms[0],REQ,"snapshot")["event"]
+                with w.db(write=True) as db:
+                    self.assertFalse(indexed(db))
+                    org_app_chat._install(db)
                     self.assertTrue(indexed(db))
                 # The publication was in a different room.
                 self.assertEqual(work()[0],after)
@@ -421,25 +448,17 @@ class Refresh:
                 # another source, without reading those unrelated results.
                 def publication(source=REQ):
                     with w.db() as db:
-                        steps = []
-                        if not self.postgres:
-                            db.set_progress_handler(lambda: steps.append(1) or 0,100)
-                        try:
-                            value = org_app_chat.dispatch(db,w.now,service.apps.read(),"owner",
-                                dict(action="preview",source=source,destination=destination(rooms[0]),**target))
-                        finally:
-                            if not self.postgres:
-                                db.set_progress_handler(None,0)
-                        return value,len(steps)
+                        return measured_read(db,lambda:org_app_chat.dispatch(
+                            db,w.now,service.apps.read(),"owner",
+                            dict(action="preview",source=source,destination=destination(rooms[0]),**target)))
 
                 small_form = work(rooms[0])[1]
                 previous, small_publication = publication()
                 self.assertEqual(previous["previous"]["mode"],"snapshot")
-                retain(rooms[0],new["event"],32 if self.postgres else 12000)
+                retain(rooms[0],new["event"],12000)
                 found, large_publication = publication()
                 self.assertEqual(found,previous)
-                if not self.postgres:
-                    self.assertLess(large_publication,small_publication+100)
+                self.assertLess(large_publication,small_publication+100)
                 with w.db(write=True) as db:
                     db.execute("DROP INDEX org_app_publication")
                     db.execute("SAVEPOINT publication_upgrade")
@@ -452,34 +471,34 @@ class Refresh:
                 with w.db() as db:
                     self.assertFalse(indexed(db,"org_app_publication"))
                     before_posts = db.execute("SELECT count(*) FROM org_app_posts").fetchone()[0]
-                # The first real write (even receipt recovery) upgrades the
-                # index, without publishing or consuming another receipt.
+                # Recovering a receipt cannot publish or consume another
+                # receipt, nor may it alter the database schema.
                 recovered = api(dict(action="share",source=REQ,destination=destination(rooms[0]),**target,
                     mode=previous["previous"]["mode"],stamp=previous["stamp"],request_id=previous["previous"]["request_id"]))["item"]
                 self.assertEqual(recovered["event"],previous_event)
-                with w.db() as db:
-                    self.assertTrue(indexed(db,"org_app_publication"))
+                with w.db(write=True) as db:
+                    self.assertFalse(indexed(db,"org_app_publication"))
                     self.assertEqual(db.execute("SELECT count(*) FROM org_app_posts").fetchone()[0],before_posts)
+                    org_app_chat._install(db)
                 post(rooms[0],REQ,"snapshot")
-                if not self.postgres:
-                    # Thousands of ordinary repeats of a still-current form
-                    # must cost only one exact visible witness; Disable skips
-                    # the pair, not every card, even behind a newer result.
-                    current_form, large_form = work(rooms[0])
-                    self.assertLess(large_form,small_form+30)
-                    api(reviewed_preference(api,target,enabled=False))
-                    disabled, disabled_work = work(rooms[0])
-                    self.assertNotEqual(disabled,current_form)
-                    self.assertLess(disabled_work,small_form+30)
-                    api(reviewed_preference(api,target,enabled=True))
-                    # The exact old-grant fallback is a source-only check,
-                    # not thousands of full audience/card projections.
-                    original = org_app_chat._View.card
-                    with patch.object(org_app_chat._View,"card",autospec=True,side_effect=original) as projections:
-                        old, old_epoch_work = work(rooms[0])
-                    self.assertEqual(old,disabled)
-                    self.assertLessEqual(projections.call_count,3)
-                    self.assertLess(old_epoch_work,small_form+7000)
+                # Thousands of ordinary repeats of a still-current form
+                # must cost only one exact visible witness; Disable skips
+                # the pair, not every card, even behind a newer result.
+                current_form, large_form = work(rooms[0])
+                self.assertLess(large_form,small_form+30)
+                api(reviewed_preference(api,target,enabled=False))
+                disabled, disabled_work = work(rooms[0])
+                self.assertNotEqual(disabled,current_form)
+                self.assertLess(disabled_work,small_form+30)
+                api(reviewed_preference(api,target,enabled=True))
+                # The exact old-grant fallback is a source-only check,
+                # not thousands of full audience/card projections.
+                original = org_app_chat._View.card
+                with patch.object(org_app_chat._View,"card",autospec=True,side_effect=original) as projections:
+                    old, old_epoch_work = work(rooms[0])
+                self.assertEqual(old,disabled)
+                self.assertLessEqual(projections.call_count,3)
+                self.assertLess(old_epoch_work,small_form+7000)
 
                 # A printable, full-size caption can be far larger in bytes
                 # than its form identifier. Recover it using the original source.
@@ -513,28 +532,21 @@ class Refresh:
                 # current long-label cards. The source prefix must not grow
                 # with their multibyte caption.
                 short_view,short_work=publication()
-                retain(rooms[0],long_form["event"],32 if self.postgres else 6000)
+                retain(rooms[0],long_form["event"],6000)
                 found,large_work=publication()
                 self.assertEqual(found,short_view)
-                if not self.postgres:
-                    self.assertLess(large_work,short_work+100)
+                self.assertLess(large_work,short_work+100)
                 self.assertEqual(publication(bare[0])[0],first_view)
                 self.assertEqual(publication(bare[1])[0],second_view)
                 with w.db() as db:
-                    if not self.postgres and db.execute("SELECT sqlite_compileoption_used('ENABLE_DBSTAT_VTAB')").fetchone()[0]:
-                        count = db.execute("SELECT count(*) FROM org_app_cards WHERE app!=''").fetchone()[0]
-                        size = db.execute("SELECT sum(pgsize) FROM dbstat WHERE name='org_app_publication'").fetchone()[0]
-                        self.assertLess(size,360*count+65536)
-                    definition = db.execute("SELECT sql FROM sqlite_master WHERE name='org_app_publication'").fetchone()[0]
-                    self.assertIn("substr(source,1,80)",definition)
+                    count = db.execute("SELECT count(*) FROM org_app_cards WHERE app!=''").fetchone()[0]
+                    size = db.execute("SELECT pg_relation_size('org_app_publication')").fetchone()[0]
+                    self.assertLess(size,360*count+65536)
+                    definition = dict(indexes(db))["org_app_publication"]
+                    self.assertIn("substr(source, 1, 80)",definition)
                 self.assertEqual(len(calls),1)
             service.swarm.org_api_request.assert_not_called()
 
 
 class AppChatRefresh(Refresh,TestCase):
-    postgres=False
-
-
-@skipUnless(os.environ.get("STUDIO_TEST_PG_URL"),"Requires local PostgreSQL")
-class PostgresAppChatRefresh(Refresh,TestCase):
-    postgres=True
+    pass

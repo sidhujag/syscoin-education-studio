@@ -165,24 +165,24 @@ class CrossProvider(TestCase):
         self.assertEqual(result["saved"], 0)
         cloud_voice.end(service, live.TICKET)
         with self.f.db() as db:
-            call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(live.TICKET,)).fetchone()
-            self.assertFalse(db.execute("SELECT 1 FROM org_spoken WHERE call=?",(call["id"],)).fetchone())
+            call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(live.TICKET,)).fetchone()
+            self.assertFalse(db.execute("SELECT 1 FROM org_spoken WHERE call=%s",(call["id"],)).fetchone())
             if historical:
                 # Explicitly seed previously archived (pre-private-policy) data
                 # for the existing authorized read/withdraw tests. No provider,
                 # no current operator grant and no new central call admission.
                 who=org_store.member(db,call["actor"])
-                old=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
-                    remote,finished,deployment,dm_cursor) VALUES(?,?, 'Studio call',?,?,?, 'ended',?, ?,?,?,?)""",
+                old,=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
+                    remote,finished,deployment,dm_cursor) VALUES(%s,%s, 'Studio call',%s,%s,%s, 'ended',%s,%s,%s,%s,%s) RETURNING id""",
                     ("historical-"+live.TICKET,call["actor"],call["sector"],call["start"],self.call.clock,
-                     call["revision"],"historic-central-receipt",self.call.clock,call["deployment"],call["dm_cursor"])).lastrowid
+                     call["revision"],"historic-central-receipt",self.call.clock,call["deployment"],call["dm_cursor"])).fetchone()
                 # Historical central records were still pinned to the exact
                 # worker's signed placement. Preserve that legacy read scope,
                 # not an operator/private marker or any new dispatch right.
                 pin=org_voice_access.pinned(db,call)
                 self.assertTrue(pin)
                 org_voice_access.bind(db,old,pin,operator=False)
-                archived=db.execute("SELECT * FROM org_calls WHERE id=?",(old,)).fetchone()
+                archived=db.execute("SELECT * FROM org_calls WHERE id=%s",(old,)).fetchone()
                 self.assertEqual(org_spoken.write(db,archived,who,lines,self.call.clock,cursors=cursors),len(lines))
         # An active-call worker may have already checked this 30-second interval.
         self.call.clock += 30
@@ -269,7 +269,7 @@ class CrossProvider(TestCase):
         update = cloud_voice.process(self.call.service, live.TICKET, dict(lines=[calls.line(SPOKEN)]))
         self.assertEqual(update["saved"], 0)
         with self.f.db() as db:
-            before=db.execute("SELECT dm_cursor FROM org_calls WHERE ticket=?",(live.TICKET,)).fetchone()[0]
+            before=db.execute("SELECT dm_cursor FROM org_calls WHERE ticket=%s",(live.TICKET,)).fetchone()[0]
         key = self.ask("Pause for a moment.")
         inbox = cloud_voice.process(self.call.service, live.TICKET, {})
         self.assertEqual(inbox["through"], key)
@@ -392,7 +392,7 @@ class CrossProvider(TestCase):
         invite = meet_fixtures.event(actor, self.call.clock)
         with self.f.db() as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(?,'email','agentmail',?,?,'fixture',?)""", (actor, actor, invite.address, self.call.clock))
+                VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""", (actor, actor, invite.address, self.call.clock))
         cloud_voice.reserve(service, actor, invite.ticket, room=invite.room, expiry=invite.end, invitation=invite)
         cloud_meet._name(service, invite)
         cloud_meet._bot(service, invite.ticket, "bot_synthetic")

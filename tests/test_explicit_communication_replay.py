@@ -1,13 +1,14 @@
 """Raw authored communication is not model-facing lexical history."""
 import os
 import json
-import sqlite3
-from unittest import TestCase, skipUnless
+import psycopg
+from unittest import TestCase
 
 from studio import (agent_messages, agent_observation_turn, organization, org_agent_history,
                     org_arrival_media, org_channel_media, org_chat, org_people, org_people_chat,
                     org_personal, org_replies, org_task_threads, org_store as store)
 from tests import test_agent_chat as channels
+from tests.native_signed_checks import advance_identity, measured, relations
 
 
 class Communication:
@@ -104,19 +105,15 @@ class Communication:
         other_owner = self.owner("message","archive-owner",member_id=f.ids["Cam"],body="Another ordinary question.")["event_id"]
 
         def measure(client,actor,event):
-            def measured(db,call):
+            def measure(db,call):
                 ticks = []
-                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-                try:
+                with measured(db,work=ticks):
                     result = call()
-                finally:
-                    db.set_progress_handler(None,0)
-                return result,len(ticks)
+                return result,sum(ticks)
             with store.database(f.team.path) as db:
-                app = db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed' ORDER BY id DESC LIMIT 1",(actor,)).fetchone()
-                db.execute("PRAGMA query_only=ON")
-                direct = measured(db,lambda:org_task_threads._messages(db,now,actor,{event},history=True,wire=True))
-                page = measured(db,lambda:org_agent_history.events(db,now,app,dict(after=event-1,limit=1))["events"])
+                app = db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed' ORDER BY id DESC LIMIT 1",(actor,)).fetchone()
+                direct = measure(db,lambda:org_task_threads._messages(db,now,actor,{event},history=True,wire=True))
+                page = measure(db,lambda:org_agent_history.events(db,now,app,dict(after=event-1,limit=1))["events"])
             self.assertIn(event,direct[0])
             self.assertEqual([r["id"] for r in page[0]],[event])
             self.assertEqual(client.events(after=event-1,limit=1)["events"],page[0])
@@ -124,27 +121,28 @@ class Communication:
         targets = ((f.bob,f.ids["Bob"],group),(f.lead,f.ids["lead"],peer),(f.bob,f.ids["Bob"],owner))
         small = [measure(*target) for target in targets]
         def copy_events(db,event):
-            source = db.execute("SELECT member_id,peer_id,kind FROM org_events WHERE id=?",(event,)).fetchone()
-            thread = db.execute("SELECT thread FROM org_chat_log WHERE event_id=?",(event,)).fetchone()[0]
+            source = db.execute("SELECT member_id,peer_id,kind FROM org_events WHERE id=%s",(event,)).fetchone()
+            thread = db.execute("SELECT thread FROM org_chat_log WHERE event_id=%s",(event,)).fetchone()[0]
             start = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
             ids = list(range(start+1,start+12001))
             db.executemany("""INSERT INTO org_events(id,member_id,peer_id,kind,title,body,created_at)
-                VALUES(?,?,?,?, 'Former notes','Synthetic archive reference.',?)""",
+                VALUES(%s,%s,%s,%s, 'Former notes','Synthetic archive reference.',%s)""",
                 ((key,*tuple(source),now) for key in ids))
-            db.executemany("INSERT INTO org_chat_log(event_id,thread,inferred) VALUES(?,?,0)",((key,thread) for key in ids))
+            advance_identity(db,"org_events")
+            db.executemany("INSERT INTO org_chat_log(event_id,thread,inferred) VALUES(%s,%s,0)",((key,thread) for key in ids))
             return ids
         with f.team.db() as db:
             receipt = db.execute("""SELECT applicant,checksum FROM org_arrival_receipts WHERE action='chat'
-                AND json_extract(result,'$.event_id')=?""",(other_group,)).fetchone()
-            db.executemany("INSERT INTO org_arrival_receipts VALUES(?,?,?,?,?)",
+                AND (result::jsonb->>'event_id')::bigint=%s""",(other_group,)).fetchone()
+            db.executemany("INSERT INTO org_arrival_receipts VALUES(%s,%s,%s,%s,%s)",
                 ((receipt["applicant"],"chat",f"archive-chat-{key}",receipt["checksum"],json.dumps({"event_id":key}))
                  for key in copy_events(db,other_group)))
-            receipt = db.execute("SELECT applicant,checksum FROM org_arrival_mail WHERE event=?",(other_peer,)).fetchone()
-            db.executemany("INSERT INTO org_arrival_mail VALUES(?,?,?,?)",
+            receipt = db.execute("SELECT applicant,checksum FROM org_arrival_mail WHERE event=%s",(other_peer,)).fetchone()
+            db.executemany("INSERT INTO org_arrival_mail VALUES(%s,%s,%s,%s)",
                 ((receipt["applicant"],f"post:archive-{key}",receipt["checksum"],key)
                  for key in copy_events(db,other_peer)))
             receipt = db.execute("SELECT digest FROM org_receipts WHERE request_id='archive-owner'").fetchone()
-            db.executemany("INSERT INTO org_receipts VALUES(?,?,?,?)",
+            db.executemany("INSERT INTO org_receipts VALUES(%s,%s,%s,%s)",
                 ((f"archive-owner-{key}",receipt["digest"],json.dumps({"event_id":key}),now)
                  for key in copy_events(db,other_owner)))
         for target,before,margin in zip(targets,small,(250,40,100)):
@@ -162,7 +160,7 @@ class Communication:
             self.assertEqual((after[0][0],after[1][0]),(before[0][0],before[1][0]))
         def installed():
             with store.database(f.team.path) as db:
-                return {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}.intersection(indexes)
+                return set(relations(db,"i")).intersection(indexes)
         self.assertFalse(installed())
         f.ada.chat.post(f.ada.chat.get(room),"A new current post.",operation="reinstall-group")
         f.ada.post(f.ids["lead"],"A new current handoff.",operation="reinstall-peer",needs_reply=False)
@@ -191,19 +189,53 @@ class Communication:
                 with f.team.db() as db:
                     before = db.execute("SELECT count(*) FROM org_events").fetchone()[0]
                     db.execute(f"DROP INDEX {index}")
+                    db.execute("""CREATE OR REPLACE FUNCTION synthetic_receipt_rollback_fn() RETURNS trigger
+                        LANGUAGE plpgsql AS $$ BEGIN
+                            RAISE EXCEPTION 'Fixture receipt rollback' USING ERRCODE='23514';
+                        END $$""")
                     db.execute(f"""CREATE TRIGGER synthetic_receipt_rollback BEFORE INSERT ON {table}
-                        WHEN {condition} BEGIN SELECT RAISE(ABORT,'Fixture receipt rollback'); END""")
-                with self.assertRaises(sqlite3.IntegrityError):
+                        FOR EACH ROW WHEN ({condition}) EXECUTE FUNCTION synthetic_receipt_rollback_fn()""")
+                with self.assertRaises(psycopg.IntegrityError):
                     invoke()
                 with f.team.db() as db:
                     self.assertEqual(db.execute("SELECT count(*) FROM org_events").fetchone()[0],before)
-                    self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(index,)).fetchone())
+                    self.assertFalse(index in relations(db,"i"))
                     self.assertFalse(db.execute(f"SELECT 1 FROM {table} WHERE {where}").fetchone())
-                    db.execute("DROP TRIGGER synthetic_receipt_rollback")
+                    db.execute(f"DROP TRIGGER synthetic_receipt_rollback ON {table}")
                 invoke()
                 with store.database(f.team.path) as db:
-                    self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(index,)).fetchone())
+                    self.assertTrue(index in relations(db,"i"))
                     self.assertEqual(db.execute(f"SELECT count(*) FROM {table} WHERE {where}").fetchone()[0],1)
+
+    def test_owner_receipt_index_repairs_only_on_new_admitted_event(self):
+        f=self.f
+        index="org_owner_receipt_event"
+        with f.team.db() as db:
+            version=store.settings(db)["version"]
+        request=dict(action="message",request_id="owner-index-original",version=version,
+                     member_id=f.ids["Cam"],body="A current question.")
+        def invoke(data):
+            return organization.act(f.team.service.swarm,data,now=f.team.now)
+        original=invoke(request)
+        with f.team.db() as db:
+            db.execute(f"DROP INDEX {index}")
+            before=db.execute("SELECT count(*) FROM org_events").fetchone()[0]
+        self.assertEqual(invoke(request),original)
+        with self.assertRaises(store.Conflict):
+            invoke(dict(request,request_id="owner-index-denied",version=version-1))
+        with store.database(f.team.path) as db:
+            self.assertNotIn(index,relations(db,"i"))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events").fetchone()[0],before)
+            self.assertFalse(db.execute("SELECT 1 FROM org_receipts WHERE request_id='owner-index-denied'").fetchone())
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+        accepted=self.owner("message","owner-index-accepted",member_id=f.ids["Cam"],
+                            body="A new current question.")
+        self.assertNotEqual(accepted["event_id"],original["event_id"])
+        with store.database(f.team.path) as db:
+            self.assertIn(index,relations(db,"i"))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events").fetchone()[0],before+1)
+        self.assertIn(accepted["event_id"],[event["id"] for event in self.replay(f.cam)])
+        self.assertNotIn(accepted["event_id"],[event["id"] for event in self.replay(f.bob)])
 
     def test_owner_and_verified_person_posts_still_require_exact_branch_and_current_stay(self):
         f=self.f
@@ -213,10 +245,10 @@ class Communication:
                          body="Review the token.")["event_id"]
         f.join(room,f.ada,f.cam,"later")
         with f.team.db() as db:
-            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
             human=org_people.change(db,f.team.now,dict(action="add",group_id=room,revision=revision,
                     email="pat@example.org",name="Pat Person"),owner="owner@example.org")["id"]
-            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
             posted=org_people_chat.post(db,f.team.now,human,dict(group_id=room,revision=revision,
                      body="A private perspective.",request_id="person-post"))["event_id"]
         child=self.owner("group_message","owner-child",group_id=room,revision=f.ada.chat.get(room)["revision"],
@@ -241,9 +273,9 @@ class Communication:
         attached=self.owner("message","media",member_id=f.ids["Bob"],body="Review the token.")["event_id"]
         isolated=self.owner("message","isolate",member_id=f.ids["Bob"],body="Review the token.")["event_id"]
         with f.team.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)",(held,f.team.now+300))
-            db.execute("INSERT INTO org_simulated_events VALUES(?)",(simulated,))
-            db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=?",(inferred,))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(held,f.team.now+300))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(simulated,))
+            db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",(inferred,))
             org_channel_media.share(db,preview)
             org_arrival_media.mark(db,attached)
             org_personal.isolate(db,isolated,{})
@@ -259,7 +291,7 @@ class Communication:
         with f.team.db() as db:
             # Even a damaged historical row with an explicit receipt cannot
             # make an actual credential-looking assignment eligible.
-            db.execute("UPDATE org_events SET body=? WHERE id=?",("password=syntheticlongcredential123456",latest))
+            db.execute("UPDATE org_events SET body=%s WHERE id=%s",("password=syntheticlongcredential123456",latest))
         self.assertNotIn(latest,[x["id"] for x in self.replay(f.bob)])
 
 
@@ -267,31 +299,20 @@ class ExplicitCommunication(Communication,TestCase):
     pass
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresCommunication(Communication,TestCase):
-    fixture=channels.PostgresChannels
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
 class EncryptedCommunication(TestCase):
     def test_cold_encrypted_slot_recovers_original_after_reply_without_model_context(self):
-        from unittest.mock import patch
-        from studio import agent_arrival, org_arrivals, pg_workspace
+        from studio import agent_arrival, org_arrivals
         from studio.agent import Agent
         from studio.agent_postgres import Postgres
         from studio.pg_store import Pool
         from tests import test_peer_placement
-        from tests.pg_fixture import pg_pool
 
         f=test_peer_placement.Placement()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        pool=self.enterContext(pg_pool())
+        pool=f.path.pool
         with pool.connection() as pg:
             schema=pg.execute("SELECT current_schema()").fetchone()[0]
-        with patch.object(pg_workspace,"_initial_image",return_value=f.path.read_bytes()):
-            f.path=pg_workspace.Workspace(pool,None)
-            f.service.swarm.db_path=f.path
         key=os.urandom(32)
         a=Agent.create(Postgres(pool,"raw-communication",key),"Ria")
         with f.db() as db:
@@ -357,13 +378,13 @@ class LinkedCommunication(TestCase):
         words="What is the current Juniper score?"
         call=f.say(("user",words))
         with f.p.db() as db:
-            note=db.execute("SELECT note FROM org_spoken WHERE call=?",(call,)).fetchone()[0]
+            note=db.execute("SELECT note FROM org_spoken WHERE call=%s",(call,)).fetchone()[0]
             grant=org_peer_access.Scope(db,f.p.now,actor).grant
             question=store.event(db,f.p.now,"owner","message",org_voice_followup.SUBJECT,words,peer=actor,notify=True)
-            db.execute("""CREATE TABLE org_voice_followups(note INTEGER PRIMARY KEY REFERENCES org_notes(id),
-                 message INTEGER NOT NULL REFERENCES org_events(id), grant TEXT NOT NULL,
-                 answer INTEGER REFERENCES org_events(id))""")
-            db.execute("INSERT INTO org_voice_followups VALUES(?,?,?,NULL)",(note,question,grant))
+            db.execute("""CREATE TABLE org_voice_followups(note BIGINT PRIMARY KEY REFERENCES org_notes(id),
+                 message BIGINT NOT NULL REFERENCES org_events(id), "grant" TEXT NOT NULL,
+                 answer BIGINT REFERENCES org_events(id))""")
+            db.execute("INSERT INTO org_voice_followups VALUES(%s,%s,%s,NULL)",(note,question,grant))
         msg=next(m for m in agent_messages.poll(f.f.a,f.p.exchange)["result"]["messages"] if m["id"]==question)
         answer=agent_messages.deliver(f.f.a,question,"Review the token.",f.p.exchange,source=msg["source"])["result"]["event"]
         seen=self.replay(f.f.a,f.p.exchange)
@@ -382,9 +403,9 @@ class LinkedCommunication(TestCase):
         msg=next(m for m in agent_messages.poll(actor,f.team.exchange)["result"]["messages"] if m["id"]==question)
         answer=agent_messages.deliver(actor,question,"Review the token.",f.team.exchange,source=msg["source"])["result"]["event"]
         with f.team.db() as db:
-            self.assertTrue(db.execute("SELECT 1 FROM org_meet_chat WHERE message=?",(question,)).fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM org_meet_chat WHERE message=?",(answer,)).fetchone())
-            self.assertTrue(db.execute("SELECT 1 FROM org_arrival_mail WHERE event=?",(answer,)).fetchone())
+            self.assertTrue(db.execute("SELECT 1 FROM org_meet_chat WHERE message=%s",(question,)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_meet_chat WHERE message=%s",(answer,)).fetchone())
+            self.assertTrue(db.execute("SELECT 1 FROM org_arrival_mail WHERE event=%s",(answer,)).fetchone())
         seen=self.replay(actor,f.team.exchange)
         self.assertIn(question,seen)
         self.assertNotIn(answer,seen)

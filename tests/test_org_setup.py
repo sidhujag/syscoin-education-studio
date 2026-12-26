@@ -48,15 +48,14 @@ class Onboarding(TestCase):
 
     def place(self,key="rpc",*,sponsor="rpc"):
         with store.database(self.path,write=True) as db:
-            org_arrivals.install(db)
             db.execute("""INSERT INTO org_arrivals(reference,invite_hash,expires,state,member,placed,
                        submitted,identity,qualifications,introduction,sponsor)
-                       VALUES(?,'invite',?,'placed',?,?,?,?,'private qualifications','private introduction',?)""",
+                       VALUES(%s,'invite',%s,'placed',%s,%s,%s,%s,'private qualifications','private introduction',%s)""",
                        ("ref-"+key,self.now+60,key,self.now,self.now,"identity-"+key,sponsor))
 
     def lookup(self,query="@setup",actor="coordinator",*,context=None,inputs=None):
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             return org_setup.lookup(db,store.member(db,actor),query,self.now,
                                     {} if context is None else context,inputs or org_lineage.Inputs())
 
@@ -80,7 +79,7 @@ class Onboarding(TestCase):
                 break
             page=self.lookup(page["next"])
         with store.database(self.path) as db:
-            self.assertEqual(seen,{r[0] for r in db.execute("SELECT id FROM org_members WHERE active")})
+            self.assertEqual(seen,{r[0] for r in db.execute("SELECT id FROM org_members WHERE active=1")})
 
     def test_scope(self):
         self.place()
@@ -111,7 +110,7 @@ class Onboarding(TestCase):
         with store.database(self.path,write=True) as db:
             self.assertTrue(inputs.current(db,self.now))
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                       VALUES('rpc','email','agentmail','account-ref','handle@example.invalid','secret-ref',?)""",
+                       VALUES('rpc','email','agentmail','account-ref','handle@example.invalid','secret-ref',%s)""",
                        (self.now,))
             self.assertFalse(inputs.current(db,self.now))
         self.status["calendar"]="hidden.host.invalid"
@@ -143,7 +142,7 @@ class Onboarding(TestCase):
         self.place("rpc")
         self.place("auxpow")
         with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_arrivals SET placed=? WHERE member='auxpow'",(self.now-30,))
+            db.execute("UPDATE org_arrivals SET placed=%s WHERE member='auxpow'",(self.now-30,))
         self.assertEqual(self.lookup()["members"][0]["id"],"rpc")
         prior=org_lineage.Inputs()
         self.lookup("@setup:rpc",inputs=prior)
@@ -161,12 +160,12 @@ class Onboarding(TestCase):
         self.assertNotIn("inbox_for",self.lookup("@setup:rpc")["members"][0])
         self.assertNotIn("inbox_for",self.lookup("@setup:auxpow")["members"][0])
         with store.database(self.path,write=True) as db:
-            db.execute("INSERT INTO org_mail_requests VALUES('auxpow','botsinbox','old','a','pending',?)",(self.now,))
+            db.execute("INSERT INTO org_mail_requests VALUES('auxpow','botsinbox','old','a','pending',%s)",(self.now,))
         self.assertNotIn("inbox_for",self.lookup("@setup:auxpow")["members"][0])
 
     def test_independently_signed_placement_is_visible_only_to_its_reporting_scope(self):
         from tests.peer_workspace import peer_workspace
-        w=self.enterContext(peer_workspace(postgres=False))
+        w=self.enterContext(peer_workspace())
         actor,other=w.members
         with w.db() as db:
             inputs=org_lineage.Inputs()

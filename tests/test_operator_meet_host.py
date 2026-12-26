@@ -1,10 +1,8 @@
 """Offline owner approvals with real encrypted inventory and synthetic identity."""
-from contextlib import contextmanager
 import hashlib
 import hmac
 import json
 import os
-import sqlite3
 from threading import Event
 from types import SimpleNamespace as Item
 from unittest import TestCase
@@ -12,33 +10,8 @@ from unittest.mock import Mock, patch
 
 from studio import cloud, cloud_meet_host as meet, cloud_operator_live, cloud_resources as vault
 from studio import cloud_servers, cloud_vault, org_store
-from tests.independent_fixtures import NOW, ROOT, _SQL
-
-
-class _Pool(_SQL):
-    """Translate the PostgreSQL receipt dialect into a local transaction."""
-    def __init__(self):
-        super().__init__(sqlite3.connect(":memory:"))
-        self.now = NOW
-        self.db.create_function("clock_timestamp", 0, lambda:self.now)
-        self.db.executescript("""
-            CREATE TABLE studio_meet_host(id PRIMARY KEY,revision,slot,server_revision,binding,
-                state,worker DEFAULT '',seen);
-            CREATE TABLE studio_calendar_check(id PRIMARY KEY,seen,deployment,ok);
-        """)
-
-    @contextmanager
-    def connection(self):
-        with self.db:
-            yield self
-
-    def execute(self, sql, args=()):
-        if "to_regclass('studio_resources')" in sql:
-            return self.db.execute("SELECT NOT EXISTS(SELECT 1 FROM sqlite_master WHERE name='studio_resources')")
-        if "slot=ANY(%s)" in sql:
-            sql = sql.replace("slot=ANY(%s)", "slot IN (?,?)")
-            args = args[0]
-        return super().execute(sql.replace("floor(extract(epoch FROM seen))::bigint", "seen"), args)
+from tests.independent_fixtures import ROOT
+from tests.native_pg_fixture import native_workspace
 
 
 class OperatorMeet(TestCase):
@@ -46,9 +19,11 @@ class OperatorMeet(TestCase):
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("Offline only")))
         self.enterContext(patch("socket.getaddrinfo", side_effect=AssertionError("Offline only")))
         self.enterContext(patch.dict(os.environ, STUDIO_OPERATOR_MEET="1", STUDIO_LIVE_OPERATOR="synthetic"))
-        self.pool = p = _Pool()
-        self.addCleanup(p.db.close)
-        self.enterContext(patch.object(meet, "time", Item(time=lambda:p.now)))
+        workspace=self.enterContext(native_workspace())
+        self.pool=p=workspace.pool
+        with p.connection() as pg:
+            self.clock=pg.execute("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint").fetchone()[0]
+        self.enterContext(patch.object(meet, "time", Item(time=lambda:self.clock)))
         self.settings = cloud_operator_live._settings
         self.operator = self.enterContext(patch.object(cloud_operator_live, "_settings",
             return_value=("f"*64,"a"*64,"example.invalid","test-user","host-pin","test-key")))
@@ -57,7 +32,7 @@ class OperatorMeet(TestCase):
         self.config = Item(deployment="release-one", google_id="account", owner="owner@example.invalid",
                            encryption=ROOT)
         self.service = Item(config=self.config, calendar_reader=Item(reader="calendar", provider="provider"),
-                            swarm=Item(db_path=Item(record_namespace="workspace")),
+                            swarm=Item(db_path=workspace),
                             pool=p, identity=Item(validate=self.auth))
 
     def handle(self, data=None):
@@ -74,8 +49,12 @@ class OperatorMeet(TestCase):
         self.assertEqual(json.loads(self.handle(chosen).body)["state"], "waiting")
         return meet.current(self.service)
 
+    def row(self,sql):
+        with self.pool.connection() as pg:
+            return pg.execute(sql).fetchone()
+
     def calendar(self):
-        return self.pool.db.execute("SELECT deployment,ok FROM studio_calendar_check").fetchone()
+        return self.row("SELECT deployment,ok FROM studio_calendar_check")
 
     def pair(self, label="Faucet"):
         profile = dict(label=label, private="synthetic-only", host="server.invalid", username="tester",
@@ -100,8 +79,8 @@ class OperatorMeet(TestCase):
             meet.observed(self.service, binding, "connected")
             public = self.handle().body.decode()
         self.assertEqual(self.calendar(), ("release-one",1))
-        self.assertFalse(self.pool.db.execute("SELECT 1 FROM studio_resources WHERE slot='operator'").fetchone())
-        persisted = self.pool.db.execute("SELECT * FROM studio_meet_host").fetchone()
+        self.assertFalse(self.row("SELECT 1 FROM studio_resources WHERE slot='operator'"))
+        persisted = self.row("SELECT * FROM studio_meet_host")
         for private in (*self.operator.return_value, binding):
             self.assertNotIn(private,public)
         self.assertNotIn(info["route"],str(persisted))
@@ -211,7 +190,8 @@ class OperatorMeet(TestCase):
         meet.observed(self.service,binding,"calendar",attempt="old",released=stale)
         self.assertEqual(meet.status(self.service)["state"],"connected")
         self.assertEqual(self.calendar(),("release-two",1))
-        self.pool.now+=60
+        seen,=self.row("SELECT floor(extract(epoch FROM seen))::bigint FROM studio_meet_host")
+        self.clock=seen+60
         self.assertEqual(meet.status(self.service)["state"],"waiting")
 
     def test_route_replacement_or_reader_change_holds_without_fallback(self):
@@ -233,9 +213,9 @@ class OperatorMeet(TestCase):
         self.assertRaises(cloud_vault.Conflict,self.handle,dict(self.choose(),slot="faucet"))
         binding,settings = self.connect("faucet")
         self.assertEqual(settings["private"],"synthetic-only")
-        sealed, = self.pool.db.execute("SELECT sealed FROM studio_resources WHERE slot='faucet'").fetchone()
+        sealed, = self.row("SELECT sealed FROM studio_resources WHERE slot='faucet'")
         for rev,suffix,actual in [(0,["preview","release-one"],first["proof"]), (1,["automatic"],binding)]:
-            fields = ["workspace",self.config.owner,"account","calendar","provider",rev,"faucet",1,
+            fields = [self.service.swarm.db_path.record_namespace,self.config.owner,"account","calendar","provider",rev,"faucet",1,
                       hashlib.sha256(sealed).hexdigest(),suffix]
             self.assertEqual(actual,hmac.new(cloud_vault._material(ROOT),
                 b"studio/meet-host/v1/"+org_store.compact(fields).encode(),"sha256").hexdigest())

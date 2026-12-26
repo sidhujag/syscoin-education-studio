@@ -6,7 +6,7 @@ from studio import agent_arrival, agent_arrival_mail as mail, agent_models
 from studio.agent_store import digest
 from studio import org_people_view, org_replies, org_store as store
 from tests import test_org_people_chat as chat
-from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 
 
 class Replies(TestCase):
@@ -71,7 +71,7 @@ class Replies(TestCase):
         self.assertEqual([m["id"] for m in h.poll()],[event])
         def withdraw(*args,**kwargs):
             with h.p.db() as db:
-                db.execute("INSERT INTO org_held_events VALUES(?,?)",(self.root,h.p.now+60))
+                db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(self.root,h.p.now+60))
             return "Do not deliver.",(11,5)
         with patch.object(agent_models,"complete",side_effect=withdraw) as model:
             self.assertEqual(h.t.cold_wake(),"held")
@@ -110,9 +110,9 @@ class Replies(TestCase):
             with self.assertRaises(org_replies.ThreadUnavailable):
                 h.post(body,request="retry-thread",revision=6,reply_to=self.root)
         with h.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_people_posts WHERE actor=? AND request=?",
+            self.assertFalse(db.execute("SELECT 1 FROM org_people_posts WHERE actor=%s AND request=%s",
                                         (h.actor,"retry-thread")).fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE body=?",(body,)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE body=%s",(body,)).fetchone())
         self.assertEqual(h.poll(),[])
         new=h.post(body,request="new-channel-message",revision=6)
         self.assertEqual([m["id"] for m in h.poll()],[new["event_id"]])
@@ -139,11 +139,13 @@ class Replies(TestCase):
         query = dict(delivered=event,checksum=digest(dict(event=event,source=offer["source"],body=body)))
         def receipt():
             return agent_arrival.call(h.t.a,"poll",query,h.p.exchange)["result"]["event"]
-        seeded_roster.init(h.p.path,now=h.p.now)
+        h.p.path = h.p.service.swarm.db_path = reopen_workspace(self,h.p.path)
+        if hasattr(h.p.service,"pool"):
+            h.p.service.pool = h.p.path.pool
         self.assertEqual(receipt(),sent["event"])
         self.assertEqual(mail.deliver(h.t.a,event,body,h.p.exchange)["result"],sent)
         with h.p.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)",(self.root,h.p.now+60))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(self.root,h.p.now+60))
         self.assertEqual(receipt(),0)
         self.assertRaises(ValueError,mail.deliver,h.t.a,event,body,h.p.exchange)
 
@@ -151,21 +153,29 @@ class Replies(TestCase):
 class Withdrawal(TestCase):
     def test_superseded_evidence_retires_descendant_and_route(self):
         from studio import org_review_links
-        from tests import test_org_people_view as view, test_org_review_handoff as handoff
-        case = handoff.Handoffs()
+        from tests import test_org_people_view as view, test_cloud_direct_review as archived
+        case = archived.DirectReview()
         self.addCleanup(case.doCleanups)
         case.setUp()
         now = case.f.now+5
         with store.database(case.f.path,write=True) as db:
             room = view.create(db,"Checks")
-            root = view.post(db,room,"Use the approved result. "+handoff.fixture.FACT,now=now)
+            root = view.post(db,room,"Use the approved result. "+archived.FACT,now=now)
             org_review_links.bind(db,root,{case.job})
+            self.assertEqual({job for _,job,_ in org_review_links.links(db,[root])},{case.job})
             child = view.post(db,room,"Compare the versions.",parent=root,now=now)
             question = view.post(db,room,"@Aster Is that current?",parent=child,now=now)
-            self.assertIn(question,[r["event"] for r in org_replies.pending(db,now,actor="coordinator")])
-        case.t.withdraw(case.source)
+            unrelated = view.post(db,room,"Check the release calendar.",now=now)
+            current = view.post(db,room,"@Aster Is the calendar current?",parent=unrelated,now=now)
+            self.assertEqual({r["event"] for r in org_replies.pending(db,now,actor="coordinator")},
+                             {root,child,question,unrelated,current})
+        case.withdraw()
+        case.f.restart()
         with store.database(case.f.path) as db:
-            self.assertNotIn(question,[r["event"] for r in org_replies.pending(db,now,actor="coordinator")])
+            self.assertEqual({r["event"] for r in org_replies.pending(db,now,actor="coordinator")},
+                             {unrelated,current})
+            self.assertEqual(org_review_links.hidden(db,[root,unrelated]),{root})
+        case.f.request.assert_not_called()
 
 
 class Transport(TestCase):

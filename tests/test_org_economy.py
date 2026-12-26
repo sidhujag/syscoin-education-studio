@@ -30,7 +30,7 @@ def tool(db,author,name,steps,field="source_words"):
 
 def run(db,ident,actor="rpc",*,refs=PUBLIC,turn=0,call_id="",now=NOW):
     skills.call(db,actor,now,ident,1,refs,turn=turn,call_id=call_id)
-    return db.execute("""SELECT max(id) FROM org_skill_trials WHERE phase='run' AND actor=? AND skill=?""",
+    return db.execute("""SELECT max(id) FROM org_skill_trials WHERE phase='run' AND actor=%s AND skill=%s""",
                       (actor,ident)).fetchone()[0]
 
 
@@ -359,3 +359,21 @@ class Economy(TestCase):
             revised=adopt(db,ident,now=NOW+122,refs=[str(third)])
             self.assertEqual((revised["revision"],revised["earned"],revised["allocated"]),(1,True,False))
             self.assertEqual(eco.summary(db,"operations",NOW+123)["earned"],1)
+
+
+class CurrentOwnerReceiptBoundary(TestCase):
+    def test_retired_economy_action_cannot_forge_owner_credit_or_receipt(self):
+        from studio import cloud_learning, organization
+        from tests.native_pg_fixture import native_workspace
+        path=self.enterContext(native_workspace("demo",now=NOW))
+        with store.database(path,write=True) as db:
+            request=dict(action="economy",id=77,objective="max",replace=0,reason="A use.",
+                         cents=0,passed=10,saved_percent=100,request_id="forged-credit")
+            before=db.execute("SELECT count(*) FROM org_receipts").fetchone()[0]
+            with self.assertRaisesRegex(ValueError,"Choose one owner decision"):
+                cloud_learning.decide(db,NOW,request)
+            with self.assertRaisesRegex(ValueError,"Unknown owner action"):
+                organization._modify(db,store.settings(db),request,NOW)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_receipts").fetchone()[0],before)
+            self.assertFalse(eco.evidence(db,NOW))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_contributions").fetchone()[0],0)

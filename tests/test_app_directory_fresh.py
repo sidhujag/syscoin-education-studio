@@ -1,9 +1,8 @@
 """Managed installation confirmation remains fresh until its exact write commits."""
-import os
-from unittest import TestCase,skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
-from studio import app_native, pg_workspace
+from studio import app_native
 from tests.test_app_directory import SharedApps
 
 
@@ -12,11 +11,6 @@ class FreshLifecycle:
         f = SharedApps("test_owner_fresh_and_no_ambient_parameters")
         self.addCleanup(f.doCleanups)
         f.setUp()
-        if self.postgres:
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=f.p.path.read_bytes()):
-                f.p.path = f.service.swarm.db_path = pg_workspace.Workspace(pool,None)
         return f
 
     def expire_during_write(self, f, plan):
@@ -40,8 +34,6 @@ class FreshLifecycle:
 
     def journal(self, f):
         with f.p.db() as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_app_installations'").fetchone():
-                return []
             return [tuple(r) for r in db.execute("SELECT app,installed,request,checksum FROM org_app_installations ORDER BY id")]
 
     def test_install_is_rolled_back_if_fresh_confirmation_expires(self):
@@ -91,10 +83,5 @@ class FreshLifecycle:
         f.t.discovery.assert_not_called()
 
 
-class LocalFresh(FreshLifecycle,TestCase):
-    postgres=False
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable loopback PostgreSQL")
-class PostgresFresh(FreshLifecycle,TestCase):
-    postgres=True
+class NativeFresh(FreshLifecycle,TestCase):
+    pass

@@ -1,4 +1,5 @@
 """Current Studio references for a placed independent member. No tool or artifact access."""
+from contextlib import closing, nullcontext
 from heapq import heappush, heappushpop
 from itertools import islice, zip_longest
 import re
@@ -65,10 +66,6 @@ def public_notes(db, *, actor=None):
 
 def title_query(db, text):
     """Compare titles before SQL cuts a lexical shortlist. Do not store the query."""
-    # A later batch may run while the calling query still has a live cursor.
-    # SQLite cannot replace a function while a statement is active.
-    if not db.execute("SELECT 1 FROM pragma_function_list WHERE name='studio_title_key'").fetchone():
-        db.create_function("studio_title_key", 1, title_key, deterministic=True)
     return title_key(text)
 
 
@@ -200,118 +197,118 @@ def _notes(db, actor, query, vector, limit, *, ids=None, search=None):
     scope, args = public_notes(db, actor=actor)
     active = f"n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND {scope}"
     if ids is not None:
-        active += " AND n.id IN (SELECT value FROM json_each(?))"
-        args = (*args, encode(ids))
+        active += " AND n.id = ANY(%s::bigint[])"
+        args = (*args, list(ids))
     columns = ",".join("n." + key for key in _NOTE)
-    rows = db.execute(f"SELECT {columns} FROM org_notes n WHERE {active} ORDER BY n.created_at DESC,n.id DESC", args)
-    if not query.strip():
-        # Browsing does not require a ranking pass or an embedding lookup.
-        for row in rows:
-            fields={} if search is not None else None
-            if item := _item(row, _NOTE, search=fields):
-                if fields:
-                    search[item["id"]]=fields
-                yield item
-        return
+    with db.stream(f"SELECT {columns} FROM org_notes n WHERE {active} ORDER BY n.created_at DESC,n.id DESC", args) as rows:
+        if not query.strip():
+            # Browsing does not require a ranking pass or an embedding lookup.
+            for row in rows:
+                fields={} if search is not None else None
+                if item := _item(row, _NOTE, search=fields):
+                    if fields:
+                        search[item["id"]]=fields
+                    yield item
+            return
 
-    topic = title_key(query[:knowledge.MAX_QUERY])
-    terms = set(islice(dict.fromkeys(knowledge._terms(query[:knowledge.MAX_QUERY])), knowledge.MAX_TERMS))
-    count = limit + 1
-    by_title, by_score = [], []
-    best_terms, best_weighted = {}, {}
-    hybrid = False
+        topic = title_key(query[:knowledge.MAX_QUERY])
+        terms = set(islice(dict.fromkeys(knowledge._terms(query[:knowledge.MAX_QUERY])), knowledge.MAX_TERMS))
+        count = limit + 1
+        by_title, by_score = [], []
+        best_terms, best_weighted = {}, {}
+        hybrid = False
 
-    def keep(heap, entry):
-        if len(heap) < count:
-            heappush(heap, entry)
-        else:
-            heappushpop(heap, entry)
+        def keep(heap, entry):
+            if len(heap) < count:
+                heappush(heap, entry)
+            else:
+                heappushpop(heap, entry)
 
-    def ranks(row, exact, score, hits, semantic=None):
-        if score or semantic:
-            score += 2 if row["kind"] == "core" else int(row["kind"] == "lesson")
-        if semantic:
-            score += round(26 * semantic[0])
-        created, ident = row["created_at"], row["id"]
-        return (exact, len(hits), score, created, ident), (score, created, ident, exact)
+        def ranks(row, exact, score, hits, semantic=None):
+            if score or semantic:
+                score += 2 if row["kind"] == "core" else int(row["kind"] == "lesson")
+            if semantic:
+                score += round(26 * semantic[0])
+            created, ident = row["created_at"], row["id"]
+            return (exact, len(hits), score, created, ident), (score, created, ident, exact)
 
-    def retain(item, exact, score, hits, semantic=None):
-        item["_exact_title"] = exact
-        title_rank, score_rank = ranks(item, exact, score, hits, semantic)
-        entry = (title_rank, item, hits)
-        keep(by_title, entry)
-        weighted = (score_rank, item, hits)
-        if vector:
-            keep(by_score, weighted)
-        if limit > 1 and len(terms) > 1:
-            for term in hits:
-                if term not in best_terms or title_rank > best_terms[term][0]:
-                    best_terms[term] = entry
-                if vector and (term not in best_weighted or score_rank > best_weighted[term][0]):
-                    best_weighted[term] = weighted
+        def retain(item, exact, score, hits, semantic=None):
+            item["_exact_title"] = exact
+            title_rank, score_rank = ranks(item, exact, score, hits, semantic)
+            entry = (title_rank, item, hits)
+            keep(by_title, entry)
+            weighted = (score_rank, item, hits)
+            if vector:
+                keep(by_score, weighted)
+            if limit > 1 and len(terms) > 1:
+                for term in hits:
+                    if term not in best_terms or title_rank > best_terms[term][0]:
+                        best_terms[term] = entry
+                    if vector and (term not in best_weighted or score_rank > best_weighted[term][0]):
+                        best_weighted[term] = weighted
 
-    def improves(heap, rank):
-        return len(heap) < count or rank > heap[0][0]
+        def improves(heap, rank):
+            return len(heap) < count or rank > heap[0][0]
 
-    from . import org_semantic
-    by_ids = "n.id IN (SELECT value FROM json_each(?))"
-    while batch := list(islice(rows, knowledge.MAX_RESULTS)):
-        projected = [(row, [_search_field(row[k]) for k in ("title", "body", "source")])
-                     for row in batch]
-        # A threshold check is only a prefilter, never a semantic ranking.
-        # A redacted title/body is already ineligible for its original vector.
-        # Enumerate *all* possible hits, then do the same full public screen
-        # before the original exact ranking. Hidden vectors cannot exhaust a
-        # shortlist, and a failed prefilter cannot lose an eligible match.
-        possible = set()
-        if vector:
-            meaning_ids = [row["id"] for row, fields in projected
-                           if fields[:2] == [row["title"], row["body"]]]
-            if meaning_ids:
-                candidates = org_semantic.possible_notes(db, by_ids, (encode(meaning_ids),), vector, by_refs=True)
-                possible = set(meaning_ids) if candidates is None else candidates
-        eligible = []
-        for row, fields in projected:
-            # A title with an omitted link has a gap, not a new exact name.
-            exact = bool(topic and "\0" not in fields[0] and title_key(fields[0]) == topic)
-            hits = set()
-            score = _visible_score(fields, terms, matched=hits)
-            meaning = row["id"] in possible
-            if not (exact or score or meaning):
-                continue
-            if not meaning:
-                title_rank, score_rank = ranks(row, exact, score, hits)
-                # Cutoffs are established only by screened public cards. A
-                # lexical-only candidate below both cutoffs cannot affect any
-                # result unless it improves representation of a query word.
-                # Every candidate retained for that purpose is screened too.
-                represents = limit > 1 and len(terms) > 1 and any(
-                    term not in best_terms or title_rank > best_terms[term][0]
-                    or vector and (term not in best_weighted or score_rank > best_weighted[term][0])
-                    for term in hits)
-                if not represents and not improves(by_title, title_rank) and not (vector and improves(by_score, score_rank)):
+        from . import org_semantic
+        by_ids = "n.id = ANY(%s::bigint[])"
+        while batch := rows.fetchmany(knowledge.MAX_RESULTS):
+            projected = [(row, [_search_field(row[k]) for k in ("title", "body", "source")])
+                         for row in batch]
+            # A threshold check is only a prefilter, never a semantic ranking.
+            # A redacted title/body is already ineligible for its original vector.
+            # Enumerate *all* possible hits, then do the same full public screen
+            # before the original exact ranking. Hidden vectors cannot exhaust a
+            # shortlist, and a failed prefilter cannot lose an eligible match.
+            possible = set()
+            if vector:
+                meaning_ids = [row["id"] for row, fields in projected
+                               if fields[:2] == [row["title"], row["body"]]]
+                if meaning_ids:
+                    candidates = org_semantic.possible_notes(db, by_ids, (meaning_ids,), vector, by_refs=True)
+                    possible = set(meaning_ids) if candidates is None else candidates
+            eligible = []
+            for row, fields in projected:
+                # A title with an omitted link has a gap, not a new exact name.
+                exact = bool(topic and "\0" not in fields[0] and title_key(fields[0]) == topic)
+                hits = set()
+                score = _visible_score(fields, terms, matched=hits)
+                meaning = row["id"] in possible
+                if not (exact or score or meaning):
                     continue
-            if not (item := _item(row, _NOTE)):
-                continue
-            if search is not None:
-                item["_search"]={k:field for k,field in zip(("title","body","source"),fields)
-                                 if field!=item[k]}
-            if meaning and all(item[k] == row[k] for k in ("title", "body")):
-                eligible.append((item, exact, score, hits))
-            elif exact or score:
-                retain(item, exact, score, hits)
-        if eligible:
-            # A 2,500-character note advances at least 190 characters per
-            # embedding window, plus its title. Reserve up to twenty windows
-            # per eligible note so dense high matches cannot displace another
-            # eligible document before the global public rank is calculated.
-            similar = org_semantic.notes(db, by_ids, (encode([item["id"] for item, _, _, _ in eligible]),),
-                                         vector, len(eligible) * 2, by_refs=True)
-            hybrid |= bool(similar)
-            for item, exact, score, hits in eligible:
-                semantic = similar.get(item["id"])
-                if exact or score or semantic:
-                    retain(item, exact, score, hits, semantic)
+                if not meaning:
+                    title_rank, score_rank = ranks(row, exact, score, hits)
+                    # Cutoffs are established only by screened public cards. A
+                    # lexical-only candidate below both cutoffs cannot affect any
+                    # result unless it improves representation of a query word.
+                    # Every candidate retained for that purpose is screened too.
+                    represents = limit > 1 and len(terms) > 1 and any(
+                        term not in best_terms or title_rank > best_terms[term][0]
+                        or vector and (term not in best_weighted or score_rank > best_weighted[term][0])
+                        for term in hits)
+                    if not represents and not improves(by_title, title_rank) and not (vector and improves(by_score, score_rank)):
+                        continue
+                if not (item := _item(row, _NOTE)):
+                    continue
+                if search is not None:
+                    item["_search"]={k:field for k,field in zip(("title","body","source"),fields)
+                                     if field!=item[k]}
+                if meaning and all(item[k] == row[k] for k in ("title", "body")):
+                    eligible.append((item, exact, score, hits))
+                elif exact or score:
+                    retain(item, exact, score, hits)
+            if eligible:
+                # A 2,500-character note advances at least 190 characters per
+                # embedding window, plus its title. Reserve up to twenty windows
+                # per eligible note so dense high matches cannot displace another
+                # eligible document before the global public rank is calculated.
+                similar = org_semantic.notes(db, by_ids, ([item["id"] for item, _, _, _ in eligible],),
+                                             vector, len(eligible) * 2, by_refs=True)
+                hybrid |= bool(similar)
+                for item, exact, score, hits in eligible:
+                    semantic = similar.get(item["id"])
+                    if exact or score or semantic:
+                        retain(item, exact, score, hits, semantic)
     ordered = [(item, hits) for _, item, hits in sorted(by_score if hybrid else by_title, reverse=True)]
     if hybrid and by_title and (best := max(by_title))[0][0]:
         exact = (best[1],best[2])
@@ -382,7 +379,7 @@ def cited_note(db, actor, key):
     if not key.startswith("knowledge:") or (ref := int(key.split(":")[1])) >= 2**63:
         return []
     where, args = public_notes(db, actor=actor)
-    row = db.execute(f"""SELECT n.* FROM org_notes n WHERE n.id=? AND n.withdrawn_at IS NULL
+    row = db.execute(f"""SELECT n.* FROM org_notes n WHERE n.id=%s AND n.withdrawn_at IS NULL
                      AND n.superseded_by IS NULL AND {where}""", (ref, *args)).fetchone()
     return [item] if row and (item := _item(row, _NOTE)) else []
 
@@ -423,30 +420,31 @@ def _page(db, now, actor, query, scope, grants, *, limit, vector):
         exact = dict(result, **cited(db, now, actor, scope, grants, key))
         return exact if len(encode(exact).encode()) <= _LIMIT else dict(result, truncated=True)
     notes = _notes(db, actor, topic, vector, limit) if grants["knowledge"] else ()
-    candidates = dict(notes=notes, **_board(scope, grants, topic))
-    if grants["knowledge"]:
-        from . import org_field_reports
-        reports = org_field_reports.matches(scope, query, limit+1, vector=vector)
-        if reports:
-            candidates["lessons"] = reports
-            result["lessons"] = []
-    guides = matching_guides(db, now, actor, scope, grants, query, limit + 1, vector)
-    if guides:
-        # The extra card signals truncation. Keep the member example reserved
-        # by @guides on the visible page, even for a one-card request.
-        if (query.casefold() == "@guides" and len(guides) > limit and guides[-1].get("author")
-                and not any(row.get("author") for row in guides[:-1])):
-            guides[-2], guides[-1] = guides[-1], guides[-2]
-        # Keep complete cards, balanced with field reports from actual members.
-        candidates = dict(guides=guides, **candidates)
-        result["guides"] = []
-    for group in zip_longest(*(islice(rows, limit + 1) for rows in candidates.values())):
-        for key, item in zip(candidates, group):
-            if item is not None:
-                result[key].append(item)
-                if len(result[key]) > limit or len(encode(result).encode()) > _LIMIT:
-                    result[key].pop()
-                    result["truncated"] = True
+    with closing(notes) if grants["knowledge"] else nullcontext():
+        candidates = dict(notes=notes, **_board(scope, grants, topic))
+        if grants["knowledge"]:
+            from . import org_field_reports
+            reports = org_field_reports.matches(scope, query, limit+1, vector=vector)
+            if reports:
+                candidates["lessons"] = reports
+                result["lessons"] = []
+        guides = matching_guides(db, now, actor, scope, grants, query, limit + 1, vector)
+        if guides:
+            # The extra card signals truncation. Keep the member example reserved
+            # by @guides on the visible page, even for a one-card request.
+            if (query.casefold() == "@guides" and len(guides) > limit and guides[-1].get("author")
+                    and not any(row.get("author") for row in guides[:-1])):
+                guides[-2], guides[-1] = guides[-1], guides[-2]
+            # Keep complete cards, balanced with field reports from actual members.
+            candidates = dict(guides=guides, **candidates)
+            result["guides"] = []
+        for group in zip_longest(*(islice(rows, limit + 1) for rows in candidates.values())):
+            for key, item in zip(candidates, group):
+                if item is not None:
+                    result[key].append(item)
+                    if len(result[key]) > limit or len(encode(result).encode()) > _LIMIT:
+                        result[key].pop()
+                        result["truncated"] = True
     return result
 
 

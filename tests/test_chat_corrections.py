@@ -42,7 +42,7 @@ class Corrections(TestCase):
         active=self.f.request(self.f.bob,second)
         self.f.call(self.f.bob,"deliver",dict(active,body="Acknowledged."))
         self.assertRaises(ValueError,self.owner,"Other.",supersedes=first)
-        store.init(self.p.path,self.p.now)
+        self.f.restart()
         self.assertEqual(self.page()[first]["superseded_by"],second)
         with self.p.db() as db:
             audit={i["id"]:i for i in org_chat.history(db,self.p.now,"dm:"+self.b,owner=True)["items"]}

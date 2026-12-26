@@ -1,4 +1,4 @@
-"""Synthetic public responses over the real worker transaction boundary. No PG, keys or sockets."""
+"""Synthetic public responses over the real worker transaction boundary. Disposable native PG; no provider keys or live sockets."""
 from datetime import datetime,timezone
 import json
 import os
@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 from studio import cloud_readings as sampler, operations, org_signals, org_store, org_briefs, research_feed
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 
 
 def stamp(now):
@@ -29,14 +30,16 @@ class Reply:
 
 class MonitorFixture:
     """Store-only fixture; no hosted model configuration."""
-    def __init__(self,path):
-        self.path=path
+    def __init__(self,testcase):
+        self.testcase=testcase
         self.now=1800000000
+        self.path=seeded_roster.init(testcase,self.now)
         self.request=Mock(side_effect=AssertionError("No model calls"))
-        seeded_roster.init(path,self.now)
-        self.restart()
+        self.restart(cold=False)
 
-    def restart(self):
+    def restart(self,*,cold=True):
+        if cold:
+            self.path=reopen_workspace(self.testcase,self.path)
         self.swarm=SimpleNamespace(db_path=self.path,org_shutdown=Event())
 
     def update(self,sql,*args):
@@ -61,7 +64,7 @@ class MonitorFixture:
 
 class Readings(TestCase):
     def setUp(self):
-        self.f=MonitorFixture(Path(self.enterContext(TemporaryDirectory()))/"monitor.db")
+        self.f=MonitorFixture(self)
         for target in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen"):
             guard=self.enterContext(patch(target,side_effect=AssertionError("Offline fixture")))
             self.addCleanup(guard.assert_not_called)
@@ -137,7 +140,7 @@ class Readings(TestCase):
         self.assertFalse(self.tick())
         self.bind()
         self.assertEqual(self.calls,[])
-        self.assertFalse(self.f.rows("SELECT 1 FROM sqlite_master WHERE name='operations_poll'"))
+        self.assertFalse(self.f.rows("SELECT 1 FROM operations_poll"))
         self.f.stop()  # Legacy model Stop is not the public transport opt-in.
         self.assertTrue(self.tick())
         self.assertEqual(len(self.calls),3)

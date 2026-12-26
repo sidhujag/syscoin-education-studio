@@ -6,7 +6,7 @@ from tests.historical_workspace_fixture import History
 class UnspentStatus(History):
     def turn(self, key=1, actor="rpc"):
         self.update("""INSERT INTO org_turns(id,member_id,epoch,started_at,deadline,model,status,charged,sent_at)
-            VALUES(?,?,1,?,?,'historical-fixture','working',1,?)""",key,actor,self.now-5,self.now+60,self.now-5)
+            VALUES(%s,%s,1,%s,%s,'historical-fixture','working',1,%s)""",key,actor,self.now-5,self.now+60,self.now-5)
 
     def test_legacy_receipt_is_read_only_and_epoch_scoped(self):
         self.turn()

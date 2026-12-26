@@ -1,6 +1,5 @@
 """Current signed invitation pages keep complete audiences within the wire budget."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_store, org_agent_chat as chat, org_people
@@ -17,7 +16,7 @@ class Pages:
         f=self.f
         room=f.ada.chat.create(f"Invitation reading {number}",operation=f"room-{number}")["group_id"]
         with f.team.db() as db:
-            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
             for i in range(people):
                 # Long multilingual labels exercise UTF-8 (not character count).
                 suffix="研"*13+"AB" if pad and i<2 else ""
@@ -111,10 +110,5 @@ class Pages:
         self.assertIn(sizes[0],(53999,54001))
 
 
-class SQLite(Pages,TestCase):
+class Native(Pages,TestCase):
     fixture=fixtures.Channels
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use an isolated PostgreSQL workspace.")
-class Postgres(Pages,TestCase):
-    fixture=fixtures.PostgresChannels

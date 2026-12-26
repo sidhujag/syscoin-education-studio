@@ -638,9 +638,6 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .audio-file{display:grid;place-content:center;min-height:44px;font-size:13px;padding:6px 14px}
 .preview.audio-file span{position:static}
 .frames audio{width:100%;max-width:290px}
-.chat-file .analysis{margin-top:6px;max-width:310px;overflow-wrap:anywhere;font-size:13px}
-.chat-file .analysis summary{cursor:pointer;color:var(--mint)}
-.chat-file .analysis p{white-space:pre-wrap;margin-top:.4rem}
 
 /* One work toolbox, with optional evidence and receipt disclosures. */
 #activity .learn.panel,#work-tools{padding:16px clamp(16px,2vw,28px)}

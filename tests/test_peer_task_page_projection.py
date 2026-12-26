@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from studio import org_peer_access, org_peer_tasks, org_peers, org_roster, org_store as store
 from tests import test_peer_tasks
+from tests.native_pg_metrics import index_exists
 from tests.test_peer_records import evidence, need, recipe, records
 
 
@@ -41,8 +42,8 @@ class Scenario:
     def extend(self, db, table, row, changes):
         columns = tuple(k for k in row if k != "id")
         values = dict(row, **changes)
-        return db.execute(f"INSERT INTO {table}({','.join(columns)}) VALUES({','.join('?' for _ in columns)})",
-                          tuple(values[k] for k in columns)).lastrowid
+        return db.execute(f"INSERT INTO {table}({','.join(columns)}) VALUES({','.join('%s' for _ in columns)}) RETURNING id",
+                          tuple(values[k] for k in columns)).fetchone()[0]
 
     def test_signed_pages_keep_global_counts_and_exact_current_task_receipts(self):
         f, p = self.fixture, self.team
@@ -58,16 +59,16 @@ class Scenario:
         claimed = f.ada.claim(lease, grant=f.ada.sync()["grant"], operation="page-existing-lease")
         self.assertTrue(claimed["lease"])
         with p.db() as db:
-            rows = [dict(db.execute("SELECT * FROM org_peer_entries WHERE id=?", (key,)).fetchone())
+            rows = [dict(db.execute("SELECT * FROM org_peer_entries WHERE id=%s", (key,)).fetchone())
                     for key in (root, output, objection)]
-            log = [dict(row) for row in db.execute("SELECT * FROM org_peer_task_events WHERE target=?", (root,))]
+            log = [dict(row) for row in db.execute("SELECT * FROM org_peer_task_events WHERE target=%s", (root,))]
             for _ in range(120):
                 key = self.extend(db, "org_peer_entries", rows[0], {})
                 contribution = self.extend(db, "org_peer_entries", rows[1], {"target": key})
                 self.extend(db, "org_peer_entries", rows[2], {"target": contribution})
                 for event in log:
                     self.extend(db, "org_peer_task_events", event, {"target": key, "through": key})
-            db.execute("ANALYZE")
+            db.execute("ANALYZE org_peer_entries, org_peer_task_events")
 
         first = self.page(f.aster)
         self.assertTrue(first["before"])
@@ -108,8 +109,7 @@ class Scenario:
             db.execute("DROP INDEX org_peer_task")
         self.page(f.bob)
         with p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM pragma_index_list('org_peer_task_events') "
-                                        "WHERE name='org_peer_task'").fetchone())
+            self.assertFalse(index_exists(db,"org_peer_task"))
 
     def test_selected_task_projection_keeps_exact_utf8_envelope_cut(self):
         f, p = self.fixture, self.team
@@ -118,7 +118,7 @@ class Scenario:
         worker = f.dan.sync()["actor"]
         manager = f.ada.sync()["actor"]
         with p.db() as db:
-            sample = dict(db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",
+            sample = dict(db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",
                                      (worker,)).fetchone())
             # Current eligible, distinct placed seats in a valid two-level
             # branch, with a bounded reporting fanout and no hosted inference.
@@ -135,8 +135,8 @@ class Scenario:
                            reference=sha256(("ref-" + member).encode()).hexdigest(), serial=0)
                 self.extend(db, "org_arrivals", row, {})
             scope = org_peer_access.Scope(db, p.now, "owner", owner=True)
-            entry = dict(db.execute("SELECT * FROM org_peer_entries WHERE id=?", (root,)).fetchone())
-            event = dict(db.execute("SELECT * FROM org_peer_task_events WHERE target=?", (root,)).fetchone())
+            entry = dict(db.execute("SELECT * FROM org_peer_entries WHERE id=%s", (root,)).fetchone())
+            event = dict(db.execute("SELECT * FROM org_peer_task_events WHERE target=%s", (root,)).fetchone())
             roots = [root]
             for _ in range(20):
                 key = self.extend(db, "org_peer_entries", entry, {})
@@ -160,18 +160,5 @@ class Scenario:
         self.assertTrue(second["records"])
 
 
-class SQLitePageProjection(Scenario, TestCase):
+class NativePageProjection(Scenario, TestCase):
     pass
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-class PostgresPageProjection(Scenario, TestCase):
-    def setUp(self):
-        super().setUp()
-        from studio import pg_workspace
-        from tests.pg_fixture import pg_pool
-        pool = self.enterContext(pg_pool())
-        p = self.team
-        with patch.object(pg_workspace, "_initial_image", return_value=p.path.read_bytes()):
-            p.path = p.service.swarm.db_path = pg_workspace.Workspace(pool, None)
-        self.assertIsInstance(p.path, pg_workspace.Workspace)

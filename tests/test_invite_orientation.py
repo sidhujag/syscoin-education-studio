@@ -83,8 +83,11 @@ class Orientation(TestCase):
             self.assertEqual(self.status(), status)
             self.assertRaises(ValueError, self.status, other)
         with t.db() as db:
+            from tests.native_signed_checks import stored_text
+            shared=stored_text(db)
             for private in (NOTE, token, code, relay.ADDRESS):
-                self.assertNotIn(private.encode(), db.serialize())
+                self.assertNotIn(private,shared)
+                self.assertNotIn(private.encode().hex(),shared)
             self.assertNotIn(NOTE, str(org_formation.packet(db, "batch", t.now)))
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
         self.assertEqual(t.relay.data.call_count, 2)
@@ -102,7 +105,7 @@ class Orientation(TestCase):
         t.api(relay.action(email="sibling@example.invalid", note="A different brief."))
         with t.db(True) as db:
             db.execute("""UPDATE org_invite_notes SET sealed=(
-                SELECT sealed FROM org_invite_notes WHERE ref!=?) WHERE ref=?""", (active["ref"], active["ref"]))
+                SELECT sealed FROM org_invite_notes WHERE ref!=%s) WHERE ref=%s""", (active["ref"], active["ref"]))
         self.assertEqual(self.status(), joined)
         self.assertEqual(t.relay.data.call_count, 2)
 
@@ -179,7 +182,7 @@ class Orientation(TestCase):
             self.assertEqual(self.status(agent)["result"]["direction"], "Review candidate bundles.")
         member = self.status(other)["member"]
         with t.db(True) as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (member,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)", (member,))
         self.assertEqual(self.status(other)["result"]["orientation"], dict(note=second))
         self.assertNotIn("direction", self.status(other)["result"])
         with t.db() as db:

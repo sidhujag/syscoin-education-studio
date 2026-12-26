@@ -233,8 +233,8 @@ class OwnerMemory(TestCase):
         self.assertEqual(payload["event"],question)
         self.assertEqual(payload["attachment"],card)
         with self.p.db() as db:
-            reply,=db.execute("SELECT report FROM org_chat_answers WHERE message=?",(question,)).fetchone()
-            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=?",(reply,)).fetchone())
+            reply,=db.execute("SELECT report FROM org_chat_answers WHERE message=%s",(question,)).fetchone()
+            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=%s",(reply,)).fetchone())
             page,_,_=cloud_briefing.owner_history(db,self.p.now,"dm:"+self.f.member,None,
                                                   apps=org_apps.Hub(owner="owner@example.org"))
             self.assertEqual(page["items"][-1]["app_card"]["data"],card["data"])

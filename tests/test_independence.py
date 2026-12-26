@@ -18,16 +18,26 @@ def read(folder, name):
 
 
 class Controls(unittest.TestCase):
-    def test_missing_workspace_is_restored_on_failure(self):
-        with TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            workspace = folder / "studio.db"
-            workspace.write_bytes(b"synthetic")
-            with self.assertRaises(InterruptedError):
-                with demo._detached(folder):
-                    self.assertFalse(workspace.exists())
-                    raise InterruptedError()
-            self.assertEqual(workspace.read_bytes(), b"synthetic")
+    def test_disposable_workspace_is_released_after_interruption(self):
+        from tests.native_pg_fixture import native_workspace
+        from tests.pg_fixture import pg_pool
+        from studio import org_store
+        from unittest.mock import patch
+        with TemporaryDirectory() as tmp, self.assertRaises(InterruptedError):
+            with native_workspace("demo") as workspace:
+                connected=demo._child_env(workspace)
+                schema=connected["STUDIO_INDEPENDENCE_TEST_SCHEMA"]
+                with patch.object(demo,"find_spec",return_value=type("Spec",(),{"origin":__file__})()), \
+                     patch.object(demo.subprocess,"run",side_effect=InterruptedError()) as launch:
+                    with self.assertRaises(InterruptedError):
+                        demo._cold(Path(tmp),"resume")
+                    self.assertEqual(launch.call_args.kwargs["env"],{})
+                self.assertEqual(demo._child_env(workspace),connected)
+                with org_store.database(workspace) as db:
+                    self.assertTrue(db.table_exists("org_members"))
+                raise InterruptedError()
+        with pg_pool() as pool, pool.connection() as pg:
+            self.assertIsNone(pg.execute("SELECT to_regnamespace(%s)",(schema,)).fetchone()[0])
 
     def test_unsupported_input_and_an_incorrect_value_do_not_count_as_successes(self):
         rows = [{"id": str(i), "answer": {"state": "completed", "text": "wrong"},
@@ -79,7 +89,13 @@ class Independence(unittest.TestCase):
         self.assertEqual(len({r["pid"] for r in processes} - {os.getpid()}), 9)
         absent = [p["stage"] for p in processes if not p["workspace_before"] and not p["workspace_after"]]
         self.assertEqual(absent, ["begin", "calibrate", "finish", "alone", "resume"])
-        self.assertTrue((self.second / "studio.db").is_file())
+        self.assertEqual(self.after["workspace_backend"],"postgresql")
+        self.assertFalse((self.second / "studio.db").exists())
+        # The connected command's disposable test schema must be dropped,
+        # even though every online child reopened the same native workspace.
+        from tests.pg_fixture import pg_pool
+        with pg_pool() as pool, pool.connection() as pg:
+            self.assertIsNone(pg.execute("SELECT to_regnamespace(%s)",(self.after["workspace_schema"],)).fetchone()[0])
         self.assertFalse((self.second / "parked.db").exists())
 
     def test_predeclared_reviews_select_provider_after_learning_and_restart(self):

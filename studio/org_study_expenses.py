@@ -11,44 +11,29 @@ from unicodedata import normalize
 from . import org_cost_sources, org_store as store
 
 
-def _exists(db, name):
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (name,)).fetchone())
-
-
 def _key(value):
     return " ".join(normalize("NFKC", value).casefold().split())
 
 
 def _charge(scope, ref, expense_ref=None):
-    # Legacy aggregate references are local to a cohort. An explicit
+    # Aggregate report references are local to a cohort. An explicit
     # invoice has workspace scope, even across cohorts and reporting dates.
     key = ["invoice", _key(expense_ref)] if expense_ref else ["report", scope, _key(ref)]
     return "bill:" + sha256(store.compact(key).encode()).hexdigest()
 
 
-def _old(db, *, missing=False):
-    for table in ("org_study_samples", "org_study_costs"):
-        if _exists(db, table):
-            extra = (" AND NOT EXISTS (SELECT 1 FROM org_study_expenses e WHERE e.observation=r.dedup)"
-                     if missing else "")
-            for dedup, study, scope, ref, price in db.execute(f"""
-                SELECT r.dedup,r.study,s.scope,r.ref,r.cost_micros FROM {table} r
-                JOIN org_studies s ON s.id=r.study WHERE s.source!='simulation'{extra}"""):
-                yield (dedup, study, _charge(scope, ref), price, None)
+def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_study_expenses(
+        observation TEXT PRIMARY KEY, study BIGINT NOT NULL REFERENCES org_studies(id),
+        charge_ref TEXT NOT NULL, cost_micros BIGINT, allocation_micros BIGINT)""")
+    db.execute("CREATE INDEX IF NOT EXISTS org_invoice_lines ON org_study_expenses(charge_ref)")
+    db.execute("CREATE INDEX IF NOT EXISTS org_study_bills ON org_study_expenses(study,charge_ref)")
 
 
-def install(db, *, reconcile=False):
-    if not _exists(db, "org_study_expenses"):
-        db.execute("""CREATE TABLE org_study_expenses(
-            observation TEXT PRIMARY KEY, study INTEGER NOT NULL REFERENCES org_studies(id),
-            charge_ref TEXT NOT NULL, cost_micros INTEGER, allocation_micros INTEGER)""")
-        db.execute("CREATE INDEX org_invoice_lines ON org_study_expenses(charge_ref)")
-        db.executemany("INSERT INTO org_study_expenses VALUES(?,?,?,?,?)", _old(db))
-    elif reconcile:
-        # Older binaries can still write observations after rollback.
-        db.executemany("INSERT INTO org_study_expenses VALUES(?,?,?,?,?)", _old(db, missing=True))
-    db.execute("""CREATE INDEX IF NOT EXISTS org_study_bills
-                  ON org_study_expenses(study,charge_ref)""")
+def _pinned(db, study):
+    return bool(db.execute("""SELECT 1 FROM org_cost_usage
+        WHERE usage_ref=%s AND charge_ref=usage_ref AND state='native'""",
+        (f"study:{study}",)).fetchone())
 
 
 def record(db, row, data, dedup, ref, price):
@@ -59,6 +44,8 @@ def record(db, row, data, dedup, ref, price):
         if share is not None or expense:
             raise ValueError("A simulation cannot issue expense receipts.")
         return price
+    if not _pinned(db,row["id"]):
+        raise store.Conflict("The original study expense identity is unavailable.")
     if share is not None and (not expense or price is None or share > price):
         raise ValueError("Provide a separate invoice reference, total and an allocation within that total.")
     if expense and expense.casefold().startswith("usage:"):
@@ -66,9 +53,9 @@ def record(db, row, data, dedup, ref, price):
     else:
         charge = _charge(row["scope"],ref,expense)
     previous = list(db.execute("""SELECT study,cost_micros,allocation_micros
-        FROM org_study_expenses WHERE charge_ref=?""", (charge,)))
+        FROM org_study_expenses WHERE charge_ref=%s""", (charge,)))
     if charge.startswith("bill:") and previous:
-        late=db.execute("SELECT cost_micros FROM org_cost_receipts WHERE charge_ref=?", (charge,)).fetchone()
+        late=db.execute("SELECT cost_micros FROM org_cost_receipts WHERE charge_ref=%s", (charge,)).fetchone()
         if late and price is not None and price!=late[0]:
             raise store.Conflict("The amount differs from the confirmed invoice.")
     if any((amount is not None and price is not None and amount != price)
@@ -80,11 +67,11 @@ def record(db, row, data, dedup, ref, price):
         # A shared receipt can cover several metrics, not an unrelated
         # objective. Changing objectives requires an explicit split.
         origins = {r[0] for r in db.execute("""SELECT coalesce(u.objective,'unattributed')
-            FROM (SELECT ? AS study UNION SELECT study FROM org_study_expenses WHERE charge_ref=?) x
-            LEFT JOIN org_cost_usage u ON u.usage_ref='study:'||x.study""", (row["id"],charge))}
+            FROM (SELECT %s::bigint AS study UNION SELECT study FROM org_study_expenses WHERE charge_ref=%s) x
+            LEFT JOIN org_cost_usage u ON u.usage_ref='study:'||x.study::text""", (row["id"],charge))}
         if len(origins) > 1:
             raise store.Conflict("Use explicit allocations across different objectives.")
-    if not db.execute("INSERT INTO org_study_expenses VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
+    if not db.execute("INSERT INTO org_study_expenses VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                       (dedup,row["id"],charge,price,share)).rowcount:
         raise store.Conflict("That report is already recorded.")
     # Several distinct samples in *one* study can also share an invoice.
@@ -102,35 +89,28 @@ def adjustment(db, study):
     """
     delta=0
     unsettled=False
-    if _exists(db,"org_study_expenses"):
-        for charge,old,split in db.execute("""SELECT charge_ref,cost_micros,count(allocation_micros)
-                FROM org_study_expenses WHERE study=?
-                AND (charge_ref LIKE 'session:%' OR charge_ref LIKE 'operation:%')
-                GROUP BY charge_ref,cost_micros""",(study,)):
-            live=org_cost_sources.cumulative(db,charge)
-            if live is None:
-                continue
-            amount,unknown=live
-            unsettled |= unknown
-            if not split:
-                delta+=(amount or 0)-(old or 0)
+    for charge,old,split in db.execute("""SELECT e.charge_ref,e.cost_micros,count(e.allocation_micros)
+            FROM org_study_expenses e JOIN org_cost_usage u ON u.usage_ref='study:'||e.study::text
+                AND u.state='native' AND u.charge_ref=u.usage_ref WHERE e.study=%s
+            AND (e.charge_ref LIKE 'session:%%' OR e.charge_ref LIKE 'operation:%%')
+            GROUP BY e.charge_ref,e.cost_micros""",(study,)):
+        live=org_cost_sources.cumulative(db,charge)
+        if live is None:
+            continue
+        amount,unknown=live
+        unsettled |= unknown
+        if not split:
+            delta+=(amount or 0)-(old or 0)
     return delta,unsettled
 
 
 def prices(db):
-    """Return unique bill amounts and explicit study allocations for the board.
-
-    Queries on an old store can run read-only. Keep contradictory historical
-    amounts unknown rather than choosing the cheapest or the most recent.
-    """
-    if not _exists(db,"org_study_expenses"):
-        rows = _old(db)
-    elif _exists(db,"org_cost_receipts"):
-        rows = db.execute("""SELECT e.observation,e.study,e.charge_ref,
+    """Return unique pinned bill amounts and explicit study allocations."""
+    rows = db.execute("""SELECT e.observation,e.study,e.charge_ref,
             coalesce(e.cost_micros,r.cost_micros),e.allocation_micros FROM org_study_expenses e
+            JOIN org_cost_usage u ON u.usage_ref='study:'||e.study::text
+                AND u.state='native' AND u.charge_ref=u.usage_ref
             LEFT JOIN org_cost_receipts r ON r.charge_ref=e.charge_ref""")
-    else:
-        rows = db.execute("SELECT * FROM org_study_expenses")
     bills = defaultdict(list)
     for _,study,charge,price,share in rows:
         bills[charge].append((study,price,share))
@@ -147,7 +127,7 @@ def prices(db):
 
 def rollup(db):
     """Summarize each invoice once, independently of its observation count."""
-    return list(prices(db)) if _exists(db,"org_studies") else []
+    return list(prices(db))
 
 def exposure(bills):
     """Per-study accounting coverage. No change to signed observation prices or votes."""
@@ -164,13 +144,11 @@ def confirm(db, now, data):
     ident=store.integer(data["id"],1,org_expenses.MAX,"study")
     price=store.integer(data["cost_micros"],0,org_expenses.MAX,"confirmed USD micros")
     ref=org_learning._ref(data["source_ref"])
-    org_expenses.install(db)
-    install(db,reconcile=True)
-    entry=db.execute("SELECT scope,metric FROM org_studies WHERE id=? AND source='owner'",(ident,)).fetchone()
-    if entry:
+    entry=db.execute("SELECT scope,metric FROM org_studies WHERE id=%s AND source='owner'",(ident,)).fetchone()
+    if entry and _pinned(db,ident):
         dedup=org_learning._digest([entry[0],entry[1],_key(ref)])
         found=db.execute("""SELECT e.charge_ref FROM org_study_expenses e
-            WHERE e.study=? AND e.observation=? AND e.charge_ref LIKE 'bill:%'
+            WHERE e.study=%s AND e.observation=%s AND e.charge_ref LIKE 'bill:%%'
               AND NOT EXISTS (SELECT 1 FROM org_study_expenses p
                               WHERE p.charge_ref=e.charge_ref AND p.cost_micros IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM org_cost_receipts r WHERE r.charge_ref=e.charge_ref)""",

@@ -475,7 +475,7 @@ class Apps(TestCase):
     def test_refresh_stamps_skip_removed_installations_and_revisions(self):
         from studio import org_app_chat as chat
         from studio.agent_store import digest
-        from tests.test_event_replay_scale import instruction_count
+        from tests.app_pg_observe import measured_read
         target = self.open()
         self.api(dict(CALL, **target))
         share = dict(source=REQ, destination=self.dest, **target)
@@ -484,7 +484,7 @@ class Apps(TestCase):
                               stamp=preview["stamp"], **share))["item"]
         actors = ("owner", self.room.actor)
         with self.p.db() as db:
-            sample = db.execute("SELECT * FROM org_app_cards WHERE event=?", (first["event"],)).fetchone()
+            sample = db.execute("SELECT * FROM org_app_cards WHERE event=%s", (first["event"],)).fetchone()
             def stamps():
                 hub = self.service.apps.read()
                 return (chat.stamp(db,self.p.now,hub,"owner",None),
@@ -493,27 +493,27 @@ class Apps(TestCase):
             def expect(seq):
                 return tuple(digest([self.service.apps.read().policy(db,self.p.now,actor),seq])
                              for actor in actors)
-            expected, small = instruction_count(db, stamps)
+            expected, small = measured_read(db, stamps)
             self.assertEqual(expected,expect(sample["seq"]))
             def seed(count, valid):
                 base = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
                 seq = db.execute("SELECT max(seq) FROM org_app_cards").fetchone()[0]
                 db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
-                    VALUES(?,'owner','group','Chat',?,?)""", ((base+i+1,chat._BODY,self.p.now) for i in range(count)))
-                db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",
+                    VALUES(%s,'owner','group','Chat',%s,%s)""", ((base+i+1,chat._BODY,self.p.now) for i in range(count)))
+                db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",
                     ((base+i+1,sample["thread"]) for i in range(count)))
-                db.executemany("INSERT INTO org_app_cards VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                db.executemany("INSERT INTO org_app_cards VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                     ((base+i+1,sample["actor"],sample["thread"],sample["root"],sample["parent"],
                       sample["app"] if valid or i%2 else "removed",sample["revision"] if valid else "obsolete",
                       sample["source"],sample["checksum"],sample["mode"],sample["updated"],seq+i+1)
                     for i in range(count)))
                 return seq+count
             seed(12000,False)
-            archived, large = instruction_count(db,stamps)
+            archived, large = measured_read(db,stamps)
             self.assertEqual(archived,expected)
             self.assertLess(large,small+5000) # No stale audience/receipt projection.
             latest = seed(500,True)
-            dense, ticks = instruction_count(db,stamps)
+            dense, ticks = measured_read(db,stamps)
             self.assertEqual(dense,expect(latest))
             self.assertLess(ticks,small+100)
             # A reader without an invoke grant can still see the published

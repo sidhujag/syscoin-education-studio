@@ -25,8 +25,8 @@ INTERVAL = 3600
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS research_activity (
-    repo TEXT, route TEXT, last_checked INTEGER DEFAULT 0, last_success INTEGER DEFAULT 0,
-    next_due INTEGER DEFAULT 0, lease_until INTEGER DEFAULT 0, failures INTEGER DEFAULT 0,
+    repo TEXT, route TEXT, last_checked BIGINT DEFAULT 0, last_success BIGINT DEFAULT 0,
+    next_due BIGINT DEFAULT 0, lease_until BIGINT DEFAULT 0, failures BIGINT DEFAULT 0,
     problem TEXT DEFAULT '', items TEXT DEFAULT '[]', PRIMARY KEY (repo, route))
 """
 

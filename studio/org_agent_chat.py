@@ -16,21 +16,35 @@ _READS = {"list", "get", "contacts", "invitations", "card"}
 
 def native(db, room):
     return (org_peer_access.installed(db,"org_agent_channels") and
-            db.execute("SELECT * FROM org_agent_channels WHERE room=?",(room,)).fetchone())
+            db.execute("SELECT * FROM org_agent_channels WHERE room=%s",(room,)).fetchone())
+
+
+def _joined_markers(db, room, actors):
+    # The membership writer serializes a canonical array of string IDs.
+    # Exact containment uses the indexed original marker, not a new stay.
+    return {row["actor"]:row for row in db.execute("""SELECT a.actor,j.revision,j.action
+        FROM unnest(%s::text[]) a(actor)
+        CROSS JOIN LATERAL (WITH matches AS MATERIALIZED (
+            SELECT c.revision,c.action FROM org_chat_changes c
+            WHERE c.room=%s AND c.action IN ('created','added')
+                AND c.members::jsonb @> jsonb_build_array(a.actor))
+            SELECT revision,action FROM matches ORDER BY revision DESC LIMIT 1) j""",(list(actors),room))}
 
 
 def _membership(db, room, actor, *, joined=False):
     if org_peer_access.installed(db,"org_chat_changes"):
+        if joined:
+            return _joined_markers(db,room,[actor]).get(actor)
         return db.execute("""SELECT c.revision,c.action FROM org_chat_changes c
-            WHERE c.room=? AND (?=0 OR c.action IN ('created','added')) AND
-            EXISTS(SELECT 1 FROM json_each(c.members) WHERE value=?)
-            ORDER BY c.revision DESC LIMIT 1""",(room,int(joined),actor)).fetchone()
+            WHERE c.room=%s AND
+            EXISTS(SELECT 1 FROM jsonb_array_elements_text(c.members::jsonb) WHERE value=%s)
+            ORDER BY c.revision DESC LIMIT 1""",(room,actor)).fetchone()
 
 
 def _member_after(db, room, actor):
     row = db.execute("""SELECT c.joined_after FROM org_chat_members c
-        JOIN org_members m ON m.id=c.member_id AND m.active
-        WHERE c.group_id=? AND c.member_id=?""",(room,actor)).fetchone()
+        JOIN org_members m ON m.id=c.member_id AND m.active=1
+        WHERE c.group_id=%s AND c.member_id=%s""",(room,actor)).fetchone()
     return row[0] if row else None
 
 
@@ -66,27 +80,19 @@ def _room(db, now, room):
 
 
 def _member_stays(db, room, rows):
-    """Read the latest join marker per current member in one descending stream."""
+    """Read the latest exact join marker per current member."""
     pending = {row["id"]:row["joined_after"] for row in rows}
-    stays = {}
-    if pending and org_peer_access.installed(db,"org_chat_changes"):
-        for revision,actor in db.execute("""SELECT c.revision,m.value FROM org_chat_changes c
-                CROSS JOIN json_each(c.members) m WHERE c.room=? AND c.action IN ('created','added')
-                AND m.value IN (SELECT value FROM json_each(?)) ORDER BY c.revision DESC""",
-                (room,store.compact(sorted(pending)))):
-            if actor in pending:
-                stays[actor] = _stay_stamp(room,actor,pending.pop(actor),revision)
-                if not pending:
-                    break
-    stays.update((actor,_stay_stamp(room,actor,after,0)) for actor,after in pending.items())
-    return stays
+    joined = (_joined_markers(db,room,pending) if pending and
+              org_peer_access.installed(db,"org_chat_changes") else {})
+    return {actor:_stay_stamp(room,actor,after,joined[actor]["revision"] if actor in joined else 0)
+            for actor,after in pending.items()}
 
 
 def _members(db, room, scope, *, capture=False):
     members = []
     rows=list(db.execute("""SELECT c.member_id id,c.joined_after,m.name,m.role
-        FROM org_chat_members c JOIN org_members m ON m.id=c.member_id AND m.active
-        WHERE c.group_id=? ORDER BY c.member_id""",(room,)))
+        FROM org_chat_members c JOIN org_members m ON m.id=c.member_id AND m.active=1
+        WHERE c.group_id=%s ORDER BY c.member_id""",(room,)))
     placements=org_coord_events.placements(db,(r["id"] for r in rows),scope,capture=capture or not scope.enabled)
     stays = _member_stays(db,room,rows)
     for r in rows:
@@ -155,8 +161,8 @@ def _invitations(db):
 def _valid_invite(db, now, scope, row, *, current_room=None):
     if not row or row["state"]!="pending" or row["expires"]<=now:
         return None
-    issuer = db.execute("SELECT * FROM org_arrivals WHERE id=?",(row["issuer"],)).fetchone()
-    target = db.execute("SELECT * FROM org_arrivals WHERE id=?",(row["target"],)).fetchone()
+    issuer = db.execute("SELECT * FROM org_arrivals WHERE id=%s",(row["issuer"],)).fetchone()
+    target = db.execute("SELECT * FROM org_arrivals WHERE id=%s",(row["target"],)).fetchone()
     if not issuer or not target or not _admin(db,row["room"],issuer,scope):
         return None
     current = _placed(db,issuer["member"],scope)
@@ -195,7 +201,7 @@ def membership(db, now, room, actor, action, people):
     """Hook once on the existing committed membership marker, including owner removals."""
     if not native(db,room):
         return
-    revision = db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+    revision = db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
     audience = _audience(db,now,room,exited=people if action in ("left","removed") else ())
     return org_coord_events.emit(db,now,actor,"channel.membership","group:"+str(room),revision,
                                  dict(action=action,members=sorted(people)),audience)
@@ -213,12 +219,12 @@ def event_visible(db, now, applicant, key, payload, pin, *, scope=None):
     if payload["type"]=="channel.invited":
         if not scope.enabled:
             return False
-        row = db.execute("SELECT * FROM org_channel_invites WHERE event=?",(key,)).fetchone() if _invitations(db) else None
+        row = db.execute("SELECT * FROM org_channel_invites WHERE event=%s",(key,)).fetchone() if _invitations(db) else None
         return bool(row and row["target"]==applicant["id"] and pin=="invited"
                     and _valid_invite(db,now,scope,row))
     if payload["type"]=="channel.invitation_state":
         facts=payload["facts"]
-        row=db.execute("SELECT * FROM org_channel_invites WHERE event=?",(facts["invitation"],)).fetchone() if _invitations(db) else None
+        row=db.execute("SELECT * FROM org_channel_invites WHERE event=%s",(facts["invitation"],)).fetchone() if _invitations(db) else None
         # The terminal fact belongs to the two original placements, even
         # if a later role or room revision changed. No content is included.
         return bool(row and row["room"]==room and row["state"]==facts["state"]
@@ -230,7 +236,7 @@ def event_visible(db, now, applicant, key, payload, pin, *, scope=None):
                 or pin!=digest([stay,scope.seat(actor).grant])):
             return False
         source=payload["facts"]["message"]
-        member=db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=? AND member_id=?",(room,actor)).fetchone()
+        member=db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=%s AND member_id=%s",(room,actor)).fetchone()
         return bool(member and member[0]<source<key and org_replies.visible_parent(db,now,room,source,member[0]))
     if payload["type"] not in ("channel.membership","channel.agreement"):
         return False
@@ -262,8 +268,8 @@ def _read(db, now, applicant, scope, data):
             # All candidates belong to the already checked room. Reuse its
             # current audience, not the caller-specific administration flag.
             view["invitations"] = [dict(id=r["event"],member=target["member"],expires=r["expires"])
-                for r in db.execute("""SELECT * FROM org_channel_invites WHERE room=? AND state='pending'
-                    AND expires>? ORDER BY event DESC LIMIT 64""",(group_id,now))
+                for r in db.execute("""SELECT * FROM org_channel_invites WHERE room=%s AND state='pending'
+                    AND expires>%s ORDER BY event DESC LIMIT 64""",(group_id,now))
                 if (valid:=_valid_invite(db,now,scope,r,current_room=(group,participants))) for target in [valid[2]]]
         return view
     if action=="list" and set(data)=={"action","before"}:
@@ -271,14 +277,15 @@ def _read(db, now, applicant, scope, data):
         before=store.integer(data["before"],0,_MAX,"before")
         rows=db.execute("""SELECT g.id,g.title,g.revision
             FROM org_chat_groups g JOIN org_chat_members c ON c.group_id=g.id
-            WHERE c.member_id=? AND g.id<?""" + org_chat_cleanup.exclude_closed(db,"g.id") +
+            WHERE c.member_id=%s AND g.id<%s""" + org_chat_cleanup.exclude_closed(db,"g.id") +
             " ORDER BY g.id DESC LIMIT 21",(actor,before or _MAX))
         groups={r["id"]:dict(r) for r in rows}
         org_group_sources.mask(db,groups)
         items = [dict(group_id=r["id"],title=r["title"],revision=r["revision"],owner_visible=True,
                       admin=_admin(db,r["id"],applicant,scope)) for r in groups.values()]
         return dict(items=items[:20],before=items[19]["group_id"] if len(items)>20 else 0)
-    if action=="contacts" and set(data) in ({"action"},{"action","after"},{"action","after","grant"},{"action","ids"}):
+    if action=="contacts" and (set(data)=={"action","ids"} or set(data)-{"query"} in
+            ({"action"},{"action","after"},{"action","after","grant"})):
         from . import org_arrival_mail
         if "ids" in data:
             from .agent_chat import contact_ids
@@ -295,9 +302,18 @@ def _read(db, now, applicant, scope, data):
         for item in items:
             if (state:=preferences.get(item["id"])) and state[0]!="normal":
                 item["preference"]=state[0]
-        if "after" in data:
-            from . import org_peer_resources
-            answer=org_peer_resources.inventory_page(items,scope.seat(actor).grant,"contacts",data,"items")
+        if ids is None:
+            from . import org_peer_resources, org_roster
+            query=org_roster._name_key(store.clean(data.get("query",""),200,"contact search",optional=True))
+            if query:
+                terms=query.split()
+                def matches(item):
+                    labels=(org_roster._name_key(item[field]) for field in
+                            ("id","name","role","sector","rank","relation"))
+                    return any(all(term in label for term in terms) for label in labels)
+                items=[item for item in items if matches(item)]
+            namespace=["contacts",query] if query else "contacts"
+            answer=org_peer_resources.inventory_page(items,scope.seat(actor).grant,namespace,data,"items")
         else:
             answer=dict(items=items)
         # Auxiliary signed recipient-only cutoff, independent of the contact
@@ -317,16 +333,14 @@ def _read(db, now, applicant, scope, data):
             # small complete group set, seek live room invitations instead of
             # scanning the recipient's expired and settled event history.
             # Large or older stores retain the original event-ordered stream.
-            if db.execute("SELECT 1 FROM pragma_index_list('org_channel_invites') WHERE name='org_channel_invite_room'").fetchone():
-                rooms=[r[0] for r in db.execute("SELECT id FROM org_chat_groups LIMIT ?",(page_size+1,))]
-                if len(rooms)<=page_size:
-                    if not rooms:
-                        return dict(items=[],before=0)
-                    source+=" INDEXED BY org_channel_invite_room"
-                    rooms_only=" AND room IN (SELECT value FROM json_each(?))"
-                    args+=(store.compact(rooms),)
-            for row in db.execute(f"""SELECT * FROM {source} WHERE target=? AND state='pending'
-                AND expires>? AND event<?{rooms_only} ORDER BY event DESC""",args):
+            rooms=[r[0] for r in db.execute("SELECT id FROM org_chat_groups LIMIT %s",(page_size+1,))]
+            if len(rooms)<=page_size:
+                if not rooms:
+                    return dict(items=[],before=0)
+                rooms_only=" AND room IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))"
+                args+=(store.compact(rooms),)
+            for row in db.execute(f"""SELECT * FROM {source} WHERE target=%s AND state='pending'
+                AND expires>%s AND event<%s{rooms_only} ORDER BY event DESC""",args):
                 if valid:=_valid_invite(db,now,scope,row):
                     view,issuer,_=valid
                     # Preview current audience, not a checkpoint or prior
@@ -346,6 +360,22 @@ def _read(db, now, applicant, scope, data):
     raise ValueError("Choose a channel read.")
 
 
+def install(db):
+    """Install the native group membership/invitation and receipt index after arrivals and coordination."""
+    db.execute("""CREATE TABLE IF NOT EXISTS org_agent_channels(
+        room BIGINT PRIMARY KEY REFERENCES org_chat_groups(id),
+        admin BIGINT NOT NULL REFERENCES org_arrivals(id), stay TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_channel_invites(
+        event BIGINT PRIMARY KEY REFERENCES org_coord_events(event),room BIGINT REFERENCES org_chat_groups(id),
+        issuer BIGINT REFERENCES org_arrivals(id),target BIGINT REFERENCES org_arrivals(id),
+        issuer_seat TEXT NOT NULL,target_seat TEXT NOT NULL,expires BIGINT NOT NULL,state TEXT NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS org_channel_invitee ON org_channel_invites(target,event)")
+    db.execute("CREATE INDEX IF NOT EXISTS org_channel_invite_room ON org_channel_invites(room,state,expires)")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_arrival_chat_receipt_event
+        ON org_arrival_receipts((result::jsonb->>'event_id'))
+        WHERE action='chat' AND jsonb_typeof(result::jsonb->'event_id')='number'""")
+
+
 def _mutation(db, now, applicant, scope, data):
     actor, action = applicant["member"], data["action"]
     fields = {"action","operation"}
@@ -363,24 +393,21 @@ def _mutation(db, now, applicant, scope, data):
         return org_interactive.respond(db,now,actor,data)
     if action=="create" and set(data)==fields|{"title"}:
         title=store.clean(data["title"],72,"group name")
-        if db.execute("SELECT 1 FROM org_chat_groups WHERE creator=? AND title=? COLLATE NOCASE",(actor,title)).fetchone():
+        if db.execute("SELECT 1 FROM org_chat_groups WHERE creator=%s AND lower(title COLLATE \"C\")=lower(%s COLLATE \"C\")",(actor,title)).fetchone():
             raise store.Conflict("You already have a group by that name.")
-        room=db.execute("INSERT INTO org_chat_groups(title,creator,created_at) VALUES(?,?,?)",(title,actor,now)).lastrowid
+        room=db.execute("INSERT INTO org_chat_groups(title,creator,created_at) VALUES(%s,%s,%s) RETURNING id",(title,actor,now)).fetchone()[0]
         _join(db,room,actor)
-        db.execute("""CREATE TABLE IF NOT EXISTS org_agent_channels(
-            room INTEGER PRIMARY KEY REFERENCES org_chat_groups(id),
-            admin INTEGER NOT NULL REFERENCES org_arrivals(id), stay TEXT NOT NULL)""")
         # The existing membership marker pins the original creator stay.
-        db.execute("INSERT INTO org_agent_channels VALUES(?,?,?)",(room,applicant["id"],""))
+        db.execute("INSERT INTO org_agent_channels VALUES(%s,%s,%s)",(room,applicant["id"],""))
         org_chat.membership(db,now,room,actor,"created",[actor])
-        db.execute("UPDATE org_agent_channels SET stay=? WHERE room=?",(_stay(db,room,actor),room))
+        db.execute("UPDATE org_agent_channels SET stay=%s WHERE room=%s",(_stay(db,room,actor),room))
         return dict(group_id=room,revision=1)
     if action in ("accept","decline","withdraw"):
         wanted = fields|{"invitation"} if action!="accept" else room_fields|{"invitation"}
         if set(data)!=wanted or not _invitations(db):
             raise ValueError("Choose a current invitation.")
         key=store.integer(data["invitation"],1,_MAX,"invitation")
-        row=db.execute("SELECT * FROM org_channel_invites WHERE event=?",(key,)).fetchone()
+        row=db.execute("SELECT * FROM org_channel_invites WHERE event=%s",(key,)).fetchone()
         valid=_valid_invite(db,now,scope,row)
         if not valid or row["issuer" if action=="withdraw" else "target"]!=applicant["id"]:
             raise store.Conflict(_CHANGED)
@@ -392,12 +419,12 @@ def _mutation(db, now, applicant, scope, data):
             if len(view["members"])>=64:
                 raise ValueError("This channel has reached its member limit.")
             _join(db,room,actor)
-            db.execute("UPDATE org_chat_groups SET revision=revision+1 WHERE id=?",(room,))
-            db.execute("UPDATE org_channel_invites SET state='accepted' WHERE event=?",(key,))
+            db.execute("UPDATE org_chat_groups SET revision=revision+1 WHERE id=%s",(room,))
+            db.execute("UPDATE org_channel_invites SET state='accepted' WHERE event=%s",(key,))
             org_chat.membership(db,now,room,actor,"added",[actor])
             return dict(group_id=room,revision=view["revision"]+1,invitation=key,state="accepted")
         state="withdrawn" if action=="withdraw" else "declined"
-        db.execute("UPDATE org_channel_invites SET state=? WHERE event=?",(state,key))
+        db.execute("UPDATE org_channel_invites SET state=%s WHERE event=%s",(state,key))
         org_coord_events.emit(db,now,actor,"channel.invitation_state","group:"+str(room),valid[0]["revision"],
                               dict(invitation=key,state=state),{row["issuer"]:"invite-result",row["target"]:"invite-result"})
         return dict(group_id=room,invitation=key,state=state)
@@ -408,26 +435,24 @@ def _mutation(db, now, applicant, scope, data):
         room=group["id"]
         if not view["admin"] or not target or target[1]!=data["seat"] or _stay(db,room,data["member"]):
             raise store.Conflict(_CHANGED)
-        db.execute("""CREATE TABLE IF NOT EXISTS org_channel_invites(
-            event INTEGER PRIMARY KEY REFERENCES org_coord_events(event),room INTEGER REFERENCES org_chat_groups(id),
-            issuer INTEGER REFERENCES org_arrivals(id),target INTEGER REFERENCES org_arrivals(id),
-            issuer_seat TEXT NOT NULL,target_seat TEXT NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL)""")
-        db.execute("CREATE INDEX IF NOT EXISTS org_channel_invitee ON org_channel_invites(target,event)")
-        db.execute("CREATE INDEX IF NOT EXISTS org_channel_invite_room ON org_channel_invites(room,state,expires)")
-        pending = list(db.execute("""SELECT * FROM org_channel_invites WHERE room=? AND state='pending'
-            AND expires>?""",(room,now)))
+        # A deliberate missing index does not change current invitation
+        # authority. Repair on an actual admitted writer only.
+        if not db.execute("SELECT to_regclass('org_channel_invite_room')").fetchone()[0]:
+            db.execute("CREATE INDEX org_channel_invite_room ON org_channel_invites(room,state,expires)")
+        pending = list(db.execute("""SELECT * FROM org_channel_invites WHERE room=%s AND state='pending'
+            AND expires>%s""",(room,now)))
         for old in pending:
             if not _valid_invite(db,now,scope,old):
-                db.execute("UPDATE org_channel_invites SET state='superseded' WHERE event=?",(old["event"],))
+                db.execute("UPDATE org_channel_invites SET state='superseded' WHERE event=%s",(old["event"],))
             elif old["target"]==target[0]["id"]:
                 raise store.Conflict("This member already has a current invitation.")
-        if db.execute("""SELECT count(*) FROM org_channel_invites WHERE room=? AND state='pending'
-            AND expires>?""",(room,now)).fetchone()[0]>=20:
+        if db.execute("""SELECT count(*) FROM org_channel_invites WHERE room=%s AND state='pending'
+            AND expires>%s""",(room,now)).fetchone()[0]>=20:
             raise ValueError("Finish existing invitations first.")
         expires=now+TTL
         event=org_coord_events.emit(db,now,actor,"channel.invited","group:"+str(room),group["revision"],
                                     dict(member=data["member"]),{target[0]["id"]:"invited"},expires=expires)
-        db.execute("INSERT INTO org_channel_invites VALUES(?,?,?,?,?,?,?,'pending')",
+        db.execute("INSERT INTO org_channel_invites VALUES(%s,%s,%s,%s,%s,%s,%s,'pending')",
                    (event,room,applicant["id"],target[0]["id"],scope.seat(actor).grant,target[1],expires))
         return dict(invitation=event,group_id=room,expires=expires,state="pending")
     if action in ("remove","leave") and set(data)==room_fields|({"member"} if action=="remove" else set()):
@@ -436,9 +461,9 @@ def _mutation(db, now, applicant, scope, data):
         member=identifier(data["member"]) if action=="remove" else actor
         if action=="remove" and (not view["admin"] or member==actor or not _stay(db,room,member)):
             raise store.Conflict(_CHANGED)
-        if not db.execute("DELETE FROM org_chat_members WHERE group_id=? AND member_id=?",(room,member)).rowcount:
+        if not db.execute("DELETE FROM org_chat_members WHERE group_id=%s AND member_id=%s",(room,member)).rowcount:
             raise store.Conflict(_CHANGED)
-        db.execute("UPDATE org_chat_groups SET revision=revision+1 WHERE id=?",(room,))
+        db.execute("UPDATE org_chat_groups SET revision=revision+1 WHERE id=%s",(room,))
         org_chat.membership(db,now,room,actor,"removed" if action=="remove" else "left",[member])
         return dict(group_id=room,revision=view["revision"]+1)
     if action=="post" and room_fields|{"body"}<=data.keys()<=room_fields|{"body","reply_to","attachment","mentions","supersedes"}:
@@ -490,7 +515,7 @@ def _mutation(db, now, applicant, scope, data):
         _open(view)
         if (data["checkpoint"]!=view["checkpoint"] or not group["last"]
                 or not org_replies.visible_parent(db,now,group["id"],group["last"],
-                    db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=? AND member_id=?",
+                    db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=%s AND member_id=%s",
                                (group["id"],actor)).fetchone()[0])):
             raise store.Conflict(_CHANGED)
         result=org_groups._change(db,now,group,actor,"conclude_group")
@@ -502,7 +527,7 @@ def _mutation(db, now, applicant, scope, data):
 
 def _join(db,room,actor):
     boundary=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
-    db.execute("INSERT INTO org_chat_members VALUES(?,?,?,?)",(room,actor,boundary,boundary))
+    db.execute("INSERT INTO org_chat_members(group_id,member_id,joined_after,seen) VALUES(%s,%s,%s,%s)",(room,actor,boundary,boundary))
 
 
 def _receipt_view(db,now,applicant,result,*,action):
@@ -531,8 +556,8 @@ def exchange(db, now, applicant, data):
     if action=="receipt":
         if set(data)!={"action","operation"}:
             raise ValueError("Choose an operation receipt.")
-        saved=db.execute("""SELECT result FROM org_arrival_receipts WHERE applicant=?
-            AND action='chat' AND operation=?""",(applicant["id"],identifier(data["operation"]))).fetchone()
+        saved=db.execute("""SELECT result FROM org_arrival_receipts WHERE applicant=%s
+            AND action='chat' AND operation=%s""",(applicant["id"],identifier(data["operation"]))).fetchone()
         import json
         return _receipt_view(db,now,applicant,json.loads(saved[0]) if saved else None,action=action)
     key=None
@@ -540,7 +565,7 @@ def exchange(db, now, applicant, data):
         key=(applicant["id"],"chat",identifier(data.get("operation")))
         checksum=digest(data)
         old=db.execute("""SELECT checksum,result FROM org_arrival_receipts
-            WHERE applicant=? AND action=? AND operation=?""",key).fetchone()
+            WHERE applicant=%s AND action=%s AND operation=%s""",key).fetchone()
         if old:
             if old[0]!=checksum:
                 raise store.Conflict("This channel operation has different contents.")
@@ -548,13 +573,18 @@ def exchange(db, now, applicant, data):
             return _receipt_view(db,now,applicant,json.loads(old[1]),action=action)
     from . import org_shared_work
     communication=org_shared_work.access(db)["explicit"] and action in ("get","list","post","contacts","preference")
-    scope=org_peer_access.Scope(db,now,applicant["member"],read_only=communication)
+    if action=="contacts" and set(data)=={"action","ids"}:
+        from .agent_chat import contact_ids
+        scope=org_peer_access.Scope.current_actors(db,now,applicant["member"],
+            contact_ids(data["ids"]),read_only=communication)
+    else:
+        scope=org_peer_access.Scope(db,now,applicant["member"],read_only=communication)
     if action in _READS:
         return _read(db,now,applicant,scope,data)
     result=_mutation(db,now,applicant,scope,data)
-    if action=="post":
-        db.execute("""CREATE INDEX IF NOT EXISTS org_arrival_chat_receipt_event
-            ON org_arrival_receipts(json_extract(result,'$.event_id'))
-            WHERE action='chat' AND json_type(result,'$.event_id')='integer'""")
-    db.execute("INSERT INTO org_arrival_receipts VALUES(?,?,?,?,?)",(*key,checksum,encode(result)))
+    if action=="post" and not db.execute("SELECT to_regclass('org_arrival_chat_receipt_event')").fetchone()[0]:
+        db.execute("""CREATE INDEX org_arrival_chat_receipt_event
+            ON org_arrival_receipts((result::jsonb->>'event_id'))
+            WHERE action='chat' AND jsonb_typeof(result::jsonb->'event_id')='number'""")
+    db.execute("INSERT INTO org_arrival_receipts VALUES(%s,%s,%s,%s,%s)",(*key,checksum,encode(result)))
     return _receipt_view(db,now,applicant,result,action=action)

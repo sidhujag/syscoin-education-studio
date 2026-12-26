@@ -12,21 +12,21 @@ def bind(db,context,post,mail):
     review.bind(db,event,body|heading)
     if heading and (room:=post.get("created_room")):
         db.execute("""CREATE TABLE IF NOT EXISTS org_group_titles(
-            room INTEGER REFERENCES org_chat_groups(id),event INTEGER NOT NULL,job INTEGER NOT NULL,
+            room BIGINT REFERENCES org_chat_groups(id),event BIGINT NOT NULL,job BIGINT NOT NULL,
             PRIMARY KEY(room,job), FOREIGN KEY(event,job) REFERENCES org_review_events(event,job)
-            ) WITHOUT ROWID""")
-        db.execute("""INSERT INTO org_group_titles SELECT ?,event,job FROM org_review_events
-            WHERE event=? AND job IN (SELECT value FROM json_each(?))""",
+            )""")
+        db.execute("""INSERT INTO org_group_titles SELECT %s,event,job FROM org_review_events
+            WHERE event=%s AND job IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",
             (room,event,store.compact(sorted(heading))))
 
 
 def _link_query(db):
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_group_titles'").fetchone():
+    if not db.table_exists("org_group_titles"):
         return ""
     return f"""SELECT t.room,t.job,g.title,{review.source_missing(db)}
         FROM org_group_titles t JOIN org_review_events l USING(event,job)
         JOIN org_chat_groups g ON g.id=t.room
-        WHERE t.room IN (SELECT value FROM json_each(?))"""
+        WHERE t.room IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))"""
 
 
 def _links(db,ids,*,query=None):

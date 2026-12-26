@@ -1,35 +1,34 @@
 """Synthetic organization notes. No existing Studio or provider is used."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 import json
-from pathlib import Path
-import sqlite3
-import tempfile
 from threading import Barrier
 from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_knowledge as knowledge, org_store
+from tests.native_pg_fixture import native_workspace, reopen_workspace
 
 
 class OrganizationKnowledge(TestCase):
     def setUp(self):
-        self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("Offline only")))
-        self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "memory.db"
-        # Knowledge resolves the active root role at query time. Use the
-        # same empty workspace bootstrap as the runtime, not an orphan shelf.
-        org_store.init(self.path, now=0)
-        self.db = self.enterContext(closing(sqlite3.connect(self.path)))
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA foreign_keys=ON")
+        self.path=self.enterContext(native_workspace(now=0))
 
-    def note(self, title="AuxPoW", **options):
-        fields = dict(sector="engineering", member_id="", kind="note", title=title, body="A test observation.",
-                      source="Local fixture", now=100)
-        return knowledge.remember(self.db, **{**fields, **options})
+    def note(self,title="AuxPoW",**options):
+        fields=dict(sector="engineering",member_id="",kind="note",title=title,
+                    body="A test observation.",source="Local fixture",now=100)
+        return self.mutate(knowledge.remember,**(fields|options))
 
-    def find(self, query="", **scope):
-        return knowledge.search(self.db, query, **scope)
+    def find(self,query="",**scope):
+        with org_store.database(self.path) as db:
+            return knowledge.search(db,query,**scope)
+
+    def mutate(self,method,*args,**kwargs):
+        with org_store.database(self.path,write=True) as db:
+            return method(db,*args,**kwargs)
+
+    def rows(self,sql,args=()):
+        with org_store.database(self.path) as db:
+            return db.execute(sql,args).fetchall()
 
     def test_owner_sector_group_and_individual_views_are_isolated_before_ranking(self):
         team = self.note("Bridge backlog")
@@ -83,8 +82,9 @@ class OrganizationKnowledge(TestCase):
         team = self.note("Bridge method", group_id="former", kind="core")
         self.note("Bridge diary", member_id="former", kind="core", now=200)
         self.note("Bridge other sector", group_id="former", sector="developers", kind="core", now=300)
-        self.db.executemany("INSERT INTO org_inherited_groups VALUES ('engineering',?,'former',?)",
-                            (("parent", 0), ("worker", 0), ("branch", 1)))
+        with org_store.database(self.path,write=True) as db:
+            db.executemany("INSERT INTO org_inherited_groups VALUES ('engineering',%s,'former',%s)",
+                           (("parent",0),("worker",0),("branch",1)))
         for query in ("", "bridge"):
             def hits(actor, groups, sector="engineering", **options):
                 return [n["id"] for n in self.find(query, sector=sector, member_id=actor,
@@ -127,9 +127,8 @@ class OrganizationKnowledge(TestCase):
                     ("Minería combinada","MINERIA"), ("Test marker","marker"))
         for title, _ in examples:
             self.note(title)
-        self.db.commit()
-        with closing(sqlite3.connect(self.path)) as db:
-            db.executescript(knowledge.SCHEMA)
+        cold=reopen_workspace(self,self.path)
+        with org_store.database(cold) as db:
             for title, query in examples:
                 with self.subTest(query=query):
                     hit = knowledge.search(db, query, limit=1)[0]
@@ -139,31 +138,26 @@ class OrganizationKnowledge(TestCase):
                     self.assertEqual(json.loads(json.dumps(hit)), hit)
             self.assertEqual(knowledge.search(db,"secuenciador"),[])
 
-    def test_cold_literal_index_read_does_not_change_original_file(self):
+    def test_cold_literal_index_read_never_rebuilds_current_corpus(self):
         literal=self.note("DA hearing")
-        wrong=self.note("Data availability")
-        self.db.execute("PRAGMA user_version=0")
-        self.db.execute("DELETE FROM org_note_terms WHERE term='da'")
-        self.db.execute("INSERT INTO org_note_terms VALUES('da',?,12)",(wrong,))
-        self.db.executemany("""INSERT INTO org_notes(sector,kind,title,body,source,shared,
-            fingerprint,created_at) VALUES('engineering','note',?,'Archive note','Public log',1,?,1)""",
-            ((f"Older reference {i}", f"older-{i}") for i in range(12000)))
-        self.db.commit()
-        image=self.path.read_bytes()
-        with patch.object(knowledge,"_index",wraps=knowledge._index) as rebuild:
+        recent=self.note("Data availability")
+        with org_store.database(self.path,write=True) as db:
+            db.execute("""INSERT INTO org_notes(sector,kind,title,title_key,body,source,shared,fingerprint,created_at)
+                SELECT 'engineering','note','Older reference '||i,'older reference '||i,
+                'Archive note','Public log',1,'older-'||i,1 FROM generate_series(1,12000) i""")
+            db.execute("""INSERT INTO org_note_terms(term,note_id,weight)
+                SELECT terms.term,n.id,terms.weight FROM org_notes n CROSS JOIN
+                    (VALUES('older',12),('reference',12),('archive',8),('note',8),('public',4),('log',4)) terms(term,weight)
+                WHERE n.fingerprint LIKE 'older-%%'""")
+        revision=self.path.revision()
+        cold=reopen_workspace(self,self.path)
+        with patch.object(knowledge,"_index",side_effect=AssertionError("No corpus rebuild")):
             for _ in range(3):
-                with org_store.database(self.path) as db:
-                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],0)
-                    self.assertEqual(knowledge.search(db,"",limit=1)[0]["id"],wrong)
-            rebuild.assert_not_called()
-            with org_store.database(self.path) as db:
-                self.assertEqual([r["id"] for r in knowledge.search(db,"DA",rank_titles=True)],[literal])
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],0)
-            self.assertEqual(rebuild.call_count,12002)
-        self.assertEqual(self.path.read_bytes(),image)
-        org_store.init(self.path,now=0)
+                with org_store.database(cold) as db:
+                    self.assertEqual(knowledge.search(db,"",limit=1)[0]["id"],recent)
+                    self.assertEqual([r["id"] for r in knowledge.search(db,"DA",rank_titles=True)],[literal])
+        self.assertEqual(cold.revision(),revision)
         self.assertEqual([r["id"] for r in self.find("DA")],[literal])
-        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0],1)
 
     def test_relevance_provenance_and_review_bonus_are_explainable(self):
         self.note("Bridge", kind="core", now=1)
@@ -188,86 +182,95 @@ class OrganizationKnowledge(TestCase):
         self.assertEqual(self.find("x"*knowledge.MAX_QUERY + " bridge"), [])
 
     def test_caller_owns_commit_and_failures_roll_back_only_the_edit(self):
-        self.db.execute("CREATE TABLE unrelated(item TEXT)")
-        self.db.execute("INSERT INTO unrelated VALUES('private-content')")
-        self.assertEqual(self.find("private-content"), [])
-        original = self.note()
-        self.db.execute("""CREATE TRIGGER fail_index BEFORE INSERT ON org_note_terms
-                           WHEN NEW.term='breakindex' BEGIN SELECT RAISE(ABORT,'test failure'); END""")
-        with self.assertRaises(sqlite3.IntegrityError):
-            knowledge.supersede(self.db, original, title="AuxPoW breakindex", body="replacement",
-                                source="review", now=150)
-        self.assertEqual([r["id"] for r in self.find("auxpow")], [original])
-        self.assertEqual(self.db.execute("SELECT count(*) FROM org_notes").fetchone()[0], 1)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM unrelated").fetchone()[0], 1)
-        self.db.rollback()
-        self.assertEqual(self.find(), [])
-        self.assertEqual(self.db.execute("SELECT count(*) FROM org_note_terms").fetchone()[0], 0)
+        from psycopg import IntegrityError
+        with self.assertRaises(InterruptedError), org_store.database(self.path,write=True) as db:
+            db.execute("CREATE TABLE unrelated(item TEXT)")
+            db.execute("INSERT INTO unrelated VALUES('private-content')")
+            self.assertEqual(knowledge.search(db,"private-content"),[])
+            original=knowledge.remember(db,sector="engineering",kind="note",title="AuxPoW",
+                                        body="A test observation.",source="Local fixture",now=100)
+            db.execute("""CREATE FUNCTION fail_index() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN IF NEW.term='breakindex' THEN RAISE EXCEPTION 'test failure' USING ERRCODE='23514';
+                END IF; RETURN NEW; END $$""")
+            db.execute("""CREATE TRIGGER fail_index BEFORE INSERT ON org_note_terms
+                       FOR EACH ROW EXECUTE FUNCTION fail_index()""")
+            with self.assertRaises(IntegrityError):
+                knowledge.supersede(db,original,title="AuxPoW breakindex",body="replacement",source="review",now=150)
+            self.assertEqual([r["id"] for r in knowledge.search(db,"auxpow")],[original])
+            self.assertEqual(db.execute("SELECT count(*) FROM org_notes").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM unrelated").fetchone()[0],1)
+            raise InterruptedError
+        self.assertEqual(self.find(),[])
+        self.assertEqual(self.rows("SELECT count(*) FROM org_note_terms")[0][0],0)
+        with org_store.database(self.path) as db:
+            self.assertFalse(db.table_exists("unrelated"))
 
     def test_retries_cannot_change_audience_or_revive_superseded_or_withdrawn_notes(self):
         old = self.note(kind="core", group_id="lead")
         self.assertEqual(self.note(kind="core", group_id="lead", now=200), old)
         self.assertEqual(self.find()[0]["created_at"], 100)
         update = dict(title="Bridge review", body="Revised guidance.", source="Second review", now=300)
-        new = knowledge.supersede(self.db, old, **update)
+        new = self.mutate(knowledge.supersede, old, **update)
         self.assertNotEqual(old, new)
-        self.assertEqual(knowledge.supersede(self.db, old, **update), new)
+        self.assertEqual(self.mutate(knowledge.supersede, old, **update), new)
         self.assertEqual(self.note(kind="core", group_id="lead", now=400), old)
         self.assertEqual(self.find("auxpow"), [])
         self.assertEqual(self.find(sector="engineering"), [])
         row, = self.find("bridge", sector="engineering", group_ids=["lead"])
         self.assertEqual((row["kind"],row["group_id"],row["shared"]), ("core","lead",False))
         with self.assertRaises(ValueError):
-            knowledge.supersede(self.db, old, **{**update, "title":"Stale change"})
+            self.mutate(knowledge.supersede, old, **{**update, "title":"Stale change"})
         with self.assertRaises(ValueError):
-            knowledge.withdraw(self.db, old, now=400)
-        self.assertTrue(knowledge.withdraw(self.db, new, now=500))
-        self.assertFalse(knowledge.withdraw(self.db, new, now=501))
+            self.mutate(knowledge.withdraw, old, now=400)
+        self.assertTrue(self.mutate(knowledge.withdraw, new, now=500))
+        self.assertFalse(self.mutate(knowledge.withdraw, new, now=501))
         self.assertEqual(self.note(kind="core", group_id="lead", **update), new)
         self.assertEqual(self.find(), [])
         self.assertEqual(self.find("bridge"), [])
         with self.assertRaises(ValueError):
-            knowledge.supersede(self.db, new, **{**update, "now":600})
-        history = self.db.execute("SELECT id,superseded_by,withdrawn_at FROM org_notes ORDER BY id")
+            self.mutate(knowledge.supersede, new, **{**update, "now":600})
+        history = self.rows("SELECT id,superseded_by,withdrawn_at FROM org_notes ORDER BY id")
         self.assertEqual([tuple(row) for row in history], [(old,new,None),(new,None,500)])
-        self.assertEqual(self.db.execute("SELECT count(*) FROM org_note_terms").fetchone()[0], 0)
+        self.assertEqual(self.rows("SELECT count(*) FROM org_note_terms")[0][0], 0)
 
     def test_thousands_of_notes_do_not_hide_an_old_hit_or_expand_the_result_cap(self):
         original = self.note("Unique calibration", body="Merge mining", now=1)
-        for i in range(2000):
-            self.note(f"Release candidate {i}", now=i+2)
+        with org_store.database(self.path,write=True) as db:
+            for i in range(2000):
+                knowledge.remember(db,sector="engineering",kind="note",title=f"Release candidate {i}",
+                                   body="A test observation.",source="Local fixture",now=i+2)
         self.assertEqual(self.find("Merge mining", sector="engineering")[0]["id"], original)
         for query in ("", "release"):
             rows = self.find(query, limit=10000)
             self.assertEqual(len(rows), knowledge.MAX_RESULTS)
             self.assertEqual(rows[0]["title"], "Release candidate 1999")
 
-    def test_corrections_keep_authors_and_upgrade_repairs_only_missing_attribution(self):
-        original = self.note(group_id="protocol")
-        self.db.execute("INSERT INTO org_authors VALUES(?,?)", (original, "protocol"))
-        chain = [original]
+    def test_corrections_keep_authors_and_explicit_later_credit(self):
+        original=self.note(group_id="protocol")
+        with org_store.database(self.path,write=True) as db:
+            db.execute("INSERT INTO org_authors VALUES(%s,%s)",(original,"protocol"))
+        chain=[original]
         for i in range(4):
-            edit = dict(title="Correction", body=f"Evidence revision {i}", source="New reference", now=110+i)
-            key = knowledge.supersede(self.db, chain[-1], **edit)
-            self.assertEqual(knowledge.supersede(self.db, chain[-1], **edit), key)
-            self.assertEqual(self.db.execute("SELECT author FROM org_authors WHERE note_id=?", (key,)).fetchone()[0],
-                             "protocol")
+            edit=dict(title="Correction",body=f"Evidence revision {i}",source="New reference",now=110+i)
+            key=self.mutate(knowledge.supersede,chain[-1],**edit)
+            self.assertEqual(self.mutate(knowledge.supersede,chain[-1],**edit),key)
+            self.assertEqual(self.rows("SELECT author FROM org_authors WHERE note_id=%s",(key,))[0][0],
+                             "protocol" if i<3 else "reviewer")
             chain.append(key)
-
-        # Simulate a legacy chain with two gaps and a later explicit credit.
-        self.db.execute("UPDATE org_authors SET author='reviewer' WHERE note_id=?", (chain[3],))
-        self.db.execute("DELETE FROM org_authors WHERE note_id IN (?,?,?)", (chain[1], chain[2], chain[4]))
-        self.db.executescript(knowledge.SCHEMA)
-        self.db.executescript(knowledge.SCHEMA)
-        self.assertEqual(dict(self.db.execute("SELECT note_id,author FROM org_authors")),
-                         dict(zip(chain, ["protocol"] * 3 + ["reviewer"] * 2)))
+            if i==2:
+                with org_store.database(self.path,write=True) as db:
+                    db.execute("UPDATE org_authors SET author='reviewer' WHERE note_id=%s",(key,))
+        cold=reopen_workspace(self,self.path)
+        with org_store.database(cold) as db:
+            self.assertEqual(dict(db.execute("SELECT note_id,author FROM org_authors")),
+                             dict(zip(chain,["protocol"]*3+["reviewer"]*2)))
 
     def test_simultaneous_retries_converge_and_stale_edits_cannot_branch(self):
         start = Barrier(2, timeout=5)
 
         def edit(revision):
-            with closing(sqlite3.connect(self.path)) as db, db:
-                start.wait()
+            start.wait()
+            with org_store.database(self.path,write=True) as db:
                 if revision is None:
                     return knowledge.remember(db, sector="community", shared=True, title="Review",
                                               body="Initial guidance.", kind="core", source="Editor", now=100)
@@ -284,4 +287,4 @@ class OrganizationKnowledge(TestCase):
         live, = self.find("review", sector="engineering")
         self.assertIn(live["id"], outcomes)
         self.assertTrue(live["shared"])
-        self.assertEqual(self.db.execute("SELECT count(*) FROM org_notes").fetchone()[0], 2)
+        self.assertEqual(self.rows("SELECT count(*) FROM org_notes")[0][0], 2)

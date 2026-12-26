@@ -278,9 +278,10 @@ def successor_place(db, now, application):
         WHERE id=%s""",(application,now,previous_key,pending["id"]))
     if history_before:
         scope_after = org_peer_access.Scope(db,now,"owner",owner=True)
-        db.executemany("INSERT INTO org_succession_history VALUES(%s,%s,%s,%s)",
-            ((pending["id"],member,key,seat.key) for member,key in history_before.items()
-             if (seat:=scope_after.seat(member)) and not seat.reader and seat.key!=key))
+        # Resolve seats before executemany enters the PostgreSQL pipeline.
+        history = [(pending["id"],member,key,seat.key) for member,key in history_before.items()
+                   if (seat:=scope_after.seat(member)) and not seat.reader and seat.key!=key]
+        db.executemany("INSERT INTO org_succession_history VALUES(%s,%s,%s,%s)",history)
     # Use the common identity retirement fencing, but do not copy private
     # work or transfer historical artifacts to the new actor.
     store.retirement_effects(db,now,actor)

@@ -88,8 +88,7 @@ def _messages(db, now, thread, before, query):
         restrictions += " AND e.id>%(history_after)s"
         args["history_after"] = cutoff
     if thread:
-        restrictions += " AND l.thread=%(thread)s AND l.event_id<%(before)s"
-        args.update(thread=thread,before=before or 2**63-1)
+        args["before"] = before or 2**63-1
     names, human_names, rooms = {}, {}, {}
     room_query = title_query = None
     def name_of(member):
@@ -97,42 +96,66 @@ def _messages(db, now, thread, before, query):
             row = db.execute("SELECT name FROM org_members WHERE id=%s",(member,)).fetchone()
             names[member] = row[0] if row else None
         return names[member]
-    def room_for(key):
+    def rooms_for(ids):
         nonlocal room_query, title_query
-        if key not in rooms:
-            if room_query is None:
-                room_query = ("SELECT id,title,title AS original,created_at FROM org_chat_groups g WHERE g.id=%s"
-                              +org_chat_cleanup.exclude_closed(db,"g.id"))
-            row = db.execute(room_query,(key,)).fetchone() if 0<key<2**63 else None
-            rooms[key] = dict(row) if row else None
-            if rooms[key]:
-                if title_query is None:
-                    title_query = org_group_sources._link_query(db)
-                org_group_sources.mask(db,{key:rooms[key]},query=title_query)
-        return rooms[key]
+        needed = {key for key in ids if key not in rooms and 0<key<2**63}
+        if not needed:
+            return
+        if room_query is None:
+            room_query = ("SELECT id,title,title AS original,created_at FROM org_chat_groups g"
+                          " WHERE g.id=ANY(%s::bigint[])"+org_chat_cleanup.exclude_closed(db,"g.id"))
+        found = {row["id"]:dict(row) for row in db.execute(room_query,(sorted(needed),))}
+        if found:
+            if title_query is None:
+                title_query = org_group_sources._link_query(db)
+            org_group_sources.mask(db,found,query=title_query)
+        rooms.update((key,found.get(key)) for key in needed)
+
+    def room_for(key):
+        rooms_for([key])
+        return rooms.get(key)
+
     seen, stays = set(), {}
-    def stay_for(room_id):
+    native_installed = None
+    def stays_for(ids):
         # Reuse the exact current native stay within this read transaction.
-        if room_id not in stays:
-            from . import org_agent_chat
-            native = bool(org_agent_chat.native(db,room_id))
-            stay = db.execute("""SELECT joined_after FROM org_chat_members
-                WHERE group_id=%s AND member_id=%s""",(room_id,org_roster.coordinator(db))).fetchone() if native else None
-            stays[room_id] = (native, stay[0] if stay else None)
-        return stays[room_id]
+        nonlocal native_installed
+        needed = set(ids)-stays.keys()
+        if not needed:
+            return
+        if native_installed is None:
+            from . import org_peer_access
+            native_installed = org_peer_access.installed(db,"org_agent_channels")
+        native = {r[0] for r in db.execute("SELECT room FROM org_agent_channels WHERE room=ANY(%s::bigint[])",
+                  (sorted(needed),))} if native_installed else set()
+        joined = dict(db.execute("""SELECT group_id,joined_after FROM org_chat_members
+            WHERE group_id=ANY(%s::bigint[]) AND member_id=%s""",
+            (sorted(native),org_roster.coordinator(db)))) if native else {}
+        stays.update((key,(key in native,joined.get(key))) for key in needed)
 
-    sql = """SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
-        FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
-        WHERE (l.thread LIKE 'pair:%%' OR l.thread LIKE 'group:%%')
-        AND l.inferred=0 AND e.work_id IS NULL AND e.created_at BETWEEN 1 AND %(now)s
-        AND length(e.body) BETWEEN 1 AND 1400
-        AND e.id NOT IN (SELECT id FROM org_simulated_events)"""+restrictions
-    keys = None if thread else _index_threads(db)
+    def stay_for(key):
+        stays_for([key])
+        return stays[key]
+
+    branch_read=org_replies.branch_reader(db,now)
+    # Begin with the ordered log, not a backwards scan of unrelated event
+    # IDs. The dependent event projection keeps the exact existing checks.
+    sql = """SELECT l.event_id,e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
+        FROM (SELECT l.event_id,l.thread FROM org_chat_log l WHERE l.inferred=0"""
     order = " ORDER BY l.event_id DESC"
+    event = """) l LEFT JOIN LATERAL (
+        SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at
+        FROM org_events e WHERE e.id=l.event_id AND e.work_id IS NULL
+        AND e.created_at BETWEEN 1 AND %(now)s AND length(e.body) BETWEEN 1 AND 1400
+        AND e.id NOT IN (SELECT id FROM org_simulated_events)"""+restrictions+" OFFSET 0) e ON TRUE"
+    keys = None if thread else _index_threads(db)
 
-    def selected_rows(ref, where, values):
-        # Seek past the existing membership watermark on the thread index.
-        # Historical non-native groups retain their ordinary oversight rules.
+    def selected_rows(ref, values, *, head=False):
+        # A selected thread is one exact interval of the existing
+        # (thread,event_id) index. Keep the true ID edges, including current
+        # native stay and the original exclusive history cursor.
+        low, high = -2**63, 2**63-1
+        low_edge, high_edge = ">=", "<="
         if re.fullmatch(r"group:[1-9][0-9]{0,18}",ref):
             room_id = int(ref[6:])
             if room_id>=2**63:
@@ -141,18 +164,51 @@ def _messages(db, now, thread, before, query):
             if native:
                 if after is None:
                     return
-                where += " AND l.event_id>%(joined_after)s"
-                values = dict(values,joined_after=after)
-        yield from db.execute(sql+where+order,values)
+                low, low_edge = after, ">"
+        if thread:
+            high, high_edge = values["before"], "<"
+        # PostgreSQL executes the whole statement before client iteration.
+        # Fetch bounded raw pages; the exact event check may reject any or
+        # all of them. Advance by the raw key, not by an accepted result.
+        limit, probes = 1 if head else PAGE+1, 0
+        while True:
+            if ref:
+                where = (f" AND (l.thread,l.event_id){low_edge}(%(ref)s::text COLLATE \"C\",%(low)s::bigint)"
+                         f" AND (l.thread,l.event_id){high_edge}(%(ref)s::text COLLATE \"C\",%(high)s::bigint)")
+                key_order = " ORDER BY l.thread DESC,l.event_id DESC"
+            else:
+                where = (" AND (l.thread LIKE 'pair:%%' OR l.thread LIKE 'group:%%')"
+                         f" AND l.event_id{high_edge}%(high)s::bigint")
+                key_order = order
+            page = db.execute(sql+where+key_order+" LIMIT %(head_limit)s"+event+order,
+                              dict(values,ref=ref,low=low,high=high,head_limit=limit)).fetchall()
+            if not ref:
+                # Only rooms appearing in this bounded raw page. Closing or
+                # a missing stay still fails the same per-event checks.
+                room_ids={int(row[-1][6:]) for row in page if row[1] is not None
+                          and row[4]=="group" and row[3] is None and row[2]!="studio"
+                          and re.fullmatch(r"group:[1-9][0-9]{0,18}",row[-1])
+                          and int(row[-1][6:])<2**63}
+                rooms_for(room_ids)
+                stays_for(key for key in room_ids if rooms.get(key))
+            for row in page:
+                if row[1] is not None:
+                    yield row[1:]
+            if len(page)<limit:
+                return
+            high, high_edge = page[-1][0], "<"
+            probes += 1
+            if not head or probes>=2:
+                limit = 64
 
     def rows():
         if thread:
-            yield from selected_rows(thread,"",args)
+            yield from selected_rows(thread,args)
         elif keys is None:
-            yield from db.execute(sql+order,args)
+            yield from selected_rows("",args)
         else:
             for ref in keys:
-                for row in selected_rows(ref," AND l.thread=%(ref)s",dict(args,ref=ref)):
+                for row in selected_rows(ref,args,head=True):
                     yield row
                     # The newest eligible match is final, even when the page
                     # cursor excludes it. Never scan this thread's older posts.
@@ -201,9 +257,9 @@ def _messages(db, now, thread, before, query):
         if room:
             # A nonmatching row need not resolve its branch. Every emitted
             # group message still passes the same author/ancestry checks.
-            if needs_author_check and not org_replies.visible_parent(db,now,room["id"],key,0):
+            if needs_author_check and not org_replies.visible_parent(db,now,room["id"],key,0,read=branch_read):
                 continue
-            if native and not org_replies.visible_parent(db,now,room["id"],key,after):
+            if native and not org_replies.visible_parent(db,now,room["id"],key,after,read=branch_read):
                 continue
         if not thread:
             # Only the newest eligible match counts, including on older pages.

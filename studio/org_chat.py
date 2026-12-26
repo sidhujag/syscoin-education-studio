@@ -27,7 +27,9 @@ CREATE TABLE IF NOT EXISTS org_chat_log(
  event_id BIGINT PRIMARY KEY REFERENCES org_events(id), thread TEXT COLLATE "C" NOT NULL,
  inferred INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS org_chat_history ON org_chat_log(thread,event_id DESC);
+-- Matching key directions support exact composite (thread,event_id)
+-- intervals; each single-thread ascending or descending page can seek.
+CREATE INDEX IF NOT EXISTS org_chat_history ON org_chat_log(thread,event_id);
 CREATE TABLE IF NOT EXISTS org_chat_answers(
  report BIGINT NOT NULL REFERENCES org_events(id), message BIGINT NOT NULL REFERENCES org_events(id),
  PRIMARY KEY(report,message)

@@ -382,7 +382,7 @@ class ReplayScaleCases:
             self.assertEqual(schema(db),before_schema)
             self.assertNotIn("org_chat_history",relations(db,"i"))
         with f.team.db() as db:
-            db.execute("CREATE INDEX IF NOT EXISTS org_chat_history ON org_chat_log(thread,event_id DESC)")
+            db.execute("CREATE INDEX IF NOT EXISTS org_chat_history ON org_chat_log(thread,event_id)")
         self.assertEqual(f.client.history(limit=20),fallback)
         f.act("remove_group",group_id=room,revision=1,members=[f.member])
         f.act("add_group",group_id=room,revision=2,members=[f.member])

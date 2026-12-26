@@ -168,23 +168,35 @@ def _bare_tag(body, name):
     return org_roster._name_key(body.strip(" ,.!?？")) in ("@"+name,"@"+name.split()[0])
 
 
-def visible_branches(db, now, branches):
-    """Batch ancestry checks for the same channel and membership boundary."""
-    if not branches:
-        return {}
+def branch_reader(db, now):
+    """Reuse exact room/stay checks only for one caller's read snapshot."""
     from . import org_people_view as view
-    names = view._names(view._members(db))
-    visible = {}
-    for (room, after), parents in branches.items():
-        channel = view._Room(db, now, dict(id=room, joined_after=after), names)
-        visible[room,after] = channel.discussion.visible(parents)
+    names, rooms = None, {}
+    def visible(branches):
+        nonlocal names
+        if not branches:
+            return {}
+        if names is None:
+            names = view._names(view._members(db))
+        result = {}
+        for scope, parents in branches.items():
+            room, after = scope
+            if scope not in rooms:
+                rooms[scope] = view._Room(db, now, dict(id=room, joined_after=after), names)
+            result[scope] = rooms[scope].discussion.visible(parents)
+        return result
     return visible
 
 
-def visible_parent(db, now, room, parent, joined_after):
+def visible_branches(db, now, branches):
+    """Batch ancestry checks for the same channel and membership boundary."""
+    return branch_reader(db, now)(branches)
+
+
+def visible_parent(db, now, room, parent, joined_after, *, read=None):
     """A retained discussion can outlive its author, but not its source or audience."""
     scope = (room, joined_after)
-    return parent in visible_branches(db, now, {scope:[parent]})[scope]
+    return parent in (read or branch_reader(db, now))({scope:[parent]})[scope]
 
 
 def group_post(db, now, group, sender, event, body, reply, *, question=None, opening=False,

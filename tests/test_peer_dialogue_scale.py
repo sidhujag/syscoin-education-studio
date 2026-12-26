@@ -105,16 +105,35 @@ class Scale(TestCase):
         self.assertEqual(f.lead.work.conversations(query="not present phrase"),empty)
         self.assertLessEqual(work,175)
         self.assertLessEqual(miss,980)
+        # Empty auxiliary tables are not required for a bounded ordinary
+        # review. A genuine native channel without the coordinator's stay
+        # and a separate owner-closed room cannot change these 100 heads.
+        untouched = f.create(f.cam)
+        f.join(untouched,f.cam,f.dan,"unrelated-stay")
+        with f.team.db() as db:
+            closed = org_chat.change(db,f.team.now,dict(action="create_group",
+                    title="Unrelated closed room",members=[a,b]))["group_id"]
+            org_chat_cleanup._trash(db,f.team.now,"unrelated-room", [closed],[],{})
+            self.assertTrue(db.execute("SELECT 1 FROM org_agent_channels WHERE room=%s",(untouched,)).fetchone())
+            self.assertTrue(db.execute("SELECT 1 FROM org_closed_chats WHERE id=%s",(closed,)).fetchone())
+        after_nonempty,work = self.read()
+        absent_nonempty,miss = self.read(query="not present phrase")
+        self.assertEqual(after_nonempty,current)
+        self.assertEqual(absent_nonempty,empty)
+        self.assertEqual(f.lead.work.conversations(),current)
+        self.assertEqual(f.lead.work.conversations(query="not present phrase"),empty)
+        self.assertLessEqual(work,175)
+        self.assertLessEqual(miss,980)
         # Historic title-source tables, if installed, still resolve live
         # exact title and held-source state for each selected room.
         with f.team.db() as db:
             if not db.table_exists("org_sessions"):
-                historical_session_fixture.install(db)
+                historical_session_fixture.install(db,include_workflow=False)
             db.execute("""CREATE TABLE IF NOT EXISTS org_review_events(
-                event INTEGER REFERENCES org_events(id),job INTEGER REFERENCES org_sessions(id),
-                source INTEGER NOT NULL REFERENCES org_notes(id),PRIMARY KEY(event,job))""")
+                event BIGINT REFERENCES org_events(id),job BIGINT REFERENCES org_sessions(id),
+                source BIGINT NOT NULL REFERENCES org_notes(id),PRIMARY KEY(event,job))""")
             db.execute("""CREATE TABLE IF NOT EXISTS org_group_titles(
-                room INTEGER REFERENCES org_chat_groups(id),event INTEGER NOT NULL,job INTEGER NOT NULL,
+                room BIGINT REFERENCES org_chat_groups(id),event BIGINT NOT NULL,job BIGINT NOT NULL,
                 PRIMARY KEY(room,job),FOREIGN KEY(event,job) REFERENCES org_review_events(event,job))""")
         after,work = self.read()
         absent,miss = self.read(query="not present phrase")

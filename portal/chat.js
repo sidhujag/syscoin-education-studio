@@ -248,24 +248,37 @@ export function mentionDraft(input,members,author){
     restore(next){slots=next.map(t=>({...t}));previous=input.value;edit=null;clean();}};
 }
 
-export function mentionPicker({input,menu,members,author,ready,changed,beforeShow=()=>{}}){
+export function mentionPicker({input,menu,members,author,ready,changed,beforeShow=()=>{},unavailable=()=>{}}){
   const draft=mentionDraft(input,members,author);
   let choice=0;
   const normalized=s=>s.normalize("NFKD").replace(/\p{M}/gu,"").replace(/[‘’‛ʼʻ]/gu,"'").toLowerCase().replace(/\s+/gu," ");
-  let placementEvents=null,shift=0;
+  let placementEvents=null,shift=0,lost=null;
   const fitting=new ResizeObserver(fit);
+  function unplaced(){
+    const pending=document.activeElement===input&&menu.children.length?
+      {value:input.value,start:input.selectionStart,end:input.selectionEnd}:null;
+    dismiss();lost=pending;return false;
+  }
   function fit(){
-    if(menu.hidden||!menu.isConnected||!elementPlacement(input)?.visible){dismiss();return false;}
+    if(menu.hidden)return false;
+    if(!menu.isConnected||!elementPlacement(input)?.visible)return unplaced();
     const placement=elementPlacement(menu);
-    if(!placement){dismiss();return false;}
+    if(!placement)return unplaced();
     const {rect,clip}=placement;
     const bottom=rect.bottom+shift;
     const nextShift=Math.max(0,bottom-clip.bottom);
     const available=Math.floor(Math.min(bottom,clip.bottom)-clip.top);
-    if(available<=0){dismiss();return false;}
+    if(available<=0)return unplaced();
     if(nextShift!==shift){shift=nextShift;menu.style.marginBottom=shift?shift+"px":"";}
     const cap=available+"px";
     if(menu.style.getPropertyValue("--mention-clip")!==cap)menu.style.setProperty("--mention-clip",cap);
+    // A positive outer cap can still leave less than one rendered text line.
+    const box=menu.getBoundingClientRect(),top=box.top+menu.clientTop;
+    const interior=Math.min(top+menu.clientHeight,clip.bottom)-Math.max(top,clip.top);
+    const option=menu.querySelector('[aria-selected="true"]')||menu.firstElementChild;
+    if(!option)return unplaced();
+    const line=new Range();line.selectNodeContents(option);
+    if(![...line.getClientRects()].some(r=>r.width>0&&r.height>0&&r.height<=interior+.5))return unplaced();
     return true;
   }
   function outerScroll(e){if(e.target!==menu)fit();}
@@ -278,7 +291,7 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
     for(let el=menu;el;el=el.parentElement)fitting.observe(el);
   }
   function dismiss(){
-    placementEvents?.abort();placementEvents=null;fitting.disconnect();shift=0;
+    placementEvents?.abort();placementEvents=null;fitting.disconnect();shift=0;lost=null;
     menu.hidden=true;menu.replaceChildren();menu.style.removeProperty("--mention-clip");menu.style.removeProperty("margin-bottom");
     input.removeAttribute("aria-activedescendant");input.removeAttribute("aria-controls");
   }
@@ -306,7 +319,8 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
       button.setAttribute("role","option");
       button.onmousedown=e=>e.preventDefault();
       button.onclick=()=>{
-        if(!fit()||!ready()||!members().includes(id)||input.selectionStart!==end||input.selectionEnd!==end)return dismiss();
+        if(!fit())return;
+        if(!ready()||!members().includes(id)||input.selectionStart!==end||input.selectionEnd!==end)return dismiss();
         const rest=input.value.slice(end);
         const length=label.length-match[1].length;
         const suffix=query&&length>0&&normalized(match[1]+rest.slice(0,length))===normalized(label)&&
@@ -324,7 +338,17 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
   }
   function key(e){
     if(!menu.hidden&&input.selectionStart!==input.selectionEnd)dismiss();
-    if(menu.hidden||e.isComposing||e.keyCode===229)return false;
+    if(e.isComposing||e.keyCode===229)return false;
+    if(menu.hidden){
+      // A passive resize must not turn the pending choice into a message.
+      if(lost&&(input.value!==lost.value||input.selectionStart!==lost.start||input.selectionEnd!==lost.end))lost=null;
+      if(lost&&e.key==="Enter"&&!e.shiftKey){
+        e.preventDefault();if(!e.repeat)unavailable();return true;
+      }
+      if(lost&&e.key==="Escape"){e.stopPropagation();e.preventDefault();dismiss();return true;}
+      if(lost&&["ArrowLeft","ArrowRight","Home","End","Tab"].includes(e.key))lost=null;
+      return false;
+    }
     if(e.key==="Escape"){e.stopPropagation();e.preventDefault();dismiss();return true;}
     if(["ArrowDown","ArrowUp"].includes(e.key)){
       e.preventDefault();highlight(choice+(e.key==="ArrowDown"?1:-1));return true;
@@ -431,7 +455,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
   }
   const mentions=mentionPicker({input,menu,members:()=>members,author,
     ready:()=>ready()&&active?.group&&$("audience").hidden,
-    changed:resize,beforeShow:()=>emojis(false)});
+    changed:resize,beforeShow:()=>emojis(false),unavailable:()=>hint("Mention choices are out of view. Edit the mention or press Escape to send normally.")});
   const dismiss=mentions.dismiss,suggest=mentions.suggest;
   function resize(){
     const size=messageSize(input.value);

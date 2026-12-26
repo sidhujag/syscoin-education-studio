@@ -33155,3 +33155,75 @@ for(const surface of ["channel","discussion"])for(const key of ["Enter","Tab"])t
  assert.ok(await input.evaluate(e=>e===document.activeElement&&e.selectionStart===5&&e.selectionEnd===5));
  assert.deepEqual(posts,[]);assert.equal(reads.length,initialReads);
 });
+
+for(const surface of ["channel","discussion"])for(const mode of ["initial","resize"])test("Mention placement retirement keeps unique draft "+surface+" "+mode,async t=>{
+ const {p,enter,state,posts,reads}=await channelFixture(t,320),id="human-"+"1".repeat(32);
+ state.group.people=[{id,name:"Rover Example Person"}];
+ const tinyHeight=surface==="channel"?100:180;
+ await p.setViewportSize({width:320,height:480});await enter();
+ if(surface==="discussion"){await p.click("#messages .thread-summary");await p.waitForSelector('.discussion-list [data-message="12"]');}
+ const input=p.locator(surface==="channel"?"#draft":"#discussion-draft"),menu=p.locator(surface==="channel"?"#mentions":"#discussion-mentions");
+ const status=p.locator(surface==="channel"?"#receipt":".discussion-status");
+ await input.fill("@Rover");await menu.waitFor();
+ await p.locator("#detail").evaluate(el=>{
+  const button=el.querySelector("#mentions button,#discussion-mentions button"),size=parseFloat(getComputedStyle(button).fontSize)*2;
+  const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+  nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+  const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));
+  sheet.insertRule("#mentions button,#discussion-mentions button{font-size:"+size+"px!important}",sheet.cssRules.length);
+ });
+ await pauseAfterSetup(p);const initial=reads.length;
+ if(mode==="initial"){
+  await input.press("Escape");await input.fill("");
+  await p.setViewportSize({width:320,height:tinyHeight});await input.focus();await p.keyboard.type("@Rover");
+ }else await p.setViewportSize({width:320,height:tinyHeight});
+ await menu.waitFor({state:"hidden"});
+ assert.equal(await input.inputValue(),"@Rover");
+ assert.ok(await input.evaluate(e=>e===document.activeElement&&e.selectionStart===6&&e.selectionEnd===6));
+ assert.equal(await input.getAttribute("aria-activedescendant"),null);
+ // An automatic geometry dismissal cannot turn a pending selection into a raw send.
+ await p.keyboard.press("Enter");await p.keyboard.down("Enter");await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+ assert.match(await status.textContent(),/Mention choices are out of view/);
+ assert.deepEqual(posts,[]);assert.equal(reads.length,initial);
+ assert.equal(await input.inputValue(),"@Rover");
+ assert.ok(await input.evaluate(e=>e===document.activeElement&&e.selectionStart===6&&e.selectionEnd===6));
+ // Release deliberate navigation/selection; never bind a stale hidden option.
+ if(mode==="initial"){
+  await p.keyboard.press("Tab");assert.ok(!await input.evaluate(e=>e===document.activeElement));assert.deepEqual(posts,[]);
+  await p.setViewportSize({width:320,height:480});
+  await input.focus();await input.fill("");await p.keyboard.type("An ordinary literal draft.");
+ }else{
+  await p.keyboard.press("Escape");
+  await p.setViewportSize({width:320,height:480});
+  await input.fill("");await input.focus();await p.keyboard.type("@Rover");await menu.waitFor();
+  await p.keyboard.press("Enter");assert.equal(await input.inputValue(),"@Rover Example Person ");assert.deepEqual(posts,[]);
+ }
+ const body=await input.inputValue(),send=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="group-message"&&r.request().method()==="POST");
+ if(mode==="resize")await p.locator(surface==="channel"?"#post":"#discussion-send").click();else await p.keyboard.press("Enter");await send;
+ assert.equal(posts.length,1);assert.equal(posts[0].body.body,body);
+ if(mode==="resize")assert.deepEqual(posts[0].body.mentions,[id]);
+ else assert.equal(posts[0].body.mentions,undefined);
+});
+
+test("Mention placement rejects a sub-line interior but retains readable compact controls",async t=>{
+ const {p,enter,state,posts,reads}=await channelFixture(t,320);
+ state.group.people=Array.from({length:8},(_,i)=>({id:"human-"+String(i+1).repeat(32),name:"Example E\u0301cole Person "+(i+1)}));
+ await p.setViewportSize({width:320,height:480});await enter();const input=p.locator("#draft"),menu=p.locator("#mentions");
+ await input.fill("@Exam");await menu.waitFor();
+ await p.locator("#detail").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ await pauseAfterSetup(p);const initial=reads.length;
+ const stateAt=()=>input.evaluate(async e=>{
+  const {elementPlacement}=await import("/ui.js"),m=document.querySelector("#mentions"),a=elementPlacement(e),p=elementPlacement(m);
+  return {anchor:a?.visible,focus:document.activeElement===e,draft:e.value,caret:e.selectionStart,selected:e.getAttribute("aria-activedescendant"),height:p&&Math.min(p.rect.top+m.clientTop+m.clientHeight,p.clip.bottom)-Math.max(p.rect.top+m.clientTop,p.clip.top)};
+ });
+ for(const h of [240,220]){await p.setViewportSize({width:320,height:h});await pauseAfterSetup(p);assert.ok(await menu.isVisible());const s=await stateAt();assert.ok(s.anchor&&s.focus&&s.selected&&s.height>0);assert.equal(s.draft,"@Exam");}
+ for(const h of [200,180]){
+  await p.setViewportSize({width:320,height:h});await menu.waitFor({state:"hidden"});
+  const s=await stateAt();assert.ok(s.anchor&&s.focus);assert.equal(s.draft,"@Exam");assert.equal(s.caret,5);assert.equal(s.selected,null);
+  await input.press("Enter");assert.equal(await input.inputValue(),"@Exam");assert.deepEqual(posts,[]);
+  // Deliberately reopen a current picker after returning to real usable space.
+  await p.setViewportSize({width:320,height:480});await input.press("Backspace");await p.keyboard.type("m");await menu.waitFor();
+ }
+ await input.press("Enter");assert.equal(await input.inputValue(),"@Example E\u0301cole Person 1 ");
+ assert.deepEqual(posts,[]);assert.equal(reads.length,initial);
+});

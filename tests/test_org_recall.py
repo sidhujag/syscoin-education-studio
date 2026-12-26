@@ -85,3 +85,45 @@ class PostgresRecallTests(RecallTests):
     def setUp(self):
         super().setUp()
         self.restart()
+
+
+class IndependentRecall(TestCase):
+    def test_private_recall_and_exact_shared_source_withdrawal_after_cold_reopen(self):
+        from studio.agent import Agent
+        from studio import agent_cloud
+        from tests import test_agent_history as history
+        from tests.native_pg_fixture import reopen_workspace
+        from tests.native_signed_checks import stored_text
+        f=history.History()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        c=f.ctx
+        withdrawn=f.note()
+        with f.p.db() as db:
+            other=org_knowledge.remember(db,now=f.p.now,sector="engineering",kind="note",
+                title="Compiler independent check",body="Compiler build 714 requires review.",
+                source="https://example.org/control",shared=True)
+        local=c.actor.history("compiler")
+        before=c.actor.history("compiler",transport=f.p.exchange)
+        self.assertIn("Cedar",str(local["personal"]))
+        self.assertEqual(local["personal"],before["personal"])
+        self.assertIn("613",str(before["studio"]["library"]["notes"]))
+        self.assertIn("714",str(before["studio"]["library"]["notes"]))
+        with f.p.db() as db:
+            self.assertTrue(org_knowledge.withdraw(db,withdrawn,now=f.p.now+1))
+            self.assertFalse(db.table_exists("org_recalled"))
+            self.assertFalse(db.table_exists("org_latest_recall"))
+            self.assertNotIn("Cedar",stored_text(db))
+            self.assertIsNone(db.execute("SELECT withdrawn_at FROM org_notes WHERE id=%s",(other,)).fetchone()[0])
+        previous=f.p.path
+        f.p.path=f.p.service.swarm.db_path=reopen_workspace(self,previous)
+        f.p.service.pool=f.p.path.pool
+        previous.pool.close()
+        f.p.now+=2
+        c.f.fleet=agent_cloud.Fleet(c.f.fleet._pool,c.f.fleet._key)
+        actor=Agent(c.f.fleet.slot("agent"))
+        after=actor.history("compiler",transport=f.p.exchange)
+        self.assertEqual(after["personal"],local["personal"])
+        self.assertNotIn("613",str(after["studio"]["library"]["notes"]))
+        self.assertIn("714",str(after["studio"]["library"]["notes"]))
+        self.assertNotIn("Cedar",str(f.p.sent))

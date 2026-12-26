@@ -41,7 +41,7 @@ class MediaFence(TestCase):
     def test_read_fence_waits_for_existing_preview_then_removal_retires_it(self):
         read_ready, release = Event(), Event()
         def read():
-            with self.workspace.org_database() as db:
+            with self.workspace.org_database(current_media=True) as db:
                 self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 self.assertEqual(db.execute("SHOW transaction_isolation").fetchone()[0],"read committed")
                 rows=org_arrival_media._rows(self.workspace,[self.event])
@@ -62,7 +62,7 @@ class MediaFence(TestCase):
                 release.set()
             self.assertEqual(bytes(first.result(timeout=5)[0][-1]),self.preview)
             self.assertEqual(later.result(timeout=5),{"ok":True})
-        with self.workspace.org_database():
+        with self.workspace.org_database(current_media=True):
             self.assertEqual(org_arrival_media._rows(self.workspace,[self.event]),[])
 
     def test_read_after_waiting_for_retirement_does_not_recover_old_snapshot(self):
@@ -74,7 +74,7 @@ class MediaFence(TestCase):
                 self.assertTrue(release.wait(10))
                 return result
         def read():
-            with self.workspace.org_database() as db:
+            with self.workspace.org_database(current_media=True) as db:
                 # An earlier unrelated query deliberately establishes the
                 # reader before it can enter the actual attachment fence.
                 db.execute("SELECT 1")

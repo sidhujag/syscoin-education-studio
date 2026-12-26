@@ -48,10 +48,12 @@ class CurrentRaces(TestCase):
         q=compute.Queue()
         self.addCleanup(q.doCleanups)
         q.setUp()
-        q.grant(limit=1)
         now=compute.NOW+1
         with q.write() as db:
             manager=compute.Applicant(db,compute.NOW,"protocol")
+        q.grant(limit=1)
+        with q.write() as db:
+            self.assertEqual(cpu.owner(db,now,deployment="fixture")["grants"][0]["state"],"active")
         submission=q.member.sign(action="submit",grant=q.token,operation="race-submit",
                                  purpose=compute.PURPOSE,program=compute.PROGRAM)
         revocation=manager.sign(action="revoke",id=1,operation="race-revoke",reason="Review this grant.")
@@ -61,7 +63,8 @@ class CurrentRaces(TestCase):
             barrier.wait()
             try:
                 with q.write() as db:
-                    return org_arrivals.exchange(db,now,packet,handler=True,deployment="fixture")["result"]
+                    reply=org_arrivals.exchange(db,now,packet,handler=True,deployment="fixture")
+                    return wire._verify(manager.workspace,b"reply",reply)["result"]
             except (ValueError,store.Conflict):
                 return None
         with ThreadPoolExecutor(max_workers=2) as pool:

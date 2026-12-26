@@ -10,7 +10,7 @@ from . import org_evidence, org_guides as guides, org_lineage, org_skills, org_s
 
 def _case(db, job):
     if guides._installed(db,"org_method_cases"):
-        return db.execute("SELECT * FROM org_method_cases WHERE job=?", (job,)).fetchone()
+        return db.execute("SELECT * FROM org_method_cases WHERE job=%s", (job,)).fetchone()
 
 
 def _digest(parts):
@@ -19,7 +19,7 @@ def _digest(parts):
 
 def _live(db, job, now):
     from . import org_sessions
-    row=db.execute(f"""SELECT * FROM org_sessions WHERE id=? AND state='completed'
+    row=db.execute(f"""SELECT * FROM org_sessions WHERE id=%s AND state='completed'
         AND note IS NOT NULL AND cancel=0 AND {org_sessions.visible_sql(db)}""",(job,)).fetchone()
     return row and org_sessions.sources_current(db,row,now,org_lineage.Inputs())
 
@@ -221,8 +221,8 @@ def details(db, jobs):
     if not jobs or not guides._installed(db,"org_method_cases"):
         return
     labels={row["job"]:dict(row) for row in db.execute("""SELECT job,artifact,phase,prior,previous,
-        fingerprint,outcome FROM org_method_cases WHERE job IN (SELECT value FROM json_each(?))""",
-        (store.compact([job["id"] for job in jobs]),))}
+        fingerprint,outcome FROM org_method_cases WHERE job = ANY(%s::bigint[])""",
+        ([job["id"] for job in jobs],))}
     for job in jobs:
         if job["id"] in labels:
             job["method_case"]=labels[job["id"]]

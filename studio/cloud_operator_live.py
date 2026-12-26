@@ -83,7 +83,7 @@ def binding(db, call, who, service, *, address=None):
     pin = org_voice_access.pinned(db,call)
     if not pin or not org_voice_access.current(db,call,service.config.deployment):
         raise org_store.Conflict(_UNAVAILABLE)
-    applicant = db.execute("SELECT * FROM org_arrivals WHERE id=? AND member=?", (pin[0],who["id"])).fetchone()
+    applicant = db.execute("SELECT * FROM org_arrivals WHERE id=%s AND member=%s", (pin[0],who["id"])).fetchone()
     outbound = (call["channel"] == "Studio call" and applicant
                 and org_voice_access.worker(db, who["id"], service.config.deployment))
     if not outbound and (call["channel"]=="Studio call" or not available(db,applicant,service)):
@@ -99,7 +99,7 @@ def receipt(db, applicant, ticket, *, observer=False, deployment=None):
     row = db.execute("""SELECT c.*
         FROM org_calls c JOIN org_voice_call_grants g ON c.id=g.call
         JOIN org_operator_voice_calls o ON o.call=g.call
-        WHERE ticket=? AND g.applicant=?""", (ticket, applicant["id"])).fetchone()
+        WHERE ticket=%s AND g.applicant=%s""", (ticket, applicant["id"])).fetchone()
     if row is None:
         raise ValueError(_UNAVAILABLE)
     status,remote,seconds,terminal,expires,channel=(row[k] for k in
@@ -163,7 +163,7 @@ def _witness(db, now, actor, ids):
     """Attest only to current, exact owner sources for the member on this call."""
     from . import agent_history, agent_memory, org_agent_history, org_spoken
     if (not isinstance(ids, list) or len(ids) >= agent_history.MAX_REFERENCES
-            or db.execute("""SELECT 1 FROM org_turns WHERE member_id=? AND deadline>?
+            or db.execute("""SELECT 1 FROM org_turns WHERE member_id=%s AND deadline>%s
                AND status IN ('preparing','working')""", (actor,now)).fetchone()):
         raise ValueError(_UNAVAILABLE)
     page = org_agent_history.page(db,now,actor,"",direct_only=True,direction="received",limit=1)
@@ -196,7 +196,7 @@ def _signed(identity, nonce, packet, *, challenge=None, recall=None, approved=No
         if call["room"]:
             org_attendance.check(db,identity.ticket,now)
             cloud_calendar.verify(db,who["id"],identity.address,config=service.config)
-        applicant = db.execute("SELECT * FROM org_arrivals WHERE id=?", (identity.pin[0],)).fetchone()
+        applicant = db.execute("SELECT * FROM org_arrivals WHERE id=%s", (identity.pin[0],)).fetchone()
         signer = org_arrivals._signer(db)
         record = dict(workspace=wire._public(signer),reference=applicant["reference"],
                       identity=applicant["identity"],public_key=applicant["public_key"],

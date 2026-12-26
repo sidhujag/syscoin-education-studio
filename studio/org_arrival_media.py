@@ -2,7 +2,7 @@
 from base64 import b64encode
 from hashlib import sha256
 
-from . import cloud_media, org_peer_access, org_store as store
+from . import cloud_media, org_peer_access, org_store as store, pg_org
 from .agent_store import digest
 
 
@@ -65,13 +65,17 @@ def _marked(db, ids):
 
 
 def _rows(path, ids):
-    # The pool joins the workspace transaction. Removal must wait until the
-    # exact pending reply (or signed read) has committed. Never fetch chunks.
+    # The pool joins the current READ COMMITTED workspace transaction.
+    # Advisory shared fences are valid for native read-only projections;
+    # explicit removal takes the exclusive same event fence. Read bytes
+    # only after admission, and keep the fence through this authorized read.
     if not hasattr(path, "pool"):
         raise store.Conflict("Check the original attachment store.")
     with path.pool.connection() as pg:
+        for event in sorted(set(ids)):
+            pg_org.fence(pg, "media", event, shared=True)
         return list(pg.execute("""SELECT event_id,position,mime,size,preview FROM studio_media
-            WHERE size>0 AND event_id=ANY(%s) ORDER BY event_id,position FOR SHARE""", (ids,)))
+            WHERE size>0 AND event_id=ANY(%s) ORDER BY event_id,position""", (ids,)))
 
 
 def _without_voice(db, ids):

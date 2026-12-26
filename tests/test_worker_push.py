@@ -1,20 +1,21 @@
 """One authenticated socket, ordinary signed mailbox reads, no provider or network."""
 import asyncio
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from importlib.util import find_spec
 import os
 from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 from starlette.websockets import WebSocketDisconnect
 
 from studio import agent_arrival as wire, client_stream as client, cloud_worker_stream as server
 from studio import client_ring, cloud_operator_live, cloud_ring
-from studio import org_arrival_context, org_arrival_mail, org_arrival_media, org_store as store, pg_workspace
+from studio import org_arrival_context, org_arrival_mail, org_arrival_media, org_store as store
 from tests import test_worker_stream as sockets
-from tests.independent_fixtures import _Pool, _Workspace
+from tests.native_signed_checks import schema, stored_text
 
 
 class Push(TestCase):
@@ -49,17 +50,22 @@ class Push(TestCase):
     def read(self, proof, frame, after=0):
         return client.verify_inbox(proof, frame, after=after, now=self.f.now)
 
+    def workspace_state(self):
+        with store.database(self.f.path) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            return self.f.path.revision(), schema(db), stored_text(db)
+
     def test_one_projection_matches_two_reads_without_writes(self):
         self.open_work()
         with self.connect() as (proof, hint):
             self.assertEqual(proof["capabilities"], ["context", "inbox"])
             self.assertEqual(hint(), {"type": "changed", "area": "chat"})
             self.message("Which of the builds passed?")
-            before = self.f.path.read_bytes(), self.s.serials()
+            before = self.workspace_state(), self.s.serials()
             with patch.object(org_arrival_context, "recall", wraps=org_arrival_context.recall) as recall:
                 self.assertEqual(hint("work"), {"type": "changed", "area": "work"})
                 result = self.read(proof, hint("all"))
-            self.assertEqual(before, (self.f.path.read_bytes(), self.s.serials()))
+            self.assertEqual(before, (self.workspace_state(), self.s.serials()))
             question, = result["poll"]["messages"]
             self.assertEqual((result["sequence"], result["serial"]), (1, before[1][1]))
             self.assertEqual(recall.call_count, 1)
@@ -145,7 +151,7 @@ class Push(TestCase):
                     db.execute(f"UPDATE org_arrivals SET {field}='other'")
                 self.assertEqual(hint(), {"type": "changed", "area": "chat"})
                 with self.f.db(True) as db:
-                    db.execute(f"UPDATE org_arrivals SET {field}=?", (original,))
+                    db.execute(f"UPDATE org_arrivals SET {field}=%s", (original,))
             self.f.api(dict(action="access", enabled=False, goal="Check builds", preview=self.f.api()["access"]["preview"]))
             with patch.object(org_arrival_context, "recall") as recall:
                 paused=self.read(proof,hint())
@@ -178,21 +184,14 @@ class Push(TestCase):
                 self.assertEqual(hint(), {"type":"changed", "area":"chat"})
             self.assertEqual(self.read(proof, hint())["sequence"], 1)
 
-    def test_query_only_postgres_image_has_no_mark_seen_or_index_writes(self):
+    def test_native_read_only_push_has_no_mark_seen_or_index_writes(self):
         self.open_work()
         self.message("Check the latest compiler report.")
-        pool = _Pool()
-        self.addCleanup(pool.db.close)
-        workspace = _Workspace(pool)
-        with pool.connection() as pg:
-            rev, digest, old = workspace._load(pg, True, False)
-            pg_workspace._persist(pg, old, self.f.path.read_bytes(), rev + 1, prior_digest=digest)
-        before = list(pool.db.iterdump())
-        with patch.object(self.f.service.swarm, "db_path", workspace):
-            with self.connect() as (proof, hint):
-                result = self.read(proof, hint())
-            self.assertIsNotNone(result["context"])
-        self.assertEqual(list(pool.db.iterdump()), before)
+        before = self.workspace_state()
+        with self.connect() as (proof, hint):
+            result = self.read(proof, hint())
+        self.assertIsNotNone(result["context"])
+        self.assertEqual(self.workspace_state(), before)
 
     def test_media_reference_only_never_preview_bytes(self):
         self.open_work()
@@ -203,15 +202,19 @@ class Push(TestCase):
             row = db.execute("SELECT * FROM org_arrivals").fetchone()
             org_arrival_media.advertise(db, row, True)
         preview = b"\xff\xd8\xffsensitive-preview\xff\xd9"
-        with patch.object(org_arrival_media, "_rows", return_value=[(event,0,"image/jpeg",4096,preview)]):
-            with self.connect() as (proof, hint):
-                frame = hint()
-                result = self.read(proof, frame)
-                media, = result["poll"]["messages"][0]["media"]
-                self.assertEqual(len(media["preview"]), 64)
-                self.assertIsNone(result["context"])
-                self.assertNotIn("sensitive-preview", str(frame))
-                self.assertEqual(wire.call(self.f.agent, "poll", {}, self.s.http)["result"], result["poll"])
+        # Use the actual native media row and resolver. The synthetic
+        # preview never leaves as bytes unless explicitly selected.
+        with self.f.path.pool.connection() as pg:
+            pg.execute("""INSERT INTO studio_media(id,mime,size,preview,event_id,position)
+                           VALUES(%s,'image/jpeg',4096,%s,%s,0)""",(uuid4(),preview,event))
+        with self.connect() as (proof, hint):
+            frame = hint()
+            result = self.read(proof, frame)
+            media, = result["poll"]["messages"][0]["media"]
+            self.assertEqual(len(media["preview"]), 64)
+            self.assertIsNone(result["context"])
+            self.assertNotIn("sensitive-preview", str(frame))
+            self.assertEqual(wire.call(self.f.agent, "poll", {}, self.s.http)["result"], result["poll"])
 
     @skipUnless(find_spec("agents"), "Voice schema needs the optional SDK.")
     def test_private_voice_speech_is_never_pushed_but_deliberate_owner_mail_is(self):
@@ -223,7 +226,6 @@ class Push(TestCase):
         service=self.f.service
         service.swarm.org_deployment=service.config.deployment
         service.swarm.org_index=SimpleNamespace(query=lambda q:None)
-        service.pool=SimpleNamespace(connection=lambda:nullcontext(SimpleNamespace(execute=lambda *args:[])))
         self.assertTrue(wire.voice(self.f.agent,self.s.http,enabled=True,worker=True)["enabled"])
         voice.reserve(service,"coordinator",live.PRIVATE)
         voice.preflight(service,live.PRIVATE,admitted=True)

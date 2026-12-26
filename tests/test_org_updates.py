@@ -724,7 +724,7 @@ class SignedServiceUpdates(TestCase):
     def _service(self):
         service = test_peer_services.SignedServices()
         self.addCleanup(service.doCleanups)
-        service.setUp(postgres=True)
+        service.setUp()
         service.prepare()
         return service
 
@@ -826,7 +826,7 @@ class PermissionUpdates(TestCase):
         from studio import cloud_assembly, cloud_learning
         service = test_peer_services.SignedServices()
         self.addCleanup(service.doCleanups)
-        service.setUp(postgres=True)
+        service.setUp()
         service.share()
         w, actor = service.w, service.actor
         with w.db(write=True) as db:
@@ -1038,7 +1038,7 @@ class OversightUpdates(TestCase):
     def _check(self):
         from tests.peer_workspace import peer_workspace
         from tests.test_peer_records import recipe, evidence
-        with peer_workspace(postgres=True) as w:
+        with peer_workspace() as w:
             a,b=(agent_peers.Client(x,w.transport) for x in w.agents)
             root=w.founder.work
             lead=w.leads["engineering"].work

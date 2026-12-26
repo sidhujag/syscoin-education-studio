@@ -52,10 +52,10 @@ def _terms(db,service,actor,ticket,relay,session_end,session_scope):
     return digest([service.config.deployment,actor,ticket,pin,(client_live.media_id(media) if media else "audio"),relay.public(),session_end,session_scope])
 
 
-def _install(db):
+def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_turn_preparation(
         ticket TEXT PRIMARY KEY,actor TEXT NOT NULL,terms TEXT NOT NULL,
-        issued INTEGER NOT NULL,expires INTEGER NOT NULL,credential_end INTEGER NOT NULL,
+        issued BIGINT NOT NULL,expires BIGINT NOT NULL,credential_end BIGINT NOT NULL,
         used INTEGER NOT NULL DEFAULT 0)""")
 
 
@@ -105,30 +105,29 @@ def prepare(service,data,*,session_end,session_scope):
         terms=_terms(db,service,actor,ticket,relay,session_end,session_scope)
         from . import agent_arrival as wire, org_arrivals
         workspace=wire._public(org_arrivals._signer(db))
-        _install(db)
         # Retain grants through the bearer credential lifetime, not merely
         # its shorter admission proof, to bound outstanding allocations.
-        db.execute("DELETE FROM org_turn_preparation WHERE credential_end<=?",(now,))
+        db.execute("DELETE FROM org_turn_preparation WHERE credential_end<=%s",(now,))
         from . import cloud_voice
         # Match the existing reserve() reclamation conditions without
         # mutating an old call merely by asking for transport credentials.
         if org_peer_access.installed(db,"org_calls") and db.execute("""SELECT 1 FROM org_calls
-                WHERE ticket=? OR (actor=? AND status IN ('opening','live') AND NOT
-                ((channel='Meet' AND expires<=?) OR (channel='Studio call' AND
-                 (expires<=? OR coalesce(last_ping,start)<?))))""",
+                WHERE ticket=%s OR (actor=%s AND status IN ('opening','live') AND NOT
+                ((channel='Meet' AND expires<=%s) OR (channel='Studio call' AND
+                 (expires<=%s OR coalesce(last_ping,start)<%s))))""",
                 (ticket,actor,now-cloud_voice.FINAL_RECEIPT_GRACE,now,now-120)).fetchone():
             raise store.Conflict(_ERROR)
-        row=db.execute("SELECT * FROM org_turn_preparation WHERE ticket=?",(ticket,)).fetchone()
+        row=db.execute("SELECT * FROM org_turn_preparation WHERE ticket=%s",(ticket,)).fetchone()
         if row:
             if row["terms"]!=terms or row["used"] or row["expires"]<=now:
                 raise store.Conflict(_ERROR)
             return _reply(relay,secret,row,workspace)
-        if db.execute("SELECT count(*) FROM org_turn_preparation WHERE actor=?",(actor,)).fetchone()[0]>=_LIMIT:
+        if db.execute("SELECT count(*) FROM org_turn_preparation WHERE actor=%s",(actor,)).fetchone()[0]>=_LIMIT:
             raise store.Conflict("Wait briefly before preparing another call.")
         expiry=min(now+_ALLOCATION,session_end-30)
-        db.execute("INSERT INTO org_turn_preparation(ticket,actor,terms,issued,expires,credential_end) VALUES(?,?,?,?,?,?)",
+        db.execute("INSERT INTO org_turn_preparation(ticket,actor,terms,issued,expires,credential_end) VALUES(%s,%s,%s,%s,%s,%s)",
                    (ticket,actor,terms,now,min(now+_WINDOW,expiry),expiry))
-        return _reply(relay,secret,db.execute("SELECT * FROM org_turn_preparation WHERE ticket=?",(ticket,)).fetchone(),workspace)
+        return _reply(relay,secret,db.execute("SELECT * FROM org_turn_preparation WHERE ticket=%s",(ticket,)).fetchone(),workspace)
 
 
 def validate(service,data,*,session_end,session_scope):
@@ -146,11 +145,11 @@ def consume(db,service,actor,ticket,proof,session_end,session_scope,relay):
         raise ValueError(_ERROR)
     now=int(time.time())
     terms=_terms(db,service,actor,ticket,relay,session_end,session_scope)
-    row=db.execute("SELECT * FROM org_turn_preparation WHERE ticket=?",(ticket,)).fetchone()
+    row=db.execute("SELECT * FROM org_turn_preparation WHERE ticket=%s",(ticket,)).fetchone()
     if not row or row["used"] or row["actor"]!=actor or row["terms"]!=terms or now>=row["expires"] or not (
             hmac.compare_digest(proof,_proof(secret,row))):
         raise ValueError(_ERROR)
-    if db.execute("UPDATE org_turn_preparation SET used=1 WHERE ticket=? AND used=0",(ticket,)).rowcount!=1:
+    if db.execute("UPDATE org_turn_preparation SET used=1 WHERE ticket=%s AND used=0",(ticket,)).rowcount!=1:
         raise store.Conflict(_ERROR)
     # Credential expiry forbids *new* allocations; existing authenticated
     # TURN allocations refresh independently. The call itself keeps the
@@ -178,7 +177,7 @@ def worker_grant(service,actor,ticket,proof,session_end,session_scope,relay):
         if call["actor"]!=actor or call["channel"]!="Studio call" or call["remote"]:
             raise ValueError(_ERROR)
         terms=_terms(db,service,actor,ticket,relay,session_end,session_scope)
-        row=db.execute("SELECT * FROM org_turn_preparation WHERE ticket=?",(ticket,)).fetchone()
+        row=db.execute("SELECT * FROM org_turn_preparation WHERE ticket=%s",(ticket,)).fetchone()
         if not row or not row["used"] or row["actor"]!=actor or row["terms"]!=terms or now>=row["credential_end"] or not (
                 hmac.compare_digest(proof,_proof(secret,row))):
             raise ValueError(_ERROR)

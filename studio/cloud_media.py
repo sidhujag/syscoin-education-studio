@@ -7,7 +7,7 @@ from base64 import b64decode, b64encode
 from uuid import UUID
 import time
 
-from . import org_chat, org_store
+from . import org_chat, org_store, pg_org
 from .client_media import MAX_FILES, MAX_MESSAGE, MAX_PREVIEW, Preview, _valid
 
 CHUNK = 256 * 1024
@@ -88,6 +88,7 @@ def remove(pg, data):
         raise ValueError("Confirm attachment removal.")
     key=_key(data["id"])
     event=org_store.integer(data["event_id"],1,2**63-1,"message")
+    pg_org.fence(pg, "media", event)
     # Keep the event/slot reservation, so late retries cannot restore
     # deleted content or bind another file in its place.
     if not pg.execute("""UPDATE studio_media SET size=0,preview=''::bytea

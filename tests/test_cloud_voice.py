@@ -147,7 +147,7 @@ class Live(TestCase):
         self.assertEqual([(m["member_id"],m["body"]) for m in items],[(self.actor,"¡Listo! Here are the two steps.")])
         self.assertFalse(json.loads(cold.owner_action("messages",{},self.f.members["engineering"]).body)["items"])
         with store.database(cold.swarm.db_path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.table_exists("org_turns") and db.execute("SELECT 1 FROM org_turns").fetchone())
         self.ticket=secrets.token_urlsafe(24)
         self.assertNotIn("¡Listo!",str(self.start()))
 
@@ -192,7 +192,7 @@ class Live(TestCase):
         self.assertEqual(a.events()["events"],[])
         self.assertEqual(self.commands()["events"],[])
         with store.database(self.path) as db:
-            self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=?",(key,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=%s",(key,)).fetchone()[0],1)
             self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
 
     def test_mid_call_unicode_message_is_complete_and_remains_unread_for_worker(self):
@@ -203,7 +203,7 @@ class Live(TestCase):
         page=self.f.agents["coordinator"].events(after=key-1)
         self.assertEqual([(e["id"],e["text"]) for e in page["events"]],[(key,body)])
         with store.database(self.path) as db:
-            self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=?",(key,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=%s",(key,)).fetchone()[0],1)
         self.end()
         self.ticket=secrets.token_urlsafe(24)
         self.assertNotIn(body,str(self.start()))

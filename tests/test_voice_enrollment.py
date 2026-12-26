@@ -158,8 +158,8 @@ class Enrollment(TestCase):
         cloud_voice.reserve(self.service, setup.ACTOR, setup.PRIVATE)
         with self.t.db() as db:
             role = store.member(db, setup.ACTOR)["role"]
-            db.execute("UPDATE org_members SET role='Another role' WHERE id=?", (setup.ACTOR,))
-            db.execute("UPDATE org_members SET role=? WHERE id=?", (role, setup.ACTOR))
+            db.execute("UPDATE org_members SET role='Another role' WHERE id=%s", (setup.ACTOR,))
+            db.execute("UPDATE org_members SET role=%s WHERE id=%s", (role, setup.ACTOR))
             self.assertFalse(access.connected(db, setup.PRIVATE, self.deployment))
         self.assertEqual(self.f.consent(True, worker=True, initial=True)["state"], "stale")
         self.assertFalse(self.worker())

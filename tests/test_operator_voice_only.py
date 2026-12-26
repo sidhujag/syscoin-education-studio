@@ -27,8 +27,8 @@ class OperatorOnly(TestCase):
             self.enterContext(patch(name,side_effect=AssertionError("Offline only")))
         self.enterContext(patch.dict(os.environ,STUDIO_SHARED_VOICE="1",STUDIO_LIVE_OPERATOR="",STUDIO_TURN=json.dumps(RELAY)))
         self.root=Path(self.enterContext(TemporaryDirectory()))
-        self.path=self.root/"workspace"
-        self.path.write_bytes(org_founder.initial(None))
+        from tests.native_pg_fixture import native_workspace
+        self.path=self.enterContext(native_workspace())
         with self.db() as db:
             self.now=store.member(db,ACTOR)["created_at"]
             batch,revision=db.execute("SELECT batch,revision FROM org_founder").fetchone()
@@ -39,7 +39,7 @@ class OperatorOnly(TestCase):
                                    org_index=Box(query=lambda _:None)),config=Box(deployment="offline",model=""),
                          vault=Box(metadata=lambda:dict(configured=True,revision=1),
                                    for_sector=Mock(side_effect=AssertionError("No provider secrets in Studio"))),
-                         pool=Box(connection=lambda:nullcontext(Box(execute=lambda *a:[]))))
+                         pool=self.path.pool)
         self.agent=Agent.create(self.root/"personal","Tala")
         self.assertEqual(agent_arrival.join(self.agent,invitation,
             dict(name="Tala",role="Build verification",region="Global",qualifications="Check evidence.",
@@ -125,7 +125,7 @@ class OperatorOnly(TestCase):
                     voice.route(self.service,dict(action="update",ticket=ticket,payload=json.dumps(dict(lines=[forged],seconds=7))))
             voice.end(self.service,ticket)
             with self.db() as db:
-                call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(ticket,)).fetchone()
+                call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(ticket,)).fetchone()
                 self.assertTrue(access.operator_call(db,call) and access.private_transcript(db,call))
                 self.assertIsNone(call["live_seconds"])
                 self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
@@ -139,8 +139,8 @@ class OperatorOnly(TestCase):
         with self.db() as db:
             org_spoken.install(db)
             old=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,deployment)
-                VALUES(?,?,'Studio call','studio',?,?,'opening',1,'offline')""",
-                (TICKET,ACTOR,self.now,self.now+120)).lastrowid
+                VALUES(%s,%s,'Studio call','studio',%s,%s,'opening',1,'offline') RETURNING id""",
+                (TICKET,ACTOR,self.now,self.now+120)).fetchone()[0]
             access.bind(db,old,access._grant(db,ACTOR,"offline"),operator=False)
         with self.assertRaises(store.Conflict):
             voice.preflight(self.service,TICKET,admitted=True)
@@ -151,16 +151,16 @@ class OperatorOnly(TestCase):
         with self.db() as db:
             org_spoken.install(db)
             ident=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,deployment,remote)
-                VALUES(?,?,'Studio call','studio',?,?,'live',1,'offline','old')""",
-                (TICKET,ACTOR,self.now,self.now+120)).lastrowid
+                VALUES(%s,%s,'Studio call','studio',%s,%s,'live',1,'offline','old') RETURNING id""",
+                (TICKET,ACTOR,self.now,self.now+120)).fetchone()[0]
             # Historical receipt retained, but never an operator-authorized admission.
             access.bind(db,ident,access._grant(db,ACTOR,"offline"),operator=False)
         with self.assertRaises(store.Conflict):
             voice.process(self.service,TICKET,{"seconds":1,"tools":[{"name":"send_studio_message",
                           "call_id":"forged","arguments":"{\"body\":\"must not send\"}"}]})
         with self.db() as db:
-            self.assertEqual(db.execute("SELECT remote FROM org_calls WHERE id=?",(ident,)).fetchone()[0],"old")
-            self.assertFalse(db.execute("SELECT 1 FROM org_voice_tools WHERE call=?",(ident,)).fetchone())
+            self.assertEqual(db.execute("SELECT remote FROM org_calls WHERE id=%s",(ident,)).fetchone()[0],"old")
+            self.assertFalse(db.execute("SELECT 1 FROM org_voice_tools WHERE call=%s",(ident,)).fetchone())
 
     def test_actual_signed_paired_meet_relay_and_final_usage(self):
         self.pair()
@@ -169,7 +169,7 @@ class OperatorOnly(TestCase):
                     self.now-30,self.now+900,"coordinator@example.invalid")
         with self.db() as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-               VALUES(?,'email','agentmail',?,?,'fixture',?)""",(ACTOR,ACTOR,invite.address,self.now))
+               VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",(ACTOR,ACTOR,invite.address,self.now))
         opened=[];leaves=[]
         class Peer:
             async def send(self,frame):

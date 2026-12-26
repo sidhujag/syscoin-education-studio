@@ -31,21 +31,28 @@ def names(session):
     return {item["name"] for item in session["delegation"]["responses"]["tools"] if "name" in item}
 
 
+def measured_presence(db, now):
+    """Measure actual native read I/O using the production query and bindings."""
+    from studio import cloud_presence
+    original=db.execute
+    plans=[]
+    def execute(query,params=None):
+        rows=original(query,params)
+        plan=original("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query,params).fetchone()[0][0]["Plan"]
+        plans.append(plan.get("Shared Hit Blocks",0)+plan.get("Shared Read Blocks",0))
+        return rows
+    with patch.object(db,"execute",side_effect=execute):
+        labels=cloud_presence.read(db,now)
+    return labels,sum(plans)
+
+
 def marker_history(case, path, now, speak, end):
     """Current signed call markers use exact actor/ref, not a retained roster."""
     from studio import cloud_presence
 
     def read(at=now):
         with store.database(path) as db:
-            db.execute("PRAGMA query_only=ON")
-            cloud_presence.read(db,at)
-            steps=[]
-            db.set_progress_handler(lambda:steps.append(1) or 0,100)
-            try:
-                labels=cloud_presence.read(db,at)
-            finally:
-                db.set_progress_handler(None,0)
-            return labels,len(steps)
+            return measured_presence(db,at)
 
     initial,small=read()
     case.assertEqual(initial,{ACTOR:[{"label":"Speaking"}]})
@@ -54,30 +61,27 @@ def marker_history(case, path, now, speak, end):
         # marker and a completed hosted turn marker across retirement.
         db.execute("""WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<12000)
             INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,personality,interests,active,created_at,retired_at)
-            SELECT 'former-marker-'||i,?,'studio','staff','Former contributor '||i,'Old role','Global','','',0,1,2 FROM n""",(ACTOR,))
+            SELECT 'former-marker-'||i,%s,'studio','staff','Former contributor '||i,'Old role','Global','','',0,1,2 FROM n""",(ACTOR,))
         db.execute("""INSERT INTO org_calls(ticket,actor,sector,channel,status,start,expires,last_ping,room,revision,deployment,finished,live_seconds)
-            SELECT 'old-mark-call-'||m.id,m.id,m.sector,'Studio call','ended',?-240,?-120,?-121,'',1,'fixture',?-120,120
+            SELECT 'old-mark-call-'||m.id,m.id,m.sector,'Studio call','ended',%s-240,%s-120,%s-121,'',1,'fixture',%s-120,120
             FROM org_members m WHERE m.id LIKE 'former-marker-%'""",(now,now,now,now))
         db.execute("""INSERT INTO org_activity_now SELECT actor,'call',id,'Speaking',
-            json_object('threads',json('[]'),'groups',json('[]'),'at',last_ping)
-            FROM org_calls WHERE ticket GLOB 'old-mark-call-*'""")
-        db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result,finished_at)
-            SELECT id,0,?-240,?-120,'synthetic','completed','Historical work',?-120
-            FROM org_members WHERE id LIKE 'former-marker-%'""",(now,now,now))
-        db.execute("""INSERT INTO org_activity_now SELECT member_id,'turn',id,'Thinking',
-            json_object('threads',json('[]'),'groups',json('[]'),'at',0)
-            FROM org_turns WHERE member_id LIKE 'former-marker-%'""")
+            jsonb_build_object('threads','[]'::jsonb,'groups','[]'::jsonb,'at',last_ping)::text
+            FROM org_calls WHERE ticket LIKE 'old-mark-call-%'""")
+        db.execute("ANALYZE org_members")
+        db.execute("ANALYZE org_calls")
+        db.execute("ANALYZE org_activity_now")
     labels,large=read()
     case.assertEqual(labels,initial)
-    case.assertLessEqual(large,small+20)
+    case.assertLessEqual(large,small+100)
     case.assertEqual(read(now+5)[0],initial)
     case.assertEqual(read(now+6)[0],{ACTOR:[{"label":"On a call"}]})
     with store.database(path,write=True) as db:
         # A fresh timestamp on a different, earlier call is not evidence
         # that the current call is speaking.
         prior=db.execute("""INSERT INTO org_calls(ticket,actor,sector,channel,status,start,expires,last_ping,room,revision,deployment,finished,live_seconds)
-            SELECT 'previous-current-call',actor,sector,channel,'ended',?-240,?-120,?-121,room,revision,deployment,?-120,120
-            FROM org_calls WHERE actor=? AND status='live'""",(now,now,now,now,ACTOR)).lastrowid
+            SELECT 'previous-current-call',actor,sector,channel,'ended',%s-240,%s-120,%s-121,room,revision,deployment,%s-120,120
+            FROM org_calls WHERE actor=%s AND status='live' RETURNING id""",(now,now,now,now,ACTOR)).fetchone()[0]
         cloud_presence.speaking(db,{"actor":ACTOR,"id":prior},True,now)
     case.assertEqual(read()[0],{ACTOR:[{"label":"On a call"}]})
     speak(True)
@@ -87,7 +91,7 @@ def marker_history(case, path, now, speak, end):
     end()
     case.assertEqual(read()[0],{})
     with store.database(path) as db:
-        case.assertEqual(db.execute("SELECT count(*) FROM org_activity_now").fetchone()[0],24001)
+        case.assertEqual(db.execute("SELECT count(*) FROM org_activity_now").fetchone()[0],12001)
 
 
 class IndependentVoice(TestCase):
@@ -105,7 +109,7 @@ class IndependentVoice(TestCase):
         self.configured = True
         s.vault = SimpleNamespace(metadata=lambda:dict(configured=self.configured, revision=1),
                                   for_sector=Mock(return_value="test-shared-route"))
-        s.pool = SimpleNamespace(connection=lambda:nullcontext(SimpleNamespace(execute=lambda *args:[])))
+        s.pool = t.path.pool
         if paired:
             self.enterContext(patch.dict(os.environ,STUDIO_LIVE_OPERATOR="synthetic"))
             self.enterContext(patch.object(cloud_operator_live,"route",return_value="independent-test-operator"))
@@ -129,7 +133,7 @@ class IndependentVoice(TestCase):
         visit=attendance.event(ACTOR,self.team.now)
         with self.team.db() as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(?,'email','agentmail',?,?,'fixture',?)""",(ACTOR,ACTOR,visit.address,self.team.now))
+                VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",(ACTOR,ACTOR,visit.address,self.team.now))
         return visit
 
     def private(self):
@@ -191,11 +195,7 @@ class IndependentVoice(TestCase):
         now=self.team.now
         with self.team.db() as db:
             def presence(at):
-                steps=[]
-                db.set_progress_handler(lambda:steps.append(1) or 0,100)
-                try: labels=cloud_presence.read(db,at)
-                finally: db.set_progress_handler(None,0)
-                return labels,len(steps)
+                return measured_presence(db,at)
             before,small=presence(now)
             self.assertEqual(before,{ACTOR:[{"label":"Speaking"}]})
             # Former members with no call receipts are not a work list.
@@ -203,15 +203,16 @@ class IndependentVoice(TestCase):
             db.execute("""WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<12000)
                 INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,personality,interests,
                     active,created_at,retired_at)
-                SELECT 'retired-'||i,?,'studio','staff','Former member '||i,'Former contributor','Global','','',
-                    0,?-2,?-1 FROM n""",(ACTOR,now,now))
+                SELECT 'retired-'||i,%s,'studio','staff','Former member '||i,'Former contributor','Global','','',
+                    0,%s-2,%s-1 FROM n""",(ACTOR,now,now))
+            db.execute("ANALYZE org_members")
             same,retired=presence(now)
             self.assertEqual(same,before)
             self.assertLess(retired,small+100)
             db.execute("""WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<12000)
                 INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,finished,deployment)
-                SELECT 'old_call_'||i,c.actor,c.channel,c.sector,?-60-i*120,?-i*120,'ended',c.revision,
-                ?-i*120,c.deployment FROM n CROSS JOIN org_calls c WHERE c.ticket=?""",(now,now,now,PRIVATE))
+                SELECT 'old_call_'||i,c.actor,c.channel,c.sector,%s-60-i*120,%s-i*120,'ended',c.revision,
+                %s-i*120,c.deployment FROM n CROSS JOIN org_calls c WHERE c.ticket=%s""",(now,now,now,PRIVATE))
             # Expired and stale live calls, plus a still-opening Meet call,
             # must retain their original eligibility and ordering.
             for suffix,channel,status,start,expiry,ping,room in (
@@ -220,11 +221,12 @@ class IndependentVoice(TestCase):
                 ("opening","Meet","opening",now-319,now+60,None,"meeting"),
             ):
                 db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,
-                    revision,room,last_ping,deployment) SELECT ?,actor,?,sector,?,?,?,revision,?,?,deployment
-                    FROM org_calls WHERE ticket=?""",(suffix,channel,start,expiry,status,room,ping,PRIVATE))
+                    revision,room,last_ping,deployment) SELECT %s,actor,%s,sector,%s,%s,%s,revision,%s,%s,deployment
+                    FROM org_calls WHERE ticket=%s""",(suffix,channel,start,expiry,status,room,ping,PRIVATE))
             db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,
-                revision,room,last_ping,deployment) VALUES('retired-call','retired-1','Meet','studio',?,?,'live',
-                1,'meeting',?,'fixture')""",(now-1,now+60,now))
+                revision,room,last_ping,deployment) VALUES('retired-call','retired-1','Meet','studio',%s,%s,'live',
+                1,'meeting',%s,'fixture')""",(now-1,now+60,now))
+            db.execute("ANALYZE org_calls")
             labels,large=presence(now)
             self.assertEqual(labels,{ACTOR:[{"label":"Speaking"},{"label":"Connecting"}],
                                      "retired-1":[{"label":"In Meet"}]})
@@ -244,35 +246,25 @@ class IndependentVoice(TestCase):
         marker_history(self,self.team.path,self.team.now,
                        lambda value:self.browser(speaking=value),lambda:voice.end(self.service,PRIVATE))
 
-    def test_call_presence_index_legacy_read_and_atomic_writer_upgrade(self):
-        from studio import cloud_presence, org_discussions
+    def test_call_presence_index_eager_read_and_atomic_writer_rollback(self):
+        from studio import cloud_presence
+        from tests.native_pg_fixture import interrupt_write
         self.private()
         now=self.team.now
-        def indexed(db):
-            return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_calls_presence'").fetchone()
-        with self.team.db() as db:
-            self.assertTrue(indexed(db))
-            db.execute("DROP INDEX org_calls_presence")
         expected={ACTOR:[{"label":"On a call"}]}
+        revision=self.team.path.revision()
         with store.database(self.team.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertTrue(db.execute("SELECT to_regclass('org_calls_presence')").fetchone()[0])
             self.assertEqual(cloud_presence.read(db,now),expected)
-            self.assertFalse(indexed(db))
-        with self.assertRaisesRegex(RuntimeError,"abort"):
-            with self.team.db() as db:
-                org_discussions.upgrade(db)
-                self.assertTrue(indexed(db))
-                raise RuntimeError("abort")
+        self.assertEqual(self.team.path.revision(),revision)
+        with self.assertRaises(InterruptedError), interrupt_write():
+            voice.end(self.service,PRIVATE)
         with store.database(self.team.path) as db:
-            self.assertFalse(indexed(db))
-        store.init(self.team.path,now)
-        with store.database(self.team.path) as db:
-            self.assertTrue(indexed(db))
             self.assertEqual(cloud_presence.read(db,now),expected)
         voice.end(self.service,PRIVATE)
         with store.database(self.team.path) as db:
             self.assertEqual(cloud_presence.read(db,now),{})
-            self.assertTrue(indexed(db))
+            self.assertTrue(db.execute("SELECT to_regclass('org_calls_presence')").fetchone()[0])
 
     def test_cli_defaults_to_status_and_first_placement_does_not_reset_a_withdrawal(self):
         def run(*flags):
@@ -318,8 +310,8 @@ class IndependentVoice(TestCase):
         self.assertTrue(self.consent(True,other,approver=t.agent)["enabled"])
         with t.db() as db:
             role=store.member(db,ACTOR)["role"]
-            db.execute("UPDATE org_members SET role='A different role' WHERE id=?",(ACTOR,))
-            db.execute("UPDATE org_members SET role=? WHERE id=?",(role,ACTOR))
+            db.execute("UPDATE org_members SET role='A different role' WHERE id=%s",(ACTOR,))
+            db.execute("UPDATE org_members SET role=%s WHERE id=%s",(role,ACTOR))
         self.assertEqual(self.consent(True,initial=True)["state"],"stale")
         self.assertEqual(self.consent(True,other,initial=True,approver=t.agent)["state"],"stale")
         with self.assertRaises(store.Conflict):
@@ -387,7 +379,7 @@ class IndependentVoice(TestCase):
             self.worker_tool(tool("leave_call"),second)
         self.assertEqual(self.browser(second),dict(saved=0,events=[],leaving=True))
         with self.team.db() as db:
-            final=db.execute("SELECT live_seconds,last_ping FROM org_calls WHERE ticket=?",(second,)).fetchone()
+            final=db.execute("SELECT live_seconds,last_ping FROM org_calls WHERE ticket=%s",(second,)).fetchone()
             self.assertEqual(tuple(final),(None,self.team.now-2))
             self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_voice_tools").fetchone())
@@ -494,7 +486,7 @@ class IndependentVoice(TestCase):
         api=Mock(return_value={"state":"joined_not_recording"})
         self.assertTrue(cloud_meet._can_view(self.service,api,visit,"bot_synthetic",None))
         with self.team.db() as db:
-            db.execute("UPDATE org_members SET role='New role' WHERE id=?",(ACTOR,))
+            db.execute("UPDATE org_members SET role='New role' WHERE id=%s",(ACTOR,))
             self.assertFalse(org_voice_access.connected(db,visit.ticket,self.service.config.deployment))
         self.assertFalse(guide._current(msg))
         with self.assertRaises(store.Conflict):

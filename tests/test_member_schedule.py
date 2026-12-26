@@ -11,7 +11,7 @@ class MemberSchedule(TestCase):
         from studio import cloud
         f=SignedServiceHistory(self)
         with store.database(f.path,write=True) as db:
-            db.execute("UPDATE org_minds SET next_at=? WHERE id=?",(f.now+1800,f.actor))
+            db.execute("UPDATE org_minds SET next_at=%s WHERE id=%s",(f.now+1800,f.actor))
         response=cloud.Service.owner_action(f.service,"messages",{},f.actor)
         self.assertEqual(response.status_code,200)
         page=json.loads(response.body)

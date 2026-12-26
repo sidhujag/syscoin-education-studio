@@ -37,7 +37,7 @@ class MeetQueue(TestCase):
         if not invite:
             invite=event(actor,self.f.now)
             self.f.update("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(?,'email','agentmail',?,?,'test',?)""",actor,actor,invite.address,self.f.now)
+                VALUES(%s,'email','agentmail',%s,%s,'test',%s)""",actor,actor,invite.address,self.f.now)
         cloud_voice.reserve(self.service,actor,invite.ticket,room=invite.room,expiry=invite.end,invitation=invite)
         cloud_meet._name(self.service,invite)
         cloud_meet._bot(self.service,invite.ticket,"bot_"+actor)
@@ -75,7 +75,7 @@ class MeetQueue(TestCase):
         self.assertFalse(self.current(visit,message))
 
     def deliver_reply(self,visit,message,text):
-        report,=self.f.one("SELECT report FROM org_chat_answers WHERE message=?",message)
+        report,=self.f.one("SELECT report FROM org_chat_answers WHERE message=%s",message)
         self.deliver(visit,report,text,sender=visit.actor)
         self.assertIsNone(self.claim(visit))
 
@@ -127,8 +127,8 @@ class MeetQueue(TestCase):
         self.acknowledge(visit,message)
         check("received")
         self.assertEqual(self.f.one("SELECT received FROM org_meet_chat")[0],self.f.now-1)
-        self.assertEqual(self.f.one("SELECT unread FROM org_events WHERE id=?",message)[0],1)
-        self.assertFalse(self.f.rows("SELECT 1 FROM org_chat_answers WHERE message=?",message))
+        self.assertEqual(self.f.one("SELECT unread FROM org_events WHERE id=%s",message)[0],1)
+        self.assertFalse(self.f.rows("SELECT 1 FROM org_chat_answers WHERE message=%s",message))
 
     def test_same_meet_other_member_cannot_claim_or_confirm(self):
         visit=self.join()
@@ -186,7 +186,7 @@ class MeetQueue(TestCase):
         result=mail.deliver(agent,message,answer,self.f.team.exchange,source=msg["source"],delivery=msg.get("reply_audience"))["result"]
         self.assertEqual(result["state"],"delivered")
         row=self.f.one("""SELECT e.body FROM org_events e JOIN org_chat_answers a ON a.report=e.id
-                          WHERE a.message=?""",message)
+                          WHERE a.message=%s""",message)
         self.assertEqual(row[0],answer)
         self.assertFalse(self.f.rows("SELECT 1 FROM org_turns"))
         return result
@@ -220,7 +220,7 @@ class MeetQueue(TestCase):
         text="you can bring me into convo on call now"
         first=self.send("coordinator",body=text)
         self.deliver(visit,first,text)
-        self.assertFalse(self.f.rows("SELECT 1 FROM org_chat_answers WHERE message=?",first))
+        self.assertFalse(self.f.rows("SELECT 1 FROM org_chat_answers WHERE message=%s",first))
         self.worker_answer(first,"I saw your message here in chat.")
         self.assertEqual(self.deliveries("coordinator")[first],"received")
         self.deliver_reply(visit,first,"I saw your message here in chat.")
@@ -233,7 +233,7 @@ class MeetQueue(TestCase):
         answer="Our demo starts at 6 pm."
         self.worker_answer(message,"I am connected. "+answer)
         body,=self.f.one("""SELECT e.body FROM org_events e JOIN org_chat_answers a ON a.report=e.id
-                           WHERE a.message=?""",message)
+                           WHERE a.message=%s""",message)
         self.assertIn("connected",body)
         self.assertEqual(body.count(answer),1)
         self.assertEqual(self.deliveries("coordinator")[message],"received")
@@ -258,7 +258,7 @@ class MeetQueue(TestCase):
         self.worker_answer(second,"I have not heard a time.")
         self.deliver(visit,second,question)
         for event,answer in ((first,"I only know my own local call context."),(second,"I have not heard a time.")):
-            report,=self.f.one("SELECT report FROM org_chat_answers WHERE message=?",event)
+            report,=self.f.one("SELECT report FROM org_chat_answers WHERE message=%s",event)
             self.deliver(visit,report,answer,sender=visit.actor)
         self.assertIsNone(self.claim(visit))
 
@@ -466,7 +466,7 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
         self.assertEqual(len(self.frames),1)
         self.assertIn(REQUEST,self.frames[0]["content"])
         self.assertEqual(self.q.deliveries(),{message:"received"})
-        self.assertEqual(self.q.f.one("SELECT dm_cursor FROM org_calls WHERE ticket=?",self.visit.ticket)[0],message)
+        self.assertEqual(self.q.f.one("SELECT dm_cursor FROM org_calls WHERE ticket=%s",self.visit.ticket)[0],message)
         self.assertFalse(any("SELECT id,dm_cursor FROM org_calls" in q for q in statements))
         self.assertFalse(self.q.f.rows("SELECT 1 FROM org_spoken"))
 
@@ -689,7 +689,7 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
         await self.pump()
         self.assertFalse(self.sent)
         self.assertEqual(self.q.deliveries(),{first:"pending",second:"pending"})
-        self.assertEqual(tuple(self.q.f.one("SELECT deadline,sent FROM org_meet_chat WHERE message=?",first)),
+        self.assertEqual(tuple(self.q.f.one("SELECT deadline,sent FROM org_meet_chat WHERE message=%s",first)),
                          (deadline,None))
         self.q.f.now+=1
         cloud_voice.process(self.q.service,self.visit.ticket,{},meeting=True)

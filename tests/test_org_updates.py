@@ -278,6 +278,149 @@ class Updates(TestCase):
         self.assertEqual({name for name,_ in scans},{"org_events","org_arrivals"})
         self.assertTrue(all(count<100 for _,count in scans),scans)
 
+    def test_plain_chat_candidates_match_full_hints_without_materializing_other_placements(self):
+        from studio import agent_chat, org_people
+        from tests.native_signed_checks import measured
+        p=self.p
+        # Genuine extra currently placed signers, not simulated active rows.
+        extra=[f"Current fixture {i:02d}" for i in range(12)]
+        agents=[p.submit(name) for name in extra]
+        def chart(packet):
+            plans=current(packet)
+            refs={r["name"]:r["application"] for r in packet["applications"]}
+            for name in extra:
+                plans[name]=place(refs[name],refs["Ada"],"engineering",role="Build investigator")
+            return dict(placements=list(plans.values()))
+        self.assertEqual(p.call(p.decision(operation="hint-extra",policy=chart))["placed"],len(extra))
+        for agent in agents:
+            self.assertEqual(agent_arrival.call(agent,"status",{},p.exchange)["state"],"placed")
+
+        ada,bob,cam=[agent_chat.Client(agent,p.exchange) for agent in (self.ada,self.bob,self.cam)]
+        room=ada.create("Hint parity",operation="hint-room")["group_id"]
+        def join(client,member,operation):
+            contact,=ada.contacts(ids=[member])["items"]
+            invited=ada.invite(ada.get(room),contact,operation=operation)
+            invitation=next(i for i in client.invitations()["items"] if i["id"]==invited["invitation"])
+            client.accept(invitation,operation=operation+"-accept")
+        join(bob,self.b,"hint-bob")
+        earlier=ada.post(ada.get(room),"Original visible branch.",operation="hint-early")["event_id"]
+        join(cam,self.c,"hint-cam")
+        # A real current participant invitation from the owner; its own
+        # later stay cannot receive a reply to the pre-join branch.
+        revision=ada.get(room)["revision"]
+        with p.db() as db:
+            human=org_people.change(db,p.now,dict(action="add",group_id=room,revision=revision,
+                email="hint-participant@example.invalid",name="Hint participant"),owner="owner@example.invalid")["id"]
+        group_view=ada.get(room)
+        dan=agent_chat.Client(self.dan,p.exchange)
+        quiet,=dan.contacts(ids=[self.b])["items"]
+        dan.preference(quiet,"muted",operation="hint-muted-contact")
+        # Retained former seats are not candidates even if an archived arrival
+        # still carries an old placed state.
+        with p.db() as db:
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at,retired_at)
+                VALUES(%s,%s,'engineering','staff',%s,'Old role','Global','','',0,1,2)""",
+                ((f"hint-retired-{i}",self.a,f"Former hint member {i}") for i in range(2000)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+                VALUES(%s,'placed',%s,%s,'old',1)""",
+                ((p.batch,f"hint-retired-{i}",f"hint-retired-ref-{i}") for i in range(2000)))
+            db.execute("ANALYZE org_members,org_arrivals,org_reading")
+        self.publish.reset_mock()
+
+        collect,placed=org_updates.collect,org_updates._placed
+        comparisons=[]
+        def compare(db,watched):
+            def run(full):
+                calls=[]
+                def see(db,*,actors=None):
+                    work=[]
+                    with measured(db,work=work):
+                        result=placed(db,actors=actors)
+                    calls.append((None if actors is None else tuple(actors),len(result),sum(work)))
+                    return result
+                with patch.object(org_updates,"_placed",side_effect=see):
+                    if full:
+                        # Force the original whole-roster projection on the
+                        # very same real, still-uncommitted journal.
+                        with patch.object(org_updates,"_chat_targets",return_value=None):
+                            result=collect(db,watched)
+                    else:
+                        result=collect(db,watched)
+                return result,calls
+            actual,exact=run(False)
+            original,broad=run(True)
+            comparisons.append((actual,original,exact,broad))
+            return actual
+
+        def check_reads(expected):
+            actual,original,narrow,broad=comparisons.pop(0)
+            self.assertEqual(actual,original)
+            if expected is None:
+                self.assertFalse(narrow or broad)  # serial/receipt/no-op journal is empty
+                return
+            self.assertEqual(len(narrow),1)
+            self.assertEqual(len(broad),1)
+            if expected=="mixed":
+                self.assertIsNone(narrow[0][0])
+                self.assertEqual(narrow[0][:2],broad[0][:2])
+                return
+            self.assertCountEqual(narrow[0][0],expected)
+            self.assertEqual(narrow[0][1],len(expected))
+            self.assertIsNone(broad[0][0])
+            self.assertEqual(broad[0][1],17)  # four original peers, twelve new, founder
+            self.assertLess(narrow[0][1],broad[0][1])
+            print("chat hint recipient projection:",narrow[0],broad[0])
+
+        with patch.object(org_updates,"collect",side_effect=compare):
+            first=mail.post(self.ada,self.b,"Exact direct hint.",p.exchange,operation="hint-direct")
+            self.check("chat",{self.b:"chat"})
+            check_reads([self.b])
+            self.assertEqual(mail.post(self.ada,self.b,"Exact direct hint.",p.exchange,operation="hint-direct"),first)
+            self.check()
+            check_reads(None)
+            with p.db() as db:
+                self.message(db,self.b)
+                db.execute("SAVEPOINT rolled_hint")
+                self.message(db,self.d)
+                db.execute("ROLLBACK TO rolled_hint")
+                db.execute("RELEASE rolled_hint")
+                self.message(db,self.b)
+            self.check("chat",{self.b:"chat"})
+            check_reads([self.b])
+            # The owner can deliberately append to an earlier branch; unlike
+            # a signed new group quote, it need not be visible to every stay.
+            with p.db() as db:
+                org_chat.post(db,p.now,dict(group_id=room,revision=group_view["revision"],
+                    body="A reply to the original branch.",reply_to=earlier),actor="owner",answer=True)
+            self.check("chat",{self.a:"chat",self.b:"chat"})
+            check_reads([self.a,self.b])
+            ada.post(group_view,"Current group message.",operation="hint-current-group")
+            self.check("chat",{self.b:"chat",self.c:"chat",human:"chat"})
+            check_reads([self.b,self.c])
+            mail.post(self.bob,self.d,"Quiet check-in.",p.exchange,operation="hint-muted")
+            self.check("chat")
+            check_reads([])
+            self.p.share(False)
+            self.publish.reset_mock()
+            check_reads("mixed")
+            with p.db() as db:
+                self.message(db,self.b)
+            self.check("chat",{self.b:"chat"})
+            check_reads([self.b])
+            with p.db() as db:
+                db.execute("SELECT 1")
+            self.check()
+            check_reads(None)
+            # Roster mutations must keep the original full old/new directory
+            # path (the same transaction also has a direct chat recipient).
+            with p.db() as db:
+                db.execute("UPDATE org_members SET role='Current hint reviewer' WHERE id=%s",(self.c,))
+                self.message(db,self.b)
+            self.publish.assert_called_once()
+            check_reads("mixed")
+        self.assertFalse(comparisons)
+
     def test_unrelated_polling_and_version_changes_do_not_wake_members(self):
         with self.p.db() as db:
             db.execute("UPDATE org_control SET version=version+1")

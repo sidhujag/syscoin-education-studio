@@ -144,17 +144,24 @@ def _changed(db, watched):
     return result
 
 
-def _placed(db):
+def _placed(db, *, actors=None):
+    # An exact independently established candidate audience never needs to
+    # materialize the rest of the current roster. None retains the original
+    # full placed set for authority changes and broadcast projections.
+    if actors is not None and not actors:
+        return {}
     from . import cloud_assembly
     team = cloud_assembly.current(db)
     if not team or team["state"] != "active" or not org_peer_access.installed(db,"org_arrivals"):
         return {}
     # The partial index covers live applicants, not the invitation archive.
+    selected = "" if actors is None else " AND a.member=ANY(%s::text[])"
+    args = (team["batch"],) if actors is None else (team["batch"],list(actors))
     return dict(db.execute("""SELECT a.member,a.id FROM org_arrivals a
         JOIN org_members m ON m.id=a.member AND m.active=1
         WHERE a.batch=%s AND a.identity!='' AND a.state IN ('submitted','placed')
         AND a.state='placed' AND a.sponsor=''
-        AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=a.member)""", (team["batch"],)))
+        AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=a.member)"""+selected, args))
 
 
 def _visible_stays(db, now, room, parent, recipients):
@@ -188,6 +195,15 @@ def _chat(db, now, key):
         recipients = db.execute("""SELECT member_id,joined_after FROM org_chat_members
             WHERE group_id=%s AND joined_after<%s AND member_id!=%s""", (room,key,sender))
         yield from _visible_stays(db,now,room,parent if org_agent_chat.native(db,room) else None,recipients)
+
+
+def _chat_targets(db, now, keys, sharing):
+    # This is the existing current conversation eligibility and branch
+    # projection, not an admission or wake grant. Deduplicate only hints
+    # within this transaction, preserving candidate traversal order.
+    if not (sharing["explicit"] or sharing["enabled"]):
+        return ()
+    return tuple(dict.fromkeys(actor for key in keys for actor in _chat(db,now,key)))
 
 
 def _group_state(db, now, rooms, placed):
@@ -406,6 +422,9 @@ def _permission_changes(db, now, changes, placed):
 def collect(db, watched):
     """Resolve recipient IDs from the final image, after per-action rollback."""
     changes = _changed(db, watched)
+    # Capture the original meaningful journal classes before the existing
+    # defaultdict reads insert empty categories or group markers are filtered.
+    chat_only = changes.keys() <= {"chat_log","people_channels"}
     # Administrative channel state is visible to current members. Private
     # supervisor check markers are not a group refresh (nor a new message).
     if keys := changes.get("group_actions"):
@@ -455,8 +474,9 @@ def collect(db, watched):
         for group in rooms:
             for person, in db.execute("SELECT person FROM org_people_channels WHERE group_id=%s", (group,)):
                 members[person] = "chat"
-    placed = _placed(db)
     sharing = org_shared_work.access(db)
+    chat = _chat_targets(db,now,changes["chat_log"],sharing) if chat_only else None
+    placed = _placed(db,actors=chat) if chat is not None else _placed(db)
     if not placed:
         return owner, members
 
@@ -466,8 +486,12 @@ def collect(db, watched):
 
     # Conversation hints are transport, not approval to execute work.
     if sharing["explicit"] or sharing["enabled"]:
-        for key in changes["chat_log"]:
-            for actor in _chat(db, now, key):
+        if chat is None:
+            for key in changes["chat_log"]:
+                for actor in _chat(db, now, key):
+                    add(actor, "chat")
+        else:
+            for actor in chat:
                 add(actor, "chat")
         if changes["group_actions"]:
             for actor in _group_state(db,now,changes["group_actions"],placed):

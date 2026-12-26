@@ -151,7 +151,10 @@ class GuideMethods(TestCase):
         row=dict(self.db.execute("SELECT * FROM org_studies WHERE id=%s",(first["id"],)).fetchone())
         cols=[k for k in row if k!="id"]
         design=json.loads(row["design"])
-        self.db.executemany("INSERT INTO org_studies("+",".join(cols)+") VALUES("+",".join("%s" for _ in cols)+")",
+        from psycopg import sql
+        insert=sql.SQL("INSERT INTO org_studies({}) VALUES({})").format(
+            sql.SQL(",").join(map(sql.Identifier,cols)),sql.SQL(",").join(sql.Placeholder() for _ in cols))
+        self.db.executemany(insert,
             (tuple(store.compact(dict(design,artifact=f"guide:1/v:{i+3}")) if k=="design" else
                    "withdrawn" if k=="status" else row[k] for k in cols) for i in range(10000)))
         with patch.object(studies,"_report",wraps=studies._report) as report:

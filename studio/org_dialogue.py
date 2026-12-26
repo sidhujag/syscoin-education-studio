@@ -8,6 +8,8 @@ from itertools import islice
 
 from . import org_conversation, org_chat, org_coordination, org_delivery, org_meet_history, org_readers, org_store
 
+_WINDOW = 64
+
 
 def _channel(row, actor):
     sender, peer, kind = row["member_id"], row["peer_id"], row["kind"]
@@ -43,7 +45,7 @@ def _eligible(db, actor, now, ids=None, *, direct=False, pending=False):
     # events together would visit the entire history before yielding one row.
     def stream(source,scope,order="e.id",*,group=None,revision=None,**params):
         exact = f" AND {order} IN (SELECT value::bigint FROM jsonb_array_elements_text(%(ids)s::jsonb))" if ids is not None else ""
-        return db.execute(f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.created_at,e.title,e.body,e.reply_to,
+        query=f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.created_at,e.title,e.body,e.reply_to,
                l.thread,%(group_id)s::bigint AS group_id,%(revision)s::bigint AS revision,
                m.name AS author_name,recipient.name AS recipient_name,
                e.id IN (SELECT id FROM org_simulated_events) AS simulated,
@@ -56,9 +58,29 @@ def _eligible(db, actor, now, ids=None, *, direct=False, pending=False):
               LEFT JOIN org_members recipient ON recipient.id=e.peer_id
             WHERE {scope} {exact} AND l.inferred=0 AND e.work_id IS NULL
               AND (m.id IS NOT NULL OR e.member_id='owner') AND e.created_at BETWEEN 1 AND %(now)s
-              AND length(e.body) BETWEEN 1 AND 1200 {restrictions}
-            ORDER BY {order} DESC""",dict(actor=actor,now=now,ids=org_store.compact(ids),
-                direct=direct,pending=pending,group_id=group,revision=revision,**params))
+              AND length(e.body) BETWEEN 1 AND 1200 {restrictions}"""
+        values=dict(actor=actor,now=now,ids=org_store.compact(ids),
+                    direct=direct,pending=pending,group_id=group,revision=revision,**params)
+        ordering=f" ORDER BY {order} DESC"
+        if ids is not None:
+            return db.execute(query+ordering,values)
+        # A regular PG result materializes its complete statement. Read one
+        # indexed batch from each stream, then continue on its own exact key
+        # only if merge and the eligibility checks actually consume that batch.
+        # This is not the visible limit: hidden rows can span arbitrarily many
+        # batches, while exact-ID revalidation above retains its old query.
+        values["batch"]=_WINDOW
+        first=list(db.execute(query+ordering+" LIMIT %(batch)s",values))
+        def batches(page):
+            while page:
+                yield from page
+                if len(page)<_WINDOW:
+                    return
+                before=page[-1]["id"]
+                # e.id and l.event_id are the same unique joined event ID.
+                page=list(db.execute(query+f" AND {order}<%(before)s"+ordering+" LIMIT %(batch)s",
+                                     dict(values,before=before)))
+        return batches(first)
 
     private="org_events e JOIN org_chat_log l ON l.event_id=e.id"
     streams=[stream(private,"e.member_id=%(actor)s AND e.kind!='group'"),
@@ -107,7 +129,7 @@ def _eligible(db, actor, now, ids=None, *, direct=False, pending=False):
 
 def _read(db, actor, now, ids=None, *, direct=False):
     records=_eligible(db,actor,now,ids,direct=direct)
-    items=list(islice(records,64)) if ids is None else list(records)
+    items=list(islice(records,_WINDOW)) if ids is None else list(records)
     # Fetch only original, visible sources in this member's current interval.
     # Never copy a quote into another message, or recursively expand a chain.
     targets={item["reply_to"] for item in items if item.get("reply_to")}

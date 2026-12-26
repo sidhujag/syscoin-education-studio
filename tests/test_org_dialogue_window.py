@@ -85,6 +85,22 @@ class DialogueWindow(TestCase):
         d.db.execute("DELETE FROM org_chat_answers WHERE report=%s AND message=%s",(report,questions[1]))
         self.assertFalse(visible())
 
+    def test_private_streams_continue_past_multiple_ineligible_batches(self):
+        d=self.d
+        expected=[]
+        for i in range(40):
+            expected.append(d.send("auxpow","protocol",f"Outgoing eligible sample {i}."))
+            expected.append(d.send("protocol","auxpow",f"Incoming eligible sample {i}."))
+        # Both native streams have more than two complete batches of rows
+        # which match the SQL audience but fail the existing body filter.
+        for i in range(130):
+            d.send("auxpow","protocol",f"Confidential. Outgoing hidden {i}.")
+            d.send("protocol","auxpow",f"Confidential. Incoming hidden {i}.")
+        visible=org_dialogue.rows(d.db,"auxpow",d.now,direct=True)
+        self.assertEqual([r["id"] for r in visible],expected[::-1][:64])
+        self.assertTrue(org_dialogue.current(d.db,"auxpow",visible,d.now))
+        self.assertFalse(org_dialogue.current(d.db,"marketing",visible,d.now))
+
     def test_read_only_window_does_not_sort_the_entire_private_history(self):
         d=self.d
         # The current native bounded history query cannot rescan every older row.

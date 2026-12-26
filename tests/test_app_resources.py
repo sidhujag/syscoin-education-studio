@@ -57,15 +57,17 @@ def _native_comparison(db, now, packet, deployment):
     assert db.write and not db.scoped and fullmatch(r"test_[0-9a-f]{32}",schema)
     # Verify all persistent shared rows, receipts, grants and revision after
     # rollback. This is test-only synthetic data; no copied database image.
-    tables=[name for name, in db.execute("""SELECT relname FROM pg_class c JOIN pg_namespace n ON
-        n.oid=c.relnamespace WHERE n.nspname=%s AND c.relkind IN ('r','p') ORDER BY relname""",(schema,))]
+    def catalog():
+        return list(map(tuple,db.execute("""SELECT relname,relkind FROM pg_class c JOIN pg_namespace n ON
+            n.oid=c.relnamespace WHERE n.nspname=%s ORDER BY relname""",(schema,))))
+    prior_catalog=catalog()
+    tables=[name for name,kind in prior_catalog if kind in ("r","p")]
     rows_query=sql.SQL(" UNION ALL ").join(sql.SQL("SELECT {} AS name, coalesce(array_agg(to_jsonb(r)::text "
         "ORDER BY to_jsonb(r)::text),ARRAY[]::text[]) FROM {} r").format(sql.Literal(name),sql.Identifier(schema,name))
         for name in tables)
     def rows():
         return dict(map(tuple,db.execute(rows_query)))
-    names=[name for name, in db.execute("""SELECT relname FROM pg_class c JOIN pg_namespace n ON
-        n.oid=c.relnamespace WHERE n.nspname=%s AND c.relkind='S' ORDER BY relname""",(schema,))]
+    names=[name for name,kind in prior_catalog if kind=="S"]
     def sequences():
         return {name:tuple(db.execute(sql.SQL("SELECT last_value,is_called FROM {}").format(
             sql.Identifier(schema,name))).fetchone()) for name in names}
@@ -77,6 +79,7 @@ def _native_comparison(db, now, packet, deployment):
     except ValueError as exc:
         expected=type(exc)
     finally:
+        assert catalog()==prior_catalog, "Native comparison changed fixture schema"
         for name,current in sequences().items():
             if current!=prior_sequences[name]:
                 db.execute("SELECT setval(%s::regclass,%s,%s)",(

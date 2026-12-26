@@ -31,6 +31,25 @@ class Connected(TestCase):
         self.reader = Studio(self.team, "engineering", clock=lambda: self.now)
         self.link()
 
+    def publish_tool(self,actor,*,objective,request_id,proposal=None,name=None,examples=None,purpose=None):
+        """One authored, tested local artifact through an authorized current Studio receipt."""
+        if not hasattr(self,"_authors"):
+            self._authors={}
+        if actor not in self._authors:
+            author=Agent.create(self.h.root/("shared-author-"+actor),actor,actor=actor)
+            host=Studio(self.team,actor,clock=lambda:self.now)
+            host.authorize(author,kinds=["tool"],expires=NOW+60)
+            author.connect(host)
+            self._authors[actor]=author
+        author=self._authors[actor]
+        local=(author.author(proposal,objective=objective,request_id=request_id) if proposal is not None else
+               author.synthesize(name,examples,purpose=purpose,objective=objective,request_id=request_id))
+        self.assertTrue(local["ok"])
+        operation=author.share("tool",local["id"],version=local["version"])
+        tool,=author.sync(only=operation)
+        self.assertEqual((tool["state"],tool["review"]),("shared","pending"))
+        return tool
+
     def link(self, kinds=("read", "use", "relay")):
         self.reader.authorize(self.agent, kinds=kinds, expires=NOW + 60,
                               hosted_peers=["coordinator"] if "relay" in kinds else [])
@@ -134,23 +153,14 @@ class Methods(Connected):
         # There is no central author in the current product. Exercise an
         # independently tested, explicitly selected tool through the trusted
         # current native registry rather than running actor SQL on Studio.
-        self.publisher=Agent.create(self.h.root / "native-author", "Bina",actor="auxpow")
-        host=Studio(self.team,"auxpow",clock=lambda:self.now)
-        host.authorize(self.publisher,kinds=["tool"],expires=NOW+60)
-        self.publisher.connect(host)
         tool=self.publish_native(request_id="native")
         if approve:
             self.approve(tool,tool["reviewer"])
         return tool
 
     def publish_native(self, *, request_id):
-        local=self.publisher.synthesize(NAME,fixture.CASES,purpose="Read a crate name",
-                                        objective=NAME,request_id=request_id)
-        self.assertTrue(local["ok"])
-        operation=self.publisher.share("tool",local["id"],version=local["version"])
-        tool,=self.publisher.sync(only=operation)
-        self.assertEqual((tool["state"],tool["review"]),("shared","pending"))
-        return tool
+        return self.publish_tool("auxpow",name=NAME,examples=fixture.CASES,purpose="Read a crate name",
+                                 objective=NAME,request_id=request_id)
 
     def portable(self):
         author = Agent.create(self.h.root / "partner", "Flint")

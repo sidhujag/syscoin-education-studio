@@ -116,6 +116,10 @@ class Scenario:
         self.archive()
         invite=self.register('near')
         with p.db() as db:
+            # Isolate the synthetic retained archive's heap layout from
+            # pre-existing HOT chains. An older snapshot can otherwise defer
+            # use of the later rebuilt index despite identical visible rows.
+            db.execute('CLUSTER org_attendance USING org_attendance_pkey')
             db.execute('ANALYZE')
         page=self.page()
         current,work=self.measured(lambda:self.page(member=self.actor))

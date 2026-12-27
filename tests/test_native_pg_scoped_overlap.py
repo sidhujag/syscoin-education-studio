@@ -4,13 +4,13 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Barrier, Event, Lock
 from time import monotonic, sleep
 from unittest import TestCase
 from unittest.mock import patch
 
 from scripts.bench_native_signed import Fleet
-from studio import agent_arrival, org_agent_history, org_agent_library, org_arrival_mail, org_peer_tasks, org_store, pg_org, sdk
+from studio import agent_arrival, org_agent_history, org_agent_library, org_arrival_mail, org_peers, org_peer_tasks, org_store, pg_org, sdk
 from studio.agent_store import digest
 from tests.test_peer_records import recipe
 from tests.native_pg_fixture import native_workspace
@@ -261,7 +261,7 @@ class ScopedOverlap(TestCase):
             sleep(.01)
         self.fail("No actual PostgreSQL publication wait")
 
-    def test_public_history_overlaps_reads_and_tasks_but_not_publication(self):
+    def test_public_history_overlaps_reads_tasks_and_publication_at_exact_read_point(self):
         a,b,c,d=self.fleet.actors
         query="Release evidence copier"
         from types import SimpleNamespace
@@ -316,15 +316,14 @@ class ScopedOverlap(TestCase):
                 self.assertFalse(pending.done())
                 publish=pool.submit(d.client.work.publish,dict(recipe(d.target),title=query),grant=publish_grant,operation=d.next())
                 self.assertTrue(attempted.wait(5))
-                self.await_publication_wait(pids[0],publish)
-                self.assertFalse(publish.done())
+                published=publish.result(timeout=5)["id"]
+                self.assertFalse(pending.done())
             finally:
                 release.set()
             history=pending.result(timeout=10)
             self.assertIn(event,{row["id"] for row in history["items"]})
             self.assertNotIn(future,{row["id"] for row in history["items"]})
             old=assert_library(history)
-            published=publish.result(timeout=10)["id"]
         self.assertNotIn(published,{row["id"] for row in old["contributions"]})
         with self.fleet.workspace.org_database() as db:
             receipts=dict(db.execute("SELECT resource,result_digest FROM org_peer_use WHERE actor=%s",(a.member,)))
@@ -526,7 +525,7 @@ class ScopedOverlap(TestCase):
         self.assertNotIn(stale,{e["id"] for e in page["events"]})
         self.assertEqual(set(a.client.event_stamps([stale,current])),{current})
 
-    def test_first_operator_binding_waits_for_public_history_and_cannot_change(self):
+    def test_first_operator_binding_overlaps_public_history_and_cannot_change(self):
         a,b,_,_=self.fleet.actors
         founder=self.fleet.founder
         with self.fleet.workspace.org_database() as db:
@@ -553,12 +552,12 @@ class ScopedOverlap(TestCase):
                 self.assertTrue(entered.wait(5))
                 later=pool.submit(founder.work.sync)
                 self.assertTrue(attempted.wait(5))
-                self.await_publication_wait(pids[0],later)
-                # A focused participant history has no reference publication
-                # dependency and need not wait behind the pending first tag.
+                self.assertTrue(later.result(timeout=5)["grant"])
+                # Both the first tag and focused participant history can
+                # finish while the independent reference view stays open.
                 focused=pool.submit(b.client.history,"",person=a.member).result(timeout=5)
                 self.assertNotIn("library",focused)
-                self.assertFalse(later.done())
+                self.assertFalse(history.done())
             finally:
                 release.set()
             self.assertIn(self.fleet.tool_id,{row["id"] for row in history.result(timeout=10)["library"]["tools"]})
@@ -660,18 +659,23 @@ class ScopedOverlap(TestCase):
                 self.assertFalse(pending.done())
                 publishing=pool.submit(d.client.work.publish,dict(recipe(c.target),title="Another root method"),grant=publish_grant,operation=d.next())
                 self.assertTrue(attempted.wait(5))
-                self.await_publication_wait(pids[0],publishing)
+                published=publishing.result(timeout=5)["id"]
+                self.assertFalse(pending.done())
             finally:
                 release.set()
             captured=pending.result(timeout=10)
-            published=publishing.result(timeout=10)["id"]
         self.assertEqual([row["id"] for row in captured["records"]],initial_ids)
         for key in ("counts","before","goal","grant"):
             self.assertEqual(captured[key],initial[key])
         observed_task=self.board_task(captured,d.target)
-        self.assertEqual(observed_task["last"]["id"],receipt["id"])
-        self.assertEqual(observed_task,a.client.work.task_history(d.target,grant=captured["grant"])["task"])
-        self.assertIn(published,{row["id"] for row in a.client.work.sync()["records"]})
+        # The pre-task board snapshot now includes its matching pre-task
+        # projection rather than mixing old entries with a newer task log.
+        self.assertEqual(observed_task,self.board_task(initial,d.target))
+        fresh=a.client.work.sync()
+        self.assertIn(published,{row["id"] for row in fresh["records"]})
+        current=self.board_task(fresh,d.target)
+        self.assertEqual(current["last"]["id"],receipt["id"])
+        self.assertEqual(current,a.client.work.task_history(d.target,grant=fresh["grant"])["task"])
         with self.fleet.workspace.org_database() as db:
             events=list(db.execute("SELECT actor,target,step,body FROM org_peer_task_events WHERE id=%s",(receipt["id"],)))
             self.assertEqual([tuple(row) for row in events],[(b.member,d.target,"volunteer",body)])
@@ -679,6 +683,162 @@ class ScopedOverlap(TestCase):
             self.assertEqual(len(rows),1)
             self.assertEqual(rows[0]["checksum"],digest(dict(action="task",target=d.target,step="volunteer",grant=grant,operation=operation,stamp=task["stamp"],body=body,member="")))
             self.assertEqual(json.loads(rows[0]["result"]),receipt)
+
+    def test_board_publication_order_and_independent_snapshot(self):
+        a,b,c,d=self.fleet.actors
+        grant_a=a.client.work.sync()["grant"]
+        grant_b=b.client.work.sync()["grant"]
+        prior=c.client.work.sync()
+        entered,release,attempted=Event(),Event(),Event()
+        pids=[]
+        execute=pg_org.Database.execute
+        fence=pg_org.Database.lock_scope
+        def hold(db,query,params=None):
+            result=execute(db,query,params)
+            if (isinstance(query,str) and "INSERT INTO org_peer_entries(" in query
+                    and params and params[1]==a.member):
+                entered.set()
+                self.assertTrue(release.wait(30))
+            return result
+        def observed(db,family,*keys,**kwargs):
+            if family=="board-publication" and not kwargs.get("shared") and entered.is_set():
+                pids.append(db._pg.info.backend_pid)
+                attempted.set()
+            return fence(db,family,*keys,**kwargs)
+        with patch.object(pg_org.Database,"execute",hold), patch.object(pg_org.Database,"lock_scope",observed), ThreadPoolExecutor(3) as pool:
+            lower=pool.submit(a.client.work.publish,dict(recipe(c.target),title="First independent method"),grant=grant_a,operation=a.next())
+            try:
+                self.assertTrue(entered.wait(5))
+                higher=pool.submit(b.client.work.publish,dict(recipe(d.target),title="Second independent method"),grant=grant_b,operation=b.next())
+                self.assertTrue(attempted.wait(5))
+                self.await_publication_wait(pids[0],higher)
+                captured=pool.submit(c.client.work.sync).result(timeout=5)
+                self.assertEqual(captured["records"],prior["records"])
+                self.assertEqual(captured["counts"],prior["counts"])
+                self.assertFalse(lower.done())
+                self.assertFalse(higher.done())
+            finally:
+                release.set()
+            first=lower.result(timeout=10)["id"]
+            second=higher.result(timeout=10)["id"]
+        self.assertLess(first,second)
+        ids=[row["id"] for row in c.client.work.sync()["records"]]
+        self.assertIn(first,ids)
+        self.assertIn(second,ids)
+        self.assertLess(ids.index(second),ids.index(first))
+
+    def test_first_binding_and_projection_failure_remain_atomic(self):
+        founder=self.fleet.founder
+        def state():
+            with self.fleet.workspace.org_database() as db:
+                row=db.execute("SELECT identity,serial FROM org_arrivals WHERE member='coordinator' AND state='placed'").fetchone()
+                operator=db.execute("SELECT operator FROM org_peer_operators WHERE identity=%s",(row["identity"],)).fetchone()
+                return row["serial"],operator
+        prior=state()
+        self.assertIsNone(prior[1])
+        page=org_peers.Board.page
+        def fail(board,*args,**kwargs):
+            self.assertTrue(board.scope.db.write)
+            self.assertEqual(board.scope.seat("coordinator").operator,founder.work._tag)
+            raise ValueError("Synthetic first projection failure")
+        with patch.object(org_peers.Board,"page",fail):
+            with self.assertRaises(ValueError):
+                founder.work.sync()
+        self.assertEqual(state(),prior)
+        fresh=founder.work.sync()
+        self.assertTrue(fresh["grant"])
+        serial,operator=state()
+        self.assertGreater(serial,prior[0])
+        self.assertEqual(operator[0],founder.work._tag)
+        with patch.object(org_peers.Board,"page",side_effect=ValueError("Synthetic later read failure")):
+            with self.assertRaises(ValueError):
+                founder.work.sync()
+        self.assertEqual(state(),(serial,operator))
+        self.assertTrue(founder.work.sync()["grant"])
+
+    def test_saturated_writer_pool_keeps_distinct_read_only_snapshots(self):
+        workspace=self.fleet.workspace
+        founder=self.fleet.founder
+        founder.work.sync()
+        clients=[actor.client for actor in self.fleet.actors]+[founder]
+        barrier=Barrier(len(clients),timeout=15)
+        seen=[]
+        mutex=Lock()
+        page=org_peers.Board.page
+        def observe(board,*args,**kwargs):
+            db=board.scope.db
+            outer=workspace.pool.local.connection
+            self.assertFalse(db.write)
+            self.assertFalse(db.scoped)
+            self.assertNotEqual(db._pg.info.backend_pid,outer.info.backend_pid)
+            self.assertEqual(db._pg.execute("SHOW transaction_isolation").fetchone()[0],"repeatable read")
+            self.assertEqual(db._pg.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            self.assertEqual(db._pg.execute("SELECT current_schema()").fetchone(),outer.execute("SELECT current_schema()").fetchone())
+            with mutex:
+                seen.append((outer.info.backend_pid,db._pg.info.backend_pid))
+            barrier.wait()
+            return page(board,*args,**kwargs)
+        with patch.object(org_peers.Board,"page",observe), ThreadPoolExecutor(len(clients)) as pool:
+            futures=[pool.submit(client.work.sync) for client in clients]
+            self.assertTrue(all(future.result(timeout=25)["grant"] for future in futures))
+        self.assertEqual(len(seen),len(clients))
+        self.assertEqual(len({outer for outer,_ in seen}),len(clients))
+        self.assertEqual(len({snapshot for _,snapshot in seen}),len(clients))
+        self.assertTrue({outer for outer,_ in seen}.isdisjoint(snapshot for _,snapshot in seen))
+        self.assertTrue(clients[0].work.sync()["grant"])
+
+    def test_signed_history_snapshot_keeps_owner_retirement_authority_boundary(self):
+        actor=self.fleet.actors[1]
+        workspace=self.fleet.workspace
+        entered,release,attempted=Event(),Event(),Event()
+        pids=[]
+        from studio import pg_workspace
+        from time import time
+        lock=pg_workspace._lock
+        page=org_agent_library._page
+        def hold(db,now,member,*args,**kwargs):
+            result=page(db,now,member,*args,**kwargs)
+            if member==actor.member:
+                entered.set()
+                self.assertTrue(release.wait(30))
+            return result
+        def observe(pg,write):
+            if write and entered.is_set():
+                pids.append(pg.info.backend_pid)
+                attempted.set()
+            return lock(pg,write)
+        def retire():
+            with workspace.org_database(write=True) as db:
+                return org_store.retire(db,int(time()),org_store.member(db,actor.member),"Current retired signer.",False,owner=True)
+        with patch.object(org_agent_library,"_page",hold), patch.object(pg_workspace,"_lock",observe), ThreadPoolExecutor(2) as pool:
+            pending=pool.submit(actor.client.history,"Release evidence copier")
+            try:
+                self.assertTrue(entered.wait(5))
+                revoking=pool.submit(retire)
+                self.assertTrue(attempted.wait(5))
+                deadline=monotonic()+5
+                while monotonic()<deadline:
+                    with workspace.pool.connection() as pg:
+                        waiting=pg.execute("""SELECT 1 FROM pg_locks WHERE pid=%s AND locktype='advisory' AND NOT granted
+                           AND classid=(hashtext(current_schema())::bigint & 4294967295)::oid
+                           AND objid=(hashtext('studio_workspace')::bigint & 4294967295)::oid AND objsubid=2""",(pids[0],)).fetchone()
+                    if waiting:
+                        break
+                    self.assertFalse(revoking.done())
+                    sleep(.01)
+                else:
+                    self.fail("Retirement did not wait on current workspace admission")
+                self.assertFalse(revoking.done())
+                self.assertFalse(pending.done())
+            finally:
+                release.set()
+            before=pending.result(timeout=10)
+            revoking.result(timeout=10)
+        self.assertIn(self.fleet.tool_id,{row["id"] for row in before["library"]["tools"]})
+        with self.assertRaises((ValueError,PermissionError)):
+            actor.client.history("Release evidence copier")
+        with self.assertRaises((ValueError,PermissionError)):
+            actor.client.work.sync()
 
     def test_sync_after_task_projection_retains_exact_old_version(self):
         a,b,_,d=self.fleet.actors

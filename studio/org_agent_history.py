@@ -85,13 +85,17 @@ def _pair_threads(db, params, names, indexed):
         return pairs
     # One covering seek discards empty pair intervals before preparing their
     # full history cursors. Only the existing stream decides event visibility.
-    floor = " AND l.event_id>%s" if "after" in params else ""
+    # Keep the exclusive edge on the same composite key as the exact
+    # canonical thread. A scalar event edge can prefer a broad primary-key
+    # scan when another candidate has no recent pair events.
+    floor = " AND (l.thread,l.event_id)>(p.value,%s)" if "after" in params else ""
     args = [pairs, params["before"]]
     if floor:
         args.append(params["after"])
     return [row[0] for row in db.execute(f"""SELECT p.value FROM unnest(%s::text[]) p(value)
         CROSS JOIN LATERAL (SELECT 1 FROM org_chat_log l
-             WHERE l.thread=p.value AND starts_with(l.thread,'pair:') AND l.event_id<%s{floor} LIMIT 1) candidate""", args)]
+             WHERE l.thread=p.value AND starts_with(l.thread,'pair:')
+             AND (l.thread,l.event_id)<(p.value,%s){floor} LIMIT 1) candidate""", args)]
 
 
 def _group_key(thread):

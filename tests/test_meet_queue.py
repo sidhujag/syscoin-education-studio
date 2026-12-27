@@ -15,6 +15,7 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 
 from studio import cloud_briefing, cloud_live_chat, cloud_live_screen, cloud_meet, cloud_voice, org_attendance as attendance
 from studio import org_meet_chat as queue, org_store as store
+from tests.borrowed_fixture import drain_fixture_executor, setup_fixture
 from tests.signed_service_fixture import SignedServiceHistory
 from studio import agent_arrival_mail as mail
 from tests.meet_fixtures import event
@@ -408,13 +409,12 @@ class MeetQueue(TestCase):
 
 class GuidanceTiming(IsolatedAsyncioTestCase):
     def setUp(self):
-        self.q=q=MeetQueue()
-        self.addCleanup(q.doCleanups)
-        q.setUp()
+        self.q=q=setup_fixture(self,MeetQueue())
         self.visit=q.join()
         self.guide=cloud_live_chat.Guidance(q.service,self.visit,"bot_"+self.q.actor,lambda:True,lambda:"")
         self.sent=[]
         self.frames=[]
+        self.addAsyncCleanup(drain_fixture_executor)
 
     def ack(self,key):
         self.guide.observe(SimpleNamespace(type="session.thinking.appended",client_event_id=key))

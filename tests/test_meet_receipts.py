@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from studio import cloud_calendar, cloud_meet as meet, cloud_usage, cloud_voice, cloud_operator_live
 from studio import cloud_captions, org_improve, org_knowledge, org_spoken, org_store, org_voice_recall
+from tests.borrowed_fixture import drain_fixture_executor
 from tests import meet_fixtures
 from tests.native_pg_fixture import native_workspace
 
@@ -1030,6 +1031,11 @@ class Output(IsolatedAsyncioTestCase):
 
 
 class Departures(IsolatedAsyncioTestCase):
+    async def asyncTearDown(self):
+        # A canceled watcher can leave its native poll running in the loop's
+        # executor. All watcher tasks have settled before schema cleanup.
+        await drain_fixture_executor()
+
     async def simulate(self,exit_kind,*,seconds=13,reason="close_requested",provisional=8):
         path,service,invite,now=signed_meet(self,child=exit_kind=="retire")
         actor=invite.actor
@@ -1277,6 +1283,7 @@ class ReturnWatch(IsolatedAsyncioTestCase):
         self.states={}
         self.started=asyncio.Queue()
         self.delay=False
+        self.addAsyncCleanup(drain_fixture_executor)
 
     def api(self,path,body=None):
         if not path:

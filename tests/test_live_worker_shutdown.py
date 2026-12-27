@@ -232,7 +232,11 @@ class Shutdown(IsolatedAsyncioTestCase):
                 self.assertFalse(pump.done())
             finally:
                 release.set()
-                await asyncio.wait_for(pump,3)
+                if operation.type=="error":
+                    with self.assertRaisesRegex(RuntimeError,r"^Live interrupted\.$"):
+                        await asyncio.wait_for(pump,3)
+                else:
+                    await asyncio.wait_for(pump,3)
             self.assertEqual(tools,[expected,"finished"])
         finally:
             await relay.finish_observer()

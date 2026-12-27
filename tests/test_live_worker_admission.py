@@ -114,17 +114,19 @@ class WorkerAdmission(IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.received.wait(), 2)
 
     async def finish(self, *, fatal=False):
-        try:
+        if fatal:
+            with self.assertRaises(RuntimeError) as error:
+                await asyncio.wait_for(self.reader, 3)
+            self.assertEqual(str(error.exception), "Live interrupted." if self.with_final else "Missing Live receipt.")
+        else:
             await asyncio.wait_for(self.reader, 3)
-        except RuntimeError as exc:
-            if not fatal or str(exc) not in ("Live interrupted.", "Missing Live receipt."):
-                raise
         await self.relay.finish_observer()
         expected = [({"seconds":3}, False)]
         if self.with_final:
             expected.append(({"seconds":7}, True))
         self.assertEqual(self.usage, expected)
         self.assertEqual(self.observers, [("sid", self.with_final)])
+        self.assertEqual(self.notices.count("session.closed"), int(self.with_final))
 
     def assert_no_output(self):
         self.assertNotIn("studio.display", self.notices)
@@ -148,6 +150,17 @@ class WorkerAdmission(IsolatedAsyncioTestCase):
         self.release.set()
         await self.finish(fatal=True)
         self.assertEqual(self.calls, [])
+        self.assertEqual(self.cooldowns, [60])
+        self.assert_no_output()
+
+    async def test_repeated_rate_limit_keeps_one_cooldown_and_one_final(self):
+        self.frames.put_nowait(NS(type="session.usage.updated", usage=NS(seconds=3)))
+        for ident in ("first", "second"):
+            self.frames.put_nowait(ErrorEvent(type="error", event_id=ident,
+                error=dict(type="rate_limit_error", code="rate_limit_exceeded", message="private diagnostic")))
+        self.reader = asyncio.create_task(self.relay.outgoing())
+        self.addAsyncCleanup(self.stop)
+        await self.finish(fatal=True)
         self.assertEqual(self.cooldowns, [60])
         self.assert_no_output()
 

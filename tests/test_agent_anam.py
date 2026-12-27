@@ -233,6 +233,45 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Will stop", str(self.live.history))
         self.assertEqual((await self.session.mic.get())[1],dict(sample_rate=24000,num_channels=1))
 
+    async def test_second_interrupt_does_not_need_a_renderer_packet(self):
+        from tests.anam_local import Talk
+        await self.start()
+        self.replies.extend([["First."], ["Second.", " Tail.", tool()], ["Third."]])
+        await self.hear()
+        await self.wait_for("response.event")
+
+        async def onset():
+            with patch.object(self.live.near.detector, "is_speech", return_value=True):
+                for _ in range(3):
+                    await self.live.input(b"\x00\x23" * 480)
+
+        await onset()
+        with patch.object(self.live.near.detector, "is_speech", return_value=False):
+            await self.live.input(bytes(960))
+        entered, release = asyncio.Event(), asyncio.Event()
+        send = Talk.send
+
+        async def hold(talk, *args, **kwargs):
+            await send(talk, *args, **kwargs)
+            entered.set()
+            await release.wait()
+
+        # The microphone has gone quiet and a new turn has started. There
+        # has been no incoming renderer audio to clear the previous drain.
+        with patch.object(Talk, "send", hold):
+            await self.hear(key="second")
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                await onset()
+            finally:
+                release.set()
+            await until(self.live.reply.done)
+        self.assertEqual(self.session.interrupt.await_count, 2)
+        self.assertFalse(self.live.calls)
+        await self.hear(key="third")
+        await asyncio.wait_for(self.live.reply, 2)
+        self.assertEqual([s.sent for s in self.session.speech], [["First."], ["Second."], ["Third."]])
+
     async def test_provider_interruption_stops_active_model_before_separate_signal(self):
         import anam
         from unittest.mock import AsyncMock
@@ -349,6 +388,66 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
 
     async def test_replacement_can_finish_before_superseded_usage_arrives(self):
         await self.interrupt_generation(recognized=True)
+
+    async def test_only_a_current_request_failure_can_close_the_call(self):
+        await self.start()
+        self.replies.append(["The current answer."])
+        started, drop, ready, respond = (asyncio.Event() for _ in range(4))
+        create = self.text.responses.create
+
+        async def pending(**options):
+            if not started.is_set():
+                started.set()
+                await drop.wait()
+                raise TimeoutError()
+            ready.set()
+            await respond.wait()
+            return await create(**options)
+
+        with patch.object(self.text.responses, "create", pending):
+            self.live.answer()
+            opening = self.live.reply
+            await asyncio.wait_for(started.wait(), 2)
+            await self.hear()
+            await asyncio.wait_for(ready.wait(), 2)
+            drop.set()
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(opening, 2)
+            self.assertFalse(self.live.closing)
+            respond.set()
+            await asyncio.wait_for(self.live.reply, 2)
+        self.assertEqual([s.sent for s in self.session.speech], [["The current answer."]])
+        self.assertEqual((await self.wait_for("response.event")).event["response"]["id"], "response-1")
+        self.assertTrue(await self.media_empty())
+        with patch.object(self.text.responses, "create", side_effect=TimeoutError):
+            await self.hear(key="new")
+            await until(lambda: self.live.closing)
+        self.assertEqual((await self.wait_for("session.closed")).reason, "connection_lost")
+
+    async def test_queued_receipts_do_not_interrupt_a_new_tool(self):
+        settled = []
+        grant = NS(context="private", settle=lambda usage, final:settled.extend(usage["responses"]))
+        relay = agent_live_sdk._Relay(grant, self.live, None, {"studio_native"}, "session", worker=object())
+        for status in ("failed", "incomplete"):
+            await self.live._event(self.live.turn, "response."+status, response=dict(id=status, usage=dict(input_tokens=7)))
+        self.live._cancel()
+        relay._native_call = "current"
+        native = relay._native_task = asyncio.create_task(asyncio.Event().wait())
+
+        async def queued():
+            while not self.live.queue.empty():
+                yield await self.live.recv()
+
+        try:
+            await relay._read(queued(), None)
+            self.assertFalse(native.done())
+            self.assertEqual([(r["id"], r["inputs"]) for r in settled],
+                             [("failed", 7), ("incomplete", 7)])
+            await self.live._event(self.live.turn, "response.failed", response=dict(id="current"))
+            await relay._read(queued(), None)
+            self.assertTrue(native.cancelled())
+        finally:
+            await relay._discard_native()
 
     async def interrupt_generation(self, *, recognized):
         await self.start()

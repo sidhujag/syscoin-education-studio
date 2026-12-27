@@ -156,12 +156,15 @@ class Conversation:
     def _ms(self):
         return max(0, int(1000 * (time.monotonic() - self.started)))
 
-    def _task(self, job):
+    def _task(self, job, *, turn=None):
         def done(task):
             self.tasks.discard(task)
             if task is self.retiring:
                 self.retiring = None
-            if not task.cancelled() and task.exception() and not self.closing:
+            # Transport tasks belong to the session. A response retained
+            # only for its receipt cannot end a later turn on failure.
+            if (not task.cancelled() and task.exception() and not self.closing
+                    and (turn is None or turn == self.turn)):
                 self._finish("connection_lost")
         task = asyncio.create_task(job)
         self.tasks.add(task)
@@ -452,7 +455,7 @@ class Conversation:
         if self.reply and self.reply is not self.retiring and not self.reply.done():
             self.reply.cancel()
         self.preparing = self.turn
-        self.reply = self._task(self._reply(self.turn))
+        self.reply = self._task(self._reply(self.turn), turn=self.turn)
 
     async def _reply(self, turn):
         plan = self.config["delegation"]["responses"]
@@ -511,14 +514,14 @@ class Conversation:
                     return
                 if event.type in ("response.completed","response.incomplete","response.failed"):
                     usage = event.response.usage
-                    await self._event(event.type, response=dict(id=event.response.id,
+                    await self._event(turn, event.type, response=dict(id=event.response.id,
                         usage=usage.model_dump(exclude_none=True) if usage else {}))
                     if talk and talk.is_active and self._reply_current(turn):
                         await talk.end()
                     if action and event.type == "response.completed" and self._reply_current(turn):
                         self.calls[action["call_id"]] = (turn, {k:action[k] for k in
                                                      ("type","name","arguments","call_id")})
-                        await self._event("response.output_item.done", item=action)
+                        await self._event(turn, "response.output_item.done", item=action)
                     return
                 if not self._reply_current(turn):
                     continue
@@ -543,8 +546,8 @@ class Conversation:
                         action = item
         raise RuntimeError("The response ended without a completion event.")
 
-    async def _event(self, kind, **data):
-        await self._enqueue(SimpleNamespace(type="response.event", event=dict(type=kind, **data)))
+    async def _event(self, turn, kind, **data):
+        await self._enqueue(SimpleNamespace(type="response.event", origin_turn=turn, event=dict(type=kind, **data)))
 
     def tool_current(self,call):
         pending=self.calls.get(call)
@@ -653,7 +656,9 @@ class Conversation:
                 # generation, or a pending tool. None owns the next turn.
                 if not self.playback:
                     await self._end_reply()
-            if self.playback and not self.cut:
+            # cut drains old audio. It must never exempt a new playback
+            # from interruption if the renderer has not sent silence yet.
+            if self.playback:
                 if not self.far.rise and (not self.stream or self.caption and self.said):
                     await self._end_reply()
                     return

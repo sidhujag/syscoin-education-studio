@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from . import agent_arrival, agent_model_pool, agent_store, client_dialogue, client_live, client_media, agent_call_memory
 
 MAX_PACKET = 2**20
+_CONTEXT_INTERVAL = 5
 _CLIENT = ["response.item.create","response.create","session.close","session.input_audio.mute",
            "session.thinking.append"]
 _RESULTS = ("response.completed","response.incomplete","response.failed")
@@ -306,6 +307,7 @@ class _Relay:
         self.context_seen={}
         self._context_read=None
         self._opening_context=None
+        self._opening_until=0
         self.renderer_context=None
         self.recall_sources=set()
         self.recalled=False
@@ -731,6 +733,7 @@ class _Relay:
                         if (getattr(event.error,"type",None)=="invalid_request_error"
                                 or code=="responses_validation_failed"):
                             continue
+                        self._interrupted=True
                         self._request_close()
                         if cooldown is None and code in ("rate_limit_exceeded","rate_limit_error"):
                             cooldown=asyncio.create_task(asyncio.to_thread(self.grant.cooldown,60))
@@ -797,6 +800,7 @@ class _Relay:
     async def outgoing(self,*,notify=True):
         # Only usage and final notices may outlive the active call.
         notices=asyncio.Queue(maxsize=32)
+        self._interrupted=False
         failure=None
         def failed(exc):
             nonlocal failure
@@ -895,6 +899,9 @@ class _Relay:
                     raise
         if self._overrun:
             raise BufferError("Live delivery stalled.")
+        # A verified final settles usage without erasing a provider failure.
+        if self._interrupted:
+            raise RuntimeError("Live interrupted.")
 
     async def _read(self,events,notify):
         rejected_update=None
@@ -920,7 +927,14 @@ class _Relay:
             elif kind=="response.event":
                 if not (nested:=await self.delegation(event.event)):
                     continue
-                if self._native_task and not self._native_task.done() and nested.get("type") in (
+                # A queued renderer result still owns its usage, but only
+                # its originating turn may dispatch or interrupt a tool.
+                origin=getattr(event,"origin_turn",None)
+                current=origin is None or origin==getattr(self.live,"turn",None)
+                if not current and nested.get("type")=="response.output_item.done":
+                    self._keep_tool(nested["item"]["call_id"],False)
+                    continue
+                if current and self._native_task and not self._native_task.done() and nested.get("type") in (
                         "response.output_item.done","response.incomplete","response.failed"):
                     # Parallel calls are not offered. A superseding call or
                     # interrupted response cannot reuse a still-running
@@ -1319,6 +1333,8 @@ class _Relay:
     async def prime_context(self):
         # Admission is bounded, not the already-started append. A timeout
         # must not strand an unattempted tail behind committed source pins.
+        if getattr(self.grant,"media",None):
+            self._opening_until=asyncio.get_running_loop().time()+_CONTEXT_INTERVAL
         self._opening_context=asyncio.create_task(self.refresh_context())
         with contextlib.suppress(Exception):
             async with asyncio.timeout(.8):
@@ -1339,6 +1355,11 @@ class _Relay:
         while not self.draining:
             await wake.wait()
             wake.clear()
+            # The first watchdog poll can overlap the opening signed sweep.
+            # Only a fresh, populated renderer cache can satisfy that wake.
+            until,self._opening_until=self._opening_until,0
+            if self.renderer_context and self.renderer_context[0] and asyncio.get_running_loop().time()<until:
+                continue
             with contextlib.suppress(Exception):
                 await self.refresh_context()
 
@@ -1352,8 +1373,9 @@ class _Relay:
             hinted=bool(wake and wake.is_set())
             if hinted:
                 wake.clear()  # Coalesced hint; exact signed replay owns the source.
+                self._opening_until=0
             if now>=next_check or hinted:
-                next_check=now+5
+                next_check=now+_CONTEXT_INTERVAL
                 try:
                     if not await asyncio.to_thread(self._probe,self._current,self.grant.observer_current):
                         return

@@ -128,10 +128,13 @@ Use a clean checkout, Python 3.14 with SQLite serialization, Git, Node, `playwri
 ```sh
 python3.14 -m venv .venv
 . .venv/bin/activate
-python -m pip install -r requirements.txt '.[cloud,tools]'
+python -m pip install -r requirements.txt '.[cloud,tools,avatar]'
+python -m pip check
 export NODE_PATH=/path/to/node_modules
 export CHROME_PATH=/path/to/chrome-headless-shell
 ```
+
+The full local suite needs the pinned avatar extra, including the image decoder and RTC dependencies. A base-only environment does not qualify media behavior. For the synthetic local RTC lane set `STUDIO_TEST_RTC=1` on a runner that permits local sockets; record unavailable optional or command-socket checks separately and qualify them on a suitable isolated runner. Never use live provider credentials.
 
 Use an empty disposable **loopback** PostgreSQL instance with test schema creation permission. Supply its connection string through `STUDIO_TEST_PG_URL` in the test environment. The worker uses separate secrets for a real personal store. Never point these tests at a running team or a production database.
 

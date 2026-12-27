@@ -9,7 +9,7 @@ from unittest.mock import patch
 from studio import cloud_source, org_activity as activity, org_cases, org_chat, org_coding, org_coordination
 from studio import org_engineering, org_knowledge, org_projects, org_store as store
 from tests import test_org_cases as cases, test_org_project_sources as sources
-from tests import test_org_projects as projects, test_org_quality as quality
+from tests import test_org_projects as projects, org_quality_fixture as quality
 
 
 class Activity(TestCase):

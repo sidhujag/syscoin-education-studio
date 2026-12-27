@@ -2,7 +2,7 @@
 from unittest import TestCase
 
 from studio import org_capacity, org_knowledge, org_perspective, org_review_links, org_store as store
-from tests import test_org_quality as q, historical_workspace_fixture as historical
+from tests import org_quality_fixture as q, historical_workspace_fixture as historical
 
 
 IDLE=dict(kind="",title="",brief="",helpers=0,cents=0,targets=[],verify="")

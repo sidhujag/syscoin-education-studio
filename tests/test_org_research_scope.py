@@ -2,7 +2,7 @@
 from unittest import TestCase
 
 from studio import org_research, org_store as store
-from tests import test_org_quality as q
+from tests import org_quality_fixture as q
 from tests import seeded_roster
 
 

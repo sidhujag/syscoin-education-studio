@@ -7,7 +7,7 @@ from studio import org_activity, org_evidence, org_knowledge, org_lineage, org_q
 from studio import org_review_links, org_sessions, org_steering, org_store as store
 from tests import historical_session_fixture as receipts
 from tests import test_cloud_direct_review as archive
-from tests import test_org_quality as quality
+from tests import org_quality_fixture as quality
 
 
 class ArchivedPins(TestCase):

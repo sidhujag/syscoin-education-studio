@@ -4,7 +4,7 @@ from tests import archived_review_fixture
 
 from tests import historical_delivery_fixture
 from studio import org_chat, org_groups, org_group_sources, org_knowledge, org_review_links, org_store as store
-from tests import test_org_quality as q, test_org_review_memory as memory
+from tests import org_quality_fixture as q, test_org_review_memory as memory
 
 PEER="auxpow"
 TITLE="Result — "+memory.FACT

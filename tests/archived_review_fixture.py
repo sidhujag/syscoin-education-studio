@@ -5,7 +5,7 @@ Only exact archived source rows and their recorded review span are seeded.
 """
 from studio import cloud_session_outcomes, org_store as store
 from tests import historical_session_fixture as archive, historical_workspace_fixture as history
-from tests import test_org_review_memory as old, test_org_quality as q
+from tests import test_org_review_memory as old, org_quality_fixture as q
 
 
 class ArchivedReview(old.ReviewMemory):

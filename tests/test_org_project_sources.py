@@ -4,7 +4,7 @@ from unittest import TestCase
 from tests import archived_review_fixture
 
 from studio import cloud_briefing, org_delivery, org_knowledge, org_project_sources, org_projects, org_review_links, org_store as store, org_work
-from tests import test_org_quality as q, test_org_review_memory as fixture
+from tests import org_quality_fixture as q, test_org_review_memory as fixture
 
 
 LEAD="auxpow"

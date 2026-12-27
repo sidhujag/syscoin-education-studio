@@ -213,6 +213,31 @@ for(const role of ["owner","participant"]){
     assert.equal(log("describe").length,1);assert.deepEqual(log("call"),[]);
   });
 }
+for(const [role,access] of [["owner","on"],["participant","none"]])
+test("Blank invitation · Open shows the complete public title for "+role,async t=>{
+  const {p,row,card,room,poll,log}=await mount(t,role,320,access);
+  const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");
+  await draft.fill("Please check this later.");
+  card.summary="Review the operating system compatibility checks, architecture support and outstanding release tasks for the current mobile build before publishing to the internal preview channel";
+  room.app_revision++;await poll();
+  const preview=row.getByText(card.summary,{exact:true}),open=button(row,"Open");
+  await preview.waitFor();await open.focus();
+  const measure=el=>({width:el.clientWidth,contentWidth:el.scrollWidth,height:el.clientHeight,contentHeight:el.scrollHeight});
+  const compact=await preview.evaluate(measure);
+  assert.ok(compact.contentHeight>compact.height,JSON.stringify(compact));
+  await shot(p,"invitation-preview-"+role);
+  await p.keyboard.press("Enter");
+  const title=p.locator(".ap-panel").getByText(card.summary,{exact:true});
+  await title.waitFor();await shot(p,"invitation-open-"+role);
+  const detail=await title.evaluate(measure);
+  assert.ok(detail.contentHeight<=detail.height+1&&detail.contentWidth<=detail.width+1,JSON.stringify(detail));
+  if(access==="on")await button(p,"Open private form").waitFor();
+  else assert.equal(await button(p,"Open private form").count(),0);
+  await p.keyboard.press("Escape");await p.locator(".apps-host").waitFor({state:"hidden"});
+  assert.ok(await open.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),"Please check this later.");
+  for(const action of ["describe","view","call","preferences","share","respond"])assert.deepEqual(log(action),[]);
+});
 test("A changed invitation refuses old input at submission",async t=>{
   const {p,row,card,tool,log}=await mount(t);
   Object.assign(tool,{provider_view:true,provider_stamp:"b".repeat(32)});

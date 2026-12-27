@@ -584,6 +584,40 @@ class Assignments(TestCase):
         self.assertEqual((filtered["work_assignees"], filtered["assignees"]), ([], [cases.BRIEF["lead_id"]]))
         self.assertEqual(filtered["stamp"], detail["stamp"])
 
+    def test_case_decision_survives_a_retired_lead_until_resolved(self):
+        p = self.p
+        case = org_cases.act(p.db, p.now, dict(cases.BRIEF, action="case_create", url=cases.ISSUE))
+        question = "Approve the corrected instructions?"
+        requested = p.now + 1
+        case = org_cases.act(p.db, requested, dict(case, action="case_update", operation="decision", note=question))
+        case = org_cases.act(p.db, p.now+90, dict(case, action="case_update", operation="evidence",
+                                                 note="New evidence.", evidence=cases.EVIDENCE))
+        lead = cases.BRIEF["lead_id"]
+        for state, assignees in (("needs_decision", [lead]), ("needs_assignment", [])):
+            if not assignees:
+                p.db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id=%s", (p.now+91, lead))
+            result = board(p.db, p.now+92)
+            item, = lane(result, "attention")["items"]
+            self.assertEqual((item["state"], item["assignees"], item["assignee_count"]),
+                             (state, assignees, len(assignees)))
+            self.assertEqual((item["blocker"], item.get("reported_at"), item["updated"]),
+                             (question, requested, p.now+90))
+            self.assertEqual(result["decisions"]["count"], 0)
+            owner = org_worklog.View(p.db, p.now+92, "owner")
+            detail = owner.read(dict(item=item["key"], before=1))
+            self.assertEqual(detail["events"], [])
+            self.assertEqual(detail["current"], dict(blocker=question, reported_at=requested,
+                                                     next_action=cases.BRIEF["next_action"]))
+            self.assertNotIn(question, str(owner.read({})["items"]))
+
+        org_cases.act(p.db, p.now+93, dict(case, action="case_update", operation="resolve", note="Confirmed."))
+        item, = lane(board(p.db, p.now+93), "attention")["items"]
+        self.assertEqual((item["state"], item["assignees"], item["blocker"]), ("needs_assignment", [], ""))
+        self.assertNotIn("reported_at", item)
+        owner = org_worklog.View(p.db, p.now+93, "owner")
+        self.assertEqual(owner.read(dict(item=item["key"], before=1))["current"],
+                         dict(next_action=cases.BRIEF["next_action"]))
+
 
 class AssignmentHistory(TestCase):
     def test_current_project_fields_recheck_exact_sources_without_hosted_review(self):

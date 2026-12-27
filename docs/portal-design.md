@@ -29,18 +29,20 @@ Use a clean copy of the candidate and a fresh evidence directory. Install the cl
 ```sh
 evidence=$(mktemp -d)
 git rev-parse HEAD 'HEAD^{tree}'
-board='Team Work ·|Team visibility ·|Team return ·|Team masthead ·|Team activity ·|Team reader ·|Team projections ·|Team tasks ·|Owner decision reading|Chats landing ·'
+board='Team Work ·|Work participation ·|Team visibility ·|Team return ·|Team masthead ·|Team activity ·|Team reader ·|Team projections ·|Team tasks ·|Owner decision reading|Chats landing ·'
 links='Linked channel retry ·|Channel history ·|Channel thread reload ·|Channel thread polling ·|Channel threads ·|Thread continuity ·|Archived thread ·|Linked archive ·|Linked plain draft ·|Plain draft sizing ·|Profile task shortcut ·|Profile assignment ·|Chats profile ·|Shared (Links|Files) ·'
 media='Recording attachment and local playback|A group recording does not request|Channel composer · native|Chat media ·|Chat Send ·|Shared Media pager · (native resize ownership|wheel away and return)|Independent previews ·|Owner composer · (checking an earlier delivery|a separate draft keeps)'
-chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader|Chats exits ·|Chat controls ·|Chats · (touch suggestion|a failed preview|a changed audience|a changed channel keeps|approving members)|Plain draft sizing ·|Message menu ·|Profile archive ·|Profile actions ·|Live chat · Edit message|Live call keyboard · compact|Edit message ·|Correction qualification ·|Correction ACL ·|Short channel thread ·|Owner composer · (first input|blocked restore|no mixed or stale)|A late send receipt|Meet DM · one plain cue'
+chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader|Chats exits ·|Chat controls ·|Chats · (touch suggestion|a failed preview|a changed audience|a changed channel keeps|approving members)|Plain draft sizing ·|Message menu ·|Profile archive ·|Profile actions ·|Live chat · Edit message|Live call keyboard ·|Edit message ·|Correction qualification ·|Correction ACL ·|Short channel thread ·|Owner composer · (first input|blocked restore|no mixed or stale)|A late send receipt|Meet DM · one plain cue'
 compact='Actual enlarged short chat|Open mention placement|Offscreen mention anchor|Mention placement|Compact mention ·|Compact Chats shortcuts|Meet video keyboard ·'
 STUDIO_TEST_SHOTS="$evidence/portal" node --test \
   --test-name-pattern="^($board|$links|$media|$chat|$compact)" tests/cloud_portal.cjs
-node --test --test-name-pattern='^(Attachment keyboard ·|Apps chooser ·|Sidebar Close ·|Owner chat · agent card chart|Passive plot contrast|Native member references · keyboard choice)' \
+node --test tests/participants.cjs
+node --test --test-name-pattern='^(Attachment keyboard ·|Apps chooser ·|Blank invitation ·|Sidebar Close ·|Owner chat · agent card chart|Passive plot contrast|Native member references · keyboard choice)' \
   tests/apps_shell.cjs tests/sidebar_close_static.cjs tests/apps_forms.cjs tests/plot_forced_colors_static.cjs tests/apps_native_panel.cjs
 python -m unittest -v tests.test_team_board tests.test_team_board_api tests.test_team_board_index tests.test_team_board_scale
 python -m unittest -v tests.test_worklog tests.test_worklog_headline_order tests.test_worklog_pages tests.test_people_worklog
 python -m unittest -v tests.test_cloud_discussions tests.test_cloud_portal_stream tests.test_chat_corrections
+python -B -m unittest -v tests.test_live_context_private.WorkerLocalTool tests.test_cloud_meet_operator
 STUDIO_TEST_TEAM_BOARD=1 STUDIO_TEAM_BOARD_EVIDENCE="$evidence/flow" \
   python -m unittest -v tests.test_team_board_live
 ```
@@ -48,6 +50,8 @@ STUDIO_TEST_TEAM_BOARD=1 STUDIO_TEAM_BOARD_EVIDENCE="$evidence/flow" \
 Inspect the screenshots before reading the fixture. Identify the question that needs the owner, who is blocked, what would unblock them and which work can start. Follow a task to the exact discussion and back using just the keyboard. Check that an unrelated private conversation stays unread. Compare a paused read, a failed read followed by Retry and a removed permission. Only the first two can restore the same private data.
 
 Compare a team with three working members sharing two tasks. Count people from the portraits and member summary, and tasks from the stage headings. The owner's question sits above the task counts. Check the first working owners at 320 × 640 and the decision and blocker together at 568 × 300. On desktop, use two-digit counts and check that the top cards line up even if one heading wraps.
+
+Have one member join a call while their own working report is still current. The total should count that member once. Wait for the other reports to expire. Check the count, names and activity filters through a network failure and recovery. Retire the lead on a case awaiting a decision. Check the question and date in both Work and the task, with no new authority to answer.
 
 On the phone, **2 ready tasks** should identify what the number counts. Test the full height of the shortcut between the decision and the first task. Try a single task, two digits and doubled text. Selecting the shortcut should focus the first ready task.
 
@@ -111,11 +115,15 @@ In a short window with enlarged type, stage a photo and caption. Focus an app, t
 
 On a 320 × 180 touch screen, scroll to the bottom of a participant channel. Tap the draft and type until it wraps. Repeat with a paste. Check the entire touch area of **+**, **Mention an agent** and **Send message** before opening Apps. After Escape the same draft should remain unsent and **+** should have focus.
 
+Scroll a long participant draft away from the insertion point. Change the window size and check that the text you were reading stays visible. Click to resume editing or select several lines backwards, then rotate or enlarge the type alone. Check the active line, the selection and where the next character lands. Repeat in WebKit. Use Tab to reveal a shortcut, then click, tap or scroll over it. A cancelled gesture leaves the shortcut alone.
+
 Drop the receipt after a participant sends a message. Keep **Retry** focused while a new message arrives. Retry should reuse the original request and leave one post. Try **Dismiss** and check that focus goes to **Cancel** before forgetting a draft. With a new channel member, scroll the revised audience list. A new message must leave the list in place. Accepting the audience should return the keyboard to the draft without sending it.
 
 In a participant channel and again in a thread, hold a send while someone joins. Delay the new conversation read. Deliver the receipt both before and after that read, then return to the room. A confirmed send should clear its own draft. Repeat with a lost response and with a request that never arrived. **Retry** must reuse the original request. On a fresh read the author and owner should see one copy of a saved post, and the new member should see none. A confirmed audience refusal returns the unsent text for review. Read the new recipients, approve them and verify the draft still needs Send. A generic conflict leaves the outcome unknown.
 
 Keep a selection in a participant draft during the same membership change. Check the caret and reading position on success. During a failed read, check that Try again is visible and reachable by keyboard and touch. Return to a different draft before a retry finishes. The retry should leave that newer selection alone. Verify a refused read removes the old messages.
+
+In a participant workspace, find an authorized member by exact ID, reordered words and alternate apostrophes. Check for zero new reads. Update a role in **People** and remove a member. Keep focus on a surviving member or the relevant heading. If membership changes while you read an older page of messages, use **Earlier messages** to return to your place. Check that no older page loads on its own.
 
 In a long participant chat, Tab from the message list to **Skip to message box**. Another Tab should reach the first history action. Go back and use Enter on the shortcut while reading older messages. Check the same draft and reading position. With new recipients, the shortcut should read **Review recipients** and focus the names. At 320 × 180, enlarge the approval button, scroll to the last name and receive a message. Repeat with focus on the button. Neither refresh should move focus or reset the list. In a thread, lose a receipt and use **Skip to delivery status**. A retry should require a separate action.
 
@@ -235,11 +243,17 @@ Select a name that is the first word of another member’s name. Complete a sent
 
 With a slow send, start typing in the same conversation. Check the first character, a paste, a line break and text identical to the message in flight. Convert Japanese input while the previous message is sending. Check that the draft contains the conversion exactly once.
 
+Reopen **Edit message** before a verified newer version reaches the message list. Let the list catch up, read the history, then reopen the editor. Restore the old draft explicitly and save once. Withhold restoration on an uncertain save or a change of audience. Open a linked task from a reply and return while two drafts are present. Try a refused read and a delayed read after moving focus elsewhere.
+
+From a thread reply field, press Shift+Tab to focus **More actions** in the middle of the thread. Shrink the window and receive another post. Check that the whole target stays visible. Repeat after deliberately scrolling away. In a separate run, open the menu, move to the last item and resize. Keep the command visible and press Escape to return to its message.
+
 In the menu, move to **Edit message** with the keyboard and scroll that post away. Pressing Enter should leave the hidden command inactive. In a short window check that a fresh keypress on a focused **More actions** button reveals it. Verify punctuation in mixed right-to-left and left-to-right paragraphs through Save and history.
 
 Open a thread, type a draft, visit its author, then go Back. Rotate the screen and check the draft again. Switch channels, remove access and sign out. Check that only mounted composers still receive resize events.
 
 Change an open reply in another session. Repeat while the tab is hidden and return to it. The thread should explain why the editor closed. Reopening shows the current text. Check that restoring a draft needs a separate Save and that a recipient change removes the offer. Interrupt a save with a refusal or a lost confirmation. The next available action should have keyboard focus if the reader stayed on Save. When a newer version supersedes an edit, allow explicit recovery after a confirmed refusal. An uncertain save must never become a fresh write. Double the thread text at 320 × 180. Read the full explanation and use the entire More actions target to reopen the message. Expand the window with the button focused, then scroll away and shrink it. Confirm both the focus and the deliberate reading position survive.
+
+During a synthetic call, hold the opening context and queue the terminal event before the worker starts reading input. Refuse any second close. Verify the single receipt, browser notification and observer outcome. Repeat with no receipt, an invalid receipt and a local hangup in progress. Use local pipes and a private Unix socket for the Meet operator tests.
 
 For an agent card containing an ordered series, check that the chart fills the reading column, the exact values remain readable and displaying the card makes no provider call.
 

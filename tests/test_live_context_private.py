@@ -479,6 +479,41 @@ from unittest import IsolatedAsyncioTestCase
 
 
 class WorkerLocalTool(IsolatedAsyncioTestCase):
+    async def test_terminal_queued_before_the_worker_starts_reading_input(self):
+        import asyncio
+        from studio import agent_live_sdk
+        for reason in ("remote_hangup","connection_lost",None):
+            with self.subTest(reason=reason):
+                writes=[]; receipts=[]; notifications=[]; observers=[]
+                class Socket:
+                    async def __aiter__(self):
+                        if reason:
+                            yield SimpleNamespace(type="session.closed",session=SimpleNamespace(id="s1"),
+                                                  reason=reason,usage=SimpleNamespace(seconds=7))
+                    async def send(self,event):
+                        writes.append(event)
+                        raise ConnectionError("Socket already closed")
+                async def notify(event): notifications.append(event)
+                grant=SimpleNamespace(context="private",api_key="local-test-key",current=lambda:True,
+                    observer_current=lambda **kw:True,end_observer=lambda sid,closed:observers.append((sid,closed)),
+                    settle=lambda usage,final:receipts.append((usage,final)))
+                relay=agent_live_sdk._Relay(grant,Socket(),notify,set(),"s1",worker=object())
+                # Cancelling the pending context yields while the reader owns the terminal.
+                opening=relay._opening_context=asyncio.create_task(asyncio.Event().wait())
+                try:
+                    if reason:
+                        await relay.pump(asyncio.Queue().get)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError,"Missing Live receipt"):
+                            await relay.pump(asyncio.Queue().get)
+                finally:
+                    await relay.finish_observer()
+                self.assertTrue(opening.cancelled())
+                self.assertEqual(writes,[] if reason else [dict(type="session.close")])
+                self.assertEqual(receipts,[({"seconds":7},True)] if reason else [])
+                self.assertEqual(notifications,[dict(type="session.closed",reason=reason,usage=dict(seconds=7))] if reason else [])
+                self.assertEqual(observers,[("s1",reason=="remote_hangup")])
+
     async def test_leave_receipt_does_not_respeak_or_forward_tool(self):
         from studio import agent_live_sdk
         events=[SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",item=dict(

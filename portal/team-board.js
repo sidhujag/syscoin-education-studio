@@ -39,8 +39,8 @@ function reason(item,name){
   const by=reporter&&(assignees.length>1||!assignees.includes(reporter))?name(reporter)+" · ":"";
   if(state==="paused")return "Work paused.";
   if(state==="contested")return "Evidence disputed. Review the submission.";
-  if(state==="needs_assignment")return "Needs a new lead.";
-  if(state==="needs_decision")return blocker||next||"A decision is needed.";
+  if(state==="needs_assignment")return blocker?line("Needs a new lead and a decision",blocker):"Needs a new lead.";
+  if(state==="needs_decision")return line("Decision needed",blocker||next);
   if(state==="blocked")return by+(blocker||next||update||"Waiting for help.");
   if(state==="help_requested")return by+line("Help requested",item.help_when||next||update);
   if(state==="changes"||state==="revise")return line("Changes requested"+(reporter?" by "+name(reporter):""),update);
@@ -184,9 +184,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     if(!assigned.length)faces.append(pathIcon(unassigned));
     for(const member of people.slice(0,2))faces.append(avatar(member));
     const worker=node("span","team-owner");
-    const label=total>2?owners[0]+" +"+(total-1):owners.join(" & ")||"Unassigned";
     const description=owners.join(", ")+(total>owners.length?" and "+(total-owners.length)+" more":"");
-    const owner=copy("b","",label);
+    const owner=node("b");
+    owner.append(copy("bdi","",owners[0]||"Unassigned"));
+    if(total>2)owner.append(" +"+(total-1));
+    else if(owners.length===2)owner.append(" ",copy("bdi","","& "+owners[1]));
     if(description)owner.title=description;
     worker.append(faces,owner);
     const meta=node("span","team-meta");

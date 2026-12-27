@@ -1249,7 +1249,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const restore=rememberPosition(box);
     const action=document.activeElement;
     const origin=box.contains(action)&&action.matches(".message-more,.edit-history")&&action.closest("article");
-    const returnTo=origin&&Number(origin.dataset.original||origin.dataset.message);
+    const summary=box.contains(action)&&action.matches(".thread-summary");
+    const returnTo=summary?Number(action.dataset.root):origin&&Number(origin.dataset.original||origin.dataset.message);
     const reveal=returnTo&&elementPlacement(action)?.full;
     // Fold only replies the server has associated with a real group root.
     // Keep the first row for an off-page root, so it stays easy to reach.
@@ -1267,11 +1268,17 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       const {discussion,app_card,tasks,...content}=item;
       const original=revision(item)?.original||item.id;
       if(group&&discussion&&discussion.root!==original){
-        const excerpt=node("article","thread-origin"),head=node("div","message-head");
-        excerpt.dataset.threadRoot=discussion.root;
-        sender(excerpt,discussion.member_id,author(discussion.member_id));
-        head.append(node("strong","",author(discussion.member_id)));
-        excerpt.append(head,node("p","thread-excerpt",discussion.body));
+        const name=author(discussion.member_id);
+        const key=JSON.stringify(["excerpt",discussion.root,discussion.member_id,name,discussion.body]);
+        const excerpt=previous.get(key)||node("article","thread-origin");
+        if(!previous.has(key)){
+          excerpt.key=key;
+          excerpt.dataset.threadRoot=discussion.root;
+          sender(excerpt,discussion.member_id,name);
+          const head=node("div","message-head");
+          head.append(node("strong","",name));
+          excerpt.append(head,node("p","thread-excerpt",discussion.body));
+        }
         threadLink(excerpt,discussion.root,discussion);
         return excerpt;
       }
@@ -1323,11 +1330,13 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     repaintFaces();
     decorate(box,posts);
     restore();
-    // A confirmed edit can redraw after the modal has already restored its
-    // launcher. Keep a keyboard visit on the same message, never a neighbour.
-    if(returnTo&&!action.isConnected&&document.activeElement===document.body){
+    // Edits and thread updates can replace the row after its launcher has
+    // regained focus. Follow the same message or thread, never a neighbour.
+    if(returnTo&&document.activeElement===document.body){
       const row=messageAt(box,returnTo)||box.querySelector('article[data-original="'+returnTo+'"]');
-      const next=row?.querySelector(action.matches(".edit-history")?".edit-history":".message-more")||box;
+      const replacement=summary?box.querySelector('.thread-summary[data-root="'+returnTo+'"]'):
+        row?.querySelector(action.matches(".edit-history")?".edit-history":".message-more");
+      const next=replacement||box;
       if(next===box)box.tabIndex=-1;
       next.focus({preventScroll:true});
       if(reveal&&next!==box)next.scrollIntoView({block:"nearest"});

@@ -79,7 +79,13 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     // One exit for the overview. A phone list over a live conversation
     // returns to its existing composer without closing the dialog.
     const head=narrow&&open?listHead:boardHead;
-    if(exit.parentElement!==head)head.append(exit);
+    if(exit.parentElement!==head){
+      // Moving the exit between headers drops native focus. Resume chat
+      // disappears when both panes fit, leaving the chat list toggle.
+      const focused=document.activeElement===exit;
+      head.append(exit);
+      if(focused)(chat?toggle:exit).focus({preventScroll:true});
+    }
     route();
     $("rail-back").hidden=!narrow;
     // A hidden contact can keep focus for one frame. A quick Escape

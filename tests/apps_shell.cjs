@@ -1144,6 +1144,51 @@ test("Apps chooser · Search again keeps the query reachable for "+role+" after 
   assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["call","share","vote"].includes(r.action)));
 });
 
+for(const role of ["owner","participant"])
+test("Apps chooser · retry a typed search after 503 for "+role,async t=>{
+  const {p,dm,writes,requests,app}=await mount(t,{role,width:320,height:180});
+  const owner=role==="owner";if(owner)await dm();
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),menu=p.locator(".apps-chooser");
+  await draft.fill("Keep this draft.");if(owner)await choosePhoto(p,true);
+  const photo=owner&&await p.getAttribute("#attachments img","src");
+  await p.locator((owner?"#send":".ph-main")+" .apps-add").tap();
+  await menu.locator(".apps-result").first().waitFor();
+  const search=menu.getByRole("searchbox"),query="  Field guide  ",queries=[];
+  const release=Promise.withResolvers();t.after(()=>release.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="catalog")return route.fallback();
+    queries.push(data.query);
+    if(queries.length===1)return route.fulfill({status:503,json:{error:"Unavailable."}});
+    await release.promise;
+    const guide={...app,id:"guide",name:"Field guide"};
+    await route.fulfill({json:{items:[data.query===query.trim()?guide:app],pins:[],next:null}});
+  });
+  await search.fill(query);await p.clock.fastForward(185);
+  const retry=menu.getByRole("button",{name:/Try again/});
+  await retry.waitFor();await p.keyboard.press("ArrowDown");
+  assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  const prior=await retry.elementHandle();
+  await shot(p,"chooser-failed-"+role);
+  if(owner)await p.keyboard.press("Enter");else await retry.tap();
+  await menu.getByText("Looking for apps…").waitFor();
+  await shot(p,"chooser-retrying-"+role);
+  assert.equal(await search.inputValue(),query);
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.ok(await touchTarget(p,".apps-chooser input"));
+  if(!owner)await p.keyboard.press("Tab");
+  await prior.evaluate(el=>el.click()); // A second activation of the retired retry must be inert.
+  release.resolve();await menu.locator('[data-app="guide"]').waitFor();
+  assert.ok(await (owner?search:menu.locator(".apps-browse")).evaluate(el=>el===document.activeElement));
+  assert.equal(await search.inputValue(),query);
+  await shot(p,"chooser-recovered-"+role);
+  await search.press("ArrowDown");await p.keyboard.press("Enter");await p.locator(".ap-form").waitFor();
+  assert.deepEqual(queries,[query.trim(),query.trim()]);
+  assert.deepEqual(requests.filter(r=>r.action==="tools").map(r=>r.app),["guide"]);
+  assert.equal(await draft.inputValue(),"Keep this draft.");if(owner)assert.equal(await p.getAttribute("#attachments img","src"),photo);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["call","share","vote"].includes(r.action)));
+});
+
 test("A cold picker keeps the query for a deliberate second search",async t=>{
   const {p,dm,state,requests}=await mount(t,{width:320,height:568});
   let cold=true;

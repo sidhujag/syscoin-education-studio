@@ -330,6 +330,12 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     async function find(){
       const query=search.value.trim(),turn=++serial;
       const valid=()=>view===picker&&turn===serial&&current(scope);
+      const retry=()=>{
+        if(!valid())return;
+        // Keep the original query and position it against the new loading
+        // row, not the outgoing results or failure message.
+        search.focus({preventScroll:true});find();position();
+      };
       pending(query);
       try{
         const page=await panel.catalog({query});
@@ -352,18 +358,15 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
           list.append(row);
         }
         if(page.warming||page.partial){
-          const again=button("Search again",()=>{
-            if(!valid())return;
-            // Place the input against the new loading row. Native focus
-            // can otherwise align it to the outgoing partial results.
-            search.focus({preventScroll:true});find();position();
-          },"apps-retry");
+          const again=button("Search again",retry,"apps-retry");
           list.append(node("small","",page.warming?"More matches may appear shortly.":"Showing text matches only."),again);
         }else if(!seen.size)list.append(node("small","",query?"No matching apps.":"No apps available."));
         restoreReading(focused);
       }catch{
         if(valid()){
-          const focused=beforeReading();list.replaceChildren(action("Couldn’t load apps. Try again",()=>choose(plus,attach)));restoreReading(focused);
+          const focused=beforeReading();
+          list.replaceChildren(button("Couldn’t load apps. Try again",retry,"apps-retry"));
+          restoreReading(focused);
         }
       }
     }

@@ -1,17 +1,21 @@
-import {$,node,elementPlacement,focusChatReader} from "./ui.js";
+import {$,node,elementPlacement,focusChatReader,watchReaderScroll} from "./ui.js";
 
 // Keep both reading positions, including "at latest", across viewport and
 // pane reflows. Don't carry a saved position into a different conversation.
 function follow(box){
   const id=row=>row.dataset.message||row.dataset.threadRoot;
   const atEnd=()=>box.scrollHeight-box.clientHeight-box.scrollTop<40;
-  let width,height,top,end,anchor,offset,keepFocus;
+  let width,height,top,end,anchor,offset,keepFocus,article,articleHeight;
   function focusedControl(){
     const target=document.activeElement;
     return target!==box&&box.contains(target)?target:null;
   }
+  const motion=watchReaderScroll({events:box,focused:focusedControl,
+    position:()=>box.scrollTop,limit:()=>Math.max(0,box.scrollHeight-box.clientHeight)});
+  const changed=()=>width!==box.clientWidth||height!==box.clientHeight||articleHeight!==article?.offsetHeight;
   function save(){
     keepFocus=elementPlacement(focusedControl())?.full;
+    articleHeight=article?.offsetHeight;
     width=box.clientWidth;height=box.clientHeight;top=box.scrollTop;
     end=atEnd()&&!!box.querySelector("[data-message],[data-thread-root]");
     const previous=anchor;
@@ -34,32 +38,50 @@ function follow(box){
   box.addEventListener("scroll",()=>{
     // The browser can clamp a pinned log at an intermediate width before
     // the final pane layout. Keep that new bottom distinct from a scroll up.
-    if(box.clientHeight&&((width===box.clientWidth&&height===box.clientHeight)||(end&&atEnd())))save();
+    if(box.clientHeight&&(!changed()||end&&atEnd()))save();
   },{passive:true});
   // Tab can reach a button in the new layout before the resize observer
   // runs. Its visible position supersedes the previous reading anchor.
   box.addEventListener("focusin",({target})=>{
+    if(target.closest(":popover-open"))return;
     keepFocus=target!==box&&elementPlacement(target)?.full;
-    if(keepFocus&&(width!==box.clientWidth||height!==box.clientHeight))save();
+    // Text zoom can reflow messages after the pane has settled.
+    article=target.closest("article");
+    articleHeight=article?.offsetHeight;
+    if(article)resize.observe(article);
+    if(keepFocus)save();
   });
-  new ResizeObserver(()=>{
-    if(!box.clientHeight||width===box.clientWidth&&height===box.clientHeight)return;
-    // A new position belongs to the reader unless the prior one no longer fits.
-    const moved=box.scrollTop!==top&&top<=box.scrollHeight-box.clientHeight;
+  // WebKit may reveal the new target between focusin and Tab release,
+  // with its scroll event still pending when a resize starts.
+  box.addEventListener("keyup",e=>{
+    if(e.key==="Tab"&&focusedControl())save();
+  });
+  box.addEventListener("focusout",()=>{
+    if(article)resize.unobserve(article);
+    article=articleHeight=undefined;
+  });
+  const resize=new ResizeObserver(()=>{
+    if(!box.clientHeight||!changed())return;
+    // The top-layer menu places its own command. Moving the log now can
+    // hide its trigger, closing the menu while the reader is using it.
+    if(focusedControl()?.closest(":popover-open"))return save();
+    const row=anchor&&Array.from(box.children).find(n=>id(n)===anchor);
+    const rect=row?.getBoundingClientRect(),edge=box.getBoundingClientRect().top;
+    // Native anchoring can move the log while keeping the same message
+    // in view. Respect a gesture or a direct scroll to another message
+    // even if its scroll event hasn't arrived yet.
+    const moved=box.scrollTop!==top&&top<=box.scrollHeight-box.clientHeight&&
+      (motion.snapshot()||!rect||rect.bottom<=edge||rect.top>=edge+box.clientHeight);
     if(end){
       // An incoming post can hide the intermediate scroll event. If the
       // saved position no longer fits the new width the browser clamped it.
       if(box.scrollTop>=top||(width!==box.clientWidth&&top>box.scrollHeight-box.clientHeight))
         box.scrollTop=box.scrollHeight;
-    }else if(anchor&&(box.scrollTop===top||width!==box.clientWidth)){
-      const row=Array.from(box.children).find(n=>id(n)===anchor);
-      if(row){
-        const r=row.getBoundingClientRect();
-        // A wider column can make the current reply much shorter. Keep
-        // its last line visible if the old offset would hide it completely.
-        const target=offset+r.height<=0?22-r.height:offset;
-        box.scrollTop+=r.top-box.getBoundingClientRect().top-target;
-      }
+    }else if(rect&&!moved){
+      // A wider column can make the current reply much shorter. Keep
+      // its last line visible if the old offset would hide it completely.
+      const target=offset+rect.height<=0?22-rect.height:offset;
+      box.scrollTop+=rect.top-edge-target;
     }
     // While reading history, its first row can stay put while a focused
     // control moves past an edge. Preserve deliberate following of the
@@ -75,7 +97,8 @@ function follow(box){
       }
     }
     save();
-  }).observe(box);
+  });
+  resize.observe(box);
 }
 
 function compactTools(modal){

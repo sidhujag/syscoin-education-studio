@@ -43,7 +43,16 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
   const dialog=$("message-edit"),field=$("edit-body"),save=$("edit-save"),cancel=$("edit-cancel");
   const history=$("message-history"),versions=$("edit-versions"),more=$("versions-more");
   const restoreDraft=$("edit-restore");
-  let active,returning,interrupted;
+  let active,returning,interrupted,changeLabel;
+  // The composer also carries delivery and audience updates. Retire only
+  // this editor's notice when its recovery offer is consumed or withdrawn.
+  function changeNotice(target,message){
+    changeLabel?.remove();changeLabel=null;
+    if(target){
+      changeLabel=document.createTextNode(message);
+      $(target).replaceChildren(changeLabel);
+    }
+  }
   function release(){
     returning?.reader.close();returning=null;
   }
@@ -89,8 +98,21 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
     const now=scope(),v=revision(item);
     if(!now||active||!log.isConnected||!messageAt(log,item.id))return;
     release();
-    if(log.closest("#side-discussion"))text("thread-edit-status","");
-    return active={...now,modal,log,anchor:item.id,original:v?.original||item.id,id:v?.current||item.id,initial:v?.body||item.body};
+    const s={...now,modal,log,anchor:item.id,original:v?.original||item.id,id:v?.current||item.id,initial:v?.body||item.body};
+    const matching=interrupted&&same(interrupted,s)&&interrupted.original===s.original;
+    // An exact read can see a newer version before the conversation does.
+    // Keep the correction until that version (or a successor) is on screen.
+    if(matching&&s.id<interrupted.id){
+      if(changeLabel)changeLabel.data=interrupted.value?
+        "New version. Reopen once it appears to restore your draft.":"New version. Reopen once it appears.";
+      refresh();
+      return;
+    }
+    // Reading history can reveal another revision without consuming the offer.
+    if(matching&&interrupted.value&&interrupted.value.trim()!==s.initial.trim())s.draft=interrupted.value;
+    if(modal===dialog)interrupted=null;
+    if(!interrupted)changeNotice();
+    return active=s;
   }
   function controls(status=""){
     const s=active;
@@ -119,11 +141,6 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
     if(!editable(item))return;
     const s=start(item,log,dialog);
     if(!s)return;
-    // Several revisions can arrive before the author reopens this message.
-    // Show the latest authorized text first, never a stale version.
-    if(interrupted&&same(interrupted,s)&&interrupted.original===s.original&&s.id>=interrupted.id&&
-       interrupted.value.trim()!==s.initial.trim())s.draft=interrupted.value;
-    interrupted=null;
     field.value=s.initial;
     $("edit-note").replaceChildren(node("bdi","",s.destination)," · Earlier versions stay in history.");
     controls();
@@ -148,18 +165,18 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
     // A hidden tab clears the field. Only the authorized recheck can
     // bring its unsent text back, even if the message changed meanwhile.
     const value=s.draft??s.parked?.value??field.value;
-    interrupted=newer&&editable(row)&&s.modal===dialog&&!s.request&&!s.receipt&&
-      !document.hidden&&same(s,scope())&&value.trim()&&value!==s.initial&&value.trim()!==v.body.trim()?
-      {key:s.key,group:s.group,original:s.original,id:v.current,value}:null;
+    const draft=newer&&!s.request&&!s.receipt&&value.trim()&&value!==s.initial&&value.trim()!==v.body.trim()?value:null;
+    interrupted=newer&&editable(row)&&!document.hidden&&same(s,scope())?
+      {key:s.key,group:s.group,original:s.original,id:v.current,value:draft}:null;
     close();
     // The main receipt is hidden while a narrow thread is open. Keep the
     // explanation in that thread, separate from any unsent reply or retry.
     if(s.log.closest("#side-discussion")&&s.log.getClientRects().length){
       const reason=newer?"New version.":"Message or audience changed.";
-      text("thread-edit-status",interrupted?"New version. Reopen to restore your draft.":
+      changeNotice("thread-edit-status",interrupted?.value?"New version. Reopen to restore your draft.":
         reason+(s.modal===dialog?" Edit closed.":" History closed."));
       $("thread-edit-status").scrollIntoView({block:"nearest",inline:"nearest"});
-    }else text("receipt",interrupted?"New version. Reopen Edit message to restore your draft.":
+    }else changeNotice("receipt",interrupted?.value?"New version. Reopen Edit message to restore your draft.":
       "The message or its audience changed. Reopen it to see the latest version.");
   }
   const denied=error=>[401,403,404,410].includes(error.status);
@@ -261,7 +278,7 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
     try{
       const row=await read(s,s.before),v=revision(row);
       if(active!==s)return;
-      if(!v||v.current!==s.id||v.original!==s.original||row.superseded_by!==s.parent)return changed(s);
+      if(!v||v.current!==s.id||v.original!==s.original||row.superseded_by!==s.parent)return changed(s,row);
       const first=row.id===s.original;
       if(!first&&!(id(row.supersedes)&&row.supersedes<row.id))return changed(s);
       s.parent=row.id;s.before=first?null:row.supersedes;
@@ -299,7 +316,7 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
     if(interrupted&&(!same(interrupted,scope())||interrupted.group&&
        (!list.group||!sameAudience(interrupted.group,list.group)))){
       interrupted=null;
-      text("thread-edit-status","");
+      changeNotice();
     }
     const s=active;
     if(!s||document.hidden)return;
@@ -338,8 +355,8 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
     field.value="";field.hidden=$("edit-note").hidden=true;
     save.disabled=true;text("edit-status","Checking message…");
   }
-  return {open,inspect,observe,visibility,handoff,pending:id=>active?.id===id&&!!active.request,reset(){interrupted=null;release();close(false);},unavailable(error){
-    if(denied(error))interrupted=null;
+  return {open,inspect,observe,visibility,handoff,pending:id=>active?.id===id&&!!active.request,reset(){interrupted=null;changeNotice();release();close(false);},unavailable(error){
+    if(denied(error)){interrupted=null;changeNotice();}
     release();
     if(active&&denied(error))changed(active);
   }};

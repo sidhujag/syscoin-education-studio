@@ -284,20 +284,24 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
   };
   async function upload(files,valid){
     const current=revision;
+    // Removing any attachment cancels this whole send. A parked draft
+    // still owns all its files while the next message is being typed.
+    const active=()=>valid()&&available()&&revision===current&&files.every(f=>kept(f)&&!f.failed);
     const total=files.reduce((n,x)=>n+x.file.size,0);
     let done=0;
     for(const f of files){
+      if(!active())return false;
       const preview=await f.prepared;
       if(preview==null)return false;
       for(;f.next*chunk<f.file.size;f.next++){
         const offset=f.next*chunk,data=await encode(f.file.slice(offset,offset+chunk));
-        if(!valid()||!available()||revision!==current||!kept(f))return false;
+        if(!active())return false;
         hint("Uploading · "+Math.floor(100*(done+offset)/total)+"%");
         await api("upload",{id:f.id,part:f.next,data,...(f.next?{}:{preview,mime:f.mime,size:f.file.size})});
       }
       done+=f.file.size;
     }
-    return valid()&&available()&&revision===current&&files.every(kept);
+    return active();
   }
   return {list:()=>entries.slice(),reset:()=>discard([...entries,...parked]),upload,lockRemoval,park,restore,discard,setMode,available,fitRejection};
 }

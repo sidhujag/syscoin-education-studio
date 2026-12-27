@@ -259,6 +259,7 @@ class _Relay:
         self.recall_sources=set()
         self.recalled=False
         self.recall_results={}  # Only exact source pins, not a second copy of call history.
+        self._terminal_received = False
         self.closed = False
         self.authority_lost = False
         self.caption_writer=False
@@ -404,6 +405,7 @@ class _Relay:
             return dict(type=kind,item=dict(type="function_call",name=name,call_id=call,arguments=args))
 
     async def terminal(self,event):
+        self._terminal_received = True
         self.draining = True
         await self._discard_opening_context()
         await self._discard_native()
@@ -916,12 +918,22 @@ class _Relay:
                 notes.result()  # Never silently acknowledge uncommitted memory.
             if reader in done:
                 return reader.result()
-            self.authority_lost = authority in done
+            if authority in done:
+                self.authority_lost = True
+            already_draining = self.draining
             self.draining = True
             writer.cancel()
             await self._discard_opening_context()
             async with asyncio.timeout(2):
-                await self.live.send(dict(type="session.close"))
+                # A terminal can arrive before input starts, during context
+                # cleanup or during the close write itself. The reader alone
+                # validates it, settles usage and reports any failure.
+                if not already_draining and not self._terminal_received:
+                    try:
+                        await self.live.send(dict(type="session.close"))
+                    except Exception:
+                        if not self._terminal_received:
+                            raise
                 await reader
         except asyncio.CancelledError:
             self.authority_lost=True

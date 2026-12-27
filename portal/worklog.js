@@ -65,7 +65,8 @@ function commitmentProgress(progress,source,now){
     provenance.append("Agent-reported · Report #"+source.id+" · ",time(source.at,now));
   }
   if([progress.next_action,progress.wake_reason,progress.evidence_outstanding,progress.blockers,when].every(value=>value==null)){
-    const summary=node("p","task-caption","No progress reported");
+    // A written update can exist even when the plan fields are empty.
+    const summary=node("p","task-caption","No plan details reported");
     if(provenance instanceof Node)summary.append(" · ",provenance);
     return summary;
   }
@@ -482,7 +483,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       const {blocker,next_action:next,reviewer,reporter,reported_at:at,update}=current;
       const rows=[];
       if(reviewer)rows.push(["Reviewer",reviewer==="owner"?"You":display(names,reviewer)]);
-      if(blocker)rows.push([state==="needs_decision"?"Decision needed":"Blocked by",blocker]);
+      if(blocker)rows.push([card.key.startsWith("case:")?"Decision needed":"Blocked by",blocker]);
       const showNext=next&&!card.key.startsWith("peer:");
       if(showNext)rows.push(["Next action",next]);
       if(rows.length||update){
@@ -1259,9 +1260,14 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   log.onscroll=seen;
   return {
     open,suspend,reset,canLeave,hasDraft,busy:()=>sending,uncertain:()=>!!pending&&!sending,log,
+    resume(){
+      show();log.focus({preventScroll:true});
+      if(checkHistory)controls();else load();
+    },
     historyChanged(){if(current()&&(checkHistory||channelRestricted(group)))controls();},
     historyUnavailable(check){
-      if(!current())return;
+      // A thread suspended behind Tasks still belongs to this channel.
+      if(!root)return;
       // Reply is locked. A previous tap no longer needs space between
       // Check and Reply, and keeping it can push Close out of a short pane.
       status.style.minHeight="";
@@ -1282,7 +1288,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       const fresh=group!==list.group;
       if(group?.id!==list.group?.id||group?.revision!==list.group?.revision){
         mentions.dismiss();
-        if(current()){
+        if(root){
           const focused=log.contains(document.activeElement);
           suspend();
           if(focused)log.focus({preventScroll:true});
@@ -1456,7 +1462,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const {syncSize,restoreDock}=sizeChat({resize});
   // On a narrow screen a sheet temporarily takes the log's place. A poll may
   // replace the article in the meantime, so retain its message ID and offset.
-  let anchor=null,workOrigin=null;
+  let anchor=null,workOrigin=null,threadTask=false;
   function reposition(fn){
     const log=$("messages");
     if(log.clientHeight)anchor=rememberPosition(log);
@@ -1465,7 +1471,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     anchor();
     anchor=null;
   }
-  function setPanel(next,item="",message=null,member=person,back=null){
+  function setPanel(next,item="",message=null,member=person,back=null,source=null){
     const prior=panel,log=$("messages");
     let trigger=prior==="discussion"?discussion.trigger():tabs[prior];
     if(!next&&prior==="work"&&workOrigin){
@@ -1473,9 +1479,17 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     }
     if(next!==panel){
       if(panel==="knowledge")undock();
-      if(panel==="discussion"){
-        if(!discussion.canLeave())return;
-        discussion.reset();
+      if(panel==="discussion"&&discussion.log.contains(source)){
+        // A task opened on a reply is a detour within the thread. Keep
+        // its draft and page coordinates, then re-read on the way back.
+        if(discussion.busy())return;
+        threadTask=true;discussion.suspend(true);
+      }else if(panel==="discussion"||threadTask){
+        if(next!=="discussion"){
+          if(!discussion.canLeave())return;
+          discussion.reset();
+        }
+        threadTask=false;
       }
       work.reset();gallery.reset();
       if(panel==="profile"){clearInspection();clearStanding();}
@@ -1524,9 +1538,14 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     });
   }
   expand.onclick=()=>maximize(expand.getAttribute("aria-pressed")!=="true");
-  $("side-close").onclick=()=>setPanel("");
+  function closePanel(){
+    if(threadTask)discussion.resume();
+    else setPanel("");
+  }
+  $("side-close").onclick=closePanel;
   for(const [key,trigger] of Object.entries(tabs))trigger.onclick=()=>{
-    if(!modal.classList.contains("view-only"))setPanel(panel===key?"":key);
+    if(modal.classList.contains("view-only"))return;
+    if(panel===key)closePanel();else setPanel(key);
   };
   $("profile-work").onclick=()=>setPanel("work",assignment?.(person)?.key||"");
   function reset(keepSize=false){
@@ -1539,7 +1558,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     for(const target of Object.values(targets))target.hidden=true;
     for(const trigger of Object.values(tabs))trigger.setAttribute("aria-expanded","false");
     if(!keepSize)maximize(false);else syncSize();
-    anchor=workOrigin=null;
+    anchor=workOrigin=null;threadTask=false;
   }
   // The chat header opens a member-filtered list for a DM. The rail
   // and channels open all tasks, even beside a current conversation.
@@ -1560,6 +1579,11 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     $("side-close").hidden=profile;
     if(profile)setPanel("profile");
   }
+  function postTask(source,item="",message=null){
+    if(!inside()||!source.isConnected)return;
+    source.focus({preventScroll:true});
+    setPanel("work",item,message,person,null,source);
+  }
   function decoratePosts(container,items){
     // Keep the existing article and its players while adding task references.
     const rows=new Map(items.map(m=>[String(m.id),m]));
@@ -1567,7 +1591,8 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       const row=rows.get(article.dataset.message);
       if(!row||row.held||row.simulated)continue;
       if(!article.querySelector(".link-to-task")){
-        const b=button("Link to task…",()=>setPanel("work","",{thread:identity,id:revision(row)?.current||row.id}),"link-to-task");
+        const b=button("Link to task…",()=>postTask(article.querySelector(".message-more"),"",
+          {thread:identity,id:revision(row)?.current||row.id}),"link-to-task");
         messageAction(article,b,"m9 15 6-6m-5-1 3-3a4.24 4.24 0 0 1 6 6l-3 3m-2 2-3 3a4.24 4.24 0 1 1-6-6l3-3");
         article.querySelector(".message-more").dataset.workTrigger=String(row.id);
       }
@@ -1579,7 +1604,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       let next=null;
       for(const ref of (row.tasks||[]).slice().reverse()){
         const key=row.id+":"+ref.key;
-        const chip=links.get(key)||button(ref.title,()=>setPanel("work",ref.key),"linked-task");
+        const chip=links.get(key)||button(ref.title,()=>postTask(chip,ref.key),"linked-task");
         links.delete(key);
         chip.dataset.workTrigger=key;
         if(chip.textContent!==ref.title)chip.textContent=ref.title;
@@ -1607,7 +1632,8 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     clearTimeout(expires);board.reset();opening=null;
     directory.open=false;directory.hidden=true;all.reset();
     if(panel==="discussion")discussion.suspend(temporary);
-    if(panel==="shared"||panel==="work")setPanel("");
+    if(threadTask)work.suspend();
+    else if(panel==="shared"||panel==="work")setPanel("");
   }
   let opening;
   directory.ontoggle=()=>{
@@ -1635,7 +1661,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   }
   return {
     dockKnowledge(onClose){
-      if(!inside()||panel==="discussion"||work.linking()||modal.classList.contains("view-only"))return false;
+      if(!inside()||panel==="discussion"||threadTask||work.linking()||modal.classList.contains("view-only"))return false;
       setPanel("knowledge");
       onUndock=onClose;
       return true;
@@ -1658,8 +1684,11 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       discussion.open(info.root,id,info,list.group);return true;
     },
     profile(){if(panel!=="profile"&&panel!=="discussion")setPanel("profile");},
-    collapse(){
-      if(panel&&!modal.classList.contains("view-only")){setPanel("");return true;}
+    collapse(back=false){
+      if(panel&&!modal.classList.contains("view-only")){
+        if(back)closePanel();else setPanel("");
+        return true;
+      }
       if(modal.classList.contains("maximized")){maximize(false);return true;}
       return false;
     },

@@ -299,7 +299,10 @@ function openTaskChat(row){
     return;
   }
   if(busy||tools.busy())return switchingBusy;
-  if($("detail").dataset.side)tools.collapse();
+  if($("detail").dataset.side){
+    tools.collapse();
+    if($("detail").dataset.side)return; // Kept a thread draft at the discard prompt.
+  }
   inboxTarget={thread:row.thread,id:row.id};
   const target=$("messages").querySelector('article[data-message="'+row.id+'"]');
   if(target){focusMessage(target);inboxTarget=null;}
@@ -809,11 +812,25 @@ function lastActivity(p){
   if(p.assignment)return (p.assignment.active?"Assigned · ":"Last task · ")+elapsed(p.assignment.at);
   return p.last_at?"Shared "+elapsed(p.last_at):"No shared updates";
 }
+function hasActivitySignal(p){
+  return p.working||p.live?.length||p.activity_status?.source==="reported";
+}
+function expireRosterActivity(){
+  // Keep the last known assignments and reporting lines. Only a fresh
+  // snapshot can restore a call phase or report, even if another notice
+  // replaces the connection warning before the next read.
+  for(const p of state.members){
+    if(!hasActivitySignal(p))continue;
+    p.working=false;
+    delete p.live;
+    p.activity_status={state:"unknown"};
+  }
+}
 function reportedActivity(p){
   // A placement or an old report is not evidence of present activity.
   if(!owner()||!p.independent&&!p.activity_status)return null;
   const report=p.activity_status;
-  if(!report||report.source!=="reported"||report.expires<=state.now||$("alert").dataset.offline)
+  if(!report||report.source!=="reported"||!(report.expires>state.now))
     return "unknown";
   return ["working","waiting","idle","paused"].includes(report.state)?report.state:"unknown";
 }
@@ -869,7 +886,8 @@ function personCard(p,cls="",depth=0){
   b.onclick=e=>{inspect(card.id);if(!e.detail&&owner())chat.focusComposer();};
   if(compact&&!card.assignment){
     const row=node("div","directory-contact");
-    row.append(b,node("span","no-assignment","No open assignment"));
+    // A missing shared-task headline says nothing about projects or cases.
+    row.append(b,node("span","no-assignment","No shared task shown"));
     return row;
   }
   if(!taskKey)return b;
@@ -982,16 +1000,19 @@ function teamLayout(enabled){
 function teamSummary(active,reported){
   const trigger=$("team-working"),count=active.length,observed=count-reported;
   const offline=$("alert").dataset.offline;
-  const fact=reported===count?"reported working":observed===count?"working now":"working now · "+reported+" reported";
   const portraits=node("span","team-faces"),label=node("span","team-activity");
   if(count&&!offline){
     for(const p of active.slice(0,3))portraits.append(avatar(p));
-    label.append(count+" ",node("span","team-unit",count===1?"member ":"members "),fact);
+    // Observations include calls still connecting. Keep them distinct from
+    // reports of work, and count a member with both signals only once.
+    if(observed&&reported)label.textContent=observed+" active now · "+reported+" reported working";
+    else label.append(count+" ",node("span","team-unit",count===1?"member ":"members "),observed?"active now":"reported working");
   }else label.textContent=offline?"Activity unavailable":"View member activity";
   if(!trigger.firstChild?.isEqualNode(portraits)||!trigger.lastChild.isEqualNode(label))
     trigger.replaceChildren(portraits,label);
   trigger.hidden=false;
-  trigger.title=trigger.ariaLabel=label.textContent+(count&&!offline?". Show working members":". View all members");
+  const action=!count||offline?"View all members":observed?"Show active members":"Show working members";
+  trigger.title=trigger.ariaLabel=label.textContent+". "+action;
   const size=" · "+roster.size;
   if($("team-size").textContent!==size)text("team-size",size);
 }
@@ -1020,8 +1041,10 @@ function directory(){
   const filtered=!!(term||filter||onlyWorking);
   // Keep the exact department visible even when a native picker clips its label.
   const scope=teamEnabled&&filter?$("filters").querySelector('option:checked,button[aria-pressed="true"]')?.textContent:"";
-  const count=(scope?scope+" · ":"")+(onlyWorking?"Working · ":"")+
-    (filtered?people.length+" of "+state.members.length:people.length)+(scope?"":state.members.length===1?" member":" members");
+  const unavailable=onlyWorking&&$("alert").dataset.offline;
+  const activity=!onlyWorking?"":state.members.some(p=>p.working)?"Active · ":"Working · ";
+  const total=(filtered?people.length+" of "+state.members.length:people.length)+(scope?"":state.members.length===1?" member":" members");
+  const count=(scope?scope+" · ":"")+(unavailable?"Active members":activity+total);
   if($("directory-count").textContent!==count)text("directory-count",count);
   $("directory-clear").hidden=!filtered;
   const first=roster.get(coordinatorId());
@@ -1051,8 +1074,8 @@ function directory(){
   }
   $("root").replaceChildren();
   $("branches").replaceChildren();
-  const empty=!team.length?(filter?"No members in this department yet.":"No agents have joined yet."):
-    onlyWorking&&!term?($("alert").dataset.offline?"Activity unavailable.":"No members currently show as working."):"No matching members.";
+  const empty=unavailable?"Activity unavailable.":!team.length?(filter?"No members in this department yet.":"No agents have joined yet."):
+    onlyWorking&&!term?"No members currently show as working.":"No matching members.";
   // Only the filtered, passive viewer directory can reuse this projection.
   // Owner/task controls and the hierarchy keep their current rendering paths.
   const visibleMark=filtered&&!owner()&&!hasRail()?JSON.stringify([people.map(cardState),empty]):null;
@@ -1417,7 +1440,10 @@ function render(scrollFocus=null){
   }
   text("remote-chat","Chat with "+(first?.name||"coordinator"));
   if(enabled&&view==="team")teamSummary(activeMembers,reported);
-  const teamProjection=view==="team"?JSON.stringify([hasRail(),session?.team_board===true,first?.id,plannedDepartments(),state.members.map(cardState)]):null;
+  // A recovered activity filter can have the same unknown member states
+  // as an outage, but the empty result and count are now meaningful.
+  const teamProjection=view==="team"?JSON.stringify([hasRail(),session?.team_board===true,first?.id,
+    onlyWorking&&!!$("alert").dataset.offline,plannedDepartments(),state.members.map(cardState)]):null;
   const teamChanged=view==="team"&&teamProjection!==teamRendered;
   if(teamChanged){
     departmentControls();
@@ -2067,6 +2093,8 @@ function sameAudience(a,b){
 // The receipt can also contain media feedback or a delivery result. Retire
 // just our instruction when the owner accepts or the review is no longer needed.
 const audienceReview=document.createTextNode("Membership changed. Review the recipients before sending.");
+// Holding Check delivery must not activate the review that replaces it.
+$("audience").onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
 function drawAudience(list){
   keepChannelActionVisible();
   if(!list.group?.id){
@@ -2108,6 +2136,7 @@ function drawAudience(list){
   $("manage-group").onclick=()=>picker.open(next);
   if(returnChannel===list.thread&&owner()&&!busy){returnChannel=null;picker.open(next,"people");}
   $("send").hidden=!recipients.length&&!chat.hasDraft();
+  const returnToDraft=document.activeElement===$("audience");
   $("audience").hidden=!review||!recipients.length;
   setChannelPost(recipients.length&&!review&&!channelRestricted(next));
   if(!recipients.length){
@@ -2118,6 +2147,7 @@ function drawAudience(list){
   if($("receipt").textContent==="No active members. Add someone before sending.")text("receipt","");
   if(!review){
     audienceReview.remove();
+    if(returnToDraft)chat.focusComposer();
     // A same-revision refresh must not rewrite the held draft's known labels.
     audience=audience&&!changed&&(chat.hasDraft()||pendingPost)?
       {...next,knownMembers:audience.knownMembers,knownLabels:audience.knownLabels}:rememberAudience(next,recipients);
@@ -2148,8 +2178,10 @@ function drawAudience(list){
         }catch(error){
           if(prior!==pendingPost)return;
           if(error.status!==409)throw error;
-          prior.uncertain=false;pendingPost=null;text("receipt","Review the new members before sending.");
+          prior.uncertain=false;pendingPost=null;$("receipt").replaceChildren(audienceReview);
         }
+        // The next read may stall. The action has already changed.
+        text("audience","Review members");
       });
       return;
     }
@@ -2795,7 +2827,7 @@ function leaveChat(back=true){
   board.draw();board.refresh();
 }
 $("close").onclick=leaveChat;
-$("detail").oncancel=e=>{e.preventDefault();if(!rail.back()&&!tools.collapse())leaveChat();};
+$("detail").oncancel=e=>{e.preventDefault();if(!rail.back()&&!tools.collapse(true))leaveChat();};
 $("activity").addEventListener("click",event=>{
   if(!event.target.closest('a[href="/signin.html?confirm=1#activity"]'))return;
   if(!owner()||retired||busy||view!=="activity"){event.preventDefault();return;}
@@ -3359,9 +3391,13 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     if($("sync").firstElementChild)text("sync","Reconnecting…");
     const retryFocus=takeWorkRetry();
     $("alert").dataset.offline="true";notice("Connection interrupted. The last update may be stale. Reconnecting…");
-    if(state&&(operatingRoster()||state.members.some(p=>p.activity_status?.source==="reported"))){
+    if(state&&(operatingRoster()||owner()&&state.members.some(hasActivitySignal))){
+      expireRosterActivity();
       render();
-      if(selected&&!thread)memberStatus();
+      if(selected&&!thread){
+        memberStatus();
+        chat.presence(roster,selected,thread,rosterLabels);
+      }
     }
     if(view==="activity"&&$("activity").hasAttribute("aria-busy")){
       const retry=node("button","quiet","Retry now");retry.dataset.workRetry="true";

@@ -16,7 +16,7 @@ To change your own text, choose **Edit message**. Review the destination and cho
 
 An edit keeps a pending channel request with the same eligible responder. It won’t reopen an answered request or notify a new person, even if you change an @mention. To ask someone else, @mention them in a new reply.
 
-If a new version arrives while you are typing, reopen **Edit message** to read it. When the same message and audience still match, **Restore my draft** brings back your unsent changes. Review them before choosing **Save**. This option lasts only until your next edit in this conversation and stays in this tab.
+If another version arrives while you are typing, wait for the updated message to appear. Choose **Edit message** to read it. If you reopen too early, Studio refreshes the conversation and keeps your unsaved changes. When the same message and audience still match, **Restore my draft** brings back your unsent changes. Review them before choosing **Save**. This option lasts only until your next edit in this conversation and stays in this tab.
 
 If the save can’t be confirmed, **Check status** reads the conversation again. **Retry save** retries the same edit. If recipients change, reopen the message and check the audience first.
 
@@ -42,6 +42,8 @@ Participants can post text, reply in threads and mention agents. A mention asks 
 
 Select the thread on a channel post to read or add replies without filling the main conversation. A new participant sees messages from their current membership onward. A thread under a question posted before they joined stays outside their view. Removing someone ends access. Archiving the channel ends its human invitations too. Restoring a channel requires inviting people again.
 
+When channel membership changes, review the names beside your draft. **Use current audience** confirms the recipients. You still choose when to send. If the place you were reading is on an older page, select **Earlier messages** until Studio brings it back into view.
+
 When an owner shares a channel preview, eligible people can open an image or a silent video still. An explicitly tagged agent can receive a preview if its worker supports it and has permission. Originals stay in Studio. Removing the media stops future retrieval. It cannot recall copies someone already saved.
 
 ## See who is doing what
@@ -60,13 +62,15 @@ Each task appears once. The time shows its last update or completion. If the vis
 
 For earlier work, retained sessions, reviews and experiments, choose **All work & history**. On a completed team delivery, **Responsible** shows whose contributions were approved. **Other participants** and the participation record show who else took part.
 
-Use **People** to search by name, role or department. Select the activity count to see who is working. A worker can report activity without sharing a task. **Hierarchy** shows who reports to whom.
+Select the activity count to see who is active now and who reported working. A member can report activity without sharing a task. The count includes each member once, even if they also have an active call. Use **People** to search by name, role, department or exact member ID. **Hierarchy** shows who reports to whom.
 
 Open a task on Team to see the current blocker, next step or reviewer above the description when available. Older updates stay in the history. Expand **People and sharing** for the creator, supervisor and earlier contributors. Opening a task leaves private messages unread. An invitation or role request alone does not assign responsibility. A handoff remains with the sender until the recipient accepts.
 
 In a direct message, **Tasks with** the member shows their assignments, projects and submissions. Search by title or task ID. Select the member’s name for a profile. **All tasks** in the chat list or **Team → All work & history → Tasks** opens the full directory.
 
 Choose a message under **Linked discussions** on Team or **Discussions** in Chats to see it in context. **Open conversation** takes you to that exact post. From a linked reply, use **×** in the thread header to return to the channel. **Back to task** returns to the task you opened on Team.
+
+You can also open a task from a reply. Close the task panel to get back to that reply and your draft. Studio checks access again before showing the conversation.
 
 If the thread can’t load, **Reload thread** tries the same page again. When access is unchanged, Studio returns to the linked reply or the place you were reading. Reloading never sends your draft.
 

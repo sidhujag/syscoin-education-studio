@@ -172,7 +172,7 @@
 :is(#participant-home,.ap-panel) .ap-person-result>.ap-row{border-bottom:0}
 .ap-person-result>.ap-link{min-height:44px;margin-left:4px;white-space:nowrap}
 .ap-person-result>.ap-hint{grid-column:1/-1;padding-bottom:5px}
-.ap-row .ap-copy strong,.ap-row .ap-copy small,.ap-card .ap-summary{
+.ap-row .ap-copy strong,.ap-row .ap-copy small,[data-app-full="false"] .ap-summary{
   display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;
 }
 .ap-row .ap-copy strong{-webkit-line-clamp:2}
@@ -316,7 +316,7 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
 .ap-card-head .ap-copy small{font-size:12px;margin-top:1px}
 .ap-card-head .ap-snapshot{color:var(--ap-note);font-size:12px}
 .ap-live::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:6px}
-.ap-card .ap-summary{-webkit-line-clamp:4}
+[data-app-full="false"] .ap-summary{-webkit-line-clamp:4}
 .ap-card .ap-result{padding:0;border:0}
 .ap-card .ap-hint{font-size:12px}
 .ap-card .ap-foot{border-top:1px solid var(--ap-line);padding-top:8px;margin-bottom:-6px}

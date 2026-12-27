@@ -38,7 +38,7 @@ export function showProgress(target,initial,slow,{announce=true}={}){
 }
 // Preserve the first visible message, even if the oldest message on the
 // current page disappears or polling rebuilds the article while a sheet is open.
-export function rememberPosition(box){
+export function rememberPosition(box,{requireAnchor=false}={}){
   const end=box.scrollHeight-box.clientHeight-box.scrollTop<40;
   if(end)return ()=>{box.scrollTop=box.scrollHeight;};
   const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map();
@@ -55,6 +55,9 @@ export function rememberPosition(box){
   return ()=>{
     const live=Array.from(box.children).find(el=>anchors.has(el.dataset.message||el.dataset.threadRoot));
     if(live)box.scrollTop+=live.getBoundingClientRect().top-box.getBoundingClientRect().top-anchors.get(live.dataset.message||live.dataset.threadRoot);
+    // A freshly authorized page may cover a different part of history.
+    // Let its caller offer paging instead of landing on an unrelated post.
+    else if(requireAnchor&&anchors.size)return false;
     else box.scrollTop=scroll;
   };
 }

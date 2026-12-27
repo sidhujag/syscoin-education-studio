@@ -93,10 +93,9 @@
   grid-area:1/1/3;width:max-content;min-width:max(var(--face,36px),1.5em);height:auto;
   aspect-ratio:1;white-space:nowrap;line-height:1.35;
 }
-.decision-who{grid-area:1/2;display:flex;align-items:baseline;gap:4px;flex-wrap:wrap;color:var(--muted);font-size:13px}
+.decision-who{grid-area:1/2;display:flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap;color:var(--muted);font-size:13px}
 .decision-who b{color:#ffcb7e;font-weight:600;max-width:100%}
 .decision-name{display:inline-block;vertical-align:bottom;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.decision-who span::before{content:"· ";color:var(--muted)}
 .decision-prompt{grid-area:2/2;font-size:15px;letter-spacing:-.01em;line-height:1.3;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 .decision-review{grid-area:1/3/3;padding:8px 14px;border-radius:9px;font-size:13px;font-weight:600;color:var(--bg);background:var(--mint)}
 .decision-review svg{display:none}
@@ -132,10 +131,12 @@
 .team-reported{display:block;margin-top:4px}
 .team-objective{font-size:15px;letter-spacing:-.018em;line-height:1.4;font-weight:600}
 .team-progress{display:block;color:#c1d1ca;font-size:13px;line-height:1.4}
-.team-objective,.team-progress,.team-place,.team-owner b{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow-wrap:anywhere}
+.team-objective,.team-progress,.team-place,.team-owner bdi{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow-wrap:anywhere}
 .team-owner,.team-faces{display:flex;align-items:center;flex-wrap:nowrap}
 .team-owner{gap:6px;align-self:end;font-size:13px}
-.team-owner b{font-weight:550}
+.team-owner b{min-width:0;font-weight:550}
+/* Limit each name independently so a long first name can't hide a co-owner. */
+.team-owner bdi{display:-webkit-inline-box;max-width:100%;vertical-align:top}
 .team-faces{flex:none}
 .team-faces .avatar,.team-faces>svg{height:24px;width:24px;border:1px solid var(--surface);font-size:10px}
 .team-owner .avatar{width:max-content;min-width:max(24px,1.5em);height:auto;aspect-ratio:1;white-space:nowrap;line-height:1.4}
@@ -231,7 +232,6 @@
   #team-board .board-decision{gap:8px;--inset:12px}
   #board-questions .avatar{grid-area:1/1;--face:30px}
   .decision-who{display:grid;gap:0;font-size:12px}
-  .decision-who span::before{content:none}
   .decision-prompt{grid-area:2/1/3/4}
   .decision-review{grid-area:1/3;display:flex;align-items:center;gap:2px;padding:0;background:none;color:var(--mint)}
   .decision-review>span{display:none}
@@ -300,23 +300,20 @@
   #board-questions .avatar{grid-area:1/1;--face:28px}
   #team-board{padding-top:4px}
   #team-board .team-card{padding:6px 10px;row-gap:3px}
-  /* Let a long name use its own line. The clocks follow the owner and
-     can wrap together below it without displacing the blocker. */
+  /* Keep the reason and responsible people ahead of a wrapping department. */
   #team-board:has(#board-questions:not(:empty)) .team-lane:first-child .team-card{
     display:flex;flex-wrap:wrap;row-gap:2px;padding-block:4px;
     .team-meta,.team-update{display:contents}
     .team-objective{flex:1 1 9em}
-    .team-place{order:1;max-width:100%;margin-inline-start:auto}
-    .team-progress{order:2;width:100%}
-    .team-owner{order:3;max-width:100%;min-width:0}
-    .team-reported{order:4;margin:0}
-    .team-meta .team-updated{order:5;max-width:100%;margin-inline-start:auto}
-    &:has(.team-reported) .team-owner{width:100%}
+    .team-progress{width:100%;-webkit-line-clamp:2}
+    .team-owner{max-width:100%;min-width:0}
+    .team-place{max-width:100%;margin-inline-start:auto}
+    .team-reported{order:1;margin:0}
+    .team-meta .team-updated{order:1;max-width:100%;margin-inline-start:auto}
   }
   #team-board .decision-review{grid-area:1/3;display:flex;align-items:center;gap:2px;padding:0;color:var(--mint);background:none}
   #team-board .decision-review svg{display:block}
   .decision-who{display:grid;gap:0;font-size:12px}
-  .decision-who span::before{content:none}
   #team-board .decision-review>span{display:none}
   #team-board .decision-prompt{grid-area:2/1/3/4;-webkit-line-clamp:4}
   #team-board:has(#board-questions:not(:empty)) .lane-heading{font-size:13px;gap:4px}
@@ -356,7 +353,6 @@
   .decision-who{display:contents}
   .decision-who b{grid-area:1/2/2/4}
   .decision-who span{grid-area:2/1/3/4;text-wrap:balance}
-  .decision-who span::before{content:none}
   #team-board .decision-prompt{grid-area:3/1/4/4}
   #team-board .decision-review{grid-area:4/1/5/4;justify-self:end}
 }

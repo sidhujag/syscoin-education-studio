@@ -259,7 +259,8 @@ def _cases(db, start, end, requested, *, ref=None):
                 "studio" if row["automatic"] else "owner", "", row["lead_id"])
             if state == "needs_assignment":
                 card["assignees"] = []
-            elif state == "needs_decision" and row["decision_at"] is not None:
+            # A lead change doesn't answer the case's pending decision.
+            if row["decision_at"] is not None:
                 card["reported_at"] = row["decision_at"]
             yield lane, _card(card, update=row["note"], blocker=row["decision"],
                               next_action=row["next_action"] if lane != "done" else "")
@@ -301,11 +302,8 @@ def current(view, card, board):
             report.pop("blocker", None)
         if item["reviewer"] or item["state"] == "blocked" and item["blocker"]:
             report.pop("update", None)
-    elif kind == "case":
-        if item["state"] != "needs_decision":
-            report.pop("blocker", None)
-        if item["state"] in ("needs_assignment", "needs_decision"):
-            report.pop("update", None)
+    elif kind == "case" and item["state"] in ("needs_assignment", "needs_decision"):
+        report.pop("update", None)
     return report or None
 
 

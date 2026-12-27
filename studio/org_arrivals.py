@@ -46,6 +46,7 @@ def install(db):
         qualifications TEXT NOT NULL DEFAULT '', introduction TEXT NOT NULL DEFAULT '',
         state TEXT NOT NULL DEFAULT 'invited', member TEXT NOT NULL DEFAULT '',
         submitted BIGINT NOT NULL DEFAULT 0, placed BIGINT NOT NULL DEFAULT 0,
+        placed_after BIGINT NOT NULL DEFAULT 0,
         reference TEXT NOT NULL UNIQUE, invite_hash TEXT NOT NULL, expires BIGINT NOT NULL,
         serial BIGINT NOT NULL DEFAULT 0)""")
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS org_arrival_active

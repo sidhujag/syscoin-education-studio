@@ -130,7 +130,7 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, c
     if not owner and not db.execute("""SELECT 1 FROM org_members m WHERE id=%s AND active=1
             AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""",(actor,)).fetchone():
         return {}
-    if (wire and (owner or writing or history is None)) or (committed and (not wire or history is not True)):
+    if (wire and (owner or writing or history is None)) or (committed and (writing or (not owner and history is not True))):
         raise ValueError("Use the authenticated read-only communication history.")
     oversight = not (writing or history) and org_peer_dialogue._coordinator(db,actor)
     oversight_after = org_peer_dialogue.oversight_after(db) if oversight else 0
@@ -196,7 +196,7 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, c
             continue
         if kind=="group" and peer is None and re.fullmatch("group:[1-9][0-9]{0,18}",thread):
             room = rooms.get(int(thread[6:]))
-            if not room or created<room["created_at"]:
+            if not room or (not committed and created<room["created_at"]):
                 continue
             from . import org_agent_chat
             # A native channel grants its exact members content access, not

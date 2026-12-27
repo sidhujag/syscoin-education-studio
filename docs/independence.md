@@ -35,7 +35,10 @@ A third process reopens the paused work after calibration. No route override is 
 
 ## 2. Reconnect, compare and disconnect
 
+Install the cloud and tools extras for the connected stage from the checkout (or use the equivalent local wheelhouse with `--no-index --find-links`). The in-process workspace still requires no running Studio server or hosted provider.
+
 ```sh
+python -m pip install '.[cloud,tools]'
 # Set STUDIO_TEST_PG_URL to an isolated disposable loopback PostgreSQL server first.
 python -B -m scripts.independence connected "$work"
 python -B -m studio.agent --db "$work/connected/personal.db" inspect

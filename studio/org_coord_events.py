@@ -61,20 +61,20 @@ def emit(db, now, actor, kind, object_id, revision, facts, audience, *, expires=
     return key
 
 
-def visible(db, now, applicant, key, payload, pin, *, scope=None):
+def visible(db, now, applicant, key, payload, pin, *, scope=None, committed=False):
     # New producers register their own visibility rule rather than allowing
     # all readers to see a generic event. Unknown types fail closed.
     if payload["expires"] and payload["expires"] <= now:
         return False
     if payload["type"].startswith("channel."):
         from . import org_agent_chat
-        return org_agent_chat.event_visible(db, now, applicant, key, payload, pin, scope=scope)
+        return org_agent_chat.event_visible(db, now, applicant, key, payload, pin, scope=scope, committed=committed)
     if payload["type"]=="work.lease":
         from . import org_peer_tasks
         return org_peer_tasks.lease_visible(db,now,applicant,payload,pin,scope=scope)
     if payload["type"]=="card.response":
         from . import org_interactive
-        return org_interactive.event_visible(db,now,applicant,payload,pin,scope=scope)
+        return org_interactive.event_visible(db,now,applicant,payload,pin,scope=scope,committed=committed)
     return False
 
 
@@ -106,7 +106,7 @@ def items(db, now, applicant, after, limit, *, scope,ids=None):
         if cross_member and expanded is None:
             expanded=org_peer_access.Scope(db,now,scope.actor,read_only=True)
         if not visible(db,now,applicant,row["id"],payload,row["pin"],
-                       scope=expanded if cross_member else scope):
+                       scope=expanded if cross_member else scope,committed=True):
             continue
         yield dict(id=row["id"],at=row["created_at"],kind="coordination",sender=row["member_id"],
                    name=row["member_id"],thread=payload["object"],title="Channel update" if payload["type"].startswith("channel.") else "Coordination update",
@@ -136,5 +136,5 @@ def recipients(db, now, event, placed):
         (list(placed.values()),event)):
         payload=json.loads(row["payload"])
         if (scope.enabled or payload["type"].startswith("channel.")) and placed.get(row["member"]) == row["id"] and visible(
-                db,now,row,event,payload,row["pin"],scope=scope):
+                db,now,row,event,payload,row["pin"],scope=scope,committed=True):
             yield row["member"]

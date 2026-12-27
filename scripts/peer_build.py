@@ -12,7 +12,6 @@ from time import perf_counter_ns
 from scripts.autonomous_build import _build, _sample
 from studio import agent_peer_work as work, agent_peers, client_expenses
 from tests import peer_reviews
-from tests.peer_workspace import peer_workspace
 
 
 TOPIC = "Missing build package"
@@ -122,6 +121,8 @@ def _evidence(team):
 
 
 def run():
+    from tests.peer_workspace import peer_workspace
+
     # Draw disjoint private sets once. Only the matched cases repeat between
     # arms. The reference checker controls a fixed build containing no user code.
     examples = [_sample(), _sample(compound=True)]

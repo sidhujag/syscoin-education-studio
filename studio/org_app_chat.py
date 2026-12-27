@@ -98,7 +98,7 @@ def _stay(db, actor, room):
 class _Audience:
     """One view of the destination and this membership period in this transaction."""
 
-    def __init__(self, db, now, actor, thread, root, page):
+    def __init__(self, db, now, actor, thread, root, page, *, committed=False):
         self.thread, self.root = thread, root
         self.dm = thread.startswith("owner:")
         self.native = "dm:" + thread[6:] if self.dm else thread
@@ -141,7 +141,7 @@ class _Audience:
         if actor not in self.after:
             raise store.Conflict(_CLOSED)
         grant = dict(id=room, joined_after=self.after[actor])
-        self.branch = org_people_view._Room(db, now, grant, org_agent_history._names(db)).discussion
+        self.branch = org_people_view._Room(db, now, grant, org_agent_history._names(db),committed=committed).discussion
         self.roots = org_discussions.Discussions(db, thread)
         self.page, self.checked = page, {}
         if root and not self.visible(root, root):
@@ -159,21 +159,24 @@ class _Audience:
         return self.checked[event] == root
 
 
-def signed_visible(db, now, actor, thread, ids, placed=None, *, names=None):
+def signed_visible(db, now, actor, thread, ids, placed=None, *, names=None, committed=False):
     """The exact signed history predicate, also for a callback's receiving author."""
     if placed is None:
         placed=org_agent_history._placement(db,now,actor)
     params = dict(placed=placed, now=now, actor=actor, search=False, direct="dm:" + actor,
                   thread=thread, direction="both", author="", before=_MAX,
-                  exclude=0, ids=store.compact(ids))
+                  exclude=0, ids=store.compact(ids),replay=committed)
+    if committed:
+        params["placed_after"] = org_agent_history._placement_record(db,actor)["placed_after"]
     names = org_agent_history._names(db) if names is None else names
-    return set(ids) == {m["id"] for m in org_agent_history._items(db, now, params, names, ())}
+    return set(ids) == {m["id"] for m in org_agent_history._items(db, now, params, names, (),annotate=False)}
 
 
 class _View:
-    def __init__(self, db, now, hub, actor, page=()):
+    def __init__(self, db, now, hub, actor, page=(), *, committed=False):
         self.db, self.now, self.hub, self.actor = db, now, hub, actor
         self.audiences = {}
+        self.committed = committed
         self._interactive_scope = None
         # Resolve one native page's precise events and ancestors together.
         self.page = {k for row in page for k in (row["event"], row["parent"]) if k}
@@ -187,7 +190,7 @@ class _View:
     def audience(self, thread, root):
         key = thread, root
         if key not in self.audiences:
-            self.audiences[key] = _Audience(self.db, self.now, self.actor, thread, root, self.page)
+            self.audiences[key] = _Audience(self.db, self.now, self.actor, thread, root, self.page,committed=self.committed)
         return self.audiences[key]
 
     def candidates(self, audience, target):
@@ -333,7 +336,7 @@ class _View:
         if self._read_page and self._history_names is None:
             self._history_names = org_agent_history._names(self.db)
         return signed_visible(self.db,self.now,self.actor,audience.native,ids,self.placed,
-                              names=self._history_names)
+                              names=self._history_names,committed=self.committed)
 
     def visible(self, audience, row):
         db, now, actor = self.db, self.now, self.actor
@@ -347,7 +350,7 @@ class _View:
         elif audience.dm:
             if set(ids) - self.direct.keys():
                 keys = self.page.union(ids)
-                visible = org_task_threads._messages(db, now, actor, keys)
+                visible = org_task_threads._messages(db, now, actor, keys,committed=self.committed)
                 self.direct.update((k, k in visible) for k in keys)
             return all(self.direct[k] for k in ids)
         return audience.dm or audience.visible(event, audience.root or event)

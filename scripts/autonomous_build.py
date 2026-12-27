@@ -217,6 +217,8 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path, help="A new private directory for synthetic evidence")
     parser.add_argument("--tick", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if not os.environ.get("STUDIO_TEST_PG_URL"):
+        parser.error("Set STUDIO_TEST_PG_URL to a disposable loopback PostgreSQL server.")
     from tests.native_pg_fixture import native_workspace,SOURCES
     if args.tick:
         from psycopg.conninfo import conninfo_to_dict

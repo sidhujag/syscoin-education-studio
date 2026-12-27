@@ -338,6 +338,7 @@ def _write(db, offer, now, placements):
                         WHERE id=%s AND active=1""", (*values, members[key]))
         targets[members[key]] = values
     joined = []
+    placed_after = db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
     decided = {p["application"] for p in placements}
     if offer.packet["formation"]:
         decided.add("founder")  # the full formation's implicit retained root
@@ -345,9 +346,9 @@ def _write(db, offer, now, placements):
         if key not in decided:
             continue  # explicitly unreviewed in a partial placement
         actor = members[key] if key in kept else ""
-        if not db.execute("""UPDATE org_arrivals SET state=%s,member=%s,placed=%s
+        if not db.execute("""UPDATE org_arrivals SET state=%s,member=%s,placed=%s,placed_after=%s
             WHERE id=%s AND state='submitted' AND member=''""",
-            ("placed" if actor else "declined", actor, now if actor else 0, row["id"])).rowcount:
+            ("placed" if actor else "declined", actor, now if actor else 0, placed_after if actor else 0, row["id"])).rowcount:
             raise store.Conflict("The submitted application changed.")
         if actor:
             joined.append(dict(application=key, member=actor))

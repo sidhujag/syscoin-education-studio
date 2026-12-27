@@ -23,14 +23,14 @@ def available(db):
     return bool(db.execute("SELECT 1 FROM org_app_cards WHERE mode='interactive' LIMIT 1").fetchone())
 
 
-def pointers(db,now,actor,items):
+def pointers(db,now,actor,items,*,committed=False):
     ids=[item["id"] for item in items if item.get("kind") in ("group","progress") and item.get("text")==BODY]
     if not ids or not available(db):
         return
     from . import org_app_chat
     rows=list(org_app_chat._rows(db,"c.mode='interactive' AND c.event = ANY(%s)",
                                 (ids,)))
-    view=org_app_chat._View(db,now,None,actor,rows)
+    view=org_app_chat._View(db,now,None,actor,rows,committed=committed)
     cards={row["event"]:card["revision"] for row in rows if (card:=view.card(row))}
     for item in items:
         if item["id"] in cards:
@@ -140,7 +140,7 @@ def project(view, row, audience, *, scope=None):
         from . import org_app_chat as cards
         # _author_source already proved this exact latest independent
         # placement against the current scope; reuse its original cutoff.
-        if not cards.signed_visible(db,now,row["actor"],row["thread"],[row["event"]],author["placed"]):
+        if not cards.signed_visible(db,now,row["actor"],row["thread"],[row["event"]],author["placed"],committed=view.committed):
             return
         group=channels._room(db,now,room)
         view=channels._view(db,now,group,author,scope)
@@ -172,11 +172,11 @@ def project(view, row, audience, *, scope=None):
     return card
 
 
-def current(db, now, actor, event):
+def current(db, now, actor, event, *, committed=False):
     from . import org_app_chat as cards
     event=store.integer(event,1,_MAX,"card")
     row=next(cards._rows(db,"c.event=%s AND c.mode='interactive'",(event,)),None)
-    view=cards._View(db,now,None,actor)
+    view=cards._View(db,now,None,actor,committed=committed)
     card=row and view.card(row)
     if not card:
         raise store.Conflict(_CHANGED)
@@ -233,7 +233,7 @@ def portal(db,now,actor,data):
     return result
 
 
-def event_visible(db,now,applicant,payload,pin,*,scope=None):
+def event_visible(db,now,applicant,payload,pin,*,scope=None,committed=False):
     # A submitted response is a historic fact to its original recipient.
     # Neither sender departure nor archive/expiry unsends it. The receiver
     # still needs its original placement/stay and current source history.
@@ -268,7 +268,7 @@ def event_visible(db,now,applicant,payload,pin,*,scope=None):
             # The owner-visible exact original reply is also the source of
             # a checked/isolated card; do not open any ambient DM history.
             return (payload["revision"]==key and bool(source["body"]["actions"])
-                    and bool(cards._View(db,now,None,"owner",[row]).card(row,interactive_scope=scope)))
-        return cards.signed_visible(db,now,actor,row["thread"],[key])
+                    and bool(cards._View(db,now,None,"owner",[row],committed=committed).card(row,interactive_scope=scope)))
+        return cards.signed_visible(db,now,actor,row["thread"],[key],committed=committed)
     except (ValueError,PermissionError):
         return False

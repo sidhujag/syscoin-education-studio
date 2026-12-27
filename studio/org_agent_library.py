@@ -69,12 +69,8 @@ def title_query(db, text):
     return title_key(text)
 
 
-def _access(db, now, actor, *, actor_only=False):
-    if actor_only:
-        org_agent_history._placed_at(db, actor)
-        scope = org_peer_access.Scope.current_actors(db, now, actor)
-    else:
-        _, scope = org_agent_history._placement_scope(db, now, actor)
+def _access(db, now, actor):
+    _, scope = org_agent_history._placement_scope(db, now, actor)
     # The placement already validated the current seat in this transaction.
     # An older Start can permit personal history without opening shared resources.
     if not org_peer_access.active(db):
@@ -502,22 +498,24 @@ def history(db, now, actor, query, *, limit, vector, intent, checking):
     # Notes, their audience and their grants cannot change under shared
     # workspace admission. Rank them before taking the more selective
     # publication fence, which protects the board and operator attribution.
-    note_page = admission = None
+    scope, grants = _access(db, now, actor)
+    note_page = None
     if db.scoped:
         limit = store.integer(limit, 1, 20, "reference count")
         query = store.clean(query, knowledge.MAX_QUERY, "search", optional=True)
         topic = query.removeprefix("@guides:").strip()
-        if not citation(topic):
-            _, admission = _access(db, now, actor, actor_only=True)
-            if admission["knowledge"]:
-                with closing(_notes(db, actor, topic, vector, limit)) as notes:
-                    note_page = tuple(islice(notes, limit+1))
+        if grants["knowledge"] and not citation(topic):
+            with closing(_notes(db, actor, topic, vector, limit)) as notes:
+                note_page = tuple(islice(notes, limit+1))
         db.lock_scope("board-publication", shared=True)
-    # Rebuild the current scope after the fence. The signed page and its
-    # verified selector receipt still belong to this same transaction.
-    scope, grants = _access(db, now, actor)
-    if admission is not None and grants != admission:
-        raise store.Conflict(resources._CHANGED)
+        # Shared workspace admission keeps the full seat/goal/grant stable.
+        # First immutable operator attribution is the one scoped exception.
+        if scope:
+            scope.refresh_unattributed_operators()
+        live = scope if scope and scope.direction else None
+        if any(resources._token(db,live,key)!=token for key,token in grants.items()):
+            raise store.Conflict(resources._CHANGED)
+    # The signed page and verified selector receipt remain in one transaction.
     result = _page(db, now, actor, query, scope, grants, limit=limit, vector=vector, note_page=note_page)
     binding = _binding(scope, grants)
     if not checking:

@@ -331,6 +331,39 @@ class ScopedOverlap(TestCase):
         for key in ("records","counts","goal","grant","before"):
             self.assertEqual(captured[key],fresh[key])
 
+    def test_history_scope_refreshes_operator_bound_during_note_rank(self):
+        a=self.fleet.actors[0]
+        founder=self.fleet.founder
+        tag="c"*64
+        entered,release=Event(),Event()
+        original=org_agent_library._notes
+        page=org_agent_library._page
+        seen=[]
+        def hold(db,actor,*args,**kwargs):
+            with closing(original(db,actor,*args,**kwargs)) as rows:
+                for row in rows:
+                    if actor==a.member and not entered.is_set():
+                        entered.set()
+                        self.assertTrue(release.wait(30))
+                    yield row
+        def inspect(db,now,actor,query,scope,grants,**kwargs):
+            if actor==a.member:
+                seen.append(scope.seat("coordinator").operator)
+            return page(db,now,actor,query,scope,grants,**kwargs)
+        with patch.object(org_agent_library,"_notes",hold), patch.object(org_agent_library,"_page",inspect), ThreadPoolExecutor(2) as pool:
+            pending=pool.submit(a.client.history,"Release evidence copier")
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertTrue(pool.submit(founder.exchange,"board",dict(action="sync",operator=tag)).result(timeout=5)["grant"])
+                self.assertFalse(pending.done())
+            finally:
+                release.set()
+            captured=pending.result(timeout=10)
+            fresh=a.client.history("Release evidence copier")
+        self.assertEqual(seen,[tag,tag])
+        self.assertEqual(captured["library"],fresh["library"])
+        self.assertEqual(captured["binding"],fresh["binding"])
+
     def test_public_history_overlaps_reads_and_tasks_but_not_publication(self):
         a,b,c,d=self.fleet.actors
         query="Release evidence copier"

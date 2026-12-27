@@ -22,7 +22,11 @@ input[type=checkbox]{width:18px;height:18px;flex:none;accent-color:var(--mint);m
   border:1px solid var(--ap-line,var(--hair));border-radius:8px;padding:4px;min-width:0}
 .ap-member-option{display:grid;gap:2px;min-height:44px;padding:7px 9px;cursor:pointer;overflow-wrap:anywhere;border-radius:5px}
 .ap-member-option span{font-size:12px;color:var(--muted)}
-.ap-member-option:hover,.ap-member-option[aria-selected="true"]{background:#21382f;color:var(--mint)}
+/* Enter accepts the keyboard choice, even when the pointer is over another name. */
+.ap-member-option:hover,:is(#mentions,.mention-menu) button:hover{background:#21382f}
+.ap-member-option[aria-selected=true],:is(#mentions,.mention-menu) button[aria-selected=true]{
+ color:var(--mint);background:#304f43;box-shadow:inset var(--choice-edge,3px) 0 var(--mint)}
+[role=option]:dir(rtl){--choice-edge:-3px}
 .primary{background:var(--mint);font-weight:650;color:#0e241c}
 .primary:hover:enabled{background:#c7fcda}
 .danger{color:#ffccac;border-color:#905d47;background:#462c20}
@@ -89,6 +93,7 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
  .task-filter button[aria-pressed=true],
  :is(#participant-home,.ap-panel) .ap-btn.ap-segment[aria-pressed=true],
  #knowledge-filters button[aria-pressed=true],
+ .ap-member-option[aria-selected=true]>*,
  :is(#mentions,.mention-menu) button[aria-selected=true],
  .shelf-tabs .shelf-tab[aria-selected=true]{text-decoration:underline 2px ButtonText;text-underline-offset:.2em}
  /* The draft fields suppress their own outline; system colors remove the
@@ -612,7 +617,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #receipt:empty,#reply-hold:empty{display:none}
 #emoji-tray{position:absolute;bottom:calc(100% + 8px);right:0;background:#1a3129;box-shadow:0 4px 22px #0813109c;
  width:min(100%,416px);padding:7px;border:1px solid #436556;display:grid;grid-template-columns:repeat(8,1fr);border-radius:18px;z-index:2;
- font-size:20px;line-height:1.3;--emoji-row:max(52px,1lh)}
+ font-size:20px;line-height:1.3;--emoji-row:max(56px,1lh + 4px)}
 #emoji-tray button{padding:0;border:0;background:none;font:inherit;min-height:var(--emoji-row);outline-offset:-2px}
 @container conversation (width < 420px){
  #emoji-tray{width:min(100%,248px);grid-template-columns:repeat(4,1fr)}
@@ -620,9 +625,8 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #emoji-tray button:hover{background:#375548}
 :is(#mentions,.mention-menu){--mention-edge:5px;--mention-row-pad:9px;position:absolute;bottom:calc(100% + 6px);left:0;width:min(100%,320px);max-height:min(200px,28dvh,var(--mention-clip,100dvh));
  overflow:auto;padding:var(--mention-edge);background:#182e26;border:1px solid #436556;border-radius:16px;box-shadow:0 5px 22px #0813109c;z-index:3}
-:is(#mentions,.mention-menu) button{background:transparent;display:block;width:100%;padding:var(--mention-row-pad) 12px;text-align:left;border:none;border-radius:11px;outline-offset:-2px}
+:is(#mentions,.mention-menu) button{background:transparent;display:block;width:100%;padding:var(--mention-row-pad) 12px;text-align:start;border:none;border-radius:11px;outline-offset:-2px;transition:none}
 @media(any-pointer:coarse){:is(#mentions,.mention-menu) button{min-height:44px}}
-:is(#mentions,.mention-menu) button:is(:hover,[aria-selected=true]){color:#a6f4d3;background:#304f43}
 .membership{color:var(--muted);font-size:12px;text-align:center;margin:10px auto;max-width:90%;line-height:1.45}
 .quote{display:flex;align-items:center;justify-content:space-between;gap:10px;border:none;
  background:#0c171754;text-align:left;border-radius:10px;padding:6px 9px;margin:2px 0 8px;max-width:100%}
@@ -1366,7 +1370,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail:not(.view-only) .chat-head #profile-toggle{display:grid;grid-row:1/3;grid-template-rows:subgrid;
   grid-template-columns:minmax(0,max-content) auto;justify-content:start;row-gap:0;
   min-height:44px;line-height:1.15;outline-offset:0;border-radius:6px}
- #detail:not(.view-only) .chat-head #sector{grid-area:2/1;line-height:1.4;pointer-events:none}
+ #detail:not(.view-only) .chat-head #sector{grid-area:2/1;line-height:1.45;pointer-events:none}
 }
 @container chat (max-width:450px) and (height > 360px){
  /* Keep the back path and conversation together. Let the tools use their own row. */
@@ -1529,6 +1533,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail .chat-head,#detail .chat-head:has(#rail-toggle:not([hidden])){padding-block:4px}
  #detail #chat{gap:3px;padding-block-end:max(6px,env(safe-area-inset-bottom));overflow-y:auto}
  #detail #messages{min-height:0;padding-block:2px}
+ /* Preserve the same two lines when a failed preview becomes a warning. */
+ #detail #chat:has(#emoji-tray:not([hidden])) #messages{min-height:clamp(58px,calc(2lh + 4px),75px)}
  /* When history or a staged reply or file shares the pane, let the chat
     scroll before the transcript clips the status or a focused action. */
  #detail #chat:has(:is(#pages,#quote,#attachments):not([hidden])) #messages{min-height:min(75px,calc(2lh + 4px))}
@@ -1553,10 +1559,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  /* A full emoji line and its keyboard outline share the same scroll row. */
  #detail #emoji-tray{bottom:calc(100% + 4px);max-height:calc(var(--emoji-row) + 2px);padding-block:0;overflow:auto;scroll-snap-type:y mandatory}
  #detail #emoji-tray button{scroll-snap-align:start}
- /* Measure the space below the header. Keep the single row with staged
-    files so their previews stay sized against the full chat window. */
- #detail #chat:has(#attachments[hidden]):has(#emoji-tray:not([hidden])){container-type:size}
- @container conversation (height >= 160px){
+ /* An attachment or status takes up room that a second row would need. */
+ #detail #chat:has(#attachments[hidden]):has(#emoji-tray:not([hidden])):has(#receipt:empty):has(#draft-size[hidden]){container-type:size}
+ @container conversation (height >= 172px){
   #detail #emoji-tray{max-height:calc(2 * var(--emoji-row) + 2px)}
  }
  /* Keep each thread log readable and let the whole short pane reach its
@@ -1608,7 +1613,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 @container chat (max-height:540px) and (max-width:500px){
  /* A picker can use the stacked profile's space. Keep the conversation
     name and draft visible and restore the profile when the picker closes. */
- #detail[data-side=profile]:has(#mentions:not([hidden]),#emoji-tray:not([hidden])) #chat-side{display:none}
+ #detail[data-side=profile]:has(#send:not([hidden]) :is(#mentions,#emoji-tray):not([hidden])) #chat-side{display:none}
  /* Keep an enlarged two-line restore or check action in view. */
  #detail:not(.view-only)[data-side=profile] #chat-side:has(#group-status:not([hidden])){flex-basis:min(160px,46cqh);max-height:62%}
  /* Let the transcript shrink before Earlier and Send have to scroll. */

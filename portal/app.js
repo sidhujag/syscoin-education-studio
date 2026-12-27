@@ -1700,6 +1700,8 @@ function refreshRestore(){
 }
 function setChannelPost(allowed){
   $("post").disabled=busy||!allowed;
+  // A hidden composer keeps its draft, never an open choice from the old page.
+  if($("send").hidden)chat.closePickers();
   // A later read can reopen the composer, but only an explicit send may
   // resume uploads. Keep the request intact for any receipt already due.
   if(!allowed&&pendingPost)pendingPost.interrupted=true;
@@ -2694,6 +2696,7 @@ function setFormer(value){
   $("draft").readOnly=value;
   $("post").disabled=busy||value;
   if(value){
+    chat.closePickers();
     guidance.reset();inspection.reset();portraits.show(null);
     clearSchedule();
     drawMeet();

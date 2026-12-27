@@ -24,7 +24,7 @@ Use [Impeccable](https://github.com/pbakaus/impeccable)'s critique/audit distinc
 
 ## Reproduce Team and Chats
 
-Use a clean copy of the candidate and a fresh evidence directory. Install the cloud and tools dependencies, Node with `playwright-core` and matching Chromium. Set `STUDIO_TEST_PG_URL` to a disposable PostgreSQL 19 instance on loopback as in [the PostgreSQL guide](agent-postgres.md). Record the actual server version with the results. Keep test output outside the checkout.
+Use a clean copy of the candidate and a fresh evidence directory. Install the cloud and tools dependencies, Node with `playwright-core` and matching Chromium. Set `STUDIO_TEST_PG_URL` to a disposable PostgreSQL 19 instance on loopback. Give the test role permission to create schemas. The [native workspace fixture](../tests/native_pg_fixture.py) uses the [loopback test pool](../tests/pg_fixture.py) to create and drop an isolated schema. Record the actual server version with the results. Keep test output outside the checkout.
 
 ```sh
 evidence=$(mktemp -d)
@@ -36,8 +36,8 @@ chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner h
 compact='Actual enlarged short chat|Open mention placement|Offscreen mention anchor|Mention placement|Compact mention ·|Compact Chats shortcuts|Meet video keyboard ·'
 STUDIO_TEST_SHOTS="$evidence/portal" node --test \
   --test-name-pattern="^($board|$links|$media|$chat|$compact)" tests/cloud_portal.cjs
-node --test --test-name-pattern='^(Sidebar Close ·|Owner chat · agent card chart|Passive plot contrast)' \
-  tests/sidebar_close_static.cjs tests/apps_forms.cjs tests/plot_forced_colors_static.cjs
+node --test --test-name-pattern='^(Sidebar Close ·|Owner chat · agent card chart|Passive plot contrast|Native member references · keyboard choice)' \
+  tests/sidebar_close_static.cjs tests/apps_forms.cjs tests/plot_forced_colors_static.cjs tests/apps_native_panel.cjs
 python -m unittest -v tests.test_team_board tests.test_team_board_api tests.test_team_board_index tests.test_team_board_scale
 python -m unittest -v tests.test_worklog tests.test_worklog_headline_order tests.test_worklog_pages tests.test_people_worklog
 python -m unittest -v tests.test_cloud_discussions tests.test_cloud_portal_stream tests.test_chat_corrections
@@ -61,7 +61,15 @@ Follow a task to a reply near the end of a long thread. Let the first read fail.
 
 At 320 px, highlight the last of eight mention matches in both the channel and a thread. Reduce the window height while editing. Enter and Tab may accept only a visible choice. Check each touch target, then return from a linked reply using the thread’s **×** and **Back to task**. Repeat with enlarged text and a long assignment title in Profile.
 
+Leave the pointer over one name and use the arrow keys to select another. Verify that you can tell which name Enter will insert. Repeat in a thread and in an App’s member picker with normal colors and both forced color schemes. Selecting someone should leave the message or form unsent.
+
 With channel details open, double the type size and use two-line names with the same prefix. Check the full selected name and keyboard focus in both forced color schemes. Try heights of 180, 240, 281 and 361 pixels. Escape or selecting a name should restore the details. With an image staged, tap Emoji and check the first row before moving focus. Tab through every row. Shrink to 320 × 180 while a lower row has focus. Check that both the selected emoji and Send stay visible. Inserting one emoji should leave the photo and draft in place.
+
+At 320 × 205, open Emoji with a photo staged and focus a choice. Double the type size while the picker is open. Check the whole choice, draft and Send button. At 320 × 180, let a preview fail while that choice has focus. Check again after the warning settles. Repeat by tapping Emoji with part of the caption selected. Inserting an emoji should replace only the selection.
+
+With Profile open in a direct chat and text doubled, tab to the last emoji and shrink from 320 × 240 to 320 × 180. Check the choice and Send after the resize settles. Then at 320 × 220 with a photo staged, scroll up to read the conversation and shrink the height by 40 pixels. Try with focus on Emoji and again after moving back to the Profile button. The reader should stay put in both cases.
+
+At 320 × 240, open Profile, attach a photo and select part of the caption backwards. Open Emoji and refuse the next channel read with 404 or 409. Profile’s × should be usable immediately. Let the next read succeed, then repeat with **Retry**. The photo, caption and selection should return for the same audience. The picker should stay closed. Repeat with a partial mention and its suggestions open. Check that neither recovery sent anything.
 
 Pause a photo upload after pressing Send. Refuse a channel refresh with 404 or 409. Recover both before and after the upload finishes. No further photo or message should go out until another explicit send. Check the caption, thumbnails and any new draft. Repeat with a refusal after the message request left the browser. A saved receipt clears the sent draft once. An unconfirmed request keeps the same message ID and media on retry.
 

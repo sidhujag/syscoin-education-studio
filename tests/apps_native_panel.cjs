@@ -1984,6 +1984,29 @@ test("Choices past the preview limit still identify their targets on touch",asyn
   await check(p,"limited-choices");
 });
 
+for(const [forcedColors,colorScheme] of [["none","dark"],["active","light"],["active","dark"]])
+test("Native member references · keyboard choice with parked pointer "+forcedColors+" "+colorScheme,async t=>{
+  const p=await mount(t,1180);await p.emulateMedia({forcedColors,colorScheme});
+  await p.evaluate(()=>{
+    fx.read.native=true;fx.read.inputSchema={type:"object",required:["recipient"],properties:{
+      recipient:{type:"string",title:"Recipient","x-studio-picker":"member"}}};fx.open();
+  });
+  await text(p,"Check availability").click();
+  const input=p.getByRole("combobox",{name:"Recipient"}),options=p.getByRole("listbox").getByRole("option");
+  await input.fill("Sam");assert.equal(await options.count(),2);
+  // Compare one member's actual pixels in all three states so different role labels cannot mask a missing marker.
+  const second=options.last(),paint=()=>second.screenshot({animations:"disabled"});
+  await second.hover();const hover=await paint();
+  await options.first().hover();await p.keyboard.press("ArrowDown");const idle=await paint();
+  await p.keyboard.press("ArrowDown");const selected=await paint();
+  assert.deepEqual(await options.evaluateAll(rows=>rows.map(r=>[r.matches(":hover"),r.ariaSelected])),[[true,"false"],[false,"true"]]);
+  assert.equal(await input.getAttribute("aria-activedescendant"),await second.getAttribute("id"));
+  await p.keyboard.press("Enter");assert.equal(await input.inputValue(),"member-003");
+  assert.equal(await p.locator(".ap-member-selected").innerText(),"Selected · Sam Rivera · Researcher · Developers");
+  assert.equal(await options.count(),0);assert.deepEqual(await calls(p,"call"),[]);
+  assert.ok(!selected.equals(hover)&&!selected.equals(idle),"Keyboard selection must differ from hover and idle");
+});
+
 for(const width of [320,1320])test("Native member references autocomplete to exact current IDs at "+width,async t=>{
   const p=await mount(t,width);
   await p.evaluate(()=>{

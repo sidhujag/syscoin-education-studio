@@ -36474,11 +36474,11 @@ test("Compact mention · partial scroll leaves a tappable name in "+(details?"de
   assert.equal(await input.inputValue(),"@North Avani ");assert.deepEqual(posts,[]);
 });
 
-async function compactMention(t,surface){
- const {p,enter,state,posts,reads}=await channelFixture(t,320);
+async function compactMention(t,surface,width=320){
+ const {p,enter,state,posts,reads}=await channelFixture(t,width);
  state.group.people=["North Ada","Northeast Aisha","Northeast Alec","Northeast Alessia","Northeast Amara","Northeast Ari","Northeast Arthur","Northeast Avani"]
   .map((name,i)=>({name,id:"human-"+String(i+1).repeat(32)}));
- await p.setViewportSize({width:320,height:680});await enter();
+ await p.setViewportSize({width,height:680});await enter();
  if(surface==="discussion"){await p.click("#messages .thread-summary");await p.waitForSelector('.discussion-list [data-message="12"]');}
  const input=p.locator(surface==="channel"?"#draft":"#discussion-draft"),menu=p.locator(surface==="channel"?"#mentions":"#discussion-mentions");
  await input.fill("@North");await menu.waitFor();await pauseAfterSetup(p);
@@ -36486,6 +36486,18 @@ async function compactMention(t,surface){
 }
 
 for(const surface of ["channel","discussion"]){
+ test("Compact mention · keyboard choice stays distinct under a stationary pointer in "+surface,async t=>{
+  const {input,menu,posts}=await compactMention(t,surface,1180);
+  const rows=menu.getByRole("option");
+  await rows.first().hover();await input.press("ArrowDown");
+  const [first,second]=await rows.evaluateAll(items=>items.slice(0,2).map(el=>({
+    hovered:el.matches(":hover"),selected:el.getAttribute("aria-selected"),marker:getComputedStyle(el).boxShadow
+  })));
+  assert.ok(first.hovered&&first.selected==="false"&&second.selected==="true");
+  assert.notEqual(first.marker,second.marker);
+  await input.press("Enter");assert.equal(await input.inputValue(),"@Northeast Aisha ");
+  assert.deepEqual(posts,[]);
+ });
  for(const [height,key] of [[340,"Enter"],[240,"Tab"]])test("Compact mention · last choice remains visible after shrink "+surface+" "+height,async t=>{
   const {p,posts,reads,input,menu}=await compactMention(t,surface),initial=reads.length;
   await input.press("ArrowUp");const last=menu.getByRole("option").last(),id=await last.getAttribute("id");
@@ -37427,11 +37439,7 @@ for(const width of [320,1180])test("Channel thread polling · a late reply from 
   assert.deepEqual(revisions,[2,3]);assert.deepEqual(posts,[]);
 });
 
-for(const [width,height,dm,photo,tabs] of [
-  [320,240,true,false],[320,180,true,true],[320,281,false,true],[320,361,false,true],[568,240,false,true],[320,541,true,true],
-  [320,540,true,true,1],[320,400,true,false,5],[500,400,false,false,8]
-])
-test("Chats profile · opening emoji keeps the first row and Send visible at "+width+"×"+height,async t=>{
+async function emojiProfile(t,width,height,dm,photo){
   const {p,start,channel,aster,user,posts,handlers}=await chatDesk(t,320); // keep touch enabled in landscape
   user.channel_previews=true;
   if(dm&&photo){
@@ -37443,10 +37451,20 @@ test("Chats profile · opening emoji keeps the first row and Send visible at "+w
   await p.waitForSelector("#messages article");await p.fill("#draft","Keep this draft ");
   await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
   if(photo){await pasteMedia(p);await p.waitForSelector("#attachments img[src]");}
-  await p.locator("#detail,#detail *").evaluateAll(nodes=>{
+  const enlarge=()=>p.locator("#detail,#detail *").evaluateAll(nodes=>{
     const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
     nodes.forEach((el,i)=>el.style.fontSize=2*sizes[i]+"px");
   });
+  return {p,posts,enlarge};
+}
+
+for(const [width,height,dm,photo,tabs] of [
+  [320,240,true,false],[320,180,true,true],[320,281,false,true],[320,361,false,true],[568,240,false,true],[320,541,true,true],
+  [320,540,true,true,1],[320,400,true,false,5],[500,400,false,false,8]
+])
+test("Chats profile · opening emoji keeps the first row and Send visible at "+width+"×"+height,async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,width,height,dm,photo);
+  await enlarge();
   await p.tap("#emoji");
   const first=p.locator("#emoji-tray button").first();
   for(const control of [first,p.locator("#post")])
@@ -37473,6 +37491,115 @@ test("Chats profile · opening emoji keeps the first row and Send visible at "+w
     await first.tap();assert.equal(await p.inputValue("#draft"),"Keep this draft 👍");
   }
   assert.equal(await p.isVisible("#attachments img[src]"),photo);
+  assert.ok(await p.isVisible("#side-close"));assert.deepEqual(posts,[]);
+});
+
+test("Chats profile · resizing an open emoji tray keeps the last choice and Send in view",async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,240,true,false);await enlarge();
+  const choices=p.locator("#emoji-tray button");
+  await p.locator("#emoji").press("Enter");
+  for(let i=await choices.count();i>0;i--)await p.keyboard.press("Tab");
+  await p.setViewportSize({width:320,height:180});
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.ok(await choices.last().evaluate(el=>el===document.activeElement));
+  for(const control of [choices.last(),p.locator("#draft"),p.locator("#post")])
+    assert.ok(await control.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  await p.keyboard.press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft 👋");
+  assert.deepEqual(posts,[]);
+});
+
+for(const [height,leave,scroll] of [[220,true,true],[240,true,true],[240,false,true],[220,false,false]])
+test("Chats profile · resizing an open emoji tray respects "+(leave?"Profile":"Emoji")+" with "+(scroll?"wheel":"no movement")+" at "+height,async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,height,false,true);await enlarge();
+  const draft=p.locator("#draft"),chat=p.locator("#chat");
+  await draft.evaluate(el=>el.setSelectionRange(2,6,"backward"));
+  await p.locator("#emoji").press("Enter");
+  if(leave)for(let i=0;i<20&&!await p.isVisible("#profile-toggle:focus");i++)await p.keyboard.press("Shift+Tab");
+  const focus=leave?"#profile-toggle":"#emoji";
+  assert.ok(await p.isVisible(focus+":focus"));
+  if(scroll){
+    const r=await chat.boundingBox();await p.mouse.move(r.x+3,r.y+r.height/2);
+    const start=await chat.evaluate(el=>el.scrollTop);
+    for(const amount of start?[-100,100,-100]:[100,-100]){
+      await p.mouse.wheel(0,amount);
+      await p.waitForFunction(down=>{
+        const el=document.querySelector("#chat"),end=el.scrollHeight-el.clientHeight;
+        return end>0&&(down?el.scrollTop>=end-1:el.scrollTop===0);
+      },amount>0);
+    }
+  }
+  await p.setViewportSize({width:320,height:height-40});
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  if(scroll)assert.equal(await chat.evaluate(el=>el.scrollTop),0);
+  for(const selector of [scroll?"#messages":"#post","#emoji-tray",...(leave?[focus]:[])])
+    assert.ok(await p.locator(selector).evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full),selector);
+  assert.ok(await p.isVisible(focus+":focus"));
+  assert.deepEqual(await draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),["Keep this draft ",2,6,"backward"]);
+  assert.deepEqual(posts,[]);
+});
+
+for(const broken of [false,true])test("Chats profile · text enlargement inside Emoji with "+(broken?"a preview error":"a staged picture"),async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,205,false,!broken);
+  if(broken){
+    await p.setInputFiles("#files",{name:"invalid.png",mimeType:"image/png",buffer:Buffer.from("invalid")});
+    await p.waitForFunction(()=>document.querySelector("#receipt").textContent.includes("preview"));
+  }
+  await p.locator("#emoji").press("Enter");await p.keyboard.press("Tab");await enlarge();
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const pick=p.locator("#emoji-tray button").first();
+  assert.ok(await pick.evaluate(el=>el===document.activeElement));
+  for(const control of [pick,p.locator("#draft"),p.locator("#post")])
+    assert.ok(await control.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  // A box flush with the bottom can lose the last tap even when it fits.
+  assert.ok(await p.locator("#post").evaluate(el=>{
+    const {x,y,width,height}=el.getBoundingClientRect();
+    return width>=44&&height>=44&&Array.from({length:44},(_,i)=>y+i+.5)
+      .every(at=>el.contains(document.elementFromPoint(x+width/2,at)));
+  }));
+  await p.keyboard.press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft 👍");
+  assert.equal(await p.isVisible("#attachments img[src]"),!broken);assert.deepEqual(posts,[]);
+});
+
+for(const zoom of [true,false])test("Chats profile · tapping Emoji before "+(zoom?"text enlargement":"a height change"),async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,zoom?205:220,false,true);
+  const draft=p.locator("#draft"),first=p.locator("#emoji-tray button").first();
+  await draft.evaluate(el=>el.setSelectionRange(5,9,"backward"));
+  if(!zoom)await enlarge();
+  await p.tap("#emoji");
+  assert.ok(await p.isVisible("#emoji:focus"));
+  if(zoom)await enlarge();else await p.setViewportSize({width:320,height:180});
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  for(const control of [first,draft,p.locator("#post")])
+    assert.ok(await control.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  await first.tap();
+  assert.equal(await draft.inputValue(),"Keep 👍 draft ");
+  assert.ok(await p.isVisible("#attachments img[src]"));assert.deepEqual(posts,[]);
+});
+
+test("Chats profile · a late preview error keeps the active emoji and Send in view",async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,180,false,false);
+  // Let the real decoder see the invalid file only after the second row has focus.
+  await p.evaluate(()=>{
+    const proto=HTMLImageElement.prototype,src=Object.getOwnPropertyDescriptor(proto,"src");
+    Object.defineProperty(proto,"src",{...src,set(url){
+      if(!this.onload||!url.startsWith("blob:"))return src.set.call(this,url);
+      Object.defineProperty(proto,"src",src);
+      window.releasePreview=()=>src.set.call(this,url);
+    }});
+  });
+  await p.setInputFiles("#files",{name:"late.png",mimeType:"image/png",buffer:Buffer.from("invalid")});
+  await p.waitForSelector("#attachments img:not([src])",{state:"attached"});await enlarge();
+  await p.locator("#emoji").press("Enter");
+  for(let i=0;i<5;i++)await p.keyboard.press("Tab");
+  const pick=p.locator("#emoji-tray button").nth(4);
+  assert.ok(await pick.evaluate(el=>el===document.activeElement));
+  await p.evaluate(()=>window.releasePreview());
+  await p.waitForFunction(()=>document.querySelector("#receipt").textContent.includes("preview")&&document.querySelector("#attachments").hidden);
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.ok(await pick.evaluate(el=>el===document.activeElement));
+  for(const control of [pick,p.locator("#draft"),p.locator("#post")])
+    assert.ok(await control.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  await p.keyboard.press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft 🔥");
   assert.ok(await p.isVisible("#side-close"));assert.deepEqual(posts,[]);
 });
 
@@ -37754,6 +37881,48 @@ test("Team visibility · enlarged account, task and both clocks are readable at 
     return errors;
   },{email:user.email,role:user.role});
   assert.deepEqual(failures,[]);
+});
+
+for(const status of [404,409])for(const automatic of [true,false])for(const emoji of [true,false])
+test("Channel history · "+status+" closes "+(emoji?"Emoji":"mentions")+" before "+(automatic?"passive recovery":"Retry"),async t=>{
+  const {p,user,handlers,posts,enter}=await channelFixture(t,320);
+  user.channel_previews=true;await p.setViewportSize({width:320,height:240});await enter();
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  await pasteMedia(p);await p.waitForSelector("#attachments img[src]");
+  const draft=p.locator("#draft"),photo=p.locator("#attachments img"),src=await photo.getAttribute("src");
+  await draft.fill(emoji?"Keep the photo":"Hello @Sa");
+  if(emoji){
+    await draft.evaluate(el=>el.setSelectionRange(2,5,"backward"));
+    await p.locator("#emoji").press("Enter");await p.keyboard.press("Tab");
+    assert.ok(await p.isVisible("#emoji-tray button:focus"));
+  }else await p.waitForSelector("#mentions [role=option]");
+  assert.ok(await p.isHidden("#side-close"));
+  const selection=()=>draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]);
+  const saved=await selection(),read=handlers.conversation;
+  let refused=false;
+  handlers.conversation=(...args)=>{
+    if(refused)return read(...args);
+    refused=true;return {status,error:"Channel unavailable"};
+  };
+  const check=async()=>{
+    assert.equal(await p.getAttribute("#emoji","aria-expanded"),"false");
+    assert.ok(await p.evaluate(()=>document.querySelector("#emoji-tray").hidden&&document.querySelector("#mentions").hidden));
+    assert.equal(await draft.getAttribute("aria-activedescendant"),null);
+    assert.ok(await p.locator("#side-close").evaluate(async el=>{
+      const r=el.getBoundingClientRect();
+      return r.width>=44&&r.height>=44&&(await import("/ui.js")).elementPlacement(el)?.full&&
+        el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }));
+    assert.deepEqual(await selection(),saved);assert.equal(await photo.getAttribute("src"),src);
+    assert.deepEqual(posts,[]);
+  };
+  await pauseAfterSetup(p);await p.clock.fastForward(8100);await p.waitForSelector("#messages .read-retry");
+  assert.ok(await p.isHidden("#send"));await check();
+  if(automatic)await p.clock.fastForward(8100);
+  else await p.click("#messages .read-retry button");
+  await p.waitForSelector("#post:enabled");await p.waitForSelector("#messages .thread-summary");await check();
+  await p.tap("#side-close");await p.waitForSelector("#chat-side",{state:"hidden"});
+  assert.deepEqual(await selection(),saved);assert.deepEqual(posts,[]);
 });
 
 for(const [status,early] of [[404,false],[409,false],[409,true]])

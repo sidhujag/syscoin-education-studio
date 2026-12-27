@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, button, answerWithSources, memberRole, memberIdentity, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, pathIcon } from "./ui.js";
+import { $, node, text, button, answerWithSources, memberRole, memberIdentity, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -674,13 +674,14 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     // next notification. Recheck changed prompts once with current metrics.
     if(input.placeholder!==priorPrompt)scheduleFit();
   }
-  // Shortening a wrapped placeholder can resize the observed field itself.
-  // Measure the current conversation after this resize delivery has finished.
+  // Shortening a placeholder can resize the field. Measure the picker in
+  // the same frame, after the browser settles its own scroll on resize.
   let fitFrame;
   function scheduleFit(){
-    if(fitFrame===undefined)fitFrame=requestAnimationFrame(()=>{fitFrame=undefined;fitDraft();});
+    if(fitFrame===undefined)fitFrame=requestAnimationFrame(()=>{fitFrame=undefined;fitDraft();fitEmoji();});
   }
-  new ResizeObserver(scheduleFit).observe(input);
+  const pane=$("chat"),space=new ResizeObserver(scheduleFit);
+  for(const el of [input,pane,$("receipt"),$("draft-size")])space.observe(el);
   input.addEventListener("focus",fitDraft);
   function resize(){
     const size=messageSize(input.value);
@@ -692,17 +693,40 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     showQuestion();
     fitDraft();
   }
+  let emojiReader;
+  function pickerFocus(){
+    const el=document.activeElement;
+    return el===$("emoji")||tray.contains(el)?el:null;
+  }
   function emojis(show){
+    emojiReader?.close();emojiReader=null;
     tray.hidden=!show;
     $("emoji").setAttribute("aria-expanded",String(show));
-    if(show)revealEmoji();
+    if(!show)return;
+    // A touch in WebKit can leave focus on the dialog. Keep the launcher
+    // as the starting point for Tab and for a resize while picking.
+    $("emoji").focus({preventScroll:true});
+    revealEmoji();
+    emojiReader=watchReaderScroll({events:pane,focused:pickerFocus,
+      position:()=>pane.scrollTop,limit:()=>Math.max(0,pane.scrollHeight-pane.clientHeight)});
   }
-  new ResizeObserver(revealEmoji).observe($("chat"));
+  // An open tray can outlive its focus. Resizing shouldn't scroll the
+  // reader back to Send after they moved away or scrolled the chat.
+  function fitEmoji(){
+    const reader=emojiReader,choice=pickerFocus();
+    if(!reader||!choice||reader.focused())return;
+    const before=pane.scrollTop;
+    revealEmoji();
+    // On rotation the browser can restore the old scroll after layout.
+    // Recheck once, only if it went back and the same choice still owns focus.
+    if(pane.scrollTop!==before)requestAnimationFrame(()=>{
+      if(emojiReader===reader&&pickerFocus()===choice&&pane.scrollTop===before&&!reader.focused())revealEmoji();
+    });
+  }
   function revealEmoji(){
-    if(tray.hidden)return;
     // The chat can scroll with a photo staged. Rotation can also reflow
     // the focused choice onto a different row inside the tray.
-    const controls=[$("post"),tray];
+    const controls=[$("send"),$("post"),tray];
     if(tray.contains(document.activeElement))controls.push(document.activeElement);
     for(const control of controls){
       if(!elementPlacement(control)?.full)control.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
@@ -806,13 +830,16 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     $("manage-group").hidden=true;
     fitDraft();
   }
+  function closePickers(){
+    dismiss();emojis(false);
+  }
   function reset(){
     sending=null;unsent.clear();cited.clear();
     offered=used=0;question.textContent="";question.hidden=true;
-    members=[];people.clear();humanPortraits.clear();dismiss();
+    members=[];people.clear();humanPortraits.clear();closePickers();
     edits.reset();
     active=speaking=target=null;signature="";draftVisit=undefined;
-    viewer.reset();media.reset();emojis(false);
+    viewer.reset();media.reset();
     $("quote").hidden=true;$("quote").replaceChildren();
     $("person-more").hidden=true;$("manage-group").hidden=true;
     measured=restoreScroll=tabEntry=null;
@@ -1246,6 +1273,6 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     $("sector").classList.toggle("independent",!!p?.independent);
     $("sector").classList.toggle("live",!!phase);
   }
-  return {reset,begin,channelIdentity,draw,renderPost,validTags,capture,addCitation,hasDraft,plainDraft,restorePlain,resize,presence,page,showDelivery,previews,previewPost,focusComposer,
+  return {reset,begin,channelIdentity,draw,renderPost,validTags,capture,addCitation,hasDraft,plainDraft,restorePlain,resize,presence,page,showDelivery,previews,previewPost,focusComposer,closePickers,
           speaker:id=>{speaking=id;}};
 }

@@ -273,14 +273,15 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       bar.append(h);el.append(bar);
       const queue=overview.lanes.find(g=>g.id==="ready");
       if(key==="attention"&&stacked.matches&&queue.count){
-        const jump=action(queue.count+" ready",()=>{
+        const label=queue.count+(queue.count===1?" ready task":" ready tasks");
+        const jump=action(label,()=>{
           const first=columns.querySelector('[data-lane="ready"] .team-card');
           if(!first)return;
           first.focus({preventScroll:true});
           first.closest(".team-lane").scrollIntoView({block:"start",behavior:"instant"});
         },"quiet ready-jump");
         jump.append(pathIcon("M12 4v15m-6-6 6 6 6-6"));
-        jump.ariaLabel="Jump to "+queue.count+" ready "+(queue.count===1?"task":"tasks");
+        jump.ariaLabel="Jump to "+label;
         jump.dataset.boardAction="jump-ready";
         bar.append(jump);
       }

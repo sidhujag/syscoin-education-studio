@@ -172,10 +172,52 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     // the native chooser the same return target as keyboard activation.
     plus.focus({preventScroll:true});
     menu.showModal();position();
-    view.motion=watchReaderScroll({events:menu,
-      focused:()=>list.contains(document.activeElement)?document.activeElement:null,
+    const result=()=>list.contains(document.activeElement)?document.activeElement:null;
+    const nested=()=>list.scrollHeight>list.clientHeight;
+    const inView=({rect,clip})=>rect.top+rect.height/2>=clip.top&&rect.top+rect.height/2<=clip.bottom;
+    let away;
+    // Browsing with the wheel leaves keyboard focus behind. Show a hidden
+    // selection on the first press, then require a new press to open it.
+    list.onkeydown=list.onkeyup=e=>{
+      if(e.key!==" "&&(e.key!=="Enter"||e.type==="keyup"))return;
+      const row=result();
+      if(!row?.matches(".apps-result")||e.target!==row)return;
+      if(e.repeat){e.preventDefault();return;}
+      const place=elementPlacement(row);
+      if(place&&inView(place))return;
+      e.preventDefault();
+      away=null;view.motion.reset();
+      row.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+    };
+    view.motion=watchReaderScroll({events:menu,focused:result,
       position:()=>menu.scrollTop+list.scrollTop,
-      limit:()=>menu.scrollHeight-menu.clientHeight+list.scrollHeight-list.clientHeight});
+      limit:()=>menu.scrollHeight-menu.clientHeight+list.scrollHeight-list.clientHeight,
+      sampled:()=>{
+        // A small wheel movement can leave the selection in plain view.
+        // Only follow a different row once the reader has moved away.
+        const row=result(),place=elementPlacement(row);
+        // A browser may report its own scroll clamp before resize.
+        if(!place||away?.row===row&&away.nested!==nested())return;
+        if(inView(place)){away=null;return;}
+        const {rect,clip}=place;
+        const bounds=list.getBoundingClientRect();
+        const top=Math.max(clip.top,bounds.top),bottom=Math.min(clip.bottom,bounds.bottom);
+        const mark=menu.scrollTop+list.scrollTop&&top<bottom&&
+          document.elementFromPoint(rect.left+rect.width/2,(top+bottom)/2)?.closest("button");
+        away={row,nested:nested(),mark:mark&&list.contains(mark)?mark:null};
+      }});
+    view.keepReading=field=>{
+      const prior=away;
+      if(prior?.row!==field||view.motion.focused()!==field)return false;
+      // Switching between nested results and one scroll surface loses
+      // the old offset. Keep the app being read without moving focus.
+      if(prior.nested!==nested()){
+        prior.nested=nested();
+        if(prior.mark?.isConnected&&!elementPlacement(prior.mark)?.visible)
+          prior.mark.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      }
+      return true;
+    };
     let reading;
     view.pendingStatus=field=>reading?.status===field;
     const stopReading=view.stopReading=()=>{reading?.reader.close();reading=null;};
@@ -298,9 +340,9 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     // Its reader, not this generic resize reveal, decides whether to scroll.
     if(menu.open&&field!==menu&&menu.contains(field)&&field.getClientRects().length&&!picker.pendingStatus?.(field)){
       if(field.matches(".apps-found button")){
-        if(picker.motion?.focused())return;
+        if(picker.keepReading?.(field))return;
         const reveal=()=>{
-          if(field===document.activeElement&&picker&&!picker.motion?.focused()&&!elementPlacement(field)?.full)
+          if(field===document.activeElement&&picker&&!picker.keepReading?.(field)&&!elementPlacement(field)?.full)
             field.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
         };
         reveal();

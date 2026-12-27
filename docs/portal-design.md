@@ -36,7 +36,7 @@ chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner h
 compact='Actual enlarged short chat|Open mention placement|Offscreen mention anchor|Mention placement|Compact mention ·|Compact Chats shortcuts|Meet video keyboard ·'
 STUDIO_TEST_SHOTS="$evidence/portal" node --test \
   --test-name-pattern="^($board|$links|$media|$chat|$compact)" tests/cloud_portal.cjs
-node --test --test-name-pattern='^(Attachment keyboard ·|Sidebar Close ·|Owner chat · agent card chart|Passive plot contrast|Native member references · keyboard choice)' \
+node --test --test-name-pattern='^(Attachment keyboard ·|Apps chooser ·|Sidebar Close ·|Owner chat · agent card chart|Passive plot contrast|Native member references · keyboard choice)' \
   tests/apps_shell.cjs tests/sidebar_close_static.cjs tests/apps_forms.cjs tests/plot_forced_colors_static.cjs tests/apps_native_panel.cjs
 python -m unittest -v tests.test_team_board tests.test_team_board_api tests.test_team_board_index tests.test_team_board_scale
 python -m unittest -v tests.test_worklog tests.test_worklog_headline_order tests.test_worklog_pages tests.test_people_worklog
@@ -48,6 +48,8 @@ STUDIO_TEST_TEAM_BOARD=1 STUDIO_TEAM_BOARD_EVIDENCE="$evidence/flow" \
 Inspect the screenshots before reading the fixture. Identify the question that needs the owner, who is blocked, what would unblock them and which work can start. Follow a task to the exact discussion and back using just the keyboard. Check that an unrelated private conversation stays unread. Compare a paused read, a failed read followed by Retry and a removed permission. Only the first two can restore the same private data.
 
 Compare a team with three working members sharing two tasks. Count people from the portraits and member summary, and tasks from the stage headings. The owner's question sits above the task counts. Check the first working owners at 320 × 640 and the decision and blocker together at 568 × 300. On desktop, use two-digit counts and check that the top cards line up even if one heading wraps.
+
+On the phone, **2 ready tasks** should identify what the number counts. Test the full height of the shortcut between the decision and the first task. Try a single task, two digits and doubled text. Selecting the shortcut should focus the first ready task.
 
 Keep the original observations separate from the current assertions. In particular, the original route opened a private chat on task selection. The updated check requires a task reader and a separate, deliberate trip to the conversation. At a linked older message the composer stays blank and a saved draft is indicated. Back to latest restores it after access is confirmed. An audience change requires a new review.
 
@@ -85,9 +87,15 @@ Repeat with Apps enabled and disabled. Choose a photo using **+**, remove it wit
 
 Open **+** over a draft with a photo at 320 × 240. Shrink to 180 px tall and use Escape. Repeat by tapping outside the menu, cancelling the file chooser and opening and closing an app. The complete **+** button should have focus. Tab should take you to the unchanged caption. Repeat at double text size. With one healthy photo and one failed preview, check the caption width. Pick an emoji while the failed file is still present. The message and removal button should stay visible.
 
+In **Find an app**, focus the third result at 385 × 571. Scroll a few pixels while the row is still visible, then shrink to 320 × 180. Confirm the same result is visible before pressing Enter. Check that the panel names that app. Also scroll far enough to read another result and rotate in both directions. Keep that reading position. Tab should move to the next result. Enter or Space on an offscreen selection should first reveal it. Only a fresh press should open it.
+
+At 568 × 180 with Profile open, double the text size. Attach a good image and a damaged image, then try an unsupported document. Open Emoji and Tab to the fifth choice. Check the damaged file warning, Remove, caption and Send before and after inserting the emoji. The document should stay out of the draft and the damaged image should still require explicit removal.
+
 Stage three real photos with Profile open at 320 × 180 and 320 × 240. Double the text size after decoding. The audience label should give way to a centered icon before the words clip. Check the accessible name and the explanation in both directions. Keep that explanation open while the last photo fails or a history read returns 404 or 409. Focus should go to the failed file's removal control or **Retry**. If recovery already moved focus, it should stay there.
 
 With a channel and a thread side by side, keep a draft in each and a photo in the channel. Open **Preview access**, then refuse the channel read. Rotate to 320 × 180 before the refusal, then repeat and rotate after the empty thread's **Check latest** has focus. Verify the whole button is visible and press Enter. The two drafts and the original photo should be there after recovery, including if you cancel closing the thread.
+
+Repeat on a healthy connection. Close the explanation with Escape or Enter and immediately press Tab. The first thread action should receive focus and stay visible when rotation finishes. From a task link, close the thread and open Profile. At 320 × 180, double the text, stage a photo and dismiss **Preview access**. Check all 44 pixels of Send again after a full refresh, in both text directions.
 
 Open a linked post, close its thread and type in the channel above older history. Shrink the window with the keyboard open. Before pressing another key, check that the draft, selection and entire send control are in reach. Repeat with a photo and after the next refresh. A deliberate scroll into history should stay put until the next edit. On a touch screen, sample the full 44 px through the center of Attach, Emoji and Send on both axes. A tap along the right edge of Emoji should only open the picker.
 
@@ -116,6 +124,8 @@ Try **Archive channel** with two rooms of the same name. Check the room identifi
 Repeat after a dropped restore response. Check from **Channel details** and press Enter twice. Focus should stay visible, with **Close details** next in the tab order. If the operation never committed and the workspace changed, the exact retry should be refused. Check for a fresh read before another explicit restore. Repeat with the first request committed and verify that the original receipt resolves it.
 
 With a dropped restore response, fail two consecutive channel reads. The last page and a single **Check latest** should stay available. Repeat with a channel refusal on the second read. Both histories and the main composer should disappear. Retry from the open panel and check that the draft returns with the same audience. Neither check should write anything.
+
+Hold the Restore response after it commits. Let a background poll see the restored channel, then drop the response. Reply must wait for a successful read that began after the request settled. Repeat with a refusal during the wait. Both histories should clear immediately. Recover with the same draft and a single Restore write.
 
 Let the roster fall one member behind an open channel. Drop the restore response, then refuse the next poll. Let only the roster catch up. Both histories must stay empty and posting must stay disabled until a fresh channel read succeeds. Compare a temporary outage, which keeps the readable page. Repeat the refusal during a reconnect, on an earlier page, while Restore is pending and with an unconfirmed reply. Check that only an explicit retry can repeat the original request with its exact receipt.
 

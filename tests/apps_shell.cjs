@@ -352,6 +352,44 @@ test("Apps chooser · the selected result stays usable after rotation"+(doubled?
   assert.equal(requests.find(d=>d.action==="tools").app,"row2");assert.deepEqual(writes,[]);
 });
 
+for(const [height,away,key] of [[571,false,"Enter"],[270,true,"Tab"],[571,true,"Enter"],[571,true,"Space"]])
+test("Apps chooser · rotate after scrolling "+(away?"away to read":"over the selected row")+" then "+key,async t=>{
+  const {p,dm,state,app,writes,requests}=await mount(t,{width:385,height});await dm();
+  const items=Array.from({length:10},(_,i)=>({...app,id:"task"+i,name:"Review "+i,provider:"Team"}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  await p.locator("#send .apps-add").tap();await p.locator(".apps-result").first().waitFor();
+  await p.locator(".apps-chooser input").press("ArrowDown");await p.keyboard.press("Tab");await p.keyboard.press("Tab");
+  const selected='.apps-result[data-app="task2"]:focus',menu=p.locator(".apps-chooser");
+  await p.waitForSelector(selected);
+  await p.waitForFunction(async s=>(await import("/ui.js")).elementPlacement(document.querySelector(s))?.full,selected);
+  await p.waitForTimeout(330);
+  const r=await p.locator(selected).boundingBox();
+  const offset=()=>menu.evaluate(e=>e.scrollTop+e.querySelector(".apps-found").scrollTop);
+  const before=await offset();await p.mouse.move(r.x+25,r.y+r.height/2);await p.mouse.wheel(0,away?900:4);
+  await p.waitForFunction(y=>{const m=document.querySelector(".apps-chooser");return m.scrollTop+m.querySelector(".apps-found").scrollTop>y;},before);
+  await p.waitForTimeout(200);
+  const hit=()=>p.locator(selected).evaluate(e=>{const b=e.getBoundingClientRect();return e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));});
+  assert.equal(await hit(),!away);
+  const visible=()=>menu.evaluate(e=>[...e.querySelectorAll(".apps-result")].filter(row=>{
+    const b=row.getBoundingClientRect();return row.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+  }).map(row=>row.dataset.app));
+  const reading=await visible();
+  await p.setViewportSize({width:320,height:180});await p.waitForTimeout(220);
+  assert.equal(await hit(),!away);
+  assert.ok((await visible()).some(id=>reading.includes(id)));
+  if(key==="Tab"){
+    await p.keyboard.press("Tab");
+    await p.waitForSelector('.apps-result[data-app="task3"]:focus');
+  }else if(away){
+    await p.keyboard.down(key);await p.keyboard.down(key);await p.keyboard.up(key);
+    assert.ok(await hit());assert.ok(!requests.some(d=>d.action==="tools"));
+  }
+  await p.waitForFunction(async()=>{const e=document.activeElement;return e.matches(".apps-result")&&(await import("/ui.js")).elementPlacement(e)?.full;});
+  await p.keyboard.press(key==="Tab"?"Enter":key);await p.waitForSelector(".apps-host .ap-form");
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),[key==="Tab"?"task3":"task2"]);
+  assert.deepEqual(writes,[]);
+});
+
 // Test real JSON on both sides of the browser boundary. Parsing either body
 // as a JS number in the harness would hide a request for the wrong build.
 for(const [first,second] of [["9007199254740992","9007199254740993"],

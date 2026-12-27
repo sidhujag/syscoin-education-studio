@@ -1751,14 +1751,19 @@ function channelNotice(group,state){
   if(state.check)return "Check failed.";
   return attempt.uncertain?"Still archived.":state.message;
 }
-function confirmRestore(room,seq,group){
+function acceptChannelRead(room,seq,group){
   const attempt=channelRestores.get(room);
-  if(!attempt||seq<=attempt.after||messageCursor)return;
+  if(!attempt||messageCursor)return true;
+  // A poll can see a commit while its acknowledgement is still in flight.
+  // Don't let that page enable Reply ahead of the confirming read. Refusals
+  // still retire both histories as soon as they arrive.
+  if(seq<=attempt.after)return false;
   if(!group){
     attempt.phase="offline";refreshRestore();
   }else if(group.status?.archived&&group.status.checkpoint===attempt.body.checkpoint&&group.revision===attempt.revision){
     attempt.phase="ready";
   }else channelRestores.delete(room);
+  return true;
 }
 function conversationLabel(group){
   const title=authoredDisplayName($("person").textContent);
@@ -2997,14 +3002,14 @@ async function readChat(user,signal){
       }
       shownSequence=seq;
       if(!thread)staleMember();
-      confirmRestore(room,seq,null);
+      acceptChannelRead(room,seq,null);
       chatUnavailable();
     }
     throw error;
   }
   if(!current()||!currentSession(auth,auth!==session)||!currentSession(session))return;
   shownSequence=seq;
-  confirmRestore(room,seq,list.group);
+  if(!acceptChannelRead(room,seq,list.group))return;
   clearTimeout(meetReadTimer);
   meetRead=!thread&&!messageCursor&&list.member===member&&list.meet?.state==="connected"?
     {member,reference:list.meet.reference,until}:null;

@@ -162,7 +162,9 @@
   .team-overview :is(nav button,#logout){padding-inline:8px}
   #board-lanes{display:flex;flex-direction:column;gap:16px;align-items:stretch}
   #board-lanes .team-lane{display:flex;flex-direction:column}
-  #team-board .ready-jump{display:flex;align-items:center;gap:4px;flex:none;color:var(--mint);padding:3px 4px;min-height:44px;margin:-8px 0 -2px;font-size:13px}
+  .lane-title:has(.ready-jump){flex-wrap:wrap;padding-bottom:4px}
+  .lane-title:has(.ready-jump) .lane-heading{padding-bottom:0}
+  #team-board .ready-jump{display:flex;align-items:center;gap:4px;max-width:100%;color:var(--mint);padding:3px 4px;min-height:44px;margin-inline-start:auto;font-size:13px}
   #team-board .ready-jump svg{width:14px;height:14px}
   #board-lanes .team-lane:has(.ready-jump):has(.empty-lane) .lane-title{flex:1}
   #board-lanes .team-lane:has(.ready-jump):has(.empty-lane) .lane-items{display:none}

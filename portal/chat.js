@@ -226,7 +226,7 @@ export function trackDraft(input,pane,send,review){
     }
     // Keep the edit, Send and an active file error together before making
     // room for thumbnails. A file chooser can return to + or to the draft.
-    if(field===input||field.closest(".composer-bar")){
+    if(field===input||field.closest(".composer-bar,#attachments")){
       include(send);
       include(input);
       include(section.querySelector(".file-rejection"));
@@ -246,6 +246,9 @@ export function trackDraft(input,pane,send,review){
   function fit(){
     frame=undefined;
     if(!focused())return stop();
+    // While an emoji is being chosen the tray owns this row. A long
+    // rejection below Send must not scroll the choices out of reach.
+    if(target.id==="emoji"&&target.ariaExpanded==="true")return;
     if(target===input){
       const w=input.clientWidth,h=input.clientHeight,size=getComputedStyle(input).fontSize;
       if((w!==width||h<height||size!==fontSize)&&!inner.focused())revealCaret(input);
@@ -868,6 +871,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(reveal)editor.reveal();else editor.stop();
   }
   $("emoji").onclick=()=>tray.hidden?emojis(true):closePicker($("emoji"));
+  tray.addEventListener("focusin",scheduleFit);
   for(const emoji of ["👍","❤️","😂","🙌","🔥","🎉","🚀","💯","👀","✅","🙏","👏","🤔","🙂","💡","👋"]){
     const pick=node("button","",emoji);
     pick.type="button";

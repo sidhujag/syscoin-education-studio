@@ -38434,6 +38434,78 @@ test("Chats profile · file errors remain readable after "+(rotate?"rotation":"t
   assert.equal(await p.getAttribute("#post","aria-disabled"),null);assert.deepEqual(posts,[]);
 });
 
+for(const dm of [false,true])
+test("Chats profile · picker keeps the failed photo and caption visible after a separate rejection in "+(dm?"a DM":"a channel"),async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,568,180,dm,true);
+  await enlarge();
+  await p.setInputFiles("#files",{name:"broken.png",mimeType:"image/png",buffer:Buffer.from("bad")});
+  await p.waitForSelector("#remove-failed");await p.focus("#draft");
+  await p.setInputFiles("#files",{name:"notes.pdf",mimeType:"application/pdf",buffer:Buffer.from("notes")});
+  await p.waitForSelector(".file-rejection");await p.clock.runFor(200);
+  await chatTargets(p,[".file-rejection","#remove-failed","#post"]);
+  await p.tap("#emoji");await p.clock.runFor(180);
+  await chatTargets(p,["#emoji-tray button:first-child","#file-warning","#remove-failed","#draft","#post"]);
+  for(let i=0;i<5;i++)await p.keyboard.press("Tab");
+  await p.clock.runFor(270);
+  await chatTargets(p,["#emoji-tray button:focus","#file-warning","#remove-failed","#draft","#post"]);
+  await p.keyboard.press("Enter");await p.clock.runFor(200);
+  await chatTargets(p,[".file-rejection","#remove-failed","#draft","#post"]);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft 🔥");
+  assert.equal(await p.getAttribute("#post","aria-disabled"),"true");
+  assert.equal(await p.locator(".thumb img[src]").count(),1);assert.deepEqual(posts,[]);
+});
+
+for(const [width,total] of [[320,1],[320,1000],[568,12]])
+test("Team Work · ready task shortcut at "+width+" for "+total,async t=>{
+  const {p,data,board,ready}=await boardDesk(t,width);
+  const group=data.lanes.find(l=>l.id==="ready");group.count=total;
+  if(total===1)group.items.splice(1);
+  await p.setViewportSize({width,height:width===320?640:300});await ready();
+  const jump=board.locator(".ready-jump");
+  assert.equal(await jump.textContent(),total+(total===1?" ready task":" ready tasks"));
+  for(const scale of [1,2]){
+    if(scale===2)await p.locator(".lane-title *").evaluateAll(els=>{
+      const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+      els.forEach((e,i)=>e.style.fontSize=2*sizes[i]+"px");
+    });
+    await jump.scrollIntoViewIfNeeded();
+    assert.ok(await jump.evaluate(el=>{
+      const r=el.getBoundingClientRect(),x=r.x+r.width/2;
+      const heading=el.closest(".lane-title").querySelector(".lane-heading").getBoundingClientRect();
+      return (r.left>=heading.right||r.top>=heading.bottom)&&document.documentElement.scrollWidth<=innerWidth&&
+        Array.from({length:44},(_,i)=>el.contains(document.elementFromPoint(x,r.top+i+.5))).every(Boolean);
+    }));
+  }
+  await jump.press("Enter");await board.locator('[data-lane="ready"] .team-card:focus').waitFor();
+});
+
+for(const dir of ["ltr","rtl"])
+test("Team tasks · Preview access leaves the linked caption and Send in reach at 320×180 "+dir,async t=>{
+  const {p,posts,close,back}=await linkedTaskThread(t,320,180,true);
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  await close.press("Enter");await p.waitForSelector("#side-discussion",{state:"hidden"});
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  await p.fill("#draft","Check this layout");
+  await p.locator("#detail,#detail *").evaluateAll(els=>{
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    els.forEach((el,i)=>{el.style.fontSize=2*sizes[i]+"px";el.style.fontFamily="monospace";});
+  });
+  await pasteMedia(p);await p.waitForSelector("#attachments img[src]");
+  await p.setInputFiles("#files",{name:"broken.png",mimeType:"image/png",buffer:Buffer.from("bad")});
+  await p.tap("#remove-failed");await p.waitForSelector("#failed-file",{state:"hidden"});
+  await p.tap("#preview-access");await p.tap("#preview-details button");
+  await p.waitForSelector("#preview-access:focus");
+  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))));
+  await chatTargets(p,["#preview-access","#draft","#post"]);
+  assert.ok(await p.locator("#post").evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return Array.from({length:44},(_,i)=>el.contains(document.elementFromPoint(r.x+r.width/2,r.y+i+.5))).every(Boolean);
+  }));
+  assert.equal(await p.inputValue("#draft"),"Check this layout");
+  assert.equal(await back.getAttribute("aria-label"),"Back to task");
+  assert.deepEqual(posts,[]);
+});
+
 test("Chats profile · file errors stay beside the caption with a pending reply and a character count",async t=>{
   const {p,posts,receipt}=await waitingChannel(t);
   await p.setViewportSize({width:320,height:180});
@@ -38787,8 +38859,8 @@ test("Channel history · "+status+" closes Preview access and focuses Retry with
   assert.deepEqual(posts,[]);
 });
 
-for(const [status,phone] of [[404,false],[409,false],[404,true],[409,true],[200,true]])
-test("Channel history · "+status+" during Preview access with an open thread "+(phone?"after rotation":"on desktop"),async t=>{
+for(const [status,phone,exit] of [[404,false],[409,false],[404,true],[409,true],[200,true],[200,true,"Escape"],[200,true,"Enter"]])
+test("Channel history · "+status+" during Preview access with an open thread "+(phone?"after rotation":"on desktop")+(exit?" then "+exit+" and Tab":""),async t=>{
   const {p,user,handlers,posts,enter}=await channelFixture(t,1180);
   user.channel_previews=true;await p.setViewportSize({width:1180,height:410});await enter();
   const draft=p.locator("#draft"),reply=p.locator("#discussion-draft");
@@ -38797,9 +38869,21 @@ test("Channel history · "+status+" during Preview access with an open thread "+
   await p.locator("#messages .thread-summary").press("Enter");
   await p.waitForSelector('.discussion-list [data-message="12"]');await reply.fill("Check the response");
   await p.locator("#preview-access").press("Enter");await p.waitForSelector("#preview-details");
-  if(phone)await p.setViewportSize({width:320,height:240});
+  if(exit)await p.evaluate(()=>{
+    document.addEventListener("keydown",e=>{
+      if(e.key==="Tab")window.tabFromThread=e.target.matches(".discussion-list");
+    },true);
+  });
+  if(phone)await p.setViewportSize({width:320,height:exit?205:240});
   if(status===200){
-    await p.keyboard.press("Escape");await p.waitForSelector(".discussion-list:focus");
+    if(exit){
+      await p.keyboard.press(exit);await p.keyboard.press("Tab");
+      assert.equal(await p.evaluate(()=>window.tabFromThread),true);
+      await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+      await chatTargets(p,[".discussion-list .message-more:focus"]);
+    }else{
+      await p.keyboard.press("Escape");await p.waitForSelector(".discussion-list:focus");
+    }
     assert.equal(await draft.inputValue(),"Hold the caption");assert.equal(await reply.inputValue(),"Check the response");
     assert.equal(await p.getAttribute("#attachments img","src"),src);assert.deepEqual(posts,[]);
     return;
@@ -39302,6 +39386,46 @@ test("Archived thread · later channel state and a delayed thread read cannot en
   await old.evaluate(el=>el.click());assert.deepEqual(posts.map(row=>row.op),["group"]);
   held.resolve();await p.waitForSelector("#discussion-send:enabled");
   assert.equal(await input.inputValue(),"Wait for both current reads.");assert.equal(posts.length,1);
+});
+
+for(const order of ["before","after","refusal","offline"])
+test("Archived thread · a poll across Restore · "+order,async t=>{
+  const {p,handlers,posts,input,restore,submit,notice}=await archivedThread(t,320);
+  const pending=Promise.withResolvers(),ack=Promise.withResolvers(),poll=Promise.withResolvers(),
+    arrived=Promise.withResolvers(),done=Promise.withResolvers(),fresh=Promise.withResolvers();
+  t.after(()=>{ack.resolve();poll.resolve();done.resolve();});
+  const save=handlers.group,read=handlers.conversation;
+  let calls=0;
+  handlers.group=async body=>{save(body);pending.resolve();await ack.promise;return "drop";};
+  handlers.conversation=async(...args)=>{
+    if(args[3].has("root"))return read(...args);
+    const view=read(...args);
+    switch(++calls){
+      case 1:arrived.resolve();await poll.promise;
+        return order==="refusal"?{status:409,error:"Membership changed"}:view;
+      case 2:fresh.resolve();await done.promise;
+        return order==="offline"?{status:503,error:"Check unavailable"}:view;
+      default:return view;
+    }
+  };
+  await input.fill("Keep the draft.");await restore.press("Enter");await pending.promise;
+  await p.clock.fastForward(8100);await arrived.promise;
+  if(order==="after"){ack.resolve();await fresh.promise;}
+  const reply=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="conversation");
+  poll.resolve();await (await reply).finished();await p.waitForTimeout(100);
+  if(order==="refusal")assert.equal(await p.locator("#messages article,.discussion-list article").count(),0);
+  assert.ok(await submit.isDisabled());assert.equal(await input.inputValue(),"Keep the draft.");
+  if(order!=="after"){ack.resolve();await fresh.promise;}
+  assert.ok(await submit.isDisabled());
+  await p.keyboard.press("Enter");assert.equal(posts.length,1);
+  done.resolve();
+  if(order==="offline"){
+    const check=notice.getByRole("button",{name:"Check latest channel messages"});
+    await check.waitFor();assert.ok(await submit.isDisabled());await check.press("Enter");
+  }
+  await p.waitForSelector("#discussion-send:enabled");
+  assert.equal(await input.inputValue(),"Keep the draft.");
+  assert.equal(calls,order==="offline"?3:2);assert.deepEqual(posts.map(r=>r.body.action),["restore_group"]);
 });
 
 test("Archived thread · one activation while restoration awaits a fresh channel read",async t=>{

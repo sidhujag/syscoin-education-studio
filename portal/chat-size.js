@@ -31,8 +31,13 @@ function follow(box){
     // the final pane layout. Keep that new bottom distinct from a scroll up.
     if(box.clientHeight&&((width===box.clientWidth&&height===box.clientHeight)||(end&&atEnd())))save();
   },{passive:true});
+  // Tab can reach a button in the new layout before the resize observer
+  // runs. Its visible position supersedes the previous reading anchor.
+  box.addEventListener("focusin",({target})=>{
+    if(target!==box&&(width!==box.clientWidth||height!==box.clientHeight)&&elementPlacement(target)?.full)save();
+  });
   new ResizeObserver(()=>{
-    if(!box.clientHeight)return;
+    if(!box.clientHeight||width===box.clientWidth&&height===box.clientHeight)return;
     // Don't undo a scroll that arrived in the same frame as a keyboard resize.
     if(end){
       // An incoming post can hide the intermediate scroll event. If the

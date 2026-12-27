@@ -81,6 +81,14 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     if(active!==document.body&&active!==access&&!details.contains(active))return;
     focusAttachment();
   };
+  // The browser queues close for a later frame. If the opener is gone,
+  // hand off now so the next Tab starts in the visible conversation.
+  details.oncancel=details.onsubmit=event=>{
+    if(access.clientWidth)return;
+    event.preventDefault();
+    details.close();
+    returnFromNotice();
+  };
   details.onclose=returnFromNotice;
   access.onblur=event=>{
     if(!event.relatedTarget&&!access.clientWidth)queueMicrotask(returnFromNotice);

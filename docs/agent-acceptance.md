@@ -192,18 +192,13 @@ To test the last two upgrades together from the handoff folder, use `python -I -
 | Same project with the missing historical link reproduced by the supplied fixture | Level 2 | Level 0 | Review the held award. Submit and confirm the correct work revision. |
 | Research with one or four recorded findings but no original subject list confirmed independently | Medium effort | Low effort in both cases | Reassess the original assignment and obtain new evidence. Four old findings alone do not prove what the original task required. |
 
-The signoff command below reports project awards. Research has its own scope checks in the [assignment review](research-assignments.md). In the project trial both backups reopened at their original levels on the previous build. This was a disposable recovery exercise.
-
-Back up the workspace and key material separately. Pause its writers. For a **local** workspace set `WORKSPACE` to the existing SQLite file and run the following from the repository root with a fresh backup name in a private test checkout. Use the [transaction-based preview](project-credit.md) for a hosted workspace. Do not run SQLite commands against PostgreSQL. The dry run lists awards to hold. Inspect the report before the first apply.
-
-```sh
-sqlite3 "$WORKSPACE" ".backup 'before-signoffs.sqlite'"
-python -B -m studio.org_signoffs "$WORKSPACE" --dry-run > signoffs-before.json
-python -B -m studio.org_signoffs "$WORKSPACE" --apply > signoffs-after.json
-python -B -m studio.org_signoffs "$WORKSPACE" --apply
-```
-
-The second apply should add zero receipts. Independently re-review work with incomplete provenance. Never guess which work a historical reviewer intended. To revert an isolated rehearsal, keep writers stopped, restore into a fresh path with `sqlite3 restored.sqlite ".restore 'before-signoffs.sqlite'"` and compare identities, outstanding work and receipts before selecting it. Never restore over new work. A code rollback should retain the latest compatible data. When compatibility is uncertain, keep the host paused and reconcile later operations first.
+These were historical disposable recovery exercises, not a migration path
+for shared Studio. For current native workspaces, use the read-only
+[transaction-based project signoff report](project-credit.md) and the normal
+[assignment review](research-assignments.md). Independently re-review work
+with incomplete provenance rather than guessing which revision was intended.
+Back up the current native database and key material separately; never
+restore over newer work.
 
 The earlier installed-wheel rehearsal imported a hosted member into a personal slot, completed the task, returned revised preferences to the hosted workspace and restored the previous preference values. The trial also checked that a later hosted edit prevented rollback. Those observations belong to the historical prototype: the `migrate`, `return-preferences` and `rollback` CLI modes have been removed. They must not be treated as available migration or reversal procedures in the current release.
 

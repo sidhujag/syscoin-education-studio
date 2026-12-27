@@ -128,8 +128,9 @@ class Context(TestCase):
                 provider.send.assert_not_awaited()
             # The same in-flight scratch read continues, not a third replay.
             await relay.refresh_context()
-            self.assertEqual(calls,["observer","events","events","observer","observer","events"])
             frames=[call.args[0] for call in provider.send.await_args_list]
+            self.assertEqual(calls,["observer","events","events","observer"]+
+                             ["observer","events"]*len(frames))
             self.assertTrue(frames)
             self.assertTrue(all(frame["type"]=="session.thinking.append" for frame in frames))
             joined="".join(frame["content"] for frame in frames)

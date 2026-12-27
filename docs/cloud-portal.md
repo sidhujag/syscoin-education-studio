@@ -23,7 +23,7 @@ questions and requests for a decision keep their usual delivery paths.
 
    For the [separate worker](../ops/worker/README.md), set `STUDIO_REMOTE_WORKER=1` before building the API. The worker alone loads the multilingual model. A build without this flag also bundles the model in the API. The API bundle can exceed Vercel’s [500 MB standard Python limit](https://vercel.com/docs/functions/runtimes/python#controlling-what-gets-bundled). Use Fluid compute with Active CPU and enable [large functions](https://vercel.com/docs/functions/limitations#large-functions). For an existing project, set `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` for both **Preview** and **Production**, then rebuild. This build flag is safe to share across environments. Keep the database, Google configuration and vault key in Production only.
 2. Create a [Google OAuth web client](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid). Add the exact HTTPS origin under **Authorized JavaScript origins**, without a path or trailing slash.
-3. Provision PostgreSQL separately, even on Vercel Pro. Use a compatible provider or [your own private PostgreSQL service](private-postgres.md). Give the application a dedicated database and a role that can create tables and read and write data.
+3. Provision a fresh [PostgreSQL 19 workspace](../ops/pgvector/README.md) separately, even on Vercel Pro. Use a compatible provider or [your own private PostgreSQL service](private-postgres.md). Give the application a dedicated database and a role with USAGE and CREATE in its ordinary workspace schema and access to its own data. Do not grant extension administration.
 4. Add these server variables to **Production** only. Mark the database URL and vault key [Sensitive](https://vercel.com/docs/environment-variables/sensitive-environment-variables). Keep both out of client code and source control.
 
 | Variable | Value |
@@ -34,13 +34,21 @@ questions and requests for a decision keep their usual delivery paths.
 | `CLOUD_OWNER_EMAIL` | One verified Gmail or Google Workspace account |
 | `CLOUD_CALENDAR_READER`, `CLOUD_CALENDAR_PROVIDER` | Optional production-only service account address and workload identity provider for [read-only invitation checks](cloud-worker.md#calendar-invitation-checks). |
 | `CLOUD_VIEWERS` | Optional comma-separated list of other Gmail or Google Workspace accounts for the read-only team view. Viewers can opt in to [community projects](community.md) by individual invitation. |
-| `DATABASE_URL` | TLS connection string. For [Neon](https://neon.com/docs/connect/connection-pooling), use the pooled URL with `sslmode=require&channel_binding=require`. Other providers must specify `sslmode` as `require`, `verify-ca` or `verify-full`. |
+| `DATABASE_URL` | Direct or session-affine TLS connection string; Studio already pools connections within each process. Do not use a transaction-pooling endpoint: realtime notifications and worker ownership require stable database sessions. Specify `sslmode` as `require`, `verify-ca` or `verify-full`. |
 | `CLOUD_VAULT_KEY` | A random 32-byte key encoded as URL-safe base64. Back it up separately from PostgreSQL. |
 | `STUDIO_DATABASE_MTLS` | Optional [certificate configuration](private-postgres.md) taking precedence over `DATABASE_URL`. Mark it sensitive. |
-| `CLOUD_WORKERS` | Optional ceiling for service worker concurrency, 1 to 8. Defaults to 8. |
+| `CLOUD_WORKERS` | Advertised service-worker capacity for pairing and readiness, 1 to 8. Defaults to 8. |
 | `CLOUD_REPOSITORIES` | Optional comma-separated public repositories in the form `owner/repository@<full lower-case commit SHA>`. Python runs by default. Private patch review requires no GitHub write permission. |
 | `CLOUD_ENGINEERING_PROFILES` | Optional [native test profiles](engineering-profiles.md) with an operator-prepared Sandbox snapshot for each selected repository. |
 | `CLOUD_DRAFT_REPOSITORIES`, `CLOUD_DRAFT_TOKEN_FILE` | Optional [GitHub draft delivery](engineering-profiles.md#draft-pull-requests) for a named repository and branch, subject to a separate owner grant. Leave both unset to keep all patches private. |
+
+Budget PostgreSQL connections for concurrently serving API processes, not
+for member count. Each process has a pool of up to five connections, plus
+one realtime listener and, if enabled, one remote encoder listener. The
+separate service worker needs its own pool and dedicated listeners. Allow
+for overlapping releases and administrative reserve; measure connection
+usage and pool waits before increasing serving concurrency. `CLOUD_WORKERS`
+does not set the number of API processes.
 
 Use the Vercel Git integration for automatic Studio improvements. Both Preview and Production verify the Git owner, repository and commit against the checkout. Check the build log for “Verified Studio Git snapshot.” Preview discards the pack after verification. The deployment filter keeps HEAD, refs and objects available to the build and excludes the Git configuration. The function excludes the raw Git directory. Where the exact Git objects are available, the function bundle contains a compressed snapshot of that commit, including the tracked files the build omits from the website. The static site never serves this pack. If Git objects are missing, Studio leaves this option unavailable.
 

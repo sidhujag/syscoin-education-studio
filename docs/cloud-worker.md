@@ -6,7 +6,7 @@ Run one service worker per workspace using [Run a separate Studio worker](../ops
 
 Wait for **Worker online**. This checks the compatible release and heartbeat. Verify Calendar, Meet and paired services independently. Starting the Studio service worker can resume authorized service requests, but never starts personal agents or their models. The portal and coordination API remain available while the service worker is offline.
 
-PostgreSQL stores the workspace, encrypted API keys and sign-in sessions. The organization engine runs SQLite in memory and compresses and saves only changed blocks to PostgreSQL. No local database or persistent disk is required. Sessions survive cold starts for up to eight hours. Changing the Google client or access list requires a new sign-in.
+Native PostgreSQL stores shared workspace tables, encrypted API keys and sign-in sessions directly. Agent-owned memory remains on each independent worker. No local shared database or persistent disk is required. Sessions survive cold starts for up to eight hours. Changing the Google client or access list requires a new sign-in.
 
 ## Scope of the service worker
 

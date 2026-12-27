@@ -162,6 +162,7 @@ class Connection(TestCase):
         self.provider_events=[]
         self.provider_commands=[]
         self.native_events=[]
+        self.on_peer_run=None
         self.on_provider_send=self.on_provider_ack=lambda event:None
         @asynccontextmanager
         async def connection(key):
@@ -199,6 +200,8 @@ class Connection(TestCase):
                 async def run(peer,live,relay):
                     # No actual RTC media in the signed pipe fixture. The
                     # actual loopback PCM tests independently exercise it.
+                    if self.on_peer_run is not None:
+                        await self.on_peer_run(relay)
                     for event in self.native_events:
                         self.provider_queue.put_nowait(event)
                     await live.send(dict(type="session.close"))

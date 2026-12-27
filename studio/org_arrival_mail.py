@@ -746,9 +746,9 @@ def preference(db, applicant, target, mode):
         if mode!="normal" or old["mode"]!="normal":
             cutoff=max(cutoff,db.execute("""SELECT coalesce(max(e.id),0) FROM org_chat_log l
                 JOIN org_events e ON e.id=l.event_id WHERE l.thread=%s AND e.member_id=%s AND e.peer_id=%s
-                AND e.created_at>=%s AND l.inferred=0 AND e.work_id IS NULL
+                AND e.id>%s AND l.inferred=0 AND e.work_id IS NULL
                 AND e.id NOT IN (SELECT id FROM org_simulated_events)""",
-                (org_chat.pair(applicant["member"],target["member"]),target["member"],applicant["member"],applicant["placed"])).fetchone()[0])
+                (org_chat.pair(applicant["member"],target["member"]),target["member"],applicant["member"],applicant["placed_after"])).fetchone()[0])
         db.execute("""INSERT INTO org_contact_preferences(recipient,sender,mode,quiet_through) VALUES(%s,%s,%s,%s)
             ON CONFLICT(recipient,sender) DO UPDATE SET mode=excluded.mode,quiet_through=excluded.quiet_through""",
             (*key,mode,cutoff))

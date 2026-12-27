@@ -155,7 +155,7 @@ Run the original review separately with `python -B /path/to/Studio-checks/run_ch
 
 ### Two matched demos
 
-Keep the same private directory through these commands. The connected stage needs a disposable loopback PostgreSQL server through STUDIO_TEST_PG_URL. No account, hosted scheduler, paid call or model download is needed.
+Keep the same private directory through these commands. The connected stage needs the cloud and tools extras and a disposable loopback PostgreSQL server through STUDIO_TEST_PG_URL; see the [connected-stage prerequisites](independence.md#2-reconnect-compare-and-disconnect). No account, hosted scheduler, paid call or model download is needed.
 
 ```sh
 work=$(mktemp -d)

@@ -10,7 +10,6 @@ import time
 
 from scripts.peer_build import _review, _sample, _verify, _cost, _hosted, _reconcile, TOPIC
 from studio import agent_inference, agent_peers, agent_peer_work as work
-from tests.peer_workspace import peer_workspace
 
 
 GOAL = ("Produce a reusable build diagnostic for missing packages to help other developers get "
@@ -69,6 +68,8 @@ def _arm(team, assignments, *, share, reviews=None):
 
 
 def run(model, port):
+    from tests.peer_workspace import peer_workspace
+
     route = "llama:" + model
     reader = [_sample(), _sample(compound=True)]
     author = [_sample(compound=True)]

@@ -1031,3 +1031,39 @@ class ScopedOverlap(TestCase):
         self.assertGreater(fresh,captured)
         self.assertEqual(set(new.event_stamps([existing,fresh])),{fresh})
         self.assertIn(fresh,[item["id"] for item in new.events(after=0)["events"]])
+
+    def test_muted_backlog_clock_before_current_placement_stays_quiet(self):
+        from types import SimpleNamespace
+        from studio import cloud_assembly
+        a,b,c,_=self.fleet.actors
+        contact=next(row for row in a.client.chat.contacts()["items"] if row["id"]==b.member)
+        self.assertEqual(a.client.chat.preference(contact,"muted",operation=a.next())["preference"],"muted")
+        with self.fleet.workspace.org_database() as db:
+            after=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
+            placed=dict(db.execute("SELECT member,placed FROM org_arrivals WHERE state='placed' AND member=ANY(%s::text[])",
+                ([a.member,b.member],)))
+        base=max(int(cloud_assembly.time.time()),max(placed.values())+2)
+        clock=[min(placed.values())-1]
+        self.enterContext(patch.object(cloud_assembly,"time",SimpleNamespace(time=lambda:clock[0])))
+        first=b.client.post(a.member,"Synthetic muted pre-clock placement request.",operation=b.next(),needs_reply=True)["result"]["event"]
+        self.assertGreater(first,after)
+        with self.fleet.workspace.org_database() as db:
+            actual,=db.execute("SELECT created_at FROM org_events WHERE id=%s",(first,)).fetchone()
+            self.assertEqual(actual,clock[0])
+        while_muted=next(row for row in a.client.events(after=after)["events"] if row["id"]==first)
+        self.assertTrue(while_muted["quiet"])
+        self.assertFalse(c.client.event_stamps([first]))
+        clock[0]=base
+        contact=next(row for row in a.client.chat.contacts()["items"] if row["id"]==b.member)
+        self.assertEqual(a.client.chat.preference(contact,"normal",operation=a.next())["preference"],"normal")
+        next_event=b.client.post(a.member,"Synthetic ordinary request after unmute.",operation=b.next(),needs_reply=True)["result"]["event"]
+        self.assertGreater(next_event,first)
+        page={row["id"]:row for row in a.client.events(after=after)["events"]}
+        mail={row["id"]:row for row in a.client.inbox()["result"]["messages"]}
+        with self.subTest(path="retained signed quiet backlog"):
+            self.assertTrue(page[first].get("quiet"),page[first])
+        with self.subTest(path="ordinary reply remains manual only"):
+            self.assertTrue(mail[first].get("manual_only"),mail[first])
+        with self.subTest(path="new ordinary message"):
+            self.assertFalse(page[next_event].get("quiet",False),page[next_event])
+            self.assertFalse(mail[next_event].get("manual_only",False),mail[next_event])

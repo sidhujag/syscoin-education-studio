@@ -3,12 +3,12 @@ from unittest import TestCase
 
 from studio import organization, org_store, sdk
 from tests import test_sdk
+from tests.borrowed_fixture import borrow_fixture
 
 
 class Events(TestCase):
     def setUp(self):
-        self.fixture = fixture = test_sdk.Independent()
-        self.addCleanup(fixture.doCleanups)
+        self.fixture = fixture = borrow_fixture(self,test_sdk.Independent())
         self.client = fixture.connect()
         self.team, self.lead = fixture.team, fixture.coordinator
         self.member = self.client.status()["member"]

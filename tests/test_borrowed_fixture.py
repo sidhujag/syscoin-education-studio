@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from threading import Event
 from unittest import IsolatedAsyncioTestCase, TestCase, TestResult
 
-from tests.borrowed_fixture import drain_fixture_executor, setup_fixture
+from tests.borrowed_fixture import borrow_fixture, drain_fixture_executor, setup_fixture
 
 
 class BorrowedFixture(TestCase):
@@ -82,6 +82,37 @@ class BorrowedFixture(TestCase):
         self.assertIn("RuntimeError: nested placement cleanup",result.errors[0][1])
         self.assertEqual(result.failures,[])
         self.assertEqual(trace,["outer-new","placement-new","failure","placement-old","outer-old"])
+
+    def test_explicit_nested_fixture_methods_forward_cleanup_before_acquisition(self):
+        trace=[]
+        def fail():
+            trace.append("failure")
+            raise RuntimeError("explicit workspace cleanup")
+        class Inner(TestCase):
+            def workspace(self):
+                self.addCleanup(trace.append,"inner-old")
+                self.addCleanup(fail)
+                self.addCleanup(trace.append,"inner-new")
+                return "workspace"
+        class Middle(TestCase):
+            def connect(self):
+                self.addCleanup(trace.append,"middle-old")
+                result=borrow_fixture(self,Inner()).workspace()
+                self.addCleanup(trace.append,"middle-new")
+                return result
+        class Outer(TestCase):
+            def setUp(self):
+                self.addCleanup(trace.append,"outer-old")
+                self.assertEqual(borrow_fixture(self,Middle()).connect(),"workspace")
+                self.addCleanup(trace.append,"outer-new")
+            def runTest(self):
+                trace.append("body")
+        result=Outer().run(TestResult())
+        self.assertEqual(len(result.errors),1)
+        self.assertIn("RuntimeError: explicit workspace cleanup",result.errors[0][1])
+        self.assertEqual(result.failures,[])
+        self.assertEqual(trace,["body","outer-new","middle-new","inner-new","failure",
+                                "inner-old","middle-old","outer-old"])
 
     def test_setup_failure_still_releases_every_acquired_resource(self):
         trace = []

@@ -6,17 +6,21 @@ def fixture_owner(testcase):
     return getattr(testcase, "_fixture_owner", testcase)
 
 
-def setup_fixture(owner, fixture, *args, **kwargs):
-    """Fresh synchronous fixture: register setup cleanups on the running owner.
+def borrow_fixture(owner, fixture):
+    """Forward synchronous fixture cleanups before any resource acquisition.
 
-    For fixtures that only use setUp/addCleanup/enterContext, this preserves
-    LIFO ordering, including partially failed setup, and reports the original
-    cleanup exception to the owner's unittest result. Do not use for a child
-    requiring its own test runner, tearDown, or constructor-time cleanups.
+    Works with setUp and explicit fixture methods such as connect/workspace.
+    Do not use for a child requiring its own runner, teardown, or constructor
+    cleanups. The running owner reports errors with the original LIFO order.
     """
     fixture._fixture_owner = fixture_owner(owner)
     fixture.addCleanup = owner.addCleanup
-    fixture.setUp(*args, **kwargs)
+    return fixture
+
+
+def setup_fixture(owner, fixture, *args, **kwargs):
+    """Borrow a fresh synchronous fixture, then run its setup."""
+    borrow_fixture(owner,fixture).setUp(*args, **kwargs)
     return fixture
 
 

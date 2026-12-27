@@ -4,6 +4,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import org_agent_history
+from tests.borrowed_fixture import setup_fixture
 
 
 def instruction_count(db, read):
@@ -25,10 +26,7 @@ def instruction_count(db, read):
 class ReplayScaleCases:
     def fixture(self):
         from tests import test_event_replay
-        f = test_event_replay.Events()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
-        return f
+        return setup_fixture(self,test_event_replay.Events())
 
     def seed(self, db, f, count, peer):
         """Bulk equivalent of ordinary owner chat records; no provider or unread effects."""

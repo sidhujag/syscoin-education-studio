@@ -3,12 +3,12 @@ from unittest import TestCase
 
 from studio import org_chat, org_replies, org_store, organization, sdk
 from tests import test_sdk
+from tests.borrowed_fixture import borrow_fixture
 
 
 class ReplyOrigins(TestCase):
     def setUp(self):
-        self.fixture=f=test_sdk.Independent()
-        self.addCleanup(f.doCleanups)
+        self.fixture=f=borrow_fixture(self,test_sdk.Independent())
         self.client=f.connect()
         self.team,self.lead=f.team,f.coordinator
         self.member=self.client.status()["member"]

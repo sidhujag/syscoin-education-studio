@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from studio import app_mcp, org_apps, org_arrivals, sdk
 from tests import test_agent_apps, test_peer_placement, test_peer_records
+from tests.borrowed_fixture import borrow_fixture
 
 
 class Independent(TestCase):
@@ -43,8 +44,7 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
 """], check=True, timeout=15)
 
     def connect(self):
-        p = self.team = test_peer_placement.Placement()
-        self.addCleanup(p.doCleanups)
+        p = self.team = borrow_fixture(self,test_peer_placement.Placement())
         token = p.workspace()
         self.coordinator = sdk.Client.create(p.root/"lead", p.exchange)
         joined = self.coordinator.join(token, dict(test_peer_placement.PROFILE, name="Quinn"))
@@ -122,8 +122,7 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
         from queue import Queue
         from studio import agent_stream
         from tests.test_agent_stream import Peer
-        p = test_peer_placement.Placement()
-        self.addCleanup(p.doCleanups)
+        p = borrow_fixture(self,test_peer_placement.Placement())
         invitation = p.workspace()
         p.service.config.encryption = None
         path = p.root / "watcher"

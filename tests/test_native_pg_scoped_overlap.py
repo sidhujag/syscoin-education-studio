@@ -1,5 +1,7 @@
 """Actual signed different-root/pair overlap, with no provider calls."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -8,7 +10,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from scripts.bench_native_signed import Fleet
-from studio import org_agent_history, org_agent_library, org_arrival_mail, org_peer_tasks, pg_org
+from studio import org_agent_history, org_agent_library, org_arrival_mail, org_peer_tasks, org_store, pg_org, sdk
 from studio.agent_store import digest
 from tests.test_peer_records import recipe
 from tests.native_pg_fixture import native_workspace
@@ -215,3 +217,121 @@ class ScopedOverlap(TestCase):
         serial,receipts=state()
         self.assertGreater(serial,before[0])
         self.assertEqual(receipts,before[1]+2)
+
+    @contextmanager
+    def hold_sync_attach(self, actor, *, after=False):
+        entered,release=Event(),Event()
+        attach=org_peer_tasks.attach
+        def hold(board,*args,**kwargs):
+            if board.scope.actor!=actor.member or not board._defer_tasks:
+                return attach(board,*args,**kwargs)
+            result=attach(board,*args,**kwargs) if after else None
+            entered.set()
+            self.assertTrue(release.wait(30))
+            return result if after else attach(board,*args,**kwargs)
+        with patch.object(org_peer_tasks,"attach",side_effect=hold):
+            try:
+                yield entered,release
+            finally:
+                release.set()
+
+    @staticmethod
+    def board_task(packet,target):
+        return next(row["task"] for row in packet["records"] if row["id"]==target)
+
+    def test_sync_overlap_task_lost_reply_and_publication_snapshot(self):
+        a,b,c,d=self.fleet.actors
+        initial=a.client.work.sync()
+        initial_ids=[row["id"] for row in initial["records"]]
+        self.assertIn(d.target,initial_ids)
+        grant=b.client.work.sync()["grant"]
+        task=b.client.work.task_history(d.target,grant=grant)["task"]
+        self.assertEqual(task["offers"]["volunteer"],[""])
+        operation=b.next()
+        body="Accepted task with a lost reply."
+        publish_grant=d.client.work.sync()["grant"]
+        attempted=Event()
+        pids=[]
+        fence=pg_org.Database.lock_scope
+        def observed(db,family,*keys,**kwargs):
+            if family=="board-publication" and not kwargs.get("shared"):
+                pids.append(db._pg.info.backend_pid)
+                attempted.set()
+            return fence(db,family,*keys,**kwargs)
+        def lose(packet):
+            result=self.fleet.send(packet)
+            if packet["action"]=="board" and packet["data"]["action"]=="task":
+                raise TimeoutError("Synthetic lost task reply")
+            return result
+        lost=sdk.Client(b.client.path,lose)
+        with self.hold_sync_attach(a) as (entered,release), patch.object(pg_org.Database,"lock_scope",observed), ThreadPoolExecutor(4) as pool:
+            pending=pool.submit(a.client.work.sync)
+            try:
+                self.assertTrue(entered.wait(5))
+                # Exact original task intent commits while the unrelated sync
+                # still waits to project its selected roots. Cold reconcile
+                # must read the actual server receipt, not a local cached reply.
+                later=pool.submit(lost.work.task,d.target,"volunteer",grant=grant,
+                                  operation=operation,stamp=task["stamp"],body=body)
+                with self.assertRaisesRegex(TimeoutError,"Synthetic lost task reply"):
+                    later.result(timeout=5)
+                cold=sdk.Client(b.client.path,self.fleet.send)
+                receipt=pool.submit(cold.work.reconcile,operation).result(timeout=5)
+                self.assertEqual(receipt["target"],d.target)
+                self.assertEqual(receipt["step"],"volunteer")
+                self.assertEqual(receipt,cold.work.reconcile(operation))
+                current=pool.submit(c.client.work.sync).result(timeout=5)
+                self.assertEqual(self.board_task(current,d.target)["last"]["id"],receipt["id"])
+                self.assertFalse(pending.done())
+                publishing=pool.submit(d.client.work.publish,dict(recipe(c.target),title="Another root method"),grant=publish_grant,operation=d.next())
+                self.assertTrue(attempted.wait(5))
+                self.await_publication_wait(pids[0],publishing)
+            finally:
+                release.set()
+            captured=pending.result(timeout=10)
+            published=publishing.result(timeout=10)["id"]
+        self.assertEqual([row["id"] for row in captured["records"]],initial_ids)
+        for key in ("counts","before","goal","grant"):
+            self.assertEqual(captured[key],initial[key])
+        observed_task=self.board_task(captured,d.target)
+        self.assertEqual(observed_task["last"]["id"],receipt["id"])
+        self.assertEqual(observed_task,a.client.work.task_history(d.target,grant=captured["grant"])["task"])
+        self.assertIn(published,{row["id"] for row in a.client.work.sync()["records"]})
+        with self.fleet.workspace.org_database() as db:
+            events=list(db.execute("SELECT actor,target,step,body FROM org_peer_task_events WHERE id=%s",(receipt["id"],)))
+            self.assertEqual([tuple(row) for row in events],[(b.member,d.target,"volunteer",body)])
+            rows=list(db.execute("SELECT checksum,result FROM org_peer_writes WHERE operation=%s",(operation,)))
+            self.assertEqual(len(rows),1)
+            self.assertEqual(rows[0]["checksum"],digest(dict(action="task",target=d.target,step="volunteer",grant=grant,operation=operation,stamp=task["stamp"],body=body,member="")))
+            self.assertEqual(json.loads(rows[0]["result"]),receipt)
+
+    def test_sync_after_task_projection_retains_exact_old_version(self):
+        a,b,_,d=self.fleet.actors
+        initial=a.client.work.sync()
+        old=self.board_task(initial,d.target)
+        self.assertEqual(old["offers"]["interest"],[""])
+        grant=b.client.work.sync()["grant"]
+        task=b.client.work.task_history(d.target,grant=grant)["task"]
+        self.assertEqual(task["offers"]["volunteer"],[""])
+        with self.hold_sync_attach(a,after=True) as (entered,release), ThreadPoolExecutor(2) as pool:
+            pending=pool.submit(a.client.work.sync)
+            try:
+                self.assertTrue(entered.wait(5))
+                new=pool.submit(b.client.work.task,d.target,"volunteer",grant=grant,operation=b.next(),stamp=task["stamp"],body="Accepted after snapshot.").result(timeout=5)
+                self.assertFalse(pending.done())
+            finally:
+                release.set()
+            captured=pending.result(timeout=10)
+        self.assertEqual(self.board_task(captured,d.target),old)
+        for key in ("counts","before","goal","grant"):
+            self.assertEqual(captured[key],initial[key])
+        recent=a.client.work.sync()
+        current=self.board_task(recent,d.target)
+        self.assertEqual(current["last"]["id"],new["id"])
+        self.assertNotEqual(current["stamp"],old["stamp"])
+        stale=a.next()
+        with self.assertRaises(org_store.Conflict):
+            a.client.work.task(d.target,"interest",grant=recent["grant"],operation=stale,stamp=old["stamp"],body="Attempt using old task stamp.")
+        self.assertIsNone(a.client.work.reconcile(stale))
+        fresh=a.client.work.task(d.target,"interest",grant=recent["grant"],operation=a.next(),stamp=current["stamp"],body="Current interest.")
+        self.assertEqual(fresh["target"],d.target)

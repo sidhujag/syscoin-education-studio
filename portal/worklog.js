@@ -1,4 +1,4 @@
-import { $, node, text, channelLabel, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label } from "./ui.js";
+import { $, node, text, channelLabel, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -1461,8 +1461,14 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       $("side-close").focus({preventScroll:true});
     if(!panel&&launcher.clientWidth&&$("chat-actions").contains(trigger))trigger=launcher;
     // Knowledge returns to its opener, or the composer after a citation.
-    if(!panel&&prior&&prior!=="knowledge")
-      (trigger||$("messages").querySelector(".read-retry button")||$("draft")).focus({preventScroll:true});
+    if(!panel&&prior&&prior!=="knowledge"){
+      const target=trigger||log.querySelector(".read-retry button")||$("draft");
+      // A linked reply can open the thread before its channel summary
+      // has ever been in view. Reveal only a clipped return target.
+      if(log.contains(target)&&!elementPlacement(target)?.full)
+        target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      target.focus({preventScroll:true});
+    }
   }
   const expand=$("expand-chat");
   function maximize(active){

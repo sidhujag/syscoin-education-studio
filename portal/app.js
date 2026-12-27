@@ -137,7 +137,8 @@ function syncApps(){
         if(inThread)return tools.appThread();
         if(thread&&(!thread.startsWith("group:")||!audience||waitingRoster))return null;
         return {destination:{thread:thread||"owner:"+selected,root:0},revision:audience?.revision,
-          label:(thread?"#":"")+$("person").textContent,readOnly:$("send").hidden||!$("audience").hidden};
+          label:(thread?"#":"")+$("person").textContent,
+          readOnly:$("send").hidden||!$("audience").hidden||!!audience?.status?.restore_required};
       }
     });
     if(channelsOnly())participant?.bindApps();
@@ -1684,23 +1685,25 @@ const groupReceipts={restore:"Back in Channels.",archive:"Archived. Restore it a
 // Profile and thread share a single restore attempt. Only a latest-channel
 // read started after the POST settled can resolve it, even after a tab switch.
 function restoreChannel(group){
-  if(!group.status?.archived||!group.status.checkpoint)return null;
   const attempt=channelRestores.get("group:"+group.id);
+  const unconfirmed=attempt&&attempt.phase!=="ready";
+  if(!unconfirmed&&(!group.status?.archived||!group.status.checkpoint))return null;
   // A thread and its parent can be on different pages. openPage clears the
   // parent cursor before the server has confirmed the new page.
   const loading=$("messages").querySelector(".chat-loading");
   const failed=loading?!!loading.querySelector(".read-retry"):attempt?.phase==="offline";
-  const checking=!!loading||attempt?.phase==="rechecking";
+  const checking=!!loading||attempt?.phase==="rechecking"||
+    !!messageCursor&&(attempt?.phase==="posting"||attempt?.phase==="checking");
   if(messageCursor||checking||failed)return {check:true,disabled:checking&&!failed,
     message:failed?"Couldn’t load channel messages.":checking?"Checking channel…":"Channel archived.",
     run:()=>{
-      if(messageCursor||loading)return openPage(null);
-      // The latest page is already open. Check it in place so a transport
-      // failure keeps the messages and a single retry at the point of use.
+      if(loading||messageCursor&&!unconfirmed)return openPage(null);
+      // Check an outstanding restore in place. The reader may have
+      // paged back while the request was underway.
       attempt.after=chatSequence;attempt.phase="rechecking";
       requestHistory();
     }};
-  const disabled=!!attempt&&attempt.phase!=="ready";
+  const disabled=!!unconfirmed;
   return {check:false,disabled,message:disabled?(attempt.phase==="posting"?"Restoring channel…":"Checking channel…"):
     attempt?.error||"Channel archived.",run:()=>changeGroupStatus(group,"restore_group")};
 }
@@ -1753,11 +1756,18 @@ function channelNotice(group,state){
 }
 function acceptChannelRead(room,seq,group){
   const attempt=channelRestores.get(room);
-  if(!attempt||messageCursor)return true;
+  if(!attempt)return true;
   // A poll can see a commit while its acknowledgement is still in flight.
   // Don't let that page enable Reply ahead of the confirming read. Refusals
   // still retire both histories as soon as they arrive.
-  if(seq<=attempt.after)return false;
+  if(seq<=attempt.after){
+    if(!messageCursor||!group)return false;
+    // The owner can read earlier posts during Restore. Keep this page's
+    // posting restriction for the draft, thread and Apps until confirmed.
+    if(attempt.required)group.status={...group.status,restore_required:true};
+    return true;
+  }
+  if(messageCursor&&attempt.phase==="ready")return true;
   if(!group){
     attempt.phase="offline";refreshRestore();
   }else if(group.status?.archived&&group.status.checkpoint===attempt.body.checkpoint&&group.revision===attempt.revision){
@@ -1788,7 +1798,8 @@ function changeGroupStatus(group,action){
   // with the same receipt key and the entire original body, including version.
   const body=restore&&prior?.uncertain?prior.body:
     {action,group_id:group.id,checkpoint:group.status.checkpoint,version:state.version,request_id:crypto.randomUUID()};
-  const attempt=restore&&{body,revision:group.revision,phase:"posting",after:Infinity};
+  const attempt=restore&&{body,revision:group.revision,required:group.status.restore_required===true,
+    phase:"posting",after:Infinity};
   if(restore){channelRestores.set(selected,attempt);refreshRestore();}
   return change(async()=>{
     try{
@@ -2978,13 +2989,35 @@ async function readChat(user,signal){
   if(!owner()||!selected)return;
   const member=selected,room=thread,v=version,seq=++chatSequence,until=performance.now()+10000;
   const current=()=>!retired&&v===version&&seq>shownSequence&&member===selected&&owner();
+  const cursor=messageCursor,attempt=channelRestores.get(room);
+  const confirmFirst=cursor&&attempt&&seq>attempt.after&&attempt.phase!=="ready";
+  const read=async before=>{
+    const list=await api(room?"conversation":"messages",null,
+      "&member="+encodeURIComponent(member)+(before?"&before="+before:""),false,signal);
+    const group=list.group;
+    if((room?list.thread:list.member)!==member||room?.startsWith("group:")&&
+       (room!=="group:"+group?.id||!Number.isSafeInteger(group?.revision)))
+      throw Error("Couldn’t confirm the conversation.");
+    // Imported channels can be archived without a posting restriction.
+    // A native restriction must be explicitly cleared by the new read.
+    if(attempt&&attempt.phase!=="ready"&&(typeof group.status?.archived!=="boolean"||
+       attempt.required&&typeof group.status.restore_required!=="boolean"))
+      throw Error("Couldn’t confirm the channel status.");
+    return list;
+  };
   let auth,list;
   try{
-    [auth,list]=await Promise.all([user,api(thread?"conversation":"messages",null,
-      "&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:""),false,signal)]);
-    if((room?list.thread:list.member)!==member||room?.startsWith("group:")&&
-       (room!=="group:"+list.group?.id||!Number.isSafeInteger(list.group?.revision)))
-      throw Error("Couldn’t confirm the conversation.");
+    // Check the latest messages once after a restore, even if the reader
+    // has paged back. Keep their cursor and display only the selected page.
+    [auth,list]=await Promise.all([user,read(confirmFirst?null:cursor)]);
+    if(confirmFirst){
+      if(!current())return;
+      const latest=list.group;
+      list=await read(cursor);
+      if(!sameAudience(latest,list.group)||latest.status.archived!==list.group.status.archived||
+         latest.status.restore_required!==list.group.status.restore_required)
+        throw Error("The channel changed. Check again.");
+    }
     if(appLoad&&!apps)await readyCards(list);
   }catch(error){
     // A faster reply poll can already have replaced this read. Its older

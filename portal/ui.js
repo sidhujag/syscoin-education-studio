@@ -127,7 +127,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     // before its input event from a raw position changed before that input.
     if(y!==viewport){
       lastScroll=event?.isTrusted&&event.type==="scroll"?{from:viewport,to:y,stamp:event.timeStamp}:null;
-      sampled?.(lastScroll);
+      sampled?.(lastScroll,motion);
     }
     viewport=y;
   };
@@ -193,7 +193,7 @@ export function watchFocusedReader(focused,{port=document.scrollingElement,curre
 
 // Own one pending keyboard handoff, not the operation or its authority.
 // Capture before disabling the launcher; sample before applying the response.
-export function ownedReader(origin,{port=document.scrollingElement,current=()=>true,
+export function ownedReader(origin,{port=document.scrollingElement,current=()=>true,revealOrigin,
   revealHeight=(_el,placement)=>placement.clip.bottom-placement.clip.top}={}){
   if(document.activeElement!==origin)return null;
   const placement=elementPlacement(origin);
@@ -203,7 +203,8 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
   const layout=()=>[innerWidth,innerHeight,port.clientWidth,port.clientHeight,
     window.visualViewport?.width,window.visualViewport?.height].join(":");
   const guard=new AbortController(),options={passive:true,signal:guard.signal};
-  let target,reader,prior,owned=true,reveal=placement.full,ready=false,closed=false,relocating=false;
+  let target,reader,prior,owned=true,moved=false,ready=false,closed=false,relocating=false;
+  const reveal=()=>!moved&&(revealOrigin??placement.full);
   const active=()=>owned&&current()&&document.activeElement===target;
   const sample=()=>({position:position(),layout:layout(),x:window.visualViewport?.offsetLeft,y:window.visualViewport?.offsetTop});
   function show(el){
@@ -221,8 +222,8 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
     const next=sample(),resized=next.layout!==prior.layout;
     // The same viewport's raw offset can be scrollbar motion. A new viewport
     // can instead reflow/clamp the held status; never erase real reader motion.
-    if(reader.focused()||!resized&&(next.position!==prior.position||next.x!==prior.x||next.y!==prior.y))reveal=false;
-    if(showResize&&resized&&reveal&&!elementPlacement(target)?.full){show(target);reader.reset();}
+    if(reader.focused()||!resized&&(next.position!==prior.position||next.x!==prior.x||next.y!==prior.y))moved=true;
+    if(showResize&&resized&&reveal()&&!elementPlacement(target)?.full){show(target);reader.reset();}
     prior=sample();
   }
   function close(){
@@ -237,7 +238,7 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
       target.addEventListener("blur",()=>{if(!relocating){owned=false;close();}},{signal:guard.signal});
       setup();
       if(!active()){close();return;}
-      if(reveal&&!elementPlacement(target)?.full)show(target);
+      if(reveal()&&!elementPlacement(target)?.full)show(target);
       prior=sample();
       reader=watchReaderScroll({events,scrollEvents,focused:()=>active()?target:null,position,limit});
       scrollEvents.addEventListener("scroll",observe,options);
@@ -257,7 +258,7 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
         if(!active()){owned=false;close();}
         else{
           reader.reset();
-          if(reveal&&!elementPlacement(target)?.full)show(target);
+          if(reveal()&&!elementPlacement(target)?.full)show(target);
           prior=sample();
         }
       }
@@ -272,7 +273,7 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
       if(!ready||!current()||!next||next.disabled||!next.getClientRects().length||
          !(document.activeElement===target||document.activeElement===document.body&&!target.getClientRects().length))return;
       next.focus({preventScroll:true});
-      if(document.activeElement===next){if(reveal)show(next);else preserve?.();}
+      if(document.activeElement===next){if(reveal())show(next);else preserve?.(moved);}
       ready=false;
     },
     close(){ready=false;owned=false;close();}

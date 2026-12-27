@@ -352,6 +352,10 @@ test("Apps chooser · the selected result stays usable after rotation"+(doubled?
   assert.equal(requests.find(d=>d.action==="tools").app,"row2");assert.deepEqual(writes,[]);
 });
 
+const visibleResults=menu=>menu.evaluate(e=>[...e.querySelectorAll(".apps-result")].filter(row=>{
+  const b=row.getBoundingClientRect();return row.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+}).map(row=>row.dataset.app));
+
 for(const [height,away,key] of [[571,false,"Enter"],[270,true,"Tab"],[571,true,"Enter"],[571,true,"Space"]])
 test("Apps chooser · rotate after scrolling "+(away?"away to read":"over the selected row")+" then "+key,async t=>{
   const {p,dm,state,app,writes,requests}=await mount(t,{width:385,height});await dm();
@@ -370,13 +374,10 @@ test("Apps chooser · rotate after scrolling "+(away?"away to read":"over the se
   await p.waitForTimeout(200);
   const hit=()=>p.locator(selected).evaluate(e=>{const b=e.getBoundingClientRect();return e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));});
   assert.equal(await hit(),!away);
-  const visible=()=>menu.evaluate(e=>[...e.querySelectorAll(".apps-result")].filter(row=>{
-    const b=row.getBoundingClientRect();return row.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
-  }).map(row=>row.dataset.app));
-  const reading=await visible();
+  const reading=await visibleResults(menu);
   await p.setViewportSize({width:320,height:180});await p.waitForTimeout(220);
   assert.equal(await hit(),!away);
-  assert.ok((await visible()).some(id=>reading.includes(id)));
+  assert.ok((await visibleResults(menu)).some(id=>reading.includes(id)));
   if(key==="Tab"){
     await p.keyboard.press("Tab");
     await p.waitForSelector('.apps-result[data-app="task3"]:focus');
@@ -388,6 +389,53 @@ test("Apps chooser · rotate after scrolling "+(away?"away to read":"over the se
   await p.keyboard.press(key==="Tab"?"Enter":key);await p.waitForSelector(".apps-host .ap-form");
   assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),[key==="Tab"?"task3":"task2"]);
   assert.deepEqual(writes,[]);
+});
+
+for(const [height,to,away] of [[180,180,true],[650,180,true],[180,650,true],[560,180,false]])
+test("Apps chooser · catalog refresh keeps "+(away?"the reading position":"the selection")+" at "+height+"→"+to,async t=>{
+  const {p,dm,channel,app,state,requests,writes}=await mount(t,{width:height===180?320:390,height});await dm();
+  const items=Array.from({length:31},(_,i)=>({...app,id:"item"+i,name:"Report "+i,provider:"Studio"}));
+  const gate=Promise.withResolvers();t.after(()=>gate.resolve());
+  let refresh=false;
+  state.hook=async d=>{
+    if(d.action!=="catalog")return null;
+    if(refresh&&away)await gate.promise;
+    return {items,pins:[],next:null};
+  };
+  const menu=p.locator(".apps-chooser"),draft=p.locator("#draft");
+  await draft.fill("Check this first.");await p.locator("#send .apps-add").tap();
+  await p.locator(".apps-result").first().waitFor();await menu.locator("input").press("ArrowDown");
+  const index=away?4:1,key=items[index].id;
+  for(let i=0;i<index;i++)await p.keyboard.press("Tab");
+  await p.waitForTimeout(300);
+  assert.ok((await visibleResults(menu)).includes(key));
+  if(away){
+    const b=await menu.locator(".apps-result:focus").boundingBox();
+    await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,470);
+    await p.waitForFunction(()=>{const m=document.querySelector(".apps-chooser");return m.scrollTop+m.querySelector(".apps-found").scrollTop>360;});
+    await p.waitForTimeout(180);
+  }
+  const seen=await visibleResults(menu);assert.equal(seen.includes(key),!away);
+  if(to!==height)items.unshift(...items.splice(-5));
+  refresh=true;channel.app_revision++;await p.clock.fastForward(6500);
+  if(away){
+    await menu.locator(".apps-found>small:focus").waitFor();
+    assert.equal(await menu.locator(".apps-result").count(),0);await p.keyboard.press("Enter");
+  }
+  await p.setViewportSize({width:to===180?320:390,height:to});gate.resolve();
+  await menu.locator('.apps-result[data-app="'+key+'"]:focus').waitFor();
+  await p.waitForTimeout(250);
+  assert.ok((await visibleResults(menu)).some(id=>away?seen.includes(id):id===key));
+  if(away){
+    channel.app_revision++;await p.clock.fastForward(6500);await p.waitForTimeout(200);
+    const current=await visibleResults(menu);
+    assert.ok(current.some(id=>seen.includes(id)));assert.ok(!current.includes(key));
+    await p.keyboard.press("Enter");assert.ok((await visibleResults(menu)).includes(key));
+  }
+  assert.ok(!requests.some(d=>d.action==="tools"));await p.keyboard.press("Enter");
+  await p.waitForSelector(".apps-host .ap-form");
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),[key]);
+  assert.equal(await draft.inputValue(),"Check this first.");assert.deepEqual(writes,[]);
 });
 
 // Test real JSON on both sides of the browser boundary. Parsing either body

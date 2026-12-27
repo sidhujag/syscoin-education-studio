@@ -35,6 +35,7 @@
 /* Leave room for a wrapped app name and provider as text grows. */
 .apps-chooser .apps-found{overflow:auto;max-height:min(232px,max(34dvh,4lh));scrollbar-width:thin;overscroll-behavior:contain}
 .apps-chooser .apps-found>small{display:block;padding:11px}
+.apps-chooser .apps-found>*{scroll-margin-block:3px}
 .apps-chooser .apps-result{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 10px}
 .apps-chooser .apps-result .apps-letter{grid-row:span 2;display:grid;place-items:center;width:34px;height:34px;
  background:#224b3b;color:#92eac0;border-radius:10px;font-size:16px;font-weight:650}

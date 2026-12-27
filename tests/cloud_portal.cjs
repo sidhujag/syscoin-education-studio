@@ -38479,6 +38479,53 @@ test("Team Work · ready task shortcut at "+width+" for "+total,async t=>{
   await jump.press("Enter");await board.locator('[data-lane="ready"] .team-card:focus').waitFor();
 });
 
+for(const [width,name,reported] of [[568,"Marta López Hernández Alexander-Watanabe 李",false],[501,"Quinn",true]])
+test("Team Work · landscape shows the blocker and owner before scrolling at "+width,async t=>{
+  const {p,members,board,ready,question,cards,data,shared_work}=await boardDesk(t,390);
+  await p.setViewportSize({width,height:300});
+  members[0].name="Coordinator Lead";members[3].name=name;
+  for(const member of members)member.activity_status=null;
+  shared_work.goal="Check the records.";
+  question.lead_id=members[3].id;question.question="Should we keep the preview internal?";
+  Object.assign(cards[1],{title:"Verify the setup guide",updated:now-3});
+  if(reported)Object.assign(cards[1],{reporter:members[3].id,reported_at:now-5400});
+  data.lanes.find(l=>l.id==="ready").count=4;
+  await ready();
+  const lane=board.locator('[data-lane="attention"]');
+  assert.ok((await lane.locator(".team-owner").innerText()).includes(name));
+  for(const el of [board.locator(".decision-prompt"),lane.locator(".team-owner"),lane.locator(".team-progress")]){
+    assert.ok(await el.evaluate(e=>{
+      const r=e.getBoundingClientRect();
+      return r.top>=0&&r.bottom<=innerHeight&&e.scrollHeight<=e.clientHeight+1&&e.scrollWidth<=e.clientWidth+1;
+    }));
+  }
+  assert.ok(await lane.locator(".ready-jump").evaluate(e=>{
+    const r=e.getBoundingClientRect();
+    return Array.from({length:44},(_,i)=>e.contains(document.elementFromPoint(r.x+r.width/2,r.y+i+.5))).every(Boolean);
+  }));
+});
+
+for(const [width,height,touch] of [[320,180,false],[320,240,true],[1180,410,false]])
+test("Team tasks · closing a linked thread reveals its source after refresh at "+width+"×"+height,async t=>{
+  const {p,posts,close,back}=await linkedTaskThread(t,width,height,true);
+  if(touch)await close.tap();else await close.press("Enter");
+  await p.waitForSelector("#side-discussion",{state:"hidden"});
+  const summary=p.locator('#messages [data-message="4"] .thread-summary:focus');
+  const reachable=()=>summary.evaluate(el=>{
+    const b=el.getBoundingClientRect(),x=b.x+b.width/2;
+    return Array.from({length:Math.floor(b.height)},(_,i)=>el.contains(document.elementFromPoint(x,b.y+i+.5))).filter(Boolean).length;
+  });
+  for(const refresh of [false,true]){
+    if(refresh){
+      const parent=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="conversation");
+      await p.clock.fastForward(5400);await (await parent).finished();await p.clock.runFor(48);
+    }
+    assert.ok(await reachable()>=(width===320?44:32));
+  }
+  await p.keyboard.press("Enter");await p.waitForSelector('.discussion-list [data-message="4"]');
+  assert.equal(await back.getAttribute("aria-label"),"Back to task");assert.deepEqual(posts,[]);
+});
+
 for(const dir of ["ltr","rtl"])
 test("Team tasks · Preview access leaves the linked caption and Send in reach at 320×180 "+dir,async t=>{
   const {p,posts,close,back}=await linkedTaskThread(t,320,180,true);
@@ -39426,6 +39473,47 @@ test("Archived thread · a poll across Restore · "+order,async t=>{
   await p.waitForSelector("#discussion-send:enabled");
   assert.equal(await input.inputValue(),"Keep the draft.");
   assert.equal(calls,order==="offline"?3:2);assert.deepEqual(posts.map(r=>r.body.action),["restore_group"]);
+});
+
+for(const mode of ["confirmed","offline","changed","incomplete"])
+test("Archived thread · earlier messages during Restore · "+mode,async t=>{
+  const {p,state,input,submit,restore,notice,handlers,posts}=await archivedThread(t,1180);
+  state.start=6;await pollOpenThread(p);await p.locator("#older").waitFor();
+  const reply="Check the labels again.",main="Ask the morning shift.";
+  await p.fill("#draft",main);await input.fill(reply);
+  const save=handlers.group,read=handlers.conversation,committed=Promise.withResolvers(),ack=Promise.withResolvers(),
+    checking=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>{ack.resolve();release.resolve();});
+  let dropped=false,checks=0;
+  handlers.group=async body=>{save(body);committed.resolve();await ack.promise;dropped=true;return "drop";};
+  handlers.conversation=async(...args)=>{
+    const view=structuredClone(read(...args));
+    if(dropped&&!args[3].has("root")&&++checks===1){
+      checking.resolve(args[1]);await release.promise;
+      if(mode==="offline")return {status:503,error:"Check unavailable"};
+      if(mode==="changed")view.group.status={archived:true,restore_required:true,checkpoint:"new"};
+      if(mode==="incomplete")delete view.group.status.restore_required;
+    }
+    return view;
+  };
+  await restore.press("Enter");await committed.promise;
+  await p.locator("#older").click();await p.locator("#latest").waitFor();
+  const blocked=async()=>{
+    assert.ok(await submit.isDisabled());assert.ok(await p.isDisabled("#post"));
+    await input.press("Enter");assert.equal(await input.inputValue(),reply);
+    assert.equal(await p.inputValue("#draft"),main);assert.deepEqual(posts.map(r=>r.op),["group"]);
+  };
+  await blocked();ack.resolve();assert.equal(await checking.promise,null);await blocked();
+  release.resolve();
+  if(mode!=="confirmed"){
+    const retry=notice.getByRole("button",{name:"Check latest channel messages"});
+    await p.waitForSelector('.discussion-status button[aria-disabled="false"]');
+    await blocked();await retry.press("Enter");
+  }
+  await p.waitForSelector("#discussion-send:enabled");
+  assert.ok(await p.isVisible("#latest"));assert.equal(await p.inputValue("#draft"),main);
+  await input.press("Enter");await p.waitForSelector('.discussion-list [data-message="13"]');
+  assert.deepEqual(posts.slice(1).map(({op,body})=>[op,body.body,body.reply_to]),[["group-message",reply,4]]);
 });
 
 test("Archived thread · one activation while restoration awaits a fresh channel read",async t=>{

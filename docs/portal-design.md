@@ -51,6 +51,8 @@ Compare a team with three working members sharing two tasks. Count people from t
 
 On the phone, **2 ready tasks** should identify what the number counts. Test the full height of the shortcut between the decision and the first task. Try a single task, two digits and doubled text. Selecting the shortcut should focus the first ready task.
 
+At 568 × 300, show a question and a blocker assigned to someone whose name takes two lines. Before scrolling, check the entire name, the blocking reason and all 44 pixels down the center of the ready task shortcut. Repeat at 501 × 300 with separate report and update times. Keep the first-screen assertion in the signed owner test enabled.
+
 Keep the original observations separate from the current assertions. In particular, the original route opened a private chat on task selection. The updated check requires a task reader and a separate, deliberate trip to the conversation. At a linked older message the composer stays blank and a saved draft is indicated. Back to latest restores it after access is confirmed. An audience change requires a new review.
 
 The browser fixtures run offline. The signed workflow uses Studio’s in-process HTTP service, a test sign-in, signed work and a seeded question. It exercises polling, delivery and database readback. A passing run provides no evidence about live identity providers, streaming or physical devices.
@@ -62,6 +64,8 @@ Check a phone chat with a draft. The second row names where the chat exits. The 
 With the keyboard up at 320 × 180, open **Chat tools** beside the conversation name. Tab into the tools and press Escape. The menu should close and return focus to its button. Open Knowledge, Tasks, Shared and the channel members in turn. Each should bring you back to that button with the draft intact. Rotate with Tasks focused and check that the visible control keeps focus when the menu becomes a row of buttons. From a linked task, check that **‹ Task** still leads back to the task after you close the thread.
 
 Follow a task to a reply near the end of a long thread. Let the first read fail. Try both automatic recovery and **Reload thread** after another failure. Check for the selected reply inside the visible thread. Tab to **Earlier replies** or **Back to latest**, allow a refresh, then press Enter. The action should still work. Wait for the network response when testing an unchanged control. A repeated failure can keep the same button. Also test a changed channel audience while the earlier reply is still loading.
+
+Open a task link to a reply whose original post is above the visible channel history. At 320 × 180 close the thread using Shift+Tab and Enter. Repeat with a tap. The original post’s reply count should have focus and be visible both immediately and after a refresh. Reopen it with Enter. **Back to task** should still lead to the same task.
 
 At 320 px, highlight the last of eight mention matches in both the channel and a thread. Reduce the window height while editing. Enter and Tab may accept only a visible choice. Check each touch target, then return from a linked reply using the thread’s **×** and **Back to task**. Repeat with enlarged text and a long assignment title in Profile.
 
@@ -88,6 +92,8 @@ Repeat with Apps enabled and disabled. Choose a photo using **+**, remove it wit
 Open **+** over a draft with a photo at 320 × 240. Shrink to 180 px tall and use Escape. Repeat by tapping outside the menu, cancelling the file chooser and opening and closing an app. The complete **+** button should have focus. Tab should take you to the unchanged caption. Repeat at double text size. With one healthy photo and one failed preview, check the caption width. Pick an emoji while the failed file is still present. The message and removal button should stay visible.
 
 In **Find an app**, focus the third result at 385 × 571. Scroll a few pixels while the row is still visible, then shrink to 320 × 180. Confirm the same result is visible before pressing Enter. Check that the panel names that app. Also scroll far enough to read another result and rotate in both directions. Keep that reading position. Tab should move to the next result. Enter or Space on an offscreen selection should first reveal it. Only a fresh press should open it.
+
+At 320 × 180 focus the fifth of 31 results. Scroll down to read a different set of results without moving keyboard focus. Hold a catalog refresh. Only the loading status should remain in the results. Press Enter, rotate, then let the catalog return. Check that the app being read stays visible and the selection still belongs to the fifth app. Repeat without rotating, with a reordered list, with no scrolling and with a second refresh. Verify the caption and photo, and check that the chosen app opens only once.
 
 At 568 × 180 with Profile open, double the text size. Attach a good image and a damaged image, then try an unsupported document. Open Emoji and Tab to the fifth choice. Check the damaged file warning, Remove, caption and Send before and after inserting the emoji. The document should stay out of the draft and the damaged image should still require explicit removal.
 
@@ -126,6 +132,8 @@ Repeat after a dropped restore response. Check from **Channel details** and pres
 With a dropped restore response, fail two consecutive channel reads. The last page and a single **Check latest** should stay available. Repeat with a channel refusal on the second read. Both histories and the main composer should disappear. Retry from the open panel and check that the draft returns with the same audience. Neither check should write anything.
 
 Hold the Restore response after it commits. Let a background poll see the restored channel, then drop the response. Reply must wait for a successful read that began after the request settled. Repeat with a refusal during the wait. Both histories should clear immediately. Recover with the same draft and a single Restore write.
+
+Repeat with over 40 earlier messages and a different draft in the channel and thread. Choose **Earlier messages** during Restore. Try sending in both composers before the acknowledgement and during the next read. Check that neither writes a message. Fail the latest read, then use **Check latest**. Keep the earlier page and both drafts. After the channel and thread confirm the restore, send one deliberate reply. Verify the saved message and its parent from a fresh database connection.
 
 Let the roster fall one member behind an open channel. Drop the restore response, then refuse the next poll. Let only the roster catch up. Both histories must stay empty and posting must stay disabled until a fresh channel read succeeds. Compare a temporary outage, which keeps the readable page. Repeat the refusal during a reconnect, on an earlier page, while Restore is pending and with an unconfirmed reply. Check that only an explicit retry can repeat the original request with its exact receipt.
 

@@ -175,7 +175,9 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const result=()=>list.contains(document.activeElement)?document.activeElement:null;
     const nested=()=>list.scrollHeight>list.clientHeight;
     const inView=({rect,clip})=>rect.top+rect.height/2>=clip.top&&rect.top+rect.height/2<=clip.bottom;
-    let away;
+    const layout=()=>[innerWidth,innerHeight,nested()].join(":");
+    let away,gestureLayout;
+    list.onfocusout=()=>{away=null;};
     // Browsing with the wheel leaves keyboard focus behind. Show a hidden
     // selection on the first press, then require a new press to open it.
     list.onkeydown=list.onkeyup=e=>{
@@ -192,30 +194,34 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     view.motion=watchReaderScroll({events:menu,focused:result,
       position:()=>menu.scrollTop+list.scrollTop,
       limit:()=>menu.scrollHeight-menu.clientHeight+list.scrollHeight-list.clientHeight,
-      sampled:()=>{
+      accepts:()=>{gestureLayout=layout();return true;},
+      sampled:(_,motion)=>{
         // A small wheel movement can leave the selection in plain view.
         // Only follow a different row once the reader has moved away.
-        const row=result(),place=elementPlacement(row);
-        // A browser may report its own scroll clamp before resize.
-        if(!place||away?.row===row&&away.nested!==nested())return;
+        const row=result();
+        // Rotation itself can clamp the previous scroll offset before
+        // the resize listener runs. That isn't another reader gesture.
+        if(!row||motion!==row||gestureLayout!==layout())return;
+        const place=elementPlacement(row);
+        if(!place)return;
         if(inView(place)){away=null;return;}
         const {rect,clip}=place;
         const bounds=list.getBoundingClientRect();
         const top=Math.max(clip.top,bounds.top),bottom=Math.min(clip.bottom,bounds.bottom);
-        const mark=menu.scrollTop+list.scrollTop&&top<bottom&&
+        const mark=top<bottom&&
           document.elementFromPoint(rect.left+rect.width/2,(top+bottom)/2)?.closest("button");
-        away={row,nested:nested(),mark:mark&&list.contains(mark)?mark:null};
+        away={row,mark:mark&&list.contains(mark)?mark:null};
       }});
+    const revealMark=mark=>{
+      const place=elementPlacement(mark);
+      if(place&&!inView(place))mark.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+    };
     view.keepReading=field=>{
-      const prior=away;
-      if(prior?.row!==field||view.motion.focused()!==field)return false;
-      // Switching between nested results and one scroll surface loses
-      // the old offset. Keep the app being read without moving focus.
-      if(prior.nested!==nested()){
-        prior.nested=nested();
-        if(prior.mark?.isConnected&&!elementPlacement(prior.mark)?.visible)
-          prior.mark.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-      }
+      view.motion.focused();
+      if(away?.row!==field)return false;
+      // The catalog may settle before the menu receives its new height.
+      // Check the same reading position again after the menu is laid out.
+      revealMark(away.mark);
       return true;
     };
     let reading;
@@ -228,12 +234,18 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       }
       stopReading();
       const status=showProgress(node("small"),"Looking for apps…","Still looking for apps…");
+      // A resize can clip the selection before its event is delivered.
+      // Only a deliberate scroll transfers attention to a different app.
+      view.motion.focused();
+      const prior=away?.row===focused?away:null;
       const reader=list.contains(focused)&&ownedReader(focused,{port:menu,current:()=>view===picker&&current(scope),
+        revealOrigin:focused.matches(".apps-result")?!prior:undefined,
         // The list and the menu can scroll independently. Their current
         // intersection may be shorter than a row that fits both scrollports.
         revealHeight:el=>Math.min(menu.clientHeight,list.contains(el)?list.clientHeight:Infinity)+.5});
       if(!reader){list.replaceChildren(status);return;}
-      reading={reader,status,query,key:focused.dataset.app,scroll:list.scrollTop};
+      reading={reader,status,query,key:focused.dataset.app,scroll:list.scrollTop,
+        browsing:prior&&{key:prior.mark?.dataset.app,top:menu.scrollTop}};
       // Keep only the loading status, not a stale callable catalog row.
       list.append(status);reader.park(status,()=>{
         for(const child of [...list.children])if(child!==status)child.remove();
@@ -246,9 +258,19 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     }
     function restoreReading(focused){
       if(!reading)return;
-      const {reader,key,scroll}=reading;
-      const next=[...list.querySelectorAll(".apps-result")].find(row=>row.dataset.app===key)||search;
-      reader.handoff(next,()=>{list.scrollTop=scroll;});
+      const {reader,key,scroll,browsing}=reading;
+      const rows=[...list.querySelectorAll(".apps-result")];
+      const next=rows.find(row=>row.dataset.app===key)||search;
+      reader.handoff(next,moved=>{
+        list.scrollTop=scroll;
+        if(moved||!browsing||next===search)return;
+        // Short viewports scroll the menu, tall ones the result list.
+        // Follow the visible app across a reorder or change of scrollport.
+        menu.scrollTop=browsing.top;
+        const mark=rows.find(row=>row.dataset.app===browsing.key);
+        away={row:next,mark};
+        revealMark(mark);
+      });
       // A deliberately re-focused loading status also retires, but does
       // not inherit the old result's focus ownership or reading offset.
       if(focused&&document.activeElement===document.body&&current(scope))search.focus({preventScroll:true});

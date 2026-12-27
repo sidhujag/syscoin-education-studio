@@ -19,7 +19,8 @@ def _read(db, member_id, now, ids=None, *, own_notes=None, question=None):
     source="org_notes n"
     args=()
     if ids is not None:
-        source="jsonb_array_elements_text(%s::jsonb) refs(value) JOIN org_notes n ON n.id=refs.value::bigint"
+        source="""jsonb_array_elements_text(%s::jsonb) refs(value)
+            CROSS JOIN LATERAL (SELECT * FROM org_notes WHERE id=refs.value::bigint LIMIT 1) n"""
         args=(org_store.compact(sorted(org_spoken.sources(db,ids))),)
     # Page at the question before limiting the window. Keep today's
     # withdrawals, lineage and speaker checks even on an older page.

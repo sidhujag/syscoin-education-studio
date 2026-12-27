@@ -72,9 +72,14 @@ def _rooms(db, before):
     if org_chat_cleanup.installed(db):
         where.append("NOT EXISTS(SELECT 1 FROM org_closed_chats c WHERE c.id=h.id)")
     # Match org_chat.index including empty rooms and multiple posts in one second.
+    # Restrict the later page before evaluating per-room archive status.
+    query = "WITH heads AS (" + heads + ")"
+    source = "heads"
     if before:
-        where.append("(updated_at,last=0,coalesce(nullif(last,0),id)) < (%s,%s,%s)")
-    query = "WITH heads AS (" + heads + ") SELECT id,title,updated_at,last FROM heads h"
+        query += """, eligible AS MATERIALIZED (SELECT * FROM heads
+            WHERE (updated_at,last=0,coalesce(nullif(last,0),id)) < (%s,%s,%s))"""
+        source = "eligible"
+    query += " SELECT id,title,updated_at,last FROM " + source + " h"
     if where:
         query += " WHERE " + " AND ".join(where)
     query += " ORDER BY updated_at DESC,(last=0) DESC,coalesce(nullif(last,0),id) DESC"

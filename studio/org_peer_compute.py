@@ -140,8 +140,9 @@ class _View:
             raise store.Conflict(_CHANGED)
         name, binding, _, _ = self.members[actor]
         if prior is ...:
-            prior = self.db.execute("SELECT * FROM org_peer_cpu_grants WHERE actor=%s ORDER BY id DESC LIMIT 1",
-                                    (actor,)).fetchone() if installed(self.db) else None
+            prior = self.db.execute("""SELECT * FROM (SELECT * FROM org_peer_cpu_grants
+                    WHERE actor<=%s ORDER BY actor DESC,id DESC LIMIT 1) g WHERE g.actor=%s""",
+                                    (actor,actor)).fetchone() if installed(self.db) else None
         last = [prior["id"],self.state(prior)] if prior else None
         return dict(actor=actor,name=name,scope=digest([binding,last,self.deployment]))
 
@@ -149,13 +150,15 @@ class _View:
         if not self.db.in_transaction:
             return [self.actor(a) for a in self.members]
         # Only a current roster member's newest grant affects their owner
-        # approval preview, even if that grant is revoked, stale or expired.
+        # approval preview, even if revoked, stale or expired. Seek the
+        # predecessor in (actor,id) order and require that actor afterwards;
+        # an actor with no grants must not scan the whole descending ID index.
         prior = {}
         if self.members and installed(self.db):
             prior = {r["actor"]:r for r in self.db.execute("""SELECT g.*
                 FROM unnest(%s::text[]) a(actor)
                 JOIN LATERAL (SELECT * FROM org_peer_cpu_grants
-                    WHERE actor=a.actor ORDER BY id DESC LIMIT 1) g ON true""",(list(self.members),))}
+                    WHERE actor<=a.actor ORDER BY actor DESC,id DESC LIMIT 1) g ON g.actor=a.actor""",(list(self.members),))}
         return [self.actor(a, prior=prior.get(a)) for a in self.members]
 
     def manages(self, actor, grant):

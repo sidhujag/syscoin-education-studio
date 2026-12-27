@@ -155,11 +155,15 @@ class AssemblyCount(TestCase):
                     n=len(view.members)
                     self.assertEqual(len(scalar_sql),2*n)
                     self.assertEqual(len(batch_sql),2)
-                    inputs=[p for p in batch if not p.get("Relation Name") and not p.get("Index Name")]
-                    [roster]=inputs
+                    # A Subquery Scan is a derived projection wrapper, not
+                    # another stored relation or another roster input.
+                    def input_scans(scans):
+                        return [p for p in scans if not p.get("Relation Name") and not p.get("Index Name")
+                                and p["Node Type"]!="Subquery Scan"]
+                    [roster]=input_scans(batch)
                     self.assertEqual((roster["Node Type"],roster.get("Function Name"),roster["Actual Loops"],
                                       roster["Actual Rows"],per_loop(roster)),("Function Scan","unnest",1,n,n))
-                    self.assertFalse([p for p in scalar if not p.get("Relation Name") and not p.get("Index Name")])
+                    self.assertFalse(input_scans(scalar))
                     self.assertLess(persisted(batch_rel,batch),persisted(scalar_rel,scalar),
                                     (ordinary,optimized,scalar_rel,batch_rel))
                     [ledger]=[p for p in batch if p.get("Relation Name")=="org_peer_cpu_grants"]
@@ -229,7 +233,19 @@ class AssemblyCount(TestCase):
         with w.db() as db:
             self.assertEqual(native_schema(db),schema)
             self.assertFalse(index_exists(db,"org_active_role"))
-        self.assertLessEqual(work,older_work-60,(work,older_work))
+        # The current composite children index can also seek active members.
+        # Compare the original margin against a genuinely unindexed roster.
+        with w.db(write=True) as db:
+            db.execute("DROP INDEX org_member_children")
+            schema = native_schema(db)
+        unindexed, unindexed_work = overview()
+        self.assertEqual(indexed,unindexed)
+        self.assertEqual(list(indexed),list(unindexed))
+        with w.db() as db:
+            self.assertEqual(native_schema(db),schema)
+            self.assertFalse(index_exists(db,"org_active_role"))
+            self.assertFalse(index_exists(db,"org_member_children"))
+        self.assertLessEqual(work,unindexed_work-60,(work,older_work,unindexed_work))
         w.service.identity.validate.return_value = cloud_identity.Principal(
             "viewer@example.invalid", "viewer", w.now+900, w.now+300)
         overview(403)

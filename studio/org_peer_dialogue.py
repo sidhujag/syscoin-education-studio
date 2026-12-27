@@ -207,6 +207,12 @@ def _messages(db, now, thread, before, query):
         elif keys is None:
             yield from selected_rows("",args)
         else:
+            # The short path has a bounded set of candidate threads.
+            # Resolve their current room/stay metadata together, not per head.
+            room_ids={int(ref[6:]) for ref in keys if re.fullmatch(r"group:[1-9][0-9]{0,18}",ref)
+                      and int(ref[6:])<2**63}
+            rooms_for(room_ids)
+            stays_for(room_ids)
             for ref in keys:
                 for row in selected_rows(ref,args,head=True):
                     yield row

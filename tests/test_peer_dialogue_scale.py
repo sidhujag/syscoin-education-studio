@@ -4,15 +4,14 @@ from unittest import TestCase, skipUnless
 
 from studio import org_chat, org_chat_cleanup, org_peer_dialogue as dialogue, org_store as store
 from tests import test_agent_chat as channels
+from tests.borrowed_fixture import setup_fixture
 from tests.native_pg_metrics import measure_reads,trace_statements,index_exists,advance_fixture_identity
 
 
 class Scale(TestCase):
     fixture=channels.Channels
     def setUp(self):
-        f = self.f = self.fixture()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f = setup_fixture(self,self.fixture())
 
     def read(self, **options):
         f = self.f

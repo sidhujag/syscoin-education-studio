@@ -200,10 +200,10 @@ def visible_branches(db, now, branches, *, committed=False):
     return branch_reader(db,now,committed=committed)(branches)
 
 
-def visible_parent(db, now, room, parent, joined_after, *, read=None):
+def visible_parent(db, now, room, parent, joined_after, *, read=None, committed=False):
     """A retained discussion can outlive its author, but not its source or audience."""
     scope = (room, joined_after)
-    return parent in (read or branch_reader(db, now))({scope:[parent]})[scope]
+    return parent in (read or branch_reader(db, now, committed=committed))({scope:[parent]})[scope]
 
 
 def group_post(db, now, group, sender, event, body, reply, *, question=None, opening=False,

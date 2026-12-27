@@ -710,3 +710,324 @@ class ScopedOverlap(TestCase):
         self.assertIsNone(a.client.work.reconcile(stale))
         fresh=a.client.work.task(d.target,"interest",grant=recent["grant"],operation=a.next(),stamp=current["stamp"],body="Current interest.")
         self.assertEqual(fresh["target"],d.target)
+
+    def test_committed_mention_cursor_preserves_targeted_notification_across_clock_skew(self):
+        from types import SimpleNamespace
+        from studio import cloud_assembly
+        a,b,c,d=self.fleet.actors
+        room=b.client.chat.create("Synthetic replay mention room",operation=b.next())["group_id"]
+        contact=next(i for i in b.client.chat.contacts(ids=[a.member])["items"] if i["id"]==a.member)
+        invite=b.client.chat.invite(b.client.chat.get(room),contact,operation=b.next())["invitation"]
+        a.client.chat.accept(next(i for i in a.client.chat.invitations()["items"] if i["id"]==invite),operation=a.next())
+        with self.fleet.workspace.org_database() as db:
+            after=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
+        base=int(cloud_assembly.time.time())
+        clock=[base+2]
+        self.enterContext(patch.object(cloud_assembly,"time",SimpleNamespace(time=lambda:clock[0])))
+        source=b.client.chat.post(b.client.chat.get(room),"Synthetic skew mention root.",operation=b.next(),mentions=[a.member])["event_id"]
+        with self.fleet.workspace.org_database() as db:
+            mentions=[]
+            for key,payload in db.execute("""SELECT c.event,c.payload FROM org_coord_events c
+                JOIN org_coord_audience p ON p.event=c.event
+                JOIN org_arrivals a ON a.id=p.applicant AND a.state='placed' AND a.sponsor=''
+                WHERE c.event>%s AND a.member=%s""",(after,a.member)):
+                fact=json.loads(payload)
+                if fact["type"]=="channel.mention" and fact["facts"]=={"message":source}:
+                    mentions.append(key)
+        self.assertEqual(len(mentions),1,mentions)
+        mention=mentions[0]
+        clock[0]=base+1
+        last=c.client.post(a.member,"Synthetic later direct clock skew event.",operation=c.next())["result"]["event"]
+        ids=[source,mention,last]
+        self.assertEqual(ids,sorted(ids))
+        self.assertLess(after,source)
+        with self.fleet.workspace.org_database() as db:
+            times=dict(db.execute("SELECT id,created_at FROM org_events WHERE id=ANY(%s)", (ids,)))
+        self.assertEqual(times,{source:base+2,mention:base+2,last:base+1})
+        self.assertFalse(c.client.event_stamps([source,mention]))
+        self.assertFalse(d.client.event_stamps([source,mention]))
+        before_pins=a.client.event_stamps(ids)
+        before_page=a.client.events(after=after,limit=20)
+        before_ids=[item["id"] for item in before_page["events"]]
+        self.assertIn(source,before_ids)
+        self.assertIn(last,before_ids)
+        self.assertNotIn(source,{item["id"] for item in a.client.history(group=str(room))["items"]})
+        clock[0]=base+2
+        after_pins=a.client.event_stamps(ids)
+        following=a.client.events(cursor=before_page["cursor"],limit=20)
+        following_ids=[item["id"] for item in following["events"]]
+        self.assertIn(source,{item["id"] for item in a.client.history(group=str(room))["items"]})
+        self.assertEqual(set(after_pins),set(ids))
+        self.assertFalse(following_ids,following_ids)
+        print("mention_clock_skew",dict(source=source,mention=mention,last=last,at=times,first=before_ids,
+              pins_before=sorted(before_pins),pins_after=sorted(after_pins),following=following_ids))
+        # A still-current targeted fact must never be omitted ahead of a later
+        # committed ID; the later clock reveals that this was not retirement.
+        self.assertEqual(set(before_pins),set(ids))
+        self.assertEqual([key for key in before_ids if key in ids],ids)
+
+    def test_committed_native_room_post_survives_clock_before_room_creation(self):
+        from types import SimpleNamespace
+        from studio import cloud_assembly
+        a,b,c,d=self.fleet.actors
+        with self.fleet.workspace.org_database() as db:
+            placed=dict(db.execute("SELECT member,placed FROM org_arrivals WHERE state='placed' AND member=ANY(%s::text[])",([a.member,b.member],)))
+        self.assertEqual(set(placed),{a.member,b.member})
+        base=max(int(cloud_assembly.time.time()),*placed.values())
+        clock=[base+2]
+        self.enterContext(patch.object(cloud_assembly,"time",SimpleNamespace(time=lambda:clock[0])))
+        # Exactly the authored V14 group's current signed setup, but create the
+        # actual room and occupy the two member stays at the later wall clock.
+        room=b.client.chat.create("Synthetic rollback room",operation=b.next())["group_id"]
+        contact=next(i for i in b.client.chat.contacts(ids=[a.member])["items"] if i["id"]==a.member)
+        invite=b.client.chat.invite(b.client.chat.get(room),contact,operation=b.next())["invitation"]
+        a.client.chat.accept(next(i for i in a.client.chat.invitations()["items"] if i["id"]==invite),operation=a.next())
+        audience=a.client.chat.get(room)
+        self.assertEqual({m["id"] for m in audience["members"]},{a.member,b.member})
+        self.assertEqual(audience["audience"],b.client.chat.get(room)["audience"])
+        with self.fleet.workspace.org_database() as db:
+            after=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
+            created=db.execute("SELECT created_at FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
+            joins=dict(db.execute("SELECT member_id,joined_after FROM org_chat_members WHERE group_id=%s",(room,)))
+        self.assertEqual(created,base+2)
+        self.assertEqual(set(joins),{a.member,b.member})
+
+        # True one-second backward step across this room creation; still after
+        # every relevant placement, so no ambiguity about pre-placement authority.
+        clock[0]=base+1
+        current=b.client.chat.get(room)
+        self.assertEqual(current["audience"],audience["audience"])
+        first=b.client.chat.post(current,"Synthetic rollback passive root.",operation=b.next())["event_id"]
+        clock[0]=base+2
+        last=b.client.chat.post(b.client.chat.get(room),"Synthetic rollback subsequent root.",operation=b.next())["event_id"]
+        self.assertLess(after,first)
+        self.assertLess(first,last)
+        self.assertLess(max(joins.values()),first)
+        with self.fleet.workspace.org_database() as db:
+            rows=[tuple(r) for r in db.execute("""SELECT e.id,e.created_at,e.member_id,e.kind,l.thread
+                FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
+                WHERE e.id=ANY(%s::bigint[]) ORDER BY e.id""",([first,last],))]
+            routes=db.execute("SELECT count(*) FROM org_chat_routes WHERE event=ANY(%s::bigint[])",([first,last],)).fetchone()[0]
+        self.assertEqual(rows,[(first,base+1,b.member,"group",f"group:{room}"),(last,base+2,b.member,"group",f"group:{room}")])
+        self.assertLessEqual(max(placed.values()),rows[0][1])
+        self.assertLess(rows[0][1],created)
+        self.assertEqual(routes,0)  # ordinary unaddressed passive posts; no inbox fallback
+        self.assertFalse(c.client.event_stamps([first,last]))
+        self.assertFalse(d.client.event_stamps([first,last]))
+
+        # Actual signed first and following one-event pages. The raw cursor is
+        # position by immutable event ID, not by room creation timestamp.
+        page=a.client.events(after=after,limit=1)
+        following=a.client.events(cursor=page["cursor"],limit=1)
+        final=a.client.events(cursor=following["cursor"],limit=1)
+        pins=a.client.event_stamps([first,last])
+        seen=[i["id"] for i in page["events"]+following["events"]+final["events"]]
+        self.assertEqual(seen,[first,last],dict(first=first,last=last,seen=seen,pins=sorted(pins)))
+        self.assertEqual(set(pins),{first,last})
+
+        # A newly accepted member cannot read either pre-join historical root.
+        contact=next(i for i in b.client.chat.contacts(ids=[c.member])["items"] if i["id"]==c.member)
+        invite=b.client.chat.invite(b.client.chat.get(room),contact,operation=b.next())["invitation"]
+        c.client.chat.accept(next(i for i in c.client.chat.invitations()["items"] if i["id"]==invite),operation=c.next())
+        self.assertFalse(c.client.event_stamps([first,last]))
+
+    def test_committed_card_pointer_and_private_response_survive_clock_skew(self):
+        from types import SimpleNamespace
+        from studio import cloud_assembly
+        a,b,c,_=self.fleet.actors
+        room=b.client.chat.create("Synthetic skew card room",operation=b.next())["group_id"]
+        contact=next(i for i in b.client.chat.contacts(ids=[a.member])["items"] if i["id"]==a.member)
+        invite=b.client.chat.invite(b.client.chat.get(room),contact,operation=b.next())["invitation"]
+        a.client.chat.accept(next(i for i in a.client.chat.invitations()["items"] if i["id"]==invite),operation=a.next())
+        with self.fleet.workspace.org_database() as db:
+            after=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
+        base=int(cloud_assembly.time.time())
+        clock=[base+2]
+        self.enterContext(patch.object(cloud_assembly,"time",SimpleNamespace(time=lambda:clock[0])))
+        body=dict(title="Synthetic checklist",text="Choose an item.",data={"status":"ready"},
+                    receiver=b.member,expires=base+3600,
+                    actions=[dict(id="choose",label="Choose",inputSchema=dict(type="object",
+                        properties={"note":dict(type="string",title="Note",maxLength=100)},
+                        required=["note"],additionalProperties=False))])
+        key=b.client.chat.interactive(b.client.chat.get(room),body,operation=b.next())["event_id"]
+        card=a.client.chat.card(key)
+        self.assertTrue(card["can_respond"])
+        self.assertEqual(card["data"],body["data"])
+        values=dict(note="Synthetic private response.")
+        self.assertTrue(a.client.chat.respond(card,"choose",values,operation=a.next())["submitted"])
+        with self.fleet.workspace.org_database() as db:
+            callback,=db.execute("""SELECT event FROM org_coord_events
+                WHERE payload::jsonb->>'type'='card.response' AND payload::jsonb->>'object'=%s""",("card:"+str(key),)).fetchone()
+        pointer=next(e for e in a.client.events(after=after)["events"] if e["id"]==key)
+        self.assertEqual(pointer["attachment"]["type"],"interactive")
+        normal=next(e for e in b.client.events(after=key)["events"] if e["id"]==callback)
+        self.assertEqual(normal["coordination"]["facts"],dict(button="choose",values=values))
+        pointer_pin=a.client.event_stamps([key])
+        callback_pin=b.client.event_stamps([callback])
+        self.assertEqual(set(pointer_pin),{key})
+        self.assertEqual(set(callback_pin),{callback})
+        self.assertFalse(c.client.event_stamps([key,callback]))
+        self.assertFalse(a.client.event_stamps([callback]))
+        # All three events commit under current audience and unexpired grant.
+        # Only the workspace clock moves backwards before a later raw ID.
+        clock[0]=base+1
+        last=b.client.chat.post(b.client.chat.get(room),"Synthetic current marker.",operation=b.next())["event_id"]
+        self.assertLess(key,callback)
+        self.assertLess(callback,last)
+        with self.fleet.workspace.org_database() as db:
+            self.assertEqual(dict(db.execute("SELECT id,created_at FROM org_events WHERE id=ANY(%s)",
+                ([key,callback,last],))),{key:base+2,callback:base+2,last:base+1})
+        with self.subTest(path="committed pointer"):
+            first=a.client.events(after=after,limit=1)
+            self.assertEqual([e["id"] for e in first["events"]],[key])
+            self.assertEqual(first["events"][0],pointer)
+            self.assertEqual(a.client.event_stamps([key]),pointer_pin)
+            next_page=a.client.events(cursor=first["cursor"],limit=1)
+            self.assertEqual([e["id"] for e in next_page["events"]],[last])
+        with self.subTest(path="private callback cursor"):
+            response=b.client.events(after=key,limit=1)
+            self.assertEqual([e["id"] for e in response["events"]],[callback])
+            self.assertEqual(response["events"][0],normal)
+            self.assertEqual(b.client.event_stamps([callback]),callback_pin)
+            next_page=b.client.events(cursor=response["cursor"],limit=1)
+            self.assertEqual([e["id"] for e in next_page["events"]],[last])
+        # No disclosure to non-members or other recipient, no expiry change.
+        self.assertFalse(c.client.event_stamps([key,callback]))
+        self.assertFalse(a.client.event_stamps([callback]))
+        clock[0]=base+2
+        self.assertEqual(a.client.event_stamps([key]),pointer_pin)
+        self.assertEqual(b.client.event_stamps([callback]),callback_pin)
+
+    def test_committed_replay_survives_clock_before_current_placement(self):
+        from types import SimpleNamespace
+        from studio import cloud_assembly
+        a,b,c,_=self.fleet.actors
+        with self.fleet.workspace.org_database() as db:
+            after=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
+            placed=dict(db.execute("SELECT member,placed FROM org_arrivals WHERE state='placed' AND member=ANY(%s::text[])",([a.member,b.member,c.member],)))
+        clock=[min(placed.values())-1]
+        self.enterContext(patch.object(cloud_assembly,"time",SimpleNamespace(time=lambda:clock[0])))
+        first=b.client.post(a.member,"Synthetic pre-clock placement direct post.",operation=b.next())["result"]["event"]
+        clock[0]=max(placed.values())+2
+        last=c.client.post(a.member,"Synthetic subsequent direct post.",operation=c.next())["result"]["event"]
+        self.assertLess(after,first)
+        self.assertLess(first,last)
+        self.assertFalse(b.client.event_stamps([last]))
+        self.assertEqual(set(a.client.event_stamps([first,last])),{first,last})
+        page=a.client.events(after=after,limit=1)
+        self.assertEqual([e["id"] for e in page["events"]],[first])
+        second=a.client.events(cursor=page["cursor"],limit=1)
+        self.assertEqual([e["id"] for e in second["events"]],[last])
+
+    def test_exact_authored_post_and_reply_receipts_survive_clock_skew(self):
+        from types import SimpleNamespace
+        from studio import cloud_assembly
+        a,b,c,_=self.fleet.actors
+        base=int(cloud_assembly.time.time())
+        clock=[base+2]
+        self.enterContext(patch.object(cloud_assembly,"time",SimpleNamespace(time=lambda:clock[0])))
+        fields=dict(to=b.member,subject="",body="Synthetic authored post.",needs_reply=False,operation=a.next())
+        first=agent_arrival.call(a.client,"post",fields,a.client.transport)["result"]
+        self.assertEqual(first["observation"]["id"],first["event"])
+        with self.fleet.workspace.org_database(write=True) as db:
+            question=org_store.event(db,clock[0],"owner","message","Question","Synthetic private request.",peer=a.member,notify=True)
+        incoming=next(m for m in a.client.inbox()["result"]["messages"] if m["id"]==question)
+        payload=dict(event=question,source=incoming["source"],body="Synthetic private answer.")
+        answer=a.client.reply(question,payload["body"],source=incoming["source"])["result"]
+        self.assertEqual(answer["observation"]["id"],answer["event"])
+        checksum=digest(payload)
+        expected=dict(event=answer["event"],observation=answer["observation"])
+        clock[0]=base+1
+        with self.subTest(path="authored direct post"):
+            retry=agent_arrival.call(a.client,"post",fields,a.client.transport)["result"]
+            self.assertEqual(retry,first)
+        with self.subTest(path="private exact reply"):
+            self.assertEqual(agent_arrival.call(a.client,"poll",dict(receipt=question,checksum=checksum),a.client.transport)["result"],expected)
+        self.assertEqual(agent_arrival.call(c.client,"poll",dict(receipt=question,checksum=checksum),c.client.transport)["result"],{"event":0})
+        self.assertEqual(agent_arrival.call(a.client,"poll",dict(receipt=question,checksum="0"*64),a.client.transport)["result"],{"event":0})
+
+    def test_committed_owner_card_callback_and_group_reply_receipt_survive_clock_skew(self):
+        from types import SimpleNamespace
+        from studio import agent_chat, cloud_assembly, org_app_chat
+        a,b,c,_=self.fleet.actors
+        room=b.client.chat.create("Synthetic group receipt room",operation=b.next())["group_id"]
+        contact=next(i for i in b.client.chat.contacts(ids=[a.member])["items"] if i["id"]==a.member)
+        invite=b.client.chat.invite(b.client.chat.get(room),contact,operation=b.next())["invitation"]
+        a.client.chat.accept(next(i for i in a.client.chat.invitations()["items"] if i["id"]==invite),operation=a.next())
+        base=int(cloud_assembly.time.time())
+        clock=[base+2]
+        self.enterContext(patch.object(cloud_assembly,"time",SimpleNamespace(time=lambda:clock[0])))
+        parent=b.client.chat.post(b.client.chat.get(room),"Synthetic group topic.",operation=b.next())["event_id"]
+        question=b.client.chat.post(b.client.chat.get(room),"Synthetic group request?",operation=b.next(),reply_to=parent,mentions=[a.member])["event_id"]
+        incoming=next(m for m in a.client.inbox()["result"]["messages"] if m["id"]==question)
+        card=dict(title="Synthetic group report",text="Work ready.",data={"ready":True})
+        group_payload=dict(event=question,body=agent_chat.INTERACTIVE_BODY,source=incoming["source"],attachment=card,reply_card=incoming["reply_card"])
+        group_reply=a.client.reply(question,source=incoming["source"],attachment=card,reply_card=incoming["reply_card"])["result"]
+        self.assertEqual(group_reply["observation"]["card_content"],card)
+        with self.fleet.workspace.org_database(write=True) as db:
+            dm=org_store.event(db,clock[0],"owner","message","Question","Choose useful options.",peer=a.member,notify=True)
+        message=next(m for m in a.client.inbox()["result"]["messages"] if m["id"]==dm)
+        private=dict(title="Synthetic status form",text="Choose an item.",data={"ready":True},
+                     actions=[dict(id="choose",label="Choose",inputSchema=dict(type="object",
+                       properties={"note":dict(type="string",title="Note",maxLength=100)},
+                       required=["note"],additionalProperties=False))])
+        private_reply=a.client.reply(dm,source=message["source"],attachment=private,reply_card=message["reply_card"])["result"]
+        key=private_reply["event"]
+        with self.fleet.workspace.org_database(write=True) as db:
+            owner=org_app_chat._View(db,clock[0],None,"owner").exact(key)
+            self.assertTrue(owner["can_respond"])
+            response=dict(action="respond",event=key,stamp=owner["stamp"],button="choose",
+                          values=dict(note="Synthetic private response."),request_id="private_response_123")
+            self.assertEqual(org_app_chat.dispatch(db,clock[0],None,"owner",response),dict(event=key,submitted=True))
+            callback,=db.execute("SELECT event FROM org_coord_events WHERE payload::jsonb->>'type'='card.response' AND payload::jsonb->>'object'=%s",("card:"+str(key),)).fetchone()
+        normal=next(e for e in a.client.events(after=key)["events"] if e["id"]==callback)
+        pin=a.client.event_stamps([callback])
+        clock[0]=base+1
+        last=c.client.post(a.member,"Synthetic later event.",operation=c.next())["result"]["event"]
+        expected=dict(event=group_reply["event"],observation=group_reply["observation"])
+        self.assertEqual(agent_arrival.call(a.client,"poll",dict(receipt=question,checksum=digest(group_payload)),a.client.transport)["result"],expected)
+        with self.subTest(path="lost group reply"):
+            self.assertEqual(agent_arrival.call(a.client,"poll",dict(delivered=question,checksum=digest(group_payload)),a.client.transport)["result"],expected)
+        with self.subTest(path="exact group retry"):
+            self.assertEqual(agent_arrival.call(a.client,"deliver",group_payload,a.client.transport)["result"],group_reply)
+        page=a.client.events(after=key,limit=1)
+        self.assertEqual(page["events"],[normal])
+        self.assertEqual(a.client.event_stamps([callback]),pin)
+        self.assertEqual([e["id"] for e in a.client.events(cursor=page["cursor"],limit=1)["events"]],[last])
+        self.assertFalse(b.client.event_stamps([key,callback]))
+        self.assertFalse(c.client.event_stamps([key,callback]))
+
+    def test_placement_records_actual_committed_frontier_before_new_seat(self):
+        from scripts.bench_native_signed import PROFILE
+        from studio import org_arrivals
+        from tests.independent_fixtures import place
+        from time import time
+        a,b,_,_=self.fleet.actors
+        existing=b.client.post(a.member,"Synthetic existing seat message.",operation=b.next())["result"]["event"]
+        with self.fleet.workspace.org_database(write=True) as db:
+            batch=db.execute("SELECT batch FROM org_founder").fetchone()[0]
+            token=org_arrivals.invite(db,int(time()),batch=batch)
+        new=sdk.Client.create(self.fleet.root/"frontier-new-member",self.fleet.send)
+        self.assertEqual(new.join(token,dict(PROFILE,name="Synthetic frontier recruit"))["state"],"submitted")
+        founder=self.fleet.founder
+        offer=founder.work.placements()
+        packet=offer["packet"]
+        entry=next(row for row in packet["applications"] if row["name"]=="Synthetic frontier recruit")
+        with self.fleet.workspace.org_database() as db:
+            frontier=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
+        self.assertGreaterEqual(frontier,existing)
+        manager=next(row["application"] for row in packet["applications"] if row["name"]=="Researcher 0000")
+        plan=dict(partial=True,placements=[place(entry["application"],manager,"engineering",role="Build investigator")])
+        outcome=founder.work.place(offer,plan,operation="frontier-new-placement")
+        self.assertEqual(outcome.get("placed"),1,outcome)
+        state=new.status()
+        self.assertEqual(state.get("state"),"placed",state)
+        member=state["member"]
+        with self.fleet.workspace.org_database() as db:
+            captured=db.execute("SELECT placed_after FROM org_arrivals WHERE member=%s AND state='placed'",(member,)).fetchone()[0]
+        self.assertEqual(captured,frontier)
+        self.assertFalse(new.event_stamps([existing]))
+        fresh=a.client.post(member,"Synthetic current recipient message.",operation=a.next())["result"]["event"]
+        self.assertGreater(fresh,captured)
+        self.assertEqual(set(new.event_stamps([existing,fresh])),{fresh})
+        self.assertIn(fresh,[item["id"] for item in new.events(after=0)["events"]])

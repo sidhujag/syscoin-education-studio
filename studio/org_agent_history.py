@@ -9,13 +9,17 @@ from . import org_store as store, org_task_threads
 from .agent_store import digest, encode
 
 
-def _placed_at(db, actor):
+def _placement_record(db, actor):
     if org_peer_access.installed(db, "org_arrivals"):
-        row = db.execute("""SELECT placed FROM org_arrivals WHERE member=%s AND sponsor=''
+        row = db.execute("""SELECT placed,placed_after FROM org_arrivals WHERE member=%s AND sponsor=''
             AND state='placed' ORDER BY id DESC LIMIT 1""", (actor,)).fetchone()
         if row:
-            return row["placed"]
+            return row
     raise store.Conflict("A current independent placement is required.")
+
+
+def _placed_at(db, actor):
+    return _placement_record(db,actor)["placed"]
 
 
 def _placement_scope(db, now, actor, *, communication=False):
@@ -146,7 +150,7 @@ def _candidates(db, params, names):
             scope+=" AND l.event_id<%(before)s"
         # A committed raw event cursor advances by ID, even if a server
         # clock moves backward. Chronological history retains its time bound.
-        time_scope=("e.created_at >= %(placed)s" if values.get("replay")
+        time_scope=("e.id > %(placed_after)s" if values.get("replay")
                     else "e.created_at BETWEEN %(placed)s AND %(now)s")
         query=f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.reply_to,l.thread,
                 CASE WHEN %(search)s AND l.thread=%(direct)s AND (e.member_id=%(actor)s OR
@@ -273,7 +277,7 @@ def _items(db, now, params, names, terms, *, annotate=True):
             if not terms or _matches(terms, item["name"], item["title"], row["subject"], item["text"]):
                 projected.append(item)
         if annotate:
-            org_chat_sources.annotate(db,now,actor,projected)
+            org_chat_sources.annotate(db,now,actor,projected,committed=params.get("replay",False))
         yield from projected
 
 
@@ -297,7 +301,7 @@ def own_post(db,now,applicant,event,kind,*,admission=None):
                 and isinstance(peer,str) and peer!=actor
                 and sender["member"]==actor and target["member"]==peer and row[0]==org_chat.pair(actor,peer)
                 and sender["state"]==target["state"]=="placed" and not sender["sponsor"] and not target["sponsor"]
-                and all(sender[k]==applicant[k] for k in ("id","member","identity","reference","state","sponsor","batch","placed"))
+                and all(sender[k]==applicant[k] for k in ("id","member","identity","reference","state","sponsor","batch","placed","placed_after"))
                 and scope._arrivals.get(actor)==(sender["identity"],sender["reference"],"placed")
                 and scope._arrivals.get(peer)==(target["identity"],target["reference"],"placed")
                 and (own:=scope.seat(actor)) and not own.reader
@@ -311,9 +315,9 @@ def own_post(db,now,applicant,event,kind,*,admission=None):
             return
         names={"owner":"Owner",**dict(db.execute("""SELECT id,name FROM org_members m WHERE id IN (%s,%s) AND active=1
             AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""",(actor,row["peer_id"])))}
-    params=dict(placed=placed,now=now,search=False,actor=actor,direct="dm:"+actor,
+    params=dict(placed=placed,placed_after=applicant["placed_after"],now=now,search=False,actor=actor,direct="dm:"+actor,
                 thread=row[0],direction="sent",author=actor,before=2**63-1,
-                exclude=0,after=0,wire=True,ids=store.compact([event]))
+                exclude=0,after=0,wire=True,replay=True,ids=store.compact([event]))
     item=next(_items(db,now,params,names,()),None)
     if not item or item["sender"]!=actor or item["kind"]!=kind:
         return
@@ -321,7 +325,7 @@ def own_post(db,now,applicant,event,kind,*,admission=None):
         from . import org_interactive, org_shared_work
         if org_shared_work.access(db)["enabled"] and item["text"]==org_interactive.BODY and org_interactive.available(db):
             try:
-                card_row,card=org_interactive.current(db,now,actor,event)
+                card_row,card=org_interactive.current(db,now,actor,event,committed=True)
                 source=org_interactive._source(card_row)
                 if source["applicant"]==applicant["id"] and card_row["thread"]==item["thread"]:
                     item.update(attachment=dict(type="interactive",event=event,revision=card["revision"]),
@@ -679,10 +683,12 @@ def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
             or scope.enabled or getattr(scope,"grant",None)
             or scope._arrivals.get(actor)!=(applicant["identity"],applicant["reference"],"placed")):
         scope=None
-    placed = _placed_at(db,actor)
     if scope is None:
         scope = org_peer_access.Scope.current_actors(db,now,actor,read_only=True)
-    params = dict(placed=placed, now=now, search=False,
+    if scope._arrivals.get(actor)!=(applicant["identity"],applicant["reference"],"placed"):
+        raise store.Conflict("A current independent placement is required.")
+    after = max(after,applicant["placed_after"])
+    params = dict(placed=applicant["placed"], placed_after=applicant["placed_after"], now=now, search=False,
                   actor=actor, direct="dm:"+actor, thread="", direction="both",
                   author="", before=2**63-1, exclude=0, after=after, wire=True,replay=True)
     if ids is not None:
@@ -714,7 +720,7 @@ def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
     visible.update((item["id"],item) for item in org_coord_events.items(db,now,applicant,after,limit,scope=scope,ids=ids))
     from . import org_interactive
     if org_shared_work.access(db)["enabled"]:
-        org_interactive.pointers(db,now,actor,visible.values())
+        org_interactive.pointers(db,now,actor,visible.values(),committed=True)
     org_arrival_mail.quiet_events(db,applicant,visible.values())
     return visible
 

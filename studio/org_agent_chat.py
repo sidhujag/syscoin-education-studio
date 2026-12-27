@@ -207,7 +207,7 @@ def membership(db, now, room, actor, action, people):
                                  dict(action=action,members=sorted(people)),audience)
 
 
-def event_visible(db, now, applicant, key, payload, pin, *, scope=None):
+def event_visible(db, now, applicant, key, payload, pin, *, scope=None, committed=False):
     scope = scope or org_peer_access.Scope(db,now,applicant["member"],read_only=True)
     actor = applicant["member"]
     # Existing channel membership facts are communication history, even if
@@ -237,7 +237,7 @@ def event_visible(db, now, applicant, key, payload, pin, *, scope=None):
             return False
         source=payload["facts"]["message"]
         member=db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=%s AND member_id=%s",(room,actor)).fetchone()
-        return bool(member and member[0]<source<key and org_replies.visible_parent(db,now,room,source,member[0]))
+        return bool(member and member[0]<source<key and org_replies.visible_parent(db,now,room,source,member[0],committed=committed))
     if payload["type"] not in ("channel.membership","channel.agreement"):
         return False
     if pin=="exited":

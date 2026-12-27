@@ -170,7 +170,7 @@ def _visible_stays(db, now, room, parent, recipients):
         return (actor for actor,_ in recipients)
     from . import org_replies
     recipients = list(recipients)
-    visible = org_replies.visible_branches(db,now,{(room,after):[parent] for _,after in recipients})
+    visible = org_replies.visible_branches(db,now,{(room,after):[parent] for _,after in recipients},committed=True)
     return (actor for actor,after in recipients if parent in visible[room,after])
 
 

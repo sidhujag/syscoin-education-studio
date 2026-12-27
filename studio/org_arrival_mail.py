@@ -213,7 +213,7 @@ def _current(db, now, event, *related):
     return True
 
 
-def _group(db, now, actor, event, answer=None):
+def _group(db, now, actor, event, answer=None, *, committed=False):
     """Access starts at this stay in the room, even on receipt replay."""
     group = db.execute("""SELECT g.id,g.revision,c.joined_after,e.reply_to FROM org_chat_routes r
         JOIN org_chat_groups g ON g.id=r.room
@@ -226,7 +226,7 @@ def _group(db, now, actor, event, answer=None):
     # Pending questions check their branches together in org_replies.pending.
     # Receipt replays need the same check after the question has been answered.
     if answer and group and group["reply_to"] and not org_replies.visible_parent(
-            db, now, group["id"], group["reply_to"], group["joined_after"]):
+            db, now, group["id"], group["reply_to"], group["joined_after"],committed=committed):
         return None
     return group
 
@@ -289,10 +289,10 @@ def _receipt(db, now, applicant, data):
           AND q.member_id='owner' AND q.peer_id=%(actor)s AND q.kind='message'
           AND r.member_id=%(actor)s AND r.kind='progress' AND r.peer_id IS NULL AND r.reply_to=q.id
           AND r.work_id IS NULL AND length(r.body)>0
-          AND q.created_at BETWEEN %(placed)s AND %(now)s AND r.created_at BETWEEN %(placed)s AND %(now)s
+          AND q.id>%(placed_after)s AND r.id>%(placed_after)s AND q.created_at>0 AND r.created_at>0
           AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id IN (q.id,r.id))""",
         dict(event=event, actor=actor, thread="dm:"+actor, applicant=applicant["id"],
-             operation="reply:"+str(event), checksum=checksum, placed=placed, now=now)).fetchone()
+             operation="reply:"+str(event), checksum=checksum, placed_after=applicant["placed_after"])).fetchone()
     if not row:
         return _group_receipt(db,now,applicant,event,checksum,placed)
     if not _current(db,now,event,row[0]):
@@ -302,7 +302,7 @@ def _receipt(db, now, applicant, data):
     observation=dict(id=key,at=at,kind=kind,thread=thread,sender=actor,name=name,title=name,text=body,reply_to=event)
     if subject:
         observation["subject"]=subject
-    org_chat_sources.annotate(db,now,actor,[observation])
+    org_chat_sources.annotate(db,now,actor,[observation],committed=True)
     from . import org_interactive
     if body==org_interactive.BODY and org_interactive.available(db) and db.execute(
             "SELECT 1 FROM org_app_cards WHERE event=%s AND mode='interactive'",(key,)).fetchone():
@@ -322,25 +322,25 @@ def _group_receipt(db,now,applicant,event,checksum,placed):
         JOIN org_events e ON e.id=m.event AND e.member_id=%s AND e.kind='group'
         JOIN org_chat_log h ON h.event_id=e.id AND h.inferred=0
         WHERE m.applicant=%s AND m.operation=%s AND m.checksum=%s AND e.reply_to=%s
-        AND e.created_at BETWEEN %s AND %s AND e.work_id IS NULL AND length(e.body)>0
+        AND e.id>%s AND a.message>%s AND e.created_at>0 AND e.work_id IS NULL AND length(e.body)>0
         AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)""",
-        (event,actor,applicant["id"],"reply:"+str(event),checksum,event,placed,now)).fetchone()
+        (event,actor,applicant["id"],"reply:"+str(event),checksum,event,applicant["placed_after"],applicant["placed_after"])).fetchone()
     if not row or not _current(db,now,event,row[0]):
         return {"event":0}
     key,thread=row
-    group=_group(db,now,actor,event,key)
+    group=_group(db,now,actor,event,key,committed=True)
     if not group or thread!="group:"+str(group["id"]):
         return {"event":0}
-    params=dict(placed=placed,now=now,search=False,actor=actor,direct="dm:"+actor,
+    params=dict(placed=placed,placed_after=applicant["placed_after"],now=now,search=False,actor=actor,direct="dm:"+actor,
                 thread=thread,direction="both",author="",before=2**63-1,
-                exclude=0,after=0,wire=True,ids=store.compact([key]))
+                exclude=0,after=0,wire=True,replay=True,ids=store.compact([key]))
     observation=next(history._items(db,now,params,history._names(db),()),None)
     if not observation or observation.get("reply_to")!=event or observation["sender"]!=actor:
         return {"event":0}
     if org_interactive.available(db) and db.execute(
             "SELECT 1 FROM org_app_cards WHERE event=%s AND mode='interactive'",(key,)).fetchone():
         try:
-            card_row,card=org_interactive.current(db,now,actor,key)
+            card_row,card=org_interactive.current(db,now,actor,key,committed=True)
             source=org_interactive._source(card_row)
             if (source["applicant"]!=applicant["id"] or source["body"]["actions"]
                     or card_row["thread"]!=thread):
@@ -429,8 +429,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         # Delivery replay preserves the normal current-message eligibility,
         # but does not require an answer before receiving a later message.
         limit = replay_limit
-        extra += " AND e.id>%s AND e.created_at>=%s"
-        args += (replay_after,applicant["placed"])
+        extra += " AND e.id>%s"
+        args += (max(replay_after,applicant["placed_after"]),)
     if candidates is not None:
         # A scoped reply needs only enough eligible messages to detect ambiguity.
         if replay_after is None:
@@ -554,12 +554,14 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     groups = []
     archive_pins, native_rooms, card_audiences = {}, {}, {}
     participants = _installed(db, "org_people_channels")
+    if replay_after is not None:
+        replay_after=max(replay_after,applicant["placed_after"])
     routes = org_replies.pending(db, now, actor=actor, after=replay_after, incoming_groups=True, events=candidates,committed=replay_after is not None)
     if replay_after is not None:
         routes = sorted(routes,key=lambda r:r["event"])
     for route in routes:
         key = route["event"]
-        if replay_after is not None and (key<=replay_after or route["asked_at"]<applicant["placed"]):
+        if replay_after is not None and key<=max(replay_after,applicant["placed_after"]):
             continue
         if candidates is not None and key not in candidates:
             continue
@@ -907,7 +909,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 WHERE m.applicant=%s AND m.operation=%s AND m.checksum=%s AND e.member_id=%s AND e.id>%s""",
                 (applicant["id"], "reply:"+str(event), checksum, actor, event)).fetchone()
             if (not ack or not _current(db, now, event, ack[0])
-                    or ack[1]=="group" and not _group(db, now, actor, event, ack[0])):
+                    or ack[1]=="group" and not _group(db, now, actor, event, ack[0],committed=True)):
                 return {"event": 0}
             if ack[1] in ("progress","group") and not applicant["sponsor"]:
                 own=_receipt(db,now,applicant,dict(receipt=event,checksum=checksum))
@@ -1036,7 +1038,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         sent = prior["event"]
         group = db.execute("SELECT 1 FROM org_events WHERE id=%s AND kind='group'", (sent,)).fetchone()
         if (prior["checksum"] != checksum or not _current(db, now, event or sent, sent)
-                or group and not _group(db, now, actor, event, sent)):
+                or group and not _group(db, now, actor, event, sent,committed=True)):
             raise store.Conflict("The original message changed or is unavailable.")
     else:
         if not communication or busy or not ctl["enabled"] and set(data)&{"lookup","recall","app_evidence"}:

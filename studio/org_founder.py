@@ -169,8 +169,8 @@ def place(db, now, application):
                    (placeholder,))
     db.execute("""UPDATE org_members SET name=%s,role=%s,region=%s,personality='',interests=''
         WHERE id=%s""", (*profile, roster.coordinator(db)))
-    db.execute("""UPDATE org_arrivals SET state='placed',member=%s,placed=%s
-        WHERE id=%s""", (roster.coordinator(db), now, application))
+    db.execute("""UPDATE org_arrivals SET state='placed',member=%s,placed=%s,
+        placed_after=(SELECT coalesce(max(id),0) FROM org_events) WHERE id=%s""", (roster.coordinator(db), now, application))
     db.execute("""UPDATE org_founder SET claimed=%s,revision=revision+1 WHERE singleton=1""", (application,))
     # A stale owner draft written before the founder was confirmed must be reviewed.
     db.execute("UPDATE org_control SET version=version+1")
@@ -270,7 +270,7 @@ def successor_place(db, now, application):
         raise store.Conflict("Review the reporting tree before succession.")
     if not db.execute("UPDATE org_arrivals SET state='left' WHERE id=%s AND state='placed'",(previous["id"],)).rowcount:
         raise store.Conflict(_CHANGED)
-    db.execute("UPDATE org_arrivals SET state='placed',member=%s,placed=%s WHERE id=%s",(successor,now,application))
+    db.execute("UPDATE org_arrivals SET state='placed',member=%s,placed=%s, placed_after=(SELECT coalesce(max(id),0) FROM org_events) WHERE id=%s",(successor,now,application))
     db.execute("""UPDATE org_founder SET claimed=%s,reference=%s,email_ref='',expires=0,revision=revision+1
         WHERE singleton=1""",(application,candidate["reference"]))
     db.execute("""UPDATE org_founder_successions SET state='placed',successor=%s,completed=%s,previous_key=%s,

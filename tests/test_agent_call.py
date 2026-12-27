@@ -129,8 +129,10 @@ class Calls(TestCase):
     def test_single_credential_without_operator_or_team(self):
         os.environ["AGENT_MODEL_POOLS"] = accounts.config(accounts=accounts.NAMES[:1])
         self.worker.grant()
-        # A routine signed mail exchange changes the serial, not the placement.
         wire.call(self.f.agent, "status", {}, self.f.send)
+        self.assertEqual(client_stream.snapshot(self.f.agent).serial, self.link.serial)
+        # A routine signed mail exchange changes the serial, not the placement.
+        wire.call(self.f.agent, "poll", {}, self.f.send)
         self.assertNotEqual(client_stream.snapshot(self.f.agent).serial, self.link.serial)
         with patch.object(agent_hiring, "config", side_effect=AssertionError("No team file")):
             self.assertEqual(self.ring(), dict(type="private", id="session_7", sdp=ANSWER,voice_transport="worker_relay"))

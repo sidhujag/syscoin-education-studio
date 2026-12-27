@@ -148,3 +148,37 @@ class CameraOrder(IsolatedAsyncioTestCase):
 
     async def test_remote_hangup_during_context_settles_without_writing(self):
         await self._close_during_context(remote=True)
+
+    async def test_remote_receipt_wins_over_overlapping_close_and_late_tool(self):
+        dispatched, release = Event(), Event()
+
+        def delayed(*args):
+            dispatched.set()
+            release.wait(5)
+            return dict(result="late", agent_camera=True, agent_camera_id="display")
+
+        grant = NS(context="private", api_key="test-api-key", current=lambda:True, observer_current=lambda:True,
+                   live_tool=Mock(side_effect=delayed), settle=Mock())
+        socket, commands, browser = Socket(), asyncio.Queue(), AsyncMock()
+        relay = agent_live_sdk._Relay(grant, socket, browser, {"present_steps"}, "s1", worker=object())
+        pump = asyncio.create_task(relay.pump(commands.get))
+        try:
+            async with relay._operations:  # A context page already owns the signed sequence.
+                socket.tool("present_steps", "display", {"deck": '{"camera":true}'})
+                async with asyncio.timeout(2):
+                    while "display" not in relay.pending:
+                        await asyncio.sleep(.005)
+            self.assertTrue(await asyncio.to_thread(dispatched.wait, 2))
+            socket.send = AsyncMock(side_effect=ConnectionError("Provider already closed"))
+            socket.close()
+            await commands.put(dict(type="session.close"))
+            await asyncio.wait_for(pump, 2)
+            grant.settle.assert_called_once_with({"seconds":7}, final=True)
+            grant.live_tool.assert_called_once()
+            socket.send.assert_not_awaited()
+            self.assertEqual([args[0]["type"] for args, _ in browser.await_args_list], ["session.closed"])
+            self.assertFalse(relay.pending)
+        finally:
+            release.set()
+            pump.cancel()
+            await asyncio.gather(pump, return_exceptions=True)

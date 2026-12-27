@@ -380,15 +380,14 @@ class Conversation:
             return
         self.seen.add(msg.id)
         value = msg.content.strip()
-        if not value:
-            return
         if msg.role == anam.MessageRole.USER:
             # The pinned SDK emits the stream event first. A complete-only
             # trusted callback remains usable if no stream state was seen.
-            if (msg.id.lower().startswith("user::") and msg.id[6:]
+            if (value and msg.id.lower().startswith("user::") and msg.id[6:]
                     and self.user_chunks.pop(msg.id,None) is None):
                 await self._user_complete(msg.id,value)
         elif msg.role == anam.MessageRole.ASSISTANT and self.stream:
+            # An interruption can identify the utterance before it has any text.
             chunks=self.output_chunks.pop(msg.id,None)
             if chunks:
                 if not chunks[-1][1]:
@@ -573,14 +572,15 @@ class Conversation:
         elif kind == "response.item.create":
             result = event["item"]
             turn, item = self.calls.pop(result["call_id"])
+            if turn != self.turn:
+                return False
             if (enabled := _choice(item, result["output"])) is not None:
                 self.camera = enabled
                 if self.speaker:
                     self.speaker.show(enabled)
             if isinstance(result["output"], list):
                 # A view is usable once, for the request that asked to see it.
-                if turn == self.turn:
-                    self.image = result
+                self.image = result
                 result = dict(result, output="Previously viewed a presentation. Request a fresh view if needed.")
             self.history.append([item, result])
             self.continue_turn = turn

@@ -3,7 +3,7 @@ from tests import historical_hosted_receipts as archived, historical_session_fix
 from types import SimpleNamespace
 from unittest import TestCase
 from studio import cloud_briefing, org_chat, org_decisions, org_knowledge, org_store as store
-from tests import test_org_quality as q, test_org_decisions as route
+from tests import org_quality_fixture as q, test_org_decisions as route
 
 QUESTION="Should I prepare a client comparison?"
 RECOMMEND="Keep this guide internal until the sources have been checked."

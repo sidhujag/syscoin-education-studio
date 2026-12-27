@@ -260,9 +260,15 @@ class _View:
         view, audience, _, checksum = self.preview(data)
         if self.agent:
             return view
-        row = next(_rows(self.db, """c.actor=%s AND c.app!='' AND c.app=%s AND c.revision=%s
+        # Keep the last prefix key as a closed interval and order by it
+        # before event. That is exactly the selected revision, but unlike
+        # scalar equality on every key it retains the publication-index
+        # ordering rather than offering a generic backward event seek.
+        row = next(_rows(self.db, """c.actor=%s AND c.app!='' AND c.app=%s
+            AND c.revision>=%s AND c.revision<=%s
             AND substr(c.source,1,80)=substr(%s,1,80) AND c.source=%s AND c.thread=%s AND c.root=%s""",
-            (self.actor, data["app"], data["revision"], data["source"], data["source"], audience.thread, audience.root), "ORDER BY c.event DESC LIMIT 1"), None)
+            (self.actor, data["app"], data["revision"], data["revision"], data["source"], data["source"],
+             audience.thread, audience.root), "ORDER BY c.revision,c.event DESC LIMIT 1"), None)
         last = None
         if row and (not view.get("form") or row["checksum"] == checksum) and self.visible(audience, row):
             last = row["event"]

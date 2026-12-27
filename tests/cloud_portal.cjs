@@ -35659,10 +35659,18 @@ test("Team masthead · sign out after rotation and "+failure+(reflow?" with late
   };
   await signOut.press("Enter");await start.promise;
   assert.ok(await signOut.isHidden()&&await p.isHidden("#workspace"));
-  await p.setViewportSize({width:320,height:180});
-  response.resolve();
-  const warning=p.locator("#workspace-notice").filter({hasText:"Sign-out unconfirmed"});
   const layout=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await p.setViewportSize({width:320,height:180});
+  await layout();
+  const status=p.locator("#workspace-notice");
+  assert.equal(await status.innerText(),"Signing out…");
+  assert.ok(await status.evaluate(el=>{
+    const range=new Range();range.selectNodeContents(el);
+    const text=range.getBoundingClientRect();
+    return text.height>0&&text.top>=0&&text.bottom<=innerHeight;
+  }));
+  response.resolve();
+  const warning=status.filter({hasText:"Sign-out unconfirmed"});
   for(let attempt=1;attempt<=2;attempt++){
     await warning.waitFor();await p.waitForSelector("#alert:focus");
     if(reflow){
@@ -35683,9 +35691,16 @@ test("Team masthead · sign out after rotation and "+failure+(reflow?" with late
     await captureTeam(p,"sign-out-"+failure+"-"+scale+"-"+attempt);
     assert.ok(await fits());await chatTargets(p,["#logout"]);
     await p.keyboard.press("Tab");assert.ok(await signOut.evaluate(el=>el===document.activeElement));
-    if(reflow&&attempt===2){
-      await p.setViewportSize({width:320,height:180});
-      await layout();
+    // The retry keeps keyboard focus as the visible height changes.
+    // Extra space must never push the beginning of the warning off screen.
+    if(attempt===2){
+      for(const height of [180,241,240,300,180]){
+        await p.setViewportSize({width:320,height});
+        await layout();
+        assert.ok(await fits(),"Warning and retry at 320×"+height);
+        assert.ok(await signOut.evaluate(el=>el===document.activeElement));
+        assert.equal(count(),attempt);
+      }
     }
     assert.ok(await fits());
     if(attempt===2)handlers.logout=original;

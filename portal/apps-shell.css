@@ -31,6 +31,11 @@
  background:transparent;border-color:transparent;color:#dce8e2;font-weight:550}
 .apps-chooser button:hover:enabled{background:#233e32;border-color:#39584a}
 .apps-chooser :focus-visible{outline-offset:-2px}
+/* Keep the first result touchable when a fractional edge rounds into
+   the gap. Reserve its extra pixel inside the list, clear of Search. */
+.apps-chooser .apps-found{padding-top:1px}
+.apps-chooser .apps-found>button:first-child{position:relative}
+.apps-chooser .apps-found>button:first-child::before{content:"";position:absolute;inset:-2px 0 0}
 /* A touch near a fractional row edge can round into its neighbour. */
 .apps-chooser button+button{margin-top:3px}
 .apps-chooser input[type=search]{min-height:44px;margin-block:3px;background:#0e1915}

@@ -391,6 +391,43 @@ test("Apps chooser · rotate after scrolling "+(away?"away to read":"over the se
   assert.deepEqual(writes,[]);
 });
 
+for(const [index,large] of [[6,true],[14,false]])
+test("Apps chooser · reading an earlier result survives a return to the same narrow layout"+(large?" at double size":""),async t=>{
+  const small={width:320,height:180};
+  const {p,dm,state,app,requests,writes}=await mount(t,small);await dm();
+  const items=Array.from({length:31},(_,i)=>({...app,id:"line"+String(i+1).padStart(2,"0"),name:"Log "+(i+1),provider:"Yard "+(i+1)}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  const menu=p.locator(".apps-chooser"),draft=p.locator("#draft");
+  await draft.fill("Wait for my review.");await choosePhoto(p,true);
+  const image=await p.getAttribute("#attachments img","src");
+  await p.locator("#send .apps-add").tap();await menu.locator(".apps-result").last().waitFor();
+  if(large)await p.locator(".apps-chooser,.apps-chooser *").evaluateAll(els=>{
+    const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    els.forEach((e,i)=>{e.style.fontSize=sizes[i]*2+"px";e.style.fontFamily="monospace";});
+  });
+  await menu.locator("input").press("ArrowDown");
+  for(let i=0;i<index;i++)await p.keyboard.press("Tab");
+  const selected=menu.locator(".apps-result:focus"),key=items[index].id;
+  await p.waitForTimeout(320);
+  assert.equal(await selected.getAttribute("data-app"),key);
+  const b=await selected.boundingBox();await p.mouse.move(b.x+40,b.y+b.height/2);
+  for(let i=0;i<3;i++){await p.mouse.wheel(0,-155);await p.waitForTimeout(120);}
+  const reading=await visibleResults(menu);
+  assert.ok(reading.length&&!reading.includes(key));
+  for(const size of [{width:1210,height:810},small]){
+    await p.setViewportSize(size);await p.waitForTimeout(250);
+    const rows=await visibleResults(menu);
+    assert.ok(rows.some(id=>reading.includes(id))&&!rows.includes(key));
+    assert.equal(await selected.getAttribute("data-app"),key);
+  }
+  await p.keyboard.down("Enter");await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  assert.ok((await visibleResults(menu)).includes(key));assert.ok(!requests.some(d=>d.action==="tools"));
+  await p.keyboard.press("Enter");await p.waitForSelector(".apps-host .ap-form");
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),[key]);
+  assert.equal(await draft.inputValue(),"Wait for my review.");assert.equal(await p.getAttribute("#attachments img","src"),image);
+  assert.deepEqual(writes,[]);
+});
+
 for(const [height,to,away] of [[180,180,true],[650,180,true],[180,650,true],[560,180,false]])
 test("Apps chooser · catalog refresh keeps "+(away?"the reading position":"the selection")+" at "+height+"→"+to,async t=>{
   const {p,dm,channel,app,state,requests,writes}=await mount(t,{width:height===180?320:390,height});await dm();
@@ -438,8 +475,10 @@ test("Apps chooser · catalog refresh keeps "+(away?"the reading position":"the 
   assert.equal(await draft.inputValue(),"Check this first.");assert.deepEqual(writes,[]);
 });
 
-for(const [role,browse] of [["owner",false],["participant",false],["owner",true]])
-test("Apps chooser · bottom edge of "+(browse?"Browse apps":"the first result")+" for "+role,async t=>{
+for(const [role,browse,top] of [
+  ["owner",false],["participant",false],["owner",true],["owner",false,true],["participant",false,true]
+])
+test("Apps chooser · "+(top?"top":"bottom")+" edge of "+(browse?"Browse apps":"the first result")+" for "+role,async t=>{
   const {p,dm,state,app,requests,writes}=await mount(t,{role,width:320,height:240});
   if(role==="owner")await dm();
   const items=Array.from({length:19},(_,i)=>({...app,id:"tool-"+i,name:"Reports "+i,provider:"Studio"}));
@@ -454,11 +493,19 @@ test("Apps chooser · bottom edge of "+(browse?"Browse apps":"the first result")
     await target.focus();
     await p.setViewportSize({width:568,height:200});
   }
-  const {x,y}=await target.evaluate(async el=>{
+  if(top){
+    const search=p.locator(".apps-chooser input[type=search]");
+    const r=await search.boundingBox();
+    await p.touchscreen.tap(r.x+r.width/2,r.y+r.height-.25);
+    assert.ok(await search.evaluate(e=>e===document.activeElement));
+    assert.ok(!requests.some(r=>r.action==="tools"));
+    await p.keyboard.press("ArrowDown");
+  }
+  const {x,y}=await target.evaluate(async(el,top)=>{
     await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
     const r=el.getBoundingClientRect();
-    return {x:r.left+r.width/2,y:r.top+Math.floor(r.height)-.5};
-  });
+    return {x:r.left+r.width/2,y:top?r.top+.125:r.top+Math.floor(r.height)-.5};
+  },top);
   await p.touchscreen.tap(x,y);
   if(browse){
     await p.locator(".apps-host .ap-row").first().waitFor();

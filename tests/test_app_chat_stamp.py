@@ -544,6 +544,34 @@ class Refresh:
                     self.assertLess(size,360*count+65536)
                     definition = dict(indexes(db))["org_app_publication"]
                     self.assertIn("substr(source, 1, 80)",definition)
+                # A burst of publications of the *same* source must also
+                # retain an ordered seek, with or without fresh planner
+                # statistics. Revalidate the raw source before limiting.
+                from studio.agent_store import digest
+                with w.db() as db:
+                    example = db.execute("""SELECT max(event) FROM org_app_cards
+                        WHERE thread=%s AND source=%s""", (destination(rooms[0])["thread"],REQ)).fetchone()[0]
+                before_repeat, small_repeat = publication()
+                retain(rooms[0],example,12000)
+                with w.db() as db:
+                    last, earlier = [r[0] for r in db.execute("""SELECT event FROM org_app_cards
+                        WHERE thread=%s AND source=%s ORDER BY event DESC LIMIT 2""",
+                        (destination(rooms[0])["thread"],REQ))]
+                repeat, repeated_work = publication()
+                self.assertNotEqual(repeat["post_id"],before_repeat["post_id"])
+                self.assertEqual(repeat["post_id"],digest(["publication",repeat["stamp"],last]))
+                self.assertLess(repeated_work,small_repeat+100)
+                with w.db(write=True) as db:
+                    db.execute("ANALYZE org_app_cards")
+                self.assertEqual(publication()[0],repeat)
+                self.assertLess(publication()[1],small_repeat+100)
+                # An invalid more recent source never hides its valid
+                # predecessor, even if the index can stop at the first key.
+                with w.db(write=True) as db:
+                    db.execute("UPDATE org_events SET body=%s WHERE id=%s",("Changed source.",last))
+                recovered, rejected_work = publication()
+                self.assertEqual(recovered["post_id"],digest(["publication",recovered["stamp"],earlier]))
+                self.assertLess(rejected_work,small_repeat+100)
                 self.assertEqual(len(calls),1)
             service.swarm.org_api_request.assert_not_called()
 

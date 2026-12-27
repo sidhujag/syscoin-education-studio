@@ -222,12 +222,22 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
         if(!nested()&&menu.scrollHeight-menu.clientHeight-menu.scrollTop<1){
           away={row,mark:shared};return;
         }
-        const {rect,clip}=place;
+        const {clip}=place;
         const bounds=list.getBoundingClientRect();
         const top=Math.max(clip.top,bounds.top),bottom=Math.min(clip.bottom,bounds.bottom);
-        const mark=top<bottom&&
-          document.elementFromPoint(rect.left+rect.width/2,(top+bottom)/2)?.closest("button");
-        away={row,mark:mark&&list.contains(mark)?mark:null};
+        // The midpoint can land between two buttons. Keep the nearest
+        // visible result as the reading position even in that gap.
+        let mark=null,distance=Infinity;
+        const middle=(top+bottom)/2;
+        if(top<bottom)for(const item of list.querySelectorAll("button")){
+          const box=item.getBoundingClientRect();
+          if(box.bottom<=top)continue;
+          if(box.top>=bottom)break;
+          const delta=box.top+box.height/2-middle;
+          if(Math.abs(delta)<distance){mark=item;distance=Math.abs(delta);}
+          if(delta>=0)break;
+        }
+        away={row,mark};
       }});
     const revealMark=mark=>{
       if(mark===shared){list.scrollTop=list.scrollHeight;menu.scrollTop=menu.scrollHeight;return;}
@@ -235,7 +245,12 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       if(place&&!inView(place))mark.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
     };
     view.keepReading=field=>{
-      view.motion.focused();
+      // A resize can clamp both scrollers. Retire the old gesture even
+      // if a second rotation later restores the very same dimensions.
+      if(gestureLayout&&gestureLayout!==layout()){
+        gestureLayout=null;
+        view.motion.reset();
+      }else view.motion.focused();
       if(away?.row!==field)return false;
       // The catalog may settle before the menu receives its new height.
       // Check the same reading position again after the menu is laid out.

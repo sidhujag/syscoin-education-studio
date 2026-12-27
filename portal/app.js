@@ -499,10 +499,10 @@ function updateNotices(){
 }
 function notice(value=""){text("workspace-notice",value);updateNotices();}
 function revealNoticeFocus(){
-  const button=document.activeElement,panel=$("alert");
-  if(panel.contains(button)&&panel.contains($("logout"))){
-    // Keep the warning with the retry after rotation or text enlargement.
-    const target=panel.offsetHeight<=innerHeight?panel:button;
+  const button=document.activeElement,panel=$("alert"),retry=$("logout");
+  if(panel.contains(retry)&&(panel.contains(button)||retry.hidden&&button===document.body)){
+    // Keep the status and its retry together after rotation or text enlargement.
+    const target=button===retry&&panel.offsetHeight>innerHeight?button:panel;
     target.scrollIntoView({block:"nearest",behavior:"instant"});
     return;
   }
@@ -529,7 +529,7 @@ function revealNoticeFocus(){
 // inside an already full panel without changing the panel's height.
 const noticeSize=new ResizeObserver(revealNoticeFocus);
 noticeSize.observe($("workspace-notice"));
-noticeSize.observe($("alert"));
+noticeSize.observe($("alert"),{box:"border-box"});
 $("alert").addEventListener("focusin",revealNoticeFocus);
 $("workspace").addEventListener("focusin",revealNoticeFocus);
 window.addEventListener("resize",revealNoticeFocus);
@@ -3648,6 +3648,7 @@ $("logout").onclick=async()=>{
   const retry=$("logout"),panel=$("alert");
   text("account","");
   retry.hidden=true;
+  panel.append(retry);
   notice("Signing out…");
   panel.scrollIntoView({block:"nearest",behavior:"instant"});
   try{await api("logout",{});location.replace("/signin.html");}
@@ -3656,7 +3657,6 @@ $("logout").onclick=async()=>{
     // deliberate retry beside the explanation, even after rotation.
     notice("Sign-out unconfirmed");
     retry.className="primary";retry.hidden=false;retry.setAttribute("aria-describedby","workspace-notice");
-    panel.append(retry);
     panel.tabIndex=-1;panel.focus({preventScroll:true});
   }
 };

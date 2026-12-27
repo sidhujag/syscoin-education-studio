@@ -226,13 +226,12 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 .consent{align-items:flex-start;color:var(--muted);font-size:14px;margin-bottom:20px}
 .pill{padding:5px 10px;border:1px solid #375244;border-radius:24px;white-space:nowrap;font-size:10px}
 .alert,#alert{background:#2c392a;color:#e5edce;padding:16px;border-radius:10px;margin-bottom:20px}
-#alert:has(>#logout){max-width:32rem;margin-inline:auto;scroll-margin:6px}
-#alert>#logout{display:block;margin-top:10px;min-height:44px;max-width:100%;padding:5px 14px}
-@media(max-height:240px){
- main.shell:has(>#alert>#logout){width:calc(100% - 12px)}
- #alert:has(>#logout){padding:6px 5px;margin-block:5px;line-height:1.15;text-wrap:balance}
- #alert>#logout{margin-top:6px;padding-block:2px;line-height:1.15}
-}
+/* Leave the full line available to the warning, even if the text alone
+   is enlarged. Keep its retry in the same panel through a rotation. */
+main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,4dvh,40px)}
+#alert:has(>#logout){max-width:32rem;margin:0 auto;scroll-margin:6px;
+ padding:clamp(6px,3dvh,16px) 4px;text-align:center;line-height:1.15;text-wrap:balance}
+#alert>#logout{display:block;margin:6px auto 0;min-height:44px;max-width:100%;padding:2px 14px;line-height:1.15}
 #alert:has(.delivery-notice){position:sticky;top:8px;z-index:4;max-height:45dvh;overflow:auto;box-shadow:0 4px 16px #08131066}
 .delivery-notice{display:flex;align-items:center;justify-content:space-between;gap:12px}
 #alert :not(:empty)+.delivery-notice{margin-top:10px;padding-top:10px;border-top:1px solid var(--hair)}

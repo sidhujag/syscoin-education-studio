@@ -194,7 +194,7 @@ pg_workspace.py sdk.py story_render.py
 
 ### Central fixture and mixed integration scope (547)
 
-These modules reference shared organization/PG fixtures; inspect each and retain independent actor-local stores when mixed. Whole-suite discovery is authoritative.
+These baseline modules reference shared organization/PG fixtures; inspect each and retain independent actor-local stores when mixed. Whole-suite discovery is authoritative. The retired empty method-offer module is removed; the former quality test module had no test methods and now lives as `org_quality_fixture.py`, preserving its imported fixture and every discovered dependent test.
 
 ```text
 historical_brain_fixture.py historical_delivery_fixture.py historical_developer_fixture.py

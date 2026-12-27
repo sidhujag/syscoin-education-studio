@@ -7,8 +7,8 @@ from unittest import TestCase
 
 from studio import org_compute, org_evidence, org_fleet, org_growth, org_knowledge
 from studio import org_lineage, org_quality, org_reviews, org_sessions, org_store as store
-from tests import test_org_quality as f
-from tests.test_org_quality import PAGES, REPORT, observed
+from tests import org_quality_fixture as f
+from tests.org_quality_fixture import PAGES, REPORT, observed
 
 
 DIRECTION="Only v23 is current. Add Violet as the fifth client."

@@ -30,7 +30,7 @@ Use a clean copy of the candidate and a fresh evidence directory. Install the cl
 evidence=$(mktemp -d)
 git rev-parse HEAD 'HEAD^{tree}'
 board='Team Work ·|Team visibility ·|Team return ·|Team masthead ·|Team activity ·|Team reader ·|Team projections ·|Team tasks ·|Owner decision reading|Chats landing ·'
-links='Linked channel retry ·|Channel thread reload ·|Channel thread polling ·|Channel threads ·|Thread continuity ·|Archived thread ·|Linked archive ·|Linked plain draft ·|Plain draft sizing ·|Profile task shortcut ·|Profile assignment ·|Chats profile ·'
+links='Linked channel retry ·|Channel history ·|Channel thread reload ·|Channel thread polling ·|Channel threads ·|Thread continuity ·|Archived thread ·|Linked archive ·|Linked plain draft ·|Plain draft sizing ·|Profile task shortcut ·|Profile assignment ·|Chats profile ·'
 media='Recording attachment and local playback|A group recording does not request|Channel composer · native|Chat media ·|Chat Send ·|Shared Media pager · native resize ownership'
 chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader|Chats exits ·|Chat controls ·|Message menu ·|Profile archive ·|Live chat · Edit message|Edit message ·|Correction qualification ·|Correction ACL ·|Short channel thread ·|Owner composer · (first input|blocked restore)|A late send receipt|Meet DM · one plain cue'
 compact='Actual enlarged short chat|Open mention placement|Offscreen mention anchor|Mention placement|Compact mention ·|Compact Chats shortcuts|Meet video keyboard ·'
@@ -70,6 +70,14 @@ Try **Archive channel** with two rooms of the same name. Check the room identifi
 Repeat after a dropped restore response. Check from **Channel details** and press Enter twice. Focus should stay visible, with **Close details** next in the tab order. If the operation never committed and the workspace changed, the exact retry should be refused. Check for a fresh read before another explicit restore. Repeat with the first request committed and verify that the original receipt resolves it.
 
 With a dropped restore response, fail two consecutive channel reads. The last page and a single **Check latest** should stay available. Repeat with a channel refusal on the second read. Both histories and the main composer should disappear. Retry from the open panel and check that the draft returns with the same audience. Neither check should write anything.
+
+Let the roster fall one member behind an open channel. Drop the restore response, then refuse the next poll. Let only the roster catch up. Both histories must stay empty and posting must stay disabled until a fresh channel read succeeds. Compare a temporary outage, which keeps the readable page. Repeat the refusal during a reconnect, on an earlier page, while Restore is pending and with an unconfirmed reply. Check that only an explicit retry can repeat the original request with its exact receipt.
+
+On a short screen with doubled text, use both a tap and the keyboard to retry a failed check. If the channel refuses the read, verify that the draft, the thread’s × and **Check latest** are visible together. Hit the center of each button. The × must close only the thread.
+
+Hold a read from Channel details and focus the draft before returning a refusal. When the composer disappears, one Tab from the message list should reach **Retry**. After recovery, Enter on the list must have no effect. Repeat with focus on a message or the panel’s × and after scrolling up to read names. Leave any surviving focus and reading position alone.
+
+At 320 × 240 with Back visible, open a channel from Chats. Make sure you can read the destination while typing, opening and closing details, and picking someone to mention. Repeat with doubled text. Swipe through the thread suggestions and check that the last person can be tapped without sending the reply.
 
 In a channel with a long list of people, focus **Archive channel** and let another message arrive. The replacement action should remain visible. Repeat after scrolling up to read the names. The list should stay where you left it, even if the button still has focus. Hold a **Check latest** response and try a small scroll while names grow. Check both unchanged and replaced checkpoints. Pressing Enter again should leave the channel and draft alone.
 

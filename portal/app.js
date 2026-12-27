@@ -1571,6 +1571,10 @@ function threadTitle(row){
 function loadingMessages(){
   return showProgress(node("div","chat-loading"),"Loading messages…","Still loading messages…");
 }
+function focusMessages(){
+  const log=$("messages");
+  log.tabIndex=-1;log.focus({preventScroll:true});
+}
 function chatUnavailable(){
   const log=$("messages"),loading=log.querySelector(".chat-loading");
   if(!loading||loading.querySelector(".read-retry"))return;
@@ -1587,9 +1591,9 @@ function chatUnavailable(){
       // Activating Retry resumes the original link even in browsers where
       // tapping a button leaves focus elsewhere. A later focus or edit wins.
       if(inboxTarget?.thread===conversation()){
-        log.tabIndex=-1;log.focus({preventScroll:true});
+        focusMessages();
         inboxTarget={...inboxTarget,keepFocus:false};
-      }
+      }else if(document.activeElement===retry)focusMessages();
       loading.replaceWith(next);
     }
     requestHistory();
@@ -1695,19 +1699,31 @@ function refreshRestore(){
   tools.historyChanged();
 }
 function retireChannelPage(){
-  // A refused read retires both views. Only a fresh channel read may
-  // offer a restore again. Keep the reply draft through that check.
-  const box=$("group-status");
-  if(box.contains(document.activeElement))focusChannelDetails();
+  // A roster update can finish a deferred draw without reading the channel.
+  // A refusal invalidates that page too, even with a restore still in flight.
+  waitingRoster=null;
+  stopWatching();
+  // Focus may have moved since Check was pressed. Park only the control
+  // being retired, in its own reader, without scrolling or repeating a write.
+  const box=$("group-status"),log=$("messages"),loading=log.querySelector(".chat-loading");
+  const active=document.activeElement;
+  if(box.contains(active)||active?.closest("#side-discussion .discussion-list,#discussion-send"))focusChannelDetails();
+  else if(active?.closest("#send,#pages,#manage-group,#audience")||!loading&&log.contains(active))focusMessages();
   box.hidden=true;box.replaceChildren();
   $("manage-group").hidden=true;
-  text("description","Channel details unavailable.");
-  text("sector","Unavailable");
+  text("description","Unavailable");
+  text("sector","");
   text("reply-hold","");
   $("send").hidden=$("pages").hidden=$("audience").hidden=true;
   $("post").disabled=true;
-  chat.page();$("messages").replaceChildren(loadingMessages());
-  tools.historyUnavailable();
+  // Preserve an existing pager's keyboard handoff to Retry.
+  if(!loading){
+    chat.page();log.replaceChildren(loadingMessages());
+  }
+  tools.historyUnavailable(()=>{
+    const failed=!!$("messages").querySelector(".read-retry");
+    return {check:true,disabled:busy||!failed,message:busy||!failed?"Checking…":"Can’t load",run:()=>openPage(null)};
+  });
 }
 function channelNotice(group,state){
   const attempt=channelRestores.get("group:"+group.id);
@@ -2786,6 +2802,8 @@ function drawMessages(list,auth=session){
   const edited=edits.handoff(list,$("messages"));
   const pager=historyPager;historyPager=null;
   const retiring=retiringHistoryFocus(pager);
+  // A passive recovery can also replace a focused Retry.
+  if(!pager&&document.activeElement?.matches("#messages .read-retry button"))focusMessages();
   if(pager?.current())pager.reader?.beforeApply();else pager?.reader?.close();
   // Showing the first history controls shrinks the message pane. Capture
   // the reading position before that resize, including an owner at the end.
@@ -2944,9 +2962,11 @@ async function readChat(user,signal){
       edits.unavailable(error);
       if(error.status===403||error.status===404||error.status===409){
         inboxTarget=null;
-        forgetPlain(conversation());if(thread?.startsWith("group:"))chat.channelIdentity("");
-        const attempt=channelRestores.get(room);
-        if(attempt&&seq>attempt.after&&!messageCursor)retireChannelPage();
+        forgetPlain(conversation());
+        if(room?.startsWith("group:")){
+          chat.channelIdentity("");
+          retireChannelPage();
+        }
       }
       shownSequence=seq;
       if(!thread)staleMember();
@@ -3325,7 +3345,7 @@ async function change(fn,chatOnly=false){
 }
 $("send").onsubmit=e=>{
   e.preventDefault();
-  if(!selected||busy||!owner()||!thread&&!roster.has(selected))return;
+  if(!selected||busy||!owner()||$("send").hidden||!thread&&!roster.has(selected))return;
   const member=selected,draft=chat.capture();
   if(!draft||e.submitter!==$("post"))return;
   if(thread&&(waitingRoster||!audience||audience.status?.restore_required===true||checkingDelivery(audience)||!$("audience").hidden||(!audience.members.length&&!audience.people?.length)))return;

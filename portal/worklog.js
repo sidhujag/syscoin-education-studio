@@ -887,7 +887,10 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   // Wait for both the channel and the thread to clear the posting restriction.
   const restricted=g=>g?.status?.restore_required===true;
   const archived=()=>restricted(group)||restricted(page?.group);
-  const channelUnavailable="Channel unavailable.";
+  // A refused channel read suspends the thread, including any unconfirmed
+  // reply. The only available action here is a read until the parent returns.
+  let checkHistory=null;
+  const channelAction=()=>checkHistory?checkHistory():restoreChannel(group);
   let checkedChannel=false;
   function clearNotice(){notice="";checkedChannel=false;status.style.minHeight="";}
   function focusStatus(){
@@ -899,23 +902,24 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       if(status.matches(":focus-visible"))status.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     });
   }
-  function offerRestore(){
-    const option=restoreChannel(group);
+  function offerChannelAction(){
+    const option=channelAction();
     if(!option){status.textContent="Restore the channel from the latest messages to reply.";return;}
     const {check,disabled}=option;
-    const checkpoint=group.status.checkpoint,revision=group.revision;
+    const checkpoint=group.status?.checkpoint,revision=group.revision;
     const previous=status.querySelector("button");
     const message=option.message+" ";
-    if(previous?.checkpoint===checkpoint&&previous.revision===revision&&previous.check===check){
+    if(previous&&previous.checkpoint===checkpoint&&previous.revision===revision&&previous.check===check){
       previous.ariaDisabled=String(disabled);
       if(status.firstChild.data!==message)status.firstChild.data=message;
       return;
     }
     const label=document.createTextNode(message);
     const activate=event=>{
-      if(!current()||!ready()||busy()||pending||action.ariaDisabled==="true"||!status.contains(action)||
-         !restricted(group)||group.revision!==revision||group.status.checkpoint!==checkpoint)return;
-      const now=restoreChannel(group);
+      if(!current()||!ready()||busy()||action.ariaDisabled==="true"||!status.contains(action))return;
+      if(!checkHistory&&(pending||!restricted(group)))return;
+      if(group.revision!==revision||group.status?.checkpoint!==checkpoint)return;
+      const now=channelAction();
       if(!now||now.disabled||now.check!==check)return;
       if(check){
         // Keep Reply above a second tap. Keyboard reads park focus here
@@ -939,7 +943,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     const closed=page?.root.held||!hasRecipients();
     input.readOnly=!!pending||waiting||closed;
     const size=messageSize(input.value);
-    submit.disabled=!!sending||!checking&&(input.readOnly||archived()||size.over||!input.value.trim());
+    submit.disabled=!!sending||!!checkHistory||!checking&&(input.readOnly||archived()||size.over||!input.value.trim());
     const label=checking?"Retry":review?"Review":"Reply";
     if(submit.textContent!==label)submit.replaceChildren(label==="Reply"?reply:label);
     submit.title=label==="Reply"?"Reply in thread":label;
@@ -951,12 +955,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     progress=operation;
     if(sending)return showProgress(status,"Sending…","Still sending…");
     if(operation)return showProgress(status,"Loading thread…","Still loading thread…");
-    if(!checking&&restricted(group)){
-      if(!waiting&&!closed)return offerRestore();
-      // The main history can be off screen. Keep a read here while both
-      // histories are retired, without permitting a write from stale data.
-      if(!page&&notice===channelUnavailable&&restoreChannel(group)?.check)return offerRestore();
-    }
+    if(checkHistory||!checking&&restricted(group)&&!waiting&&!closed)return offerChannelAction();
     if(current()&&document.activeElement===status.querySelector("button")){
       if(document.activeElement.check)focusStatus();else input.focus();
     }
@@ -1006,7 +1005,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     clearPage();controls();
   }
   function reset(){
-    root=cursor=reviewed=pending=null;sending=false;input.value="";clearNotice();mentions.clear();
+    root=cursor=reviewed=pending=checkHistory=null;sending=false;input.value="";clearNotice();mentions.clear();
     suspend();
   }
   function canLeave(){
@@ -1105,7 +1104,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     notice="Couldn’t load the thread.";controls();
   }
   async function load(before=cursor,focus,end=false){
-    if(!current())return;
+    if(!current()||checkHistory)return;
     if(!page)notice="";
     if(before!==cursor){suspend();cursor=before;}
     if(focus!==undefined){
@@ -1218,10 +1217,13 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   log.onscroll=seen;
   return {
     open,suspend,reset,canLeave,hasDraft,busy:()=>sending,uncertain:()=>!!pending&&!sending,log,
-    historyChanged(){if(current()&&restricted(group))controls();},
-    historyUnavailable(){
+    historyChanged(){if(current()&&(checkHistory||restricted(group)))controls();},
+    historyUnavailable(check){
       if(!current())return;
-      notice=channelUnavailable;suspend();
+      // Reply is locked. A previous tap no longer needs space between
+      // Check and Reply, and keeping it can push Close out of a short pane.
+      status.style.minHeight="";
+      checkHistory=check;mentions.dismiss();suspend();
     },
     appTarget(){
       if(!current()||!page||page.root.id!==root||!group||page.group.revision!==group.revision)return null;
@@ -1234,6 +1236,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     },
     removed:(event,id)=>remove(log,event,id),
     update(list){
+      checkHistory=null;
       const fresh=group!==list.group;
       if(group?.id!==list.group?.id||group?.revision!==list.group?.revision){
         mentions.dismiss();
@@ -1453,7 +1456,8 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     if(panel==="work")work.show(member,item,message,back);
     if(panel==="shared"){gallery.open(identity);mediaRefresh=Date.now();}
     // Knowledge returns to its opener, or the composer after a citation.
-    if(!panel&&prior&&prior!=="knowledge")(trigger||$("draft")).focus({preventScroll:true});
+    if(!panel&&prior&&prior!=="knowledge")
+      (trigger||$("messages").querySelector(".read-retry button")||$("draft")).focus({preventScroll:true});
   }
   const expand=$("expand-chat");
   function maximize(active){

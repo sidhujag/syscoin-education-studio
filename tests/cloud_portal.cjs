@@ -36388,6 +36388,41 @@ test("Channel thread reload · "+mode+" at "+width,async t=>{
   assert.deepEqual(posts,[]);
 });
 
+for(const details of [true,false])
+test("Compact mention · partial scroll leaves a tappable name in "+(details?"details":"thread"),async t=>{
+  const {p,user,state,posts,handlers,open}=await channelFixture(t,320);
+  user.conversations=true;user.channel_previews=true;
+  state.group.people=["North Ada","North Aisha","North Alec","North Amara","North Avani"]
+    .map((name,i)=>({name,id:"human-"+String(i+1).repeat(32)}));
+  handlers.conversations=()=>({channels:[{id:4,title:state.group.title,updated_at:now-50}],recent:["eng"]});
+  await p.setViewportSize({width:320,height:240});await open();await p.click("#show-chats");
+  await p.locator("#rail-channels [data-thread='group:4']").press("Enter");
+  await p.waitForSelector("#messages .thread-summary");assert.ok(await p.isVisible("#rail-toggle"));
+  await p.locator(details?"#profile-toggle":"#messages .thread-summary").first().press("Enter");
+  await p.waitForSelector(details?"#side-close":'.discussion-list [data-message="12"]');
+  await enlargedChannelProfile(p,320,240,"monospace",true);
+  const input=p.locator(details?"#draft":"#discussion-draft"),menu=p.locator(details?"#mentions":"#discussion-mentions");
+  await input.fill("@North");await menu.waitFor();
+  await menu.getByRole("option").evaluateAll(nodes=>nodes.forEach(n=>n.style.fontSize="28px"));
+  // Stop halfway between two names. The exposed touch area must still fit a full tap.
+  const b=await menu.boundingBox(),x=b.x+b.width/2,y=b.y+b.height/2;
+  await p.mouse.move(x,y);await p.mouse.wheel(0,30);
+  const tappable=last=>p.waitForFunction(({id,last})=>{
+    const menu=document.getElementById(id);
+    if(!menu?.scrollTop)return false;
+    const top=menu.getBoundingClientRect().top+menu.clientTop;
+    return [...menu.children].slice(last?-1:1).some(el=>{
+      const r=el.getBoundingClientRect();
+      return Math.round(Math.min(r.bottom,top+menu.clientHeight)-Math.max(r.top,top))>=44;
+    });
+  },{id:details?"mentions":"discussion-mentions",last});
+  await tappable(false);
+  await p.mouse.wheel(0,700);
+  await tappable(true);
+  await p.touchscreen.tap(x,y);
+  assert.equal(await input.inputValue(),"@North Avani ");assert.deepEqual(posts,[]);
+});
+
 async function compactMention(t,surface){
  const {p,enter,state,posts,reads}=await channelFixture(t,320);
  state.group.people=["North Ada","Northeast Aisha","Northeast Alec","Northeast Alessia","Northeast Amara","Northeast Ari","Northeast Arthur","Northeast Avani"]
@@ -37341,6 +37376,54 @@ for(const width of [320,1180])test("Channel thread polling · a late reply from 
   assert.deepEqual(revisions,[2,3]);assert.deepEqual(posts,[]);
 });
 
+test("Chats profile · a short channel keeps emoji choices in reach",async t=>{
+  const {p,start,channel,posts}=await chatDesk(t,320);
+  await p.setViewportSize({width:320,height:200});await start();await p.locator(channel).press("Enter");
+  await p.waitForSelector("#messages article");await p.fill("#draft","Hello ");
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  await enlargedChannelProfile(p,320,200,"monospace",true);
+  await p.locator("#emoji").press("Enter");
+  const choices=p.locator("#emoji-tray button");
+  for(const button of await choices.all()){
+    await p.keyboard.press("Tab");
+    assert.ok(await button.evaluate(async el=>{
+      const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+      return el===document.activeElement&&r.height>=44&&elementPlacement(el)?.full&&
+        el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }));
+  }
+  const last=await choices.last().innerText();
+  await p.keyboard.press("Enter");
+  assert.equal(await p.inputValue("#draft"),"Hello "+last);assert.deepEqual(posts,[]);
+});
+
+test("Chats profile · a short channel keeps its destination beside Back while drafting",async t=>{
+  const {p,start,channel,posts}=await chatDesk(t,320);
+  await p.setViewportSize({width:320,height:240});await start();await p.locator(channel).press("Enter");
+  await p.waitForSelector("#messages article");assert.ok(await p.isVisible("#rail-toggle"));
+  const draft=p.locator("#draft"),note="Can we share the checklist today?";
+  // Count the actual name after the # prefix and leave space for the ellipsis.
+  const named=()=>p.locator("#person").evaluate(el=>{
+    const range=new Range();range.setStart(el.firstChild,0);range.setEnd(el.firstChild,2);
+    const ctx=document.createElement("canvas").getContext("2d");ctx.font=getComputedStyle(el).font;
+    const end=range.getBoundingClientRect().right+(el.scrollWidth>el.clientWidth?ctx.measureText("…").width:0);
+    return el.textContent==="Wallet beta"&&end<=el.getBoundingClientRect().right;
+  });
+  await draft.fill(note);await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  assert.ok(await named());
+  await enlargedChannelProfile(p,320,240,"monospace",true);
+  assert.ok(await named());
+  await draft.press("End");await p.keyboard.type(" @Alex");
+  const option=p.getByRole("option",{name:"@Alex Reed",exact:true});
+  assert.ok(await option.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  await draft.press("Enter");assert.equal(await draft.inputValue(),note+" @Alex Reed ");
+  await p.locator("#side-close").press("Enter");await draft.focus();
+  for(const height of [240,280]){
+    await p.setViewportSize({width:320,height});assert.ok(await named());
+  }
+  assert.equal(await draft.inputValue(),note+" @Alex Reed ");assert.deepEqual(posts,[]);
+});
+
 for(const [width,height] of [[320,340],[568,300]])for(const group of [false,true])
 test("Chats profile · focus ring clears enlarged "+(group?"channel":"member")+" status at "+width+"×"+height,async t=>{
   const {p,start,channel,posts}=await chatDesk(t,320);
@@ -37564,6 +37647,258 @@ test("Team visibility · enlarged account, task and both clocks are readable at 
   },{email:user.email,role:user.role});
   assert.deepEqual(failures,[]);
 });
+
+test("Channel history · a current refusal from a chat hint retires the page during reconnect",async t=>{
+  const {p,enter,handlers,requests,frames,until,posts}=await channelFixture(t,320,true);
+  await pauseBeforeOpen(p,2);
+  const link=await enter(),draft="Please check the updated examples.";
+  await p.fill("#draft",draft);
+  const read=handlers.conversation,delay=Promise.withResolvers();
+  t.after(()=>delay.resolve());
+  let checks=0;
+  handlers.conversation=async(...args)=>{
+    if(++checks===1)return {status:404,error:"Channel unavailable"};
+    if(checks===2)await delay.promise;
+    return read(...args);
+  };
+  link.changed("chat");link.send({type:"ping"});
+  await until(()=>frames.some(x=>x.type==="pong"));
+  await p.clock.fastForward(60);await until(()=>checks===2);
+  assert.equal(await p.locator("#messages article").count(),0);
+  assert.ok(await p.isHidden("#send")&&await p.isDisabled("#post"));
+  await p.locator("#post").evaluate(el=>el.form.requestSubmit(el));
+  assert.equal(await p.inputValue("#draft"),draft);
+  assert.deepEqual(posts,[]);assert.equal(requests("group-message").length,0);
+  delay.resolve();
+  await p.locator("#messages .thread-summary").waitFor();
+  assert.equal(await p.inputValue("#draft"),draft);
+  assert.ok(await p.isEnabled("#post")&&await p.isVisible("#send"));
+  assert.equal(checks,2);assert.deepEqual(posts,[]);
+});
+
+for(const mode of ["earlier page","pending restore","unconfirmed reply"])
+test("Channel history · a refused read retires both histories with "+mode,async t=>{
+  const {p,enter,handlers,state,posts}=await channelFixture(t,320);
+  const held=Promise.withResolvers(),read=handlers.conversation;
+  t.after(()=>held.resolve());
+  if(mode==="earlier page"){state.start=9;state.limit=2;}
+  if(mode==="pending restore")state.group.status={archived:true,restore_required:true,checkpoint:"before"};
+  await pauseBeforeOpen(p,2);await enter();
+  if(mode==="earlier page"){
+    await p.locator("#older").press("Enter");
+    await p.locator('#messages [data-message="5"]').waitFor();
+  }
+  await p.locator('#messages .thread-summary[data-root="4"]').press("Enter");
+  const last=p.locator('.discussion-list [data-message="12"]'),input=p.locator("#discussion-draft");
+  const text="Keep this reply.",restore=p.getByRole("button",{name:"Restore to reply"});
+  await last.waitFor();await input.fill(text);
+  const cursors=[];
+  handlers.conversation=(...args)=>{
+    if(!args[3].has("root")){
+      cursors.push(args[1]);
+      if(cursors.length===1)return {status:409,error:"Membership changed"};
+    }
+    return read(...args);
+  };
+  if(mode==="pending restore"){
+    handlers.group=async()=>{await held.promise;return "drop";};
+    await restore.press("Enter");
+    await p.locator(".discussion-status:has-text('Restoring channel')").waitFor();
+  }else if(mode==="unconfirmed reply"){
+    handlers["group-message"]=()=>"drop";
+    await input.press("Enter");
+    await p.locator(".discussion-status:has-text('Delivery unconfirmed')").waitFor();
+  }
+  await p.clock.fastForward(8100);
+  await p.waitForFunction(()=>document.querySelector("#alert").dataset.offline==="true");
+  assert.deepEqual(cursors,[mode==="earlier page"?"9":null]);
+  assert.equal(await p.locator("#messages article,.discussion-list article").count(),0);
+  assert.ok(await p.isHidden("#send")&&await p.isDisabled("#post"));
+  assert.ok(await p.isDisabled("#discussion-send")&&await input.evaluate(el=>el.readOnly));
+  assert.equal(await input.inputValue(),text);
+  const check=p.getByRole("button",{name:"Check latest channel messages"});
+  assert.equal(await check.count(),1);
+  await input.press("Enter");
+  assert.equal(posts.length,mode==="earlier page"?0:1);
+  if(mode==="pending restore"){
+    assert.ok(await check.isDisabled());
+    held.resolve();
+  }else await check.press("Enter");
+  await last.waitFor();
+  assert.equal(await input.inputValue(),text);
+  assert.deepEqual(cursors,[mode==="earlier page"?"9":null,null]);
+  if(mode==="earlier page"){
+    assert.deepEqual(posts,[]);assert.ok(await p.isEnabled("#discussion-send"));
+  }else{
+    assert.equal(posts.length,1);
+    if(mode==="pending restore")await restore.press("Enter");
+    else await p.locator("#discussion-send:has-text('Retry')").press("Enter");
+    await p.waitForFunction(()=>document.querySelector(".discussion-status").innerText.includes("Delivery unconfirmed")||
+      document.querySelector(".discussion-restore[aria-disabled=false]"));
+    assert.deepEqual(posts[1].body,posts[0].body);
+  }
+});
+
+for(const width of [320,1180])for(const focus of ["draft","article","close","reader"])
+test("Channel history · focus on "+focus+" when a channel read is refused at "+width,async t=>{
+  const {p,enter,state,posts,handlers}=await channelFixture(t,width);
+  state.group.status={archived:true,restore_required:true,checkpoint:"shown"};
+  state.group.people=Array.from({length:12},(_,i)=>({id:"human-"+String(i+1).padStart(32,"0"),name:"Samira Fernandez Nakamura "+i}));
+  await pauseBeforeOpen(p,2);await enter();
+  const draft=p.locator("#draft"),text="Keep this draft",read=handlers.conversation;
+  await draft.fill(text);
+  if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
+  const started=Promise.withResolvers(),held=Promise.withResolvers();
+  t.after(()=>held.resolve());let reads=0;
+  handlers.group=()=>"drop";
+  handlers.conversation=async(...args)=>{
+    if(++reads===1)return {status:503,error:"Unavailable"};
+    if(reads===2){started.resolve();await held.promise;return {status:404,error:"No access"};}
+    return read(...args);
+  };
+  const panel=p.locator("#group-status"),check=panel.getByRole("button",{name:"Check latest channel messages"});
+  await panel.getByRole("button",{name:"Restore channel",exact:true}).press("Enter");await check.waitFor();
+  await enlargedChannelProfile(p,width,width===320?340:760,null,true);
+  await check.press("Enter");await started.promise;
+  if(focus==="draft"){
+    await draft.click();await draft.evaluate(el=>el.setSelectionRange(2,7,"backward"));
+  }else if(focus==="reader"){
+    const r=await check.boundingBox(),list=p.locator("#person-more");
+    await p.mouse.move(r.x+r.width/2,r.y+r.height/2);
+    // Some browsers cap each wheel movement at one page of names.
+    for(let i=0;i<20;i++){
+      const y=await list.evaluate(el=>el.scrollTop);
+      if(!y)break;
+      await p.mouse.wheel(0,-4000);
+      await p.waitForFunction(top=>document.querySelector("#person-more").scrollTop<top,y);
+    }
+    assert.equal(await list.evaluate(el=>el.scrollTop),0);
+  }else if(focus==="article")await p.locator("#messages .thread-summary").focus();
+  else await p.locator("#side-close").focus();
+  held.resolve();
+  const retry=p.locator("#messages .read-retry button");await retry.waitFor();
+  assert.ok(await p.isHidden("#send")&&await p.isDisabled("#post"));
+  const target=focus==="reader"?"#chat-side":focus==="close"?"#side-close":"#messages";
+  assert.ok(await p.isVisible(target+":focus"));
+  if(focus==="reader")assert.equal(await p.locator("#person-more").evaluate(el=>el.scrollTop),0);
+  if(focus==="draft"){
+    await p.keyboard.press("Enter");await p.keyboard.press("Tab");
+    assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  }
+  assert.equal(reads,2);
+  if(focus==="article"){
+    // Passive recovery also retires a focused Retry button.
+    await retry.focus();await p.clock.fastForward(8100);
+  }else await retry.press("Enter");
+  await p.locator("#messages .thread-summary").waitFor({state:"attached"});
+  assert.equal(reads,3);assert.deepEqual(posts.map(row=>row.body.action),["restore_group"]);
+  if(focus==="draft")assert.deepEqual(await draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),[text,2,7,"backward"]);
+  assert.ok(await p.isVisible("#messages:focus"));
+  await p.keyboard.press("Enter");assert.equal(reads,3);assert.equal(posts.length,1);
+});
+
+for(const refusal of [404,409,503])
+test("Channel history · roster arrival after a "+refusal+" read",async t=>{
+  const {p,enter,state,handlers,requests,frames,until,posts}=await channelFixture(t,320,true);
+  state.group.status={archived:true,restore_required:true,checkpoint:"shown"};
+  await pauseBeforeOpen(p,2);
+  const link=await enter();
+  await p.locator("#messages .thread-summary").press("Enter");
+  const input=p.locator("#discussion-draft"),restore=p.getByRole("button",{name:"Restore to reply"});
+  const last=p.locator('.discussion-list [data-message="12"]');
+  await last.waitFor();
+  const draft="Keep this exact reply.";
+  await input.fill(draft);
+  const snapshot=handlers.snapshot,read=handlers.conversation;
+  async function overview(size){
+    const pings=frames.filter(x=>x.type==="pong").length;
+    link.changed("work");link.send({type:"ping"});
+    await until(()=>frames.filter(x=>x.type==="pong").length>pings);
+    await p.clock.fastForward(500);
+    await p.waitForFunction(n=>document.querySelector("#members").textContent===String(n),size);
+  }
+  // The group and its receipt remain identical. Only the roster falls behind.
+  handlers.snapshot=()=>{
+    const current=snapshot();
+    return {...current,members:current.members.filter(m=>m.id!=="dev-1")};
+  };
+  await overview(2);
+  let checks=0;
+  handlers.group=()=>"drop";
+  handlers.conversation=(...args)=>{
+    if(!args[3].has("root")&&++checks===2)return {status:refusal,error:"Unavailable"};
+    return read(...args);
+  };
+  await restore.press("Enter");
+  await p.waitForFunction(()=>document.querySelector("#description").textContent.includes("Refreshing channel members"));
+  assert.equal(checks,1);
+  await p.clock.fastForward(7100);
+  await p.waitForFunction(()=>document.querySelector("#alert").dataset.offline==="true");
+  assert.equal(checks,2);
+  const history=p.locator("#messages article,.discussion-list article");
+  if(refusal!==503)assert.equal(await history.count(),0);
+  handlers.snapshot=snapshot;
+  await overview(3);
+  assert.equal(checks,2);
+  assert.equal(await input.inputValue(),draft);
+  assert.deepEqual(posts.map(r=>r.body.action),["restore_group"]);
+  assert.equal(requests("group-message").length,0);
+  if(refusal!==503){
+    assert.equal(await history.count(),0);
+    assert.ok(await p.isDisabled("#post"));
+    assert.ok(await p.isHidden("#send"));
+    assert.ok(await input.evaluate(el=>el.readOnly));
+    assert.ok(await p.isDisabled("#discussion-send"));
+  }else{
+    await last.waitFor();
+    assert.ok(await history.count()>0);
+  }
+  await p.getByRole("button",{name:"Check latest channel messages",exact:true}).press("Enter");
+  await last.waitFor();
+  await p.locator('.discussion-restore[aria-disabled="false"]').waitFor();
+  assert.equal(checks,3);
+  assert.equal(await input.inputValue(),draft);
+  assert.equal(posts.length,1);
+  await restore.press("Enter");
+  await until(()=>posts.length===2);
+  assert.deepEqual(posts[1].body,posts[0].body);
+});
+
+for(const [width,height] of [[320,240],[500,240],[501,240],[568,270]])for(const tap of [false,true]){
+  test("Channel history · enlarged controls after a refusal at "+width+" using "+(tap?"pointer":"keyboard"),async t=>{
+    const {p,handlers,posts,restore,notice,input}=await archivedThread(t,width);
+    const read=handlers.conversation;
+    let n=0;
+    handlers.group=()=>"drop";
+    handlers.conversation=(...args)=>{
+      if(!args[3].has("root")&&++n<=2)return {status:n===1?503:404,error:"Unavailable"};
+      return read(...args);
+    };
+    await input.fill("Keep this reply.");
+    await enlargedChannelProfile(p,width,height,"monospace",true);
+    await notice.evaluate(el=>{el.style.fontSize="26px";el.style.fontFamily="monospace";});
+    await restore.press("Enter");
+    const check=notice.getByRole("button",{name:"Check latest channel messages"});
+    await check.waitFor();
+    if(!tap)await check.press("Enter");
+    else if(width<500)await check.tap();
+    else await check.click();
+    await p.locator("#messages .read-retry").waitFor({state:"attached"});
+    await p.clock.runFor(50);
+    const placement=await p.evaluate(async()=>{
+      const {elementPlacement}=await import("/ui.js");
+      return ["#side-close",".discussion-status .channel-check",".discussion-status","#discussion-draft"].map(selector=>{
+        const el=document.querySelector(selector),r=el.getBoundingClientRect();
+        return [selector,!!elementPlacement(el)?.full,el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))];
+      });
+    });
+    assert.deepEqual(placement.filter(([,full,hit])=>!full||!hit),[]);
+    await check.press("Enter");
+    await p.locator('.discussion-list [data-message="12"]').waitFor();
+    assert.equal(await input.inputValue(),"Keep this reply.");
+    assert.deepEqual(posts.map(row=>row.body.action),["restore_group"]);
+  });
+}
 
 async function archivedThread(t,width,restricted=true){
   const fixture=await channelFixture(t,width),{p,enter,state,handlers,config}=fixture;

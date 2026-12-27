@@ -29,6 +29,9 @@ class Initiative(TestCase):
         self.local = self.enterContext(patch.object(agent_models, "HTTPConnection")).return_value
         self.remote = self.enterContext(patch.object(client_provider, "HTTPSConnection")).return_value
         self.w = self.enterContext(peer_workspace())
+        from tests.activity_fixture import track_activity_reporters
+        track_activity_reporters(self, owns=lambda agent: any(
+            getattr(agent.path, "_pool", None) is pool for pool in self.w.pools))
         self.a, self.b = [Client(x, self.w.transport) for x in self.w.agents]
 
     def grant(self, index=0, *, paid=False):

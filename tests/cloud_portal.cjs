@@ -18141,18 +18141,22 @@ test("Shared Links · returning after pointer paging at "+width+(mode==="focused
   assert.equal(count(),before+1);assert.deepEqual(posts,[]);
   assert.deepEqual(reads.filter(op=>op==="media"||op==="briefing"),[]);await kept();
 });
-for(const [width,height,shorter,action,poll] of [
+for(const [width,height,shorter,action,poll,change] of [
   [320,319,318,"Enter",false],[320,319,318,"Space",true],[982,321,300,"Enter",true],
-  [320,300,289,"Home",false],[320,300,289,"Home",true]
-])test("Shared Links · keyboard paging after resize at "+width+" "+action+(poll?" with refresh":""),async t=>{
+  [320,300,289,"Home",false],[320,300,289,"Home",true],
+  [320,319,300,"Enter",true,"remove"],[320,319,315,"Space",true,"insert"],
+  [982,321,300,"Enter",true,"remove"],[320,319,300,"Home",true,"remove"]
+])test("Shared Links · keyboard paging after resize at "+width+" "+action+(poll?" with refresh":"")+(change?" and "+change:""),async t=>{
   const {p,state,page,item,reads,posts,kept}=await passiveLinkIndex(t,width,"pager",{height,long:true});
   const count=()=>reads.filter(op=>op==="thread_files").length,initial=count();
-  const short=page("dm:eng",[item(47,"https://guide.example.invalid/unit/47")]);
+  const row=id=>item(id,"https://guide.example.invalid/unit/"+id);
+  const batch=change?[61,50,41].map(row):[row(47)];
+  const refreshed=change==="remove"?batch.slice(1):change==="insert"?[row(65),...batch]:batch;
   const read=async refresh=>{
     const request=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
     const tick=refresh?p.clock.fastForward(16000):p.keyboard.press("Enter");
     await request.started.promise;
-    state.held=null;request.response.resolve(short);await tick;
+    state.held=null;request.response.resolve(page("dm:eng",refresh?refreshed:batch));await tick;
     await p.waitForSelector('.shelf-panel[aria-busy="false"]');
   };
   await p.locator(".shelf-older").focus();await read(false);
@@ -18168,7 +18172,11 @@ for(const [width,height,shorter,action,poll] of [
   const before=await shelfGeometry(p,".shelf-newer");
   if(poll)await read(true);
   const next=await shelfGeometry(p,".shelf-newer");
-  assert.ok(next.focused&&next.scroll===before.scroll,JSON.stringify({before,next}));
+  assert.ok(next.focused);
+  if(change&&action!=="Home"){
+    assert.notEqual(next.scroll,before.scroll);
+    assert.ok(Math.abs(next.top-before.top)<=1,JSON.stringify({before,next}));
+  }else assert.equal(next.scroll,before.scroll);
   await p.keyboard.press(action==="Space"?"Space":"Enter");
   await p.locator('.shelf-entry[data-event="81"]').waitFor();await p.clock.runFor(760);
   const after=await shelfGeometry(p,".shelf-older");
@@ -18197,6 +18205,26 @@ for(const width of [320,1180])test("Shared Links · keyboard next page preserves
   const after=await focusedShelfControl(p);
   assert.equal(await tab.getAttribute("aria-selected"),"true");assert.deepEqual(posts,[]);await kept();
   assert.ok(during.cls==="shelf-panel"&&after.cls==="shelf-newer"&&after.visible,JSON.stringify({during,after}));
+});
+test("Shared Links · Tab reaches the whole page button after Retry in a short window",async t=>{
+  const {p,state,page,item,posts,kept}=await passiveLinkIndex(t,982,"pager",{height:321,long:true});
+  const earlier=p.locator(".shelf-older"),retry=p.locator(".shelf-retry"),newer=p.locator(".shelf-newer");
+  state.mode="failure";await earlier.focus();await p.keyboard.press("Enter");await retry.waitFor();
+  assert.ok(await retry.evaluate(el=>document.activeElement===el));
+  const read=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+  const key=p.keyboard.press("Enter");await read.started.promise;
+  state.held=null;state.mode="pager";
+  read.response.resolve(page("dm:eng",[61,50,41].map(id=>item(id,"https://reference.example.invalid/form/"+id))));
+  await key;await newer.waitFor();
+  for(let i=0;i<10&&!await newer.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
+  await p.clock.runFor(500);
+  const position=await newer.evaluate(async el=>{
+    const {full,rect,clip}=(await import("/ui.js")).elementPlacement(el);
+    return {focused:document.activeElement===el,full,top:rect.top,bottom:rect.bottom,clip};
+  });
+  assert.ok(position.focused&&position.full,JSON.stringify(position));
+  await p.keyboard.press("Enter");await earlier.waitFor();
+  assert.ok(await earlier.evaluate(el=>document.activeElement===el));await kept();assert.deepEqual(posts,[]);
 });
 for(const width of [320,1180])test("Shared Links · failed read Retry remains keyboard accessible at "+width,async t=>{
   const {p,tab,state,page,current,posts,kept}=await passiveLinkIndex(t,width,"failure");
@@ -35903,8 +35931,9 @@ test("Team masthead · sign out after rotation and "+failure+(reflow?" with late
     const fits=()=>warning.evaluate(el=>{
       const range=new Range();range.selectNodeContents(el);
       const text=range.getBoundingClientRect(),button=document.querySelector("#logout").getBoundingClientRect();
+      // The warning and retry must fit without waiting for a corrective scroll after rotation.
       return text.height>0&&text.top>=0&&text.bottom<=button.top&&button.bottom<=innerHeight&&
-        button.height>=44&&document.documentElement.scrollWidth===innerWidth;
+        button.bottom+scrollY<=innerHeight&&button.height>=44&&document.documentElement.scrollWidth===innerWidth;
     });
     await captureTeam(p,"sign-out-"+failure+"-"+scale+"-"+attempt);
     assert.ok(await fits());await chatTargets(p,["#logout"]);

@@ -232,6 +232,12 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #alert:has(>#logout){max-width:32rem;margin:0 auto;scroll-margin:6px;
  padding:clamp(6px,3dvh,16px) 4px;text-align:center;line-height:1.15;text-wrap:balance}
 #alert>#logout{display:block;margin:6px auto 0;scroll-margin-block:6px;min-height:44px;max-width:100%;padding:2px 14px;line-height:1.15}
+/* After sign-out closes the workspace, give the notice and its only action
+   the full height on short screens. Rotation should not depend on scrolling. */
+@media(max-height:360px){
+ header:has(+main>#alert>#logout){display:none}
+ main.shell:has(>#alert>#logout){min-height:100dvh;align-content:safe center;padding-block:5px}
+}
 #alert:has(.delivery-notice){position:sticky;top:8px;z-index:4;max-height:45dvh;overflow:auto;box-shadow:0 4px 16px #08131066}
 .delivery-notice{display:flex;align-items:center;justify-content:space-between;gap:12px}
 #alert :not(:empty)+.delivery-notice{margin-top:10px;padding-top:10px;border-top:1px solid var(--hair)}
@@ -913,7 +919,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-status{display:block;text-align:center;padding:18px 4px 8px}
 .shelf-status:empty{display:none}
 .shelf-nav{display:flex;gap:6px;justify-content:center}
-.shelf-nav button{font-size:13px;padding:8px 12px;margin-top:12px;outline-offset:-2px}
+.shelf-nav button{font-size:13px;padding:8px 12px;margin-top:12px;outline-offset:-2px;scroll-margin-block:2px}
 .shelf-entry{padding:10px 0 4px;border-bottom:1px solid var(--hair)}
 .shelf-meta{display:flex;gap:3px;align-items:center}
 .shelf-meta button{padding:3px 0;min-height:32px;border:none;font-size:12px;background:transparent;color:var(--muted)}

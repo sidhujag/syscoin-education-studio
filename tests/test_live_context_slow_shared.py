@@ -65,6 +65,15 @@ class SlowShared(TestCase):
             self.assertFalse(relay.context_seen)
 
             wake=asyncio.Event()
+            refresh = relay.refresh_context
+            finished = asyncio.Event()
+            completions = []
+            async def observe_refresh():
+                await refresh()
+                completions.append(True)
+                if len(completions) == 2:
+                    finished.set()
+            relay.refresh_context = observe_refresh
             worker=asyncio.create_task(relay._context_updates(wake))
             try:
                 wake.set()
@@ -91,10 +100,14 @@ class SlowShared(TestCase):
                 else:
                     release_validate.set()
                     async with asyncio.timeout(3):
-                        while not relay.context_seen or len(checks)<3:
-                            await asyncio.sleep(.02)
-                    # The coalesced subsequent wake may reread once, but it
-                    # must never append the same body a second time.
+                        await finished.wait()
+                    # Observe the actual second refresh completing, not
+                    # merely the signed read starting. It may reread once,
+                    # but must never append the body a second time.
+                    self.assertTrue(relay.context_seen)
+                    self.assertEqual(len(completions),2)
+                    self.assertFalse(wake.is_set())
+                    self.assertFalse(worker.done())
                     await asyncio.sleep(.15)
                     frames=[call.args[0] for call in provider.send.await_args_list]
                     self.assertEqual("".join(f["content"] for f in frames).count(

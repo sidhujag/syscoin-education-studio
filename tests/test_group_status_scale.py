@@ -88,9 +88,37 @@ class GroupStatusScale(TestCase):
                     title="Room head versions", members=["coordinator", w.members[0]]))["group_id"]
                 version = db.execute("SELECT revision FROM org_chat_groups WHERE id=%s", (room,)).fetchone()[0]
                 org_chat.post(db,w.now,dict(group_id=room,revision=version,body="Current shared note"))
+                empty = org_chat.change(db, w.now, dict(action="create_group",
+                    title="Empty next room", members=["coordinator", w.members[0]]))["group_id"]
             with w.db() as db:
                 schema = db.execute("SELECT current_schema()").fetchone()[0]
+                original_setting = db.execute("SHOW enable_bitmapscan").fetchone()[0]
                 expected = org_groups.groups(db,w.now,[room])
+                self.assertEqual(db.execute("SHOW enable_bitmapscan").fetchone()[0],original_setting)
+                # An absent head must not inherit the lexically preceding room.
+                batch = org_groups.groups(db,w.now,[room,empty])
+                self.assertLess("group:"+str(room), "group:"+str(empty))
+                self.assertIsNone(db.execute("SELECT 1 FROM org_discussion_rooms WHERE thread=%s",
+                    ("group:"+str(empty),)).fetchone())
+                self.assertEqual(batch[empty]["count"], 0)
+                self.assertEqual(org_groups.groups(db,w.now,[empty]), {empty:batch[empty]})
+                self.assertEqual(org_groups.groups(db,w.now,[max(room,empty)+10000]),{})
+                # The preference is local to the exact SELECT, including if
+                # PostgreSQL rejects that SELECT inside an enclosing snapshot.
+                from unittest.mock import patch
+                execute = db.execute
+                def rejected(query, params=None):
+                    if "FROM org_chat_groups g" in query and "org_discussion_rooms" in query:
+                        return execute("SELECT 1/0")
+                    return execute(query,params)
+                with patch.object(db,"execute",side_effect=rejected):
+                    with self.assertRaises(psycopg.errors.DivisionByZero):
+                        org_groups.groups(db,w.now,[room])
+                self.assertEqual(db.execute("SHOW enable_bitmapscan").fetchone()[0],original_setting)
+                self.assertEqual(org_groups.groups(db,w.now,[room]),expected)
+                db.execute("SET LOCAL enable_bitmapscan=off")
+                self.assertEqual(org_groups.groups(db,w.now,[room]),expected)
+                self.assertEqual(db.execute("SHOW enable_bitmapscan").fetchone()[0],"off")
             self.assertGreater(expected[room]["count"], 0)
 
             def read():

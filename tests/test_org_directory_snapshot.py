@@ -1,9 +1,11 @@
 """Current directory results reuse exactly the roster already ranked."""
+from copy import copy
 from unittest import TestCase
 from tests.borrowed_fixture import setup_fixture
 from tests.native_pg_metrics import measure_reads, trace_statements
 
 from studio import agent_arrival, agent_peers, cloud_voice, org_directory, org_store
+from studio.pg_store import Pool
 from tests import test_peer_placement
 from tests.independent_fixtures import place
 
@@ -54,20 +56,48 @@ class DirectorySnapshot(TestCase):
         original=read()
         self.assertTrue(all(len(row["management_chain"])==15 for row in original))
 
-        def pressure():
-            with org_store.database(t.path) as db:
-                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
-                version=db.execute("SELECT revision FROM studio_workspace").fetchone()[0]
-                work=[]
-                # Measure actual PostgreSQL buffer access for the same lookup,
-                # without changing the server planner profile or schema.
-                for _ in range(2):
-                    with measure_reads() as reads:
-                        self.assertEqual(org_directory.lookup(db,"Evidence auditor"),original)
-                    self.assertEqual(len(reads.statements),1)
-                    work.append(reads.blocks)
-                self.assertEqual(db.execute("SELECT revision FROM studio_workspace").fetchone()[0],version)
-                return work
+        backends=set()
+        def pressure(*, archive_scan=False):
+            # Match first-to-first and second-to-second physical connections.
+            # A reused backend can already have collation/catalog pages cached
+            # at one archive size but not another; that is not roster growth.
+            with t.path.pool.connection() as pg:
+                schema=pg.execute("SELECT current_schema()").fetchone()[0]
+            pool=Pool(t.path.pool.fixture_dsn,schema=schema,shared=True)
+            workspace=copy(t.path)
+            workspace.pool=pool
+            try:
+                with org_store.database(workspace) as db:
+                    backend=db.execute("SELECT pg_backend_pid()").fetchone()[0]
+                    self.assertNotIn(backend,backends)
+                    backends.add(backend)
+                    self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                    version=db.execute("SELECT revision FROM studio_workspace").fetchone()[0]
+                    work=[]
+                    # Actual native buffers, unchanged planner, two reads on
+                    # the same fresh backend; no archive or result masking.
+                    for _ in range(2):
+                        with measure_reads() as reads:
+                            self.assertEqual(org_directory.lookup(db,"Evidence auditor"),original)
+                        self.assertEqual(len(reads.statements),1)
+                        self.assertEqual(len(reads.plans),1)
+                        plan=reads.plans[0]
+                        self.assertEqual(plan["Actual Rows"],22)
+                        def nodes(node):
+                            yield node
+                            for child in node.get("Plans",()):
+                                yield from nodes(child)
+                        scans=[node for node in nodes(plan)
+                               if node.get("Relation Name")=="org_members"]
+                        self.assertEqual(sum(n["Actual Rows"]*n["Actual Loops"] for n in scans),22)
+                        removed=sum(n.get("Rows Removed by Filter",0)*n["Actual Loops"] for n in scans)
+                        if archive_scan is not None:
+                            self.assertEqual(removed,12000 if archive_scan else 0)
+                        work.append(reads.blocks)
+                    self.assertEqual(db.execute("SELECT revision FROM studio_workspace").fetchone()[0],version)
+                    return work
+            finally:
+                pool.close()
         pressure()
         def archive(begin,end):
             with t.db() as db:
@@ -93,9 +123,22 @@ class DirectorySnapshot(TestCase):
         self.assertLessEqual(analyzed[1],baseline[1]+2)
         with t.db() as db:
             db.execute("DROP INDEX org_active_role")
-        indexless=pressure()
+        # PG can use the general child index for the active predicate without
+        # the role index; that alternate path must still return exact current
+        # data, not recreate an index as a side effect of a read.
+        pressure(archive_scan=None)
+        with t.db() as db:
+            self.assertIsNone(db.execute("SELECT to_regclass('org_active_role')").fetchone()[0])
+            child_ddl=db.execute("SELECT pg_get_indexdef('org_member_children'::regclass)").fetchone()[0]
+            db.execute("DROP INDEX org_member_children")
+        indexless=pressure(archive_scan=True)
         for indexed,unindexed in zip(analyzed,indexless):
             self.assertLess(indexed*4,unindexed)
+        with t.db() as db:
+            self.assertIsNone(db.execute("SELECT to_regclass('org_member_children')").fetchone()[0])
+            # Restore the general index; retain the original role-index-loss
+            # condition for the subsequent signed lifecycle checks.
+            db.execute(child_ddl)
         self.assertEqual(read(),original)
         # A later current signed move must be reflected in the next read.
         founder=agent_peers.Client(t.agent,t.exchange)

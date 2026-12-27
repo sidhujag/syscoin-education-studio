@@ -137,24 +137,26 @@ export function threadFiles({root,api,name,jump}){
   // A resize can hide a focused page button without the reader moving.
   // Follow it only for this focus lifetime, using the same scroll and
   // resize-clamp rules as the pending read.
-  let pagerView;
+  let pagerView,pagerWatch;
+  const pagerPosition=control=>({control,reveal:true,...panePosition()});
   function samplePager(){
     const control=document.activeElement;
     if(!pagerControl(control))return;
-    if(fullyVisible(control))pagerView={control,reveal:true,...panePosition()};
+    if(fullyVisible(control))pagerView=pagerPosition(control);
     else if(pagerView?.control===control)rememberPanePosition(pagerView);
     else pagerView=null;
   }
   nav.addEventListener("focusin",()=>{
     samplePager();
-    root.addEventListener("scroll",samplePager,{passive:true});
-    window.addEventListener("resize",samplePager,{passive:true});
+    if(pagerWatch)return;
+    pagerWatch=new AbortController();
+    const options={passive:true,signal:pagerWatch.signal};
+    root.addEventListener("scroll",samplePager,options);
+    window.addEventListener("resize",samplePager,options);
   });
   nav.addEventListener("focusout",clearPager);
   function clearPager(){
-    pagerView=null;
-    root.removeEventListener("scroll",samplePager);
-    window.removeEventListener("resize",samplePager);
+    pagerWatch?.abort();pagerWatch=null;pagerView=null;
   }
   function parkReaderFocus(control,explicitReveal=false){
     if(document.activeElement!==control||
@@ -184,7 +186,7 @@ export function threadFiles({root,api,name,jump}){
     const same=next.scroll===parked.scroll;
     const clamp=next.viewport!==parked.viewport&&parked.scroll>next.limit&&
       next.scroll<parked.scroll&&Math.abs(next.scroll-next.limit)<=1;
-    parked.reveal=parked.reveal&&!parked.readerMoved&&(same||clamp);
+    if(parked.readerMoved||!(same||clamp))parked.reveal=parked.followPager=false;
     parked.clampEnd=parked.reveal&&(clamp||same&&next.viewport===parked.viewport&&next.limit===parked.clampEnd)?next.limit:null;
     Object.assign(parked,next);
   }
@@ -202,7 +204,7 @@ export function threadFiles({root,api,name,jump}){
     if(gap===null)return;
     if(Math.abs(gap)<Math.abs(gap-step))parked.scroll=next.scroll;
     // A later rebound to the same offset must not erase a sampled departure.
-    else if(Math.abs(gap)>Math.abs(gap-step))parked.reveal=false;
+    else if(Math.abs(gap)>Math.abs(gap-step))parked.reveal=parked.followPager=false;
   }
   const boundaryWheelWindow=500; // Same bounded wheel-motion window as watchReaderScroll.
   function acceptReaderGesture(parked,event,dir,from,sample){
@@ -251,10 +253,9 @@ export function threadFiles({root,api,name,jump}){
       tabs.querySelector('[data-category="'+parked.category+'"]');
     target.focus({preventScroll:true});
     if(document.activeElement!==target)return;
-    if(!pagerView&&target===control&&parked.previous&&!parked.readerMoved){
-      pagerView=parked.previous;
-      samplePager();
-    }
+    // Reader movement was sampled before render. Inserting or removing
+    // rows above the reading anchor can now change scrollTop on its own.
+    if(!pagerView&&target===control&&parked.followPager)pagerView=pagerPosition(target);
     // The shelf records reader movement. The landing button must also
     // fit the visible viewport and any ancestors that clip the shelf.
     if(parked.reveal&&(!fullyVisible(target)||pagerControl(target)&&!elementPlacement(target)?.full)){
@@ -359,7 +360,9 @@ export function threadFiles({root,api,name,jump}){
       const shift=anchor.getBoundingClientRect().top-top;
       // Native anchoring may move partway, or removing rows may briefly
       // clamp the pane before insertions. Correct only the remaining drift.
-      if(Math.abs(shift)>1)root.scrollBy({top:shift,behavior:"instant"});
+      // A fractional correction can settle one pixel later in WebKit,
+      // after focus returns. Complete it in the same layout.
+      if(Math.abs(shift)>1)root.scrollBy({top:Math.round(shift),behavior:"instant"});
     }
   }
   async function load(path,keep=false,revealTarget=null){
@@ -367,11 +370,12 @@ export function threadFiles({root,api,name,jump}){
     const active=document.activeElement;
     const pager=pagerControl(active);
     const link=category==="links"&&!keep&&list.contains(active)&&active.matches(".shelf-link,.shelf-entry .shelf-jump");
-    // A poll temporarily disables the focused page control. Carry its
-    // position through that handoff without scrolling a clipped button.
-    const previous=keep&&pager?pagerView:null;
+    // A poll can disable a resized, partially visible button. Preserve
+    // the next keyboard action without scrolling during the poll.
+    if(keep&&pager)samplePager();
+    const followPager=keep&&pager&&pagerView?.control===active&&pagerView.reveal;
     const parked=pager||link?parkReaderFocus(active,active===revealTarget):null;
-    if(parked&&previous?.control===active&&previous.reveal)parked.previous=previous;
+    if(parked)parked.followPager=followPager;
     if(!keep){
       dispose();scope=new AbortController();
       pages=path;next=0;older.hidden=newer.hidden=true;

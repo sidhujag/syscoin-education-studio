@@ -115,15 +115,15 @@ def groups(db, now, ids=None, *, owner_chat=False):
     where += org_chat_cleanup.exclude_closed(db, "g.id")
     args = {"keys": keys}
     thread = "group:"+str(ids[0]) if ids and len(ids)==1 else None
-    if org_discussions.indexed(db, thread):
+    indexed = org_discussions.indexed(db, thread)
+    exact = indexed and thread is not None and type(ids[0]) is int
+    if indexed:
         head = "LEFT JOIN org_discussion_rooms d ON d.thread='group:'||g.id"
-        if thread is not None and type(ids[0]) is int:
-            # An exact room key need not materialize a bitmap of old MVCC
-            # versions. Keep the ordered singleton seek independent of g.
+        if exact:
             args["thread"] = thread
-            head = """LEFT JOIN (SELECT n,last,stamp,owner FROM org_discussion_rooms
-                                 WHERE thread>=%(thread)s AND thread<=%(thread)s
-                                 ORDER BY thread DESC LIMIT 1) d ON TRUE"""
+            head = """LEFT JOIN (SELECT thread,n,last,stamp,owner FROM org_discussion_rooms
+                                 WHERE thread<=%(thread)s
+                                 ORDER BY thread DESC LIMIT 1) d ON d.thread=%(thread)s"""
         totals = """SELECT g.id,g.creator,g.revision,g.title,
                coalesce(d.n,0) AS count, coalesce(d.last,0) AS last,
                coalesce(d.stamp,g.created_at) AS created_at, coalesce(d.owner,0) AS owner
@@ -135,9 +135,19 @@ def groups(db, now, ids=None, *, owner_chat=False):
                coalesce(max((e.member_id='owner')::integer),0) AS owner
              FROM org_chat_groups g LEFT JOIN org_chat_log l ON l.thread='group:'||g.id
              LEFT JOIN org_events e ON e.id=l.event_id""" + where + " GROUP BY g.id"
+    if exact:
+        # A frequently updated singleton can accumulate many invisible index
+        # entries under old snapshots. Prefer the backward ordered seek over
+        # a bitmap materializing those versions. The final equality excludes
+        # a preceding room. Roll back only this read's settings.
+        with db.transaction(force_rollback=True):
+            db.execute("SET LOCAL enable_bitmapscan=off")
+            rows = db.execute(totals, args).fetchall()
+    else:
+        rows = db.execute(totals, args)
     rooms = {r["id"]: dict(r, members={}, votes=set(), pending={}, checks={}, serial=0,
                             closed=False, archived=False, restored=False, held=False, archive_serial=0)
-             for r in db.execute(totals, args)}
+             for r in rows}
     if not rooms:
         return rooms
     if org_people._installed(db):

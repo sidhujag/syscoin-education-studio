@@ -112,6 +112,8 @@ class VoiceWindow(TestCase):
         self.assertEqual([r["text"] for r in previous],
                          ["second phrase 120","first phrase 800","first phrase 400","first phrase 250"])
         self.assertFalse(recall.current(self.db,"protocol",previous,self.now))
+        self.assertTrue(recall.current(self.db,"auxpow",previous+previous[:1],self.now))
+        self.assertFalse(recall.current(self.db,"auxpow",[dict(previous[0],id=2**63-1)],self.now))
         self.speak("auxpow","third",self.now-200,range(0,80000,1000))
         self.assertEqual(len(recall.rows(self.db,"auxpow",self.now)),64)
         self.assertTrue(recall.current(self.db,"auxpow",previous,self.now))

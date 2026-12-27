@@ -1,6 +1,5 @@
 """Ordinary signed department planning publishes only owner snapshot hints."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import cloud_updates, cloud_view, org_team_plan
@@ -8,8 +7,8 @@ from tests.peer_workspace import peer_workspace
 
 
 class DepartmentPlanUpdates(TestCase):
-    def exercise(self, postgres):
-        with peer_workspace(postgres=postgres) as w:
+    def exercise(self):
+        with peer_workspace() as w:
             founder = w.founder.work
             grant = founder.placements()["grant"]
             def options():
@@ -81,9 +80,5 @@ class DepartmentPlanUpdates(TestCase):
                 self.assertEqual(shown(False),[])
                 w.service.swarm.org_api_request.assert_not_called()
 
-    def test_sqlite(self):
-        self.exercise(False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Disposable PG")
-    def test_postgres(self):
-        self.exercise(True)
+    def test_department_plan_updates(self):
+        self.exercise()

@@ -97,6 +97,55 @@ class Conversations(TestCase):
             for query in queries:
                 self.assertIsNone(re.search(r"\b(?:e|org_events)\.(?:body|title)\b|\b(?:m|org_members)\.personality\b|\borg_people\.address\b|SELECT\s+\*\s+FROM\s+org_events",query,re.I),query)
 
+    def test_navigation_time_tracks_exact_group_links_and_rollbacks(self):
+        from studio import org_discussions
+        with store.database(self.path, write=True) as db:
+            room, other = self.room(db,"Clock"), self.room(db,"Other")
+            a,b = (chat.post(db,self.now+i,dict(group_id=room,revision=1,body=f"Post {i}"),
+                           actor="engineering",answer=True)["event_id"] for i in range(2))
+            direct=store.event(db,self.now,"owner","message","Private","Private",peer="marketing")
+            def exact():
+                self.assertEqual(db.execute("""SELECT count(*) FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
+                    WHERE l.nav_stamp IS DISTINCT FROM
+                    (CASE WHEN starts_with(l.thread,'group:') THEN e.created_at END)""").fetchone()[0],0)
+                return {r["id"]:r["updated_at"] for r in rail.page(db)["channels"]}
+            self.assertIsNone(db.execute("SELECT nav_stamp FROM org_chat_log WHERE event_id=%s",(direct,)).fetchone()[0])
+            self.assertEqual(exact(),{room:self.now+1,other:self.now})
+            # Correct the earlier ID upward, then the latest time downward.
+            db.execute("UPDATE org_events SET created_at=%s WHERE id=%s",(self.now+9,a))
+            self.assertFalse(org_discussions.indexed(db))
+            self.assertEqual(exact()[room],self.now+9)
+            db.execute("UPDATE org_events SET created_at=%s WHERE id=%s",(self.now,a))
+            self.assertEqual(exact()[room],self.now+1)
+            db.execute("SAVEPOINT undo_nav")
+            db.execute("UPDATE org_chat_log SET thread=%s WHERE event_id=%s",(f"group:{other}",b))
+            self.assertEqual(exact(),{room:self.now,other:self.now+1})
+            db.execute("ROLLBACK TO undo_nav")
+            db.execute("RELEASE undo_nav")
+            self.assertEqual(exact(),{room:self.now+1,other:self.now})
+            db.execute("UPDATE org_chat_log SET thread='trash:'||thread WHERE event_id=%s",(b,))
+            self.assertEqual(exact()[room],self.now)
+            db.execute("UPDATE org_events SET created_at=%s WHERE id=%s",(self.now+11,b))
+            self.assertEqual(exact()[room],self.now)
+            db.execute("UPDATE org_chat_log SET thread=substr(thread,7) WHERE event_id=%s",(b,))
+            self.assertEqual(exact()[room],self.now+11)
+        # The real next writer starts after deferred revision publication.
+        with store.database(self.path, write=True) as db:
+            org_discussions.upgrade(db)
+            self.assertTrue(org_discussions.indexed(db))
+            replacement=store.event(db,self.now,"engineering","group","Clock","Replacement")
+            db.execute("UPDATE org_chat_log SET event_id=%s WHERE event_id=%s",(replacement,b))
+            self.assertFalse(org_discussions.indexed(db))
+            self.assertEqual(exact()[room],self.now)
+            db.execute("DELETE FROM org_chat_log WHERE event_id=%s",(replacement,))
+            self.assertEqual(exact()[room],self.now)
+        cold=reopen_workspace(self,self.path)
+        with store.database(cold) as db:
+            self.assertEqual({r["id"]:r["updated_at"] for r in rail.page(db)["channels"]},
+                             {room:self.now,other:self.now})
+            self.assertEqual(db.execute("""SELECT count(*) FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
+                WHERE l.nav_stamp IS DISTINCT FROM (CASE WHEN starts_with(l.thread,'group:') THEN e.created_at END)""").fetchone()[0],0)
+
     def test_dirty_summary_uses_current_event_times_until_upgrade(self):
         with store.database(self.path, write=True) as db:
             room = self.room(db, "Clock")

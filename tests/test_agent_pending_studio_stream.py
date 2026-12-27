@@ -2,8 +2,7 @@
 from contextlib import contextmanager
 from itertools import islice
 import json
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_chat, agent_messages, agent_observation_turn as attention
@@ -41,8 +40,8 @@ def _measure(agent):
 
 
 class PendingStudio(TestCase):
-    def exercise(self, postgres):
-        with peer_workspace(postgres=postgres) as team:
+    def exercise(self):
+        with peer_workspace() as team:
             agent, peer = team.agents
             a, b = (agent_chat.Client(member, team.transport) for member in (agent, peer))
             room = a.create("Review channel", operation="pending-room")["group_id"]
@@ -167,8 +166,4 @@ class PendingStudio(TestCase):
             team.service.swarm.org_api_request.assert_not_called()
 
     def test_combined_pending_stream_exact_and_bounded_work(self):
-        self.exercise(False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_combined_pending_stream_exact_and_bounded_work_postgres(self):
-        self.exercise(True)
+        self.exercise()

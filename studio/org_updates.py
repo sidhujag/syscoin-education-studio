@@ -451,12 +451,14 @@ def collect(db, watched):
         for person in changes["people_channels"]:
             members[person] = "chat"
         rooms = changes["chat_groups"] | changes["group_actions"]
-        cards = changes["chat_log"] and org_peer_access.installed(db, "org_app_cards")
+        cards = None
         for key in changes["chat_log"]:
             row = db.execute("""SELECT l.thread,e.reply_to FROM org_chat_log l
-                JOIN org_events e ON e.id=l.event_id WHERE l.event_id=%s""", (key,)).fetchone()
-            if row and row[0].startswith("group:"):
+                JOIN org_events e ON e.id=l.event_id WHERE l.event_id=%s AND starts_with(l.thread,'group:')""", (key,)).fetchone()
+            if row:
                 group = int(row[0][6:])
+                if cards is None:
+                    cards = org_peer_access.installed(db, "org_app_cards")
                 if cards and (card := db.execute("SELECT root FROM org_app_cards WHERE event=%s", (key,)).fetchone()):
                     # A reply in a pre-join thread is invisible even if posted today.
                     for person, in db.execute("""SELECT person FROM org_people_channels
@@ -501,6 +503,8 @@ def collect(db, watched):
             for event in changes["coord_audience"]:
                 for actor in org_coord_events.recipients(db,now,event,placed):
                     add(actor,"chat")
+    if chat_only:
+        return owner, members
     if not sharing["enabled"]:
         # Explicitly placed colleagues can still converse while shared work
         # is paused. Refresh the same current contact directory without

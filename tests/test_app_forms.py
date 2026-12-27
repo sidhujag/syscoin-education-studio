@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival, agent_models, cloud_people, org_replies
 from studio.agent import Agent
+from tests.borrowed_fixture import setup_fixture
 from tests import test_studio_apps as fixture
 from tests.native_pg_fixture import native_workspace, reopen_workspace
 
@@ -15,9 +16,7 @@ _SOURCE = "form:" + _VERSION + ":" + _NAME
 
 class Forms(TestCase):
     def setUp(self):
-        self.f = f = fixture.Apps()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f = f = setup_fixture(self,fixture.Apps())
         self.turn = self.enterContext(patch.object(agent_models, "complete", side_effect=AssertionError))
         self.addCleanup(self.turn.assert_not_called)
         f.discovery.return_value = [dict(fixture.TOOL, version=_VERSION)]

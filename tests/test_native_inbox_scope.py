@@ -66,11 +66,11 @@ class InboxScope(TestCase):
         prior=self.send(d,c,"Existing independent incoming message.")
         entered,release=Event(),Event()
         original=org_arrival_mail._handoff
-        def held(db,now,actor,recipient,subject,body,reply=None):
+        def held(db,now,actor,recipient,subject,body,reply=None,**options):
             if body=="Held unrelated publication.":
                 entered.set()
                 self.assertTrue(release.wait(10))
-            return original(db,now,actor,recipient,subject,body,reply)
+            return original(db,now,actor,recipient,subject,body,reply,**options)
         def read_and_ack():
             msg=self.offered(c,prior)
             return self.acknowledge(c,msg)
@@ -85,6 +85,59 @@ class InboxScope(TestCase):
             finally:
                 release.set()
             self.assertGreater(pending.result(timeout=10),prior)
+
+    def test_disjoint_ack_commits_after_other_pair_allocates_event(self):
+        a,b,c,d=self.fleet.actors
+        prior=self.send(d,c,"Existing independent incoming notice.")
+        offered=self.offered(c,prior)
+        body="Hold after actual event allocation."
+        entered,release=Event(),Event()
+        original=org_store.event
+        def held(db,now,actor,kind,title,text="",**options):
+            key=original(db,now,actor,kind,title,text,**options)
+            if text==body:
+                entered.set()
+                self.assertTrue(release.wait(10))
+            return key
+        with patch.object(org_store,"event",held),ThreadPoolExecutor(2) as workers:
+            pending=workers.submit(self.send,a,b,body)
+            try:
+                self.assertTrue(entered.wait(5))
+                ack=workers.submit(self.acknowledge,c,offered).result(timeout=5)
+                self.assertEqual(ack,dict(state="read",event=prior))
+                self.assertEqual(self.unread(d,c),[])
+                self.assertFalse(pending.done())
+            finally:release.set()
+            self.assertGreater(pending.result(timeout=10),prior)
+
+    def test_missing_receipt_index_keeps_broad_repair_for_disjoint_acks(self):
+        a,b,c,d=self.fleet.actors
+        one=self.offered(b,self.send(a,b,"First independent receipt."))
+        two=self.offered(d,self.send(c,d,"Second independent receipt."))
+        with self.workspace.org_database(write=True) as db:
+            db.execute("DROP INDEX org_arrival_mail_event")
+        entered,release=Event(),Event()
+        original=org_arrival_mail._deliver
+        def held(db,now,actor,msg,body,**options):
+            if actor==b.member:
+                entered.set()
+                self.assertTrue(release.wait(10))
+            return original(db,now,actor,msg,body,**options)
+        with patch.object(org_arrival_mail,"_deliver",held),ThreadPoolExecutor(2) as workers:
+            pending=workers.submit(self.acknowledge,b,one)
+            try:
+                self.assertTrue(entered.wait(5))
+                other=workers.submit(self.acknowledge,d,two)
+                from concurrent.futures import TimeoutError
+                with self.assertRaises(TimeoutError):
+                    other.result(timeout=.5)
+            finally:release.set()
+            self.assertEqual(pending.result(timeout=10),dict(state="read",event=one["id"]))
+            self.assertEqual(other.result(timeout=10),dict(state="read",event=two["id"]))
+        with self.workspace.org_database() as db:
+            self.assertTrue(db.execute("SELECT to_regclass('org_arrival_mail_event')").fetchone()[0])
+        self.assertEqual(self.unread(a,b),[])
+        self.assertEqual(self.unread(c,d),[])
 
     def test_same_pair_ack_then_post_observes_exact_backlog_capacity(self):
         a,b,_,_=self.fleet.actors
@@ -118,11 +171,11 @@ class InboxScope(TestCase):
         offered=self.offered(b,old)
         entered,release=Event(),Event()
         original=org_arrival_mail._handoff
-        def held(db,now,actor,recipient,subject,body,reply=None):
+        def held(db,now,actor,recipient,subject,body,reply=None,**options):
             if body=="Corrected wording.":
                 entered.set()
                 self.assertTrue(release.wait(10))
-            return original(db,now,actor,recipient,subject,body,reply)
+            return original(db,now,actor,recipient,subject,body,reply,**options)
         with patch.object(org_arrival_mail,"_handoff",held),ThreadPoolExecutor(2) as workers:
             pending=workers.submit(self.send,a,b,"Corrected wording.",supersedes=old)
             try:

@@ -18,6 +18,7 @@ from studio import agent_arrival,agent_live,agent_live_sdk,agent_messages,agent_
 from studio import org_arrivals,org_arrival_mail,org_store,organization,cloud_voice
 from studio.agent import Agent
 from studio.agent_store import digest
+from tests.borrowed_fixture import drain_fixture_executor,setup_fixture
 from tests.anam_local import local_camera_peer,until
 from tests import test_agent_live as live_fixture
 from tests.test_agent_anam import AVAILABLE
@@ -96,9 +97,7 @@ class ActorAudio(IsolatedAsyncioTestCase):
         from aiortc import AudioStreamTrack,RTCPeerConnection,RTCConfiguration
         import numpy as np
         self.prepare_store()
-        self.live_fixture=live_fixture.Live()
-        self.addCleanup(self.live_fixture.doCleanups)
-        self.live_fixture.setUp()
+        self.live_fixture=setup_fixture(self,live_fixture.Live())
         self.hiring=self.live_fixture.f
         self.enterContext(patch("studio.agent_local.now",side_effect=lambda:self.live_fixture.now))
         self.enterContext(patch.object(agent_inference,"time",NS(time=lambda:self.live_fixture.now,
@@ -134,6 +133,19 @@ class ActorAudio(IsolatedAsyncioTestCase):
         self.requests=asyncio.Queue()
         self.answer=asyncio.Future()
         self.calls=0
+
+    async def asyncTearDown(self):
+        # Canceling an asyncio wrapper does not stop its running executor
+        # thread. Finish media and signed local exchanges before unittest
+        # restores the offline patches and drops the disposable schemas.
+        try:
+            if hasattr(self,"runner"):
+                await self.cancel(self.runner)
+        finally:
+            try:
+                await self.browser.close()
+            finally:
+                await drain_fixture_executor()
 
     def prepare_store(self):
         pass
@@ -947,8 +959,16 @@ class PostgresActorAudio(ActorAudio):
         relay.remember_recall("recall",page,raw)
         entered,writing=Event(),Event()
         original,open_scope=cloud_apps.current_native_sources,ws.org_database
-        writer_id=None
+        reader_id=writer_id=None
+        def read():
+            nonlocal reader_id
+            reader_id=get_ident()
+            return relay.current_tool_results({"recall","read"})
         def check(db,now,service,applicant,checks):
+            # The live context refresh also checks shared sources. Only the
+            # intended combined snapshot may release the queued withdrawal.
+            if get_ident()!=reader_id or not checks:
+                return original(db,now,service,applicant,checks)
             self.assertTrue(db.execute("SELECT 1 FROM org_calls WHERE ticket=%s AND status='live'",
                                        (self.grant.ticket,)).fetchone())
             entered.set()
@@ -971,7 +991,7 @@ class PostgresActorAudio(ActorAudio):
                     dict(action="message",version=revision,request_id=token_hex(16),member_id="coordinator",
                          body="Corrected original source.",supersedes=event),now=self.live_fixture.now)
         with patch.object(cloud_apps,"current_native_sources",side_effect=check),patch.object(ws,"org_database",side_effect=checkout):
-            reader=asyncio.create_task(asyncio.to_thread(relay.current_tool_results,{"recall","read"}))
+            reader=asyncio.create_task(asyncio.to_thread(read))
             writer=asyncio.create_task(asyncio.to_thread(withdraw))
             self.assertEqual(await asyncio.wait_for(reader,10),{"recall","read"})
             await asyncio.wait_for(writer,10)

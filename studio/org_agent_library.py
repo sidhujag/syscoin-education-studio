@@ -120,6 +120,11 @@ def _item(row, fields, *, search=None):
         text = item.get(key)
         if not text:
             continue
+        # Unlinked text takes the same safety screen without any URL work.
+        if "://" not in text:
+            if not _safe(text):
+                return None
+            continue
         # Screen the surrounding text independently of the approved URL syntax.
         if not _safe(_LINK.sub("link", text)):
             return None
@@ -158,6 +163,8 @@ def matching_guides(db, now, actor, scope, grants, query, limit, vector):
 
 
 def _search_field(text):
+    if "://" not in text:
+        return text
     # The renderer's omitted-link label is not authored searchable content.
     # A separator also prevents concepts on opposite sides of a redaction
     # from joining into a new phrase that was never present in the source.
@@ -167,7 +174,10 @@ def _search_field(text):
     return _LINK.sub(link, text)
 
 
-def _projected_terms(text):
+def _projected_terms(text, *, normalized=False):
+    if normalized:
+        yield from client_terms._normalized_terms(text)
+        return
     for part in text.split("\0"):
         yield from knowledge._terms(part)
 
@@ -181,7 +191,7 @@ def _visible_score(fields, terms, *, matched=None):
         normalized = client_terms._normalized(field)
         if not any(word in normalized for word in missing):
             continue
-        for term in _projected_terms(field):
+        for term in _projected_terms(normalized, normalized=True):
             if term in missing:
                 missing.remove(term)
                 if matched is not None:

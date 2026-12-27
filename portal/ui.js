@@ -171,10 +171,18 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     events.addEventListener(type,fn,options);
   scrollEvents.addEventListener("scroll",confirm,options);
   const currentMotion=()=>{confirm();return focused()===motion?motion:null;};
-  return {focused:currentMotion,
-    // A response may reflow the page. Confirm real input before rendering,
-    // then discard its transient intent without erasing the focus lifetime.
-    snapshot(){const row=currentMotion();intent=lastScroll=null;if(touch)touch.scroll=viewport;return row;},
+  // A response may reflow the page. Confirm real input before rendering,
+  // then discard its transient intent without erasing the focus lifetime.
+  const snapshot=()=>{const row=currentMotion();intent=lastScroll=null;if(touch)touch.scroll=viewport;return row;};
+  return {focused:currentMotion,snapshot,
+    // Only for a focused result at the end of a pane. A reader who returns
+    // to the bottom can follow its replacement. Sample before it grows.
+    readingAboveEnd(){
+      if(!snapshot())return false;
+      if(limit()-viewport>=1)return true;
+      motion=null;
+      return false;
+    },
     reset(){intent=motion=touch=lastScroll=null;viewport=position();},close(){guard.abort();}};
 }
 

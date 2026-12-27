@@ -10,6 +10,7 @@ from studio import agent_arrival, agent_resources, cloud, org_knowledge, org_pee
 from studio.agent import Agent
 from studio.agent_peer_compute import Client as Compute
 from studio.agent_resources import Client
+from tests.borrowed_fixture import setup_fixture
 from tests import test_independent_founder as independent, test_peer_compute as cpu
 from tests.test_agent_arrival import PROFILE
 from tests.test_peer_placement import chart
@@ -19,8 +20,7 @@ from tests.test_peer_records import need, recipe
 class Resources(TestCase):
     def setUp(self):
         self.f = f = independent.Independent()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        setup_fixture(self,f)
         self.enterContext(patch.object(cloud, "time", SimpleNamespace(time=lambda: f.now)))
         f.join(f.invite())
         f.api(dict(action="access",enabled=True,goal="Read a build log",preview=f.api()["access"]["preview"]))
@@ -415,6 +415,24 @@ class ActorResourceScope(TestCase):
         self.manager=Client(f.manager.agent,self.p.exchange)
         self.root=Client(f.founder.agent,self.p.exchange)
         self.other=Client(f.other.agent,self.p.exchange)
+
+    def test_standalone_token_and_receipt_supervisors_reuse_current_lineage(self):
+        self.fixture()
+        with self.p.db() as db:
+            wide=org_peer_resources._scope(db,self.p.now,self.f.actor)
+            fresh={r["id"]:s.key for r in org_peer_resources.org_roster._lineage(db,self.f.actor)[1:]
+                   if (s:=wide.eligible_seat(r["id"]))}
+            for actor in (self.f.actor,wide._members[self.f.actor]["parent_id"],"no-such-current-seat"):
+                scope=org_peer_resources._scope(db,self.p.now,actor)
+                for resource in ("knowledge","tools","services"):
+                    expected=org_peer_resources._token(db,scope,resource)
+                    with patch.object(org_peer_resources,"_scope",wraps=org_peer_resources._scope) as select:
+                        self.assertEqual(org_peer_resources.token(db,self.p.now,actor,resource),expected)
+                    select.assert_called_once_with(db,self.p.now,actor,actor_only=True)
+            with patch.object(org_peer_resources.org_roster,"_lineage",
+                              wraps=org_peer_resources.org_roster._lineage) as lineage:
+                self.assertEqual(org_peer_resources._managers(db,wide),fresh)
+            lineage.assert_called_once_with(db,wide.actor,members=wide._members)
 
     def test_catalog_knowledge_use_exact_current_actor_lineage_not_other_teams(self):
         from tests.independent_fixtures import current, place

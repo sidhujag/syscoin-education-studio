@@ -5,9 +5,24 @@ from unittest.mock import patch
 
 from scripts import bench_team_board as bench
 from studio import org_store, org_team_board
+from tests.borrowed_fixture import setup_fixture
 
 
 class TeamBoardScale(TestCase):
+    def test_standalone_measurement_reports_cleanup_failure_after_partial_setup(self):
+        def fail_cleanup():
+            raise RuntimeError("cleanup failed")
+
+        def partial(team):
+            team.addCleanup(fail_cleanup)
+            raise ValueError("setup stopped")
+
+        for measure in (bench.run, bench.run_dense):
+            with self.subTest(measure=measure.__name__), patch.object(bench.Placement, "setUp", partial):
+                with self.assertRaisesRegex(RuntimeError, "cleanup failed") as error:
+                    measure(10, samples=2)
+                self.assertIsInstance(error.exception.__context__, ValueError)
+
     def test_dense_owner_http_keeps_all_reports_on_exact_task(self):
         result = bench.run_dense(1000, samples=0)
         self.assertEqual(result["worklog_commitments"], 1000)
@@ -15,9 +30,7 @@ class TeamBoardScale(TestCase):
         self.assertLess(result["continuation"]["body_bytes"], 32 * 1024)
 
     def test_tied_pages_and_competing_progress(self):
-        team = bench.Placement()
-        self.addCleanup(team.doCleanups)
-        team.setUp()
+        team = setup_fixture(self, bench.Placement())
         day = (team.now // bench.DAY + 2) * bench.DAY
         tasks = bench.seed(team, bench.roster(team, 100), day)
         initial = bench.snapshot(team, day)

@@ -712,11 +712,10 @@ def exchange(db, now, row, request, state, *, signed=None):
     tag = data.pop("operator",None)
     principal = "signed:"+row["reference"]
     action = data.get("action")
-    if db.scoped:
-        # The all-board projection is stable while independent root writers
-        # share its admission fence. Each root's current stamp and transition
-        # are then serialized, without blocking unrelated event streams.
-        db.lock_scope("board", shared=action not in ("sync","receipt"))
+    if db.scoped and action!="sync":
+        # Receipts and independent root writers keep their original fences.
+        # Each root's current stamp and transition are serialized.
+        db.lock_scope("board", shared=action!="receipt")
         target = data.get("item",{}).get("target") if action=="publish" else data.get("target")
         if target is not None:
             db.lock_scope("task", _id(target), shared=action=="task_history")
@@ -736,6 +735,11 @@ def exchange(db, now, row, request, state, *, signed=None):
     if state!="placed":
         raise store.Conflict("Check your current Studio placement.")
     access.register(db,row,tag)
+    if action=="sync":
+        # First operator attribution must finish its exclusive publication
+        # admission before a shared projection. The Board facts are then
+        # stable; the selected task histories share one native statement.
+        db.lock_scope("board-publication", shared=True)
     scope = _current(db,row["member"],now)
     if action=="sync":
         _only(data,("action",),("before",))

@@ -1,7 +1,7 @@
 """Current owner attendance Follow uses signed Meet consent, not unrelated voice."""
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import Mock, patch
 from uuid import uuid4
 import os
@@ -16,8 +16,8 @@ from tests.peer_workspace import peer_workspace
 
 
 class ConsentFollow(TestCase):
-    def exercise(self, postgres, *, blocked=False, invalidation="", scale=False):
-        with peer_workspace(postgres=postgres) as w:
+    def exercise(self, *, blocked=False, invalidation="", scale=False):
+        with peer_workspace() as w:
             service = w.service
             agent, actor = w.agents[0], w.members[0]
             self.enterContext(patch("time.time", side_effect=lambda: w.now))
@@ -103,7 +103,7 @@ class ConsentFollow(TestCase):
                     db.execute("""INSERT INTO org_peer_positions SELECT id,1 FROM org_members
                         WHERE id LIKE 'retired-position-%'""")
                 current_stamp, large = measure()
-                print("MEET_CONSENT_POSITION_WORK", postgres, small, large)
+                print("MEET_CONSENT_POSITION_WORK", "native", small, large)
                 self.assertEqual(current_stamp, stamp)
                 self.assertEqual(consent(None), old_grant)
                 self.assertEqual(page(), [before])
@@ -177,37 +177,21 @@ class ConsentFollow(TestCase):
             service.vault.for_sector.assert_not_called()
             service.swarm.org_api_request.assert_not_called()
 
-    def test_sqlite(self):
-        self.exercise(False)
+    def test_current_consent_follow(self):
+        self.exercise()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
-    def test_postgres(self):
-        self.exercise(True)
 
-    def test_prior_departure_sqlite(self):
-        self.exercise(False, blocked=True)
+    def test_prior_departure(self):
+        self.exercise(blocked=True)
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
-    def test_prior_departure_postgres(self):
-        self.exercise(True, blocked=True)
 
-    def test_role_invalidation_sqlite(self):
-        self.exercise(False, invalidation="role")
+    def test_role_invalidation(self):
+        self.exercise(invalidation="role")
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
-    def test_role_invalidation_postgres(self):
-        self.exercise(True, invalidation="role")
 
-    def test_route_invalidation_sqlite(self):
-        self.exercise(False, invalidation="route")
+    def test_route_invalidation(self):
+        self.exercise(invalidation="route")
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
-    def test_route_invalidation_postgres(self):
-        self.exercise(True, invalidation="route")
 
-    def test_retired_positions_sqlite(self):
-        self.exercise(False, scale=True)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
-    def test_retired_positions_postgres(self):
-        self.exercise(True, scale=True)
+    def test_retired_positions(self):
+        self.exercise(scale=True)

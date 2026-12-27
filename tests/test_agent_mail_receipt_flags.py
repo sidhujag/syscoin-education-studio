@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 from studio import agent_arrival, agent_arrival_mail, agent_cloud, agent_local, agent_memory_mail, agent_models
 from studio.agent import Agent
+from tests.activity_fixture import track_activity_reporters
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_worker_mail, test_agent_memory_mail
 from tests.test_agent_mail_context import decision
 
@@ -17,12 +19,16 @@ LESSON = "Review the local compiler report."
 
 class ReceiptChecks:
     def setUp(self):
-        f = self.f = test_agent_worker_mail.IndependentMail()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = self.f = setup_fixture(self,test_agent_worker_mail.IndependentMail())
         self.backend()
         f.fleet = self.fleet()
         f.place()
+        # This fixture deliberately replaces IndependentMail's personal
+        # store. Own the actual replacement slot, including cold reopens.
+        slot=f.a.path
+        pool=getattr(slot,"_pool",None)
+        f.activity=track_activity_reporters(self,owns=lambda agent:
+            getattr(agent.path,"_pool",None) is pool if pool is not None else agent.path==slot)
         f.private_model()
         agent_arrival.call(f.a, "status", {}, f.p.exchange)
         self.model = self.enterContext(patch.object(agent_models, "complete",

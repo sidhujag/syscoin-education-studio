@@ -24,7 +24,7 @@ class PeerCompute(TestCase):
     def setUp(self):
         for method in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.run"):
             self.enterContext(patch(method, side_effect=AssertionError("No network or program execution.")))
-        w = self.w = self.enterContext(peer_workspace(postgres=False))
+        w = self.w = self.enterContext(peer_workspace())
         with w.db(write=True) as db:
             plan = current(org_formation.packet(db, "", w.now, reorganize=True))
             plan[w.names[1]]["rank"] = "manager"

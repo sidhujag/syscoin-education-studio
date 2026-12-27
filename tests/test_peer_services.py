@@ -225,12 +225,10 @@ class SignedServices(TestCase):
         self.assertLessEqual(measured(),small+20)
         self.assertEqual(self.call(self.lookup),expected)
         with self.w.db(write=True) as db:
-            audit=db.execute("SELECT id,request FROM org_peer_use WHERE resource='services' AND reference=%s",(queued["id"],)).fetchone()
-            key,proof=audit
-            db.execute("UPDATE org_peer_use SET request=%s WHERE id=%s",(old["request"],key))
-        self.assertNotIn("response",self.call(self.lookup))
-        with self.w.db(write=True) as db:
-            db.execute("UPDATE org_peer_use SET request=%s WHERE id=%s",(proof,key))
+            # Exercise indexless correctness and explicit repair before the
+            # synthetic proof HOT chain. PostgreSQL may correctly delay use
+            # of a newly rebuilt index containing old HOT versions until
+            # unrelated transactions advance their MVCC horizon.
             db.execute("DROP INDEX org_peer_service_reference")
         self.assertEqual(self.call(self.lookup),expected)
         with self.w.db(write=True) as db:
@@ -257,6 +255,14 @@ class SignedServices(TestCase):
         self.call(search)
         with self.w.db() as db:
             self.assertTrue(index_exists(db,"org_peer_service_reference"))
+        self.assertLessEqual(measured(),small+20)
+        with self.w.db(write=True) as db:
+            audit=db.execute("SELECT id,request FROM org_peer_use WHERE resource='services' AND reference=%s",(queued["id"],)).fetchone()
+            key,proof=audit
+            db.execute("UPDATE org_peer_use SET request=%s WHERE id=%s",(old["request"],key))
+        self.assertNotIn("response",self.call(self.lookup))
+        with self.w.db(write=True) as db:
+            db.execute("UPDATE org_peer_use SET request=%s WHERE id=%s",(proof,key))
         self.assertLessEqual(measured(),small+20)
         self.assertEqual(self.call(self.request),expected)
         self.assertEqual(self.usage(),(50,0,2))

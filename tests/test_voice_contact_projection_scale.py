@@ -8,6 +8,7 @@ from unittest.mock import patch
 from studio import (agent_arrival, agent_messages, cloud_voice, org_appearance,
                     org_brain, org_directory, org_roster, org_spoken,
                     org_store as store, org_voice_access)
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_tasks
 from tests.native_signed_checks import advance_identity, measured, relations
 from tests.native_pg_fixture import reopen_workspace
@@ -15,9 +16,7 @@ from tests.native_pg_fixture import reopen_workspace
 
 class ContactOrientation(TestCase):
     def setUp(self):
-        fixture = self.fixture = test_peer_tasks.Tasks()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
+        fixture = self.fixture = setup_fixture(self,test_peer_tasks.Tasks())
         self.p = fixture.p
         self.ada, self.bob, self.cam = fixture.ada, fixture.bob, fixture.cam
 

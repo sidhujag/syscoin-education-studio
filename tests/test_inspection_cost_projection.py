@@ -1,6 +1,5 @@
 """Category-only owner inspection retains complete invoice attribution."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, cloud_inspection, org_expenses as expenses, org_outcome_costs as costs
@@ -9,8 +8,8 @@ from tests.native_signed_checks import schema as native_schema
 
 
 class CategoryProjection(TestCase):
-    def exercise(self, postgres):
-        with peer_workspace(postgres=postgres) as w:
+    def exercise(self):
+        with peer_workspace() as w:
             actor, other = w.members
             objective = expenses.objective_id(w.goal)
 
@@ -60,8 +59,4 @@ class CategoryProjection(TestCase):
             w.service.swarm.org_api_request.assert_not_called()
 
     def test_category_only_projection_retains_global_charge_ownership(self):
-        self.exercise(False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable PostgreSQL.")
-    def test_category_only_projection_retains_global_charge_ownership_postgres(self):
-        self.exercise(True)
+        self.exercise()

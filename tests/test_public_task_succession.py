@@ -1,6 +1,5 @@
 """Participant Work is current open public work, not the owner's held archive."""
-import os
-from unittest import TestCase,skipUnless
+from unittest import TestCase
 from studio import cloud_assembly,org_chat,org_people,org_people_view,org_task_threads,org_worklog,sdk
 from studio.agent_peers import Client
 from tests.peer_workspace import peer_workspace
@@ -8,8 +7,8 @@ from tests.test_peer_records import need
 
 
 class PublicTaskSuccession(TestCase):
-    def exercise(self,postgres,*,paged=False):
-        with peer_workspace(postgres=postgres) as team:
+    def exercise(self,*,paged=False):
+        with peer_workspace() as team:
             writer=Client(team.agents[1],team.transport)
             def publish(name,operation,audience='studio'):
                 return writer.publish(dict(need(audience=audience),title=name),grant=writer.sync()['grant'],operation=operation)['id']
@@ -100,10 +99,6 @@ class PublicTaskSuccession(TestCase):
                 org_people.change(db,team.now,dict(action='remove',group_id=room,revision=revision,id=visitor),owner='owner@example.org')
             with self.assertRaises(PermissionError): overview()
 
-    def test_current_public_tasks_after_succession(self):self.exercise(False)
-    @skipUnless(os.getenv('STUDIO_TEST_PG_URL'),'Use isolated local PG')
-    def test_current_public_tasks_after_succession_postgres(self):self.exercise(True)
+    def test_current_public_tasks_after_succession(self):self.exercise()
 
-    def test_current_public_task_pages_exclude_held_archive(self):self.exercise(False,paged=True)
-    @skipUnless(os.getenv('STUDIO_TEST_PG_URL'),'Use isolated local PG')
-    def test_current_public_task_pages_exclude_held_archive_postgres(self):self.exercise(True,paged=True)
+    def test_current_public_task_pages_exclude_held_archive(self):self.exercise(paged=True)

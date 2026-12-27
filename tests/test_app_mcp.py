@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from tests.borrowed_fixture import setup_fixture
 from studio import app_mcp, client_json, org_store
 
 
@@ -620,9 +621,7 @@ class Remote(unittest.TestCase):
         from tests.test_studio_apps import Apps, CALL
 
         invoke, discovery = app_mcp.invoke, app_mcp.discovery
-        ui = Apps()
-        self.addCleanup(ui.doCleanups)
-        ui.setUp()
+        ui = setup_fixture(self,Apps())
         ui.entry["server"] = self.peer
         ui.install()
         ui.transport.side_effect, ui.discovery.side_effect = invoke, discovery

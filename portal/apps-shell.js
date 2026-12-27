@@ -164,26 +164,33 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     list.setAttribute("aria-live","polite");
     const browse=action("Browse apps",()=>panel.open(null,plus),"apps-browse");
     const shared=action("Shared in this chat",()=>panel.shared(plus),"apps-shared");
-    if(!menu.childElementCount&&matchMedia("(pointer:coarse)").matches)browse.autofocus=true;
+    const findFirst=!menu.childElementCount&&!matchMedia("(pointer:coarse)").matches;
     browse.prepend(glyph());shared.prepend(glyph("shared"));
-    menu.append(search,list,browse,shared);
     plus.setAttribute("aria-expanded","true");
     // A tap in WebKit can leave focus on the surrounding dialog. Give
     // the native chooser the same return target as keyboard activation.
     plus.focus({preventScroll:true});
-    menu.showModal();position();
-    const result=()=>list.contains(document.activeElement)?document.activeElement:null;
+    // Start at Attach or the dialog itself. Adding Search after opening
+    // avoids summoning a touch keyboard or focusing a distant footer.
+    menu.showModal();
+    menu.append(search,list,browse,shared);
+    if(findFirst)search.focus({preventScroll:true});
+    position();
+    const selection=()=>{
+      const field=document.activeElement;
+      return list.contains(field)||field===browse||field===shared?field:null;
+    };
     const nested=()=>list.scrollHeight>list.clientHeight;
     const inView=({rect,clip})=>rect.top+rect.height/2>=clip.top&&rect.top+rect.height/2<=clip.bottom;
     const layout=()=>[innerWidth,innerHeight,nested()].join(":");
     let away,gestureLayout;
-    list.onfocusout=()=>{away=null;};
+    const release=()=>{away=null;};
     // Browsing with the wheel leaves keyboard focus behind. Show a hidden
     // selection on the first press, then require a new press to open it.
-    list.onkeydown=list.onkeyup=e=>{
+    const guardOpen=e=>{
       if(e.key!==" "&&(e.key!=="Enter"||e.type==="keyup"))return;
-      const row=result();
-      if(!row?.matches(".apps-result")||e.target!==row)return;
+      const row=selection();
+      if(!row?.matches("button")||e.target!==row)return;
       if(e.repeat){e.preventDefault();return;}
       const place=elementPlacement(row);
       if(place&&inView(place))return;
@@ -191,14 +198,18 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       away=null;view.motion.reset();
       row.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
     };
-    view.motion=watchReaderScroll({events:menu,focused:result,
+    for(const area of [list,browse,shared]){
+      area.onfocusout=release;
+      area.onkeydown=area.onkeyup=guardOpen;
+    }
+    view.motion=watchReaderScroll({events:menu,focused:selection,
       position:()=>menu.scrollTop+list.scrollTop,
       limit:()=>menu.scrollHeight-menu.clientHeight+list.scrollHeight-list.clientHeight,
       accepts:()=>{gestureLayout=layout();return true;},
       sampled:(_,motion)=>{
         // A small wheel movement can leave the selection in plain view.
         // Only follow a different row once the reader has moved away.
-        const row=result();
+        const row=selection();
         // Rotation itself can clamp the previous scroll offset before
         // the resize listener runs. That isn't another reader gesture.
         if(!row||motion!==row||gestureLayout!==layout())return;
@@ -250,7 +261,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
         // The list and the menu can scroll independently. Their current
         // intersection may be shorter than a row that fits both scrollports.
         revealHeight:el=>Math.min(menu.clientHeight,list.contains(el)?list.clientHeight:Infinity)+.5});
-      if(!reader){list.replaceChildren(status);return;}
+      if(!reader){list.replaceChildren(status);alignFooter();return;}
       reading={reader,status,query,key:focused.dataset.app,scroll:list.scrollTop,
         browsing:prior&&{key:prior.mark?.dataset.app,end:prior.mark===shared,top:menu.scrollTop}};
       // Keep only the loading status, not a stale callable catalog row.
@@ -263,8 +274,13 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       const focused=document.activeElement===reading.status;
       reading.reader.beforeApply();return focused;
     }
+    // Loading and replacing the results also moves the two persistent
+    // actions below them, without moving focus or resizing the window.
+    function alignFooter(){
+      if(document.activeElement===browse||document.activeElement===shared)position();
+    }
     function restoreReading(focused){
-      if(!reading)return;
+      if(!reading)return alignFooter();
       const {reader,key,scroll,browsing}=reading;
       const rows=[...list.querySelectorAll(".apps-result")];
       const next=rows.find(row=>row.dataset.app===key)||search;
@@ -281,7 +297,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       // A deliberately re-focused loading status also retires, but does
       // not inherit the old result's focus ownership or reading offset.
       if(focused&&document.activeElement===document.body&&current(scope))search.focus({preventScroll:true});
-      stopReading();
+      stopReading();alignFooter();
     }
     async function find(){
       const query=search.value.trim(),turn=++serial;
@@ -374,7 +390,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     // A parked catalog read already owns its focus and viewport lifetime.
     // Its reader, not this generic resize reveal, decides whether to scroll.
     if(menu.open&&field!==menu&&menu.contains(field)&&field.getClientRects().length&&!picker.pendingStatus?.(field)){
-      if(field.matches(".apps-found button")){
+      if(field.matches("button")){
         if(picker.keepReading?.(field))return;
         const reveal=()=>{
           if(field===document.activeElement&&picker&&!picker.keepReading?.(field)&&!elementPlacement(field)?.full)

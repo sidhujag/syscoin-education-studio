@@ -1,8 +1,7 @@
 """The current signed handoff duplicate window skips acknowledged history."""
-import os
 from psycopg import IntegrityError
 from contextlib import contextmanager
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_messages, org_agent_history, org_store as store
@@ -14,8 +13,8 @@ from tests.test_peer_records import HTTPStatusError
 
 
 class HandoffHistory(TestCase):
-    def exercise(self, postgres=False):
-        w=self.enterContext(peer_workspace(postgres=postgres))
+    def exercise(self):
+        w=self.enterContext(peer_workspace())
         a,b=w.reopen(0),w.reopen(1)
         actor,recipient=w.members
         index="org_handoff_recent"
@@ -61,6 +60,16 @@ class HandoffHistory(TestCase):
         def has_index(db):
             return index_exists(db,index)
 
+        def analyze_current_fixture(db):
+            # Match planner statistics on both sides of the growth test.
+            # A cold unanalyzed tiny roster and a mature analyzed one choose
+            # different point-lookup plans even with identical roster rows.
+            # Restrict ANALYZE to this test's workspace, not parallel schemas.
+            for name,kind in schema(db):
+                if kind=="r":
+                    db.execute('ANALYZE "'+name.replace('"','""')+'"')
+        with w.db(write=True) as db:
+            analyze_current_fixture(db)
         first,small,small_duplicate,_=measure("A genuine release note.","first")
         self.assertEqual(first["state"],"delivered")
         ack(b,first["event"])
@@ -78,7 +87,7 @@ class HandoffHistory(TestCase):
                 db.execute("INSERT INTO org_arrival_mail VALUES(%s,%s,%s,%s)",
                            (applicant,"post:"+operation,digest(data),key))
             w.now=when+300
-            db.execute("ANALYZE")
+            analyze_current_fixture(db)
             before_schema=schema(db)
         # Current poll/read is not a migration. A same-text duplicate with a
         # different subject is still refused at this time, and changes no row.
@@ -152,8 +161,8 @@ class HandoffHistory(TestCase):
         ack(b,reply["event"])
         w.service.swarm.org_api_request.assert_not_called()
 
-    def quote(self, postgres=False):
-        w=self.enterContext(peer_workspace(postgres=postgres))
+    def quote(self):
+        w=self.enterContext(peer_workspace())
         actor=w.members[0]
         with w.db(write=True) as db:
             quoted=store.event(db,w.now,"owner","message","Original reference",
@@ -185,13 +194,6 @@ class HandoffHistory(TestCase):
     def test_current_quote_uses_exact_original_thread(self):
         self.quote()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_current_quote_uses_exact_original_thread_postgres(self):
-        self.quote(postgres=True)
 
     def test_current_signed_handoff_bounds_duplicate_history(self):
         self.exercise()
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_current_signed_handoff_bounds_duplicate_history_postgres(self):
-        self.exercise(postgres=True)

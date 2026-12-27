@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 from studio import agent_arrival_mail, cloud, cloud_media, org_arrival_media as media
 from studio import org_meet_chat, org_store as store, pg_org
+from tests.borrowed_fixture import setup_fixture
 from tests import test_arrival_context as owner
 from tests.native_pg_fixture import reopen_workspace
 from tests.native_signed_checks import relations
@@ -58,9 +59,7 @@ class Files:
 
 class Mail(TestCase):
     def setUp(self):
-        self.f = f = owner.Context()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f = f = setup_fixture(self,owner.Context())
         self.bob = f.bob
         self.files = self.enterContext(Files(lambda:f.p.path))
         self.inbox(media_previews=True)
@@ -232,9 +231,7 @@ class Mail(TestCase):
     def test_private_search_binds_preview_before_and_after_vector_step(self):
         from studio import agent_history
         from tests import test_arrival_semantic as search
-        f = search.Semantic()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = setup_fixture(self,search.Semantic())
         f.f.call(f.bob, "poll", dict(media_previews=True))
         event = f.f.ask(f.bob)["event"]
         files=self.enterContext(Files(lambda:f.f.p.path))
@@ -258,9 +255,7 @@ class Portal(TestCase):
     """Real signed requests and owner handler share a native transaction."""
 
     def setUp(self):
-        self.f = f = owner.Context()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f = f = setup_fixture(self,owner.Context())
         self.enterContext(patch("time.time", side_effect=lambda: f.p.now))
         s = self.service = f.p.service
         s.pool = f.p.path.pool

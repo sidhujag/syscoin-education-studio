@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from studio import agent_arrival, cloud_media, org_arrival_media, organization
 from studio import org_meet_chat, org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_arrival_context as owner, test_arrival_media as uploads
 from tests import test_agent_mail_media as worker
 
@@ -24,9 +25,7 @@ def post(f, room, text, *, parent=None, revision=1):
 
 class Channel(TestCase):
     def setUp(self):
-        self.f = f = owner.Context()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f = f = setup_fixture(self,owner.Context())
         self.files = self.enterContext(uploads.Files(lambda:f.p.path))
         self.room = f.owner("create_group", title="Build", members=[f.b,f.d])["group_id"]
         for actor in (f.bob,f.dan,f.ada):
@@ -157,9 +156,7 @@ class Channel(TestCase):
 
 class Worker(TestCase):
     def setUp(self):
-        self.w = w = worker.Worker()
-        self.addCleanup(w.doCleanups)
-        w.setUp()
+        self.w = w = setup_fixture(self,worker.Worker())
         self.f = f = w.f
         self.room = f.owner("create_group",title="Build",members=["coordinator",f.member])["group_id"]
 

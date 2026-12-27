@@ -1,12 +1,10 @@
-"""Scripted members, fresh SQLite workspaces and local measurements only."""
+"""Scripted members, disposable native PostgreSQL and local measurements only."""
 import json
-from pathlib import Path
 from statistics import median
-from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import (org_economy as eco, org_turn_history, org_skill_comparison as checks, org_skill_ops as ops,
+from studio import (org_economy as eco, org_skill_comparison as checks, org_skill_ops as ops,
                     org_skills as skills, org_store as store)
 from tests.test_org_skills import apply, NOW, PUBLIC
 from tests import seeded_roster
@@ -53,10 +51,9 @@ def allocate(db,contribution,now=NOW,replace=0):
 
 class Economy(TestCase):
     def setUp(self):
-        self.path = Path(self.enterContext(TemporaryDirectory()))/"example.db"
+        self.path=seeded_roster.init(self,NOW)
         for target in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen"):
             self.enterContext(patch(target,side_effect=AssertionError("No live calls.")))
-        seeded_roster.init(self.path,NOW)
         with store.database(self.path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=1,budget=8")
             self.old = tool(db,"auxpow","original",["sort","sort","sort","max"])
@@ -168,15 +165,15 @@ class Economy(TestCase):
             self.assertTrue(eco.receipt(db,NOW,original["id"])["earned"])
             self.assertEqual(eco.overview(db,NOW)["capacity"]["free"],2)
 
-    def test_withdrawal_removes_priority_and_prevents_retry_credit(self):
+    def test_withdrawal_removes_priority_receipt_and_prevents_retry_credit(self):
         with store.database(self.path,write=True) as db:
             c = adopt(db,self.old)
             allocate(db,c)
-            self.assertEqual(eco.preferred(db,NOW,["operations","auxpow"],1),"auxpow")
+            self.assertEqual([(r["recipient"],r["contribution"]) for r in eco.overview(db,NOW)["allocations"]],[("auxpow",c["id"])])
             with self.assertRaises(ValueError):
                 eco.withdraw(db,"operations",NOW,c["id"],"Different agent.")
             eco.withdraw(db,"rpc",NOW,c["id"],"Unhelpful after all.")
-            self.assertIsNone(eco.preferred(db,NOW,["operations","auxpow"],1))
+            self.assertEqual(eco.overview(db,NOW)["allocations"],[])
             self.assertEqual(eco.summary(db,"auxpow",NOW)["reputation"],0)
             self.assertEqual(adopt(db,self.old)["status"],"withdrawn")
             self.assertFalse(eco.overview(db,NOW)["allocations"])
@@ -186,12 +183,12 @@ class Economy(TestCase):
         with store.database(self.path,write=True) as db:
             c = adopt(db,self.old)
             allocate(db,c)
-            db.execute("UPDATE org_skill_trials SET observed=observed+1 WHERE id=?",(c["trial_id"],))
+            db.execute("UPDATE org_skill_trials SET observed=observed+1 WHERE id=%s",(c["trial_id"],))
             self.assertEqual(eco.receipt(db,NOW,c["id"])["status"],"invalidated")
             self.assertFalse(eco.overview(db,NOW)["allocations"])
             next_use = adopt(db,self.best)
             self.assertTrue(next_use["earned"])
-            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id='rpc'",(NOW,))
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id='rpc'",(NOW,))
             self.assertEqual(eco.receipt(db,NOW,next_use["id"])["status"],"invalidated")
 
     def test_only_aster_can_resolve_a_conflict_at_the_cap_with_current_evidence(self):
@@ -207,16 +204,13 @@ class Economy(TestCase):
                 allocate(db,second)
             with self.assertRaises(ValueError):
                 eco.allocate(db,"coordinator",NOW,second["id"],"Stale choice.",revision=rev,replace=grant)
-            self.assertEqual(eco.preferred(db,NOW,["rpc","operations","auxpow"],1),"auxpow")
+            self.assertEqual([(r["id"],r["recipient"],r["contribution"]) for r in eco.overview(db,NOW)["allocations"]],[(grant,"auxpow",first["id"])])
             moved = allocate(db,second,replace=grant)
-            self.assertEqual(eco.preferred(db,NOW,["rpc","auxpow","operations"],1),"operations")
-            self.assertIsNone(eco.preferred(db,NOW,["operations","rpc"],1))
-            self.assertIsNone(eco.preferred(db,NOW,["rpc","auxpow"],1))
-            self.assertIsNone(eco.preferred(db,NOW,["rpc","operations"],0))
+            self.assertEqual([(r["id"],r["recipient"],r["contribution"]) for r in eco.overview(db,NOW)["allocations"]],[(moved,"operations",second["id"])])
             eco.release(db,"coordinator",NOW,moved,"Another blocker.",revision=eco.revision(db))
             self.assertEqual(eco.overview(db,NOW)["capacity"]["free"],1)
             self.assertEqual(store.settings(db)["budget"],4)
-            self.assertEqual(org_turn_history.allowance(db,NOW)["calls"],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_turns WHERE charged=1 AND sent_at>%s",(NOW-store.DAY,)).fetchone()[0],0)
 
     def test_archived_adoption_receipt_grant_and_scope(self):
         with store.database(self.path,write=True) as db:
@@ -285,32 +279,44 @@ class Economy(TestCase):
             self.assertIsNone(result["saved_percent"])
 
     def benchmark(self,db,at,turn_id):
-        from studio import org_compute, org_fleet
-        org_fleet.sample(db,"fixture",1,"Fixture CPU",at,{},offer=True)
-        who=store.member(db,"rpc")
-        ctx={}
-        org_compute.attach(db,who,at,ctx,dict(required=[],properties={}))
-        job=org_compute.stage(db,who,turn_id,at,ctx,dict(action="cpu",program="lookup-v1",job=0,
-            purpose="Study local batch lookup performance",seed=42,inputs=[3],fresh=True))
-        self.assertEqual(org_compute.exchange(db,at,"fixture","cpu",{})["job"],job)
+        from hashlib import sha256
+        from studio import org_benchmark, org_compute, org_expenses
+        program=org_benchmark.source(42)
         numbers=[42,4096,256,7660639,7660639,3,12,0,1]+[turn_id+4,2]*5
-        org_compute.exchange(db,at+1,"fixture","cpu",dict(job=job,output=json.dumps(numbers)))
+        # Reconstruct an immutable completed offline result for the current
+        # evidence reader. The old hosted admission and scheduler are absent.
+        measured=org_benchmark.measure(numbers,42,3)
+        output=json.dumps(numbers)
+        inputs=store.compact([3])
+        fingerprint=sha256(store.compact(["cpu",program,42,inputs,org_benchmark.NAME]).encode()).hexdigest()
+        job=db.execute("""INSERT INTO org_compute(actor,turn,epoch,policy,created,device,purpose,program,
+            fingerprint,state,worker,started,deadline,finished,output,fresh,seed,inputs,benchmark,image)
+            VALUES('rpc',%s,%s,%s,%s,'cpu','Study local batch lookup performance',%s,%s,
+                   'completed','fixture',%s,%s,%s,%s,1,42,%s,%s,%s) RETURNING id""",
+            (turn_id,store.settings(db)["epoch"],org_compute.policy(db)["revision"],at,program,fingerprint,
+             at,at+150,at+1,output,inputs,org_benchmark.NAME,"sha256:"+"0"*64)).fetchone()[0]
+        who=store.member(db,"rpc")
+        note=store.remember(db,at+1,"rpc","personal",who,"note",f"Compute #{job} completed",
+                            "Exact archived lookup-v1 evidence.","Compute receipt")
+        db.execute("UPDATE org_compute SET execution_id=id,note=%s WHERE id=%s",(note,job))
+        org_expenses.bind(db,at,f"compute:{job}","compute","rpc")
+        result=org_compute.evidence(db,job)
+        self.assertEqual((result["execution_id"],result["samples"],result["value"],result["outcome"]),
+                         (job,1,measured["value"],measured["outcome"]))
         return job
 
-    def test_live_compute_withdrawal_removes_credit_and_preference(self):
+    def test_compute_receipt_withdrawal_removes_credit_and_allocation(self):
         from studio import org_compute, org_knowledge
-        if not hasattr(org_compute,"evidence"):
-            self.skipTest("The lookup-v1 worker is not included in this build.")
         with store.database(self.path,write=True) as db:
             ident = tool(db,"operations","bench_peak",["max"],field="lookup_speedup")
             job = self.benchmark(db,NOW,1)
             contribution = adopt(db,ident,now=NOW+2,refs=[str(job)])
             self.assertTrue(contribution["earned"])
             allocate(db,contribution,now=NOW+2)
-            self.assertEqual(eco.preferred(db,NOW+3,["rpc","operations"],1),"operations")
-            note = db.execute("SELECT note FROM org_compute WHERE id=?",(job,)).fetchone()[0]
+            self.assertEqual([(r["recipient"],r["contribution"]) for r in eco.overview(db,NOW+3)["allocations"]],[("operations",contribution["id"])])
+            note = db.execute("SELECT note FROM org_compute WHERE id=%s",(job,)).fetchone()[0]
             org_knowledge.withdraw(db,note,now=NOW+4)
-            self.assertIsNone(eco.preferred(db,NOW+5,["rpc","operations"],1))
+            self.assertEqual(eco.overview(db,NOW+5)["allocations"],[])
             self.assertEqual(eco.summary(db,"operations",NOW+5)["reputation"],0)
             self.assertEqual(eco.receipt(db,NOW+5,contribution["id"])["status"],"invalidated")
         with store.database(self.path,write=True) as db:
@@ -328,7 +334,7 @@ class Economy(TestCase):
             self.assertEqual(eco.adopt(db,"rpc",NOW+64,trial,"max","Replay."),restored)
             self.assertEqual(len(eco.evidence(db,NOW+64)),2)
             allocate(db,restored,now=NOW+65)
-            self.assertEqual(eco.preferred(db,NOW+66,["rpc","operations"],1),"operations")
+            self.assertEqual([(r["recipient"],r["contribution"]) for r in eco.overview(db,NOW+66)["allocations"]],[("operations",restored["id"])])
 
     def test_rollback_can_refresh_the_restored_revisions_own_evidence(self):
         from studio import org_knowledge
@@ -352,7 +358,7 @@ class Economy(TestCase):
             self.assertTrue(v2["earned"])
             skills.adopt(db,"engineering-team",NOW+65,ident,2,"rollback","Restore the prior version.")
             self.assertTrue(eco.receipt(db,NOW+66,initial["id"])["earned"])
-            note=db.execute("SELECT note FROM org_compute WHERE id=?",(first,)).fetchone()[0]
+            note=db.execute("SELECT note FROM org_compute WHERE id=%s",(first,)).fetchone()[0]
             org_knowledge.withdraw(db,note,now=NOW+67)
         with store.database(self.path,write=True) as db:
             third=self.benchmark(db,NOW+120,3)

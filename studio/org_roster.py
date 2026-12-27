@@ -128,18 +128,24 @@ def active_lineages(db, actors):
     """Native bounded projection of known active seats and their ancestors.
 
     Unknown targets do not acquire a reporting path. The same Python
-    lineage check remains authoritative for each admitted actor; no private
-    profile fields or unrelated roster rows enter this projection.
+    lineage check remains authoritative for each admitted actor. Ordered
+    first-row seeks plus exact equality avoid repeated cold-table scans;
+    missing/inactive IDs never acquire the next seat or its reporting path.
+    No private profile fields or unrelated roster rows enter this projection.
     """
     return {row["id"]:row for row in db.execute("""WITH RECURSIVE paths(
         id,parent_id,rank,sector,name,role,created_at,depth,visited) AS (
-        SELECT id,parent_id,rank,sector,name,role,created_at,1,ARRAY[id]
-          FROM org_members WHERE active=1 AND id=ANY(%s::text[])
+        SELECT m.id,m.parent_id,m.rank,m.sector,m.name,m.role,m.created_at,1,ARRAY[m.id]
+          FROM unnest(%s::text[]) a(id)
+          CROSS JOIN LATERAL (SELECT id,parent_id,rank,sector,name,role,created_at,active
+              FROM org_members WHERE id>=a.id ORDER BY id LIMIT 1) m
+          WHERE m.id=a.id AND m.active=1
         UNION ALL
         SELECT m.id,m.parent_id,m.rank,m.sector,m.name,m.role,m.created_at,
                p.depth+1,p.visited||m.id
-          FROM paths p JOIN org_members m ON m.id=p.parent_id
-         WHERE m.active=1 AND p.depth<%s AND NOT m.id=ANY(p.visited))
+          FROM paths p CROSS JOIN LATERAL (SELECT id,parent_id,rank,sector,name,role,created_at,active
+              FROM org_members WHERE id>=p.parent_id ORDER BY id LIMIT 1) m
+         WHERE m.id=p.parent_id AND m.active=1 AND p.depth<%s AND NOT m.id=ANY(p.visited))
         SELECT DISTINCT id,parent_id,rank,sector,name,role,created_at FROM paths""",
         (sorted(set(actors)),MAX_DEPTH+1))}
 

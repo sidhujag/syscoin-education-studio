@@ -19,6 +19,7 @@ class ArchivedReview(old.ReviewMemory):
     def result(self,actor=q.AUTHOR):
         with store.database(self.f.path,write=True) as db:
             job,note=archive.seed_completed(db,self.f.now,actor,q.REPORT,title=q.TASK["title"])
+            archive.reference_proofs(db)
             # These exact archived reader tables are intentionally not
             # installed by current production bootstrap.
             db.execute("""CREATE TABLE IF NOT EXISTS org_quality(

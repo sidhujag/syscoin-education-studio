@@ -8,7 +8,7 @@ from unittest.mock import patch
 from studio import org_peer_compute as cpu, org_store as store
 from studio.agent_peer_compute import Client
 from tests import test_peer_compute as fixture
-from tests.native_pg_metrics import measure_reads,index_exists,trace_statements
+from tests.native_pg_metrics import measure_reads,index_exists
 
 
 class OwnerCPUInventory(TestCase):
@@ -55,16 +55,27 @@ class OwnerCPUInventory(TestCase):
                              for q in work.statements))
         return packet,work.blocks
 
-    def actor_scopes(self, packet):
+    def actor_scopes(self, packet, *, physical=False):
         with self.i.db() as db:
             self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             view=cpu._View(db,self.i.now,self.i.service.config.deployment)
-            expected=[view.actor(a) for a in view.members]
+            expected=[view.actor(a,prior=db.execute("""SELECT * FROM org_peer_cpu_grants
+                       WHERE actor=%s ORDER BY id DESC LIMIT 1""",(a,)).fetchone()) for a in view.members]
+            self.assertEqual([view.actor(a) for a in view.members],expected)
             self.assertEqual(expected,packet["compute"]["actors"])
-            with trace_statements() as queries:
+            with measure_reads() as work:
                 self.assertEqual(view.actors(),expected)
-            self.assertLessEqual(len(queries),4)
-            self.assertEqual(sum("JOIN LATERAL (SELECT * FROM org_peer_cpu_grants" in q for q in queries),1)
+            self.assertLessEqual(len(work.statements),4)
+            self.assertEqual(sum("JOIN LATERAL (SELECT * FROM org_peer_cpu_grants" in q for q in work.statements),1)
+            if physical and index_exists(db,"org_peer_cpu_actor"):
+                def nodes(plan):
+                    yield plan
+                    for child in plan.get("Plans",()):
+                        yield from nodes(child)
+                [scan]=[n for p in work.plans for n in nodes(p) if n.get("Relation Name")=="org_peer_cpu_grants"]
+                self.assertEqual((scan.get("Index Name"),scan["Actual Loops"]),("org_peer_cpu_actor",len(view.members)))
+                self.assertLessEqual(sum(scan.get(k,0) for k in ("Actual Rows","Rows Removed by Filter",
+                    "Rows Removed by Index Recheck")),1)
 
     def history(self):
         with self.i.db(True) as db:
@@ -113,7 +124,7 @@ class OwnerCPUInventory(TestCase):
             self.assertEqual([r["id"] for r in packet["compute"]["jobs"]],[self.current_job])
 
         current,work=self.owner()
-        self.actor_scopes(current)
+        self.actor_scopes(current,physical=True)
         check(current)
         # An older restored store still reads exact receipts, without installing
         # an index from the owner page. Compare the entire owner response.
@@ -121,7 +132,7 @@ class OwnerCPUInventory(TestCase):
             db.execute("DROP INDEX org_peer_cpu_current_permissions")
         legacy,legacy_work=self.owner()
         self.assertEqual(legacy,current)
-        self.actor_scopes(legacy)
+        self.actor_scopes(legacy,physical=True)
         self.assertGreater(legacy_work,small)
         self.assertLess(work,legacy_work)
         # The independent latest-per-actor index may also be absent in a

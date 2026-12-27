@@ -6,14 +6,13 @@ from unittest.mock import patch
 
 from studio import agent_cloud, agent_inference as ai, agent_live as live, client_expenses, client_live
 from studio.agent import Agent
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_live as fixture
 
 
 class Recovery(TestCase):
     def setUp(self):
-        t = self.t = fixture.Live()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
+        t = self.t = setup_fixture(self,fixture.Live())
 
     def lost(self, channel="Meet"):
         self.call = self.t.reserve(channel)

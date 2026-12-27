@@ -42,34 +42,18 @@ def register(db, applicant, tag):
         return
     if not isinstance(tag,str) or len(tag)!=64 or set(tag)-set("0123456789abcdef"):
         raise ValueError("Use the original operator binding.")
-    db.execute("INSERT INTO org_peer_operators VALUES(%s,%s) ON CONFLICT(identity) DO NOTHING", (applicant["identity"], tag))
-    if db.execute("SELECT operator FROM org_peer_operators WHERE identity=%s",
-                  (applicant["identity"],)).fetchone()[0]!=tag:
+    prior=db.execute("SELECT operator FROM org_peer_operators WHERE identity=%s", (applicant["identity"],)).fetchone()
+    if prior is None:
+        # First attribution can change public evidence independence. Freeze
+        # it with publications while existing immutable bindings need no fence.
+        db.lock_scope("board-publication")
+        db.execute("INSERT INTO org_peer_operators VALUES(%s,%s) ON CONFLICT(identity) DO NOTHING", (applicant["identity"], tag))
+        prior=db.execute("SELECT operator FROM org_peer_operators WHERE identity=%s", (applicant["identity"],)).fetchone()
+    if prior[0]!=tag:
         raise store.Conflict("Check the original operator binding.")
 
 
-def _placements(db, actors):
-    """Current roster bindings and custody hints from the same arrival row.
-
-    A hint can disqualify independence, never authorize it. Keep every state
-    for current members: a later non-placed row must not revive an old seat.
-    Historical root attribution has its own exact receipt path.
-    """
-    query = ("""LEFT JOIN LATERAL (SELECT operator FROM org_peer_operators
-                 WHERE identity=a.identity LIMIT 1) o ON TRUE"""
-             if installed(db, "org_peer_operators") else "LEFT JOIN (SELECT NULL::text operator) o ON TRUE")
-    arrivals, operators = {}, {}
-    for member, identity, ref, state, sponsor, tag in db.execute(
-            f"""SELECT a.member,a.identity,a.reference,a.state,a.sponsor,o.operator
-                {org_arrivals.LATEST_MEMBERS}
-                JOIN LATERAL (SELECT id FROM org_members WHERE id=a.member AND active=1 LIMIT 1) m ON TRUE
-                {query} ORDER BY a.id""", (list(actors),)):
-        arrivals[member] = identity,ref,state
-        operators[member] = "hosted" if sponsor else tag if tag and tag!="0"*64 else "unattributed"
-    return arrivals, operators
-
-
-def _full_roster(db):
+def _roster_projection(db, actors=None):
     """One current active-roster projection; no second active-member seek.
 
     A member without an arrival remains in the roster. For placed and
@@ -84,14 +68,24 @@ def _full_roster(db):
                 if installed(db,"org_peer_positions") else "NULL::bigint")
     fields = ("id","name","rank","role","parent_id","sector","created_at")
     members, placed, changes, readers = {}, [], {}, set()
+    if actors is None:
+        source=org_roster.active_source(db,"m")
+        where,params="",()
+    else:
+        # An ordered point seek avoids repeated whole-roster scans on a
+        # small cold table. The exact equality below rejects its successor.
+        source="""unnest(%s::text[]) wanted(id) CROSS JOIN LATERAL (
+            SELECT id,name,rank,role,parent_id,sector,created_at,ordinal,active
+            FROM org_members WHERE id>=wanted.id ORDER BY id LIMIT 1) m"""
+        where,params=" AND m.id=wanted.id",(sorted(set(actors)),)
     for row in db.execute(f"""SELECT m.id,m.name,m.rank,m.role,m.parent_id,m.sector,m.created_at,
         a.id AS arrival_id,a.identity,a.reference,a.state,a.sponsor,
         {operator} AS operator,{revision} AS position_revision,
         (SELECT TRUE FROM org_reading WHERE member_id=m.id LIMIT 1) AS reader
-        FROM {org_roster.active_source(db,"m")} LEFT JOIN LATERAL (
+        FROM {source} LEFT JOIN LATERAL (
             SELECT candidate.id,candidate.identity,candidate.reference,candidate.state,candidate.sponsor
             FROM org_arrivals candidate WHERE candidate.member=m.id ORDER BY candidate.id DESC LIMIT 1
-        ) a ON TRUE WHERE m.active=1 ORDER BY m.ordinal"""):
+        ) a ON TRUE WHERE m.active=1{where} ORDER BY m.ordinal""",params):
         actor = row["id"]
         members[actor] = {key:row[key] for key in fields}
         if row["arrival_id"] is not None:
@@ -107,6 +101,10 @@ def _full_roster(db):
         arrivals[actor] = row["identity"],row["reference"],row["state"]
         operators[actor] = "hosted" if row["sponsor"] else tag if tag and tag!="0"*64 else "unattributed"
     return members,arrivals,operators,changes,readers
+
+
+def _full_roster(db):
+    return _roster_projection(db)
 
 
 def position_revisions(db, actors=None):
@@ -158,7 +156,7 @@ class Scope:
         self._historical_keys = {}
         # The signed status projection is deliberately restricted to the
         # current reporting lineage and cannot issue a board grant.
-        narrow = _lineage is not None
+        self.narrow = narrow = _lineage is not None
         self._retired_roots = (set(map(tuple,db.execute("""SELECT a.member,s.previous_key
             FROM org_founder_successions s JOIN org_arrivals a ON a.id=s.previous
             WHERE s.state='placed'"""))) if not narrow and installed(db,"org_founder_successions") else set())
@@ -166,11 +164,7 @@ class Scope:
         # roster. Historical attribution is explicit above; placement stamps
         # bind their full revision ledger separately in the placement caller.
         if narrow:
-            self._members = {r["id"]:r for r in _lineage}
-            self._arrivals, self._ops = _placements(db, self._members)
-            self._changes = position_revisions(db,self._members)
-            self._readers = {r[0] for r in db.execute("""SELECT member_id FROM org_reading
-                WHERE member_id=ANY(%s::text[])""",(list(self._members),))}
+            self._members,self._arrivals,self._ops,self._changes,self._readers = _roster_projection(db,[r["id"] for r in _lineage])
         else:
             self._members,self._arrivals,self._ops,self._changes,self._readers = _full_roster(db)
         if not owner:

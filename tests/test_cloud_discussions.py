@@ -16,6 +16,7 @@ from studio import cloud, cloud_identity, org_chat, org_chat_cleanup, org_coordi
 from studio import org_groups, org_store as store
 from studio.org_discussions import Discussions
 from tests.neutral_portal_fixture import Projection
+from tests.borrowed_fixture import setup_fixture
 from tests.native_signed_checks import drop_discussion_triggers, measured, assert_read_only, schema, stored_text
 
 ORIGIN = "https://studio.example.invalid"
@@ -25,9 +26,7 @@ PEOPLE = ["coordinator","community","engineering","protocol"]
 
 class Discussion(TestCase):
     def setUp(self):
-        fixture=Projection()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
+        fixture = setup_fixture(self, Projection())
         self.now,self.path,self.service=fixture.now,fixture.path,fixture.s
         self.enterContext(patch("time.time",return_value=self.now))
         self.service.config=SimpleNamespace(origin=ORIGIN,alias="",model="",workers=2,deployment="fixture")

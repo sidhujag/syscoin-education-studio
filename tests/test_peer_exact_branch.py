@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from studio import org_peers, org_store as store
 from studio.agent_store import digest
+from tests.borrowed_fixture import setup_fixture
 from tests.native_pg_metrics import measure_reads,index_exists
 from tests.test_peer_records import evidence, recipe, records
 from tests.test_agent_peer_tools import echo
@@ -14,9 +15,7 @@ from tests.test_agent_peer_tools import echo
 class ExactBranch(TestCase):
     def fixture(self):
         from tests.test_peer_tasks import Tasks
-        t=Tasks()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
+        t=setup_fixture(self,Tasks())
         return t
 
     def check(self):

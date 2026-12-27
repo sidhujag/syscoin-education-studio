@@ -3,12 +3,12 @@ from unittest import TestCase
 
 from studio import organization, org_store, sdk
 from tests import test_sdk
+from tests.borrowed_fixture import borrow_fixture
 
 
 class Events(TestCase):
     def setUp(self):
-        self.fixture = fixture = test_sdk.Independent()
-        self.addCleanup(fixture.doCleanups)
+        self.fixture = fixture = borrow_fixture(self,test_sdk.Independent())
         self.client = fixture.connect()
         self.team, self.lead = fixture.team, fixture.coordinator
         self.member = self.client.status()["member"]
@@ -32,6 +32,28 @@ class Events(TestCase):
 
     def reopen(self, transport=None):
         return sdk.Client(self.fixture.path, transport or self.team.exchange)
+
+    def test_ordinary_replay_poll_use_current_actor_and_selected_contacts(self):
+        from unittest.mock import patch
+        from studio import org_peer_access
+        peer=self.lead.post(self.member,"Ordinary colleague update.",operation="scope-peer",
+                            needs_reply=False)["result"]["event"]
+        def full(db,now,actor,actors=(),*,read_only=False):
+            return org_peer_access.Scope(db,now,actor,read_only=read_only)
+        for paused in (False,True):
+            if paused:
+                self.team.share(False)
+            with patch.object(org_peer_access.Scope,"current_actors",side_effect=full):
+                expected=self.client.events(after=0),self.client.inbox()["result"]
+                empty=self.client.events(after=peer)
+            with patch.object(org_peer_access,"_full_roster",wraps=org_peer_access._full_roster) as wide:
+                actual=self.client.events(after=0),self.client.inbox()["result"]
+                self.assertEqual(self.client.events(after=peer),empty)
+            self.assertEqual(actual,expected)
+            self.assertIn(peer,[x["id"] for x in actual[0]["events"]])
+            self.assertIn(peer,[x["id"] for x in actual[1]["messages"]])
+            self.assertTrue(actual[1]["contacts"])
+            wide.assert_not_called()
 
     def test_pages_lost_reply_restart_contiguous_ack_and_no_semantic_read(self):
         room = self.room(["coordinator",self.member])

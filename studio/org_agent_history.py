@@ -70,8 +70,10 @@ def _matches(terms, *fields):
 
 def source_filter(db):
     """Apply the same exclusions when following a quoted owner instruction."""
-    extra = """ AND NOT EXISTS (SELECT 1 FROM org_chat_answers a JOIN org_events r ON r.id=a.report
-                  WHERE a.message=e.id AND r.kind IN ('personal_account','private_note'))"""
+    # Check linked reports by ID. A join can make PostgreSQL scan the
+    # entire event archive for private reports on each history page.
+    extra = """ AND NOT EXISTS (SELECT 1 FROM org_chat_answers a WHERE a.message=e.id
+                  AND (SELECT kind FROM org_events WHERE id=a.report) IN ('personal_account','private_note'))"""
     if org_peer_access.installed(db, "org_portable_relay"):
         extra += " AND e.id NOT IN (SELECT event FROM org_portable_relay)"
     return extra
@@ -83,13 +85,17 @@ def _pair_threads(db, params, names, indexed):
         return pairs
     # One covering seek discards empty pair intervals before preparing their
     # full history cursors. Only the existing stream decides event visibility.
-    floor = " AND l.event_id>%s" if "after" in params else ""
+    # Keep the exclusive edge on the same composite key as the exact
+    # canonical thread. A scalar event edge can prefer a broad primary-key
+    # scan when another candidate has no recent pair events.
+    floor = " AND (l.thread,l.event_id)>(p.value,%s)" if "after" in params else ""
     args = [pairs, params["before"]]
     if floor:
         args.append(params["after"])
     return [row[0] for row in db.execute(f"""SELECT p.value FROM unnest(%s::text[]) p(value)
         CROSS JOIN LATERAL (SELECT 1 FROM org_chat_log l
-             WHERE l.thread=p.value AND l.event_id<%s{floor} LIMIT 1) candidate""", args)]
+             WHERE l.thread=p.value AND starts_with(l.thread,'pair:')
+             AND (l.thread,l.event_id)<(p.value,%s){floor} LIMIT 1) candidate""", args)]
 
 
 def _group_key(thread):
@@ -126,12 +132,14 @@ def _candidates(db, params, names):
             # An exact reply or own post starts at its requested event IDs.
             source="""unnest(%(exact_ids)s::bigint[]) i(id)
                     CROSS JOIN LATERAL (SELECT * FROM org_events WHERE id=i.id LIMIT 1) e
-                    CROSS JOIN LATERAL (SELECT * FROM org_chat_log WHERE event_id=e.id LIMIT 1) l"""
+                    CROSS JOIN LATERAL (SELECT * FROM org_chat_log WHERE event_id=e.id AND inferred=0 LIMIT 1) l"""
         else:
             # Every ordinary stream names one authorized thread. Seek the
-            # ordered room log first, then its exact source event.
+            # ordered room log first, then its exact source event. Check
+            # inferred rows at the lookup so missing column statistics
+            # cannot make the log look sparse before the page limit.
             source="""org_chat_log l CROSS JOIN LATERAL
-                    (SELECT * FROM org_events WHERE id=l.event_id LIMIT 1) e"""
+                    (SELECT * FROM org_events WHERE id=l.event_id AND l.inferred=0 LIMIT 1) e"""
             values=dict(values,stream_thread=thread,edge=values["after"] if forward else values["before"])
             comparison=">" if forward else "<"
             scope+=f" AND l.thread=%(stream_thread)s AND l.event_id{comparison}%(edge)s"
@@ -145,7 +153,7 @@ def _candidates(db, params, names):
                 NULL::bigint AS group_id, EXISTS(SELECT 1 FROM org_chat_answers WHERE report=e.id) AS answered
         FROM {source}
         WHERE {scope}{common} AND e.id<%(before)s AND e.id!=%(exclude)s AND e.created_at BETWEEN %(placed)s AND %(now)s
-          AND l.inferred=0 AND e.work_id IS NULL AND e.id NOT IN (SELECT id FROM org_simulated_events)
+          AND e.work_id IS NULL AND e.id NOT IN (SELECT id FROM org_simulated_events)
           AND (%(direction)s='both' OR (%(direction)s='sent')=(e.member_id=%(actor)s))
           AND (%(author)s='' OR e.member_id=%(author)s)
         ORDER BY l.event_id {"ASC" if forward else "DESC"}"""
@@ -228,7 +236,7 @@ def _items(db, now, params, names, terms, *, annotate=True):
         # Existing explicit privacy/lineage holds continue to gate every row.
         visible = org_task_threads._messages(db, now, actor, ids, history=True, wire=params.get("wire",False))
         names.update(org_people.names(db, {m["member_id"] for m in visible.values()} - names.keys()))
-        superseded=org_chat_sources.replaced(db,ids)
+        superseded=org_chat_sources.replaced(db,{source for group in origins.values() for source in group})
         projected = []
         for row in batch:
             key, sender = row["id"], row["member_id"]
@@ -264,7 +272,7 @@ def _items(db, now, params, names, terms, *, annotate=True):
         yield from projected
 
 
-def own_post(db,now,applicant,event,kind):
+def own_post(db,now,applicant,event,kind,*,admission=None):
     """Project only an already proven own committed post, under current access."""
     if type(event) is not int or not 0<event<2**63 or kind not in ("group","handoff"):
         return
@@ -273,15 +281,34 @@ def own_post(db,now,applicant,event,kind):
         WHERE e.id=%s AND e.member_id=%s AND e.kind=%s AND l.inferred=0""",(event,actor,kind)).fetchone()
     if not row:
         return
-    try:
-        placed=_placement(db,now,actor,communication=True)
-    except (ValueError,PermissionError):
-        return
+    # New scoped DMs already admitted the exact pair before taking the
+    # event fence. Reuse only that transaction-local current seat proof;
+    # receipt replay, groups and any mismatch use the canonical fresh read.
+    names=None
+    if admission is not None and kind=="handoff" and db.scoped and db.in_transaction:
+        scope,sender,target=admission
+        peer=row["peer_id"]
+        if (scope.db is db and scope.now==now and scope.actor==actor and not scope.owner
+                and isinstance(peer,str) and peer!=actor
+                and sender["member"]==actor and target["member"]==peer and row[0]==org_chat.pair(actor,peer)
+                and sender["state"]==target["state"]=="placed" and not sender["sponsor"] and not target["sponsor"]
+                and all(sender[k]==applicant[k] for k in ("id","member","identity","reference","state","sponsor","batch","placed"))
+                and scope._arrivals.get(actor)==(sender["identity"],sender["reference"],"placed")
+                and scope._arrivals.get(peer)==(target["identity"],target["reference"],"placed")
+                and (own:=scope.seat(actor)) and not own.reader
+                and (other:=scope.seat(peer)) and not other.reader):
+            placed=sender["placed"]
+            names={"owner":"Owner",actor:own.name,peer:other.name}
+    if names is None:
+        try:
+            placed=_placement(db,now,actor,communication=True)
+        except (ValueError,PermissionError):
+            return
+        names={"owner":"Owner",**dict(db.execute("""SELECT id,name FROM org_members m WHERE id IN (%s,%s) AND active=1
+            AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""",(actor,row["peer_id"])))}
     params=dict(placed=placed,now=now,search=False,actor=actor,direct="dm:"+actor,
                 thread=row[0],direction="sent",author=actor,before=2**63-1,
                 exclude=0,after=0,wire=True,ids=store.compact([event]))
-    names={"owner":"Owner",**dict(db.execute("""SELECT id,name FROM org_members m WHERE id IN (%s,%s) AND active=1
-        AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""",(actor,row["peer_id"])))}
     item=next(_items(db,now,params,names,()),None)
     if not item or item["sender"]!=actor or item["kind"]!=kind:
         return
@@ -647,10 +674,9 @@ def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
             or scope.enabled or getattr(scope,"grant",None)
             or scope._arrivals.get(actor)!=(applicant["identity"],applicant["reference"],"placed")):
         scope=None
+    placed = _placed_at(db,actor)
     if scope is None:
-        placed, scope = _placement_scope(db,now,actor,communication=True)
-    else:
-        placed = _placed_at(db,actor)
+        scope = org_peer_access.Scope.current_actors(db,now,actor,read_only=True)
     params = dict(placed=placed, now=now, search=False,
                   actor=actor, direct="dm:"+actor, thread="", direction="both",
                   author="", before=2**63-1, exclude=0, after=after, wire=True)

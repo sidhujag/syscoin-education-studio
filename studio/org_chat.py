@@ -25,11 +25,37 @@ CREATE TABLE IF NOT EXISTS org_chat_members(
 CREATE INDEX IF NOT EXISTS org_my_groups ON org_chat_members(member_id,group_id);
 CREATE TABLE IF NOT EXISTS org_chat_log(
  event_id BIGINT PRIMARY KEY REFERENCES org_events(id), thread TEXT COLLATE "C" NOT NULL,
- inferred INTEGER NOT NULL DEFAULT 0
+ inferred INTEGER NOT NULL DEFAULT 0, nav_stamp BIGINT,
+ CHECK ((nav_stamp IS NOT NULL)=starts_with(thread,'group:'))
 );
 -- Matching key directions support exact composite (thread,event_id)
 -- intervals; each single-thread ascending or descending page can seek.
 CREATE INDEX IF NOT EXISTS org_chat_history ON org_chat_log(thread,event_id);
+-- Distinct oversight thread seeks use a compact, deduplicatable key index.
+CREATE INDEX IF NOT EXISTS org_chat_thread_keys ON org_chat_log(thread)
+ WHERE (thread>'group:' AND thread<'group;') OR (thread>'pair:' AND thread<'pair;');
+-- A room's navigation clock is an exact secondary index of its original
+-- event, independent of discussion ancestry and the newest event ID.
+CREATE INDEX IF NOT EXISTS org_chat_navigation_time ON org_chat_log(thread,nav_stamp DESC)
+ INCLUDE(event_id) WHERE nav_stamp IS NOT NULL;
+CREATE OR REPLACE FUNCTION org_chat_nav_link() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.nav_stamp := NULL;
+    IF starts_with(NEW.thread,'group:') THEN
+        SELECT created_at INTO NEW.nav_stamp FROM org_events WHERE id=NEW.event_id FOR SHARE;
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER org_chat_nav_link BEFORE INSERT OR UPDATE OF event_id,thread ON org_chat_log
+ FOR EACH ROW EXECUTE FUNCTION org_chat_nav_link();
+CREATE OR REPLACE FUNCTION org_chat_nav_time() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE org_chat_log SET nav_stamp=NEW.created_at WHERE event_id=NEW.id
+      AND starts_with(thread,'group:') AND nav_stamp IS DISTINCT FROM NEW.created_at;
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER org_chat_nav_time AFTER UPDATE OF created_at ON org_events
+ FOR EACH ROW WHEN (OLD.created_at IS DISTINCT FROM NEW.created_at) EXECUTE FUNCTION org_chat_nav_time();
 CREATE TABLE IF NOT EXISTS org_chat_answers(
  report BIGINT NOT NULL REFERENCES org_events(id), message BIGINT NOT NULL REFERENCES org_events(id),
  PRIMARY KEY(report,message)
@@ -317,25 +343,32 @@ def reply_target(db, now, thread, data):
     return target
 
 
-def replay_filter(db):
+def empty_or(table, predicate):
+    """Avoid repeated correlated lookups when a trusted relation is empty."""
+    return f"(CASE WHEN EXISTS (SELECT 1 FROM {table}) THEN ({predicate}) ELSE TRUE END)"
+
+
+def replay_filter(db, *, guard_empty=False):
     """SQL for model-facing events e. Owner DM history keeps the original service answer.
 
     A result may only return to a model through the checked service receipt path.
     Match the recorded event, never a message's wording or title.
     """
     tables={name for name in ("org_service_requests","org_private_exchanges","org_voice_followups") if db.table_exists(name)}
+    def allowed(table, condition):
+        return " AND "+(empty_or(table,condition) if guard_empty else condition)
     extra=""
     if "org_service_requests" in tables:
-        extra+=" AND e.id NOT IN (SELECT report FROM org_service_requests WHERE report IS NOT NULL)"
+        extra+=allowed("org_service_requests","e.id NOT IN (SELECT report FROM org_service_requests WHERE report IS NOT NULL)")
     if "org_private_exchanges" in tables:
-        extra+=" AND e.id NOT IN (SELECT event FROM org_private_exchanges)"
+        extra+=allowed("org_private_exchanges","e.id NOT IN (SELECT event FROM org_private_exchanges)")
     if "org_voice_followups" in tables:
         # A voice request can span several fragments. Losing any one of
         # them retires both the copied question and its actual answers.
-        extra+=""" AND NOT EXISTS (SELECT 1 FROM org_voice_followups f
+        extra+=allowed("org_voice_followups","""NOT EXISTS (SELECT 1 FROM org_voice_followups f
             JOIN org_notes n ON n.id=f.note WHERE f.message IN (
                 SELECT e.id UNION ALL SELECT message FROM org_chat_answers WHERE report=e.id)
-            AND (n.withdrawn_at IS NOT NULL OR n.superseded_by IS NOT NULL))"""
+            AND (n.withdrawn_at IS NOT NULL OR n.superseded_by IS NOT NULL))""")
     return extra
 
 

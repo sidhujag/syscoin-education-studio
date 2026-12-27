@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from studio import agent_anam, agent_live_sdk, client_live, client_media, agent_call_memory
+from tests.borrowed_fixture import setup_fixture
 from tests.anam_local import MEDIA, Session, profile, text_client, tool, until
 
 AVAILABLE = all(find_spec(name) for name in ("anam", "av", "aiortc", "openai", "webrtcvad", "PIL"))
@@ -338,7 +339,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         from tests.test_live_context_private import Context, accounts
         from studio import agent_live, agent_messages
         from unittest.mock import AsyncMock
-        f=Context(); f.setUp(); self.addCleanup(f.doCleanups)
+        f=setup_fixture(self,Context())
         room=f.f.room()
         text="Unique Birch signed source content."
         f.f.post(room,text)

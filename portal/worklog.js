@@ -909,9 +909,14 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       if(action&&!elementPlacement(action)?.full)action.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     });
   }
+  function followStatus(previous){
+    if(document.activeElement!==status||statusMotion.readingAboveEnd())return;
+    if(previous?elementPlacement(previous)?.full:checkedChannel&&elementPlacement(status)?.visible)
+      revealStatus();
+  }
   function focusStatus(){
     // Repeated Enter on a read must never restore or send.
-    const reading=statusMotion.snapshot();
+    const reading=statusMotion.readingAboveEnd();
     status.tabIndex=-1;status.focus({preventScroll:true});
     if(!reading)revealStatus();
   }
@@ -927,12 +932,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       previous.ariaDisabled=String(disabled);
       if(status.firstChild.data===message)return;
     }
-    // A successful check can leave just “Channel open.” in the space
-    // reserved for a second tap. Follow a new action from that visible
-    // result too, unless the reader has moved away.
-    if(document.activeElement===status&&!statusMotion.snapshot()&&
-      (previous?elementPlacement(previous)?.full:checkedChannel&&elementPlacement(status)?.visible))
-      revealStatus();
+    followStatus(previous);
     if(same){status.firstChild.data=message;return;}
     const label=document.createTextNode(message);
     const activate=event=>{
@@ -953,6 +953,9 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       now.run();
     };
     const action=check?checkChannelButton(activate,"quiet channel-check"):control("Restore to reply",activate,"quiet discussion-restore");
+    // WebKit lets a second tap on an in-flight check focus the dialog.
+    // Keep the result anchored while the reply list regains its height.
+    if(check)action.onmousedown=e=>{if(e.button===0&&document.activeElement===action)e.preventDefault();};
     action.checkpoint=checkpoint;action.revision=revision;action.check=check;
     action.ariaDisabled=String(disabled);
     action.onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
@@ -993,7 +996,13 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     if(message===receipt){
       receipt.className=page?.items.some(item=>item.id===receipt.event)?"sr":"";
       if(status.firstChild!==receipt)status.replaceChildren(receipt);
-    }else if(status.firstElementChild||status.textContent!==message)status.textContent=message;
+    }else if(status.firstElementChild||status.textContent!==message){
+      // The log can regain its full height between the channel response
+      // and the thread response. Recheck the focused result after both.
+      if(checkedChannel&&document.activeElement===status)revealStatus();
+      else followStatus(status.querySelector("button"));
+      status.textContent=message;
+    }
   }
   function clearPage(){
     page=reload=null;

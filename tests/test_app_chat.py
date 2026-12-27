@@ -9,6 +9,7 @@ from studio import agent_arrival_mail, org_app_chat as chat, org_chat, org_meet_
 from studio import org_arrival_media, org_channel_media
 from studio import org_people, org_replies, org_spoken, org_store as store, org_updates
 from studio.client_dialogue import MAIL_PAGE
+from tests.borrowed_fixture import setup_fixture
 from tests import test_org_people_chat as setup
 from tests.native_pg_fixture import reopen_workspace
 from tests.native_signed_checks import unvalidated_fks
@@ -57,9 +58,7 @@ class Hub:
 
 class AppChat(TestCase):
     def setUp(self):
-        self.room = room = setup.HumanChat()
-        self.addCleanup(room.doCleanups)
-        room.setUp()
+        self.room = room = setup_fixture(self,setup.HumanChat())
         self.p, self.guest, self.agent = room.p, room.actor, room.t.member
         self.hub = Hub(["owner", self.guest, self.agent])
         self.main = dict(thread=room.thread, root=0)

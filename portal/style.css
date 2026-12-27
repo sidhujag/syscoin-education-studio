@@ -226,6 +226,9 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 .consent{align-items:flex-start;color:var(--muted);font-size:14px;margin-bottom:20px}
 .pill{padding:5px 10px;border:1px solid #375244;border-radius:24px;white-space:nowrap;font-size:10px}
 .alert,#alert{background:#2c392a;color:#e5edce;padding:16px;border-radius:10px;margin-bottom:20px}
+#alert:has(>#logout){max-width:32rem;margin-inline:auto;scroll-margin:6px}
+@media(max-height:240px){#alert:has(>#logout){padding-block:8px;margin-block:5px}}
+#alert>#logout{display:block;margin-top:10px;min-height:44px;max-width:100%;padding:5px 14px}
 #alert:has(.delivery-notice){position:sticky;top:8px;z-index:4;max-height:45dvh;overflow:auto;box-shadow:0 4px 16px #08131066}
 .delivery-notice{display:flex;align-items:center;justify-content:space-between;gap:12px}
 #alert :not(:empty)+.delivery-notice{margin-top:10px;padding-top:10px;border-top:1px solid var(--hair)}
@@ -304,18 +307,11 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 #project-accounts>summary{padding-block:12px}
 #project-accounts[open]>summary{padding-bottom:0}
 #project-accounts details>summary{padding-block:8px}
-#project-accounts :is(summary,button){min-height:44px}
+#project-accounts summary{min-height:44px}
 #project-accounts p{margin:8px 0}
 #project-accounts p:empty{display:none}
-#project-connect{max-width:42rem}
 #project-accounts details{margin-top:16px}
-#project-enable label:not(.consent){display:block;margin:14px 0 5px}
-#project-enable label.consent{display:flex;gap:9px;margin:14px 0}
-#project-accounts #project-current,#project-accounts #project-result{color:var(--mint)}
 #project-receipts details{border-top:1px solid var(--hair);padding-top:10px}
-#project-receipts button{margin:10px 8px 0 0}
-#project-receipts a{display:block}
-#project-receipts .project-copy{white-space:pre-wrap;color:var(--fg)}
 #compute #resource-status:not(:empty){display:block;margin-top:12px;overflow-wrap:anywhere}
 #rent{margin-top:24px;border-top:1px solid var(--hair);padding-top:18px}
 #rent-enable label{margin-top:14px}
@@ -411,10 +407,10 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #group-status p{margin:8px 0;font-size:14px}
 /* A touch browser may retarget taps just outside a button. Keep both
    columns stable across a read and the action that follows it. */
-#group-status .buttons{display:grid;grid-template-columns:1fr 1fr;align-items:stretch;gap:6px 24px}
+#group-status .buttons{display:grid;grid-template-columns:1fr 1fr;grid-auto-flow:dense;align-items:stretch;gap:6px 24px}
 #group-status button{grid-column:1;min-height:44px;scroll-margin-block:2px;padding:1px 4px;
  font-size:13px;line-height:1.15;overflow-wrap:anywhere}
-#group-status .channel-check,#group-status .channel-end button{grid-column:2}
+#group-status .buttons:not(.channel-end) .channel-check,#group-status .channel-end [data-channel-action]{grid-column:2}
 #group-status button[aria-disabled=true]{opacity:.52;cursor:default}
 #group-status small[role=status]:empty{display:none}
 #group-status small[role=status]:not(:empty){display:block;line-height:1.2}

@@ -4,6 +4,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import org_agent_history
+from tests.borrowed_fixture import setup_fixture
 
 
 def instruction_count(db, read):
@@ -25,10 +26,7 @@ def instruction_count(db, read):
 class ReplayScaleCases:
     def fixture(self):
         from tests import test_event_replay
-        f = test_event_replay.Events()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
-        return f
+        return setup_fixture(self,test_event_replay.Events())
 
     def seed(self, db, f, count, peer):
         """Bulk equivalent of ordinary owner chat records; no provider or unread effects."""
@@ -165,6 +163,41 @@ class ReplayScaleCases:
             self.assertGreater(newest["items"][-1]["id"],first["items"][0]["id"])
             self.assertLess(dense,own*2+100)
         self.assertEqual(len(f.client.events()["events"]),20)
+
+    def test_inferred_history_stays_excluded_across_pages_and_exact_anchors(self):
+        from studio import org_store
+        f=self.fixture()
+        initial=f.dm("Original visible message.")
+        with f.team.db() as db:
+            base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            self.seed(db,f,75,f.member)
+            db.execute("""UPDATE org_chat_log SET inferred=1
+                WHERE thread=%s AND event_id>%s AND mod(event_id-%s,3)<>1""",
+                ("dm:"+f.member,base,base))
+            db.execute("ANALYZE org_chat_log")
+        visible=[base+i for i in range(1,76,3)]
+        with org_store.database(f.team.path) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",
+                                 (f.member,)).fetchone()
+            first=org_agent_history.events(db,f.team.now,applicant,dict(after=base,limit=20))
+            self.assertEqual([r["id"] for r in first["events"]],visible[:20])
+            self.assertTrue(first["more"])
+            later=org_agent_history.events(db,f.team.now,applicant,dict(cursor=first["cursor"],limit=20))
+            self.assertEqual([r["id"] for r in later["events"]],visible[20:])
+            self.assertFalse(later["more"])
+            newest=org_agent_history.page(db,f.team.now,f.member,"",direct_only=True,limit=20)
+            self.assertEqual([r["id"] for r in newest["items"]],visible[-20:][::-1])
+            self.assertEqual(newest["before"],visible[-20])
+            older=org_agent_history.page(db,f.team.now,f.member,"",direct_only=True,limit=20,
+                                         before=newest["before"])
+            self.assertEqual([r["id"] for r in older["items"]],visible[:-20][::-1]+[initial])
+            chosen=[visible[-1],base+2,visible[0]]
+            exact=org_agent_history.events(db,f.team.now,applicant,dict(ids=chosen))
+            self.assertEqual(set(exact["stamps"]),{str(visible[-1]),str(visible[0])})
+            anchors=org_agent_history.anchors(db,f.team.now,f.member,visible[-1],chosen)
+            self.assertEqual([r["id"] for r in anchors],[visible[-1],visible[0]])
+        self.assertEqual([r["id"] for r in f.client.history(limit=20)["items"]],visible[-20:][::-1])
 
     def test_signed_replay_cursor_bounds_old_unanswered_group_routes(self):
         from studio import org_replies, org_chat_sources
@@ -417,7 +450,70 @@ class ReplayScaleCases:
 
 
 class ReplayScope(ReplayScaleCases,TestCase):
-    pass
+    def test_pair_prefilter_ignores_dense_nonpair_history_after_statistics(self):
+        from studio import org_chat, org_store
+        from tests.native_signed_checks import advance_identity, assert_read_only, measured
+        f=self.fixture()
+        f.dm("Initial ordinary question.")
+        now=f.team.now
+
+        def seek(expected,**bounds):
+            with org_store.database(f.team.path) as db:
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                names=org_agent_history._names(db)
+                self.assertEqual(set(names),{"owner","coordinator",f.member})
+                params=dict(actor=f.member,before=2**63-1)
+                params.update(bounds)
+                work,queries,relations=[],[],{}
+                with measured(db,work=work,sql=queries,relation_work=relations):
+                    found=org_agent_history._pair_threads(db,params,names,True)
+                self.assertEqual(found,expected)
+                self.assertEqual(len(queries),1)
+                self.assertEqual(len(work),1)
+                assert_read_only(queries)
+                if expected:
+                    self.assertIn("org_chat_log",relations)
+                # At most one matching row per candidate. An archive-wide
+                # scan must not pass merely because two large reads agree.
+                self.assertLessEqual(relations.get("org_chat_log",0),2)
+                self.assertLessEqual(sum(work),16)
+        seek([])
+        with f.team.db() as db:
+            base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            db.execute("""INSERT INTO org_events(id,member_id,peer_id,kind,title,body,created_at)
+                SELECT %s::bigint+i,'owner',CASE WHEN i<=11000 THEN %s ELSE 'coordinator' END,
+                       'message','Update','Retained non-pair conversation.',%s
+                FROM generate_series(1,61000) n(i)""",(base,f.member,now))
+            db.execute("""INSERT INTO org_chat_log(event_id,thread)
+                SELECT %s::bigint+i,CASE WHEN i<=11000 THEN %s ELSE 'dm:coordinator' END
+                FROM generate_series(1,61000) n(i)""",(base,"dm:"+f.member))
+            advance_identity(db,"org_events")
+            db.execute("ANALYZE org_chat_log")
+        seek([])
+        self.assertEqual(f.client.events(after=base+61000)["events"],[])
+        peer=f.lead.post(f.member,"Current peer report.",operation="pair-prefilter")["result"]["event"]
+        pair=org_chat.pair(f.member,"coordinator")
+        seek([pair])
+        seek([],before=peer)
+        seek([],after=peer)
+        self.assertEqual([r["id"] for r in f.client.events(after=base+61000)["events"]],[peer])
+        self.assertEqual([r["id"] for r in f.client.history(person="Quinn")["items"]],[peer])
+        # Add a dense eligible pair without changing the unrelated history.
+        with f.team.db() as db:
+            base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            db.execute("""INSERT INTO org_events(id,member_id,peer_id,kind,title,body,created_at)
+                SELECT %s::bigint+i,'coordinator',%s,'handoff','Update','Retained pair report.',%s
+                FROM generate_series(1,2499) n(i)""",(base,f.member,f.team.now))
+            db.execute("""INSERT INTO org_chat_log(event_id,thread)
+                SELECT %s::bigint+i,%s FROM generate_series(1,2499) n(i)""",(base,pair))
+            advance_identity(db,"org_events")
+            db.execute("ANALYZE org_chat_log")
+        seek([pair],after=peer)
+        seek([],after=base+2499)
+        self.assertEqual([r["id"] for r in f.client.events(after=peer,limit=20)["events"]],
+                         list(range(base+1,base+21)))
+        self.assertEqual([r["id"] for r in f.client.history(person="Quinn",limit=20)["items"]],
+                         list(range(base+2499,base+2479,-1)))
 
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")

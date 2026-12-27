@@ -55,8 +55,12 @@ class SparseResourceHistory(TestCase):
             self.assertIn('WHERE manager=%s AND seat_key=%s AND actor=d.member',query)
             self.assertIn('ORDER BY event_id DESC LIMIT %s',query)
             self.assertIn('ORDER BY x.event_id DESC LIMIT %s',query)
+            self.assertIn('dense AS MATERIALIZED',query)
+            self.assertIn('HAVING count(*)>1 AND max(event_id)=min(event_id)+(count(*)-1)',query)
             self.assertIn('canonical AS MATERIALIZED',query)
-            self.assertIn('WHERE id=ANY(ARRAY(SELECT event_id FROM chosen ORDER BY event_id))',query)
+            self.assertIn('WHERE id BETWEEN d.lo AND d.hi ORDER BY id OFFSET 0',query)
+            self.assertIn('WHERE id=ANY(ARRAY(SELECT event_id FROM chosen',query)
+            self.assertIn('WHERE NOT EXISTS(SELECT 1 FROM dense) ORDER BY event_id',query)
             self.assertIn('JOIN chosen ON chosen.event_id=u.id',query)
         return stream
 

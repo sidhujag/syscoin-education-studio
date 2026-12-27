@@ -10,6 +10,7 @@ from unittest.mock import patch
 from studio import agent_arrival as wire, agent_hiring as hiring, agent_host, agent_resources
 from studio import cloud_calendar_tags as tags, cloud_operator_live as paired, cloud_voice
 from studio import org_store as store, org_voice_access as access
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_live as live, test_calendar_tags as calendar, test_independent_voice as setup
 
 
@@ -205,9 +206,7 @@ class Invites(TestCase):
 
 class OperatorChildren(TestCase):
     def setUp(self):
-        t = self.t = live.Live()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
+        t = self.t = setup_fixture(self,live.Live())
         self.f = t.f
         self.cfg = self.f.load(voice=True, live_route=live.ROUTE, grants=[live.TERMS], voice_socket=True)
 

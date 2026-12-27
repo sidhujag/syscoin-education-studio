@@ -7,6 +7,7 @@ from unittest.mock import patch
 from studio import agent_inference, agent_local, agent_models, agent_studio_turn, app_native, org_apps, org_store
 from studio.agent import Agent
 from studio.agent_store import digest
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_apps
 
 ROUTE="llama:private-studio"
@@ -17,8 +18,7 @@ class Turn(TestCase):
     def setUp(self):
         self.enterContext(patch.object(test_agent_apps.SignedApps.exchange,"studio_origin",ORIGIN,create=True))
         f=self.f=test_agent_apps.SignedApps()
-        f.setUp()
-        self.addCleanup(f.doCleanups)
+        setup_fixture(self,f)
         self.agent=f.agent
         self.calls=[]
         self.source_current=True
@@ -613,8 +613,7 @@ class ChannelCard(TestCase):
         from tests import test_peer_placement
         self.enterContext(patch.object(test_peer_placement.Placement.exchange,"studio_origin",ORIGIN,create=True))
         team=test_peer_placement.Placement()
-        team.setUp()
-        self.addCleanup(team.doCleanups)
+        setup_fixture(self,team)
         bob=team.submit("Bob")
         team.call(team.decision())
         agent_arrival.call(bob,"status",{},team.exchange)
@@ -706,8 +705,7 @@ class ContactPreference(TestCase):
         from tests import test_peer_placement
         self.enterContext(patch.object(test_peer_placement.Placement.exchange,"studio_origin",ORIGIN,create=True))
         team=self.team=test_peer_placement.Placement()
-        team.setUp()
-        self.addCleanup(team.doCleanups)
+        setup_fixture(self,team)
         self.agent=team.submit("Bob")
         self.other=team.submit("Ana")
         team.call(team.decision())
@@ -1054,8 +1052,7 @@ class AssignedStudio(TestCase):
         from tests.peer_workspace import PeerWorkspace
         self.enterContext(patch.object(PeerWorkspace.transport,"studio_origin",ORIGIN,create=True))
         assigned=assignments.Assigned()
-        assigned.setUp()
-        self.addCleanup(assigned.doCleanups)
+        setup_fixture(self,assigned)
         assigned.prepare(calls=7,model_calls=7)
         assigned.agent.continuation(dict(route=base.LOCAL,effort="low",steps=5,budget_micros=0,
                                           studio_actions=["services"]))
@@ -1115,8 +1112,7 @@ class AssignedStudio(TestCase):
         from tests.peer_workspace import PeerWorkspace
         self.enterContext(patch.object(PeerWorkspace.transport,"studio_origin",ORIGIN,create=True))
         assigned=assignments.Assigned()
-        assigned.setUp()
-        self.addCleanup(assigned.doCleanups)
+        setup_fixture(self,assigned)
         assigned.prepare(calls=15,model_calls=15)
         worker=assigned.agent
         worker.continuation(dict(route=base.LOCAL,effort="low",steps=11,budget_micros=0,studio_actions=["apps","channels","changes"]))

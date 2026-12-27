@@ -4,14 +4,13 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_call_memory as memory, agent_live, agent_recall, agent_store, client_live
+from tests.borrowed_fixture import setup_fixture
 from tests.test_agent_live import Live
 
 
 class CaptionContext(TestCase):
     def test_exact_utf8_local_context_bytes(self):
-        fixture = Live()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
+        fixture = setup_fixture(self,Live())
         agent = fixture.agent
         agent.memory(enabled=True)
         call = fixture.reserve()

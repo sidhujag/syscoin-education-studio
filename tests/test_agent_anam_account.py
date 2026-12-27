@@ -14,6 +14,7 @@ from studio import agent_anam_account as account, agent_anam, agent_arrival as w
 from studio import agent_anam_provision as provision, agent_live, agent_personas, client_live
 from studio.agent_store import digest
 from studio.agent import Agent
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_live as fixture
 
 
@@ -24,9 +25,7 @@ def profile(i):
 
 class Accounts(TestCase):
     def setUp(self):
-        self.worker=fixture.Live()
-        self.addCleanup(self.worker.doCleanups)
-        self.worker.setUp()
+        self.worker=setup_fixture(self,fixture.Live())
         self.agent=self.worker.agent
 
     def install(self,agent,i,*,media=True):

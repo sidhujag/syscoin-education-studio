@@ -13,6 +13,7 @@ import weakref
 from studio import agent_arrival as wire, agent_cloud, agent_hiring, agent_stream as stream
 from studio import agent_online, agent_worker, agent_inference, agent_models, organization, org_chat
 from studio import client_stream as protocol, cloud_worker_stream as server, org_formation
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_hiring as hiring
 
 
@@ -76,9 +77,7 @@ class Peer:
 
 class Connections(TestCase):
     def setUp(self):
-        self.f = hiring.Hiring()
-        self.addCleanup(self.f.doCleanups)
-        self.f.setUp()
+        self.f = setup_fixture(self,hiring.Hiring())
         self.origin = self.f.send.studio_origin
         self.service = SimpleNamespace(swarm=SimpleNamespace(db_path=self.f.path),
                                        config=SimpleNamespace(deployment="test-build", encryption=None))

@@ -19,13 +19,13 @@ from tests.test_peer_records import evidence, need, recipe
 
 class Knowledge(TestCase):
     def setUp(self):
-        self.start(postgres=False)
+        self.start(deny_network=True)
 
-    def start(self, *, postgres):
-        if not postgres:
+    def start(self, *, deny_network):
+        if deny_network:
             for method in ("socket.socket.connect", "socket.getaddrinfo"):
                 self.enterContext(patch(method, side_effect=AssertionError("Offline only")))
-        self.w = self.enterContext(peer_workspace(postgres=postgres))
+        self.w = self.enterContext(peer_workspace())
         self.sharing(True)
         self.a, self.b = [agent_peers.Client(agent, self.w.transport) for agent in self.w.agents]
         self.grants = [client.sync()["grant"] for client in (self.a, self.b)]
@@ -393,7 +393,9 @@ class Knowledge(TestCase):
             sql="INSERT INTO org_peer_entries("+fields+") VALUES("+values+")"
             db.executemany(sql,(dict(entry,id=base+i) for i in range(1,n+1)))
             db.executemany(sql,(dict(contribution,id=base+n+i,target=base+i) for i in range(1,n+1)))
-            db.execute("ANALYZE")
+            # Refresh only the archive workload. Replanning unrelated roster
+            # tables here would compare different statistics across the two claims.
+            db.execute("ANALYZE org_peer_entries")
             advance_fixture_identity(db,"org_peer_entries")
             self.assertFalse(unvalidated_fks(db))
         fresh,cost=claim(2)
@@ -613,9 +615,9 @@ class Knowledge(TestCase):
 
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable loopback PostgreSQL.")
-class PostgresNativeReservations(TestCase):
-    def test_exact_native_reservations_postgres(self):
+class UnguardedNativeReservations(TestCase):
+    def test_exact_native_reservations_unguarded(self):
         fixture = Knowledge()
         self.addCleanup(fixture.doCleanups)
-        fixture.start(postgres=True)
+        fixture.start(deny_network=False)
         fixture._exact_native_reservations()

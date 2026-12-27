@@ -8,15 +8,14 @@ from unittest.mock import patch
 from studio import agent_anam_account, agent_call_memory, agent_live, agent_live_sdk, client_live
 from studio import agent_observation_turn as attention, agent_recall
 from studio.agent_store import digest
+from tests.borrowed_fixture import setup_fixture
 from tests.test_agent_live import Live, fixture, ROUTE, TERMS
 from tests.test_agent_anam_account import profile
 
 
 class CallMemory(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.f=Live()
-        self.f.setUp()
-        self.addCleanup(self.f.doCleanups)
+        self.f=setup_fixture(self,Live())
         self.agent=self.f.agent
         agent_anam_account.configure(self.agent,"renderer","test-org",
             value="synthetic-local-renderer-key",media=profile(0))

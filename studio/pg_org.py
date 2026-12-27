@@ -18,6 +18,31 @@ def fence(pg, family, *keys, shared=False):
     pg.execute(f"SELECT pg_advisory_xact_lock{mode}(hashtext(current_schema()),hashtext(%s))", (name,))
 
 
+def event_audience(pg, *actors, shared=False):
+    """The global publication barrier plus ordered participant frontiers.
+
+    A plain independent direct post can allocate out of order with a disjoint
+    pair; a participant replay must still wait for every earlier post visible
+    to that participant. Broad publishers retain the exclusive global gate.
+    """
+    fence(pg, "events", shared=True)
+    # The bigint advisory namespace cannot collide with the two-int global
+    # or pair locks. Order the *physical* keys, not actor names, so even an
+    # actual hash collision cannot reverse acquisition order or upgrade the
+    # shared global barrier. The existing personal single-slot lock never
+    # acquires a shared Studio frontier.
+    mode="_shared" if shared else ""
+    # PostgreSQL evaluates the volatile SELECT output after ORDER BY when
+    # that output is not referenced by DISTINCT/ORDER BY/GROUP BY. Keep
+    # physical deduplication in the input, and sort by the numeric input
+    # key (not the lock call) in the outer statement.
+    pg.execute(f"""SELECT pg_advisory_xact_lock{mode}(key) FROM (
+        SELECT DISTINCT hashtextextended(
+            json_build_array(current_schema(),'studio-event-actor',actor)::text,0) AS key
+        FROM unnest(%s::text[]) AS people(actor)) AS keys
+        ORDER BY key""",(list(actors),)).fetchall()
+
+
 class Row(Sequence):
     """Named/positional immutable record; dict(row) and tuple(row) are supported."""
     __slots__ = ("_values", "_names", "_indexes")
@@ -147,6 +172,10 @@ class Database:
         if not self.scoped:
             return
         fence(self._pg, family, *keys, shared=shared)
+
+    def lock_event_audience(self, *actors, shared=False):
+        if self.scoped:
+            event_audience(self._pg, *actors, shared=shared)
 
     def table_exists(self, name):
         """Exact relation in this workspace's current schema, never another tenant."""

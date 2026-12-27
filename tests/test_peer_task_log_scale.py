@@ -5,6 +5,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import org_peers, org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_tasks as fixture
 from tests.native_pg_metrics import measure_reads, index_exists, advance_fixture_identity
 from tests.test_peer_records import need, recipe, records
@@ -12,9 +13,7 @@ from tests.test_peer_records import need, recipe, records
 
 class TaskLogScale(TestCase):
     def exercise(self):
-        f=fixture.Tasks()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f=setup_fixture(self,fixture.Tasks())
         public=f.key
         f.act(f.dan,"volunteer")
         f.act(f.dan,"update",body="Public progress.")

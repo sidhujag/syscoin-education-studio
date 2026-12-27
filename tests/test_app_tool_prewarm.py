@@ -4,14 +4,13 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_apps, app_semantics as sem, org_semantic
+from tests.borrowed_fixture import setup_fixture
 from tests import test_app_prewarm, test_studio_apps
 
 
 class ToolPrewarm(TestCase):
     def setUp(self):
-        self.f = f = test_studio_apps.Apps()
-        f.setUp()
-        self.addCleanup(f.doCleanups)
+        self.f = f = setup_fixture(self,test_studio_apps.Apps())
         self.local = test_app_prewarm.Local()
         f.service.swarm.org_index = org_semantic.Index(self.local)
         self.enterContext(patch.dict(sem._VECTORS, clear=True))

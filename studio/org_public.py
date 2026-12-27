@@ -331,25 +331,8 @@ def view(db,now,*,focus=None):
         result["channels"]=channels
     result["operators"]=[r[0] for r in db.execute(
         "SELECT id FROM org_members WHERE id!=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator') AND "+cases.LEADS+" ORDER BY id")]
-    if not installed(db):
-        return result
-    for row in db.execute("SELECT * FROM org_public_accounts ORDER BY provider"):
-        a=dict(row)
-        a["outcomes"]=outcomes(db,now,a)
-        result["accounts"].append(a)
-    for row in db.execute("""SELECT id,provider,account_id,subreddit,revision,author,reviewer,stage,title,text,
-            prior,digest,state,created,reviewed,remote,url,sent,issue,candidate,next_at
-            FROM org_public_posts ORDER BY state IN ('unknown','handoff') DESC,id DESC LIMIT 16"""):
-        samples=[dict(at=s[0],counters=json.loads(s[1])) for s in db.execute(
-            "SELECT at,counters FROM org_public_samples WHERE post=? ORDER BY at DESC LIMIT 2",(row["id"],))]
-        item=dict(_status(db,row),samples=samples)
-        _measurement(db,now,item)
-        del item["next_at"]
-        if m:=media.get(db,row["id"]):
-            p=db.execute("SELECT * FROM org_public_posts WHERE id=?",(row["id"],)).fetchone()
-            item["media"]=media.describe(db,now,p,m)
-        result["posts"].append(item)
-    result.update(questions(db,focus=focus))
+    # Central account/post/question authoring is retired. The current
+    # distribution projection above remains read-only.
     return result
 
 

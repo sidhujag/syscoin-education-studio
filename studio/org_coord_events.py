@@ -87,6 +87,7 @@ def items(db, now, applicant, after, limit, *, scope,ids=None):
     # still rechecks the exact live source, grant, recipient and pin.
     exact="" if ids is None else " AND a.event IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))"
     args=(applicant["id"],after,now) if ids is None else (applicant["id"],after,now,store.compact(ids))
+    expanded=None if scope.narrow else scope
     for row in db.execute("""SELECT e.id,e.created_at,e.member_id,c.payload,a.pin
         FROM org_coord_audience a JOIN org_coord_events c ON c.event=a.event
         JOIN org_events e ON e.id=a.event WHERE a.applicant=%s AND a.event>%s
@@ -98,7 +99,14 @@ def items(db, now, applicant, after, limit, *, scope,ids=None):
         # treat their prior audience as an execution authority.
         if not scope.enabled and not payload["type"].startswith("channel."):
             continue
-        if not visible(db,now,applicant,row["id"],payload,row["pin"],scope=scope):
+        # Ordinary channel facts need only the recipient's current seat.
+        # Cross-member grants and native card audiences still use the full
+        # current authority, lazily, once for this exact replay transaction.
+        cross_member=scope.enabled and payload["type"] in ("channel.invited","work.lease","card.response")
+        if cross_member and expanded is None:
+            expanded=org_peer_access.Scope(db,now,scope.actor,read_only=True)
+        if not visible(db,now,applicant,row["id"],payload,row["pin"],
+                       scope=expanded if cross_member else scope):
             continue
         yield dict(id=row["id"],at=row["created_at"],kind="coordination",sender=row["member_id"],
                    name=row["member_id"],thread=payload["object"],title="Channel update" if payload["type"].startswith("channel.") else "Coordination update",

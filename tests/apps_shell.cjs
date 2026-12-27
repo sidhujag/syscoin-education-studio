@@ -438,6 +438,31 @@ test("Apps chooser · catalog refresh keeps "+(away?"the reading position":"the 
   assert.equal(await draft.inputValue(),"Check this first.");assert.deepEqual(writes,[]);
 });
 
+for(const height of [180,240])test("Apps chooser · open a participant catalog at the top at "+height,async t=>{
+  const {p,state,app,writes}=await mount(t,{role:"participant",width:320,height});
+  const items=Array.from({length:10},(_,i)=>({...app,id:"entry-"+i,name:"App "+(i+1)}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  const menu=p.locator(".apps-chooser"),draft=p.locator(".ph-main textarea");
+  await draft.fill("Save this draft.");
+  for(let i=0;i<2;i++){
+    await p.locator(".ph-main .apps-add").tap();
+    await menu.locator(".apps-result").first().waitFor();
+    await p.clock.runFor(100);
+    const top=await menu.evaluate(async el=>{
+      const {elementPlacement}=await import("/ui.js");
+      return {focus:document.activeElement.className||document.activeElement.tagName,
+        search:elementPlacement(el.querySelector("input"))?.full,
+        result:elementPlacement(el.querySelector(".apps-result"))?.full};
+    });
+    assert.deepEqual(top,{focus:"apps-chooser",search:true,result:true});
+    await p.keyboard.press("Tab");await menu.locator("input:focus").waitFor();
+    await menu.locator(".apps-shared").focus();
+    await p.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
+    assert.equal(await draft.inputValue(),"Save this draft.");
+  }
+  assert.deepEqual(writes,[]);
+});
+
 test("Apps chooser · ArrowDown from search leaves the first result in view",async t=>{
   const {p,dm,state,app,writes,requests}=await mount(t,{width:390,height:650});await dm();
   const items=Array.from({length:12},(_,i)=>({...app,id:"entry"+i,name:"Report "+i,provider:"Team"}));
@@ -1783,7 +1808,8 @@ for(const mode of ["inline resize","inline reader after resize","full resize","f
 for(const [role,width,to,mode] of [
   ["owner",320,568,"wheel"],["owner",1320,320,"wheel return"],["owner",1320,320,"stationary"],
   ["owner",320,568,"stationary"],["participant",320,568,"wheel"],["participant",1320,320,"wheel return"],
-  ["participant",1320,320,"stationary"],["owner",320,568,"newer"],["owner",1320,320,"refocus"]
+  ["participant",1320,320,"stationary"],["owner",320,568,"newer"],["owner",1320,320,"refocus"],
+  ["participant",320,568,"shared"],["owner",320,568,"shared away"],["owner",320,568,"shared return"]
 ])test("Chooser pending reader rotation · "+role+" "+width+"→"+to+" "+mode,async t=>{
   const {p,dm,state,app,requests,writes,channel}=await mount(t,{role,width,height:240});if(role==="owner")await dm();
   const items=[app,...Array.from({length:7},(_,i)=>({...app,id:"rotation-fixture-"+i,name:"App "+(i+1)}))];let gate;
@@ -1824,8 +1850,13 @@ for(const [role,width,to,mode] of [
     await wheel(0);const reader=await measure();assert.equal(reader.menuY,0);
     assert.ok(reader.wheels.length>=(mode==="wheel return"?2:1)&&reader.wheels.every(Boolean));
   }
-  if(mode==="newer"||mode==="refocus"){
+  if(mode==="newer"||mode==="refocus"||mode.startsWith("shared")){
     await p.keyboard.press("Tab");assert.match((await measure()).focus,/apps-browse/);
+    if(mode.startsWith("shared")){
+      await p.keyboard.press("Tab");assert.match((await measure()).focus,/apps-shared/);
+      if(mode!=="shared")await wheel(0);
+      if(mode==="shared return")await wheel(parked.menuMax);
+    }
     if(mode==="refocus"){await list.locator("small").click();assert.equal((await measure()).focus,"SMALL");}
   }
   const chosen=await measure();
@@ -1853,7 +1884,17 @@ for(const [role,width,to,mode] of [
     assert.equal(after.name,"Renamed exact app");assert.ok(after.full&&after.hit&&after.rect[0]>=after.menu[0]&&after.rect[1]<=after.menu[1],JSON.stringify(after));
   }else{
     assert.deepEqual(after.reveals,[]);
-    if(mode==="newer")assert.match(after.focus,/apps-browse/);else assert.equal(after.focus,"INPUT");
+    if(mode==="refocus")assert.equal(after.focus,"INPUT");
+    else{
+      assert.equal(after.focus,mode==="newer"?"apps-browse":"apps-shared");
+      if(mode==="shared away"){
+        assert.equal(after.menuY,0);assert.equal(after.hit,false);
+        await p.keyboard.press("Enter");await p.clock.runFor(100);
+        const shown=await measure();
+        assert.ok(shown.full&&shown.hit&&shown.focus===after.focus);
+        assert.ok(await chooser.isVisible());assert.deepEqual(writes,[]);
+      }else assert.ok(after.full&&after.hit,JSON.stringify(after));
+    }
   }
 });
 

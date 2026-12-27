@@ -9,6 +9,7 @@ from studio import agent_cloud, agent_mailbox as local, agent_observation_turn a
 from studio import client_agentmail as org_mail
 from studio.agent import Agent
 from studio.agent_store import digest
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_mailbox as fixture
 from tests.test_agent_hiring import PARENT
 
@@ -20,8 +21,7 @@ class WorkerExit(BaseException):
 class ReplyReceipts(TestCase):
     def setUp(self):
         self.f=fixture.Mailbox()
-        self.f.setUp()
-        self.addCleanup(self.f.doCleanups)
+        setup_fixture(self,self.f)
 
     def cold(self):
         f=self.f

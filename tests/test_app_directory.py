@@ -6,6 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival, app_native, cloud_apps, org_apps, org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_studio_apps as setup
 from tests.app_pg_observe import indexes, advance_identity
 from tests.native_signed_checks import unvalidated_fks
@@ -19,9 +20,7 @@ _DENIED = (ValueError, PermissionError)
 
 class SharedApps(TestCase):
     def setUp(self):
-        room = self.t = setup.Apps()
-        self.addCleanup(room.doCleanups)
-        room.setUp()
+        room = self.t = setup_fixture(self,setup.Apps())
         self.p, self.service = room.p, room.service
         self.fresh = True
         self.service.identity = SimpleNamespace(validate=self.validate)
@@ -549,9 +548,7 @@ class InstallationAudience(TestCase):
         from studio import app_directory, agent_peers, org_arrivals
         from tests.independent_fixtures import place
         from tests.test_agent_arrival import PROFILE
-        f=SharedApps()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f=setup_fixture(self,SharedApps())
         p=f.p
         def scalar(db,now,hub,item):
             actors=[key for key in item.access if not key.startswith("agent:")]
@@ -583,6 +580,33 @@ class InstallationAudience(TestCase):
             return new,work
 
         self.assertEqual(compare()[0]["affected"],3)
+        # A retained matching key cannot replace the identity that the final
+        # grant check actually uses. Exercise distinct later placement states
+        # in a rollback-only synthetic archive; no new provider or seat admission.
+        from uuid import uuid4
+        with p.db() as db:
+            hub=f.service.apps.read()
+            item=hub.items["resources"]
+            before=scalar(db,p.now,hub,item)
+            self.assertIn(f.t.key,{k for k,_ in before})
+            row=dict(db.execute("""SELECT * FROM org_arrivals WHERE public_key=%s
+                                      AND state='placed' AND sponsor='' ORDER BY id DESC LIMIT 1""",
+                                (f.t.key.removeprefix("agent:"),)).fetchone())
+            cols=[key for key in row if key!="id"]
+            for state,sponsor,matching in (("placed","",False),("placed","",True),
+                                           ("left","",True),("placed","synthetic-host",False)):
+                with self.subTest(state=state,sponsor=sponsor,matching=matching), db.transaction(force_rollback=True):
+                    current=dict(row,identity=uuid4().hex,reference=uuid4().hex,
+                                 public_key=row["public_key"] if matching else uuid4().hex+uuid4().hex,
+                                 state=state,sponsor=sponsor)
+                    db.execute(f"INSERT INTO org_arrivals({','.join(cols)}) VALUES({','.join('%s' for _ in cols)})",
+                               tuple(current[k] for k in cols))
+                    expected=scalar(db,p.now,hub,item)
+                    actual=app_directory._audience(db,p.now,hub,item)
+                    self.assertEqual(actual,expected)
+                    self.assertNotEqual(actual,before)
+                    self.assertEqual(f.t.key in {k for k,_ in actual},bool(sponsor) or state=="placed" and matching)
+            self.assertEqual(app_directory._audience(db,p.now,hub,item),before)
         # Place genuine independent signers in a wide reporting tree, with
         # the app configured for their own exact public keys.
         agents=[p.submit(f"Colleague {i:02d}") for i in range(94)]
@@ -651,7 +675,9 @@ class InstallationAudience(TestCase):
                     identity=f"{i+1:032x}",public_key=f"{i+1:064x}",reference=f"{i+100000:032x}")[k] for k in cols)
                  for i in range(12000)))
             advance_identity(db,"org_arrivals")
-            db.execute("ANALYZE")
+            # Refresh the two populations changed by this archive load. Keep
+            # unrelated seat metadata on the same statistics as the baseline.
+            db.execute("ANALYZE org_members, org_arrivals")
             schema=indexes(db)
         actual,large=compare()
         self.assertEqual(actual,expected)

@@ -4,15 +4,14 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_wasm, cloud_view, org_peer_access, org_peers, org_store, pg_workspace
+from tests.borrowed_fixture import setup_fixture
 from tests import peer_reviews, test_peer_tasks as tasks
 from tests.test_agent_tools import copy_tool
 from tests.test_peer_records import need, recipe, records
 
 class Headlines(TestCase):
     def setup_tasks(self):
-        t=tasks.Tasks()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
+        t=setup_fixture(self,tasks.Tasks())
         p=t.p
         return t,p
 

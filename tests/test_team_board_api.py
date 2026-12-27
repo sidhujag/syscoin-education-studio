@@ -3,6 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from tests import historical_hosted_receipts as archived, test_cloud_people as people
+from tests.borrowed_fixture import setup_fixture
 from studio import cloud, org_projects, org_store, org_work
 
 
@@ -11,9 +12,7 @@ API = people.API
 
 class TeamBoardAPI(TestCase):
     def setUp(self):
-        self.web = web = people.Channels()
-        self.addCleanup(web.doCleanups)
-        web.setUp()
+        self.web = web = setup_fixture(self, people.Channels())
         self.owner = web.client
         self.path = web.service.swarm.db_path
         # Client calendar is deliberately behind the server, with a short

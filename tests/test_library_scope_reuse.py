@@ -1,6 +1,5 @@
 """Keep signed Library/Find authority while reusing one current placement."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival, app_native, org_agent_history, org_agent_library as library
@@ -109,10 +108,5 @@ class ScopeChecks:
             library._access(db, w.now, actor)
 
 
-class SQLiteScope(ScopeChecks, TestCase):
-    postgres = False
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-class PostgresScope(ScopeChecks, TestCase):
-    postgres = True
+class NativeScope(ScopeChecks, TestCase):
+    pass

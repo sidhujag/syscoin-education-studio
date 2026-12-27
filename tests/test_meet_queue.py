@@ -15,6 +15,7 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 
 from studio import cloud_briefing, cloud_live_chat, cloud_live_screen, cloud_meet, cloud_voice, org_attendance as attendance
 from studio import org_meet_chat as queue, org_store as store
+from tests.borrowed_fixture import drain_fixture_executor, setup_fixture
 from tests.signed_service_fixture import SignedServiceHistory
 from studio import agent_arrival_mail as mail
 from tests.meet_fixtures import event
@@ -408,13 +409,12 @@ class MeetQueue(TestCase):
 
 class GuidanceTiming(IsolatedAsyncioTestCase):
     def setUp(self):
-        self.q=q=MeetQueue()
-        self.addCleanup(q.doCleanups)
-        q.setUp()
+        self.q=q=setup_fixture(self,MeetQueue())
         self.visit=q.join()
         self.guide=cloud_live_chat.Guidance(q.service,self.visit,"bot_"+self.q.actor,lambda:True,lambda:"")
         self.sent=[]
         self.frames=[]
+        self.addAsyncCleanup(drain_fixture_executor)
 
     def ack(self,key):
         self.guide.observe(SimpleNamespace(type="session.thinking.appended",client_event_id=key))
@@ -591,16 +591,27 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
         text="A"+"🌿"*1198+"Z"
         message=self.q.send(body=text)
         states=[]
+        first=None
         async def observe(key):
+            nonlocal first
             self.ack(key)
             await self.guide.flush()
-            states.append(self.q.deliveries()[message])
+            # Use the same receipt projection as the owner conversation on
+            # every part, and read the complete page on the first and last.
+            item=dict(id=message,member_id="owner")
+            with self.q.db() as db:
+                queue.annotate(db,self.q.f.now,self.q.actor,[item])
+            states.append(item["meet_delivery"])
+            if len(states)==1:
+                first=self.q.deliveries()
         await self.pump(observe)
         self.assertGreater(len(self.frames),1)
         self.assertTrue(all(len(p["content"].encode())<=500 for p in self.frames))
         self.assertEqual("".join(p["content"].partition("\n")[2] for p in self.frames),text)
         self.assertEqual(len(states),len(self.frames))
         self.assertEqual(states[:-1],["pending"]*(len(self.frames)-1))
+        self.assertEqual(first,{message:states[0]})
+        self.assertEqual(states[-1],"received")
         self.assertEqual(self.q.deliveries(),{message:"received"})
 
     async def test_leave_after_first_part_blocks_remaining_text_and_full_receipt(self):

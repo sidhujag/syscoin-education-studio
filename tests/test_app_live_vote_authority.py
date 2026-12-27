@@ -2,12 +2,12 @@
 from unittest import TestCase
 from studio import org_app_results, org_store as store
 from studio.agent_store import digest, encode
+from tests.borrowed_fixture import setup_fixture
 from tests import test_studio_apps as fixture
 
 class Native(TestCase):
     def setUp(self):
-        f=self.f=fixture.Apps()
-        self.addCleanup(f.doCleanups);f.setUp()
+        f=self.f=setup_fixture(self,fixture.Apps())
         self.f.transport.side_effect=AssertionError("No provider invocation")
         self.f.discovery.side_effect=AssertionError("No provider enumeration")
         self.target=self.enable("owner")

@@ -92,6 +92,10 @@ def _changed(service, link, area, sequence):
     hint = dict(type="changed", area=area)
     path = service.swarm.db_path
     with store.database(path,current_media=True) as db:
+        # The current-media transaction has the global gate already. Match
+        # participant replay's frontier before reading its mailbox/serial.
+        from . import pg_org
+        pg_org.event_audience(db._pg, link["member"], shared=True)
         key, applicant = _seat(db, link)
         options = link.get("capabilities", ())
         if (area not in ("chat", "all") or "inbox" not in options or applicant["sponsor"]

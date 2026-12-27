@@ -12,6 +12,7 @@ Percentiles use nearest rank.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from math import ceil
 from time import perf_counter
 
@@ -19,6 +20,7 @@ from studio import org_peer_access, org_peers, org_roster, org_store, org_team_b
 from studio import peer_participation
 from studio.agent_store import digest, encode
 from studio.client_roster import _name_key
+from tests.borrowed_fixture import borrow_fixture
 from tests.test_peer_placement import Placement
 
 
@@ -217,10 +219,19 @@ def compete(team, day, tasks, previous, samples):
                 pinned_projection=stats(projections), writer_transaction=stats(writes))
 
 
-def run(n, samples):
-    team = Placement()
-    try:
+@contextmanager
+def placement():
+    # A standalone benchmark has no TestResult to record cleanup failures.
+    # Propagate them even when setup stops before the first request.
+    with ExitStack() as cleanups:
+        team = Placement()
+        team.addCleanup = cleanups.callback
         team.setUp()
+        yield team
+
+
+def run(n, samples):
+    with placement() as team:
         members = roster(team, n)
         day = (team.now // DAY + 2) * DAY
         tasks = seed(team, members, day)
@@ -239,8 +250,6 @@ def run(n, samples):
                     first_ms=initial, compact_bytes=len(org_store.compact(first).encode()),
                     warm=base, added_closed_tasks=5*n, with_history=grown, continuation=continuation,
                     concurrent=compete(team, day, tasks, first, samples))
-    finally:
-        team.doCleanups()
 
 
 def dense_report(i, blocked):
@@ -298,8 +307,7 @@ def owner_client(team):
     from tests.independent_fixtures import ROOT
     from tests.native_pg_fixture import reopen_workspace
     from tests.test_vercel_http import VercelHTTP
-    web = VercelHTTP()
-    team.addCleanup(web.doCleanups)
+    web = borrow_fixture(team, VercelHTTP())
     web.config = cloud.Config("https://portal.example.org", "fixture.apps.googleusercontent.com",
                               "owner@example.org", (), ROOT, "", deployment="fixture")
     web.service = cloud.Service(web.config, team.path.pool)
@@ -329,9 +337,7 @@ def http_read(client, params, samples=0):
 
 
 def run_dense(n, samples):
-    team = Placement()
-    try:
-        team.setUp()
+    with placement() as team:
         day = (team.now // DAY + 2) * DAY
         members = roster(team, n, departments=True)
         tasks = dense_tasks(team, members, day)
@@ -399,8 +405,6 @@ def run_dense(n, samples):
         assert team.path.revision() == revision
         return dict(members=n, overview=overview, continuation=continuation, worklog=worklog, older=history,
                     overview_names=len(initial["names"]), worklog_commitments=len(people))
-    finally:
-        team.doCleanups()
 
 
 if __name__ == "__main__":

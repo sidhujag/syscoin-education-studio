@@ -1,4 +1,5 @@
 """Signed exchanges and notification isolation on disposable native PostgreSQL."""
+from tests.borrowed_fixture import setup_fixture
 from tests import seeded_roster
 import asyncio
 import os
@@ -1147,8 +1148,7 @@ class Postgres(IsolatedAsyncioTestCase):
     async def test_signed_manager_move_reaches_current_colleagues(self):
         from tests.test_cloud_updates import get,service
         p=test_peer_placement.Placement()
-        p.setUp()
-        self.addCleanup(p.doCleanups)
+        setup_fixture(self,p)
         agents=[p.submit(name) for name in ("Ada","Bob","Cam","Dan")]
         p.call(p.decision(policy=test_peer_tasks.chart))
         a,b,c,d=[agent_arrival.call(agent,"status",{},p.exchange)["member"] for agent in agents]
@@ -1170,11 +1170,10 @@ class Postgres(IsolatedAsyncioTestCase):
             for updates in (former,new,moved,peer,head,unrelated):
                 self.assertEqual(await get(updates),"work")
 
-    @seeded_roster.workspace()
     async def test_transaction_bound_dm_reaches_only_owner_and_recipient(self):
         from tests.pg_fixture import pg_pool
         from tests.test_cloud_updates import get, service
-        with pg_pool(shared=True) as pool:
+        with seeded_roster.workspace(), pg_pool(shared=True) as pool:
             ws = pg_workspace.Workspace(pool,None)
             with ws.org_database(write=True) as db:
                 cpu.prepare(db,cpu.NOW)

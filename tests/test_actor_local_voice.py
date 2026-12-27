@@ -8,14 +8,14 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from studio import agent_arrival, agent_appearance, cloud_appearance, cloud_operator_live as paired, cloud_voice, cloud_ice, client_turn, org_store, org_voice_access, org_appearance, org_spoken
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_placement, test_appearance
 
 
 class ActorLocalCalls(TestCase):
     def setUp(self):
         self.team=t=test_peer_placement.Placement()
-        t.setUp()
-        self.addCleanup(t.doCleanups)
+        setup_fixture(self,t)
         self.agents=[t.agent]+[t.submit(name) for name in ("Uma","Ria","Mika","Nora")]
         t.call(t.decision())
         self.members=[agent_arrival.call(a,"status",{},t.exchange)["member"] for a in self.agents]

@@ -1,8 +1,7 @@
 """Exact independent identity reads never classify a retired actor as hosted."""
 from contextlib import nullcontext
-import os
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 
 from studio import agent_arrival, agent_messages, cloud_view, org_arrival_mail, org_store, org_voice_access, organization
 from tests.peer_workspace import peer_workspace
@@ -11,14 +10,11 @@ from tests.test_event_replay_scale import instruction_count
 
 class ExternalIdentity(TestCase):
     def test_current_snapshot_and_owner_message_skip_retired_roster(self):
-        self._exact(postgres=False)
+        self._exact()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_current_snapshot_and_owner_message_postgres(self):
-        self._exact(postgres=True)
 
-    def _exact(self, *, postgres):
-        w=self.enterContext(peer_workspace(postgres=postgres))
+    def _exact(self):
+        w=self.enterContext(peer_workspace())
         actor,retired=w.members
         agent_arrival.call(w.agents[1],"leave",{},w.transport)
         def sample(db):

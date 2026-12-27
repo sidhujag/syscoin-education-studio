@@ -9,6 +9,7 @@ from studio.peer_participation import unknown_progress
 from tests import historical_hosted_receipts as archive, test_org_cases as cases
 from tests import test_org_projects as projects, test_peer_tasks as tasks
 from tests.native_pg_metrics import trace_statements
+from tests.borrowed_fixture import setup_fixture
 from tests.test_peer_records import need, recipe
 
 
@@ -27,9 +28,7 @@ def cards(result):
 
 class PeerBoard(TestCase):
     def setUp(self):
-        self.t = t = tasks.Tasks()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
+        self.t = t = setup_fixture(self, tasks.Tasks())
         self.p = t.p
         self.dan, self.bob = t.dan.sync()["actor"], t.bob.sync()["actor"]
 
@@ -374,9 +373,7 @@ class PeerBoard(TestCase):
 
 class Assignments(TestCase):
     def setUp(self):
-        self.p = p = projects.OrganizationProjects()
-        self.addCleanup(p.doCleanups)
-        p.setUp()
+        self.p = setup_fixture(self, projects.OrganizationProjects())
 
     def test_project_progress_visibility_and_same_time_pages(self):
         p = self.p
@@ -591,9 +588,7 @@ class Assignments(TestCase):
 class AssignmentHistory(TestCase):
     def test_current_project_fields_recheck_exact_sources_without_hosted_review(self):
         from tests import test_org_project_sources as sources
-        f = sources.ProjectSources()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = setup_fixture(self, sources.ProjectSources())
         f.project(sources.create())
         f.review(sources.update(sources.QUOTE, status="blocked", title=sources.FACT))
         with store.database(f.f.path, write=True) as db:
@@ -667,9 +662,7 @@ class AssignmentHistory(TestCase):
 
     def test_historical_patch_registration_does_not_create_current_work(self):
         from tests import historical_engineering_fixture as jobs
-        f = jobs.PriorEngineering()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = setup_fixture(self, jobs.PriorEngineering())
         for i, state in enumerate(("accepted", "failed", "cancelled", "ready", "working"), 1):
             f.job(i, state=state)
         with store.database(f.path) as db:

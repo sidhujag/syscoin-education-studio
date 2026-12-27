@@ -5,6 +5,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_tasks
 from tests.native_pg_metrics import measure_reads, index_exists, advance_fixture_identity, is_pure_read
 from tests.test_peer_records import need
@@ -12,9 +13,7 @@ from tests.test_peer_records import need
 
 class Scenario:
     def setUp(self):
-        f=self.fixture=test_peer_tasks.Tasks()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f=self.fixture=setup_fixture(self,test_peer_tasks.Tasks())
         self.team=f.p
 
     def measure(self, call):
@@ -79,7 +78,21 @@ class Scenario:
         self.assertEqual(next_page['before'],keys[-32])
         self.assertEqual(next_page['task'],page['task'])
         self.assertEqual(next_page['people'],page['people'])
-        self.assertLessEqual(abs(next_work-work),small)
+        self.assertEqual(self.history_scan,indexed_scan)
+        self.assertEqual(indexed_scan['rejected'],0)
+        # The first post-insert read can do extra physical buffer work even
+        # with the identical full-history scan. Compare both exact pages in
+        # the same unchanged, already-read state; retain the cold work below
+        # for the original selective-history/indexless ratio.
+        repeat,repeat_work=self.measure(read)
+        self.assertEqual(repeat,page)
+        self.assertEqual(self.history_scan,indexed_scan)
+        repeat_next,repeat_next_work=self.measure(lambda:read(page['before']))
+        self.assertEqual(repeat_next,next_page)
+        self.assertEqual(self.history_scan,indexed_scan)
+        print(f'Task history work: {small=}, cold first={work}, cold next={next_work}; '
+              f'matched first={repeat_work}, matched next={repeat_next_work}',flush=True)
+        self.assertLessEqual(abs(repeat_next_work-repeat_work),small)
         # A neighboring team-only root must not enter the chosen task's
         # history or let this other team read it. Multi-root sync stays exact.
         private=f.post(f.ada,need(audience='team'))

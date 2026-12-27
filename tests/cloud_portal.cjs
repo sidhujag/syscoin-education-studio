@@ -744,23 +744,6 @@ for(const kind of ["general","es-zksys"])test("Community contributions · source
 
 });
 
-test("Public answer citation prompt identifies currently supported sources without sending",async t=>{
-  const {p,inventory,posts}=await resourcesPage(t,{width:320});
-  inventory.public={accounts:[projectAccount({state:"ready"})],posts:[],questions:[{
-    case_id:12,provider:"x",account_id:"42",revision:2,status:"drafted",draft:"See the guide.",
-    citation:"https://syscoin.org/learn",url:"https://x.com/i/web/status/10",drafter:"eng"}]};
-  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  await p.click("#project-receipts summary");
-  const prompts=[];
-  const handle=d=>{prompts.push(d.message());return prompts.length===1?d.accept("A draft."):d.dismiss();};
-  p.on("dialog",handle);
-  await p.locator("#project-receipts").getByText("Save local answer",{exact:true}).click();
-  p.off("dialog",handle);
-  assert.equal(prompts.length,2);
-  assert.match(prompts[1],/public GitHub repository page or Syscoin documentation without query parameters/);
-  assert.deepEqual(posts,[]);
-});
-
 for(const width of [320,1180])test("Community read recovery clears stale error without disturbing draft at "+width,async t=>{
   const {p,open,user,handlers,reads,posts}=await portal(t,{role:"viewer",width});
   user.community=true;
@@ -809,58 +792,6 @@ for(const width of [320,1180])test("Community read recovery clears stale error w
 });
 
 
-for(const width of [320,1180])test("Pass21 diagnostic · unchanged historical public totals preserve text selection at "+width,async t=>{
- const {p,open,handlers,config,posts,reads}=await portal(t,{width});
- Object.assign(config,independentConfig,{founder_pending:false});
- const account=projectAccount({provider:"reddit",state:"disconnected",subreddit:"sample",writable:0});
- Object.assign(account.outcomes,{accepted:3,questions:2,operations:5,fee_ceiling:123000});
- const inventory={servers:{sequencer:{},explorer:{},faucet:{}},providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:{accounts:[account],posts:[],questions:[]}};
- handlers.resources=()=>inventory;
- await open("/#settings");await p.click("#resources > summary");await p.click("#project-accounts > summary");await p.click("#project-totals > summary");
- const totals=p.locator("#project-measures"),first=totals.locator("p").first();await first.waitFor();
- const old=await first.elementHandle();const held=Promise.withResolvers(),started=Promise.withResolvers();
- handlers.resources=()=>{started.resolve();return held.promise;};
- await totals.evaluate(el=>{window.measuresRemoved=0;new MutationObserver(records=>{for(const r of records)measuresRemoved+=r.removedNodes.length;}).observe(el,{childList:true});});
- const count=reads.filter(op=>op==="resources").length;
- await p.click("#resource-refresh");await started.promise;
- const before=await first.evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);return getSelection().toString();});
- assert.match(before,/3 accepted posts/);
- held.resolve(inventory);await p.waitForSelector("#resource-refresh:enabled");
- const after=await p.evaluate(()=>({removed:measuresRemoved,selection:getSelection().toString()}));
- const retained=await old.evaluate(el=>el.isConnected);
- console.log(JSON.stringify({width,before,...after,retained,reads:reads.filter(op=>op==="resources").length-count}));
- assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="resources").length,count+1);
- assert.equal(after.removed,0);assert.ok(retained);assert.equal(after.selection,before);
-});
-
-for(const width of [320,1180])test("Pass21 diagnostic · historical public totals update changed rows and clear missing counters at "+width,async t=>{
- const {p,open,handlers,config,posts,reads}=await portal(t,{width});
- Object.assign(config,independentConfig,{founder_pending:false});
- const account=projectAccount({provider:"reddit",state:"disconnected",subreddit:"sample",writable:0});
- Object.assign(account.outcomes,{accepted:3,questions:2,operations:5,fee_ceiling:123000});
- const inventory={servers:{sequencer:{},explorer:{},faucet:{}},providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:{accounts:[account],posts:[],questions:[]}};
- handlers.resources=()=>inventory;
- await open("/#settings");await p.click("#resources > summary");await p.click("#project-accounts > summary");await p.click("#project-totals > summary");
- const totals=p.locator("#project-measures"),rows=totals.locator("p");await rows.first().waitFor();
- const second=await rows.nth(1).elementHandle(),third=await rows.nth(2).elementHandle();
- const select=await rows.nth(1).evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);return getSelection().toString();});
- assert.match(select,/2 questions/);
- const read=async change=>{
-   const held=Promise.withResolvers(),started=Promise.withResolvers();handlers.resources=()=>{started.resolve();return held.promise;};
-   const count=reads.filter(op=>op==="resources").length;
-   await p.click("#resource-refresh");await started.promise;await change?.();held.resolve(inventory);
-   await p.waitForSelector("#resource-refresh:enabled");assert.equal(reads.filter(op=>op==="resources").length,count+1);
- };
- account.outcomes.accepted=4;account.outcomes.fee_ceiling=250000;
- const change=()=>rows.nth(1).evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);});
- await read(change);assert.match(await rows.first().textContent(),/4 accepted posts/);assert.match(await rows.nth(2).textContent(),/\$0.25 total ceiling/);
- assert.ok(await second.evaluate(el=>el.isConnected));assert.ok(await third.evaluate(el=>el.isConnected));
- assert.equal(await p.evaluate(()=>getSelection().toString()),select);
- const saved=account.outcomes;delete account.outcomes;await read();assert.ok(await p.isHidden("#project-totals"));assert.equal(await rows.count(),0);assert.equal(await totals.textContent(),"");
- account.outcomes=saved;await read();await p.waitForSelector("#project-totals:visible");assert.match(await rows.first().textContent(),/4 accepted posts/);
- assert.deepEqual(posts,[]);
-});
-
 for(const width of [320,1180])test("Public receipts · unchanged server poll preserves read-only receipt DOM at "+width,async t=>{
   const {p,inventory,posts,reads}=await resourcesPage(t,{width});
   inventory.servers.sequencer.configured=true;
@@ -894,14 +825,11 @@ for(const width of [320,1180])test("Public receipts · unchanged server poll pre
 for(const width of [320,1180])test("Pass166 passive public receipts · same-label revisions keep exact expansion and reader selection at "+width,async t=>{
   const {p,inventory,posts,reads}=await resourcesPage(t,{width});
   inventory.servers.sequencer.configured=true;
-  const account=projectAccount({provider:"x",state:"disconnected",writable:0});
-  Object.assign(account.outcomes,{accepted:3,questions:2,operations:5,fee_ceiling:123000});
   const first={provider:"folder",destination:"First educational folder",handle:"Education",account_state:"ready",account_id:"42",
     revision:1,operator:"eng",author:"eng",state:"verified",counters:{}};
   const second={...first,destination:"Second educational folder",revision:2};
-  inventory.public={accounts:[account],posts:[],questions:[],channels:[first,second]};
+  inventory.public={accounts:[],posts:[],questions:[],channels:[first,second]};
   await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  await p.click("#project-totals > summary");
   const rows=p.locator("#project-receipts details"),one=rows.nth(0),two=rows.nth(1);
   await one.locator("summary").click();
   assert.ok(await one.evaluate(el=>el.open));assert.ok(!await two.evaluate(el=>el.open));
@@ -915,8 +843,8 @@ for(const width of [320,1180])test("Pass166 passive public receipts · same-labe
     await p.clock.fastForward(31000);await p.waitForSelector("#resource-refresh:enabled");
     assert.equal(reads.filter(op=>op==="resources").length,before+1);
   };
-  account.outcomes.accepted=4;await read();
-  assert.match(await p.locator("#project-measures p").first().textContent(),/4 accepted posts/);
+  inventory.servers.sequencer.last_seen=now;await read();
+  assert.match(await p.innerText("#server-state"),/report|Reporting/i);
   assert.ok(await one.evaluate(el=>el.open));assert.ok(!await two.evaluate(el=>el.open));
   assert.ok(await old.evaluate(el=>el.isConnected));assert.ok(await other.evaluate(el=>el.isConnected));
   assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
@@ -930,16 +858,13 @@ for(const width of [320,1180])test("Pass166 passive public receipts · same-labe
   assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])test("Pass26 passive public receipts · unrelated historical totals retain selected receipt text at "+width,async t=>{
+for(const width of [320,1180])test("Pass26 passive public receipts · unrelated shared server update retain selected receipt text at "+width,async t=>{
   const {p,inventory,posts,reads}=await resourcesPage(t,{width});
   inventory.servers.sequencer.configured=true;
-  const account=projectAccount({provider:"x",state:"disconnected",writable:0});
-  Object.assign(account.outcomes,{accepted:3,questions:2,operations:5,fee_ceiling:123000});
   const channel={provider:"folder",destination:"Sample educational folder",handle:"Education",account_state:"ready",account_id:"42",
     revision:1,operator:"eng",id:1,mode:"media",author:"eng",state:"verified",counters:{}};
-  inventory.public={accounts:[account],posts:[],questions:[],channels:[channel]};
+  inventory.public={accounts:[],posts:[],questions:[],channels:[channel]};
   await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  await p.click("#project-totals > summary");
   const row=p.locator("#project-receipts details"),body=row.locator("p").first();
   await row.locator("summary").click();
   const old=await row.elementHandle();
@@ -950,8 +875,8 @@ for(const width of [320,1180])test("Pass26 passive public receipts · unrelated 
     await p.clock.fastForward(31000);await p.waitForSelector("#resource-refresh:enabled");
     assert.equal(reads.filter(op=>op==="resources").length,before+1);
   };
-  account.outcomes.accepted=4;await read();
-  assert.match(await p.locator("#project-measures p").first().textContent(),/4 accepted posts/);
+  inventory.servers.sequencer.last_seen=now;await read();
+  assert.match(await p.innerText("#server-state"),/report|Reporting/i);
   assert.ok(await old.evaluate(el=>el.isConnected&&el.open));
   assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
   channel.destination="Updated educational folder";await read();
@@ -994,13 +919,12 @@ for(const width of [320,1180])test("Public receipts · changed source, labels an
   assert.ok(!await row.evaluate(el=>el.open));
   await row.locator("summary").click();
   assert.match(await row.innerText(),/Account 43 · v2/);
-  inventory.public.channels=[];
-  inventory.public.questions=[{case_id:12,provider:"x",revision:2,account_id:"43",status:"drafted",held:true,
-    draft:"Archived local text",citation:"https://syscoin.org/learn",url:"https://example.invalid/question"}];
-  await tick();
-  assert.equal(await p.locator("#project-receipts details[data-ref='Question #12']").count(),1);
-  assert.match(await p.textContent("#project-receipts"),/on hold · do not reply/);
+  channel.state="held";await tick();
+  assert.ok(await row.evaluate(el=>el.open));
+  assert.match(await row.innerText(),/held.*Check current permissions and evidence/s);
   assert.equal(await p.locator("#project-receipts button").count(),0);
+  inventory.public.channels=[];await tick();
+  assert.ok(await p.isHidden("#project-accounts"));
   assert.deepEqual(posts,[]);
 });
 
@@ -9870,24 +9794,21 @@ for(const width of [320,1180])test("Storyboard hold clearance and reassigned cor
   assert.deepEqual(posts.map(row=>row.body.action),["hold","release"]);
 });
 
-for(const width of [320,1180])test("Prior public account and local-only case evidence stay visible without setup "+width,async t=>{
+for(const width of [320,1180])test("Independent distribution receipts appear without account setup "+width,async t=>{
   const {p,inventory,posts}=await resourcesPage(t,{width});
   inventory.public={accounts:[],posts:[],questions:[]};
   await p.click("#resource-refresh");
   assert.ok(await p.isHidden("#project-accounts"));
-  inventory.public={accounts:[projectAccount({provider:"reddit",revision:1,state:"pending",account_id:"acct123",
-     subreddit:"Syscoin",writable:0})],posts:[],questions:[{case_id:7,provider:"reddit",account_id:"acct123",
-     revision:1,status:"unanswered",draft:"",url:"https://www.reddit.com/r/syscoin/comments/tip/_/abc/"}]};
+  inventory.public.channels=[{provider:"mastodon",destination:"bot.example",handle:"Education",
+    account_id:"acct123",revision:1,account_state:"ready",operator:"eng",id:7,mode:"reply",state:"held"}];
   await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  assert.match(await p.innerText("#project-current"),/pending.*reddit:acct123/);
-  for(const id of ["#project-enable","#project-access","#project-budget","#project-community","#project-save"])
+  const section=p.locator("#project-accounts");
+  assert.match(await section.innerText(),/Distribution receipts/);
+  for(const id of ["#project-enable","#project-access","#project-budget","#project-community","#project-save","#project-service","#project-connect"])
     assert.equal(await p.locator(id).count(),0);
   await p.click("#project-receipts summary");
-  assert.ok(await p.isVisible("#project-receipts button:has-text('Save local answer')"));
-  await p.selectOption("#project-service","x");
-  assert.match(await p.innerText("#project-current"),/No project account connected/);
-  await p.selectOption("#project-service","reddit");
-  assert.match(await p.innerText("#project-current"),/reddit:acct123/);
+  assert.match(await p.locator("#project-receipts").innerText(),/Account acct123.*Check current permissions and evidence/s);
+  assert.equal(await section.locator("button,select,input").count(),0);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   assert.deepEqual(posts,[]);
 });
@@ -12284,12 +12205,6 @@ for(const width of [320,1180])test("Learning aggregate references reject excess 
   assert.deepEqual(posts,[]);
 });
 
-function projectAccount(extra={}){
-  const outcomes={accepted:0,corrections:0,uncertain:0,questions:0,repeated_text:0,
-    answered:0,requester_confirmed:0,operations:0,fee_ceiling:0};
-  return {provider:"x",revision:1,state:"pending",member_id:"eng",custodian:"Sample Custodian",account_id:"42",
-    handle:"StudioMember",subreddit:"",purpose:"education",fee:385000,writable:1,issue:"",outcomes,...extra};
-}
 for(const width of [320,1180]){
   test("Owner surface · prior social permission can be reviewed and revoked without new publishing "+width,async t=>{
     const {p,open,config,handlers,posts,reads}=await portal(t,{width});
@@ -12300,16 +12215,15 @@ for(const width of [320,1180]){
         evidence:"Provider receipt",remedy:"Disconnect",day_limit:1,expires_at:now+86400,
         limit_micros:385000,max_micros:385000},["eng"],{available:false})]};
     handlers.learning=()=>data;
-    const project={accounts:[projectAccount({state:"ready"})],posts:[],questions:[]};
     handlers.resources=()=>({servers:{sequencer:{},explorer:{},faucet:{}},
-      providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:project});
+      providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:{accounts:[],posts:[],questions:[]}});
     await open("/#settings");await p.click("#resources > summary");
-    await p.click("#project-accounts > summary");
+    await p.waitForSelector("#resource-body:visible");
     assert.equal(reads.filter(op=>op==="resources").length,1);
-    assert.match(await p.innerText("#project-current"),/ready.*x:42/);
+    assert.ok(await p.isHidden("#project-accounts"));
     assert.equal(await p.locator("#project-enable").count(),0);
     assert.equal(await p.locator("#project-access").count(),0);
-    await p.click("#project-permissions");
+    await p.click("#permissions > summary");
     await p.locator("#permissions summary").filter({hasText:"#3"}).click();
     assert.match(await p.innerText("#permissions"),/Provider receipt/);
     assert.equal(await p.locator(grantForm).count(),0);
@@ -12322,27 +12236,6 @@ for(const width of [320,1180]){
     await p.getByText(/Permission revoked/).waitFor();
     assert.equal(posts.length,1);assert.equal(posts[0].op,"learning_action");
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  });
-
-  test("Owner surface · uncertain account disconnect requires fresh inventory "+width,async t=>{
-    const {p,inventory,handlers,posts}=await resourcesPage(t,{width});
-    const account=projectAccount({state:"ready"});
-    inventory.public={accounts:[account],posts:[],questions:[]};
-    await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-    handlers.public=b=>{
-      assert.deepEqual(b,{action:"remove",provider:"x",revision:1});
-      Object.assign(account,{state:"disconnected",revision:2});return width===320?"drop":
-        {...inventory.public,accounts:[projectAccount({state:"ready",account_id:"43"})]};
-    };
-    p.once("dialog",d=>d.accept());await p.click("#project-remove");
-    await p.getByText(/No confirmation. Refresh Resources to check/).waitFor();
-    await p.selectOption("#project-service","reddit");await p.selectOption("#project-service","x");
-    assert.ok(await p.isDisabled("#project-remove"));
-    await p.click("#resource-refresh");
-    await p.waitForSelector("#project-current:has-text('disconnected')");
-    assert.match(await p.innerText("#project-current"),/x:42/);
-    assert.ok(await p.isHidden("#project-remove"));assert.equal(posts.length,1);
-    assert.ok(await p.isHidden("#project-result"));
   });
 
   test("Owner surface · community final cost is one aggregate receipt "+width,async t=>{
@@ -12394,7 +12287,9 @@ for(const width of [320,1180])test("Owner surface · separate project channel re
       remote:"770559625447353811218567920499489431645",media:"804",counters:{}}
   ]};
   await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  const receipts=p.locator("#project-receipts");
+  const receipts=p.locator("#project-receipts"),section=p.locator("#project-accounts");
+  assert.equal(await section.locator(":scope > summary").textContent(),"Distribution receipts");
+  assert.equal(await section.locator("button,select,input").count(),0);
   for(const summary of await receipts.locator("summary").all())await summary.click();
   const lines=await receipts.innerText();
   assert.match(lines,/reply #4 · unknown/);
@@ -12407,207 +12302,6 @@ for(const width of [320,1180])test("Owner surface · separate project channel re
   assert.match(lines,/No audience counters available/);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.equal(posts.length,0);
-});
-
-for(const width of [320,1180])test("Owner surface · unconfirmed Reddit post keeps its reviewed destination "+width,async t=>{
-  const {p,inventory,posts}=await resourcesPage(t,{width});
-  const account=projectAccount({provider:"reddit",account_id:"acct1",state:"ready",subreddit:"syscoinhelp"});
-  const post={id:10,provider:"reddit",account_id:"acct1",subreddit:"syscoin",state:"unknown",digest:"pending",
-    text:"Check the guide.",stage:"guide",candidate:"",author:"eng",reviewer:"coordinator",samples:[]};
-  inventory.public={accounts:[account],posts:[post],questions:[]};
-  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  await p.selectOption("#project-service","reddit");
-  await p.click("#project-receipts summary:has-text('Post #10')");
-  const receipts=p.locator("#project-receipts");
-  await receipts.getByText(/Check the original post with the custodian. Do not repost./).waitFor();
-  assert.equal(await receipts.getByText("Check native post ID").count(),0);
-  await receipts.getByText(/Destination r\/syscoin · By/).waitFor();
-  account.subreddit="DifferentTopic";account.revision++;
-  await p.click("#resource-refresh");
-  await p.waitForSelector("#project-current:has-text('r/DifferentTopic')");
-  await receipts.getByText(/Check the original post with the custodian. Do not repost./).waitFor();
-  assert.equal(await receipts.getByText("Check native post ID").count(),0);
-  await receipts.getByText(/Destination r\/syscoin · By/).waitFor();
-  assert.doesNotMatch(await receipts.innerText(),/DifferentTopic/);
-  assert.equal(posts.length,0);
-});
-
-for(const width of [320,1180])test("Owner surface · X historical observations never schedule another read "+width,async t=>{
-  const {p,inventory,posts}=await resourcesPage(t,{width});
-  const note="No central retry is scheduled. The agent manages its own observations.";
-  const post={id:10,provider:"x",account_id:"42",state:"sent",text:"Check the guide.",stage:"guide",
-    digest:"sent",author:"eng",reviewer:"coordinator",samples:[],url:"https://x.com/StudioMember/status/111",
-    issue:"Public counters temporarily unavailable.",measurement:{state:"missing",next_at:null,recorded:0,missing:2,
-      note:"Earlier observation remains unconfirmed. "+note}};
-  inventory.public={accounts:[projectAccount({state:"ready"})],posts:[post],questions:[]};
-  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  const list=p.locator("#project-receipts");
-  await list.getByText("Post #10 · provider accepted").click();
-  await list.getByText(/0\/2 observations.*unconfirmed.*No central retry/).waitFor();
-  assert.equal(await list.locator("button").count(),0);
-  post.measurement.note="Observation missing. "+note;
-  await p.click("#resource-refresh");
-  await list.getByText(/Observation missing.*No central retry/).waitFor();
-  assert.doesNotMatch(await list.innerText(),/Next read from|impression count 0/);
-  post.measurement={...post.measurement,recorded:1,missing:1};
-  post.issue="";
-  post.samples=[{at:now,counters:{impression_count:82,reply_count:0}}];
-  await p.click("#resource-refresh");
-  await list.getByText(/1\/2 observations.*No central retry/).waitFor();
-  await list.getByText(/impression count 82.*reply count 0/).waitFor();
-  post.measurement={state:"complete",recorded:2,missing:0,next_at:null,note:"Both observations recorded."};
-  post.samples.push({at:now-86400,counters:{impression_count:10}});
-  await p.click("#resource-refresh");await list.getByText(/2\/2 observations.*Both observations recorded/).waitFor();
-  assert.equal(posts.length,0);
-  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-});
-
-test("Owner surface · old account receipts and unconfirmed IDs stay distinct",async t=>{
-  const {p,inventory,user,handlers,posts}=await resourcesPage(t,{width:390});
-  const post={id:71,provider:"x",account_id:"42",state:"unknown",text:"Source checked.",stage:"guide",digest:"old",
-    candidate:"",author:"eng",reviewer:"coordinator",samples:[]};
-  const project=inventory.public={operators:["eng"],accounts:[projectAccount({state:"ready"})],
-    posts:[post,{...post,id:70,account_id:"41",digest:"earlier"}],
-    questions:[{case_id:7,provider:"x",account_id:"41",revision:1,status:"unanswered",url:"https://x.com/i/web/status/7"}]};
-  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  await p.click("#project-receipts summary:has-text('Post #70')");
-  assert.match(await p.innerText("#project-receipts"),/Question #7 · unanswered · Previous account 41/);
-  assert.ok(await p.isHidden("#project-receipts button:has-text('Check native post ID')"));
-  await p.click("#project-receipts summary:has-text('Post #71')");
-  await p.locator("#project-receipts details[data-ref='Post #71']").getByText(/Check the original post with the custodian/).waitFor();
-  assert.ok(await p.isHidden("#project-receipts button:has-text('Check native post ID')"));
-  assert.equal(posts.length,0);
-  user.fresh_until=now-1;
-  await p.clock.fastForward(5100);await p.waitForSelector("#project-remove:disabled");
-  await p.selectOption("#project-service","reddit");await p.selectOption("#project-service","x");
-  assert.ok(await p.isDisabled("#project-remove"));
-  assert.equal(posts.length,0);
-});
-
-test("A background server poll cannot clear an unconfirmed reply warning",async t=>{
-  const {p,inventory,posts,reads,handlers}=await resourcesPage(t,{width:390});
-  inventory.servers.sequencer.configured=true;
-  const q={case_id:16,provider:"x",revision:2,account_id:"42",status:"drafted",draft:"A local answer.",
-    citation:"https://syscoin.org/learn",url:"https://x.com/i/web/status/550"};
-  inventory.public={accounts:[projectAccount({state:"ready"})],posts:[],questions:[q]};
-  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  await p.click("#project-receipts summary");
-  const responses=["https://x.com/i/web/status/551",q.draft];
-  p.on("dialog",d=>d.accept(responses.shift()));
-  handlers.public=()=>"drop";
-  const receipts=p.locator("#project-receipts"),warning=p.getByText(/No confirmation. Refresh Resources to check/);
-  await receipts.getByText("Check my published answer").click();await warning.waitFor();
-  const count=()=>reads.filter(op=>op==="resources").length,before=count();
-  await p.clock.fastForward(31000);
-  await p.waitForSelector("#resource-refresh:enabled");
-  assert.equal(count(),before+1);
-  assert.ok(await warning.isVisible());
-  assert.ok(await receipts.getByText("Save local answer").isDisabled());
-  Object.assign(q,{status:"answered",reply_url:"https://x.com/i/web/status/551",revision:3});
-  await p.click("#resource-refresh");
-  await receipts.getByText(/Question #16 · reply checked/).waitFor();
-  assert.ok(await warning.isHidden());
-  assert.equal(posts.length,1);
-});
-
-test("A held public question warns the custodian even while collapsed",async t=>{
-  const {p,inventory,posts}=await resourcesPage(t,{width:320});
-  const q={case_id:12,provider:"x",revision:2,account_id:"42",status:"drafted",held:true,
-    url:"https://x.com/i/web/status/10"};
-  inventory.public={accounts:[projectAccount({state:"ready"})],posts:[],questions:[q]};
-  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  const heading=p.locator("#project-receipts summary");
-  assert.match(await heading.innerText(),/Question #12 · on hold · do not reply/);
-  await heading.click();
-  assert.equal(await p.locator("#project-receipts button").count(),0);
-  assert.deepEqual(posts,[]);
-});
-
-test("Owner surface · public reply comparison needs independent requester confirmation",async t=>{
-  const {p,inventory,posts,handlers}=await resourcesPage(t,{width:320});
-  const q={case_id:12,provider:"x",revision:2,account_id:"42",status:"drafted",draft:"See the guide.",citation:"https://syscoin.org/learn",
-    url:"https://x.com/i/web/status/10"};
-  const project=inventory.public={accounts:[projectAccount({state:"ready"})],posts:[],questions:[q]};
-  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  await p.click("#project-receipts summary");
-  const answers=["https://x.com/i/web/status/103","Other reply.","https://x.com/i/web/status/103",q.draft,
-    "https://x.com/i/web/status/104"];
-  p.on("dialog",d=>d.accept(answers.shift()));
-  handlers.public=b=>{
-    assert.ok(b.approved);
-    assert.equal(b.case_id,q.case_id);assert.equal(b.revision,q.revision);
-    if(b.action==="verify_answer"){
-      q.status=b.observed===q.draft?"answered":"uncertain";
-      if(q.status==="answered")q.reply_url=b.reply_url;
-      q.revision++;
-    }else{
-      assert.equal(b.action,"confirm");q.confirmed=now;q.evidence=b.evidence;
-    }
-    return project;
-  };
-  const compare='#project-receipts button:has-text("Check my published answer")';
-  await p.click(compare);await p.getByText(/Answer differs/).waitFor();
-  assert.ok(await p.isHidden("#project-receipts button:has-text('Record requester confirmation')"));
-  await p.click(compare);await p.getByText(/Requester confirmation is separate/).waitFor();
-  await p.click("#project-receipts button:has-text('Record requester confirmation')");
-  await p.getByText(/Requester confirmation recorded/).waitFor();
-  assert.match(await p.innerText("#project-receipts"),/Question #12 · requester confirmed/);
-  assert.deepEqual(posts.map(p=>p.body.action),["verify_answer","verify_answer","confirm"]);
-});
-
-for(const width of [320,390,1180])for(const delayed of [false,true])
-test("Owner surface · Resources cannot replace a checked reply with a draft "+width+(delayed?" after timeout":""),async t=>{
-  const {p,inventory,posts,reads,handlers}=await resourcesPage(t,{width});
-  inventory.servers.sequencer.configured=true;
-  const q={case_id:12,provider:"x",account_id:"42",revision:2,status:"drafted",draft:"See the guide.",
-    citation:"https://syscoin.org/learn",url:"https://x.com/i/web/status/10",drafter:"eng"};
-  const project=inventory.public={accounts:[projectAccount({state:"ready"})],posts:[],questions:[q]};
-  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  await p.click("#project-receipts summary");
-  const started=Promise.withResolvers(),receipt=Promise.withResolvers();
-  const link="https://x.com/i/web/status/103",answers=[link,q.draft];
-  p.on("dialog",d=>d.accept(answers.shift()));
-  handlers.public=async b=>{
-    assert.equal(b.revision,q.revision);
-    if(b.action==="verify_answer"){
-      started.resolve();await receipt.promise;
-      Object.assign(q,{status:"answered",reply_url:link,original_reply:link,revision:q.revision+1});
-    }else{
-      assert.equal(b.action,"draft_answer");
-      assert.equal(!!b.correcting,q.status==="answered");
-      Object.assign(q,{status:"drafted",draft:b.draft,reply_url:null,revision:q.revision+(b.correcting?2:1),drafter:null});
-    }
-    return project;
-  };
-  const refresh=p.locator("#resource-refresh"),receipts=p.locator("#project-receipts");
-  const count=()=>reads.filter(op=>op==="resources").length,before=count();
-  // Cross the 30s server poll with a live verification inside its 18s request deadline.
-  if(!delayed)await p.clock.fastForward(21000);
-  await receipts.getByText("Check my published answer").click();await started.promise;
-  assert.ok(await refresh.isDisabled());
-  await refresh.evaluate(b=>b.click());await p.clock.fastForward(delayed?19500:10500);
-  assert.equal(count(),before);assert.equal(posts.length,1);
-  if(delayed){
-    // Fast-forwarding the page clock does not advance native AbortSignal.timeout in every browser.
-    await p.getByText(/No confirmation. Refresh Resources/).waitFor({timeout:24000});
-    assert.ok(await receipts.getByText("Save local answer").isDisabled());
-    receipt.resolve();
-    await p.waitForSelector("#resource-refresh:enabled");
-    assert.equal(q.status,"answered");
-    assert.ok(await receipts.getByText("Check my published answer").isDisabled());
-  }else{
-    assert.ok(await refresh.isDisabled());
-    receipt.resolve();await p.getByText(/Reply checked against/).waitFor();
-  }
-  await refresh.click();await p.waitForSelector("#resource-refresh:enabled");
-  assert.equal(count(),before+1);assert.match(await receipts.innerText(),/Question #12 · reply checked/);
-  for(const label of ["Draft a correction","Save local answer"]){
-    answers.push(q.draft+" Updated.",q.citation);
-    await receipts.getByText(label,{exact:true}).click();
-    await p.locator("#project-result").filter({hasText:/Draft saved locally. Edit the original reply only/}).waitFor();
-    assert.match(await receipts.innerText(),/Edit the original reply only. Do not post another/);
-  }
-  assert.deepEqual(posts.map(p=>p.body.action),["verify_answer","draft_answer","draft_answer"]);
 });
 
 for(const width of [320,1180])test("Paired cohort review distinguishes missing denominators and unknown cost "+width,async t=>{
@@ -12718,302 +12412,6 @@ test("Correspondence · historical consent withdrawal recovers only the exact or
   assert.deepEqual(posts,[posts[0],posts[0]]);
   assert.deepEqual(posts[0].body,{action:"mail_withdraw",id:9,request_id:posts[0].body.request_id});
   assert.equal(await p.locator(withdraw).count(),0);
-});
-
-async function custodianPage(t,width){
-  const {p,inventory,posts,handlers}=await resourcesPage(t,{width});
-  const hash=bytes=>require("node:crypto").createHash("sha256").update(bytes).digest("hex");
-  const svg='<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><text x="20" y="70">Paso uno</text></svg>';
-  const packet={language:"es",pin:"b".repeat(64),svg,vtt:"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nPaso uno\n",
-    duration_ms:1000,frames:[{svg,start_ms:0,end_ms:1000}]};
-  const m={work_id:11,version:3,review_id:8,review:"manager",language:"es",rights:"original",
-    pin:packet.pin,svg_sha256:hash(svg),vtt_sha256:hash(packet.vtt),panels_sha256:hash(JSON.stringify(packet.frames)),
-    current:true,available:true};
-  const row={id:45,account_id:"42",provider:"x",digest:"e".repeat(64),text:"Guide · Syscoin automated project update",
-    author:"eng",reviewer:"coordinator",samples:[],media:m,state:"handoff"};
-  const project=inventory.public={operators:["eng"],accounts:[projectAccount({state:"ready"})],posts:[row],questions:[]};
-  handlers.public=b=>{
-    assert.equal(b.post_id,45);assert.equal(b.digest,row.digest);assert.ok(b.approved);
-    if(b.action==="media_export")return packet;
-    if(b.action==="media_file"){assert.equal(b.previous,m.file_sha256||"");m.file_sha256=b.sha256;m.format=b.format;}
-    else if(b.action==="media_confirm"){
-      assert.equal(b.sha256,m.file_sha256);assert.equal(b.format,m.format);
-      row.state="attested";row.remote=b.remote;m.attested=now;m.available=false;
-    }else{
-      assert.equal(b.action,"media_withdraw");m.withdrawn=now;m.current=false;m.available=false;
-    }
-    return project;
-  };
-  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  await p.click("#project-receipts summary:has-text('Post #45')");
-  return {p,m,packet,handlers,posts,hash};
-}
-for(const width of [320,1180])test("Custodian handoff · exact captions, animation and reported ID "+width,async t=>{
-  const {p,m,packet,posts,hash}=await custodianPage(t,width);
-  const get=async name=>{
-    const ready=p.waitForEvent("download");
-    await p.getByRole("button",{name}).click();
-    const file=await ready;
-    return downloadBytes(file);
-  };
-  assert.equal((await get("Download Subtitles (VTT)")).toString(),packet.vtt);
-  assert.equal(await p.getByText("Record custodian report").count(),0);
-  assert.equal((await get("Download Animated SVG")).toString(),packet.svg);
-  assert.equal(m.file_sha256,m.svg_sha256);
-  if(await p.evaluate(async()=>window.VideoEncoder&&
-      (await VideoEncoder.isConfigSupported({codec:"vp8",width:1280,height:720,framerate:10,bitrate:1600000})).supported)){
-    const video=await get("Download WebM");
-    assert.equal(video.subarray(0,4).toString("hex"),"1a45dfa3");
-    assert.equal(m.file_sha256,hash(video));
-    await p.getByText(/Browser-reported WebM/).waitFor();
-    t.diagnostic("Local VP8 WebM and exact file hash checked");
-  }
-  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-  p.once("dialog",d=>d.accept("987"));
-  await p.getByText("Record custodian report").click();
-  await p.getByText(/custodian report · unverified/).waitFor();
-  assert.equal(await p.getByText("Download Animated SVG").count(),0);
-  p.once("dialog",d=>d.accept());
-  await p.getByText("Withdraw handoff").click();
-  await p.getByText(/Do not use this revision/).waitFor();
-  assert.equal(posts.filter(r=>r.body.action==="media_confirm").length,1);
-  assert.ok(posts.every(r=>r.op==="public"&&r.body.action.startsWith("media_")));
-});
-test("Custodian handoff · changed permission after rendering blocks file release",async t=>{
-  const {p,handlers,posts}=await custodianPage(t,390);
-  const first=handlers.public,files=[];
-  p.on("download",f=>files.push(f));
-  handlers.public=b=>b.action==="media_file"?{status:409,error:"Grant changed."}:first(b);
-  await p.getByText("Download Animated SVG").click();
-  await p.getByText(/File unconfirmed/).waitFor();
-  assert.deepEqual(posts.map(r=>r.body.action),["media_export","media_file"]);
-  assert.ok(await p.getByText("Download Animated SVG").isDisabled());
-  assert.deepEqual(files,[]);
-});
-
-for(const width of [320,1180])test("Older public questions retain the original reply for correction at "+width,async t=>{
-  const {p,inventory,posts,handlers}=await resourcesPage(t,{width});
-  const recent={case_id:17,provider:"x",account_id:"42",status:"unanswered",url:"https://x.com/i/web/status/17"};
-  const old={...recent,case_id:1,status:"answered",revision:3,url:"https://x.com/i/web/status/1",draft:"The first answer.",
-    citation:"https://syscoin.org/learn",reply_url:"https://x.com/i/web/status/21",confirmed:now,evidence:"https://x.com/i/web/status/22"};
-  const project=inventory.public={accounts:[projectAccount({state:"ready"})],posts:[],questions:[recent],question_pages:{x:2}};
-  handlers.public=data=>{
-    if(data.action==="questions"){
-      assert.deepEqual(data,{action:"questions",provider:"x",page:data.page});
-      return {questions:[data.page===2?old:recent],question_pages:{x:2}};
-    }
-    assert.deepEqual(data,{action:"draft_answer",case_id:1,revision:3,correcting:true,draft:"Revised answer.",evidence:old.citation});
-    project.questions=[{...old,status:"drafted",revision:5,draft:data.draft,original_reply:old.reply_url,
-      confirmed:null,evidence:"",reply_url:null},recent];
-    return project;
-  };
-  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  const receipts=p.locator("#project-receipts");
-  await receipts.getByText("Older questions").click();
-  await receipts.getByText("Newer questions").click();
-  await receipts.getByText("Older questions").click();
-  await receipts.getByText("Question #1 · requester confirmed").click();
-  assert.equal(await receipts.getByText("Observed reply").getAttribute("href"),old.reply_url);
-  const answers=["Revised answer.",old.citation];
-  p.on("dialog",dialog=>dialog.accept(answers.shift()));
-  await receipts.getByText("Draft a correction").click();
-  await receipts.getByText("Revised answer.").waitFor();
-  assert.equal(await receipts.getByText(/Edit the original reply only/).getAttribute("href"),old.reply_url);
-  assert.deepEqual(posts.map(r=>r.body.action),["questions","questions","questions","draft_answer"]);
-  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-});
-
-for(const width of [320,1180])test("Question paging restarts visibly when a new arrival shifts a confirmed answer at "+width,async t=>{
-  const {p,inventory,posts,handlers}=await resourcesPage(t,{width});
-  const question=id=>({case_id:id,provider:"x",account_id:"42",status:"unanswered",url:"https://x.com/i/web/status/"+id});
-  const rows=Array.from({length:32},(_,i)=>question(i+2));
-  rows.splice(15,0,{...question(1),status:"answered",revision:3,draft:"The first answer.",citation:"https://syscoin.org/learn",
-    reply_url:"https://x.com/i/web/status/71",confirmed:now,evidence:"https://x.com/i/web/status/72"});
-  const page=n=>({questions:rows.slice((n-1)*16,n*16),question_pages:{x:3},question_versions:{x:String(rows.length)}});
-  inventory.public={accounts:[projectAccount({state:"ready"})],posts:[],...page(1)};
-  handlers.public=data=>page(data.page);
-  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  const receipts=p.locator("#project-receipts"),notice=p.locator("#project-result");
-  const go=async(direction,n)=>{
-    await receipts.getByText(direction+" questions").click();
-    await receipts.getByText("Questions · "+n+" of 3").waitFor();
-  };
-  await go("Older",2);await go("Older",3);await go("Newer",2);
-  assert.equal(await notice.textContent(),"");
-  rows.unshift(question(34));
-  await go("Newer",1);
-  assert.match(await notice.textContent(),/Questions changed.*page 1/);
-  await go("Older",2);
-  assert.equal(await notice.textContent(),"");
-  await receipts.getByText("Question #1 · requester confirmed").click();
-  assert.equal(await receipts.getByText("Observed reply").getAttribute("href"),rows[16].reply_url);
-  rows.unshift(question(35));
-  await go("Older",1);
-  assert.match(await notice.textContent(),/Questions changed.*page 1/);
-  await receipts.getByText("Question #35 · unanswered").waitFor();
-  assert.deepEqual(posts.map(r=>r.body),[2,3,2,1,2,3,1].map(page=>({action:"questions",provider:"x",page})));
-  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-});
-
-for(const width of [320,1180])for(const mode of ["final","continues","failure","newer focus","newer focus on failure","reader scroll","changed","changed single page"])test("Public questions · keyboard paging owns only its read at "+width+" · "+mode,async t=>{
-  const {p,inventory,posts,handlers,reads}=await resourcesPage(t,{width});
-  await p.setViewportSize({width,height:340});
-  const question=id=>({case_id:id,provider:"x",account_id:"42",status:"unanswered",url:"https://x.com/i/web/status/"+id});
-  const total=mode==="continues"?3:2,changed=mode.startsWith("changed"),failed=mode.includes("failure");
-  const result=(page,version="17:17:0")=>({questions:[question(page===1?17:1)],
-    question_pages:{x:mode==="changed single page"&&version==="18:18:0"?1:total},question_versions:{x:version}});
-  const retained=Array.from({length:9},(_,i)=>({id:100+i,provider:"x",account_id:"42",state:"sent",digest:"retained-"+i,
-    text:"Prior reviewed post "+i,author:"eng",reviewer:"coordinator",samples:[]}));
-  inventory.public={accounts:[projectAccount({state:"ready"})],posts:retained,...result(1)};
-  const late=Promise.withResolvers(),started=Promise.withResolvers();
-  handlers.public=data=>{
-    assert.deepEqual(data,{action:"questions",provider:"x",page:data.page});
-    if(changed&&data.page===1)return result(1,"18:18:0");
-    assert.equal(data.page,2);started.resolve();return late.promise;
-  };
-  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  const receipts=p.locator("#project-receipts"),older=receipts.getByRole("button",{name:"Older questions",exact:true});
-  const notice=p.locator("#project-result"),outside=p.locator("#project-accounts > summary");
-  await older.scrollIntoViewIfNeeded();await older.focus();
-  const geometry=()=>p.evaluate(()=>{
-    const el=document.activeElement,r=el.getBoundingClientRect();
-    return {tag:el.tagName,txt:el.textContent.slice(0,70),direction:el.dataset.questionDirection,
-      position:el.hasAttribute("data-question-position"),y:scrollY,top:r.top,bottom:r.bottom,height:innerHeight};
-  });
-  const before=await geometry();assert.ok(before.direction==="older"&&before.top>=0&&before.bottom<=before.height);
-  const pendingReads=reads.filter(n=>n==="resources").length,oldPosts=posts.length;
-  await p.keyboard.press("Enter");await started.promise;
-  try{
-    await p.clock.fastForward(2100);await receipts.getByText("Still loading questions…",{exact:true}).waitFor();
-    const pending=await geometry();
-    assert.ok(pending.position&&pending.top>=-1&&pending.bottom<=pending.height+1,JSON.stringify({before,pending}));
-    if(mode.startsWith("newer focus"))await outside.focus();
-    if(mode==="reader scroll"){
-      await p.mouse.move(150,100);await p.mouse.wheel(0,-450);await p.waitForFunction(y=>scrollY<y-400,pending.y);
-    }
-    const chosen=await geometry();
-    late.resolve(failed?{status:503,error:"Synthetic page read unavailable"}:result(2,changed?"18:18:0":"17:17:0"));
-    if(failed)await notice.getByText(/Could not load that page/).waitFor();
-    else await receipts.getByText("Questions · "+(changed?1:2)+" of "+(mode==="changed single page"?1:total),{exact:true}).waitFor();
-    if(mode!=="changed single page")await p.waitForFunction(()=>!document.querySelector("#project-receipts button").disabled);
-    const after=await geometry();
-    assert.deepEqual(posts.slice(oldPosts),(changed?[2,1]:[2]).map(page=>({op:"public",body:{action:"questions",provider:"x",page}})));
-    assert.equal(reads.filter(n=>n==="resources").length,pendingReads);
-    if(changed)assert.match(await notice.textContent(),/Questions changed.*page 1/);
-    if(mode.startsWith("newer focus")){
-      assert.ok(await outside.evaluate(el=>el===document.activeElement));
-      assert.ok(Math.abs(after.y-chosen.y)<2,JSON.stringify({chosen,after}));
-    }else{
-      if(mode==="continues"||mode==="failure")assert.equal(after.direction,"older");else assert.equal(after.position,true);
-      if(mode==="reader scroll")assert.ok(Math.abs(after.y-chosen.y)<2&&after.top>after.height,JSON.stringify({chosen,after}));
-      else assert.ok(after.top>=-1&&after.bottom<=after.height+1,JSON.stringify({chosen,after}));
-    }
-    if(mode==="failure"||changed){
-      assert.ok(await notice.evaluate(el=>{
-        const r=el.getBoundingClientRect();return el.parentElement.id==="project-receipts"&&r.top>=-1&&r.bottom<=innerHeight+1;
-      }),"page feedback is not visible beside the retained posts and owned pager");
-      await p.click("#resource-refresh");await p.waitForFunction(()=>!document.getElementById("resource-refresh").disabled);
-      assert.ok(await notice.evaluate(el=>el.parentElement.id==="project-accounts"&&!el.textContent));
-      assert.equal(await p.locator("#project-result").count(),1);assert.equal(reads.filter(n=>n==="resources").length,pendingReads+1);
-      assert.equal(posts.slice(oldPosts).length,changed?2:1);
-    }
-  }finally{late.resolve(result(2));}
-});
-
-for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const mode of ["continued page","failure","changed page","refocus then wheel"])test("Independent public questions · newer deliberate status focus at "+width+"x"+height+" · "+mode,async t=>{
-  const {p,inventory,posts,handlers,reads}=await resourcesPage(t,{width});await p.setViewportSize({width,height});
-  const q=id=>({case_id:id,provider:"x",account_id:"42",status:"unanswered",url:"https://x.com/i/web/status/"+id});
-  const result=(page,version="33:33:0")=>({questions:[q(page===1?33:17)],question_pages:{x:3},question_versions:{x:version}});
-  const retained=Array.from({length:9},(_,i)=>({id:900+i,provider:"x",account_id:"42",state:"sent",digest:"retained-"+i,
-    text:"Prior reviewed post "+i,author:"eng",reviewer:"coordinator",samples:[]}));
-  inventory.public={accounts:[projectAccount({state:"ready"})],posts:retained,...result(1)};
-  const late=Promise.withResolvers(),started=Promise.withResolvers(),restart=Promise.withResolvers(),restartStarted=Promise.withResolvers();handlers.public=data=>{
-    if(mode==="changed page"&&data.page===1){restartStarted.resolve();return restart.promise;}assert.equal(data.page,2);started.resolve();return late.promise;
-  };
-  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-  const receipts=p.locator("#project-receipts"),older=receipts.getByRole("button",{name:"Older questions",exact:true}),position=receipts.locator("[data-question-position]");
-  await older.scrollIntoViewIfNeeded();await older.focus();const before=reads.filter(op=>op==="resources").length,oldPosts=posts.length;
-  await p.keyboard.press("Enter");await started.promise;
-  try{
-    await position.getByText(/Loading questions|Still loading questions/).waitFor();
-    assert.ok(await position.evaluate(el=>el===document.activeElement));
-    // Real traversal leaves the old park; a pointer click on the same status
-    // is a new choice, not restoration of the previous page button's focus.
-    await p.keyboard.press("Shift+Tab");assert.ok(await position.evaluate(el=>el!==document.activeElement));
-    await position.click();assert.ok(await position.evaluate(el=>el===document.activeElement));
-    const original=await position.elementHandle();
-    if(mode==="refocus then wheel"){
-      const y=await p.evaluate(()=>scrollY);await p.mouse.move(150,100);await p.mouse.wheel(0,-450);await p.waitForFunction(y=>scrollY<y-400,y);
-    }
-    const chosen=await p.evaluate(()=>scrollY);
-    await p.evaluate(()=>{window.publicPagerReveals=[];const into=Element.prototype.scrollIntoView,by=window.scrollBy;Element.prototype.scrollIntoView=function(...args){if(this.closest("#project-accounts"))publicPagerReveals.push("into:"+this.textContent.slice(0,50));return into.apply(this,args);};window.scrollBy=function(...args){publicPagerReveals.push("by");return by.apply(this,args);};});
-    late.resolve(mode==="failure"?{status:503,error:"Temporary page failure"}:result(2,mode==="changed page"?"34:34:0":"33:33:0"));
-    if(mode==="changed page"){
-      await restartStarted.promise;assert.ok(await original.evaluate(el=>el===document.activeElement));restart.resolve(result(1,"34:34:0"));
-    }
-    if(mode==="failure")await p.locator("#project-result").getByText(/Could not load that page/).waitFor();
-    else await receipts.getByText("Questions · "+(mode==="changed page"?1:2)+" of 3",{exact:true}).waitFor();
-    await p.waitForFunction(()=>!document.querySelector('#project-receipts button').disabled);
-    const after=await p.evaluate(()=>{const el=document.activeElement,r=el.getBoundingClientRect();return {tag:el.tagName,text:el.textContent.slice(0,90),position:el.hasAttribute("data-question-position"),direction:el.dataset.questionDirection,y:scrollY,top:r.top,bottom:r.bottom,reveals:publicPagerReveals};});
-    const same=await original.evaluate(el=>el.isConnected&&el===document.activeElement);const sent=posts.slice(oldPosts);console.log("PUBLIC_PAGER_NEWER_REF",JSON.stringify({width,mode,chosen,after,same,sent}));
-    assert.deepEqual(sent,(mode==="changed page"?[2,1]:[2]).map(page=>({op:"public",body:{action:"questions",provider:"x",page}})));assert.equal(reads.filter(op=>op==="resources").length,before);
-    assert.ok(after.position&&!after.direction,JSON.stringify(after));assert.deepEqual(after.reveals,[]);
-    assert.equal(after.text,"Questions · "+(mode==="failure"||mode==="changed page"?1:2)+" of 3");
-    if(mode==="failure")assert.ok(same,"existing status focus was not kept during error");
-    if(mode==="refocus then wheel")assert.ok(Math.abs(after.y-chosen)<2,JSON.stringify({chosen,after}));
-  }finally{late.resolve(result(2));restart.resolve(result(1,"34:34:0"));}
-});
-
-for(const width of [320,1180])for(const mode of ["wheel return failure","raw return failure","wheel return success","raw return success","wheel return final","stationary failure","stationary success","clipped origin","key","touch","changed restart motion","newer focus","refocus","slow stationary"])test("Public questions reader context · "+width+" "+mode,async t=>{
- const {p,inventory,posts,handlers,reads}=await resourcesPage(t,{width});await p.setViewportSize({width,height:340});
- const q=id=>({case_id:id,provider:"x",account_id:"42",status:"unanswered",url:"https://x.com/i/web/status/"+id});
- const total=mode==="wheel return final"?2:3,changed=mode==="changed restart motion";
- const result=(page,version="33:33:0")=>({questions:[q(page===1?33:17)],question_pages:{x:total},question_versions:{x:version}});
- const retained=Array.from({length:9},(_,i)=>({id:900+i,provider:"x",account_id:"42",state:"sent",digest:"retained-"+i,text:"Prior reviewed post "+i,author:"eng",reviewer:"coordinator",samples:[]}));
- inventory.public={accounts:[projectAccount({state:"ready"})],posts:retained,...result(1)};
- const late=Promise.withResolvers(),started=Promise.withResolvers(),restart=Promise.withResolvers(),restartStarted=Promise.withResolvers();
- t.after(()=>{late.resolve(result(2));restart.resolve(result(1));});handlers.public=data=>{
-   if(changed&&data.page===1){assert.deepEqual(data,{action:"questions",provider:"x",page:1});restartStarted.resolve();return restart.promise;}
-   assert.deepEqual(data,{action:"questions",provider:"x",page:2});started.resolve();return late.promise;
- };
- await p.click("#resource-refresh");await p.click("#project-accounts > summary");
- const receipts=p.locator("#project-receipts"),older=receipts.getByRole("button",{name:"Older questions",exact:true}),position=receipts.locator("[data-question-position]"),notice=p.locator("#project-result");
- await older.evaluate(el=>{el.scrollIntoView({block:"end",behavior:"instant"});if(el.getBoundingClientRect().bottom>innerHeight)scrollBy({top:1,behavior:"instant"});el.focus({preventScroll:true});});
- if(mode==="clipped origin")await older.evaluate(el=>scrollBy({top:Math.ceil(el.getBoundingClientRect().bottom-8),behavior:"instant"}));
- const geo=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect(),o=document.querySelector('[data-question-direction="older"]'),b=o?.getBoundingClientRect(),pos=document.querySelector("[data-question-position]"),pr=pos.getBoundingClientRect();return {active:a.dataset.questionDirection||a.textContent?.trim().slice(0,40),y:scrollY,max:document.documentElement.scrollHeight-innerHeight,top:r.top,bottom:r.bottom,full:r.top>=-.5&&r.bottom<=innerHeight+.5,older:b&&{top:b.top,bottom:b.bottom},position:{top:pr.top,bottom:pr.bottom}};});
- const before=await geo(),oldPosts=posts.length,oldReads=reads.filter(op=>op==="resources").length;assert.ok(mode==="clipped origin"?!before.full:before.full,JSON.stringify(before));
- await p.keyboard.press("Enter");await started.promise;assert.ok(await position.evaluate(el=>el===document.activeElement));const parked=await geo();if(mode==="slow stationary"){await p.clock.fastForward(2100);await position.getByText("Still loading questions…",{exact:true}).waitFor();}
- if(changed){late.resolve(result(2,"34:34:0"));await restartStarted.promise;assert.ok(await position.evaluate(el=>el===document.activeElement));}
- const settle=()=>p.evaluate(async()=>{let old=scrollY,n=0;for(let i=0;i<120&&n<5;i++){await new Promise(requestAnimationFrame);n=scrollY===old?n+1:0;old=scrollY;}return n===5;});
- if(mode.startsWith("wheel")||mode.startsWith("raw")||changed){
-   if(mode.startsWith("wheel")||changed){await p.mouse.move(8,160);await p.mouse.wheel(0,-180);}else await p.evaluate(()=>scrollBy({top:-180,behavior:"instant"}));
-   await p.waitForFunction(y=>scrollY<y,parked.y);assert.ok(await settle());const moved=await geo();
-   if(mode.startsWith("wheel")||changed)await p.mouse.wheel(0,parked.y-moved.y+(parked.y===parked.max?3:0));else await p.evaluate(y=>scrollTo({top:y,behavior:"instant"}),parked.y);
-   await p.waitForFunction(y=>scrollY>y,moved.y);assert.ok(await settle());assert.ok(Math.abs((await geo()).y-parked.y)<=1);
- }
- if(mode==="key"){await p.keyboard.press("PageUp");await p.waitForFunction(y=>scrollY<y,parked.y);assert.ok(await settle());}
- if(mode==="touch"){
-   const cdp=await p.context().newCDPSession(p);if(width>=500)await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
-   const dispatch=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:y===undefined?[]:[{x:12,y}]});
-   await dispatch("touchStart",80);for(const y of [105,135,165,195,225]){await dispatch("touchMove",y);await p.waitForTimeout(60);}await dispatch("touchEnd");await cdp.detach();await p.waitForFunction(y=>scrollY<y,parked.y);assert.ok(await settle());
- }
- let newer;
- if(mode==="newer focus"||mode==="refocus"){newer=p.locator("#project-accounts > summary");await newer.focus();assert.ok(await newer.evaluate(el=>el===document.activeElement));if(mode==="refocus"){await position.focus();assert.ok(await position.evaluate(el=>el===document.activeElement));}}
- const chosen=await geo();await p.evaluate(()=>{window.pubReveals=[];const old=Element.prototype.scrollIntoView,by=window.scrollBy;Element.prototype.scrollIntoView=function(...args){if(this.closest("#project-accounts"))pubReveals.push("into:"+this.textContent?.trim());return old.apply(this,args);};window.scrollBy=function(...args){pubReveals.push("by");return by.apply(this,args);};});
- const failed=mode.includes("failure")||["clipped origin","key","touch","refocus","newer focus","slow stationary"].includes(mode);
- if(changed)restart.resolve(result(1,"34:34:0"));else late.resolve(failed?{status:503,error:"Synthetic public page unavailable"}:result(2));
- if(failed)await notice.getByText(/Could not load that page/).waitFor();else await receipts.getByText("Questions · "+(changed?1:2)+" of "+total,{exact:true}).waitFor();
- await p.waitForFunction(()=>!document.querySelector("#project-receipts button").disabled);
- const after=await geo(),reveals=await p.evaluate(()=>pubReveals);
- console.log("PUBLIC_QUESTION_READER",JSON.stringify({width,mode,before,parked,chosen,after,reveals}));
- if(mode==="newer focus")assert.ok(await newer.evaluate(el=>el===document.activeElement));
- else if(mode==="refocus"||changed||mode==="wheel return final")assert.ok(await position.evaluate(el=>el===document.activeElement));
- else assert.ok(await older.evaluate(el=>el===document.activeElement));
- if(mode.startsWith("wheel")||mode.startsWith("raw")||["clipped origin","key","touch","changed restart motion"].includes(mode)){
-   assert.ok(reveals.every(r=>r==="by"),JSON.stringify(reveals));assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));
- }else if(mode.includes("stationary"))assert.ok(after.full,JSON.stringify(after));
- assert.deepEqual(posts.slice(oldPosts),(changed?[2,1]:[2]).map(page=>({op:"public",body:{action:"questions",provider:"x",page}})));
- assert.equal(reads.filter(op=>op==="resources").length,oldReads);
 });
 
 function memberChoices(member,revision=0,voice="",recall=6){
@@ -24215,25 +23613,6 @@ for(const width of [320,1180])test("Independent grants · shared services, pause
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
 
-test("Independent grants · keep prior Reddit history and disconnect without offering setup",async t=>{
-  const {p,open,handlers,config,posts}=await portal(t,{width:320});
-  Object.assign(config,independentConfig,{founder_pending:false});
-  const account=projectAccount({provider:"reddit",state:"ready",subreddit:"sample"});
-  const record={accounts:[account],posts:[],questions:[]};
-  handlers.resources=()=>({servers:{sequencer:{},explorer:{},faucet:{}},
-    providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:record});
-  handlers.public=()=>{Object.assign(account,{state:"disconnected",revision:2});return record;};
-  await open("/#settings");await p.click("#resources > summary");await p.click("#project-accounts > summary");
-  assert.ok(await p.isHidden("#project-enable"));
-  assert.match(await p.innerText("#project-current"),/reddit:42/);
-  await deskActions(p,"#project-remove","#project-permissions");
-  p.once("dialog",d=>d.accept());
-  await p.click("#project-remove");await p.getByText(/Disconnected. Existing public posts/).waitFor();
-  assert.deepEqual(posts,[{op:"public",body:{action:"remove",provider:"reddit",revision:1}}]);
-  await p.click("#project-totals > summary");
-  assert.ok(await p.isVisible("#project-measures")&&await p.isHidden("#project-enable"));
-});
-
 function coldWork(page){
   const {user,handlers}=page,team=Promise.withResolvers(),work=Promise.withResolvers();
   Object.assign(user,{briefing:true,conversations:true});
@@ -25434,8 +24813,8 @@ for(const mode of ["independent","empty","managed"])test("Settings ordering · i
   if(!managed)Object.assign(config,independentConfig,{founder_pending:false});
   handlers.settings=()=>prefs.promise;
   handlers.resources=()=>({servers:{sequencer:{},explorer:{},faucet:{}},
-    providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:{posts:[],questions:[],
-      accounts:mode==="independent"?[projectAccount({provider:"reddit",state:"ready",subreddit:"sample"})]:[]}});
+    providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:{accounts:[],posts:[],questions:[],
+      channels:mode==="independent"?[{provider:"mastodon",destination:"bot.example",handle:"Education",account_id:"42",revision:1,operator:"eng",account_state:"ready"}]:[]}});
   await open();await p.click("#prefs");await p.click("#resources > summary");
   await p.waitForSelector("#resource-body");
   // The authorized owner inventory can show existing history independently
@@ -25447,12 +24826,11 @@ for(const mode of ["independent","empty","managed"])test("Settings ordering · i
   else{
     await p.click("#project-accounts > summary");
     assert.equal(await p.locator("#project-enable").count(),0);
-    if(!managed){
-      assert.match(await p.innerText("#project-current"),/reddit:42/);
-      assert.ok(await p.isVisible("#project-remove"));
-      for(const selector of ["#project-accounts > summary","#project-remove","#project-permissions","#project-totals > summary"])
-        assert.ok((await p.locator(selector).boundingBox()).height>=44,selector);
-    }
+    assert.equal(await p.locator("#project-accounts select,#project-accounts button").count(),0);
+    await p.click("#project-receipts summary");
+    assert.match(await p.innerText("#project-receipts"),/Account 42/);
+    for(const selector of ["#project-accounts > summary","#project-receipts summary"])
+      assert.ok((await p.locator(selector).boundingBox()).height>=44,selector);
   }
   assert.equal(reads.filter(r=>r==="resources").length,1);
   assert.deepEqual(posts,[]);
@@ -25650,49 +25028,6 @@ test("Owner composer · a lost receipt is visible in a long Team directory witho
   }));
   await p.click("#alert .dismiss-notice");assert.ok(await p.isHidden("#alert"));
   assert.deepEqual(posts.map(r=>r.body.body),["First","Second"]);
-});
-
-for(const changed of [false,true])test("Project accounts · a delayed disconnect "+(changed?"cannot replace a reopened account":"survives an unrelated settings outage"),async t=>{
-  const {p,open,handlers,config,posts}=await portal(t,{width:390});
-  await pauseBeforeOpen(p,2);
-  Object.assign(config,independentConfig,{founder_pending:false});
-  const reddit=projectAccount({provider:"reddit",state:"ready",account_id:"r43",subreddit:"sample"});
-  const x=projectAccount({state:"ready",account_id:"701",revision:13});
-  const data={accounts:[reddit,x],posts:[],questions:[]},receipt=Promise.withResolvers(),started=Promise.withResolvers();
-  handlers.resources=()=>({servers:{sequencer:{},explorer:{},faucet:{}},
-    providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:data});
-  handlers.public=()=>{started.resolve();return receipt.promise;};
-  await open("/#settings");await p.click("#resources > summary");await p.click("#project-accounts > summary");
-  await p.selectOption("#project-service","x");
-  let prompt;
-  p.once("dialog",d=>{prompt=d.message();return d.accept();});
-  await p.click("#project-remove");await started.promise;
-  // General settings are not authority for a pending historical receipt.
-  handlers.settings=()=>({status:503,error:"Unavailable."});
-  await p.clock.runFor(5150);
-  assert.ok(await p.isVisible("#project-accounts"));
-  assert.ok(await p.isDisabled("#project-remove"));
-  assert.equal(await p.inputValue("#project-service"),"x");
-  handlers.settings=()=>config;
-  await p.clock.runFor(5150);
-  if(changed){
-    await p.click("#resources > summary");await p.waitForSelector("#resource-body",{state:"hidden"});
-    await p.click("#resources > summary");await p.click("#project-accounts > summary");
-    await p.selectOption("#project-service","reddit");
-    assert.match(await p.innerText("#project-current"),/ready.*reddit:r43/);
-  }
-  assert.equal(await p.inputValue("#project-service"),changed?"reddit":"x");
-  const reply=p.waitForResponse(r=>r.url().endsWith("op=public"));
-  Object.assign(x,{state:"disconnected",revision:14});receipt.resolve(data);await reply;
-  await p.waitForSelector("#project-service:enabled");
-  assert.match(prompt,/x:701/);
-  await p.waitForSelector("#project-current:has-text('"+(changed?"reddit:r43":"disconnected")+"')");
-  assert.match(await p.innerText("#project-current"),changed?/ready.*reddit:r43/:/disconnected.*x:701/);
-  assert.equal(await p.isVisible("#project-remove"),changed);
-  if(!changed)await p.getByText(/Disconnected. Existing public posts/).waitFor();
-  else assert.ok(await p.isHidden("#project-result"));
-  assert.ok(await p.isHidden("#project-enable"));
-  assert.deepEqual(posts,[{op:"public",body:{action:"remove",provider:"x",revision:13}}]);
 });
 
 test("Channel threads · switching warns about an unconfirmed reply even after it appears on refresh",async t=>{
@@ -30963,25 +30298,25 @@ for(const width of [320,1180])test("Chats header · long duplicate identity keep
 async function projectReceiptFocusPage(t,width){
  const scope=await resourcesPage(t,{width}),{p,inventory,reads}=scope;
  inventory.servers.sequencer.configured=true;
- const post={id:71,provider:"x",account_id:"42",state:"sent",digest:"old",text:"A published guide.",stage:"guide",author:"eng",reviewer:"coordinator",samples:[],url:"https://x.com/StudioMember/status/111"};
- const question={case_id:16,provider:"x",account_id:"42",revision:2,status:"drafted",draft:"A local answer.",citation:"https://syscoin.org/learn",url:"https://x.com/i/web/status/550"};
- const report=inventory.public={accounts:[projectAccount({state:"ready"})],posts:[post],questions:[question]};
+ const post={id:71,provider:"folder",account_id:"42",revision:1,handle:"Education",mode:"media",destination:"A published guide",author:"eng",reviewer:"coordinator",state:"verified",counters:{}};
+ const question={id:16,provider:"mastodon",account_id:"43",revision:2,handle:"Education",mode:"reply",destination:"A local answer",author:"eng",state:"accepted"};
+ const report=inventory.public={accounts:[],posts:[],questions:[],channels:[post,question]};
  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
  await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
  return {...scope,post,question,report,count:()=>reads.filter(op=>op==="resources").length};
 }
 async function projectReceiptGeometry(target){return target.evaluate(e=>{const r=e.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {focus:document.activeElement===e,active:document.activeElement.tagName,hit:e===h||e.contains(h),top:r.top,bottom:r.bottom,height:innerHeight,scroll:scrollY,open:e.parentElement.open};});}
-for(const width of [320,1180])for(const kind of ["Post #71","Question #16"])test("Pass22 historical project receipt summary keeps keyboard focus through ordinary report "+kind+" "+width,async t=>{
+for(const width of [320,1180])for(const kind of ["Local feed · @Education · media #71","Mastodon · @Education · reply #16"])test("Pass22 distribution receipt summary keeps keyboard focus through ordinary report "+kind+" "+width,async t=>{
  const {p,post,question,report,count,posts}=await projectReceiptFocusPage(t,width);
  const target=p.locator('#project-receipts details[data-ref="'+kind+'"] > summary');
  await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");
  const prior=await projectReceiptGeometry(target),old=await target.elementHandle(),calls=count();assert.ok(prior.focus&&prior.hit&&prior.top>=0&&prior.bottom<=prior.height&&prior.open,JSON.stringify(prior));
- post.issue="Observation updated";
+ post.destination="Observation updated";
  await p.clock.fastForward(31000);await p.waitForFunction(n=>document.querySelector('#project-receipts').textContent.includes("Observation updated")&&document.querySelector('#resource-refresh:enabled'),calls);
  const after=await projectReceiptGeometry(target);console.log("PASS22 RECEIPT READ",JSON.stringify({width,kind,prior,after,oldConnected:await old.evaluate(el=>el.isConnected),calls:[calls,count()],posts}));
  assert.equal(count(),calls+1);assert.deepEqual(posts,[]);assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=after.height&&after.open,JSON.stringify(after));
 });
-for(const width of [320,1180])for(const kind of ["Post #71","Question #16"])for(const mode of ["changed identity","removed","same clipped","changed offscreen","newer focus","unchanged"])test("Pass22 historical project receipt "+mode+" "+kind+" "+width,async t=>{
+for(const width of [320,1180])for(const kind of ["Local feed · @Education · media #71","Mastodon · @Education · reply #16"])for(const mode of ["changed identity","removed","same clipped","changed offscreen","newer focus","unchanged"])test("Pass22 distribution receipt "+mode+" "+kind+" "+width,async t=>{
  const {p,post,question,report,count,posts,handlers,inventory}=await projectReceiptFocusPage(t,width);
  const target=p.locator('#project-receipts details[data-ref="'+kind+'"] > summary'),heading=p.locator('#project-accounts > summary');
  await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");
@@ -30996,11 +30331,12 @@ for(const width of [320,1180])for(const kind of ["Post #71","Question #16"])for(
  const tick=p.clock.fastForward(31000);await started.promise;
  if(moved)await outside.focus();
  if(mode.startsWith("changed")){
-   if(kind.startsWith("Post"))post.digest="new-digest";else question.revision++;
+   if(kind.startsWith("Local feed"))post.revision++;else question.revision++;
  }else if(mode==="removed"){
-   if(kind.startsWith("Post"))report.posts=[];else report.questions=[];
- }else if(mode!=="unchanged")post.issue="Updated observation";
- held.resolve(inventory);await tick;await p.waitForFunction(el=>!el.isConnected,old);await p.waitForSelector("#resource-refresh:enabled");
+   report.channels=report.channels.filter(r=>r!==(kind.startsWith("Local feed")?post:question));
+ }else if(mode!=="unchanged")post.destination="Updated observation";
+ held.resolve(inventory);await tick;await p.waitForSelector("#resource-refresh:enabled");
+ assert.equal(await old.evaluate(el=>el.isConnected),mode==="unchanged");
  const expected=moved?outside:mode.startsWith("changed")||mode==="removed"?heading:target,after=await projectReceiptGeometry(expected);
  console.log("PASS22 RECEIPT OWNERSHIP",JSON.stringify({width,kind,mode,prior,after,calls:[calls,count()],posts}));
  assert.ok(after.focus,JSON.stringify(after));
@@ -31009,8 +30345,8 @@ for(const width of [320,1180])for(const kind of ["Post #71","Question #16"])for(
  if(mode==="same clipped"||mode==="unchanged")assert.ok(after.open);
  assert.equal(count(),calls+1);assert.deepEqual(posts,[]);
 });
-for(const width of [320,1180])test("Pass22 historical project receipt read failure retires current summary safely "+width,async t=>{
- const {p,count,posts,handlers}=await projectReceiptFocusPage(t,width),target=p.locator('#project-receipts details[data-ref="Post #71"] > summary');
+for(const width of [320,1180])test("Pass22 distribution receipt read failure retires current summary safely "+width,async t=>{
+ const {p,count,posts,handlers}=await projectReceiptFocusPage(t,width),target=p.locator('#project-receipts details[data-ref="Local feed · @Education · media #71"] > summary');
  await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
  const prior=await projectReceiptGeometry(target),calls=count();assert.ok(prior.focus&&prior.hit&&prior.top>=0&&prior.bottom<=prior.height);
  handlers.resources=()=>({status:503,error:"Synthetic report unavailable"});await p.clock.fastForward(31000);await p.waitForSelector("#project-accounts",{state:"hidden"});
@@ -31019,22 +30355,28 @@ for(const width of [320,1180])test("Pass22 historical project receipt read failu
 });
 for(const width of [320,1180])for(const mode of ["changed wheel","same wheel","changed key","changed no motion","newer focus","failure wheel"])test("Pass22 receipt native motion preserves actual viewport "+mode+" at "+width,async t=>{
  const {p,post,question,report,count,posts,handlers,inventory}=await projectReceiptFocusPage(t,width);
- const target=p.locator('#project-receipts details[data-ref="Post #71"] > summary'),heading=p.locator('#project-accounts > summary'),outside=p.locator('#resources > summary');
+ const target=p.locator('#project-receipts details[data-ref="Local feed · @Education · media #71"] > summary'),heading=p.locator('#project-accounts > summary'),outside=p.locator('#resources > summary');
  await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");
+ if(mode==="changed no motion"){
+   // A shorter read-only distribution row can put its heading inside the
+   // viewport. Establish the actual hidden fallback before measuring reveal.
+   await heading.evaluate(el=>{const bottom=el.getBoundingClientRect().bottom;if(bottom>0)scrollBy({top:Math.ceil(bottom)+4,behavior:"instant"});});
+   assert.ok((await projectReceiptGeometry(heading)).bottom<=0);
+ }
  const before=await projectReceiptGeometry(target),old=await target.elementHandle(),calls=count();assert.ok(before.focus&&before.hit&&before.top>=0&&before.bottom<=before.height&&before.open,JSON.stringify(before));
  const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve(inventory));handlers.resources=()=>{started.resolve();return held.promise;};
  const tick=p.clock.fastForward(31000);await started.promise;
- if(mode==="changed no motion")await p.evaluate(()=>document.addEventListener("wheel",e=>e.preventDefault(),{once:true,passive:false}));
+ if(mode==="changed no motion")await p.evaluate(()=>document.addEventListener("wheel",e=>{e.preventDefault();window.receiptWheelCanceled=e.isTrusted&&e.defaultPrevented;},{once:true,passive:false}));
  if(mode==="changed key")await p.keyboard.press("ArrowDown");
  else{await p.mouse.move(150,150);await p.mouse.wheel(0,20);}
  if(mode!=="changed no motion")await p.waitForFunction(y=>scrollY>y,before.scroll);
  await p.waitForTimeout(200);
  const chosen=await projectReceiptGeometry(target);assert.ok(chosen.focus&&chosen.hit&&chosen.top>=0&&chosen.bottom<=chosen.height,JSON.stringify({before,chosen}));
- if(mode==="changed no motion")assert.equal(chosen.scroll,before.scroll);else assert.ok(chosen.scroll>before.scroll);
+ if(mode==="changed no motion"){assert.ok(await p.evaluate(()=>window.receiptWheelCanceled));assert.equal(chosen.scroll,before.scroll);}else assert.ok(chosen.scroll>before.scroll);
  if(mode==="newer focus")await outside.focus();
  await p.evaluate(()=>{window.receiptReveal=[];const reveal=Element.prototype.scrollIntoView,scroll=window.scrollBy;Element.prototype.scrollIntoView=function(...args){receiptReveal.push(["reveal",this.id||this.tagName]);return reveal.apply(this,args);};window.scrollBy=function(...args){receiptReveal.push(["scroll",...args]);return scroll.apply(this,args);};});
- if(mode.startsWith("same"))report.posts.unshift({...post,id:70,digest:"unrelated",text:"A separate historical post"});
- else post.digest="new-digest";
+ if(mode.startsWith("same"))report.channels.unshift({...post,id:70,destination:"A separate distribution receipt"});
+ else post.revision++;
  held.resolve(mode==="failure wheel"?{status:503,error:"Synthetic unavailable"}:inventory);await tick;await p.waitForFunction(el=>!el.isConnected,old);await p.waitForSelector("#resource-refresh:enabled");
  const expected=mode==="newer focus"||mode==="failure wheel"?outside:mode.startsWith("same")?target:heading;
  const after=await projectReceiptGeometry(expected),reveals=await p.evaluate(()=>window.receiptReveal);
@@ -31045,20 +30387,20 @@ for(const width of [320,1180])for(const mode of ["changed wheel","same wheel","c
  if(mode==="changed wheel"||mode==="changed key")assert.equal(after.scroll,chosen.scroll);
 });
 for(const width of [320,1180])for(const mode of ["next report","refocus same","focus different receipt"])test("Pass22 receipt native motion releases ownership for "+mode+" at "+width,async t=>{
- const {p,post,question,inventory,handlers,count,posts}=await projectReceiptFocusPage(t,width),target=p.locator('#project-receipts details[data-ref="Post #71"] > summary'),other=p.locator('#project-receipts details[data-ref="Question #16"] > summary'),heading=p.locator('#project-accounts > summary');
+ const {p,post,question,inventory,handlers,count,posts}=await projectReceiptFocusPage(t,width),target=p.locator('#project-receipts details[data-ref="Local feed · @Education · media #71"] > summary'),other=p.locator('#project-receipts details[data-ref="Mastodon · @Education · reply #16"] > summary'),heading=p.locator('#project-accounts > summary');
  const center=el=>el.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
  await center(target);await p.keyboard.press("Enter");const before=await projectReceiptGeometry(target),calls=count();assert.ok(before.focus&&before.hit&&before.top>=0&&before.bottom<=before.height);
  const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve(inventory));handlers.resources=()=>{started.resolve();return held.promise;};
  const tick=p.clock.fastForward(31000);await started.promise;await p.mouse.move(150,150);await p.mouse.wheel(0,20);await p.waitForFunction(y=>scrollY>y,before.scroll);await p.waitForTimeout(200);
  const moved=await projectReceiptGeometry(target);assert.ok(moved.focus&&moved.hit&&moved.top>=0&&moved.bottom<=moved.height);
  const old=await target.elementHandle();
- if(mode==="refocus same"){await p.locator('#resources > summary').focus();await center(target);post.digest="replacement";}
+ if(mode==="refocus same"){await p.locator('#resources > summary').focus();await center(target);post.revision++;}
  else if(mode==="focus different receipt"){await center(other);question.revision++;}
- else post.issue="Updated retained observation";
+ else post.destination="Updated retained observation";
  handlers.resources=()=>inventory;held.resolve(inventory);await tick;await p.waitForFunction(el=>!el.isConnected,old);await p.waitForSelector("#resource-refresh:enabled");
  if(mode==="next report"){
    const settled=await projectReceiptGeometry(target);assert.ok(settled.focus&&settled.hit&&settled.top>=0&&settled.bottom<=settled.height);assert.equal(settled.scroll,moved.scroll);
-   post.digest="replacement";const next=await target.elementHandle();await p.clock.fastForward(31000);await p.waitForFunction(el=>!el.isConnected,next);await p.waitForSelector("#resource-refresh:enabled");
+   post.revision++;const next=await target.elementHandle();await p.clock.fastForward(31000);await p.waitForFunction(el=>!el.isConnected,next);await p.waitForSelector("#resource-refresh:enabled");
  }
  const after=await projectReceiptGeometry(heading);assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=after.height,JSON.stringify(after));
  assert.equal(count(),calls+(mode==="next report"?2:1));assert.deepEqual(posts,[]);
@@ -36292,6 +35634,53 @@ for(const code of [400,409,403,401])test("Team Work · explicit turn retires a r
   assert.equal((await visible()).length,15);
 });
 
+for(const [scale,failure] of [[3,503],[2,"drop"]])
+test("Team masthead · sign out after rotation and "+failure,async t=>{
+  const {p,user,ready,handlers,posts}=await boardDesk(t,390);
+  user.email="tenant.records.operator@example.invalid";
+  await p.setViewportSize({width:501,height:300});
+  await p.emulateMedia({forcedColors:scale===2?"active":"none",reducedMotion:"reduce"});
+  await ready();
+  await p.evaluate(scale=>{
+    const sizes=[...document.querySelectorAll(".mast *")].map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes){
+      el.style.fontSize=size*scale+"px";
+      if(scale===2)el.style.fontFamily="monospace";
+    }
+  },scale);
+  const original=handlers.logout,start=Promise.withResolvers(),response=Promise.withResolvers();
+  const count=()=>posts.filter(row=>row.op==="logout").length,signOut=p.locator("#logout");
+  t.after(()=>response.resolve());
+  handlers.logout=async()=>{
+    start.resolve();await response.promise;
+    return failure==="drop"?"drop":{status:503,error:"Unavailable"};
+  };
+  await signOut.press("Enter");await start.promise;
+  assert.ok(await signOut.isHidden()&&await p.isHidden("#workspace"));
+  await p.setViewportSize({width:320,height:180});
+  response.resolve();
+  const warning=p.locator("#workspace-notice").filter({hasText:"Could not confirm sign-out"});
+  for(let attempt=1;attempt<=2;attempt++){
+    await warning.waitFor();await p.waitForSelector("#alert:focus");
+    assert.equal(count(),attempt);
+    assert.ok(await p.isHidden("#profile")&&await p.isHidden("#workspace")&&await p.isHidden("#nav"));
+    assert.ok(!(await p.innerText("body")).includes(user.email));
+    assert.equal(await signOut.getAttribute("aria-describedby"),"workspace-notice");
+    const fits=await warning.evaluate(el=>{
+      const range=new Range();range.selectNodeContents(el);
+      const text=range.getBoundingClientRect(),button=document.querySelector("#logout").getBoundingClientRect();
+      return text.height>0&&text.top>=0&&text.bottom<=button.top&&button.bottom<=innerHeight&&
+        button.height>=44&&document.documentElement.scrollWidth===innerWidth;
+    });
+    assert.ok(fits);await chatTargets(p,["#logout"]);
+    await p.keyboard.press("Tab");assert.ok(await signOut.evaluate(el=>el===document.activeElement));
+    if(attempt===2)handlers.logout=original;
+    await p.keyboard.press("Enter");
+  }
+  await p.waitForURL("**/signin.html");
+  assert.equal(count(),3);
+});
+
 for(const [width,height,scale] of [[320,180,3],[320,640,3],[320,340,2],[375,680,3],[480,270,3]]){
  test("Team masthead · the last letter of Syscoin opens Home at "+width+"×"+height+", "+scale+"×",async t=>{
   const {p,ready,posts}=await boardDesk(t,width);
@@ -39801,6 +39190,88 @@ test("Profile actions · wait for the channel after "+mode,async t=>{
   }
 });
 
+for(const [mode,action,receipt] of [
+  ["agreement","conclude_group","Your agreement was recorded."],["conclusion","conclude_group","Concluded."],
+  ["archive","archive_group","Archived. Restore it anytime."],["restore","restore_group","Back in Channels."],
+])test("Profile actions · a stale successful read after "+mode,async t=>{
+  const {p,enter,handlers,posts,config,state:{group}}=await channelFixture(t,320);
+  const archive=mode==="archive",restore=mode==="restore",vote=action==="conclude_group";
+  const before={archived:restore,restore_required:restore,can_agree:true,agreed:mode==="conclusion"?2:0,total:3,checkpoint:"shown"};
+  const saved={...before,archived:archive,restore_required:archive,can_agree:!vote,agreed:before.agreed+Number(vote),
+    concluded:mode==="conclusion",checkpoint:"saved"};
+  group.status=before;
+  await pauseBeforeOpen(p,2);await enter();
+  const profile=p.locator("#group-status");
+  if(!await profile.isVisible())await p.locator("#profile-toggle").press("Enter");
+  const original=profile.locator('[data-channel-action="'+action+'"]');
+  const check=profile.getByRole("button",{name:"Check latest channel messages"});
+  p.on("dialog",dialog=>dialog.accept());
+  const read=handlers.conversation,started=Promise.withResolvers(),held=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  handlers.group=body=>{
+    assert.equal(body.action,action);group.status=saved;
+    return {group_id:4,version:config.version,archived:saved.archived,concluded:saved.concluded};
+  };
+  let reads=0;
+  handlers.conversation=async(...args)=>{
+    const page=structuredClone(read(...args));
+    if(posts.length&&!args[3].has("root")&&++reads===1){
+      started.resolve();await held.promise;page.group.status=before;
+    }
+    return page;
+  };
+  await original.press("Enter");await started.promise;
+  assert.equal(await p.innerText("#receipt"),receipt);
+  held.resolve();await check.waitFor();
+  assert.ok(await check.isEnabled());assert.ok(await original.isDisabled());
+  assert.equal(await p.innerText("#receipt"),receipt);
+  assert.match(await profile.innerText(),/Awaiting update/);
+  await check.press("Enter");await check.waitFor({state:"hidden"});
+  assert.equal(await p.innerText("#receipt"),receipt);
+  assert.equal(reads,2);assert.deepEqual(posts.map(row=>row.body.action),[action]);
+  group.status={...before,checkpoint:"newer"};
+  await p.clock.fastForward(8100);
+  await original.waitFor();
+  assert.equal(await p.innerText("#receipt"),"");
+  assert.equal(posts.length,1);
+});
+
+for(const recovery of ["automatic","keyboard","tap"])
+test("Profile actions · lost agreement and failed read, "+recovery,async t=>{
+  const {p,enter,handlers,posts,state:{group}}=await channelFixture(t,390);
+  group.status={archived:true,restore_required:true,can_agree:true,checkpoint:"shown"};
+  await pauseBeforeOpen(p,2);await enter();
+  const profile=p.locator("#group-status");
+  if(!await profile.isVisible())await p.locator("#profile-toggle").press("Enter");
+  const vote=profile.getByRole("button",{name:"Agree to conclude"});
+  const check=profile.getByRole("button",{name:"Check latest channel messages"});
+  const restore=profile.getByRole("button",{name:"Restore channel"});
+  const read=handlers.conversation;
+  let reads=0;
+  handlers.group=()=>{
+    group.status={...group.status,checkpoint:"voted",can_agree:false,agreed:1,total:3};
+    return "drop";
+  };
+  handlers.conversation=(...args)=>posts.length&&!args[3].has("root")&&++reads===1?
+    {status:503,error:"Unavailable"}:read(...args);
+  await vote.focus();
+  const mark=await vote.boundingBox();
+  const tap=box=>p.touchscreen.tap(box.x+box.width/2,box.y+box.height/2);
+  await tap(mark);await check.waitFor();
+  assert.ok(await vote.isDisabled());
+  const last=recovery==="tap"?await check.boundingBox():mark;
+  if(recovery==="automatic")await p.clock.fastForward(8100);
+  else if(recovery==="tap")await tap(last);
+  else await check.press("Enter");
+  await vote.waitFor({state:"hidden"});await check.waitFor({state:"hidden"});
+  assert.ok(await restore.isEnabled());
+  const next=await restore.boundingBox();
+  await tap(last);
+  assert.ok(next.x+next.width+24<=last.x||last.x+last.width+24<=next.x);
+  assert.deepEqual(posts.map(row=>row.body.action),["conclude_group"]);
+  assert.match(await profile.innerText(),/1 of 3 agreed/);
+});
+
 for(const archived of [false,true])for(const tall of [true,false])
 test("Profile actions · repeated agreement tap in "+(archived?"an archived":"an open")+" channel, tall "+tall,async t=>{
   const {p,enter,handlers,posts,config,state:{group}}=await channelFixture(t,390);
@@ -39826,7 +39297,42 @@ test("Profile actions · repeated agreement tap in "+(archived?"an archived":"an
   assert.deepEqual(posts.map(row=>row.body.action),["conclude_group"]);
 });
 
-for(const mode of ["tap","keyboard","reading","editing"])
+for(const [failure,height] of [[404,180],[409,205]])
+test("Channel history · repeated taps on a pending read after "+failure,async t=>{
+  const {p,input,submit,notice,posts,handlers}=await archivedThread(t,320,false);
+  const draft="Confirm the dates before replying.";
+  await p.setViewportSize({width:320,height});
+  await input.fill(draft);
+  const read=handlers.conversation,start=Promise.withResolvers(),release=Promise.withResolvers();
+  let reads=0;
+  t.after(()=>release.resolve());
+  handlers.conversation=async(...args)=>{
+    if(!args[3].has("root")){
+      if(++reads===1)return {status:failure,error:"Unavailable"};
+      start.resolve();await release.promise;
+    }
+    return read(...args);
+  };
+  await p.clock.fastForward(8100);
+  const check=notice.getByRole("button",{name:"Check latest channel messages"});
+  await check.waitFor();await input.focus();await p.keyboard.press("Tab");
+  await p.clock.runFor(120);
+  const box=await check.boundingBox(),tap=()=>p.touchscreen.tap(box.x+box.width-19,box.y+box.height/2);
+  await chatTargets(p,[".discussion-status .channel-check"]);
+  await tap();await start.promise;
+  assert.ok(await check.isDisabled());
+  await tap();release.resolve();
+  await notice.filter({hasText:"Channel open."}).waitFor();await p.clock.runFor(120);
+  assert.ok(await submit.isEnabled());
+  const after=await submit.boundingBox();
+  await tap();await p.clock.runFor(120);
+  assert.ok(after.y+after.height+24<=box.y,JSON.stringify({box,after}));
+  assert.equal(reads,2);
+  assert.equal(await input.inputValue(),draft);
+  assert.deepEqual(posts,[]);
+});
+
+for(const mode of ["tap","keyboard","reading","editing","return to result","return to Restore","slight scroll"])
 test("Archived thread · a check after reopening follows the visible result · "+mode,async t=>{
   const {p,handlers,posts,input,submit,notice,set,restore}=await archivedThread(t,320,false);
   await p.setViewportSize({width:320,height:180});
@@ -39843,18 +39349,37 @@ test("Archived thread · a check after reopening follows the visible result · "
   await p.clock.fastForward(8100);
   const check=notice.getByRole("button",{name:"Check latest channel messages"});
   await check.waitFor();await check.focus();await p.clock.runFor(120);
-  if(mode==="keyboard")await p.keyboard.press("Enter");else await check.tap();
+  if(mode==="keyboard"||mode.startsWith("return")||mode==="slight scroll")await p.keyboard.press("Enter");else await check.tap();
   await notice.filter({hasText:"Channel open."}).waitFor();await p.clock.runFor(120);
+  await chatTargets(p,[".discussion-status:focus"]);
   const side=p.locator("#chat-side");
+  const scroll=async back=>{
+    const before=await side.evaluate(el=>el.scrollTop);
+    assert.ok(before>3);
+    const box=await notice.boundingBox();
+    await p.mouse.move(box.x+8,box.y+box.height/2);
+    await p.mouse.wheel(0,back?-before:-3);
+    await p.waitForFunction(y=>document.querySelector("#chat-side").scrollTop<y,before);
+    const top=await side.evaluate(el=>el.scrollTop);
+    if(back){
+      await p.mouse.wheel(0,before-top);
+      await p.waitForFunction(()=>{const el=document.querySelector("#chat-side");return el.scrollHeight-el.clientHeight-el.scrollTop<1;});
+      await chatTargets(p,[".discussion-status:focus"]);
+    }
+    return top;
+  };
+  const chosen=mode==="slight scroll"?await scroll(false):0;
+  if(mode==="return to result")await scroll(true);
   if(mode==="reading")await side.evaluate(el=>el.scrollTop=0);
   if(mode==="editing")await input.focus();
   set(true);await pollOpenThread(p);await restore.waitFor();
-  const following=mode==="tap"||mode==="keyboard";
+  const following=mode==="tap"||mode==="keyboard"||mode.startsWith("return");
   if(following)await chatTargets(p,[".discussion-status .discussion-restore"]);
+  if(mode==="return to Restore")await scroll(true);
   split=true;await pollOpenThread(p);await check.waitFor();await p.clock.runFor(120);
   if(following)await chatTargets(p,[".discussion-status .channel-check"]);
   else if(mode==="editing")assert.ok(await input.evaluate(el=>el===document.activeElement));
-  else assert.equal(await side.evaluate(el=>el.scrollTop),0);
+  else assert.equal(await side.evaluate(el=>el.scrollTop),chosen);
   assert.ok(await submit.isDisabled());assert.equal(await input.inputValue(),reply);
   assert.deepEqual(posts,[]);
 });
@@ -40701,7 +40226,7 @@ test("Profile archive · passive update respects "+(reading?"a scrolled member l
     [el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),["Keep this draft",2,7,"backward"]);
 });
 
-for(const changed of [false,true])for(const motion of ["stationary","partly scrolled","slightly scrolled"])
+for(const changed of [false,true])for(const motion of ["stationary","partly scrolled","slightly scrolled","returned"])
 test("Profile archive · Check latest with "+(changed?"new":"same")+" checkpoint and "+motion+" reader",async t=>{
   const {p,enter,state,posts,handlers}=await channelFixture(t,320);
   state.group.status={archived:true,restore_required:true,checkpoint:"shown"};
@@ -40725,6 +40250,10 @@ test("Profile archive · Check latest with "+(changed?"new":"same")+" checkpoint
     await p.mouse.move(r.x+r.width/2,r.y+r.height/2);
     await p.mouse.wheel(0,motion==="slightly scrolled"?-3:-Math.round(r.height/2));
     await p.waitForFunction(y=>document.querySelector("#description").getBoundingClientRect().top>y,before);
+    if(motion==="returned"){
+      await p.mouse.wheel(0,await p.locator("#person-more").evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop));
+      await p.waitForFunction(()=>{const el=document.querySelector("#person-more");return el.scrollHeight-el.clientHeight-el.scrollTop<1;});
+    }
   }
   assert.ok(await check.evaluate(async(el,full)=>{
     const pos=(await import("/ui.js")).elementPlacement(el);
@@ -40737,7 +40266,7 @@ test("Profile archive · Check latest with "+(changed?"new":"same")+" checkpoint
   for(const person of state.group.people)person.name+=" · Community Advisory Board";
   held.resolve();await check.waitFor({state:"hidden"});
   const next=profile.getByRole("button",{name:"Restore channel",exact:true});
-  if(motion==="stationary")assert.ok(await next.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  if(motion==="stationary"||motion==="returned")assert.ok(await next.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
   else assert.equal(await position(),top);
   assert.ok(await p.isVisible("#chat-side:focus"));
   await p.keyboard.press("Enter");assert.equal(reads,2);

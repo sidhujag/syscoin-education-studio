@@ -58,7 +58,8 @@ class Publishing(TestCase):
         pg = Writer()
         updates.publish(pg, "workspace-private", "work",
                         {"person-abc":"chat", "owner":"work", "person-xyz":"chat"})
-        (sql,(topic, targets)), = pg.calls
+        (sql,(topic, payloads)), = pg.calls
+        targets=[token for payload in payloads for token in updates.hint_tokens(payload)]
         self.assertIn("pg_notify", sql)
         self.assertRegex(topic, r"^studio_[0-9a-f]{32}$")
         self.assertEqual(len(set(targets)), 4)
@@ -68,6 +69,20 @@ class Publishing(TestCase):
         for other in (change("chat")[0], change("work",namespace="second")[0]):
             self.assertNotIn(other.payload, targets)
         self.assertNotEqual(topic, change("work",namespace="second")[0].channel)
+
+    def test_large_public_recipient_set_is_bounded_and_exact(self):
+        members={f"member-{i}":("work","chat","all")[i%3] for i in range(1000)}
+        hints=change("work",members)
+        expected={updates._target("workspace-private",actor,area) for actor,area in members.items()}
+        expected.add(updates._target("workspace-private",None,"work"))
+        tokens=[token for hint in hints for token in updates.hint_tokens(hint.payload)]
+        self.assertEqual(len(hints),9)
+        self.assertEqual(len(tokens),len(expected))
+        self.assertEqual(set(tokens),expected)
+        self.assertTrue(all(len(h.payload.encode("ascii"))<4000 for h in hints))
+        valid=updates._target("workspace-private","member","chat")
+        for malformed in (valid+"\n", valid+"\nnot-a-target", "\n".join([valid]*121), "x"*4000):
+            self.assertEqual(updates.hint_tokens(malformed),())
 
     def test_empty_changes_and_malformed_targets_are_quiet(self):
         pg = Writer()
@@ -196,6 +211,24 @@ class Listening(IsolatedAsyncioTestCase):
         with self.assertRaises(ConnectionError):
             await get(second)
 
+    async def test_batched_public_hints_only_wake_exact_subscribers(self):
+        members={f"member-{i}":"chat" for i in range(1000)}
+        members["member-999"]="work"
+        async with (updates.listen(self.service,None) as owner,
+                    updates.listen(self.service,"member-0") as first,
+                    updates.listen(self.service,"member-999") as last,
+                    updates.listen(self.service,"not-in-audience") as absent):
+            await self.db.send(*change("all",members))
+            self.assertEqual(await get(owner),"all")
+            self.assertEqual(await get(first),"chat")
+            self.assertEqual(await get(last),"work")
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(absent.get(),.02)
+            token=updates._target("workspace-private","not-in-audience","chat")
+            await self.db.send(SimpleNamespace(channel=self.db.channel,payload=token+"\ninvalid"))
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(absent.get(),.02)
+
     async def test_readiness_wait_and_independent_event_loops(self):
         self.db.block.clear()
         started = Event()
@@ -280,6 +313,36 @@ class Listening(IsolatedAsyncioTestCase):
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires the disposable loopback PostgreSQL fixture.")
 class Postgres(IsolatedAsyncioTestCase):
+    async def test_actual_batched_notifications_commit_exact_recipient_tokens(self):
+        from psycopg import sql
+        from tests.pg_fixture import pg_pool
+        namespace=uuid4().hex
+        members={f"member-{i}":("work","chat","all")[i%3] for i in range(1000)}
+        expected={updates._target(namespace,actor,area) for actor,area in members.items()}
+        expected.add(updates._target(namespace,None,"work"))
+        with pg_pool(shared=True) as first,pg_pool(shared=True) as second,first.listener() as raw:
+            raw.execute(sql.SQL("LISTEN {}").format(sql.Identifier(updates._topic(namespace))))
+            async with (updates.listen(service(second,namespace),"member-0") as early,
+                        updates.listen(service(second,namespace),"member-999") as late,
+                        updates.listen(service(second,namespace),"absent") as absent):
+                with self.assertRaises(RuntimeError),first.connection() as pg:
+                    updates.publish(pg,namespace,"work",members)
+                    raise RuntimeError("abort")
+                self.assertEqual(list(raw.notifies(timeout=.05)),[])
+                with first.connection() as pg:
+                    updates.publish(pg,namespace,"work",members)
+                    self.assertEqual(list(raw.notifies(timeout=.05)),[])
+                messages=list(raw.notifies(timeout=1,stop_after=9))
+                self.assertEqual(len(messages),9)
+                self.assertEqual(list(raw.notifies(timeout=.05)),[])
+                tokens=[token for hint in messages for token in updates.hint_tokens(hint.payload)]
+                self.assertEqual(len(tokens),len(expected))
+                self.assertEqual(set(tokens),expected)
+                self.assertEqual(await get(early),"work")
+                self.assertEqual(await get(late),"work")
+                with self.assertRaises(TimeoutError):
+                    await asyncio.wait_for(absent.get(),.05)
+
     async def test_two_instances_commit_only_and_failed_notify_rollback(self):
         from tests.pg_fixture import pg_pool
         namespace = uuid4().hex

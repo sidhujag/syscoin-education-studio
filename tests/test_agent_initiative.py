@@ -28,7 +28,7 @@ class Initiative(TestCase):
             self.enterContext(patch(call, side_effect=AssertionError("Stay offline.")))
         self.local = self.enterContext(patch.object(agent_models, "HTTPConnection")).return_value
         self.remote = self.enterContext(patch.object(client_provider, "HTTPSConnection")).return_value
-        self.w = self.enterContext(peer_workspace(postgres=False))
+        self.w = self.enterContext(peer_workspace())
         self.a, self.b = [Client(x, self.w.transport) for x in self.w.agents]
 
     def grant(self, index=0, *, paid=False):

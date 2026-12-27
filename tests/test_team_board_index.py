@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from scripts import bench_team_board as bench
 from studio import org_store
+from tests.borrowed_fixture import setup_fixture
 from tests.native_pg_fixture import native_workspace, reopen_workspace
 from tests.native_pg_metrics import index_exists
 
@@ -105,9 +106,7 @@ def _fixture(team, members=100):
 
 class BoardIndexes(TestCase):
     def setUp(self):
-        self.team = team = bench.Placement()
-        self.addCleanup(team.doCleanups)
-        team.setUp()
+        self.team = setup_fixture(self, bench.Placement())
 
     def test_physical_work_tracks_current_branches_and_completion_day(self):
         team = self.team

@@ -4,6 +4,7 @@ from unittest import TestCase
 
 from studio import agent_arrival_mail, cloud_voice, org_direction, org_pods
 from studio import org_role_briefs as briefs, org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_initiative as workers, test_agent_mail_context as conversation
 from tests import historical_workspace_fixture as hosted
 
@@ -119,9 +120,7 @@ class Assignments(TestCase):
 
 class Independent(TestCase):
     def mail(self):
-        case = conversation.Context()
-        self.addCleanup(case.doCleanups)
-        case.setUp()
+        case = setup_fixture(self,conversation.Context())
         return case
 
     def test_passage_reader_receives_only_quotable_evidence(self):

@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival, app_mcp, app_semantics, cloud, cloud_apps, cloud_assembly, cloud_briefing
 from studio import cloud_identity, cloud_people, cloud_view, org_apps, org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_org_people_chat
 
 
@@ -26,9 +27,7 @@ def reviewed_preference(api, target, token="owner", **changes):
 
 class Apps(TestCase):
     def setUp(self):
-        self.room = room = test_org_people_chat.HumanChat()
-        self.addCleanup(room.doCleanups)
-        room.setUp()
+        self.room = room = setup_fixture(self,test_org_people_chat.HumanChat())
         self.p, self.service, self.agent = room.p, room.p.service, room.t.a
         # Write test messages after the fixture's placement, even on earlier wall clocks.
         for module in (cloud_apps, cloud_people, cloud_briefing, cloud_view):

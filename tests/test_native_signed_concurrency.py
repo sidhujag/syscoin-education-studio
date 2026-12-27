@@ -216,6 +216,192 @@ class ConcurrentSigned(TestCase):
                   if v.get("text") in (one_text,two_text)]
         self.assertCountEqual(observed,[a["event_id"],b["event_id"]])
 
+    def test_physical_actor_keys_acquire_in_numeric_order_in_one_query(self):
+        from studio import pg_org
+        from time import monotonic,sleep
+        # Pass the two keys in reverse physical order. The first blocked
+        # acquisition must not yet hold the higher key, regardless of input
+        # order or the planner's DISTINCT strategy.
+        with self.p.path.pool.connection() as pg:
+            keys=pg.execute("""SELECT actor,hashtextextended(
+                 json_build_array(current_schema(),'studio-event-actor',actor)::text,0)
+                 FROM unnest(%s::text[]) AS people(actor) ORDER BY 2""",
+                 ([self.f.ids["Ada"],self.f.ids["Bob"]],)).fetchall()
+        (left,low),(right,high)=keys
+        self.assertLess(low,high)
+        entered,attempted,release=Event(),Event(),Event()
+        pids=[]
+        calls=[]
+        def hold():
+            with self.p.path.pool.connection() as pg:
+                pg.execute("SELECT pg_advisory_xact_lock(%s::bigint)",(low,))
+                entered.set()
+                self.assertTrue(release.wait(10))
+        def lock():
+            with self.p.path.pool.connection() as pg:
+                pids.append(pg.info.backend_pid)
+                attempted.set()
+                from types import SimpleNamespace
+                def execute(statement,params=()):
+                    calls.append(statement)
+                    return pg.execute(statement,params)
+                pg_org.event_audience(SimpleNamespace(execute=execute),right,left,right)
+                return pg.execute("""SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid()
+                    AND locktype='advisory' AND objsubid=1 AND granted""").fetchone()[0]
+        with ThreadPoolExecutor(2) as work:
+            first=work.submit(hold)
+            try:
+                self.assertTrue(entered.wait(5))
+                second=work.submit(lock)
+                self.assertTrue(attempted.wait(5))
+                deadline=monotonic()+5
+                while monotonic()<deadline:
+                    with self.p.path.pool.connection() as pg:
+                        waiting=pg.execute("""SELECT 1 FROM pg_locks WHERE pid=%s AND locktype='advisory'
+                            AND objsubid=1 AND NOT granted""",(pids[0],)).fetchone()
+                        if waiting:
+                            self.assertTrue(pg.execute("SELECT pg_try_advisory_xact_lock(%s::bigint)",(high,)).fetchone()[0])
+                            break
+                    self.assertFalse(second.done())
+                    sleep(.01)
+                else:self.fail("No actual blocked lower physical key")
+            finally:release.set()
+            first.result(timeout=10)
+            self.assertEqual(second.result(timeout=10),2)
+            self.assertEqual(len(calls),2)
+
+    def test_disjoint_direct_pairs_can_commit_and_replay_after_late_lower_id(self):
+        f=self.f
+        floors={}
+        for client in (f.bob,f.dan):
+            for page in client.event_pages():
+                floors[client]=client.acknowledge_events(page["cursor"])
+        low_body="Held lower direct pair."
+        high_body="Committed disjoint higher pair."
+        with self.hold_event(low_body) as (entered,release), ThreadPoolExecutor(4) as work:
+            first=work.submit(f.ada.post,f.ids["Bob"],low_body,operation="lower-direct")
+            try:
+                self.assertTrue(entered.wait(5))
+                high=work.submit(f.cam.post,f.ids["Dan"],high_body,operation="upper-direct").result(timeout=5)["result"]["event"]
+                page=work.submit(f.dan.events,after=floors[f.dan]).result(timeout=5)
+                self.assertIn(high,[row["id"] for row in page["events"]])
+                self.assertEqual(f.dan.acknowledge_events(page["cursor"]),high)
+                self.assertFalse(first.done())
+                # Bob's participant frontier must wait for his uncommitted
+                # lower event, even though Dan has already advanced.
+                started=Event()
+                def read():
+                    started.set()
+                    return f.bob.events(after=floors[f.bob])
+                pending=work.submit(read)
+                self.assertTrue(started.wait(5))
+                from concurrent.futures import TimeoutError
+                with self.assertRaises(TimeoutError):
+                    pending.result(timeout=.5)
+            finally:
+                release.set()
+            low=first.result(timeout=10)["result"]["event"]
+            lower=pending.result(timeout=10)
+        self.assertLess(low,high)
+        self.assertIn(low,[row["id"] for row in lower["events"]])
+        self.assertNotIn(high,[row["id"] for row in lower["events"]])
+        self.assertEqual(f.bob.acknowledge_events(lower["cursor"]),low)
+        self.assertFalse(f.dan.events()["events"])
+        self.assertFalse(f.bob.events()["events"])
+
+    def test_direct_pairs_sharing_recipient_serialize_before_event_identity(self):
+        f=self.f
+        for page in f.bob.event_pages():
+            floor=f.bob.acknowledge_events(page["cursor"])
+        low_body="Held incoming direct pair."
+        high_body="Other incoming direct pair."
+        from studio import pg_org
+        original=pg_org.event_audience
+        attempted=Event()
+        pids=[]
+        def observe(pg,*actors,**options):
+            if set(actors)=={f.ids["Cam"],f.ids["Bob"]} and not options.get("shared"):
+                pids.append(pg.info.backend_pid)
+                attempted.set()
+            return original(pg,*actors,**options)
+        with self.hold_event(low_body) as (entered,release),patch.object(pg_org,"event_audience",observe),ThreadPoolExecutor(2) as work:
+            first=work.submit(f.ada.post,f.ids["Bob"],low_body,operation="common-first")
+            try:
+                self.assertTrue(entered.wait(5))
+                second=work.submit(f.cam.post,f.ids["Bob"],high_body,operation="common-second")
+                self.assertTrue(attempted.wait(5))
+                from time import monotonic,sleep
+                deadline=monotonic()+5
+                while monotonic()<deadline:
+                    with self.p.path.pool.connection() as pg:
+                        blocked=pg.execute("""SELECT 1 FROM pg_locks WHERE pid=%s
+                            AND locktype='advisory' AND objsubid=1 AND NOT granted""",(pids[0],)).fetchone()
+                    if blocked:break
+                    self.assertFalse(second.done())
+                    sleep(.01)
+                else:self.fail("No actual shared-recipient actor advisory wait")
+                self.assertFalse(second.done())
+            finally:release.set()
+            low=first.result(timeout=10)["result"]["event"]
+            high=second.result(timeout=10)["result"]["event"]
+        self.assertLess(low,high)
+        page=f.bob.events(after=floor)
+        self.assertEqual([row["id"] for row in page["events"] if row["id"] in (low,high)],[low,high])
+        self.assertEqual(f.bob.acknowledge_events(page["cursor"]),high)
+
+    def test_worker_push_waits_for_current_direct_post_but_not_disjoint_pair(self):
+        from types import SimpleNamespace
+        from studio import cloud_worker_stream as server, org_arrivals, pg_org
+        f,p=self.f,self.p
+        for client in (f.bob,f.dan):
+            client.events(after=0)
+        def proof(name):
+            with p.path.org_database() as db:
+                actor=db.execute("SELECT * FROM org_arrivals WHERE member=%s",(f.ids[name],)).fetchone()
+                return dict(workspace=wire._public(org_arrivals._signer(db)),
+                            capabilities=["inbox"],proof="synthetic-authenticated-link",
+                            **{k:actor[k] for k in server._PLACEMENT})
+        bob,dan=proof("Bob"),proof("Dan")
+        low_body="Lower recipient current mailbox."
+        high_body="Other recipient current mailbox."
+        original=pg_org.event_audience
+        attempted=Event()
+        pids=[]
+        def observe(pg,*actors,**options):
+            if actors==(f.ids["Bob"],) and options.get("shared"):
+                pids.append(pg.info.backend_pid)
+                attempted.set()
+            return original(pg,*actors,**options)
+        def push(link):
+            return server._changed(p.service,link,"chat",1)
+        with self.hold_event(low_body) as (entered,release),patch.object(pg_org,"event_audience",observe),patch.object(
+                server,"time",SimpleNamespace(time=lambda:p.now)),ThreadPoolExecutor(4) as work:
+            first=work.submit(f.ada.post,f.ids["Bob"],low_body,operation="low-worker")
+            try:
+                self.assertTrue(entered.wait(5))
+                high=work.submit(f.cam.post,f.ids["Dan"],high_body,operation="high-worker").result(timeout=5)["result"]["event"]
+                frame=work.submit(push,dan).result(timeout=5)
+                self.assertIn(high,[row["id"] for row in frame["inbox"]["poll"]["messages"]])
+                pending=work.submit(push,bob)
+                self.assertTrue(attempted.wait(5))
+                from time import monotonic,sleep
+                deadline=monotonic()+5
+                while monotonic()<deadline:
+                    with p.path.pool.connection() as pg:
+                        blocked=pg.execute("""SELECT 1 FROM pg_locks WHERE pid=%s
+                            AND locktype='advisory' AND objsubid=1 AND NOT granted""",(pids[0],)).fetchone()
+                    if blocked:break
+                    self.assertFalse(pending.done())
+                    sleep(.01)
+                else:self.fail("Worker current mailbox did not wait on its actor frontier")
+            finally:release.set()
+            low=first.result(timeout=10)["result"]["event"]
+            frame=pending.result(timeout=10)
+        self.assertLess(low,high)
+        messages=frame["inbox"]["poll"]["messages"]
+        self.assertIn(low,[row["id"] for row in messages])
+        self.assertNotIn(high,[row["id"] for row in messages])
+
     def test_same_applicant_serial_and_first_receipt_are_atomic(self):
         f,p=self.f,self.p
         room=f.create()

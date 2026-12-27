@@ -119,7 +119,7 @@ def _requester(db, now, offer, job, *, requesters=None):
     if requesters is not None and actor in requesters:
         scope=requesters[actor]
     else:
-        scope=uses._scope(db,now,actor)
+        scope=uses._scope(db,now,actor,actor_only=requesters is not None)
         if requesters is not None:
             requesters[actor]=scope
     binding=_binding(db,scope)
@@ -131,7 +131,8 @@ def _requester(db, now, offer, job, *, requesters=None):
     if (not row or _grant(offer,row,binding)!=job["permission"]
             or job["state"]!="queued" and row["result_digest"]!=job["outcome"]):
         raise store.Conflict(_CHANGED)
-    return row,scope.grant
+    # Queue-local scopes check a seat and receipt, never issue a board grant.
+    return row,scope.grant if requesters is None else None
 
 
 def _pending(db, now, offer, job, *, requesters=None):
@@ -141,25 +142,47 @@ def _pending(db, now, offer, job, *, requesters=None):
     return row,grant,job["method"],json.loads(job["arguments"]),job["operation"]
 
 
-def _jobs(scope, offer):
-    db,now=scope.db,scope.now
-    if not db.execute("SELECT 1 FROM org_peer_host_jobs WHERE host=%s AND state='queued' LIMIT 1",
-                      (offer["host"],)).fetchone():
+def _queue_targets(db, provider, host):
+    # Only project audience members and their reporting paths for a queue.
+    # This selects candidates, never authorizes a grant or a receipt.
+    if not seats.active(db) or not seats.installed(db,"org_peer_hosts") or not db.execute(
+            "SELECT 1 FROM org_peer_host_jobs WHERE host=%s AND state='queued' LIMIT 1",
+            (host,)).fetchone():
+        return ()
+    # Match possible placements once, independently of unrelated members.
+    # Any newer arrival supersedes the match, regardless of state or key.
+    # _jobs still checks exact identity, current assembly, grants and receipts.
+    return [r[0] for r in db.execute("""WITH candidates AS MATERIALIZED (
+            SELECT member,id FROM org_arrivals
+            WHERE state='placed' AND sponsor='' AND public_key!='' AND public_key=ANY(ARRAY(
+                SELECT jsonb_array_elements_text(h.audience::jsonb) FROM org_peer_hosts h
+                WHERE h.provider=%s AND h.host=%s)))
+        SELECT m.id FROM candidates a JOIN org_members m ON m.id=a.member AND m.active=1
+        WHERE NOT EXISTS (SELECT 1 FROM org_arrivals newer
+            WHERE newer.member=a.member AND newer.id>a.id)""",(provider,host))]
+
+
+def _jobs(scope, offer, targets):
+    if not targets:
         return
+    db,now=scope.db,scope.now
     # An obsolete requester permission can never become current again.
     # Seek only today's eligible actor/grant pairs using the admission index,
     # retaining all old receipts and the final exact per-job authority check.
     candidates=[]
     audience=set(json.loads(offer["audience"]))
-    for actor,row in org_coord_events.current_placements(db,scope._members).items():
+    for actor,row in org_coord_events.current_placements(db,targets).items():
         if row["public_key"] not in audience:
             continue
         if grant := _grant(offer,row,uses._token(db,scope,"services",actor=actor),audience=audience):
             candidates.append([actor,grant])
     requesters={}  # Same actor and transaction only; recheck each job receipt below.
+    # Keep seeks keyed by each current pair. Flattening this join can walk
+    # every retired grant for the host. Keep FIFO across all eligible rows.
     for job in db.execute("""SELECT j.* FROM unnest(%s::text[],%s::text[]) p(actor,permission)
-        JOIN org_peer_host_jobs j ON j.actor=p.actor AND j.permission=p.permission
-        WHERE j.host=%s AND j.state='queued' ORDER BY j.id""",
+        CROSS JOIN LATERAL (SELECT * FROM org_peer_host_jobs
+            WHERE actor=p.actor AND permission=p.permission AND host=%s AND state='queued' OFFSET 0) j
+        ORDER BY j.id""",
         ([a for a,_ in candidates],[g for _,g in candidates],offer["host"])):
         try:
             requester,_,method,arguments,operation=_pending(db,now,offer,job,requesters=requesters)
@@ -305,7 +328,11 @@ def exchange(db, now, row, data, signed):
     _check(data)
     if "id" in data:
         store.integer(data["id"],1,2**53-1,"request")
-    scope=None if action in ("host_finish","host_check") else uses._scope(db,now,row["member"])
+    if action in ("host_idle","host_pull"):
+        targets=_queue_targets(db,row["id"],data["host"])
+        scope=uses._scope(db,now,row["member"],targets=targets)
+    else:
+        scope=None if action in ("host_finish","host_check") else uses._scope(db,now,row["member"])
     lookup=_authorized if action in ("host_finish","host_request","host_result") else _live
     offer=lookup(db,now,data["host"],scope=scope) if "host" in data else None
     if action=="host_finish":
@@ -326,14 +353,14 @@ def exchange(db, now, row, data, signed):
         # ordered refresh to fence it. Never deliver a job on a repeatable read.
         idle = (signed["serial"] == row["serial"] and offer is not None
                 and offer["provider"] == row["id"] and offer["expires"] > now + 90
-                and next(_jobs(scope, offer), None) is None)
+                and next(_jobs(scope, offer, targets), None) is None)
         return dict(idle=idle)
     if action=="hosts":
         return uses.inventory_page(list(offers(scope,row,binding)),binding,"peer-hosts",data,"hosts")
     if action=="host_pull":
         if not offer or offer["provider"]!=row["id"]:
             raise store.Conflict(_CHANGED)
-        return dict(jobs=list(islice(_jobs(scope, offer),_PULL)))
+        return dict(jobs=list(islice(_jobs(scope, offer, targets),_PULL)))
     if not data["grant"] or _grant(offer,row,binding)!=data["grant"]:
         raise store.Conflict(_CHANGED)
     return _request(db,now,row,scope,data,signed,offer)

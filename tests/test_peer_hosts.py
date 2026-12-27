@@ -1,11 +1,12 @@
 """An independent provider and requester on the ordinary signed resource channel, offline."""
 import os
 from unittest import TestCase, skipUnless
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from studio import agent_arrival, org_peer_access, org_peer_hosts, org_peer_resources, org_store
 from studio.agent import Agent
 from studio.agent_resources import Client
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_resources as fixture
 from tests.native_pg_metrics import measure_reads,index_exists,trace_statements
 
@@ -13,6 +14,15 @@ from tests.native_pg_metrics import measure_reads,index_exists,trace_statements
 PG_URL = os.getenv("STUDIO_TEST_PG_URL")
 METHODS = [dict(name="review",description="Read a build summary"),
            dict(name="package-check",description="Check the packaged result")]
+
+
+class QueueTargetGate(TestCase):
+    def test_inactive_assembly_never_projects_host_queue_audience(self):
+        db=Mock()
+        with patch.object(org_peer_access,"active",return_value=False) as active:
+            self.assertEqual(org_peer_hosts._queue_targets(db,1,"a"*64),())
+        active.assert_called_once_with(db)
+        db.execute.assert_not_called()
 
 
 class Host(TestCase):
@@ -50,6 +60,48 @@ class Host(TestCase):
         self.offer(audience=[])
         self.assertEqual([h["host"] for h in self.listed(self.manager)], [second["host"]])
         self.assertFalse(self.call(self.manager, "host_pull", host=second["host"])["jobs"])
+
+    def test_queue_candidates_ignore_retired_keys_and_superseded_placements(self):
+        key=agent_arrival.public_key(self.manager.agent)
+        offer=self.offer(audience=[key])
+        host,=self.listed(self.manager)
+        admitted=self.request(self.manager,host)
+        with self.f.db(True) as db:
+            provider=db.execute("SELECT provider FROM org_peer_hosts WHERE host=%s",(offer["host"],)).fetchone()[0]
+            self.assertTrue(index_exists(db,"org_arrival_placed_key"))
+            def targets(expected):
+                with measure_reads() as work:
+                    result=org_peer_hosts._queue_targets(db,provider,host["host"])
+                self.assertEqual(result,expected)
+                return work.blocks
+            baseline=targets(["coordinator"])
+            # Retained same-key arrivals and unrelated keys cannot inflate a
+            # small current audience. Keep the actual signed job intact.
+            db.execute("""INSERT INTO org_arrivals(batch,member,state,public_key,reference,invite_hash,expires)
+                SELECT %s,'',CASE WHEN i<=2048 THEN 'left' ELSE 'placed' END,
+                    CASE WHEN i<=2048 THEN %s ELSE %s END,'queue-history-'||i,'',0
+                FROM generate_series(1,4096) i""",(self.batch,key,"b"*64))
+            db.execute("ANALYZE org_arrivals")
+            self.assertLessEqual(targets(["coordinator"]),baseline+50)
+            # Every newer arrival supersedes a matching old placement,
+            # even when it cannot itself provide a current grant.
+            for state,sponsor,new_key in (("submitted","",key),("placed","sponsor",key),
+                                          ("placed","",""),("placed","","c"*64)):
+                with self.subTest(state=state,sponsor=sponsor,new_key=new_key):
+                    latest=db.execute("""INSERT INTO org_arrivals(batch,member,state,sponsor,public_key,
+                        reference,invite_hash,expires) VALUES(%s,'coordinator',%s,%s,%s,'queue-newer','',0)
+                        RETURNING id""",(self.batch,state,sponsor,new_key)).fetchone()[0]
+                    targets([])
+                    db.execute("DELETE FROM org_arrivals WHERE id=%s",(latest,))
+                    targets(["coordinator"])
+            # Inactivation also rotates scope generations. Roll back the
+            # synthetic retirement rather than silently undoing only a flag.
+            with db.transaction(force_rollback=True):
+                db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id='coordinator'",(self.f.now,))
+                targets([])
+            targets(["coordinator"])
+        jobs=self.call(self.reader,"host_pull",host=host["host"])["jobs"]
+        self.assertEqual([job["id"] for job in jobs],[admitted["id"]])
 
     def test_ordinary_signer_serves_coordinator_without_a_hosted_turn(self):
         offer=self.offer()
@@ -717,8 +769,7 @@ class Directory(TestCase):
         from studio import sdk, org_arrivals, agent_shared, agent_store
         from tests.test_peer_placement import Placement,PROFILE
         from tests.independent_fixtures import place
-        p=Placement(); p.setUp()
-        self.addCleanup(p.doCleanups)
+        p=setup_fixture(self,Placement())
         providers=[]
         for i in range(21):
             with p.db() as db:

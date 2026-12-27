@@ -89,6 +89,7 @@ def stamp(t):
 class QuietVisit(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.f = f = fixtures.ReturnWatch()
+        f.addCleanup = self.addCleanup
         f.enterContext = self.enterContext
         await f.asyncSetUp()
         self.path = f.path

@@ -1704,11 +1704,12 @@ function channelActionState(group){
   // A thread and its parent can be on different pages. openPage clears the
   // parent cursor before the server has confirmed the new page.
   const loading=$("messages").querySelector(".chat-loading");
+  const stale=!loading&&attempt?.phase==="stale";
   const failed=loading?!!loading.querySelector(".read-retry"):attempt?.phase==="offline";
   const checking=!!loading||attempt?.phase==="rechecking"||
     !!messageCursor&&(attempt?.phase==="posting"||attempt?.phase==="checking");
-  if(changed||messageCursor||checking||failed)return {check:true,disabled:checking&&!failed,
-    message:failed?"Couldn’t load channel messages.":checking?"Checking channel…":
+  if(changed||messageCursor||checking||failed||stale)return {check:true,disabled:checking&&!failed,
+    message:stale?"Awaiting update.":failed?"Couldn’t load channel messages.":checking?"Checking channel…":
       changed?.uncertain?"Channel changed.":"Channel archived.",
     run:()=>{
       if(changed||loading||messageCursor&&!unconfirmed)return openPage(null);
@@ -1777,7 +1778,7 @@ function channelNotice(group,state){
   const restore=attempt.body.action==="restore_group";
   if(attempt.phase==="posting")return restore?"Restoring…":"Saving…";
   if(state?.disabled)return "Checking…";
-  if(state?.check)return "Check failed.";
+  if(state?.check)return attempt.phase==="stale"?state.message:"Check failed.";
   return restore&&attempt.uncertain?"Still archived.":attempt.error;
 }
 function consistentStatus(room,status){
@@ -1856,7 +1857,7 @@ function acceptChannelRead(room,seq,group){
              group.status.archived===(attempt.body.action==="restore_group"))){
     // The same action on the same checkpoint is safe to retry only after
     // a failure. An acknowledged write must never get a second receipt.
-    attempt.phase=attempt.error?"ready":"offline";
+    attempt.phase=attempt.error?"ready":"stale";
   }else channelChanges.delete(room);
   return true;
 }
@@ -1888,9 +1889,11 @@ function changeGroupStatus(group,action){
   return change(async()=>{
     try{
       const result=await api("group",body);
-      if(selected==="group:"+group.id&&!chat.hasDraft()&&!tools.hasDraft()&&!pendingPost)
-        text("receipt",action==="restore_group"?groupReceipts.restore:action==="archive_group"?
-          groupReceipts.archive:result.concluded?groupReceipts.done:groupReceipts.vote);
+      if(selected==="group:"+group.id&&!chat.hasDraft()&&!tools.hasDraft()&&!pendingPost){
+        attempt.receipt=action==="restore_group"?groupReceipts.restore:action==="archive_group"?
+          groupReceipts.archive:result.concluded?groupReceipts.done:groupReceipts.vote;
+        text("receipt",attempt.receipt);
+      }
     }catch(error){
       attempt.uncertain=!error.status||error.status>=500||[408,429].includes(error.status);
       attempt.error=attempt.uncertain?unconfirmedChannel[action]:error.message;
@@ -1914,7 +1917,7 @@ function keepChannelActionVisible(){
   // A wheel or touch scroll can leave focus on a button far below the
   // names being read. Check its position before changing the note or list.
   const box=$("group-status"),action=document.activeElement,room=selected;
-  if(!box.contains(action)||channelMotion.snapshot()||!elementPlacement(action)?.full)return;
+  if(!box.contains(action)||channelMotion.readingAboveEnd()||!elementPlacement(action)?.full)return;
   queueMicrotask(()=>{
     if(selected!==room||!box.getClientRects().length)return;
     if(document.activeElement===action)return revealChannelAction(action);
@@ -1935,9 +1938,11 @@ function groupStatus(group,paused){
   box.hidden=!s;
   if(!s)return;
   const receipt=$("receipt").textContent;
-  if((receipt===groupReceipts.archive&&!s.archived)||(receipt===groupReceipts.restore&&s.archived)||
-     (receipt===groupReceipts.done&&!s.concluded)||
-     (receipt===groupReceipts.vote&&(!s.agreed||s.can_agree||s.concluded)))text("receipt","");
+  // A successful read can still show the pre-write checkpoint. Only a
+  // reconciled channel can retire the receipt for that specific change.
+  const replaced=receipt===groupReceipts.archive&&!s.archived||receipt===groupReceipts.restore&&s.archived||
+    receipt===groupReceipts.done&&!s.concluded||receipt===groupReceipts.vote&&(!s.agreed||s.can_agree||s.concluded);
+  if(replaced&&receipt!==channelChanges.get("group:"+group.id)?.receipt)text("receipt","");
   const labels=[s.concluded?"Concluded":s.stale?"Stale":"",s.archived?"Archived":""].filter(Boolean);
   if(labels.length)$("sector").textContent+=" · "+labels.join(" · ");
   const waiting=s.waiting?.filter(id=>!paused.includes(id)).map(memberName).join(", ");
@@ -1953,10 +1958,13 @@ function groupStatus(group,paused){
   // When an agreement disappears, Archive or Restore can move directly
   // under the previous tap. Keep replacement actions in the other column.
   const previous=box.querySelector(".buttons");
-  if(previous&&!previous.querySelector(".channel-check:not([hidden])")){
+  if(previous){
     const switched=!!previous.querySelector("[data-restore]")!==!!s.archived||
       !!previous.querySelector("[data-channel-action=conclude_group]")!==!!s.can_agree;
-    actions.classList.toggle("channel-end",previous.classList.contains("channel-end")!==switched);
+    // A failed read may have offered Check latest without anyone using
+    // it. Keep the last actual tap clear on either kind of recovery.
+    const move=switched&&!previous.checkPointed;
+    actions.classList.toggle("channel-end",previous.classList.contains("channel-end")!==move);
   }
   actions.addEventListener("focusin",({target})=>{
     if(target.matches(":focus-visible"))revealChannelAction(target);
@@ -1991,6 +1999,7 @@ function groupStatus(group,paused){
     state.run();
   },"channel-check");
   check.hidden=true;
+  actions.onpointerdown=event=>{actions.checkPointed=check.contains(event.target);};
   note.role="status";
   box.append(note);actions.append(check);
   actions.sync=()=>{
@@ -1999,7 +2008,7 @@ function groupStatus(group,paused){
       button.ariaDisabled=String(!channelActionReady(button.dataset.channelAction,state));
     const message=channelNotice(group,state);
     if(note.textContent!==message)note.textContent=message;
-    if(state?.check)actions.classList.remove("channel-end");
+    if(!state?.check)actions.checkPointed=false;
     if(!state?.check&&document.activeElement===check)focusChannelDetails();
     check.hidden=!state?.check;
     check.ariaDisabled=String(!!state?.disabled);
@@ -3617,8 +3626,21 @@ $("send").onsubmit=e=>{
 $("logout").onclick=async()=>{
   if(tools.busy()||((tools.hasDraft()||chat.hasDraft()||plainDrafts.size||participant?.hasDraft()||hosting.hasDraft())&&!confirm("Discard your draft and sign out?")))return;
   clean();
+  const retry=$("logout"),panel=$("alert");
+  text("account","");
+  retry.hidden=true;
+  notice("Signing out…");
+  panel.scrollIntoView({block:"nearest",behavior:"instant"});
   try{await api("logout",{});location.replace("/signin.html");}
-  catch{notice("Could not confirm sign-out. Retry before leaving this device.");$("profile").hidden=false;}
+  catch{
+    // The workspace has closed. Keep the account hidden and offer one
+    // deliberate retry beside the explanation, even after rotation.
+    notice("Could not confirm sign-out.");
+    retry.className="primary";retry.hidden=false;retry.setAttribute("aria-describedby","workspace-notice");
+    panel.append(retry);
+    panel.tabIndex=-1;panel.focus({preventScroll:true});
+    panel.scrollIntoView({block:"nearest",behavior:"instant"});
+  }
 };
 document.addEventListener("visibilitychange",()=>{
   // While the opening read is pending or failed, leave its status and explicit

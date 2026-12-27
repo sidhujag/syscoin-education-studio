@@ -4,15 +4,14 @@ from unittest.mock import patch
 
 from studio import agent_arrival, agent_arrival_mail as mail, agent_models, org_chat, org_groups, org_people
 from studio import org_people_chat as chat, org_people_view, org_replies, org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_worker_mail as worker
 from tests.native_signed_checks import reopen, unvalidated_fks
 
 
 class HumanChat(TestCase):
     def setUp(self, name="Leo Grey"):
-        t = self.t = worker.IndependentMail()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
+        t = self.t = setup_fixture(self,worker.IndependentMail())
         t.place(name=name)
         self.p = t.p
         self.room = self.create("Release review")
@@ -363,9 +362,7 @@ class LongerNameTag(TestCase):
         self._removed_longer_name("Leo Stone", "Leo Stone Jr.")
 
     def _removed_longer_name(self, name, former):
-        f=HumanChat()
-        self.addCleanup(f.doCleanups)
-        f.setUp(name=name)
+        f=setup_fixture(self,HumanChat(),name=name)
         person=f.add(f.room,2,former,"former@example.org")
         body=f"@{former} Can you check?"
         self.assertEqual(f.post(body,revision=3)["responders"],[])

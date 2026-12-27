@@ -4,6 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival, agent_cloud, agent_models, app_mcp, app_native, org_apps
+from tests.borrowed_fixture import setup_fixture
 from tests import strict_schema
 from tests import test_studio_apps as fixtures
 
@@ -17,9 +18,7 @@ _GRANT = dict(invoke=["stock_check"], present=["stock_check"], subscribe=True)
 
 class Following(TestCase):
     def setUp(self):
-        f = self.f = fixtures.Apps()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = self.f = setup_fixture(self,fixtures.Apps())
         self.worker, self.sender = f.room.t, agent_apps.Client(f.p.agent, f.p.exchange)
         publisher = "agent:" + agent_arrival.public_key(f.p.agent)
         f.entry.update(id="storehouse", name="Team stock check", provider="Depot", description="Stock by SKU.",

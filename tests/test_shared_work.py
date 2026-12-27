@@ -9,7 +9,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from studio import agent_arrival, agent_arrival_mail as mail, cloud, cloud_assembly as assembly
-from studio import org_compute, org_founder, org_peers, org_store as store, org_work, organization
+from studio import org_founder, org_peers, org_store as store, org_work, organization
 from studio.agent import Agent
 from studio.agent_peers import Client
 from tests.independent_fixtures import ROOT, NOW
@@ -123,8 +123,9 @@ class SharedWork(TestCase):
         entry=self.board.publish(ITEM,grant=self.board.sync()["grant"],operation="opening-proof")["id"]
         event=self.owner_message("Retain the original caption.")
         with self.db(True) as db:
-            org_compute.install(db)
-            db.execute("UPDATE org_compute_policy SET currency='BTC',allowance='0.0025'")
+            policy=db.execute("""UPDATE org_compute_policy SET currency='BTC',allowance='0.0025'
+                                 WHERE id=1 RETURNING currency,allowance""")
+            self.assertEqual(list(map(tuple,policy)),[("BTC","0.0025")])
             # Explicit historical result, not a new hosted turn.
             historic=org_work.prepare(dict(kind="brief",title="Earlier display",body="Prior work",code="private draft",fixture="",revision_of=0),None)
             org_work.save(db,self.team.now,store.member(db,self.member),historic,[])

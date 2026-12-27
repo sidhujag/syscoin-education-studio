@@ -9,14 +9,13 @@ from unittest.mock import AsyncMock, patch
 from studio import agent_arrival as wire, agent_live_sdk as sdk, cloud_voice
 from studio import client_live, org_arrivals, org_store
 from studio.agent_store import digest
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_live as fixture
 
 
 class LocalDispatch(TestCase):
     def setUp(self):
-        f=self.f=fixture.Live()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f=self.f=setup_fixture(self,fixture.Live())
         with f.f.db() as db:
             config=cloud_voice.setup(db,org_store.member(db,"coordinator"),f.now,
                                      "synthetic",shared=True,screen=False)

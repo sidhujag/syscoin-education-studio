@@ -14,6 +14,8 @@ from subprocess import PIPE, Popen
 from threading import Timer
 from unittest import TestCase, skipUnless
 
+from tests.borrowed_fixture import setup_fixture
+
 
 @skipUnless(os.getenv("STUDIO_TEST_TEAM_BOARD") == "1", "Opt in with STUDIO_TEST_TEAM_BOARD=1.")
 class TeamBoardLive(TestCase):
@@ -50,9 +52,7 @@ class TeamBoardLive(TestCase):
         from studio import org_store, peer_participation
         from scripts.build_portal import ASSETS
 
-        web = self.web = people.Channels()
-        self.addCleanup(web.doCleanups)
-        web.setUp()
+        web = self.web = setup_fixture(self, people.Channels())
         reviewer = self.place_reviewer(web)
         self.room = web.owner_post("group", action="create_group", title="Workshop notes",
                                    members=[self.member, web.marketing], teams=[])["group_id"]

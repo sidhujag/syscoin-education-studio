@@ -54,6 +54,8 @@ def reopen_workspace(testcase, workspace):
         schema, = pg.execute("SELECT current_schema()").fetchone()
     pool = Pool(workspace.pool.fixture_dsn, schema=schema, shared=True)
     testcase.addCleanup(pool.close)
+    from tests.activity_fixture import register_activity_drains
+    register_activity_drains(testcase)
     pool.fixture_dsn = workspace.pool.fixture_dsn
     return pg_workspace.Workspace(pool, SOURCES)
 

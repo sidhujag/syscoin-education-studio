@@ -1,6 +1,5 @@
 """A voluntary empty department can become vacant without another identity."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 
 from studio import (agent_arrival, cloud_assembly, cloud_view, org_peer_access,
                     org_peer_compute, org_peer_services, org_peers, org_store)
@@ -14,13 +13,9 @@ from tests.test_peer_services import SignedServices, HTTPStatusError
 
 class EmptyDepartmentLeave(TestCase):
     def test_empty_department_can_leave_without_founder_move(self):
-        self._leave(postgres=False)
+        self._leave()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_empty_department_can_leave_without_founder_move_postgres(self):
-        self._leave(postgres=True)
-
-    def _leave(self, *, postgres):
+    def _leave(self):
         services=SignedServices()
         self.addCleanup(services.doCleanups)
         services.setUp()

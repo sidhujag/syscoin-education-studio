@@ -3,12 +3,15 @@ import asyncio
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 import hmac
+import re
 from threading import Lock, Thread
 from time import monotonic
 
 
 _AREAS = ("chat", "work", "all")
 _MAX_CLIENTS = 1024
+_HINT_BATCH = 120
+_HINT_TOKEN = re.compile(r"[0-9a-f]{32}")
 _lock = Lock()
 _hubs = {}
 
@@ -26,6 +29,14 @@ def _target(namespace, member, area):
     return _token(namespace, area + ":" + who)
 
 
+def hint_tokens(payload):
+    """Decode a bounded group of exact opaque targets, never an audience wildcard."""
+    if not isinstance(payload,str) or len(payload)>33*_HINT_BATCH-1:
+        return ()
+    tokens=payload.split("\n")
+    return tokens if all(_HINT_TOKEN.fullmatch(token) for token in tokens) else ()
+
+
 def publish(pg, namespace, owner, members):
     """Use the existing workspace transaction. A failed hint can be discarded."""
     try:
@@ -37,6 +48,9 @@ def publish(pg, namespace, owner, members):
             targets.append(_target(namespace, None, owner))
         if not targets:
             return
+        # Preserve every exact target, but avoid a server notification for
+        # each currently placed recipient of one public Board change.
+        payloads=["\n".join(targets[i:i+_HINT_BATCH]) for i in range(0,len(targets),_HINT_BATCH)]
         # An idle, non-autocommit connection needs an outer transaction before
         # transaction() creates a savepoint. Workspace writes already have one.
         if not pg.autocommit and not pg.info.transaction_status:
@@ -45,7 +59,7 @@ def publish(pg, namespace, owner, members):
         # queue can fail the outer COMMIT, too late for a savepoint to help.
         with pg.transaction():
             pg.execute("""SELECT pg_notify(%s, target) FROM unnest(%s::text[]) AS hints(target)
-                       WHERE pg_notification_queue_usage() < 0.5""", (_topic(namespace), targets))
+                       WHERE pg_notification_queue_usage() < 0.5""", (_topic(namespace), payloads))
     except Exception:
         # LISTEN/NOTIFY may be unavailable. The normal snapshot remains authoritative.
         pass
@@ -138,12 +152,13 @@ class _Hub:
                 self.remove(client)
 
     def deliver(self, payload):
-        for client in tuple(self.targets.get(payload, ())):
-            if not client.lost and not client.loop.is_closed():
-                client.offer(payload)
-                if not client.lost:
-                    continue
-            self.remove(client)
+        for token in hint_tokens(payload):
+            for client in tuple(self.targets.get(token, ())):
+                if not client.lost and not client.loop.is_closed():
+                    client.offer(token)
+                    if not client.lost:
+                        continue
+                self.remove(client)
 
     def run(self):
         try:

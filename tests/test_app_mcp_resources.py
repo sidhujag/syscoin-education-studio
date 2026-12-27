@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from studio import agent_apps, app_mcp, org_apps
+from tests.borrowed_fixture import setup_fixture
 from tests import test_studio_apps
 
 
@@ -218,9 +219,7 @@ class Wire(unittest.TestCase):
         # Reuse real placements and auth. Restore the adapter underneath the
         # shared workspace fixture so only the remote HTTP endpoint is fake.
         discovery, invoke = app_mcp.discovery, app_mcp.invoke
-        app = test_studio_apps.Apps()
-        self.addCleanup(app.doCleanups)
-        app.setUp()
+        app = setup_fixture(self,test_studio_apps.Apps())
         self.enterContext(patch.object(app_mcp, "discovery", discovery))
         self.enterContext(patch.object(app_mcp, "invoke", invoke))
         app.entry.update(server=self.server, access={"owner": dict(invoke=[NAME], present=[NAME]),

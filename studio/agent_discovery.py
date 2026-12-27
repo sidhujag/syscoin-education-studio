@@ -255,6 +255,10 @@ def _bind(reader, text, scoped):
     positions = agent_synthesis.positions(reader, text) or ()
     covered = bytearray(len(text))
     fields = {}
+    quotes = {}
+    allow_quotes = (scoped and reader["bounded"] and not keys and reader.get("opaque")
+                    and not reader.get("field_slot") and not reader.get("partial"))
+    quote_tokens = agent_synthesis.syntax(text) if allow_quotes else None
     groups = _surface(text, keys=keys)
     if groups is None:
         return
@@ -287,6 +291,9 @@ def _bind(reader, text, scoped):
             if key and reader.get("field_slot") and not text[inside:opener].strip():
                 inside = start
             covered[inside:stop] = b"\1" * (stop-inside)
+            if (allow_quotes and name is None and (opening := agent_synthesis.delimiter(text, opener, quote_tokens))
+                    and agent_synthesis.quoted(opening)):
+                quotes[opener+1] = stop
             end = stop + 1
         if key not in keys:
             continue
@@ -306,7 +313,7 @@ def _bind(reader, text, scoped):
         return
     # The record surface and the program must agree on every read.
     # Only an independent field can be retried on a narrower input.
-    if positions and _agrees(text, positions, fields, 0, covered):
+    if positions and _agrees(text, positions, fields, 0, covered, quotes):
         return slice(None)
     if (len(fields) == 1 and reader["bounded"] and len(reader.get("forms", ())) == 1
             and not reader.get("opaque") and not reader.get("partial")):
@@ -316,10 +323,24 @@ def _bind(reader, text, scoped):
             return area
 
 
-def _agrees(text, positions, fields, offset, covered=None):
+def _agrees(text, positions, fields, offset, covered=None, quotes=None):
+    def exposed(first, start, stop, finish):
+        if not covered:
+            return True
+        if covered[first]:
+            return False
+        # An exact exposed marker can open an anonymous quote and select
+        # a subvalue within it. Its value and suffix must stay in that
+        # group, or end on the closing delimiter itself.
+        if quotes and start in quotes and first < start-1:
+            close = quotes[start]
+            return (start < stop <= close and stop < finish <= close+1
+                    and not any(covered[first:start]))
+        return not covered[finish-1]
+
     seen = set()
     for first, start, stop, finish in positions:
-        if covered and (covered[first] or covered[finish-1]):
+        if not exposed(first, start, stop, finish):
             return False
         marker = text[first:start]
         value = text[start:stop]
@@ -339,13 +360,13 @@ def _agrees(text, positions, fields, offset, covered=None):
             right = text[stop:finish]
             end = stop
             for token in re.compile(re.escape(marker)).finditer(text, first + 1):
-                if covered[token.start()]:
+                if covered and covered[token.start()]:
                     continue
                 if end < token.end():
                     end = text.find(right, token.end())
                     if end < 0:
                         break
-                if end > token.end() and not covered[end + len(right) - 1]:
+                if end > token.end() and exposed(token.start(), token.end(), end, end+len(right)):
                     return False
     return fields.keys() == seen
 

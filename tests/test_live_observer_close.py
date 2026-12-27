@@ -5,13 +5,12 @@ from unittest.mock import patch
 
 from studio import agent_arrival, agent_live_sdk, client_live
 from tests import test_agent_live as fixture
+from tests.borrowed_fixture import setup_fixture
 
 
 class ObserverClose(IsolatedAsyncioTestCase):
     async def close_call(self, *, withdraw=False, conflicts=0):
-        worker = fixture.Live()
-        self.addCleanup(worker.doCleanups)
-        worker.setUp()
+        worker = setup_fixture(self, fixture.Live())
         grant = worker.reserve()
         session = "private-session"
         grant.dispatch()
@@ -30,7 +29,7 @@ class ObserverClose(IsolatedAsyncioTestCase):
 
         def overlap(packet):
             reply = worker.f.send(packet)
-            probes.append(packet["data"])
+            probes.append(packet)
             if len(probes) == 1:
                 status = agent_arrival.voice(worker.agent, worker.f.send, enabled=False if withdraw else None)
                 decisions.append(status["enabled"])
@@ -44,7 +43,10 @@ class ObserverClose(IsolatedAsyncioTestCase):
             await relay.finish_observer()
         self.assertTrue(probes)
         self.assertEqual(decisions, [not withdraw])
-        self.assertTrue(all(p == dict(ticket=grant.ticket, observer=True) for p in probes))
+        self.assertTrue(all(p["action"] == "voice" and p["data"] == dict(ticket=grant.ticket, observer=True)
+                            for p in probes))
+        self.assertEqual(len({p["nonce"] for p in probes}), len(probes))
+        self.assertEqual([p["serial"] for p in probes], [probes[0]["serial"] + i for i in range(len(probes))])
         [call] = worker.rows()
         self.assertEqual((call["state"], call["seconds"], call["final"]), ("ended", 3, 1))
         [observer] = worker.rows("agent_direct_observers")

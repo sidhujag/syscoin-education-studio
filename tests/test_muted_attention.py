@@ -327,13 +327,13 @@ class Cases:
         with self.assertRaises(OSError):
             agent_chat.Client(self.agent,lost).preference(self.contact,"muted",operation="large-mute")
         with self.f.team.db() as db:
-            sample=db.execute("SELECT batch,placed,expires FROM org_arrivals WHERE member=?",(self.member,)).fetchone()
+            sample=db.execute("SELECT batch,placed,expires FROM org_arrivals WHERE member=%s",(self.member,)).fetchone()
             n=1800
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,personality,interests,active,created_at)
-                VALUES(?,'coordinator','studio','staff',?,'Developer','Global','','',1,?)""",
+                VALUES(%s,'coordinator','studio','staff',%s,'Developer','Global','','',1,%s)""",
                 ((f"scale-peer-{i:04}",f"Scale colleague {i:04}",sample["placed"]) for i in range(n)))
             db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires,identity,public_key,placed)
-                VALUES(?,'placed',?,?,?,?,?,?,?)""",
+                VALUES(%s,'placed',%s,%s,%s,%s,%s,%s,%s)""",
                 ((sample["batch"],f"scale-peer-{i:04}",f"scale-ref-{i:04}","synthetic",sample["expires"],
                     f"{i+1:032x}",f"{i+1:064x}",sample["placed"]) for i in range(n)))
         fresh=self.f.owner("message",member_id="coordinator",body="Independent owner cue after restart.")["event_id"]
@@ -468,7 +468,7 @@ class Cases:
         self.assertIsNone(agent_chat.Client(self.peer,self.f.transport).receipt("both-receipts-mute"))
         with self.f.team.db() as db:
             records={r["operation"]:json.loads(r["result"]) for r in db.execute(
-                "SELECT operation,result FROM org_arrival_receipts WHERE operation IN (?,?)",
+                "SELECT operation,result FROM org_arrival_receipts WHERE operation IN (%s,%s)",
                 ("both-receipts-post","both-receipts-mute"))}
             self.assertEqual(records,{"both-receipts-post":sent,
                                      "both-receipts-mute":dict(member=self.member,preference="muted")})
@@ -494,7 +494,14 @@ class Native(Cases,TestCase):
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable PostgreSQL")
 class Postgres(Cases,TestCase):
     def setUp(self):
-        self.setup(fixture.PostgresExperience)
+        from tests.native_pg_fixture import reopen_workspace
+        self.setup(fixture.UnifiedExperience)
+        # Both fixtures already use genuine sealed personal/native shared PG.
+        # This lane additionally opens a new current shared pool in the same
+        # schema before the quiet/replay controls; keep exact same signers.
+        previous=self.f.team.path
+        self.f.team.path=reopen_workspace(self,previous)
+        previous.pool.close()
 
 
 class CommitHint(TestCase):

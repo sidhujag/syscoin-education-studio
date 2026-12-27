@@ -3,7 +3,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import app_native, org_peer_compute as cpu, org_peer_resources
+from studio import app_native, org_peer_compute as cpu, org_peer_resources, org_store
 from studio.agent_store import digest
 from tests import test_app_resources as apps, test_peer_compute as sample
 
@@ -31,8 +31,9 @@ class Sources(TestCase):
         return record
 
     def check(self, workspace, now, agent, records, *, deployment="fixture"):
-        with workspace.db() as db, patch.object(cpu, "expire", side_effect=AssertionError("No sweep")):
-            db.execute("PRAGMA query_only=ON")
+        path=workspace.workspace if hasattr(workspace,"workspace") else workspace.path
+        with org_store.database(path) as db, patch.object(cpu, "expire", side_effect=AssertionError("No sweep")):
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             ctx = apps.member(db, now, deployment, agent)
             menu = apps.menu(ctx)
             for (name, proof), expected in records:

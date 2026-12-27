@@ -55,7 +55,7 @@ def current(scope, event):
     event = store.integer(event, 1, 2**53-1, "reference use")
     if org_peer_access.installed(db, "org_peer_use"):
         prior = db.execute("""SELECT request,binding,result_digest FROM org_peer_use
-            WHERE id=? AND actor=? AND resource='knowledge'""", (event,scope.actor)).fetchone()
+            WHERE id=%s AND actor=%s AND resource='knowledge'""", (event,scope.actor)).fetchone()
         if prior and prior["binding"] == resources._token(db, scope, "knowledge"):
             data = json.loads(prior["request"])["data"]
             if data.get("action") == "guides":
@@ -79,7 +79,7 @@ def exchange(scope, signed, data):
     op = digest(["guides", scope.grant, identifier(data["operation"])])
     if org_peer_access.installed(scope.db, "org_peer_use"):
         prior = scope.db.execute("""SELECT id,request FROM org_peer_use
-            WHERE actor=? AND resource='knowledge' AND operation=?""",(scope.actor,op)).fetchone()
+            WHERE actor=%s AND resource='knowledge' AND operation=%s""",(scope.actor,op)).fetchone()
         if prior:
             if json.loads(prior["request"])["data"]!=data:
                 raise store.Conflict("Use a new operation for a different topic.")

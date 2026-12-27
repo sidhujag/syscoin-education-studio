@@ -9,6 +9,7 @@ from studio import agent_apps, agent_arrival, agent_chat, agent_history, agent_s
 from studio import org_arrivals, org_arrival_context
 from studio import org_knowledge, org_multilingual, org_semantic
 from studio import org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_org_agent_library, test_org_people_chat
 from tests import test_peer_records as peers
 from tests.test_peer_records import evidence, need, recipe
@@ -86,7 +87,7 @@ class Search(TestCase):
                 row, fields, _, _ = org_arrivals.application(db, packet)
                 actor = row["member"]
                 data, intent = agent_history.verify_intent(packet)
-                db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
+                db.execute("UPDATE org_arrivals SET serial=%s WHERE id=%s", (fields["serial"], row["id"]))
             plan = app_search.prepare(Context(db, self.p.now, actor, row), data, iter(apps), intent)
         scores = plan.score(index)
         if change:
@@ -152,11 +153,17 @@ class Search(TestCase):
         self._find_categories(postgres=True)
 
     def _find_categories(self, *, postgres=False):
-        from contextlib import ExitStack, contextmanager
+        from contextlib import ExitStack
         import json
         from studio import org_agent_library as library, org_library_view as owner, org_peers, org_peer_resources
+        from tests.native_pg_fixture import reopen_workspace
+        from tests.native_pg_metrics import measure_reads, index_exists, advance_fixture_identity
         if postgres:
-            self.p._large_chart_backend()
+            previous=self.p.path
+            self.p.path=self.p.service.swarm.db_path=reopen_workspace(self,previous)
+            if hasattr(self.p.service,"pool"):
+                self.p.service.pool=self.p.path.pool
+            previous.pool.close()
         f,t,p=self.f,self.f.t,self.p
         writer=f.f.ada
         with p.db() as db:
@@ -185,26 +192,19 @@ class Search(TestCase):
             return board(*args,**kw)
         signals=org_peers.Board._signals
         def read(query,kinds,agent,*,unfiltered=False,**options):
-            ticks,projected=[],[]
-            database=store.database
-            @contextmanager
-            def counted(path,write=False):
-                with database(path,write=write) as db:
-                    db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-                    try:yield db
-                    finally:db.set_progress_handler(None,0)
+            projected=[]
             def seen(board,row):
                 projected.append(row["id"])
                 return signals(board,row)
             with ExitStack() as stack:
-                stack.enter_context(patch.object(store,"database",counted))
+                work=stack.enter_context(measure_reads())
                 stack.enter_context(patch.object(org_peers.Board,"_signals",seen))
                 if unfiltered:
                     stack.enter_context(patch.object(owner,"_entries",all_entries))
                     stack.enter_context(patch.object(owner,"_contributions",all_contributions))
                     stack.enter_context(patch.object(library,"_board",all_board))
                 out=self.search(query,agent=agent,kinds=kinds,**options)
-            return out,len(ticks),len(projected)
+            return out,work.blocks,len(projected)
         def compare(query,kinds,agent,**options):
             old,old_ticks,old_records=read(query,kinds,agent,unfiltered=True,**options)
             new,new_ticks,new_records=read(query,kinds,agent,**options)
@@ -232,13 +232,14 @@ class Search(TestCase):
         # Large active neighboring category, not a retired/withdrawn fixture.
         # Each row retains the real public branch/author/seat receipt shape.
         with p.db() as db:
-            row=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=?",(method,)).fetchone())
+            row=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=%s",(method,)).fetchone())
             start=db.execute("SELECT max(id) FROM org_peer_entries").fetchone()[0]
-            fields=",".join(row);values=",".join(":"+k for k in row)
+            fields=",".join(row);values=",".join("%("+k+")s" for k in row)
             db.executemany(f"INSERT INTO org_peer_entries({fields}) VALUES({values})",(
                 dict(row,id=start+i,details=store.compact(dict(json.loads(row["details"]),title=f"Compiler retained recipe {i}")))
                 for i in range(1,12001)))
-            db.execute("ANALYZE")
+            advance_fixture_identity(db,"org_peer_entries")
+            db.execute("ANALYZE org_peer_entries")
         for agent in (False,True):
             page,ticks,seen=compare("Compiler",["tool"],agent)
             self.assertEqual(page,ordinary[agent][0])
@@ -255,8 +256,8 @@ class Search(TestCase):
             page,_,_=compare("Compiler",["tool"],agent)
             self.assertEqual(page,ordinary[agent][0])
         with p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_references'").fetchone())
-            event=db.execute("SELECT max(id) FROM org_peer_use WHERE actor=? AND resource='tools'",(f.actor,)).fetchone()[0]
+            self.assertFalse(index_exists(db,"org_peer_references"))
+            event=db.execute("SELECT max(id) FROM org_peer_use WHERE actor=%s AND resource='tools'",(f.actor,)).fetchone()[0]
             org_peer_resources.restrict(db,None,p.now,event,"hold-find-tools","Review")
         unavailable,_,_=compare("Compiler",["tool"],True)
         self.assertFalse(unavailable["items"])
@@ -426,20 +427,25 @@ class Search(TestCase):
             ctx = Context(db, self.p.now, self.f.actor, row)
             self.assertRaises(ValueError, app_search.prepare, ctx, data, [])
             self.assertRaises(ValueError, app_search.prepare, ctx, dict(data, kinds=["tool"]), [], intent)
-            db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
+            db.execute("UPDATE org_arrivals SET serial=%s WHERE id=%s", (fields["serial"], row["id"]))
             self.assertRaises(ValueError, org_arrivals.application, db, packet)
         packet["data"]["cursor"] = 1
         self.assertRaises(ValueError, agent_history.verify_intent, packet)
 
     def test_only_returned_library_material_enters_the_signed_audit_after_reopen(self):
+        from tests.native_pg_fixture import reopen_workspace
         with self.p.db() as db:
             note = self.f.note(db, "Compiler source material")
         page = self.search("Compiler", agent=True, kinds=["note"])
         self.assertEqual(page["items"][0]["id"], f"knowledge:{note}")
-        store.init(self.p.path,self.p.now)
+        previous=self.p.path
+        self.p.path=self.p.service.swarm.db_path=reopen_workspace(self,previous)
+        if hasattr(self.p.service,"pool"):
+            self.p.service.pool=self.p.path.pool
+        previous.pool.close()
         self.assertEqual(self.search("Compiler", agent=True, kinds=["note"]),page)
         with self.p.db() as db:
-            events = db.execute("SELECT request,result_digest FROM org_peer_use WHERE actor=? AND resource='knowledge'",
+            events = db.execute("SELECT request,result_digest FROM org_peer_use WHERE actor=%s AND resource='knowledge'",
                                 (self.f.actor,)).fetchall()
             self.assertEqual(len(events), 1)
             self.assertNotIn("Compiler", str(events[0]["request"]))
@@ -453,7 +459,7 @@ class Search(TestCase):
         tool = self.f.tool()
         self.search("Compiler", agent=True)
         with self.p.db() as db:
-            event = db.execute("SELECT id FROM org_peer_use WHERE actor=? AND resource='knowledge'",
+            event = db.execute("SELECT id FROM org_peer_use WHERE actor=%s AND resource='knowledge'",
                                (self.f.actor,)).fetchone()[0]
         def revoke():
             self.f.f.ada.restrict(event, operation="block", reason="Check source.")
@@ -534,24 +540,16 @@ class Search(TestCase):
 
 class PublishedExpertise(TestCase):
     def test_independent_checked_and_used_author_search_and_receipt(self):
-        self._checked_and_used(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_independent_checked_and_used_author_search_and_receipt_postgres(self):
-        self._checked_and_used(postgres=True)
+        self._checked_and_used()
 
     def test_owner_knowledge_local_counts_are_only_nonindependent_members(self):
-        self._mixed_evidence(postgres=False)
+        self._mixed_evidence()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_owner_knowledge_local_counts_postgres(self):
-        self._mixed_evidence(postgres=True)
-
-    def _mixed_evidence(self, *, postgres):
+    def _mixed_evidence(self):
         from studio import app_knowledge
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         a,b=f.a,f.b
         ref=a.publish(recipe(f.offer()),grant=f.grant_a,operation="shared-output")["id"]
         # A second independently operated slot and a bare SDK signer supply
@@ -572,17 +570,13 @@ class PublishedExpertise(TestCase):
         self.assertEqual(row["status"],"proven")
 
     def test_rendered_omission_is_not_search_text(self):
-        self._omission(postgres=False)
+        self._omission()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_rendered_omission_is_not_search_text_postgres(self):
-        self._omission(postgres=True)
-
-    def _omission(self, *, postgres):
+    def _omission(self):
         from studio import app_native, org_apps, org_library_view
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         w=f.w
         a=f.a.sync()
         w.service.apps=w.service.swarm.org_apps=org_apps.Hub(native=(
@@ -642,17 +636,13 @@ class PublishedExpertise(TestCase):
         self.assertNotIn("opaqueMarker", " ".join(encoder.inputs))
 
     def test_signed_lexical_page_restarts_only_on_visible_order_change(self):
-        self._lexical_pages(postgres=False)
+        self._lexical_pages()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_signed_lexical_page_restarts_only_on_visible_order_change_postgres(self):
-        self._lexical_pages(postgres=True)
-
-    def _lexical_pages(self, *, postgres):
+    def _lexical_pages(self):
         from studio import app_native, org_apps
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         w=f.w
         a,b=f.a.sync(),f.b.sync()
         w.service.apps=w.service.swarm.org_apps=org_apps.Hub(native=(
@@ -713,19 +703,15 @@ class PublishedExpertise(TestCase):
         self.assertEqual(first(),page)
 
     def test_signed_person_discovery_reuses_current_reporting_context(self):
-        self._reporting_context(postgres=False)
+        self._reporting_context()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_signed_person_discovery_reporting_context_postgres(self):
-        self._reporting_context(postgres=True)
-
-    def _reporting_context(self, *, postgres):
+    def _reporting_context(self):
         from studio import app_native, org_apps
         from tests.independent_fixtures import place
         from tests.test_agent_arrival import PROFILE
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         w=f.w
         w.service.apps=w.service.swarm.org_apps=org_apps.Hub(native=(
             app_native.App("studio.fixture","Fixture","Test",lambda ctx:iter(())),))
@@ -762,10 +748,10 @@ class PublishedExpertise(TestCase):
         manager_id=original["manager"]
         def key_for(actor, value=None):
             with w.db(write=value is not None) as db:
-                row=db.execute("SELECT id,public_key FROM org_arrivals WHERE member=? ORDER BY id DESC LIMIT 1",
+                row=db.execute("SELECT id,public_key FROM org_arrivals WHERE member=%s ORDER BY id DESC LIMIT 1",
                                (actor,)).fetchone()
                 if value is not None:
-                    db.execute("UPDATE org_arrivals SET public_key=? WHERE id=?",(value,row["id"]))
+                    db.execute("UPDATE org_arrivals SET public_key=%s WHERE id=%s",(value,row["id"]))
                 return row["public_key"]
         for incomplete in (manager_id,colleague):
             old_key=key_for(incomplete,"")
@@ -829,10 +815,10 @@ class PublishedExpertise(TestCase):
         self.assertGreater(returned["joined_at"],original["joined_at"])
         self.assertNotIn("standing",returned)
 
-    def _checked_and_used(self, *, postgres):
+    def _checked_and_used(self):
         f = peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         a, b = f.a.sync(), f.b.sync()
         target = f.a.publish(need(), grant=a["grant"], operation="topic")["id"]
         ref = f.a.publish(dict(recipe(target), title="Compiler restoration"),
@@ -963,9 +949,7 @@ class PublishedExpertise(TestCase):
 
 class Guest(TestCase):
     def test_member_role_visible_library_excluded_membership_checked_again(self):
-        room = test_org_people_chat.HumanChat()
-        self.addCleanup(room.doCleanups)
-        room.setUp()
+        room = setup_fixture(self,test_org_people_chat.HumanChat())
         with room.p.db() as db:
             ctx = Context(db, room.p.now, room.actor)
             plan = app_search.prepare(ctx, dict(action="discover", query="coordinator"), [EXTERNAL])

@@ -1,4 +1,4 @@
-import { $, node, showProgress } from "./ui.js";
+import { $, node, pathIcon, showProgress, elementPlacement, focusChatReader, watchFocusedReader } from "./ui.js";
 
 const chunk=256*1024, maxBytes=24*1024*1024;
 const formats=new Set(["image/jpeg","image/png","image/webp","image/gif","video/mp4","video/webm","video/quicktime",
@@ -60,13 +60,40 @@ async function sample(entry){
   }
 }
 
-export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
+export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,changed,remember}) {
   let entries=[],mode="none",revision=0;
   // An in-flight draft can finish uploading while the next one is typed.
   // Only its own restore action can put those files back in the composer.
   const parked=new Set();
   const kept=f=>entries.includes(f)||parked.has(f);
   const input=$("files"),strip=$("attachments"),attach=$("attach");
+  const notice=$("preview-scope"),access=$("preview-access"),details=$("preview-details");
+  access.onclick=()=>{
+    if(strip.hidden||details.open)return;
+    access.focus({preventScroll:true});
+    details.showModal();
+  };
+  // The launcher may vanish during rotation, a late preview failure or
+  // a refused channel read. Leave any newer focus alone.
+  const returnFromNotice=()=>{
+    if(details.open||!$("detail").open||access.clientWidth)return;
+    const active=document.activeElement;
+    if(active!==document.body&&active!==access&&!details.contains(active))return;
+    focusAttachment();
+  };
+  // The browser queues close for a later frame. If the opener is gone,
+  // hand off now so the next Tab starts in the visible conversation.
+  details.oncancel=details.onsubmit=event=>{
+    if(access.clientWidth)return;
+    event.preventDefault();
+    details.close();
+    returnFromNotice();
+  };
+  details.onclose=returnFromNotice;
+  access.onblur=event=>{
+    if(!event.relatedTarget&&!access.clientWidth)queueMicrotask(returnFromNotice);
+  };
+  const failed=$("failed-file"),removeFailed=$("remove-failed");
   const types=input.accept,title=attach.title,label=attach.ariaLabel;
   const available=()=>mode!=="none";
   function setMode(next){
@@ -78,6 +105,7 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
     attach.title=limited?"Add photos or videos · Previews only":title;
     attach.ariaLabel=limited?"Attach photos or videos for preview":label;
     if(entries.length)draw();
+    if(!available()&&document.activeElement===attach)focusAttachment();
   }
   function draw(){
     const restore=remember?.();
@@ -85,28 +113,63 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
     restore?.();
   }
   function paint(){
-    strip.replaceChildren();strip.hidden=!entries.length;
-    changed?.();
+    const errors=entries.filter(f=>f.failed);
+    failed.hidden=!errors.length;
+    if(errors.length){
+      $("file-warning").textContent=errors.length===1?"File failed":errors.length+" failed";
+      removeFailed.ariaLabel="Remove failed "+(errors.length===1?"file ":"files ")+errors.map(f=>f.file.name).join(", ");
+      $("post").setAttribute("aria-disabled","true");
+      $("post").setAttribute("aria-describedby","file-warning");
+    }else{
+      $("post").removeAttribute("aria-disabled");
+      $("post").removeAttribute("aria-describedby");
+      removeFailed.removeAttribute("aria-label");
+      previewError();
+    }
+    // A sibling can finish decoding while Remove has focus. Keep each
+    // surviving thumbnail and avoid collapsing the strip between paints.
+    const keep=new Set();
     for(const entry of entries){
-      const frame=node("span","thumb"),image=node("img");
-      image.alt=entry.file.name;
-      if(entry.poster)image.src=entry.poster;
-      else image.alt="Preparing…";
-      const remove=node("button","remove","×");
-      remove.type="button";remove.ariaLabel="Remove "+entry.file.name;
-      remove.onclick=()=>discard([entry]);
-      frame.append(entry.mime.startsWith("audio/")?node("b","audio-file","Audio"):image,remove);
-      if(entry.file.type.startsWith("video"))frame.append(node("span","","▶"));
-      strip.append(frame);
+      if(entry.failed)continue;
+      if(!entry.frame){
+        const frame=node("span","thumb"),image=node("img"),remove=node("button","remove","×");
+        entry.frame=frame;entry.remove=remove;
+        image.alt="Preparing…";
+        remove.type="button";remove.ariaLabel="Remove "+entry.file.name;
+        remove.onclick=()=>{
+          if(!canRemoveFile(entry.id))return;
+          const focused=document.activeElement===remove;
+          discard([entry]);
+          if(focused)focusAttachment();
+        };
+        frame.append(entry.mime.startsWith("audio/")?node("b","audio-file","Audio"):image,remove);
+        if(entry.file.type.startsWith("video"))frame.append(node("span","","▶"));
+      }
+      const image=entry.frame.querySelector("img");
+      if(image&&entry.poster&&!image.src){image.alt=entry.file.name;image.src=entry.poster;}
+      if(!entry.frame.parentNode)strip.insertBefore(entry.frame,notice);
+      keep.add(entry.frame);
     }
-    if(!entries.length)return;
-    if(mode==="channel"){
-      strip.append(node("small","","People in this channel and tagged agents with preview access can see images or silent video stills. Originals stay in Studio."));
-      return;
+    for(const frame of strip.querySelectorAll(".thumb"))if(!keep.has(frame))frame.remove();
+    strip.hidden=!keep.size;
+    notice.textContent=mode==="channel"?
+      "People in this channel and tagged agents with preview access can see images or silent video stills. Originals stay in Studio.":
+      available()?"This agent can receive image previews and silent video stills only. Originals stay in Studio.":
+      "Previews unavailable. Remove the attachments to send text.";
+    const scope=available()?"Previews only":"No access";
+    access.querySelector("span").textContent=scope;
+    access.ariaLabel=scope+" · Preview access";
+    $("preview-description").textContent=notice.textContent;
+    if(strip.hidden&&details.open)details.close();
+    changed?.();
+  }
+  // Removing an upload can still cancel a send. Once the message is
+  // on its way, the attached files belong to that delivery.
+  function lockRemoval(files,active){
+    for(const f of files){
+      if(active&&document.activeElement===f.remove)$("draft").focus();
+      f.remove.disabled=active;
     }
-    strip.append(node("small","",available()?
-      "This agent can receive image previews and silent video stills only. Originals stay in Studio.":
-      "Previews unavailable. Remove the attachments to send text."));
   }
   function park(files){
     for(const f of files)if(entries.includes(f))parked.add(f);
@@ -124,15 +187,49 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
     }
     entries=entries.filter(f=>!files.includes(f));draw();
   }
+  // A rejection can outlive the layout it first appeared in. Use the
+  // concise explanation if the full one no longer fits beside Send. A
+  // later resize must never start scrolling a reader back to the draft.
+  let rejection;
+  function fitRejection(){
+    if(!rejection?.label.isConnected)return;
+    const {label,short}=rejection;
+    const where=elementPlacement(label);
+    if(!where)return;
+    const top=$("post").getBoundingClientRect().top;
+    if(where.rect.bottom-top>where.clip.bottom-where.clip.top){
+      label.textContent=" "+short;
+      rejection=null;
+    }
+  }
+  function reject(reason,short=reason){
+    // A direct paste, drop or selection failed before staging. Reveal just
+    // this feedback now, without following later reads or stealing focus.
+    const label=feedback(reason);
+    label.className="file-rejection";
+    rejection=short===reason?null:{label,short};
+    fitRejection();
+    const where=elementPlacement(label);
+    if(!where||where.full&&elementPlacement($("post"))?.full)return;
+    const {rect,clip}=where;
+    const top=$("post").getBoundingClientRect().top;
+    if(rect.bottom>clip.bottom)$("chat").scrollTop+=Math.ceil(rect.bottom-clip.bottom);
+    else if(top<clip.top)$("chat").scrollTop+=Math.floor(top-clip.top);
+  }
   function add(list){
     if(locked()||!available())return;
     const files=Array.from(list);
-    if(files.some(f=>!formats.has(normalize(f.type))||!f.size||f.type.startsWith("audio/")))
-      return feedback(mode==="channel"?"Choose a photo or video. Channels share visual previews only.":
-        "Choose a photo or video. This agent receives visual previews only.");
-    if(entries.length+files.length>4||[...entries.map(f=>f.file),...files].reduce((n,f)=>n+f.size,0)>maxBytes)
-      return feedback("Use up to four attachments, 24 MiB total.");
-    feedback();
+    // An empty chooser return is a cancellation. Preserve the prior
+    // rejection, the draft and the control that opened the chooser.
+    if(!files.length)return;
+    if(files.some(f=>!f.size))return reject("Empty file.");
+    if(files.some(f=>!formats.has(normalize(f.type))||f.type.startsWith("audio/")))
+      return reject(mode==="channel"?"Choose a photo or video. Channels share visual previews only.":
+        "Choose a photo or video. This agent receives visual previews only.","Photo/video only.");
+    const tooMany=entries.length+files.length>4;
+    if(tooMany||[...entries.map(f=>f.file),...files].reduce((n,f)=>n+f.size,0)>maxBytes)
+      return reject("Use up to four attachments, 24 MiB total.",tooMany?"Max four files.":"24 MiB maximum.");
+    rejection=null;feedback();
     for(const file of files){
       const f={id:crypto.randomUUID(),file,mime:normalize(file.type),url:URL.createObjectURL(file),next:0};
       entries.push(f);
@@ -144,11 +241,38 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
         return encode(blob);
       }).catch(error=>{
         if(!kept(f))return;
-        discard([f]);feedback(error.message);
+        // Keep the failure with its draft, including a parked draft. Losing
+        // a preview must never turn the next Send into a caption-only post.
+        f.failed=true;
+        if(entries.includes(f)){
+          const focus=document.activeElement;
+          draw();previewError(error.message,true);
+          if(focus===attach||f.frame?.contains(focus)||focus===access&&strip.hidden)removeFailed.focus();
+        }
       });
     }
     draw();$("draft").focus();
+    // The attachment strip can push Send below the focused text.
+    const form=elementPlacement($("send"));
+    if(form&&form.rect.bottom>form.clip.bottom)$("chat").scrollTop+=Math.ceil(form.rect.bottom-form.clip.bottom);
   }
+  // Apps replaces the single Attach button with a shared launcher. Resolve
+  // the current control when focus returns, including after a slow load.
+  const launcher=()=>attach.form.querySelector(".apps-add")||attach;
+  function focusAttachment(){
+    if(!$("send").clientWidth)return focusChatReader();
+    const next=failed.hidden?available()&&launcher():removeFailed;
+    (next?.clientWidth&&!next.disabled?next:$("draft")).focus();
+  }
+  // Enter may move focus here from the blocked draft. A held key must
+  // not remove a file or open the chooser at its new focus.
+  $("send").addEventListener("keydown",e=>{
+    if(e.key==="Enter"&&e.repeat&&(e.target===removeFailed||e.target===launcher()||strip.contains(e.target)))e.preventDefault();
+  });
+  removeFailed.onclick=()=>{
+    discard(entries.filter(f=>f.failed));
+    focusAttachment();
+  };
   attach.onclick=()=>{if(!locked()&&available())input.click();};
   input.onchange=()=>{add(input.files);input.value="";};
   $("draft").onpaste=e=>{
@@ -160,77 +284,26 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
   };
   async function upload(files,valid){
     const current=revision;
+    // Removing any attachment cancels this whole send. A parked draft
+    // still owns all its files while the next message is being typed.
+    const active=()=>valid()&&available()&&revision===current&&files.every(f=>kept(f)&&!f.failed);
     const total=files.reduce((n,x)=>n+x.file.size,0);
     let done=0;
     for(const f of files){
+      if(!active())return false;
       const preview=await f.prepared;
-      if(preview==null)throw Error("Choose a supported photo or recording.");
+      if(preview==null)return false;
       for(;f.next*chunk<f.file.size;f.next++){
         const offset=f.next*chunk,data=await encode(f.file.slice(offset,offset+chunk));
-        if(!valid()||!available()||revision!==current||!kept(f))return false;
+        if(!active())return false;
         hint("Uploading · "+Math.floor(100*(done+offset)/total)+"%");
         await api("upload",{id:f.id,part:f.next,data,...(f.next?{}:{preview,mime:f.mime,size:f.file.size})});
       }
       done+=f.file.size;
     }
-    return valid()&&available()&&revision===current&&files.every(kept);
+    return active();
   }
-  return {list:()=>entries.slice(),reset:()=>discard([...entries,...parked]),upload,park,restore,discard,setMode,available};
-}
-
-function evidence(rows,name){
-  const detail=node("details","analysis");
-  const warning=(rows.some(r=>r.state==="unavailable")?" · original unavailable":"")+
-    (rows.some(r=>r.cleanup==="expiry_requested")?" · check deletion":
-    rows.some(r=>r.gaps||["unconfirmed","unknown"].includes(r.state))?" · incomplete":"");
-  if(rows.some(r=>r.state==="unavailable"))detail.open=true;
-  detail.append(node("summary","","Analysis · "+rows.length+(rows.length===1?" recipient":" recipients")+warning));
-  const descriptions={pending:"Waiting for a reply",expired:"Permission expired",processing:"Reading",
-    audio_sent:"Audio sent inline · no timeline receipt",unconfirmed:"Analysis unconfirmed",
-    unavailable:"Original unavailable",unknown:"Coverage unknown",sampled:"Samples returned"};
-  const validTime=n=>typeof n==="number"&&Number.isFinite(n)&&n>=0;
-  const stamp=n=>Number(n.toFixed(3))+"s";
-  for(const row of rows){
-    const lines=[name(row.actor)+" · "+(descriptions[row.state]||"Unknown")];
-    if(row.state==="unavailable"&&row.reason)lines.push(row.reason);
-    // A retained receipt can omit or contain unreadable timing fields. Do
-    // not let them hide the conversation or invent observations/deletion.
-    let incomplete=false;
-    if(row.duration!=null){
-      if(validTime(row.duration))lines.push(stamp(row.duration)+(row.has_audio===true?" · audio track":
-        row.has_audio===false?" · no audio track":" · audio track unknown"));
-      else incomplete=true;
-    }
-    const samples=Array.isArray(row.samples)?row.samples:[];
-    if(row.samples!=null&&!Array.isArray(row.samples))incomplete=true;
-    for(const sample of samples){
-      if(!sample||typeof sample!=="object"){incomplete=true;continue;}
-      const frames=Array.isArray(sample.frames)?sample.frames:null;
-      const pics=(frames||[]).filter(validTime).map(stamp);
-      const count=sample.count,knownCount=Number.isSafeInteger(count)&&count>=0&&(!frames||count>=frames.length);
-      // Preserve each recorded timestamp independently. A missing timestamp
-      // is not proof that its frame was absent, and a missing count is not zero.
-      if(!frames||pics.length!==frames.length||!knownCount)incomplete=true;
-      if(pics.length)lines.push("Frames at "+pics.join(", "));
-      if(knownCount){
-        const remaining=count-pics.length;
-        if(remaining)lines.push(remaining+(pics.length?" more ":" ")+"frame"+(remaining===1?"":"s")+
-          " · "+(remaining===1?"timestamp":"timestamps")+" not shown");
-        else if(!pics.length)lines.push("No observed frames");
-      }else lines.push("Frame count unknown.");
-      if(row.has_audio!==false||sample.audio_start!=null){
-        if(sample.audio_start==null)lines.push("No audio confirmed");
-        else if(validTime(sample.audio_start))lines.push("Audio starts at "+stamp(sample.audio_start));
-        else incomplete=true;
-      }
-    }
-    if(incomplete)lines.push("Recorded timing details unavailable.");
-    if(row.gaps)lines.push("Some requested coverage could not be verified.");
-    if(row.cleanup)lines.push(row.cleanup==="removed"?"Temporary file deleted":row.cleanup==="expiry_requested"?
-      "Deletion unconfirmed · 1-hour file expiry requested":"Deletion status unknown");
-    detail.append(node("p","",lines.join("\n")));
-  }
-  return detail;
+  return {list:()=>entries.slice(),reset:()=>discard([...entries,...parked]),upload,lockRemoval,park,restore,discard,setMode,available,fitRejection};
 }
 
 export function validMedia(file){
@@ -238,7 +311,7 @@ export function validMedia(file){
     Number.isSafeInteger(file.size)&&file.size>0&&file.size<=maxBytes;
 }
 
-export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=false,removed}={}){
+export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,removed}={}){
   const urls=new Set(),pending=new Set();
   let generation=0;
   const close=()=>{$("photo-view").close();$("photo-full").removeAttribute("src");};
@@ -262,40 +335,64 @@ export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=f
   function render(item,file){
     const gen=generation,video=file.mime.startsWith("video/"),audio=file.mime.startsWith("audio/");
     const frame=node("div","chat-file"),button=node("button","preview");
+    const picture=!audio&&!video;
+    if(picture){
+      button.classList.add("photo-preview");
+      button.onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
+    }
     const open=readOnly?"":"Open";
     const image=node("img"),label=node("span","",audio?"▶ Audio":video?(readOnly?"▶":"▶ Play"):open);
     image.alt=video?"Video preview":"Image preview";
     button.type="button";if(audio)button.classList.add("audio-file");else button.append(image);button.append(label);
-    const remove=node("button","delete-file","×");
+    const remove=node("button","delete-file");
     remove.type="button";remove.title=remove.ariaLabel="Remove attachment";
     frame.append(button);
     if(!readOnly){
-      frame.append(remove);
-      if(file.analysis?.length)frame.append(evidence(file.analysis,name));
+      const bin=pathIcon("M3 6h18M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7");
+      Object.assign(bin.style,{display:"block",margin:"auto",width:"20px",height:"20px",fill:"none",
+        stroke:"currentColor",strokeWidth:"1.75",strokeLinecap:"round",strokeLinejoin:"round"});
+      remove.append(bin);frame.append(remove);
     }
     let released=false,opening;
     const valid=()=>!released&&gen===generation&&frame.isConnected;
     const local=new Set();
+    function revoke(url){
+      URL.revokeObjectURL(url);local.delete(url);urls.delete(url);
+    }
     frame.release=()=>{
       if(released)return;
       released=true;opening?.abort();
+      if(root&&frame.contains(document.activeElement)){
+        if(!root.hasAttribute("tabindex"))root.tabIndex=-1;
+        root.focus({preventScroll:true});
+      }
       observer.unobserve(button);
       if(local.has($("photo-full").src))close();
-      for(const url of local){URL.revokeObjectURL(url);urls.delete(url);}
-      local.clear();
+      for(const url of local)revoke(url);
       const player=frame.querySelector("video,audio");
       if(player){player.pause();player.removeAttribute("src");player.load();}
     };
+    // Keep removal feedback with its attachment. A message or thread
+    // delivery receipt can be waiting for confirmation at the same time.
+    const status=node("small","remove-status");
+    status.setAttribute("role","status");
+    remove.onkeydown=event=>{if(event.key==="Enter"&&event.repeat)event.preventDefault();};
     remove.onclick=async()=>{
+      if(!valid()||remove.ariaDisabled==="true")return;
       if(!confirm("Remove this attachment from Studio? The message and previous replies will stay."))return;
-      remove.disabled=true;
+      remove.ariaDisabled="true";
+      frame.append(showProgress(status,"Removing…","Still removing…",{announce:false}));
       try{
         await api("remove-media",{id:file.id,event_id:item.id,confirm:true});
-        removed?.(item.id,file.id);
-        if(valid()){frame.release();frame.remove();refresh();}
       }catch(error){
-        if(valid()){remove.disabled=false;hint(error.status?error.message:"Removal unconfirmed. Check this chat and try again.");}
+        if(valid()){
+          remove.removeAttribute("aria-disabled");
+          status.textContent=error.status?error.message:"Removal unconfirmed. Check this chat and try again.";
+        }
+        return;
       }
+      removed?.(item.id,file.id);
+      if(valid()){frame.release();frame.remove();refresh();}
     };
     async function load(preview){
       const parts=[];
@@ -319,15 +416,27 @@ export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=f
       catch{if(valid())image.alt="Preview unavailable";}
     };
     if(!audio)observer.observe(button);
-    let original;
+    let original,action;
+    function failed(){
+      label.textContent="Try again";
+      if(picture)label.classList.add("photo-retry");
+      if(readOnly)button.ariaLabel="Try again · "+(action??=button.ariaLabel);
+    }
     const full=()=>original??=load(false).catch(error=>{original=null;throw error;});
     if(readOnly)frame.original=full;
     button.onclick=async()=>{
       if(opening||!valid())return;
+      // A WebKit tap can leave focus on the dialog instead of its photo.
+      if(picture&&document.activeElement===button.closest("dialog"))button.focus({preventScroll:true});
       // Keep the focused launcher available to the keyboard during its
       // original read, but never let a repeated activation start another.
       const guard=opening=new AbortController(),prior=document.activeElement;
       pending.add(guard);guard.signal.addEventListener("abort",()=>pending.delete(guard),{once:true});
+      // A late thumbnail can grow below the log edge in the very frame
+      // that the original arrives, before the resize observer runs.
+      const launch=video&&root&&prior===button&&!image.naturalWidth&&elementPlacement(button);
+      const reader=launch?.full?watchFocusedReader(button,{port:root}):null;
+      if(reader)guard.signal.addEventListener("abort",reader.close,{once:true});
       let owned=true,settleScroll=()=>{};
       const abandon=()=>{owned=false;};
       const options={capture:true,passive:true,signal:guard.signal};
@@ -380,10 +489,32 @@ export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=f
         if(!valid())return;
         if(video||audio){
           const player=node(audio?"audio":"video");
+          // A successful read can still fail to decode. Retire only this
+          // original so Play and Download can share the next explicit read.
+          player.addEventListener("error",()=>{
+            if(!valid()||!frame.contains(player))return;
+            const focused=document.activeElement===player;
+            original=null;revoke(url);failed();player.replaceWith(button);
+            if(focused)button.focus({preventScroll:true});
+          },{once:true});
           player.controls=true;player.playsInline=true;player.src=url;
+          player.ariaLabel=audio?"Audio recording":"Video recording";
+          const focused=document.activeElement===button,placed=focused&&elementPlacement(button);
+          const reveal=placed&&(placed.full||placed.visible&&reader?.reveal()&&placed.rect.height>launch.rect.height);
           button.replaceWith(player);
+          if(focused)player.focus({preventScroll:!reveal});
           player.play().catch(()=>{});
         }else{
+          // A complete response can still contain an unreadable image.
+          // Check it before taking focus. Only an explicit retry reads again.
+          const photo=node("img");
+          photo.src=url;
+          try{await photo.decode();}
+          catch{
+            if(valid()){original=null;revoke(url);failed();}
+            return;
+          }
+          if(!valid())return;
           // The original is cached for another explicit Open if the reader
           // chose a different focus while it was loading.
           settleScroll();
@@ -392,8 +523,10 @@ export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=f
             $("photo-view").showModal();
           }
           label.textContent=open;
+          label.classList.remove("photo-retry");
+          if(action)button.ariaLabel=action;
         }
-      }catch{label.textContent="Try again";}
+      }catch{failed();}
       finally{guard.abort();opening=null;progress.replaceWith(label);button.removeAttribute("aria-disabled");}
     };
     return frame;

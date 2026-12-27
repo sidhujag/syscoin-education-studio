@@ -6,25 +6,28 @@ from . import org_fleet, org_peer_access, org_shared_work, org_store
 _ISSUES = ("Low available memory", "Sustained CPU load")
 
 
+def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_cpu_pressure(
+        slot TEXT PRIMARY KEY, revision BIGINT, seen BIGINT, memory_since BIGINT, cpu_since BIGINT)""")
+
+
 def observe(db, slot, revision, now, metrics):
     """Track each measured symptom separately from the fleet's combined incident."""
     if not org_peer_access.installed(db,"org_peer_cpu_grants"):
         return
     measured = org_fleet._reading(metrics,"","").split(", ")
     if (not any(name in measured for name in _ISSUES) or not db.execute(
-            """SELECT 1 FROM org_peer_cpu_grants WHERE slot=? AND revision=? AND NOT revoked
-               AND created<=? AND expires>? LIMIT 1""",(slot,revision,now,now)).fetchone()):
+            """SELECT 1 FROM org_peer_cpu_grants WHERE slot=%s AND revision=%s AND revoked=0
+               AND created<=%s AND expires>%s LIMIT 1""",(slot,revision,now,now)).fetchone()):
         if org_peer_access.installed(db,"org_peer_cpu_pressure"):
-            db.execute("DELETE FROM org_peer_cpu_pressure WHERE slot=?",(slot,))
+            db.execute("DELETE FROM org_peer_cpu_pressure WHERE slot=%s",(slot,))
         return
-    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_cpu_pressure(
-        slot TEXT PRIMARY KEY, revision INTEGER, seen INTEGER, memory_since INTEGER, cpu_since INTEGER)""")
     # A gap in measurements or a different host starts a new observation window.
     prior = db.execute("""SELECT memory_since,cpu_since FROM org_peer_cpu_pressure
-        WHERE slot=? AND revision=? AND seen>? AND seen<=?""",(slot,revision,now-90,now)).fetchone()
+        WHERE slot=%s AND revision=%s AND seen>%s AND seen<=%s""",(slot,revision,now-90,now)).fetchone()
     starts = [(prior[i] if prior and prior[i] is not None else now) if issue in measured else None
               for i,issue in enumerate(_ISSUES)]
-    db.execute("INSERT OR REPLACE INTO org_peer_cpu_pressure VALUES(?,?,?,?,?)",
+    db.execute("INSERT INTO org_peer_cpu_pressure VALUES(%s,%s,%s,%s,%s) ON CONFLICT(slot) DO UPDATE SET revision=EXCLUDED.revision,seen=EXCLUDED.seen,memory_since=EXCLUDED.memory_since,cpu_since=EXCLUDED.cpu_since",
                (slot,revision,now,*starts))
 
 
@@ -40,7 +43,7 @@ def alert(db, grant, now):
         return None
     row=db.execute("""SELECT memory_since,cpu_since,seen FROM org_servers
                       JOIN org_peer_cpu_pressure USING(slot,revision,seen)
-                      WHERE slot=? AND revision=? AND job_mode AND issue<>''""",
+                      WHERE slot=%s AND revision=%s AND job_mode=1 AND issue<>''""",
                    (grant["slot"],grant["revision"])).fetchone()
     if not row or not now-90<row["seen"]<=now:
         return None

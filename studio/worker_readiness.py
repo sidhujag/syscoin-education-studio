@@ -53,11 +53,10 @@ def _database(env):
           connect(url, connect_timeout=5, prepare_threshold=None) as pg):
         pg.read_only = True
         pg.execute("SET LOCAL statement_timeout = '4s'")
-        # Match Service.presence, including its legacy row and exact-build preference.
+        # Match Service.presence, including its exact-build preference.
         row = pg.execute("""SELECT seen,clock_timestamp(),
             deployment=%s AND model=%s AND capacity=%s AS compatible
-            FROM (SELECT deployment,model,capacity,seen FROM studio_presence_workers
-                  UNION ALL SELECT deployment,model,capacity,seen FROM studio_presence WHERE id=1) workers
+            FROM studio_presence_workers
             ORDER BY compatible DESC,seen DESC LIMIT 1""", (deployment, expected, capacity)).fetchone()
     if not row:
         return _NO_SAMPLE

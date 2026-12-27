@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from studio import cloud_calendar, cloud_voice, org_attendance as attendance, org_chat, org_store as store
 from tests.signed_service_fixture import SignedServiceHistory
+from tests.native_signed_checks import measured
 
 from tests.meet_fixtures import event
 
@@ -24,7 +25,7 @@ class Attendance(TestCase):
         self.events={a:event(a,f.now) for a in (self.actor,self.peer)}
         with self.db(True) as db:
             db.executemany("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-               VALUES(?,'email','agentmail',?,?,'test',?)""",[(a,a,i.address,f.now) for a,i in self.events.items()])
+               VALUES(%s,'email','agentmail',%s,%s,'test',%s)""",[(a,a,i.address,f.now) for a,i in self.events.items()])
         self.sync()
 
     def db(self, write=False):
@@ -67,7 +68,7 @@ class Attendance(TestCase):
         self.assertEqual(result["saved"],0)
         self.assertNotIn("relay_until",result)
         self.assertEqual(self.f.one("SELECT count(*) FROM org_spoken")[0],0)
-        self.assertEqual(self.f.one("SELECT expires FROM org_calls WHERE ticket=?",ticket)[0],self.f.now-1)
+        self.assertEqual(self.f.one("SELECT expires FROM org_calls WHERE ticket=%s",ticket)[0],self.f.now-1)
 
 
     def test_repeated_poll_and_owner_action_leave_the_current_schema_alone(self):
@@ -75,12 +76,9 @@ class Attendance(TestCase):
         self.f.restart()
         with self.db(True) as db:
             statements = []
-            db.set_trace_callback(statements.append)
-            try:
+            with measured(db,sql=statements):
                 self.assertIn(self.actor, attendance.sync(db, self.events, self.f.now))
                 result = attendance.request(db, self.actor, self.f.now, visit["reference"], "leave", owner=True)
-            finally:
-                db.set_trace_callback(None)
         self.assertTrue(result["accepted"])
         self.assertEqual(self.view()["state"], "staying out")
         self.assertFalse(any(sql.startswith(("CREATE", "ALTER", "INSERT INTO org_attendance"))
@@ -192,7 +190,7 @@ class Attendance(TestCase):
 
 
     def test_all_active_roles_have_the_same_choices_and_no_calendar_link(self):
-        self.events={a:event(a,self.f.now) for a, in self.f.rows("SELECT id FROM org_members WHERE active")}
+        self.events={a:event(a,self.f.now) for a, in self.f.rows("SELECT id FROM org_members WHERE active=1")}
         self.sync()
         with self.db(True) as db:
             self.assertEqual(set(self.events),{self.actor,self.peer})
@@ -207,7 +205,7 @@ class Attendance(TestCase):
     def test_closing_slot_protects_final_usage_during_redial_and_second_watcher(self):
         from studio import cloud_meet
         ticket=self.join()
-        self.f.update("UPDATE org_attendance SET bot='bot_waiting' WHERE ticket=?",ticket)
+        self.f.update("UPDATE org_attendance SET bot='bot_waiting' WHERE ticket=%s",ticket)
         self.f.now+=8
         self.action("leave")
         with self.assertRaises(store.Conflict):
@@ -219,14 +217,14 @@ class Attendance(TestCase):
         cloud_voice.end(self.service,ticket,departed=True)
         cloud_voice.reserve(self.service,self.actor,"p"*32)
         with self.db() as db:
-            self.assertEqual(tuple(db.execute("SELECT status,live_seconds,usage_final FROM org_calls WHERE ticket=?",
+            self.assertEqual(tuple(db.execute("SELECT status,live_seconds,usage_final FROM org_calls WHERE ticket=%s",
                                             (ticket,)).fetchone()),("ended",9,1))
 
 
     def test_cleanup_of_a_named_bot_after_early_calendar_end_cannot_readmit_it(self):
         from studio import cloud_meet
         ticket=self.join()
-        self.f.update("UPDATE org_attendance SET bot='bot_expired' WHERE ticket=?",ticket)
+        self.f.update("UPDATE org_attendance SET bot='bot_expired' WHERE ticket=%s",ticket)
         self.events[self.actor]=replace(self.events[self.actor],end=self.f.now+12)
         self.sync()
         self.f.now+=12
@@ -277,13 +275,28 @@ class Attendance(TestCase):
         cloud_voice.end(self.service,t)
         first=self.join()
         cloud_voice.end(self.service,first,departed=True)
-        self.f.update("DROP TABLE org_attendance")
         self.assertNotIn(self.actor,self.sync())
+        # A retained terminal ticket independently fences admission, even
+        # without its original attendance row. Keep the current eager schema
+        # installed rather than recreating a retired missing-table image.
+        self.f.update("DELETE FROM org_attendance WHERE ticket=%s",first)
+        self.f.restart()
+        with self.db(True) as db:
+            self.assertTrue(attendance.installed(db))
+            self.assertIsNone(attendance._row(db,first))
+            prior=tuple(db.execute("SELECT * FROM org_calls WHERE ticket=%s",(first,)).fetchone())
+            statements=[]
+            with measured(db,sql=statements):
+                self.assertNotIn(self.actor,attendance.sync(db,self.events,self.f.now))
+            self.assertFalse(any(q.lstrip().upper().startswith(("CREATE","ALTER","DROP")) for q in statements))
+            self.assertIsNone(attendance._row(db,first))
+            self.assertEqual(tuple(db.execute("SELECT * FROM org_calls WHERE ticket=%s",(first,)).fetchone()),prior)
+            self.assertEqual(db.execute("SELECT status FROM org_calls WHERE ticket=%s",(first,)).fetchone()[0],"ended")
 
 
     def test_no_return_before_departure_confirmation_and_with_ambiguous_admission(self):
         first=self.join()
-        self.f.update("UPDATE org_attendance SET bot='bot_previous' WHERE ticket=?",first)
+        self.f.update("UPDATE org_attendance SET bot='bot_previous' WHERE ticket=%s",first)
         self.action("rejoin")
         cloud_voice.end(self.service,first)
         self.f.restart()
@@ -291,7 +304,7 @@ class Attendance(TestCase):
         with self.db(True) as db:
             attendance.cleared(db,first,self.f.now)
         second=self.join()
-        self.f.update("UPDATE org_attendance SET bot='?' WHERE ticket=?",second)
+        self.f.update("UPDATE org_attendance SET bot='?' WHERE ticket=%s",second)
         cloud_voice.end(self.service,second,failed=True)
         self.assertNotIn(self.actor,self.sync())
         self.assertNotIn("join",self.view()["actions"])
@@ -312,7 +325,7 @@ class Attendance(TestCase):
         cloud_voice.end(self.service,second,failed=True,departed=True,disrupted=True)
         self.assertNotIn(self.actor,self.sync())
         self.assertEqual(self.f.one("SELECT count(*) FROM org_spoken")[0],0)
-        self.assertEqual(self.f.one("SELECT live_seconds FROM org_calls WHERE ticket=?",second)[0],6)
+        self.assertEqual(self.f.one("SELECT live_seconds FROM org_calls WHERE ticket=%s",second)[0],6)
 
 
     def test_withdrawal_drops_queued_work_without_losing_terminal_receipt(self):

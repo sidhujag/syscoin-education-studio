@@ -23,7 +23,6 @@ class HistoricalDistribution(History):
 
     def seed(self):
         with store.database(self.path,write=True) as db:
-            org_grants.install(db)
             for stmt in distribution._SCHEMA:
                 db.execute(stmt)
             for account,provider,operator,responder,rev in (
@@ -31,7 +30,7 @@ class HistoricalDistribution(History):
                     ("another","mastodon","community","marketing",2)):
                 binding="historical-"+account
                 db.execute("""INSERT INTO org_channels(binding,account,provider,handle,destination,uid,
-                    operator,responder,revision,custodian,fee,modes,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    operator,responder,revision,custodian,fee,modes,state) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                     (binding,account,provider,"Fixture","fixture.invalid","42",operator,responder,rev,
                      "Private custodian",0,store.compact(["text","reply"]),"ready"))
             now=self.now
@@ -42,18 +41,18 @@ class HistoricalDistribution(History):
                 target=f"fixture:{binding}:{mode}"
                 db.execute("""INSERT INTO org_grants(id,actor,team,action,target,created_at,expires_at,
                     day_limit,limit_micros,max_micros,evidence,remedy)
-                    VALUES(?,?,0,'publish',?,?,?,?,0,0,'Private approval','Manual verification')""",
+                    VALUES(%s,%s,0,'publish',%s,%s,%s,%s,0,0,'Private approval','Manual verification')""",
                     (key,actor,target,now-10,now+100,1))
                 db.execute("""INSERT INTO org_grant_claims(id,grant_id,revision,actor,action,target,
                     request_id,evidence,started,max_micros,outcome,receipt)
-                    VALUES(?,?,1,?,'publish',?,?,?, ?,0,?,?)""",
+                    VALUES(%s,%s,1,%s,'publish',%s,%s,%s, %s,0,%s,%s)""",
                     (key,key,actor,target,"request-"+str(key),"Private source",now,
                      "unknown" if state=="unknown" else "succeeded","prior-receipt-"+str(key)))
                 info={"private":"Do not return this stored payload"}
                 db.execute("""INSERT INTO org_channel_jobs(id,binding,account,mode,author,reviewer,
                     grant_id,grant_revision,epoch,created,reviewed,data,digest,operation,state,claim,
                     remote,media,attempted,sent,verified,counters,closure)
-                    VALUES(?,?,?,?,?,'coordinator',?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    VALUES(%s,%s,%s,%s,%s,'coordinator',%s,1,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                     (key,binding,binding.removeprefix("historical-"),mode,actor,key,store.settings(db)["epoch"],
                      now,now,store.compact(info),sha256(str(key).encode()).hexdigest(),"op-"+str(key),state,key,
                      "native-"+str(key) if state=="sent" else None,"media-2" if key==2 else None,
@@ -62,18 +61,18 @@ class HistoricalDistribution(History):
 
     def test_empty_projection_has_no_creation(self):
         with store.database(self.path) as db:
-            before=db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
-            db.execute("PRAGMA query_only=ON")
+            before=tuple(db.execute("SELECT relname,relkind FROM pg_class WHERE relnamespace=current_schema()::regnamespace ORDER BY relname"))
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             self.assertEqual(distribution.view(db),[])
             self.assertNotIn("channels",org_public.view(db,self.now))
-            self.assertEqual(db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0],before)
+            self.assertEqual(tuple(db.execute("SELECT relname,relkind FROM pg_class WHERE relnamespace=current_schema()::regnamespace ORDER BY relname")),before)
 
     def test_unresolved_historical_receipts_keep_original_author_and_priority(self):
         self.seed()
         with store.database(self.path) as db:
             before=tuple(db.execute("SELECT count(*),sum(id) FROM org_channel_jobs").fetchone())
             prior=list(map(tuple,db.execute("SELECT id,outcome,receipt FROM org_grant_claims ORDER BY id")))
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             rows=org_public.view(db,self.now)["channels"]
             self.assertEqual([r["id"] for r in rows],[1,3,2])
             first=rows[0]
@@ -88,7 +87,7 @@ class HistoricalDistribution(History):
                 self.assertNotIn(secret,repr(rows))
         self.restart()
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             self.assertEqual(org_public.view(db,self.now)["channels"],rows)
             self.assertEqual(tuple(db.execute("SELECT count(*),sum(id) FROM org_channel_jobs").fetchone()),before)
             self.assertEqual(list(map(tuple,db.execute("SELECT id,outcome,receipt FROM org_grant_claims ORDER BY id"))),prior)

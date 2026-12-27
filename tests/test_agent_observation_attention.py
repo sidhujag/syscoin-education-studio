@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from studio import agent_cloud, agent_inference, agent_initiative, agent_iterative, agent_messages, agent_models
 from studio.agent import Agent
+from tests.borrowed_fixture import setup_fixture
 from tests import test_reference_events as fixture, test_peer_placement
 
 ROUTE="llama:attention"
@@ -16,8 +17,7 @@ SECRET="Jasper observation 832 quartz was counted."
 class Attention(TestCase):
     def setUp(self):
         self.f=fixture.LocalObservations()
-        self.f.setUp()
-        self.addCleanup(self.f.doCleanups)
+        setup_fixture(self,self.f)
         self.agent=self.f.agent
         self.model=self.enterContext(patch.object(agent_models,"complete"))
         with self.agent.store(write=True) as db:

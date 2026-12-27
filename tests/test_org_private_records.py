@@ -1,17 +1,19 @@
-"""Disposable SQLite and synthetic in-memory keys only."""
+"""Disposable native shared workspace and synthetic in-memory keys only."""
 from concurrent.futures import ThreadPoolExecutor
 import json
-from pathlib import Path
-import sqlite3
-from tempfile import TemporaryDirectory
 from threading import Barrier
 import traceback
 from unittest import TestCase
+from unittest.mock import patch
+from psycopg import DataError, IntegrityError
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from studio import org_private_records as private, org_store as store
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
+from tests.native_signed_checks import stored_text
+from studio.pg_org import Result
 
 
 NOW=1_800_000_000
@@ -25,8 +27,7 @@ OPAQUE=b"fixture-service-value-Q7xy"
 
 class PrivateRecords(TestCase):
     def setUp(self):
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"fixture.db"
-        seeded_roster.init(self.path,NOW)
+        self.path=seeded_roster.init(self,NOW)
         self.key=AESGCM.generate_key(bit_length=256)
         self.records=self.open()
 
@@ -41,20 +42,23 @@ class PrivateRecords(TestCase):
 
     def test_empty_read_does_not_modify_the_workspace(self):
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             self.assertEqual(self.records.list(db,A),[])
             self.assertEqual(self.records.count(db,A),0)
-            self.assertFalse(db.execute("SELECT name FROM sqlite_master WHERE name='org_private_records'").fetchone())
+            self.assertFalse(db.table_exists("org_private_records"))
+            self.assertFalse(db.table_exists("org_private_index"))
 
     def test_restart_and_exact_account(self):
         with store.database(self.path,write=True) as db:
             metadata=self.seed(db)
-        seeded_roster.init(self.path,NOW+30)
+        previous=self.path
+        self.path=reopen_workspace(self,previous)
+        previous.pool.close()
         adapters={(A,*BINDING):lambda value:value==OPAQUE}
         reopened=self.open(adapters=adapters)
         adapters.clear()
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             self.assertEqual(reopened.list(db,A),metadata)
             self.assertEqual(metadata,[dict(slot="first",kind="note",label=LABEL,revision=1),
                                        dict(slot="second",kind="credential",label=ALIAS,revision=1)])
@@ -165,16 +169,35 @@ class PrivateRecords(TestCase):
     def test_no_plaintext_in_storage_trace_notes_or_public_metadata(self):
         trace=[]
         with store.database(self.path,write=True) as db:
-            db.set_trace_callback(trace.append)
-            meta=self.seed(db)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_notes").fetchone()[0],0)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_events").fetchone()[0],0)
-            observed=repr(self.records)+json.dumps(meta)+json.dumps(self.records.list(db,A))
+            execute=db.execute
+            def record(query,params=None):
+                trace.append((query,tuple(params or ())))
+                return execute(query,params)
+            with patch.object(db,"execute",side_effect=record):
+                meta=self.seed(db)
+                self.assertEqual(db.execute("SELECT count(*) FROM org_notes").fetchone()[0],0)
+                self.assertEqual(db.execute("SELECT count(*) FROM org_events").fetchone()[0],0)
+                observed=repr(self.records)+json.dumps(meta)+json.dumps(self.records.list(db,A))
+            # This native check reads every actual stored field; BYTEA is
+            # represented as hex, including its encrypted label/value bytes.
+            all_fields=stored_text(db).encode()
+            ciphertext=tuple(tuple(row) for row in db.execute(
+                "SELECT label,value,binding FROM org_private_records ORDER BY slot"))
         for term in (OPAQUE.decode(),OPAQUE[-4:].decode(),NOTE,BINDING[1]):
             self.assertNotIn(term,observed)
         for term in (OPAQUE,NOTE.encode(),LABEL.encode(),ALIAS.encode(),BINDING[1].encode()):
-            self.assertNotIn(term,self.path.read_bytes())
-            self.assertNotIn(term,"\n".join(trace).encode())
+            self.assertNotIn(term,all_fields)
+            self.assertNotIn(term.hex().encode(),all_fields)
+            for label,value,binding in ciphertext:
+                for field in (label,value,bytes.fromhex(binding)):
+                    self.assertNotIn(term,field)
+            for query,params in trace:
+                self.assertNotIn(term,query.encode())
+                for arg in params:
+                    if isinstance(arg,(str,bytes)):
+                        data=arg.encode() if isinstance(arg,str) else arg
+                        self.assertNotIn(term,data)
+                        self.assertNotIn(term.hex().encode(),data)
 
     def test_adapter_failure_and_raw_results_are_not_public(self):
         def failed(value):
@@ -211,19 +234,29 @@ class PrivateRecords(TestCase):
                 raise RuntimeError("caller rolled back")
         with store.database(self.path,write=True) as db:
             self.assertEqual(self.records.count(db,A),0)
+            self.assertFalse(db.table_exists("org_private_records"))
+            self.assertFalse(db.table_exists("org_private_index"))
             expected=self.seed(db)
-            db.execute("""CREATE TEMP TRIGGER interrupted BEFORE INSERT ON org_private_index
-                BEGIN SELECT raise(ABORT, 'synthetic disk failure'); END""")
-            with self.assertRaises(sqlite3.IntegrityError):
+            rows=tuple(db.execute("SELECT * FROM org_private_records ORDER BY actor,slot"))
+            guards=tuple(db.execute("SELECT * FROM org_private_index ORDER BY actor"))
+            db.execute("""CREATE FUNCTION private_fixture_interrupt() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'synthetic index write failure' USING ERRCODE='23514'; END; $$""")
+            db.execute("""CREATE TRIGGER private_fixture_interrupted BEFORE INSERT OR UPDATE ON org_private_index
+                FOR EACH ROW EXECUTE FUNCTION private_fixture_interrupt()""")
+            with self.assertRaises(IntegrityError):
                 self.records.forget(db,A,"second",1)
             self.assertEqual(self.records.list(db,A),expected)
+            self.assertEqual(tuple(db.execute("SELECT * FROM org_private_records ORDER BY actor,slot")),rows)
+            self.assertEqual(tuple(db.execute("SELECT * FROM org_private_index ORDER BY actor")),guards)
 
     def test_replaying_whole_previous_row_does_not_revive_forgotten_value(self):
         with store.database(self.path,write=True) as db:
             self.seed(db)
             row=db.execute("SELECT * FROM org_private_records WHERE slot='second'").fetchone()
             self.records.forget(db,A,"second",1)
-            db.execute("INSERT OR REPLACE INTO org_private_records VALUES(?,?,?,?,?,?,?)",tuple(row))
+            db.execute("""INSERT INTO org_private_records VALUES(%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT(actor,slot) DO UPDATE SET revision=excluded.revision,kind=excluded.kind,
+                binding=excluded.binding,label=excluded.label,value=excluded.value""",tuple(row))
             with self.assertRaises(private.Unavailable):
                 self.records.list(db,A)
             with self.assertRaises(private.Unavailable):
@@ -232,7 +265,12 @@ class PrivateRecords(TestCase):
     def test_partial_damage_and_missing_guard_are_not_empty_slots(self):
         with store.database(self.path,write=True) as db:
             self.seed(db)
-            db.execute("UPDATE org_private_records SET value=zeroblob(length(value)) WHERE slot='second'")
+            with db.transaction(force_rollback=True):
+                db.execute("DROP TABLE org_private_index")
+                with self.assertRaises(private.Unavailable):
+                    self.records.put_note(db,B,"first",0,LABEL,NOTE)
+            self.assertEqual(self.records.read_note(db,A,"first",1),NOTE)
+            db.execute("UPDATE org_private_records SET value=decode(repeat('00',octet_length(value)),'hex') WHERE slot='second'")
             with self.assertRaises(private.Unavailable):
                 self.records.put_credential(db,A,"second",1,ALIAS,BINDING,OPAQUE)
             db.execute("DELETE FROM org_private_index")
@@ -246,18 +284,23 @@ class PrivateRecords(TestCase):
             self.seed(db)
             records.forget(db,A,"first",1)
             records.put_credential(db,B,"second",0,ALIAS,BINDING,b"fixture-B-only")
-            for edit in (
-                "UPDATE org_private_records SET value=zeroblob(30) WHERE actor=?",
-                "UPDATE org_private_records SET slot=x'ff' WHERE actor=? AND slot='first'",
-                "DELETE FROM org_private_records WHERE actor=? AND kind='forgotten'",
-                "DELETE FROM org_private_records WHERE actor=?",
-                "DELETE FROM org_private_index WHERE actor=?",
-                "UPDATE org_private_index SET seal=zeroblob(28) WHERE actor=?",
-                "UPDATE org_private_index SET seal=(SELECT seal FROM org_private_index WHERE actor='auxpow') WHERE actor=?",
+            # Native TEXT cannot represent invalid UTF-8. Confirm that the
+            # original malformed-byte case fails at the database boundary,
+            # then use valid UTF-8 but invalid slot identity to test the guard.
+            with self.assertRaises(DataError), db.transaction():
+                db.execute("UPDATE org_private_records SET slot=convert_from(decode('ff','hex'),'UTF8') WHERE actor=%s AND slot='first'",(A,))
+            for edit,params in (
+                ("UPDATE org_private_records SET value=%s WHERE actor=%s",(bytes(30),A)),
+                ("UPDATE org_private_records SET slot=%s WHERE actor=%s AND slot='first'",(" invalid slot ",A)),
+                ("DELETE FROM org_private_records WHERE actor=%s AND kind='forgotten'",(A,)),
+                ("DELETE FROM org_private_records WHERE actor=%s",(A,)),
+                ("DELETE FROM org_private_index WHERE actor=%s",(A,)),
+                ("UPDATE org_private_index SET seal=%s WHERE actor=%s",(bytes(28),A)),
+                ("UPDATE org_private_index SET seal=(SELECT seal FROM org_private_index WHERE actor='auxpow') WHERE actor=%s",(A,)),
             ):
                 with self.subTest(edit=edit):
                     db.execute("SAVEPOINT damage")
-                    db.execute(edit,(A,))
+                    db.execute(edit,params)
                     seen.clear()
                     with self.assertRaises(private.Unavailable):
                         records.use_credential(db,A,"second",1,BINDING)
@@ -281,17 +324,15 @@ class PrivateRecords(TestCase):
                 r.put_note(db,A,"a"+str(i),0,LABEL,NOTE)
             seals=dict(db.execute("SELECT actor,seal FROM org_private_index"))
             fetched=[]
-            def observe(cursor,values):
-                row=sqlite3.Row(cursor,values)
+            next_row=Result.__next__
+            def observe(result):
+                row=next_row(result)
                 if "slot" in row.keys() and "actor" in row.keys():
                     fetched.append((row["actor"],row["slot"]))
                 return row
-            db.row_factory=observe
-            try:
+            with patch.object(Result,"__next__",observe):
                 self.assertEqual(r.read_note(db,B,"middle",1),NOTE)
                 r.put_note(db,B,"earlier",0,LABEL,NOTE)
-            finally:
-                db.row_factory=sqlite3.Row
             self.assertEqual(fetched,[(B,"middle")]*2)
             after=dict(db.execute("SELECT actor,seal FROM org_private_index"))
             self.assertEqual([k for k in after if after[k]!=seals[k]],[B])
@@ -339,7 +380,8 @@ class PrivateRecords(TestCase):
         with store.database(self.path,write=True) as db:
             with self.assertRaises(private.Unavailable):
                 self.open(member_cipher=failed).put_note(db,A,"first",0,LABEL,NOTE)
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_private_index'").fetchone())
+            self.assertFalse(db.table_exists("org_private_index"))
+            self.assertFalse(db.table_exists("org_private_records"))
             metadata=self.seed(db)
             for selector in (failed,lambda actor:None,lambda actor:self.key):
                 seen=[]
@@ -406,8 +448,9 @@ class PrivateRecords(TestCase):
                     db.execute("SAVEPOINT field")
                     db.execute("UPDATE org_private_records SET "+edit+" WHERE slot='second'")
                     rows={row["slot"]:row for row in db.execute(
-                        "SELECT * FROM org_private_records WHERE actor=?",(actor,))}
-                    db.execute("INSERT OR REPLACE INTO org_private_index VALUES(?,?)",
+                        "SELECT * FROM org_private_records WHERE actor=%s",(actor,))}
+                    db.execute("""INSERT INTO org_private_index VALUES(%s,%s)
+                               ON CONFLICT(actor) DO UPDATE SET seal=excluded.seal""",
                                (actor,r._seal(AESGCM(self.key),b"",r._index(actor,rows))))
                     with self.assertRaises(private.Unavailable):
                         r.list(db,actor)
@@ -431,7 +474,20 @@ class PrivateRecords(TestCase):
             self.assertEqual(self.records.put_note(db,A,"slot",2,LABEL,NOTE)["revision"],3)
 
     def test_concurrent_edits_one_revision_one_winner(self):
+        # Two independent members may both be the first trusted writer.
+        # Both must share the one authenticated workspace guard, not replace
+        # it with a new key or lose the other member's exact ciphertext.
+        ready=Barrier(2)
+        def first(actor):
+            ready.wait(timeout=3)
+            with store.database(self.path,write=True) as db:
+                return self.open().put_note(db,actor,"initial",0,LABEL,"Private "+actor)
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            self.assertEqual([r["revision"] for r in workers.map(first,(A,B))],[1,1])
         with store.database(self.path,write=True) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_private_index").fetchone()[0],3)
+            for actor in (A,B):
+                self.assertEqual(self.records.read_note(db,actor,"initial",1),"Private "+actor)
             self.seed(db)
         ready=Barrier(2)
         def edit(body):

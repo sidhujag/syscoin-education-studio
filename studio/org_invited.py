@@ -47,7 +47,7 @@ def target(invite, event, owner):
 
 
 def _installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_invited'").fetchone()
+    return db.table_exists("org_invited")
 
 
 def mailboxes(db):
@@ -58,18 +58,21 @@ def mailboxes(db):
             if actor in addresses and addresses[actor]==cloud_identity._email(handle)}
 
 
+def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_invited(
+        id TEXT PRIMARY KEY, actor TEXT NOT NULL, channel TEXT NOT NULL DEFAULT 'email',
+        origin TEXT NOT NULL, binding TEXT NOT NULL, mailbox TEXT NOT NULL,
+        sender TEXT NOT NULL, title TEXT NOT NULL, at BIGINT NOT NULL, ends BIGINT NOT NULL,
+        generation BIGINT NOT NULL, checked BIGINT NOT NULL, UNIQUE(actor,origin),
+        FOREIGN KEY(actor,channel) REFERENCES org_accounts(member_id,channel) ON DELETE CASCADE)""")
+
+
 def sync(db, owner, generation, checked, now, targets):
     """Replace the snapshot under the watcher's poll fence, including empty or failed reads."""
     if not targets and not _installed(db):
         return
-    db.execute("""CREATE TABLE IF NOT EXISTS org_invited(
-        id TEXT PRIMARY KEY, actor TEXT NOT NULL, channel TEXT NOT NULL DEFAULT 'email',
-        origin TEXT NOT NULL, binding TEXT NOT NULL, mailbox TEXT NOT NULL,
-        sender TEXT NOT NULL, title TEXT NOT NULL, at INTEGER NOT NULL, ends INTEGER NOT NULL,
-        generation INTEGER NOT NULL, checked INTEGER NOT NULL, UNIQUE(actor,origin),
-        FOREIGN KEY(actor,channel) REFERENCES org_accounts(member_id,channel) ON DELETE CASCADE)""")
     prior={(r["actor"],r["origin"],r["binding"],r["mailbox"]):r["id"] for r in db.execute(
-        "SELECT * FROM org_invited WHERE checked<=? AND checked>? AND ends>?",
+        "SELECT * FROM org_invited WHERE checked<=%s AND checked>%s AND ends>%s",
         (checked,now-org_attendance.FRESH,now))}
     db.execute("DELETE FROM org_invited")
     if not targets or not checked<=now<checked+org_attendance.FRESH:
@@ -88,7 +91,7 @@ def sync(db, owner, generation, checked, now, targets):
             key=(actor,t["origin"],t["binding"],mailbox)
             ident=prior.get(key) or secrets.token_hex(16)
             db.execute("""INSERT INTO org_invited(id,actor,origin,binding,mailbox,sender,title,at,ends,generation,checked)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?)""",(ident,*key,t["sender"],t["title"],t["at"],t["ends"],generation,checked))
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",(ident,*key,t["sender"],t["title"],t["at"],t["ends"],generation,checked))
 
 
 def offers(db, actor, now):
@@ -97,7 +100,7 @@ def offers(db, actor, now):
     # A newer poll in progress, even before it returns a cancellation, suspends delivery.
     rows=db.execute("""SELECT i.id,origin,sender,title,at,ends,mailbox FROM org_invited i
         JOIN org_calendar_poll p ON p.generation=i.generation
-        WHERE actor=? AND checked<=? AND checked>? AND ends>? ORDER BY at,i.id""",
+        WHERE actor=%s AND checked<=%s AND checked>%s AND ends>%s ORDER BY at,i.id""",
         (actor,now,now-org_attendance.FRESH,now)).fetchall()
     if not rows:
         return []

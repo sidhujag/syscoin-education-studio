@@ -1,14 +1,14 @@
 """Signed correction replay preserves archival text and invalidates old local pins."""
 from unittest import TestCase
 from studio import agent_messages,agent_observation_turn as attention,agent_store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_reference_events as fixture
 
 
 class LocalCorrection(TestCase):
     def setUp(self):
         self.f=fixture.LocalObservations()
-        self.f.setUp()
-        self.addCleanup(self.f.doCleanups)
+        setup_fixture(self,self.f)
         self.agent=self.f.agent
         self.scope=None
 

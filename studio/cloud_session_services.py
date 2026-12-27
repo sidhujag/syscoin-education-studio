@@ -9,8 +9,8 @@ from . import org_grants, org_requests as requests, org_store as store
 
 
 def _pin(db,job):
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_session_services'").fetchone():
-        return db.execute("SELECT * FROM org_session_services WHERE job=?",(job["id"],)).fetchone()
+    if db.table_exists("org_session_services"):
+        return db.execute("SELECT * FROM org_session_services WHERE job=%s",(job["id"],)).fetchone()
 
 
 def inventory(db,job,now):
@@ -28,6 +28,6 @@ def current(db,job,now):
     """Recheck only the grants this task has seen, including discovered signatures."""
     if not _pin(db,job):
         return True
-    used={r[0] for r in db.execute("""SELECT DISTINCT item.value FROM org_session_service_calls c,
-            json_each(c.grants) item WHERE c.job=?""",(job["id"],))}
+    used={r[0] for r in db.execute("""SELECT DISTINCT item.value::bigint FROM org_session_service_calls c,
+            jsonb_array_elements_text(c.grants::jsonb) item(value) WHERE c.job=%s""",(job["id"],))}
     return not used or used.issubset(s["grant_id"] for s in inventory(db,job,now))

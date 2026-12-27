@@ -185,7 +185,7 @@ class Access(TestCase):
         entry=self.client.get(web.API+"resources").json()["servers"][data["slot"]]
         self.assertNotIn("prepare_cpu",entry)
         with store.database(self.service.swarm.db_path) as db:
-            started=db.execute("SELECT started FROM org_cpu_preparations WHERE slot=?",(data["slot"],)).fetchone()[0]
+            started=db.execute("SELECT started FROM org_cpu_preparations WHERE slot=%s",(data["slot"],)).fetchone()[0]
             latest=next(iter(org_fleet.inventory(db,started,revisions={data["slot"]:1})))
             self.assertFalse(servers.can_prepare(db,entry,latest,started+149))
             self.assertTrue(servers.can_prepare(db,entry,latest,started+150))

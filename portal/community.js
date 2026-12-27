@@ -415,46 +415,6 @@ export function communityPanel(api){
     }
     if(m.returned)box.append(node("small","needed",t("Return recorded","Regreso registrado")));
   }
-  function exchange(box,post,send,owner,es){
-    const x=post.exchange;
-    if(!x)return;
-    const t=(en,spanish)=>es?spanish:en;
-    const act=(action,values={})=>send(action,{post:post.id,scope:x.scope,...values});
-    const role=t("Earlier AI exchange","Intercambio anterior con IA");
-    box.append(node("strong","",role+(x.topic?" · "+x.topic:"")));
-    if(x.opening)box.append(node("p","answer",x.opening));
-    if(x.detail)box.append(node("small","",x.kind==="teach"?t("Contributor insight","Aporte del participante"):
-      t("Contributor challenge","Objeción del participante")),node("p","answer",x.detail));
-    if(x.answer)box.append(node("small","",x.state==="review"?"AI draft · visible only to you":role),
-      node("p","answer",x.answer));
-    const note={
-      waiting:t("Earlier unanswered request. Ask the owner or close this record.","Solicitud anterior sin respuesta. Consulta al responsable o cierra este registro."),
-      working:t("Earlier reply remains unconfirmed. Studio won’t resend.","La respuesta anterior no está confirmada. Studio no repetirá el envío."),
-      unconfirmed:t("No confirmed reply. Ask the owner for help. Studio won’t resend.","No hay respuesta confirmada. Consulta al responsable. Studio no repetirá el envío."),
-      checking:t("Earlier note. Ask the owner directly or close this record.","Aporte anterior. Consulta al responsable directamente o cierra este registro."),
-      ready:t("Earlier approved note. No AI reply is scheduled.","Aporte anterior aprobado. No hay ninguna respuesta de IA programada."),
-      review:t("The owner must review the reply first.","El responsable debe revisar la respuesta."),
-      declined:t("No reply was shared. The owner can still help.","No se compartió una respuesta. El responsable aún puede ayudarte."),
-      ended:t("This exchange is no longer active.","Este intercambio ha terminado.")
-    }[x.state];
-    if(note)box.append(node("small","",note));
-    if(owner&&x.state==="review"){
-      box.append(button("Share reviewed reply",()=>{
-        if(confirm("I checked the reply for accuracy and privacy. Share this exact recorded text in Studio with this contributor?"))
-          act("approve_exchange",{approved:true});
-      }));
-    }
-    if(!owner&&["invited","answered"].includes(x.state))
-      box.append(button(t("Confirm resolution","Confirmar solución"),()=>{
-        if(confirm(t("Did this resolve your question?","¿Se resolvió tu duda?")))
-          act("confirm_exchange",{confirmed:true});
-      }));
-    if(!owner||x.state!=="resolved")box.append(button(owner?"Close exchange":t("Withdraw exchange","Retirar intercambio"),()=>{
-      if(confirm(t("Remove this exchange and its confirmation? The original question stays. An earlier send to the AI provider cannot be recalled.",
-        "¿Quitar el intercambio y su confirmación? La pregunta original se conserva. Un envío previo al proveedor de IA no se puede deshacer.")))
-        act("withdraw_exchange");
-    },"quiet"));
-  }
   function member(p,m,owner,now){
     const box=node("article","initiative"),es=p.kind==="es-zksys"&&!owner;
     const send=(action,values={})=>update({...values,action,member:m.id,revision:m.revision},false,es);
@@ -468,12 +428,11 @@ export function communityPanel(api){
       part.append(node("strong","",name),node("p","answer",post.body));
       if(post.source)part.append(node("small","",post.source));
       if(post.reply)part.append(node("small","",es?"Respuesta del responsable":"Owner reply"),node("p","answer",post.reply));
-      exchange(part,post,send,owner,es);
       if(post.state==="resolved")part.append(node("strong","needed",es?"Confirmaste la solución":"Confirmed by requester"));
       if(post.state==="reopened")part.append(node("strong","",es?"Sigue pendiente":"More help requested"));
       if(owner&&["pending","reopened"].includes(post.state)){
         const [f,go]=form("Share reply",body=>{
-          if(confirm((post.exchange?"This closes the optional exchange. ":"")+"Share this reply only with this contributor in Studio?"))
+          if(confirm("Share this reply only with this contributor in Studio?"))
             send("answer",{...body,post:post.id,approved:true});
         });
         f.dataset.key="reply-"+post.id+"-"+post.state;

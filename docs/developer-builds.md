@@ -16,7 +16,7 @@ python -B -m unittest -v tests.test_developer_outcomes
 
 ## Fix the rules before measuring
 
-Under **Team → Work → Community projects → Start an opt-in project**, choose **zkSYS
+Under **Team → All work & history → Community projects → Start an opt-in project**, choose **zkSYS
 local build and return**. Use only existing approved viewers who volunteer for
 an observed exercise. Ask an independent operator to witness the attempts
 in person and provide their public key. Use the same observer for the first build and return.
@@ -108,7 +108,7 @@ receipt cannot contribute. The observer must verify human presence and avoid
 signing retries, unattended runs or duplicate identities. A signature cannot
 prove that an observer is honest or that a learner worked unaided.
 
-## Privacy, migration and rollback
+## Privacy and recovery
 
 Worker prompts contain aggregate results, excluding identities, challenges and
 raw receipts. Studio withholds small samples from workers. **Withdraw** or
@@ -118,24 +118,12 @@ state prevent re-entry. Withdrawing from either sample invalidates dependent
 recommendations on reread, including after restart. Removing sign-in access
 alone cannot withdraw earlier data.
 
-There is no backfill of developer outcomes from existing visits. The first
-approved developer invitation adds three tables transactionally to the existing
-workspace. Earlier community projects retain their measures. A Spanish
-comparison with zero completed setups cannot support a guide on the strength
-of follow-ups. Earlier unsupported study receipts lose their recommendation
-on revalidation.
+There is no backfill of developer outcomes from existing visits. Fresh
+Studio workspaces install the native PostgreSQL developer tables with the
+shared schema. A Spanish comparison with zero completed setups cannot
+support a guide on the strength of follow-ups. Unsupported study receipts
+lose their recommendation on revalidation.
 
-For a standalone SQLite rehearsal, stop writes first and use a separate backup
-file. Set `DB` to the local workspace path. Keep backups under the workspace's
-privacy and deletion policy.
-
-```sh
-sqlite3 "$DB" ".backup '$DB.before-developer'"
-sqlite3 "$DB" "SELECT name FROM sqlite_schema WHERE name LIKE 'org_developer_%';"
-```
-
-To roll back the rehearsal, stop workers and point the old checkout at the
-untouched pretrial copy. Restore into a **fresh** path, for example
-`sqlite3 "$DB.rehearsal" ".restore '$DB.before-developer'"`. Preserve the newer
-workspace separately. A pretrial copy cannot contain later work or withdrawals.
-Do not restore an outdated consent state into a live service.
+Rehearse backup, restore and review on a disposable native PostgreSQL
+workspace. Preserve new work and withdrawals. Never restore an outdated
+consent state into a live service.

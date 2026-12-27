@@ -24,6 +24,14 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
   const caller=$("call"),bar=$("call-bar"),hangup=$("hangup"),label=$("call-status");
   const status=value=>text("call-status",value);
   const focus=target=>target.focus({preventScroll:true});
+  // A short chat closes its tools before dispatching the call action.
+  // Resolve the visible launcher again after a rotation or a late receipt.
+  const launcher=()=>caller.clientWidth?caller:$("chat-tools");
+  // Starting or ending a call hands focus to another action before keyup.
+  // Each button needs a fresh press, including the compact launcher.
+  for(const control of [caller,$("chat-tools"),bar])control.addEventListener("keydown",e=>{
+    if(e.key==="Enter"&&e.repeat&&e.target.matches("button"))e.preventDefault();
+  });
   const openChat=()=>$("detail").open;
   const callFocused=()=>openChat()&&bar.contains(document.activeElement);
   // The Live event can precede the negotiated answer. Never offer capture
@@ -63,7 +71,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
     }});
   }
   function view(call) {
-    const launch=call&&openChat()&&document.activeElement===caller;
+    const launch=call&&!caller.hidden&&openChat()&&document.activeElement===launcher();
     caller.hidden=!!call||!member;
     caller.disabled=inMeet||finishing.has(member?.id);
     hangup.hidden=!call;
@@ -116,7 +124,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
         // Only return the parked focus to this same open chat. A later
         // interaction or a different call must not inherit the old handoff.
         if(c.parked&&openChat()&&!active&&member?.id===c.member.id&&
-           document.activeElement===label&&!caller.hidden&&!caller.disabled)focus(caller);
+           document.activeElement===label&&!caller.hidden&&!caller.disabled)focus(launcher());
       });
     }
   }
@@ -141,7 +149,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
     if(focused){
       // The final usage receipt may temporarily disable the launcher. Park
       // on the actual status rather than the body or a disabled action.
-      if(!caller.hidden&&!caller.disabled)focus(caller);
+      if(!caller.hidden&&!caller.disabled)focus(launcher());
       else {c.parked=true;focus(label);}
     }
     if(c.ready&&!confirmed&&!c.remoteClosed&&c.events?.readyState==="open"){

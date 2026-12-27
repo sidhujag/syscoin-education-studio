@@ -153,6 +153,11 @@ def edit(service, data, *, authorize=None):
         return response
 
 
+def install(db):
+    db.execute("""CREATE TABLE org_cpu_preparations(
+        slot TEXT PRIMARY KEY, started BIGINT NOT NULL)""")
+
+
 def can_prepare(db, entry, item, now):
     """A current SSH observation must identify the missing image specifically."""
     if (entry.get("mode")!="ssh" or not entry.get("online") or entry.get("jobs") is not True
@@ -160,10 +165,10 @@ def can_prepare(db, entry, item, now):
             or item.get("cpu_reason_code")!="image_missing"
             or not cloud_machine.can_prepare(item,item.get("service",""))):
         return False
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_cpu_preparations'").fetchone():
+    if db.table_exists("org_cpu_preparations"):
         # Longer than both the request deadline and the 90s observation window.
         # No retry on lost acknowledgements or during a slow transfer.
-        return not db.execute("SELECT 1 FROM org_cpu_preparations WHERE slot=? AND started>?",
+        return not db.execute("SELECT 1 FROM org_cpu_preparations WHERE slot=%s AND started>%s",
                               (item["slot"],now-150)).fetchone()
     return True
 
@@ -196,9 +201,7 @@ def prepare(service,data,*,authorize=None):
             probe=org_fleet.begin_probe(db,slot,rev)
             if probe is None:
                 raise Conflict("Server settings changed. Refresh and review the server.")
-            db.execute("""CREATE TABLE IF NOT EXISTS org_cpu_preparations(
-                slot TEXT PRIMARY KEY, started INTEGER NOT NULL)""")
-            db.execute("INSERT OR REPLACE INTO org_cpu_preparations VALUES(?,?)",(slot,now))
+            db.execute("INSERT INTO org_cpu_preparations VALUES(%s,%s) ON CONFLICT(slot) DO UPDATE SET started=excluded.started",(slot,now))
         vault._authorize(authorize)
     # Neither a workspace lock nor a connection to Postgres spans either call.
     if authorize is not None and not authorize():
@@ -207,7 +210,7 @@ def prepare(service,data,*,authorize=None):
         with vault._database(service):
             with org_store.database(swarm.db_path,write=True) as db:
                 if org_fleet.current_probe(db,slot,rev,probe):
-                    db.execute("DELETE FROM org_cpu_preparations WHERE slot=? AND started=?",(slot,now))
+                    db.execute("DELETE FROM org_cpu_preparations WHERE slot=%s AND started=%s",(slot,now))
         raise PermissionError("Confirm your current owner session.")
     try:
         result=cloud_ssh.prepare(info)
@@ -251,7 +254,7 @@ def _withhold(db,slot,revision):
     # Fence checks still in flight before withdrawing the last offer. Only a
     # new reading can restore it. The caller may perform one such reading.
     probe=org_fleet.begin_probe(db,slot,revision)
-    db.execute("DELETE FROM org_compute_hosts WHERE slot=? AND revision=?",(slot,revision))
+    db.execute("DELETE FROM org_compute_hosts WHERE slot=%s AND revision=%s",(slot,revision))
     return probe
 
 
@@ -290,7 +293,7 @@ def _probe(service, slot, revision, info, *, monitor_only=False):
         with org_store.database(swarm.db_path,write=True) as db:
             if (not authority.shutdown(swarm)
                     and org_fleet.current_probe(db,slot,revision,probe)):
-                db.execute("DELETE FROM org_compute_hosts WHERE slot=? AND revision=?",(slot,revision))
+                db.execute("DELETE FROM org_compute_hosts WHERE slot=%s AND revision=%s",(slot,revision))
         return
     with vault._database(service,reporter=True) as (pg,cipher):
         # Match the settings writer's lock order. Only a current observation
@@ -308,7 +311,7 @@ def _probe(service, slot, revision, info, *, monitor_only=False):
                 return True
             if not info["jobs"] or swarm.org_shutdown.is_set():
                 return
-            if not db.execute("SELECT 1 FROM org_compute_hosts WHERE slot=? AND revision=?",(slot,revision)).fetchone():
+            if not db.execute("SELECT 1 FROM org_compute_hosts WHERE slot=%s AND revision=%s",(slot,revision)).fetchone():
                 return
             from . import org_peer_compute
             peers=org_peer_compute.installed(db)
@@ -397,14 +400,11 @@ def refresh(service):
         # Failed hosts must take their turn too. Never use an attempted check
         # as a successful heartbeat, and never hold the writer across SSH.
         with org_store.database(service.swarm.db_path,write=True) as db:
-            org_fleet.install(db)
-            if not db.execute("SELECT 1 FROM pragma_table_info('org_servers') WHERE name='attempted'").fetchone():
-                db.execute("ALTER TABLE org_servers ADD COLUMN attempted INTEGER NOT NULL DEFAULT 0")
             last={(slot,rev):stamp for slot,rev,stamp in db.execute(
-                "SELECT slot,revision,max(attempted,seen) FROM org_servers")}
+                "SELECT slot,revision,greatest(attempted,seen) FROM org_servers")}
             batch=sorted(configs,key=lambda row:last.get(row[:2],0))[:8]
             now=int(time.time())
-            db.executemany("UPDATE org_servers SET attempted=? WHERE slot=? AND revision=?",
+            db.executemany("UPDATE org_servers SET attempted=%s WHERE slot=%s AND revision=%s",
                            [(now,slot,rev) for slot,rev,_ in batch])
     with ThreadPoolExecutor(max_workers=8) as probes:
         samples=list(probes.map(lambda cfg:_probe(service,*cfg,monitor_only=True),batch))

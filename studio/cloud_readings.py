@@ -105,7 +105,12 @@ def _rpc(chain):
 
 
 def _installed(db, table):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+    return db.table_exists(table)
+
+
+def install(db):
+    db.execute(ops.SCHEMA)
+    db.execute(research_feed.SCHEMA)
 
 
 def _reserve(db, now):
@@ -113,11 +118,6 @@ def _reserve(db, now):
         lock = db.execute("SELECT lease_until,started FROM operations_poll WHERE id=1").fetchone()
         if lock and (lock["lease_until"] > now or lock["started"] > now-GAP):
             return
-    # Keep schema installation inside the workspace's existing writer transaction.
-    for statement in ops.SCHEMA.split(";"):
-        if statement.strip():
-            db.execute(statement)
-    db.execute(research_feed.SCHEMA)
     prior = db.execute("SELECT max(at) FROM operations_samples WHERE check_id='zksys_rpc'").fetchone()[0]
     rpc = prior is None or not 0 <= now-prior < ops.INTERVAL
     due = {(r["repo"],r["route"]):r["next_due"] for r in
@@ -128,13 +128,13 @@ def _reserve(db, now):
     if not rpc and not pair:
         return
     token = secrets.token_hex(16)
-    db.execute("INSERT OR REPLACE INTO operations_poll VALUES(1,?,?,?)", (token,now+LEASE,now))
+    db.execute("INSERT INTO operations_poll VALUES(1,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET token=excluded.token,lease_until=excluded.lease_until,started=excluded.started", (token,now+LEASE,now))
     return token, rpc, pair
 
 
 def _record(db, chain, at, head, problem):
     key = chain + "_rpc"
-    previous = db.execute("""SELECT head,at FROM operations_samples WHERE check_id=?
+    previous = db.execute("""SELECT head,at FROM operations_samples WHERE check_id=%s
                             ORDER BY at DESC LIMIT 1""",(key,)).fetchone()
     delta = None
     if head is not None and previous and type(previous["head"]) is int and 0 < at-previous["at"] <= ops.STALE_AFTER:
@@ -143,25 +143,25 @@ def _record(db, chain, at, head, problem):
     for name in ((key,"zksys_head") if chain=="zksys" else (key,)):
         if name == "zksys_head" and status=="healthy" and not delta:
             status="waiting"
-        db.execute("""INSERT OR REPLACE INTO operations_samples(check_id,at,observed_at,status,detail,head,delta)
-                      VALUES(?,?,?,?,?,?,?)""", (name,at,None if problem else at,status,problem,head,delta))
-        db.execute("""DELETE FROM operations_samples WHERE check_id=? AND at NOT IN
-                      (SELECT at FROM operations_samples WHERE check_id=? ORDER BY at DESC LIMIT ?)""",
+        db.execute("""INSERT INTO operations_samples(check_id,at,observed_at,status,detail,head,delta)
+                      VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(check_id,at) DO UPDATE SET observed_at=excluded.observed_at,status=excluded.status,detail=excluded.detail,head=excluded.head,delta=excluded.delta,since_at=NULL""", (name,at,None if problem else at,status,problem,head,delta))
+        db.execute("""DELETE FROM operations_samples WHERE check_id=%s AND at NOT IN
+                      (SELECT at FROM operations_samples WHERE check_id=%s ORDER BY at DESC LIMIT %s)""",
                    (name,name,ops.HISTORY))
 
 
 def _save(db, pair, now, items, problem, hold):
-    db.executemany("INSERT OR IGNORE INTO research_activity(repo,route) VALUES(?,?)",
+    db.executemany("INSERT INTO research_activity(repo,route) VALUES(%s,%s) ON CONFLICT(repo,route) DO NOTHING",
                    ((repo,route) for repo in REPOS for route in ROUTES))
-    db.execute("""UPDATE research_activity SET last_checked=?,next_due=?,problem=?,
-               failures=CASE WHEN ?='' THEN 0 ELSE failures+1 END,
-               last_success=CASE WHEN ?='' THEN ? ELSE last_success END,items=?
-               WHERE repo=? AND route=?""", (now,now+research_feed.INTERVAL,problem,problem,
+    db.execute("""UPDATE research_activity SET last_checked=%s,next_due=%s,problem=%s,
+               failures=CASE WHEN %s='' THEN 0 ELSE failures+1 END,
+               last_success=CASE WHEN %s='' THEN %s ELSE last_success END,items=%s
+               WHERE repo=%s AND route=%s""", (now,now+research_feed.INTERVAL,problem,problem,
                     problem,now,org_store.compact(items),*pair))
     if hold:
-        db.execute("""UPDATE research_activity SET next_due=max(?,next_due)
-                      WHERE repo IN (SELECT value FROM json_each(?)) AND route IN ('pulls','releases')""",
-                   (hold,json.dumps(REPOS)))
+        db.execute("""UPDATE research_activity SET next_due=greatest(%s,next_due)
+                      WHERE repo = ANY(%s) AND route IN ('pulls','releases')""",
+                   (hold,list(REPOS)))
 
 
 def tick(service, clock=time.time):
@@ -183,7 +183,7 @@ def tick(service, clock=time.time):
     token, rpc, pair = plan
     def current(db):
         return (active(db) and org_store.settings(db)["epoch"] == epoch and started <= int(clock()) < started+LEASE
-                and db.execute("SELECT 1 FROM operations_poll WHERE id=1 AND token=?", (token,)).fetchone())
+                and db.execute("SELECT 1 FROM operations_poll WHERE id=1 AND token=%s", (token,)).fetchone())
     readings = {}
     for chain in CHAINS if rpc else ():
         with org_store.database(swarm.db_path) as db:
@@ -222,7 +222,7 @@ def network(db, now, which="rpc"):
         name, _, expected, url = observations._NETWORKS[chain]
         key = chain+"_rpc"
         rows = db.execute("""SELECT status,at,observed_at,head,delta,detail FROM operations_samples
-                            WHERE check_id=? ORDER BY at DESC LIMIT ?""", (key,ops.HISTORY)).fetchall() if (
+                            WHERE check_id=%s ORDER BY at DESC LIMIT %s""", (key,ops.HISTORY)).fetchall() if (
             enabled() and _installed(db,"operations_samples")) else []
         row = rows[0] if rows else None
         at = row["at"] if row else None

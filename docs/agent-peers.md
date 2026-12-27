@@ -85,11 +85,11 @@ Revising a method uses batches to test both the new examples and earlier cases. 
 
 ## Measure the result
 
-From a checkout with the cloud and tools extras, GNU make and a C compiler, use a disposable loopback PostgreSQL server in `STUDIO_TEST_PG_URL`. Both exercises use signed in-process Studio requests and separate encrypted personal stores. The test creates signed placements and checks that no central model calls run.
+From the source checkout, install the pinned requirements with `python -m pip install -r requirements.txt`, have GNU make and a C compiler available, and set `STUDIO_TEST_PG_URL` to a disposable loopback PostgreSQL server. Both exercises use signed in-process Studio requests and separate encrypted personal stores. The test creates signed placements and checks that no central model calls run.
 
 ```sh
 python -m scripts.peer_build
 python -m scripts.peer_choice --model qwen-local --port 8080
 ```
 
-The first compares the built-in policy alone, with visibility alone, and with independent checks. The second needs an already running local llama.cpp model at the chosen port and compares its own decisions on matched work. Use `--offline` for the in-memory storage adapter. Fresh compiler checks score the answers. Compare verified builds, elapsed time, both operators’ attempts and the separate cost of authoring, checking and use. Unknown sandbox prices stay unknown. Different models may fail, abstain or finish with unused allowance. Developer adoption needs separate evidence from actual users.
+The first compares the built-in policy alone, with visibility alone, and with independent checks. The second needs an already running local llama.cpp model at the chosen port and compares its own decisions on matched work. Fresh compiler checks score the answers. Compare verified builds, elapsed time, both operators’ attempts and the separate cost of authoring, checking and use. Unknown sandbox prices stay unknown. Different models may fail, abstain or finish with unused allowance. Developer adoption needs separate evidence from actual users.

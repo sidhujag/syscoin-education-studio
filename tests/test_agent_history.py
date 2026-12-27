@@ -3,6 +3,7 @@ import json
 from unittest import TestCase
 
 from studio import agent_history, model, org_knowledge
+from tests.borrowed_fixture import setup_fixture
 from tests import strict_schema
 from tests import test_agent_mail_context as mail
 
@@ -13,9 +14,7 @@ def fields(**options):
 
 class History(TestCase):
     def setUp(self):
-        self.ctx = c = mail.Context()
-        self.addCleanup(c.doCleanups)
-        c.setUp()
+        self.ctx = c = setup_fixture(self,mail.Context())
         self.f, self.p = c.f, c.p
         c.actor.remember("Compiler reflection Cedar stays on the operator.")
 

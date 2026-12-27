@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from studio import agent_anam, agent_live_sdk, client_live, client_media, agent_call_memory
+from tests.borrowed_fixture import setup_fixture
 from tests.anam_local import MEDIA, Session, profile, text_client, tool, until
 
 AVAILABLE = all(find_spec(name) for name in ("anam", "av", "aiortc", "openai", "webrtcvad", "PIL"))
@@ -337,6 +338,62 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.session.client.connect_async.await_count,1)
         self.assertEqual(len(self.requests),4)
 
+    async def test_local_speech_retires_reply_waiting_for_view(self):
+        await self.caller_first(view=True)
+
+    async def test_local_speech_retires_reply_waiting_for_context(self):
+        await self.caller_first(view=False)
+
+    async def caller_first(self, *, view):
+        import numpy
+        started, release = Event(), Event()
+
+        def wait():
+            started.set()
+            return release.wait(3)
+
+        async def picture():
+            if view:
+                await asyncio.to_thread(wait)
+
+        def context(query, ids):
+            if not view:
+                wait()
+            return "", set()
+
+        self.live.speaker = NS(view=picture)
+        self.live.private_input_context = context
+        await self.start()
+        self.replies.extend([["The answer."], ["Unexpected second request."]])
+        self.live.answer()
+        opening = self.live.reply
+        try:
+            self.assertTrue(await asyncio.to_thread(started.wait, 2))
+            # Two 20 ms microphone frames arrive before Anam's speech callback.
+            pcm = (numpy.sin(numpy.arange(960)*.061) * 13000).astype("<i2").tobytes()
+            for frame in (pcm[:960], pcm[960:]):
+                await self.live.input(frame)
+                self.assertEqual(self.session.mic.get_nowait()[0], frame)
+            self.assertIsNotNone(self.live.onset)
+            self.assertIsNone(self.live.heard)
+        finally:
+            release.set()
+        await until(opening.done)
+        self.assertEqual(self.requests, [])
+        self.assertFalse(self.session.speech)
+        self.session.interrupt.assert_not_called()
+        await self.hear("My question.")
+        # Recognition can complete before the local VAD releases its tail.
+        # A trailing quiet packet is not a second caller turn.
+        response = self.live.reply
+        await self.live.input(bytes(960))
+        await until(response.done)
+        self.assertFalse(response.cancelled())
+        await self.wait_for("response.event")
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.requests[0]["input"], [dict(role="user",content="My question.")])
+        self.assertEqual([s.sent for s in self.session.speech], [["The answer."]])
+
     async def test_interrupt_retires_a_tool_waiting_for_context(self):
         await self.start()
         started, release = Event(), Event()
@@ -413,7 +470,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         from tests.test_live_context_private import Context, accounts
         from studio import agent_live, agent_messages
         from unittest.mock import AsyncMock
-        f=Context(); f.setUp(); self.addCleanup(f.doCleanups)
+        f=setup_fixture(self,Context())
         room=f.f.room()
         text="Unique Birch signed source content."
         f.f.post(room,text)

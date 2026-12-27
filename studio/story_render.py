@@ -13,10 +13,10 @@ from . import org_store as store
 
 VERSION=2
 _SCHEMA="""CREATE TABLE IF NOT EXISTS org_story_renders(
- work INTEGER NOT NULL REFERENCES org_work(id), language TEXT NOT NULL, renderer INTEGER NOT NULL,
- input_digest TEXT NOT NULL, output_digest TEXT NOT NULL, packet BLOB NOT NULL,
+ work BIGINT NOT NULL REFERENCES org_work(id), language TEXT NOT NULL, renderer INTEGER NOT NULL,
+ input_digest TEXT NOT NULL, output_digest TEXT NOT NULL, packet BYTEA NOT NULL,
  PRIMARY KEY(work,language)
-) WITHOUT ROWID"""
+)"""
 
 # All artwork is drawn here. The frame vocabulary is deliberately closed.
 _ART={
@@ -205,25 +205,26 @@ def _digest(story):
     return sha256(store.compact(story).encode()).hexdigest()
 
 
+def install(db):
+    db.execute(_SCHEMA)
+
+
 def record(db,work,story):
     """Run inside the member's transaction. Even without a browser every track has finished media."""
-    db.execute(_SCHEMA)
     # Layout depends only on the exact caption text, not the track or scene.
     # Reuse it within this record, including across regional language tracks.
     render_caption=cache(_caption)
     for language in [story.get("language","und"),*story.get("subtitles",{})]:
         data=zlib.compress(store.compact(_render(story,language,render_caption=render_caption)).encode())
-        db.execute("INSERT INTO org_story_renders VALUES(?,?,?,?,?,?)",
+        db.execute("INSERT INTO org_story_renders VALUES(%s,%s,%s,%s,%s,%s)",
                    (work,language,VERSION,_digest(story),sha256(data).hexdigest(),data))
 
 
 def package(db,row,story,sources,info,language):
     if language not in info["languages"]:
         raise ValueError("Choose a language in this revision.")
-    saved=None
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_story_renders'").fetchone():
-        saved=db.execute("""SELECT * FROM org_story_renders WHERE work=? AND language=? AND renderer=?""",
-                         (info["work_id"],language,VERSION)).fetchone()
+    saved=db.execute("""SELECT * FROM org_story_renders WHERE work=%s AND language=%s AND renderer=%s""",
+                     (info["work_id"],language,VERSION)).fetchone()
     if saved:
         if (saved["input_digest"]!=_digest(story) or
                 sha256(saved["packet"]).hexdigest()!=saved["output_digest"]):

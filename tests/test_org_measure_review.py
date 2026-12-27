@@ -3,7 +3,7 @@ from unittest import TestCase
 
 from studio import cloud_learning, org_learning, org_store as store
 from tests import test_org_exposure as fixture, test_org_learning
-from tests import seeded_roster
+from tests.native_pg_fixture import restart_community
 
 
 class Comparison(TestCase):
@@ -28,7 +28,7 @@ class Comparison(TestCase):
         t=self.group
         t.trial.period(t.people[:people],t.project,completions=min(people,5),resolved=min(people,5),returns=3)
         self.f.now+=fixture.WEEK
-        seeded_roster.init(self.f.path,self.f.now)
+        restart_community(self,self.f)
         row=t.read(study)
         if cost is not None:
             row=t.trial.action("owner","observe",row,cost_micros=cost,source_ref=f"private-ledger-{row['id']}")
@@ -65,13 +65,13 @@ class Comparison(TestCase):
         with store.database(f.path) as db:
             self.assertEqual(self.comparison(db,row,"coordinator"),panel)
         row=t.trial.action("coordinator","decide",row,**test_org_learning.LEARN)
-        seeded_roster.init(f.path,f.now)
+        restart_community(self,f)
         with store.database(f.path) as db:
             for actor in ("editorial","coordinator","owner"):
                 self.assertEqual(self.comparison(db,row,actor),panel)
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
         f.submit(t.people[0],"withdraw")
-        seeded_roster.init(f.path,f.now)
+        restart_community(self,f)
         with store.database(f.path) as db:
             self.assertIsNone(self.comparison(db,row))
             self.assertNotIn("comparison",cloud_learning.view(db,f.now)["studies"][0])
@@ -90,7 +90,7 @@ class Comparison(TestCase):
             self.assertEqual(panel["baseline"]["cost_micros"],375_000)
             self.assertEqual(panel["observed"]["cost_micros"],0)
         t.trial.action("owner","stop_study",older,reason="Withdraw the prior study.")
-        seeded_roster.init(f.path,f.now)
+        restart_community(self,f)
         with store.database(f.path) as db:
             now=self.comparison(db,newer,"editorial")
             self.assertEqual(now["differences"],[])
@@ -167,7 +167,7 @@ class Comparison(TestCase):
 
     def test_cold_historical_comparison_is_an_explicit_aggregate_read(self):
         row=self.group.keep(self.finish(self.start()))
-        seeded_roster.init(self.f.path,self.f.now)
+        restart_community(self,self.f)
         # Historical aggregate reads survive restart without creating a
         # hosted turn, attaching a private message, or expanding raw records.
         with store.database(self.f.path) as db:

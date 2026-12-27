@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from studio import app_mcp, org_apps, org_arrivals, sdk
 from tests import test_agent_apps, test_peer_placement, test_peer_records
+from tests.borrowed_fixture import borrow_fixture
 
 
 class Independent(TestCase):
@@ -43,8 +44,7 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
 """], check=True, timeout=15)
 
     def connect(self):
-        p = self.team = test_peer_placement.Placement()
-        self.addCleanup(p.doCleanups)
+        p = self.team = borrow_fixture(self,test_peer_placement.Placement())
         token = p.workspace()
         self.coordinator = sdk.Client.create(p.root/"lead", p.exchange)
         joined = self.coordinator.join(token, dict(test_peer_placement.PROFILE, name="Quinn"))
@@ -122,8 +122,7 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
         from queue import Queue
         from studio import agent_stream
         from tests.test_agent_stream import Peer
-        p = test_peer_placement.Placement()
-        self.addCleanup(p.doCleanups)
+        p = borrow_fixture(self,test_peer_placement.Placement())
         invitation = p.workspace()
         p.service.config.encryption = None
         path = p.root / "watcher"
@@ -194,7 +193,7 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
         with self.assertRaises(ValueError):
             fresh.work.place(view, {"placements": []}, operation=key)
         with team.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_placement_receipts WHERE operation=?", (key,)).fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_placement_receipts WHERE operation=%s", (key,)).fetchone()[0], 1)
 
     def test_unfinished_reply_survives_a_retry_but_does_not_adopt_a_changed_context(self):
         from studio import organization, org_role_briefs, org_store

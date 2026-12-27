@@ -1,79 +1,22 @@
-"""Read historical personal steps without giving Studio new private work."""
+"""Current Studio voice metadata does not expose an actor's private working focus.
+
+The former hosted focus/influence writer and historical model preparation are
+not current agent interfaces. Independent agents retain their own private memory.
+"""
 from unittest import TestCase
 
-from tests import historical_brain_fixture as org_brain
-from studio import cloud_voice, org_knowledge, org_lineage, org_perspective, org_spoken
-from studio import org_store as store
-from tests import test_org_review_memory as review
-from tests.historical_workspace_fixture import seed_influence
-
-
-STEP="Check the Red result against another client. "+review.FACT
+from studio import cloud_voice, org_store as store
+from tests import seeded_roster
 
 
 class PrivateFocus(TestCase):
-    def setUp(self):
-        self.t=t=review.ReviewMemory()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
-        self.f=t.f
-        self.manager=self.f.one("SELECT parent_id FROM org_members WHERE id=?",t.boss)[0]
-
-    def attributed(self):
-        t=self.t
-        job,source=t.result()
-        ctx=t.reviewed(job)
-        with store.database(self.f.path,write=True) as db:
-            before=db.execute("SELECT max(id) FROM org_notes").fetchone()[0]
-            note=t.note(db,review.NOTE)
-            org_perspective.link_results(db,ctx,dict(quality=review.q.vote(job),memory=review.NOTE),
-                                         before,note,None,None)
-            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                        VALUES(?,1,?,?,'fixture','completed')""",(t.boss,self.f.now,self.f.now+60)).lastrowid
-            db.execute("UPDATE org_minds SET focus=? WHERE id=?",(STEP,t.boss))
-            seed_influence(db,t.boss,turn,self.f.now,note,STEP)
-        return source,note
-
-    def private_views(self,actor,expected):
-        self.f.restart()
-        with store.database(self.f.path,write=True) as db:
-            org_spoken.install(db)
-            who=store.member(db,actor)
-            self.assertEqual(org_lineage.Inputs().focus(db,self.f.now+2,who) or None,expected)
-            self.assertNotIn("focus",cloud_voice._status(db,who,self.f.now+2)["member"])
-
-    def test_historical_team_contact_does_not_expose_private_focus(self):
-        self.attributed()
-        with store.database(self.f.path) as db:
-            packet=org_brain.prepare(db,store.member(db,self.manager),{},self.f.now+2)[0]
-            person,=[r for r in packet["contacts"] if r["id"]==self.t.boss]
-            self.assertNotIn("focus",person)
-            self.assertNotIn(STEP,str(packet))
-        self.private_views(self.t.boss,STEP)
-
-    def test_withdrawal_follows_explicit_credit_and_stays_with_the_actor(self):
-        source,_=self.attributed()
-        self.f.update("UPDATE org_minds SET focus=? WHERE id='marketing'",STEP)
-        self.private_views(self.t.boss,STEP)
-        self.t.withdraw(source)
-        self.private_views(self.t.boss,None)
-        self.private_views("marketing",STEP)
-
-    def test_direct_note_withdrawal_allows_a_fresh_independent_step(self):
-        _,note=self.attributed()
-        self.t.withdraw(note)
-        self.private_views(self.t.boss,None)
-        other="Arrange the conference."
-        self.f.update("UPDATE org_minds SET focus=? WHERE id=?",other,self.t.boss)
-        self.private_views(self.t.boss,other)
-
-    def test_correction_retires_the_old_step_and_invalidates_exact_source_watch(self):
-        source,_=self.attributed()
-        with store.database(self.f.path,write=True) as db:
-            inputs=org_lineage.Inputs()
-            self.assertEqual(inputs.focus(db,self.f.now,store.member(db,self.t.boss)),STEP)
-            self.assertTrue(inputs.current(db,self.f.now))
-            org_knowledge.supersede(db,source,now=self.f.now+1,title="Correction",
-                                    body="Red v12 failed verification.",source="Second trial")
-            self.assertFalse(inputs.current(db,self.f.now+1))
-        self.private_views(self.t.boss,None)
+    def test_current_voice_metadata_has_no_private_focus_or_central_influence(self):
+        now=1_800_000_000
+        workspace=seeded_roster.init(self,now=now)
+        with store.database(workspace) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            for actor in ("engineering","auxpow","marketing"):
+                who=store.member(db,actor)
+                self.assertNotIn("focus",cloud_voice._status(db,who,now)["member"])
+            self.assertFalse(db.table_exists("org_influences"))
+            self.assertFalse(db.table_exists("org_sessions"))

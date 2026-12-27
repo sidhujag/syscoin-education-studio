@@ -5,7 +5,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from tests.tool_signatures import sign_release
-from studio import agent_cloud, agent_decisions, agent_local, agent_models, agent_tools, agent_wasm, org_store
+from studio import agent_cloud, agent_decisions, agent_local, agent_models, agent_tools, agent_wasm, org_store, org_portable_tools
 from studio import source_ref
 from studio.agent import Agent
 from studio.agent_connector import Studio, Unavailable
@@ -26,11 +26,29 @@ class Connected(TestCase):
         self.addCleanup(self.h.doCleanups)
         self.h.setUp()
         self.agent = self.h.a
-        self.team = self.h.root / "team"
-        seeded_roster.init(self.team, NOW)
+        self.team=seeded_roster.init(self,NOW)
         self.now = NOW
         self.reader = Studio(self.team, "engineering", clock=lambda: self.now)
         self.link()
+
+    def publish_tool(self,actor,*,objective,request_id,proposal=None,name=None,examples=None,purpose=None):
+        """One authored, tested local artifact through an authorized current Studio receipt."""
+        if not hasattr(self,"_authors"):
+            self._authors={}
+        if actor not in self._authors:
+            author=Agent.create(self.h.root/("shared-author-"+actor),actor,actor=actor)
+            host=Studio(self.team,actor,clock=lambda:self.now)
+            host.authorize(author,kinds=["tool"],expires=NOW+60)
+            author.connect(host)
+            self._authors[actor]=author
+        author=self._authors[actor]
+        local=(author.author(proposal,objective=objective,request_id=request_id) if proposal is not None else
+               author.synthesize(name,examples,purpose=purpose,objective=objective,request_id=request_id))
+        self.assertTrue(local["ok"])
+        operation=author.share("tool",local["id"],version=local["version"])
+        tool,=author.sync(only=operation)
+        self.assertEqual((tool["state"],tool["review"]),("shared","pending"))
+        return tool
 
     def link(self, kinds=("read", "use", "relay")):
         self.reader.authorize(self.agent, kinds=kinds, expires=NOW + 60,
@@ -126,19 +144,23 @@ class Contacts(Connected):
 class Methods(Connected):
     def approve(self, tool, reviewer, *, key="approval"):
         with org_store.database(self.team, write=True) as db:
-            result = agent_tools.evaluate(db, reviewer, tool["id"], tool["version"], BLIND,
+            result = org_portable_tools.evaluate(db, reviewer, tool["id"], tool["version"], BLIND,
                                           objective=NAME, request_id=key, now=self.now)
             self.assertTrue(result["ok"], result)
-            sign_release(db, reviewer, tool["id"], tool["version"], now=self.now, reason="Checked.")
+            sign_release(db, reviewer, tool["id"], tool["version"], now=self.now, reason="Checked.",registry=org_portable_tools)
 
     def native(self, *, approve=True):
-        with org_store.database(self.team, write=True) as db:
-            tool = agent_tools.synthesize(db, "auxpow", NAME, fixture.CASES, purpose="Read a crate name",
-                                          objective=NAME, request_id="native", now=self.now)
-            reviewer = agent_tools.submit(db, "auxpow", tool["id"], tool["version"], now=self.now)
+        # There is no central author in the current product. Exercise an
+        # independently tested, explicitly selected tool through the trusted
+        # current native registry rather than running actor SQL on Studio.
+        tool=self.publish_native(request_id="native")
         if approve:
-            self.approve(tool, reviewer)
+            self.approve(tool,tool["reviewer"])
         return tool
+
+    def publish_native(self, *, request_id):
+        return self.publish_tool("auxpow",name=NAME,examples=fixture.CASES,purpose="Read a crate name",
+                                 objective=NAME,request_id=request_id)
 
     def portable(self):
         author = Agent.create(self.h.root / "partner", "Flint")
@@ -151,11 +173,15 @@ class Methods(Connected):
         self.approve(transfer, transfer["reviewer"], key="portable")
         return author, host
 
-    def test_both_origins_share_the_same_discovery_and_use_checks(self):
+    def test_distinct_current_authors_share_the_same_discovery_and_use_checks(self):
         self.native()
         author, host = self.portable()
         found = {r["name"]: r for r in self.agent.search("diagnostics")}
         self.assertEqual(set(found), {NAME, "Portable diagnostics"})
+        with org_store.database(self.team) as db:
+            origins={row["name"]:(row["author"],row["origin"]) for row in db.execute("""SELECT t.name,t.author,v.origin
+                FROM agent_tools t JOIN agent_tool_versions v ON v.tool=t.id AND v.version=t.shared""")}
+            self.assertEqual(origins,{NAME:("auxpow","transfer"),"Portable diagnostics":("protocol","transfer")})
         for title, card in found.items():
             with self.subTest(title=title):
                 self.assertEqual(self.agent.retrieve(card), card)
@@ -174,7 +200,7 @@ class Methods(Connected):
         self.assertEqual(self.agent.run(goal=self.goal())["state"], "help")
         self.assertFalse(self.agent.search("diagnostics"))
         with org_store.database(self.team) as db:
-            item, = agent_tools.versions(db, "auxpow")
+            item, = org_portable_tools.versions(db, "auxpow")
         self.approve(item, item["reviewer"])
         with patch.object(self.reader, "methods", side_effect=AssertionError("Not opted in")):
             self.assertEqual(self.agent.run(goal=self.goal(shared=False))["state"], "help")
@@ -264,9 +290,9 @@ class Methods(Connected):
             self.assertEqual(self.agent.run(goal=first, steps=3)["text"], "driver")
             self.assertEqual(self.agent.inspect()["checkpoints"][1]["value"]["tool"]["id"], local["id"])
         second = self.goal()
-        self.team.rename(self.team.with_suffix(".offline"))
+        self.team.pool.close()
         self.assertEqual(self.agent.run(goal=second, steps=3)["text"], "driver")
-        self.assertFalse(self.team.exists())
+        self.assertTrue(self.team.pool._connections.closed)
 
     def test_recovery_after_lost_remote_acknowledgment_executes_once(self):
         self.native()
@@ -332,13 +358,16 @@ class Methods(Connected):
             return fleet.tick(["builder"], steps=steps, studios={"builder": self.reader})["builder"]
 
         self.assertEqual(tick(1), "ready")
-        self.team.rename(self.team.with_suffix(".offline"))
+        from tests.native_pg_fixture import reopen_workspace
+        replacement=reopen_workspace(self,self.team)
+        self.team.pool.close()
         self.assertEqual(tick(2), "help")
         self.assertEqual(tick(3), "completed")
         states = {g["id"]: g["state"] for g in self.agent.inspect()["goals"]}
         self.assertEqual(states, {private: "completed", shared: "help"})
-        self.assertFalse(self.team.exists())
-        self.team.with_suffix(".offline").rename(self.team)
+        self.assertTrue(self.team.pool._connections.closed)
+        self.team=replacement
+        self.reader.workspace=replacement
         self.assertEqual(tick(3), "idle")
         self.assertEqual(self.agent.outbox()[0]["state"], "queued")
         self.reopen()
@@ -350,16 +379,15 @@ class Methods(Connected):
         original = self.native()
         goal = self.goal()
         self.assertEqual(self.agent.run(goal=goal)["next"], "tool")
+        revision=self.publish_native(request_id="revision")
+        self.assertEqual((revision["id"], revision["version"]), (original["id"],2))
+        reviewer=revision["reviewer"]
         with org_store.database(self.team, write=True) as db:
-            revision = agent_tools.synthesize(db, "auxpow", NAME, fixture.CASES, purpose="Read a crate name",
-                                              objective=NAME, request_id="revision", now=self.now)
-            self.assertEqual((revision["id"], revision["version"]), (original["id"], 2))
-            reviewer = agent_tools.submit(db, "auxpow", revision["id"], 2, now=self.now)
             cases = [dict(case, input="fresh-" + case["input"]) for case in BLIND]
-            review = agent_tools.evaluate(db, reviewer, revision["id"], 2, cases,
+            review = org_portable_tools.evaluate(db, reviewer, revision["id"], 2, cases,
                                           objective=NAME, request_id="second", now=self.now)
             self.assertTrue(review["ok"], review)
-            sign_release(db, reviewer, revision["id"], 2, now=self.now, reason="Reviewed again.")
+            sign_release(db, reviewer, revision["id"], 2, now=self.now, reason="Reviewed again.",registry=org_portable_tools)
         self.reopen()
         with patch.object(self.reader, "use_shared", side_effect=AssertionError("Silent upgrade")):
             self.assertEqual(self.agent.run(goal=goal, steps=2)["state"], "help")
@@ -389,7 +417,7 @@ class Methods(Connected):
         self.agent.run(goal=waiting)
         self.agent.run(goal=observed, steps=2)
         with org_store.database(self.team, write=True) as db:
-            agent_tools.withdraw(db, "auxpow", method["id"], 1, now=NOW, reason="New evidence.")
+            org_portable_tools.withdraw(db, "auxpow", method["id"], 1, now=NOW, reason="New evidence.")
         self.reopen()
         for key in (waiting, observed):
             self.assertEqual(self.agent.run(goal=key, steps=3)["state"], "help")

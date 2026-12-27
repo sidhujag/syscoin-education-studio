@@ -1,5 +1,20 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
+// When a chat control disappears, an open thread may have replaced the
+// channel. Reach its recovery action or reader without entering another draft.
+export function focusChatReader(){
+  if(!$("detail").open)return;
+  const log=$("messages"),thread=$("side-discussion");
+  const retry=log.querySelector(".read-retry button"),check=thread.querySelector(".discussion-status .channel-check");
+  if(retry?.clientWidth)return retry.focus();
+  if(check?.clientWidth)return check.focus();
+  const reader=log.clientWidth?log:thread.querySelector(".discussion-list");
+  if(reader?.clientWidth&&reader.clientHeight){
+    if(reader===log)log.tabIndex=-1;
+    reader.focus({preventScroll:true});
+  }else $("side-close").focus();
+}
+
 // Task states describe commitments, not each member's current activity.
 const taskLabels={offered:"Invited",offer:"Invited",working:"Accepted",update:"Progress",volunteer:"Volunteered",submit:"Submitted",
   approve:"Approved",changes:"Changes requested",decline:"Declined",interest:"Role request",transfer:"Offered handoff",
@@ -23,7 +38,7 @@ export function showProgress(target,initial,slow,{announce=true}={}){
 }
 // Preserve the first visible message, even if the oldest message on the
 // current page disappears or polling rebuilds the article while a sheet is open.
-export function rememberPosition(box){
+export function rememberPosition(box,{requireAnchor=false}={}){
   const end=box.scrollHeight-box.clientHeight-box.scrollTop<40;
   if(end)return ()=>{box.scrollTop=box.scrollHeight;};
   const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map();
@@ -40,6 +55,9 @@ export function rememberPosition(box){
   return ()=>{
     const live=Array.from(box.children).find(el=>anchors.has(el.dataset.message||el.dataset.threadRoot));
     if(live)box.scrollTop+=live.getBoundingClientRect().top-box.getBoundingClientRect().top-anchors.get(live.dataset.message||live.dataset.threadRoot);
+    // A freshly authorized page may cover a different part of history.
+    // Let its caller offer paging instead of landing on an unrelated post.
+    else if(requireAnchor&&anchors.size)return false;
     else box.scrollTop=scroll;
   };
 }
@@ -106,13 +124,13 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     const y=position();
     // A slow keydown handler can delay native scrolling. Keep a bounded
     // keyboard-only window, but never retain a canceled default action.
-    if(intent&&(intent.keyEvent?.defaultPrevented||performance.now()-intent.at>(intent.keyEvent?1500:500)))intent=null;
+    if(intent&&(intent.input?.defaultPrevented||performance.now()-intent.at>(intent.input?.type==="keydown"?1500:500)))intent=null;
     if(intent&&focused()===intent.row&&Math.sign(y-intent.y)===intent.dir)motion=intent.row;
     // Optional consumers can distinguish a native scroll sample delivered
     // before its input event from a raw position changed before that input.
     if(y!==viewport){
       lastScroll=event?.isTrusted&&event.type==="scroll"?{from:viewport,to:y,stamp:event.timeStamp}:null;
-      sampled?.(lastScroll);
+      sampled?.(lastScroll,motion);
     }
     viewport=y;
   };
@@ -122,7 +140,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     const y=position(),end=limit();
     if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){intent=null;return;}
     // The compositor may move before delivery of the passive input event.
-    intent={row,dir,y:from,at:performance.now(),keyEvent:e.type==="keydown"?e:null};confirm();
+    intent={row,dir,y:from,at:performance.now(),input:e.type==="keydown"||e.type==="wheel"?e:null};confirm();
   };
   const direction=horizontal?{ArrowLeft:-1,Home:-1,ArrowRight:1,End:1}:{ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
   const wheel=e=>{if(!e.ctrlKey)begin(e,Math.sign(horizontal?(e.deltaX||(e.shiftKey?e.deltaY:0)):e.deltaY));};
@@ -156,10 +174,18 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     events.addEventListener(type,fn,options);
   scrollEvents.addEventListener("scroll",confirm,options);
   const currentMotion=()=>{confirm();return focused()===motion?motion:null;};
-  return {focused:currentMotion,
-    // A response may reflow the page. Confirm real input before rendering,
-    // then discard its transient intent without erasing the focus lifetime.
-    snapshot(){const row=currentMotion();intent=lastScroll=null;if(touch)touch.scroll=viewport;return row;},
+  // A response may reflow the page. Confirm real input before rendering,
+  // then discard its transient intent without erasing the focus lifetime.
+  const snapshot=()=>{const row=currentMotion();intent=lastScroll=null;if(touch)touch.scroll=viewport;return row;};
+  return {focused:currentMotion,snapshot,
+    // Only for a focused result at the end of a pane. A reader who returns
+    // to the bottom can follow its replacement. Sample before it grows.
+    readingAboveEnd(){
+      if(!snapshot())return false;
+      if(limit()-viewport>=1)return true;
+      motion=null;
+      return false;
+    },
     reset(){intent=motion=touch=lastScroll=null;viewport=position();},close(){guard.abort();}};
 }
 
@@ -178,7 +204,7 @@ export function watchFocusedReader(focused,{port=document.scrollingElement,curre
 
 // Own one pending keyboard handoff, not the operation or its authority.
 // Capture before disabling the launcher; sample before applying the response.
-export function ownedReader(origin,{port=document.scrollingElement,current=()=>true,
+export function ownedReader(origin,{port=document.scrollingElement,current=()=>true,revealOrigin,
   revealHeight=(_el,placement)=>placement.clip.bottom-placement.clip.top}={}){
   if(document.activeElement!==origin)return null;
   const placement=elementPlacement(origin);
@@ -188,7 +214,8 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
   const layout=()=>[innerWidth,innerHeight,port.clientWidth,port.clientHeight,
     window.visualViewport?.width,window.visualViewport?.height].join(":");
   const guard=new AbortController(),options={passive:true,signal:guard.signal};
-  let target,reader,prior,owned=true,reveal=placement.full,ready=false,closed=false,relocating=false;
+  let target,reader,prior,owned=true,moved=false,ready=false,closed=false,relocating=false;
+  const reveal=()=>!moved&&(revealOrigin??placement.full);
   const active=()=>owned&&current()&&document.activeElement===target;
   const sample=()=>({position:position(),layout:layout(),x:window.visualViewport?.offsetLeft,y:window.visualViewport?.offsetTop});
   function show(el){
@@ -206,8 +233,8 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
     const next=sample(),resized=next.layout!==prior.layout;
     // The same viewport's raw offset can be scrollbar motion. A new viewport
     // can instead reflow/clamp the held status; never erase real reader motion.
-    if(reader.focused()||!resized&&(next.position!==prior.position||next.x!==prior.x||next.y!==prior.y))reveal=false;
-    if(showResize&&resized&&reveal&&!elementPlacement(target)?.full){show(target);reader.reset();}
+    if(reader.focused()||!resized&&(next.position!==prior.position||next.x!==prior.x||next.y!==prior.y))moved=true;
+    if(showResize&&resized&&reveal()&&!elementPlacement(target)?.full){show(target);reader.reset();}
     prior=sample();
   }
   function close(){
@@ -222,7 +249,7 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
       target.addEventListener("blur",()=>{if(!relocating){owned=false;close();}},{signal:guard.signal});
       setup();
       if(!active()){close();return;}
-      if(reveal&&!elementPlacement(target)?.full)show(target);
+      if(reveal()&&!elementPlacement(target)?.full)show(target);
       prior=sample();
       reader=watchReaderScroll({events,scrollEvents,focused:()=>active()?target:null,position,limit});
       scrollEvents.addEventListener("scroll",observe,options);
@@ -242,7 +269,7 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
         if(!active()){owned=false;close();}
         else{
           reader.reset();
-          if(reveal&&!elementPlacement(target)?.full)show(target);
+          if(reveal()&&!elementPlacement(target)?.full)show(target);
           prior=sample();
         }
       }
@@ -257,7 +284,7 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
       if(!ready||!current()||!next||next.disabled||!next.getClientRects().length||
          !(document.activeElement===target||document.activeElement===document.body&&!target.getClientRects().length))return;
       next.focus({preventScroll:true});
-      if(document.activeElement===next){if(reveal)show(next);else preserve?.();}
+      if(document.activeElement===next){if(reveal())show(next);else preserve?.(moved);}
       ready=false;
     },
     close(){ready=false;owned=false;close();}
@@ -367,9 +394,14 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),rese
 // and decomposed script text can be meaningful. Omit only a wholly blank
 // visual name when an exact identity is available beside it.
 export const authoredDisplayName=text=>visibleName(text)?text:"";
+export const channelLabel=title=>title&&!title.startsWith("#")?"#"+title:title;
 // Only the currently authorized title list is available, not its hidden or
 // off-page channels. A visible collision gets the exact existing room ID.
-export const channelDisambiguators=channels=>identitySuffixes(channels,c=>c.title,c=>"Channel #"+c.id);
+// The rail displays the title alone. Destinations also add a leading #.
+// Distinguish collisions in either form, even if a name already has one.
+export const channelDisambiguators=channels=>identitySuffixes(channels,c=>c.title,c=>"Channel #"+c.id,{
+  labels:({title},mark)=>[line(visibleName(title),mark),line(channelLabel(authoredDisplayName(title)),mark)]
+});
 // Display labels stay unchanged. Discovery tolerates accent, apostrophe and
 // word-order differences. Match the apostrophe aliases in client_roster._name_key
 // without rewriting an independent member's displayed name or a channel query.

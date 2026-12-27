@@ -10,25 +10,25 @@ from . import org_projects as projects, org_store as store
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_briefs_workflow (
- project_id INTEGER PRIMARY KEY REFERENCES org_projects(id),
+ project_id BIGINT PRIMARY KEY REFERENCES org_projects(id),
  track TEXT NOT NULL CHECK(track IN ('joint','engineering','marketing')),
  phase TEXT NOT NULL CHECK(phase IN ('plan','engineering','check_engineering','marketing',
                                    'check_marketing','owner','accepted','archived')),
  source_id TEXT, source_version TEXT,
- engineering_work INTEGER REFERENCES org_work(id),
- marketing_work INTEGER REFERENCES org_work(id),
- prior_engineering INTEGER REFERENCES org_work(id),
- prior_marketing INTEGER REFERENCES org_work(id),
+ engineering_work BIGINT REFERENCES org_work(id),
+ marketing_work BIGINT REFERENCES org_work(id),
+ prior_engineering BIGINT REFERENCES org_work(id),
+ prior_marketing BIGINT REFERENCES org_work(id),
  feedback TEXT NOT NULL DEFAULT '',
- recheck_at INTEGER,
+ recheck_at BIGINT,
  CHECK((source_id IS NULL) = (source_version IS NULL))
 );
 CREATE INDEX IF NOT EXISTS org_brief_phase ON org_briefs_workflow(phase,project_id DESC);
 CREATE TABLE IF NOT EXISTS org_brief_local_reviews(
- project_id INTEGER NOT NULL REFERENCES org_briefs_workflow(project_id),
- revision INTEGER PRIMARY KEY REFERENCES org_project_updates(id),
- engineering_work INTEGER REFERENCES org_work(id), marketing_work INTEGER REFERENCES org_work(id),
- source_id TEXT, source_version TEXT, accepted_at INTEGER NOT NULL
+ project_id BIGINT NOT NULL REFERENCES org_briefs_workflow(project_id),
+ revision BIGINT PRIMARY KEY REFERENCES org_project_updates(id),
+ engineering_work BIGINT REFERENCES org_work(id), marketing_work BIGINT REFERENCES org_work(id),
+ source_id TEXT, source_version TEXT, accepted_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS org_brief_local_history ON org_brief_local_reviews(project_id,revision DESC);
 """
@@ -43,24 +43,13 @@ _JOIN = """SELECT b.*,p.title,p.body,p.status,p.lead_id,p.assignment_id,p.work_i
         JOIN org_members l ON l.id=p.lead_id JOIN org_project_updates u ON u.id=p.last_update"""
 
 
-def upgrade(db):
-    """Add returned-work references to an existing local preview in place."""
-    columns = {r[1] for r in db.execute("PRAGMA table_info(org_briefs_workflow)")}
-    for name,decl in (("prior_engineering","INTEGER REFERENCES org_work(id)"),
-                      ("prior_marketing","INTEGER REFERENCES org_work(id)"),
-                      ("feedback","TEXT NOT NULL DEFAULT ''"),
-                      ("recheck_at","INTEGER")):
-        if name not in columns:
-            db.execute(f"ALTER TABLE org_briefs_workflow ADD COLUMN {name} {decl}")
-
-
 def integrated(db):
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_briefs_workflow'").fetchone())
+    return db.table_exists("org_briefs_workflow")
 
 
 def brief(db, key):
     if type(key) is int and 0 < key <= MAX_ID and integrated(db):
-        return db.execute(_JOIN+" WHERE b.project_id=?", (key,)).fetchone()
+        return db.execute(_JOIN+" WHERE b.project_id=%s", (key,)).fetchone()
 
 
 def _heads(db):
@@ -76,8 +65,8 @@ def _work(db, key):
     if key is None:
         return None
     return dict(db.execute("""SELECT w.id,w.title,w.version,w.created_at,w.kind,w.member_id,m.name,
-            NOT EXISTS(SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version) AS current
-            FROM org_work w JOIN org_members m ON m.id=w.member_id WHERE w.id=?""", (key,)).fetchone())
+            (NOT EXISTS(SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version))::int AS current
+            FROM org_work w JOIN org_members m ON m.id=w.member_id WHERE w.id=%s""", (key,)).fetchone())
 
 
 def _evidence(db, now, row):
@@ -101,13 +90,13 @@ def evidence_issue(db, now, row):
 
 def _record_local(db, now, row):
     """Record the coordinator's decision only. No owner update, permission, notification or export."""
-    if (row["phase"]!="owner" or row["status"]!="done" or not db.execute("SELECT 1 FROM org_members WHERE rank='coordinator' AND id=?", (row["last_author"],)).fetchone()
+    if (row["phase"]!="owner" or row["status"]!="done" or not db.execute("SELECT 1 FROM org_members WHERE rank='coordinator' AND id=%s", (row["last_author"],)).fetchone()
             or row["updated_at"]>now or row["work_id"]!=(row["marketing_work"] or row["engineering_work"])):
         return 0
     key, revision = row["project_id"], row["revision"]
-    if not db.execute("""SELECT 1 FROM org_project_updates u WHERE project_id=? AND id=?
-                  AND kind='update' AND manager_id=? AND member_id=?
-                  AND status='done' AND work_id IS NULL AND created_at<=?
+    if not db.execute("""SELECT 1 FROM org_project_updates u WHERE project_id=%s AND id=%s
+                  AND kind='update' AND manager_id=%s AND member_id=%s
+                  AND status='done' AND work_id IS NULL AND created_at<=%s
                   AND NOT EXISTS(SELECT 1 FROM org_brief_local_reviews WHERE revision=u.id)""",
                   (key,revision,row["last_author"],row["last_author"],now)).fetchone():
         return 0
@@ -123,8 +112,8 @@ def _record_local(db, now, row):
         entry = db.execute("""SELECT u.id,w.id AS work,w.kind,w.source_code!='' AS code
                     FROM org_project_updates u JOIN org_work w ON w.id=u.work_id AND w.member_id=u.member_id
                     JOIN org_members m ON m.id=u.member_id
-                    WHERE u.project_id=? AND u.id<? AND u.kind='update' AND u.manager_id IN (SELECT id FROM org_members WHERE rank='coordinator')
-                      AND u.member_id=u.lead_id AND m.sector=? AND m.rank='manager'
+                    WHERE u.project_id=%s AND u.id<%s AND u.kind='update' AND u.manager_id IN (SELECT id FROM org_members WHERE rank='coordinator')
+                      AND u.member_id=u.lead_id AND m.sector=%s AND m.rank='manager'
                     ORDER BY u.id DESC LIMIT 1""", (key,revision,team)).fetchone()
         if (not entry or entry["work"]!=work_id or entry["id"]<=previous or entry["code"]
                 or entry["kind"] not in ("brief","design","storyboard")):
@@ -134,7 +123,7 @@ def _record_local(db, now, row):
         return 0
     db.execute("""INSERT INTO org_brief_local_reviews
                (project_id,revision,engineering_work,marketing_work,source_id,source_version,accepted_at)
-               VALUES(?,?,?,?,?,?,?)""", (key,revision,row["engineering_work"],row["marketing_work"],
+               VALUES(%s,%s,%s,%s,%s,%s,%s)""", (key,revision,row["engineering_work"],row["marketing_work"],
                                            row["source_id"],row["source_version"],now))
     return 1
 
@@ -151,12 +140,12 @@ def delegate_local(db, now):
 
 
 def _local(db, now, row, issue=None):
-    if (not row or row["phase"]!="owner" or row["status"]!="done" or not db.execute("SELECT 1 FROM org_members WHERE rank='coordinator' AND id=?", (row["last_author"],)).fetchone()
+    if (not row or row["phase"]!="owner" or row["status"]!="done" or not db.execute("SELECT 1 FROM org_members WHERE rank='coordinator' AND id=%s", (row["last_author"],)).fetchone()
             or row["work_id"]!=(row["marketing_work"] or row["engineering_work"]) or issue):
         return None
     receipt = db.execute("""SELECT revision,engineering_work,marketing_work,accepted_at
-            FROM org_brief_local_reviews WHERE project_id=? AND revision=? AND engineering_work IS ?
-              AND marketing_work IS ? AND source_id IS ? AND source_version IS ? AND accepted_at<=?""",
+            FROM org_brief_local_reviews WHERE project_id=%s AND revision=%s AND engineering_work IS NOT DISTINCT FROM %s
+              AND marketing_work IS NOT DISTINCT FROM %s AND source_id IS NOT DISTINCT FROM %s AND source_version IS NOT DISTINCT FROM %s AND accepted_at<=%s""",
             (row["project_id"],row["revision"],row["engineering_work"],row["marketing_work"],
              row["source_id"],row["source_version"],now)).fetchone()
     if receipt and (issue is not None or not evidence_issue(db,now,row)):
@@ -166,12 +155,12 @@ def _local(db, now, row, issue=None):
 def _notify(db, now, key, author, recipient, text, work_id=None):
     row = brief(db, key)
     if row["assignment_id"]:
-        db.execute("UPDATE org_events SET unread=0 WHERE id=?", (row["assignment_id"],))
+        db.execute("UPDATE org_events SET unread=0 WHERE id=%s", (row["assignment_id"],))
     # Only the synthetic reference is parsed as a grant. The full private owner
     # brief is on the scoped project, never in a reusable shared mailbox.
     event = store.event(db, now, author, "project", row["title"], f"Project #{key}\n{text}",
                         peer=recipient, notify=True, work_id=work_id)
-    db.execute("UPDATE org_projects SET assignment_id=? WHERE id=?", (event,key))
+    db.execute("UPDATE org_projects SET assignment_id=%s WHERE id=%s", (event,key))
 
 
 def owner_review(db, now, data):
@@ -181,7 +170,7 @@ def owner_review(db, now, data):
     if not row or row["revision"] != revision or row["phase"] in CLOSED:
         raise store.Conflict("This brief has changed. Review the latest handoff first.")
     decision = data.get("decision")
-    project = dict(db.execute("SELECT * FROM org_projects WHERE id=?", (key,)).fetchone())
+    project = dict(db.execute("SELECT * FROM org_projects WHERE id=%s", (key,)).fetchone())
     if now < project["updated_at"]:
         raise store.Conflict("Check the local clock and refresh the brief.")
     if decision == "accept":
@@ -197,18 +186,18 @@ def owner_review(db, now, data):
         phase = "plan"
         body = store.clean(data.get("body"),1200,"what needs to change")
         project.update(status="proposed",lead_id=org_roster.coordinator(db),blocker="",work_id=None)
-        db.execute("UPDATE org_projects SET work_id=NULL WHERE id=?", (key,))
+        db.execute("UPDATE org_projects SET work_id=NULL WHERE id=%s", (key,))
         db.execute("""UPDATE org_briefs_workflow SET
                     prior_engineering=coalesce(engineering_work,prior_engineering),
                     prior_marketing=coalesce(marketing_work,prior_marketing),
-                    feedback=?,engineering_work=NULL,marketing_work=NULL WHERE project_id=?""", (body,key))
+                    feedback=%s,engineering_work=NULL,marketing_work=NULL WHERE project_id=%s""", (body,key))
     else:
         raise ValueError("Choose how to handle this brief.")
     from . import org_lineage
     org_lineage.supersede(db,key,now,project["assignment_id"])
     project["assignment_id"] = None
     projects._record(db,project,now,None,"update",body)
-    db.execute("UPDATE org_briefs_workflow SET phase=?,recheck_at=NULL WHERE project_id=?", (phase,key))
+    db.execute("UPDATE org_briefs_workflow SET phase=%s,recheck_at=NULL WHERE project_id=%s", (phase,key))
     if phase=="plan":
         _notify(db,now,key,"owner",org_roster.coordinator(db),"Review the requested changes and choose the next lead.")
     store.event(db,now,"owner","brief",row["title"],f"Project #{key}\n{body}",work_id=project["work_id"])
@@ -255,10 +244,10 @@ def recent(db, actor, *, standup=False):
         exclude+=" AND NOT EXISTS (SELECT 1 FROM org_review_events WHERE event=e.id)"
     return [dict(r) for r in db.execute(f"""SELECT {fields} FROM org_events e
             LEFT JOIN org_chat_log c ON c.event_id=e.id
-            WHERE e.member_id=? AND {kinds} {exclude} {org_chat.replay_filter(db)}
-            AND (c.thread IS NULL OR c.thread NOT LIKE 'trash:%')
-            AND e.id NOT IN (SELECT value FROM json_each(?))
-            ORDER BY e.id DESC LIMIT ?""",
+            WHERE e.member_id=%s AND {kinds} {exclude} {org_chat.replay_filter(db)}
+            AND (c.thread IS NULL OR c.thread NOT LIKE 'trash:%%')
+            AND e.id NOT IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))
+            ORDER BY e.id DESC LIMIT %s""",
             (actor,store.compact(org_chat_cleanup.suppressed(db,"progress")),6 if standup else 5))]
 
 
@@ -267,7 +256,7 @@ def withheld(db, now, keys):
         return set()
     rows = db.execute("""SELECT DISTINCT u.work_id
            FROM org_project_updates u JOIN org_briefs_workflow b ON u.project_id=b.project_id
-           WHERE u.work_id IN (SELECT value FROM json_each(?)) AND b.source_id IS NOT NULL""",
+           WHERE u.work_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) AND b.source_id IS NOT NULL""",
            (store.compact(list(keys)),))
     return {work for work, in rows}
 
@@ -329,7 +318,7 @@ def advance(db, who, now, decision, work_id, row, context):
                 or row["status"] != "active"):
             raise ValueError("Wait for the coordinator to assign this stage to you.")
         if work_id:
-            work = db.execute("SELECT ok,kind,output FROM org_work WHERE id=? AND member_id=?", (work_id,actor)).fetchone()
+            work = db.execute("SELECT ok,kind,output FROM org_work WHERE id=%s AND member_id=%s", (work_id,actor)).fetchone()
             if phase=="engineering" and work and work["ok"]==0 and work["kind"] in ("program","chart"):
                 raise CalculationFailure("Calculation failed. "+work["output"])
             if work and work["kind"]=="funding":
@@ -339,17 +328,17 @@ def advance(db, who, now, decision, work_id, row, context):
             next_phase = "check_"+phase
 
     projects._apply(db,who,now,decision,work_id)
-    db.execute("UPDATE org_briefs_workflow SET phase=?,recheck_at=NULL WHERE project_id=?", (next_phase,key))
+    db.execute("UPDATE org_briefs_workflow SET phase=%s,recheck_at=NULL WHERE project_id=%s", (next_phase,key))
     if actor == org_roster.coordinator(db) and next_phase=="owner":
         from . import org_decisions
         if org_decisions.enabled(db):
             _record_local(db,now,brief(db,key))
     if actor != org_roster.coordinator(db) and work_id:
         column = "engineering_work" if phase == "engineering" else "marketing_work"
-        db.execute(f"UPDATE org_briefs_workflow SET {column}=? WHERE project_id=?", (work_id,key))
+        db.execute(f"UPDATE org_briefs_workflow SET {column}=%s WHERE project_id=%s", (work_id,key))
         _notify(db,now,key,actor,org_roster.coordinator(db),"Review the attached submission.",work_id)
     elif actor == org_roster.coordinator(db) and status == "active" and lead == row["lead_id"]:
         _notify(db,now,key,actor,lead,"The coordinator requested a revision. See the latest project update.",row["work_id"])
     elif actor == org_roster.coordinator(db) and status in ("blocked","paused"):
-        db.execute("UPDATE org_events SET unread=0 WHERE id=?", (row["assignment_id"],))
+        db.execute("UPDATE org_events SET unread=0 WHERE id=%s", (row["assignment_id"],))
     return key

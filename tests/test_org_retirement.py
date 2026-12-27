@@ -19,7 +19,7 @@ class Retirement(TestCase):
             old=store.member(db,"rpc")
             store.remember(db,f.now,"rpc","personal",old,"lesson","Experiment",private,"Self review")
             org_growth._record(db,f.now,"rpc","accepted","fixture","Verified result","Observed.")
-            historical_sessions.install(db)
+            historical_sessions.install(db,include_workflow=False)
             db.execute("INSERT INTO org_member_stores(actor,memory,history) VALUES('rpc','prior-memory','prior-history')")
             store.event(db,f.now,"rpc","owner","Earlier task",answer)
             successor=store.retire(db,f.now,old,"Reorganize earlier chart.",True,owner=True)

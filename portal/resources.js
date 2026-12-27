@@ -9,10 +9,7 @@ export function resourcePanel({api,visible,expires,members}){
   const tokenFile=()=>$("inbox-token").files[0];
   const keyEditing=()=>!!$("compute-key").value||!!tokenFile();
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
-  const projects=projectAccounts({api,members,fresh,visible:resourceVisible,
-    // Resources includes public receipts. Serialize edits with reads so an older draft cannot replace a checked reply.
-    saving:value=>{requesting=value;resourceControls();},
-    saved:result=>{if(inventory)inventory.public=result;}});
+  const projects=projectAccounts({members,visible:resourceVisible});
   const serviceSlot=()=>$("provider").value;
   function placeStatus(inForm=false){
     if(inForm)$("compute").append(status);
@@ -34,7 +31,6 @@ export function resourcePanel({api,visible,expires,members}){
         const result=await api("resource",payload);
         if(epoch!==resourceEpoch||!resourceVisible())return;
         if(payload.action==="remove"&&result.providers?.[payload.slot])throw Error();
-        if(payload.action==="revoke_registration"&&result.registration?.[payload.actor]?.status!=="revoked")throw Error();
         inventory=result;syncServers();text("resource-status","Retired permission removed.");
       }catch(e){
         if(epoch!==resourceEpoch||!resourceVisible())return;
@@ -49,15 +45,6 @@ export function resourcePanel({api,visible,expires,members}){
       const button=node("button",null,"Remove saved key");
       button.disabled=wait||keyEditing();
       button.onclick=()=>cleanup({action:"remove",slot,revision:p.revision},"Remove the retired saved key for "+slot+"?");
-      item.append(button);rows.push(item);
-    }
-    for(const [actor,r] of Object.entries(inventory?.registration||{})){
-      if(actor!==r.actor||!["allowed","queued"].includes(r.status))continue;
-      const item=node("p",null,(r.name||actor)+" · Retired registration ");
-      const button=node("button",null,"Withdraw permission");
-      button.disabled=wait||keyEditing();
-      button.onclick=()=>cleanup({action:"revoke_registration",actor,revision:r.revision,scope:r.scope,confirm:true},
-        "Withdraw the retired registration approval for "+(r.name||actor)+"?");
       item.append(button);rows.push(item);
     }
     box.hidden=!rows.length;
@@ -335,7 +322,6 @@ export function resourcePanel({api,visible,expires,members}){
     for(const id of ["server-state","provider-state","resource-status"])text(id,"");
   }
   function resourceControls(){
-    projects.lock(requesting || !inventory);
     if(!fresh()&&!$("ssh").hidden)closeLogin();
     const editing=!$("ssh").hidden;
     const wait=requesting||!fresh()||!inventory||editing;
@@ -446,8 +432,8 @@ export function resourcePanel({api,visible,expires,members}){
     $("revoke").hidden=!s.configured;
     text("reporter","python3 scripts/studio_reporter.py --slot "+target+" --origin "+location.origin);
   }
-  function drawResources(refreshed=false,projectMotion){
-    projects.draw(inventory?.public,refreshed,projectMotion);
+  function drawResources(projectMotion){
+    projects.draw(inventory?.public,projectMotion);
     drawReceipts(inventory?.compute?.jobs||[]);
     $("resource-body").hidden=!inventory;
     if(!inventory){resourceControls();return;}
@@ -465,7 +451,7 @@ export function resourcePanel({api,visible,expires,members}){
     if(resourceVisible()&&inventory?.servers[$("server").value]?.configured){
       resourceTimer=setTimeout(()=>{
         if(!resourceVisible())return;
-        if(requesting||projects.editing()||!$("ssh").hidden||keyEditing()||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
+        if(requesting||!$("ssh").hidden||keyEditing()||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
         else resourcesRequest("",true);
       },30000);
     }
@@ -537,7 +523,7 @@ export function resourcePanel({api,visible,expires,members}){
       if(!resourceVisible()||epoch!==resourceEpoch)return;
       captureViewport();
       if(action&&!(action==="revoke"&&!result[area][slot])&&result[area][slot].revision!==prev.revision+(["check","reveal"].includes(action)?0:1))throw Error();
-      inventory={servers:result.servers,providers:result.providers,compute:result.compute,public:result.public,registration:result.registration};
+      inventory={servers:result.servers,providers:result.providers,compute:result.compute,public:result.public};
       if(poll&&prev?.revision!==selectedProvider().revision)text("resource-status","");
       syncServers();
       let message=({pair:"Paired. Waiting for a report.",revoke:prev?.mode==="ssh"?"Server disconnected.":"Pairing revoked.",save:"Key saved.",
@@ -570,7 +556,7 @@ export function resourcePanel({api,visible,expires,members}){
     }finally{
       captureProjectMotion();
       if(epoch===resourceEpoch){
-        requesting=false;drawResources(!action&&!poll,projectMotion);
+        requesting=false;drawResources(projectMotion);
         if(parked&&readingSelector===parked){
           const same=parked.control.isConnected&&!parked.control.disabled&&parked.control.value===parked.value&&parked.control.getClientRects().length;
           // A removed server or failed read must never move focus to an

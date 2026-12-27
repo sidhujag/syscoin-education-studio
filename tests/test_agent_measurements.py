@@ -261,6 +261,8 @@ class Delayed:
 class Witness(TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
+        from tests import seeded_roster
+        self.workspace=seeded_roster.init(self)
         self.witness = Delayed()
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("Offline only")))
         self.study = self.reopen(create=True)
@@ -270,7 +272,7 @@ class Witness(TestCase):
         self.costs = self.worker.inspect()["costs"]
 
     def reopen(self, **options):
-        original = team.charter(self.root, include_update=False, **options)
+        original = team.charter(self.root, workspace=self.workspace, include_update=False, **options)
         volunteer = Volunteer(original.people["auxpow"].agent, 1)
         return Challenge(original.board.coordinator, "direct", objective=QUESTION,
                          problems={"one": Problem(TEXT, ANSWER, [])}, volunteers=[volunteer],

@@ -68,7 +68,7 @@ class OwnerWait(TestCase):
         other,=self.route.work()
         with store.database(f.path,write=True) as db:
             project=archived.brief(db,f.now,dict(track="engineering",title="Release",body="Check."))["project_id"]
-            db.execute("INSERT INTO org_brief_links VALUES('event',?,?)",(other["id"],project))
+            db.execute("INSERT INTO org_brief_links VALUES('event',%s,%s)",(other["id"],project))
             org_coordination.owner_review(db,f.now,dict(project_id=project,revision=org_coordination.brief(db,project)["revision"],
                                                        decision="return",body="Change the scope."))
         self.assertEqual(self.wait()["superseded_30d"],2)
@@ -115,7 +115,7 @@ class OwnerWait(TestCase):
         self.question()
         f.now+=90
         with store.database(f.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             expected=org_decisions.wait_summary(db,f.now)
             self.assertEqual(org_outcome_costs.oversight(db,f.now)["progress"],{"owner_wait":expected})
             self.assertEqual(org_decisions.wait_summary(db,f.now),
@@ -156,7 +156,7 @@ class OwnerWait(TestCase):
         card,=self.route.work()
         with store.database(f.path,write=True) as db:
             project=archived.brief(db,f.now,dict(track="engineering",title="Release",body="Check."))["project_id"]
-            db.execute("INSERT INTO org_brief_links VALUES('event',?,?)",(card["id"],project))
+            db.execute("INSERT INTO org_brief_links VALUES('event',%s,%s)",(card["id"],project))
             org_coordination.owner_review(db,f.now,dict(project_id=project,revision=org_coordination.brief(db,project)["revision"],
                                                        decision="archive"))
         f.restart()

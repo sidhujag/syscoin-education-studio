@@ -1,12 +1,13 @@
-from contextlib import closing
 import json
 from pathlib import Path
-import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from studio import org_briefs as briefs, research_feed
+from studio import org_briefs as briefs, org_store, research_feed
+from tests.native_pg_fixture import native_workspace,reopen_workspace
+from tests.native_pg_metrics import trace_statements
+from tests.native_signed_checks import schema
 
 
 NOW = 1_796_420_000
@@ -30,17 +31,17 @@ class OrgBriefTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.path = Path(tmp.name) / "local #1?.sqlite"
+        self.root = Path(tmp.name)
+        self.path = self.enterContext(native_workspace())
         for name in ("socket.socket.connect", "subprocess.Popen"):
             guard = patch(name, side_effect=AssertionError("The evidence reader must stay offline"))
             guard.start()
             self.addCleanup(guard.stop)
 
     def save(self, repo, entries, *, route="pulls", checked=NOW - 1, problem=""):
-        with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute(research_feed.SCHEMA)
+        with org_store.database(self.path,write=True) as db:
             db.execute("""INSERT INTO research_activity(repo,route,last_success,problem,items)
-                          VALUES(?,?,?,?,?)""", (repo, route, checked, problem,
+                          VALUES(%s,%s,%s,%s,%s)""", (repo, route, checked, problem,
                                                 entries if isinstance(entries, str) else json.dumps(entries)))
 
     def all_briefs(self):
@@ -48,9 +49,16 @@ class OrgBriefTests(unittest.TestCase):
                 briefs.marketing(self.path, NOW), briefs.community(self.path, NOW, SPANISH)]
 
     def test_missing_cache_is_read_only_and_uses_pinned_public_material(self):
+        with org_store.database(self.path) as db:
+            before=schema(db)
+            self.assertFalse(db.execute("SELECT 1 FROM research_activity LIMIT 1").fetchone())
+        revision=self.path.revision()
         results = self.all_briefs()
         self.assertEqual(results, self.all_briefs())
-        self.assertEqual([], list(self.path.parent.iterdir()))
+        with org_store.database(self.path) as db:
+            self.assertEqual(schema(db),before)
+            self.assertFalse(db.execute("SELECT 1 FROM research_activity LIMIT 1").fetchone())
+        self.assertEqual(self.path.revision(),revision)
         for item in results:
             self.assertEqual({"title", "body", "sources", "attention"}, set(item))
             self.assertIs(item["attention"], False)
@@ -111,35 +119,30 @@ class OrgBriefTests(unittest.TestCase):
 
     def test_only_public_cache_is_read_no_schema_or_private_media_access(self):
         self.save(CORE, [pull(CORE, 609)])
-        connect = sqlite3.connect
-        with closing(connect(self.path)) as db, db:
-            for table in ("owner_attention", "learning_notes", "media_jobs", "runs", "managed_research_sources"):
+        names=("owner_attention", "learning_notes", "media_jobs", "runs", "managed_research_sources")
+        with org_store.database(self.path,write=True) as db:
+            for table in names:
                 db.execute(f"CREATE TABLE {table}(value TEXT)")
                 db.execute(f"INSERT INTO {table} VALUES('unpublished')")
-        before = self.path.read_bytes()
-        calls = []
+        with org_store.database(self.path) as db:
+            before=schema(db),[tuple(r) for r in db.execute("SELECT * FROM research_activity ORDER BY repo,route")]
+        revision=self.path.revision()
+        with trace_statements() as statements:
+            self.assertNotIn("unpublished",json.dumps(self.all_briefs()))
+        self.assertTrue(statements)
+        self.assertTrue(all(q.lstrip().upper().startswith("SELECT") and "research_activity" in q for q in statements))
+        self.assertFalse(any(table in q for table in names for q in statements))
+        with org_store.database(self.path) as db:
+            self.assertEqual((schema(db),[tuple(r) for r in db.execute("SELECT * FROM research_activity ORDER BY repo,route")]),before)
+            for table in names:
+                self.assertEqual([tuple(r) for r in db.execute(f"SELECT value FROM {table}")],[("unpublished",)])
+        self.assertEqual(self.path.revision(),revision)
 
-        def reader(path, **kwargs):
-            self.assertTrue(path.endswith("?mode=ro"))
-            db = connect(path, **kwargs)
-
-            def record(code, table, column, *unused):
-                if code == sqlite3.SQLITE_READ:
-                    calls.append((table, column))
-                return sqlite3.SQLITE_OK
-            db.set_authorizer(record)
-            return db
-
-        with patch.object(briefs.sqlite3, "connect", side_effect=reader):
-            self.assertNotIn("unpublished", json.dumps(self.all_briefs()))
-        self.assertEqual({"research_activity"}, {table for table, _ in calls})
-        self.assertEqual(before, self.path.read_bytes())
-
-    def test_active_wal_commits_are_visible(self):
-        with closing(sqlite3.connect(self.path)) as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            self.save(CORE, [pull(CORE, 609)])
-            self.assertIn("#609", briefs.engineering(self.path, NOW)["body"])
+    def test_committed_native_cache_is_visible_on_cold_connection(self):
+        cold=reopen_workspace(self,self.path)
+        self.assertIn("No fresh",briefs.engineering(cold,NOW)["body"])
+        self.save(CORE,[pull(CORE,609)])
+        self.assertIn("#609",briefs.engineering(cold,NOW)["body"])
 
     def test_reading_guides_vary_by_day_and_distinguish_localized_terms_from_feedback(self):
         readings = set()
@@ -161,7 +164,7 @@ class OrgBriefTests(unittest.TestCase):
                          briefs.community(self.path, NOW, "private@example.invalid"))
 
     def test_missing_document_pin_is_not_presented_as_a_checked_source(self):
-        with patch.object(briefs, "ROOT", self.path.parent):
+        with patch.object(briefs, "ROOT", self.root):
             for item in self.all_briefs():
                 self.assertEqual([], item["sources"])
                 self.assertIn("No pinned", item["body"])

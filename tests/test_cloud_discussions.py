@@ -2,6 +2,7 @@
 from dataclasses import replace
 from importlib.util import find_spec
 from types import SimpleNamespace
+from uuid import uuid4
 from tests import historical_hosted_receipts as archived
 from unittest import SkipTest, TestCase
 from unittest.mock import Mock, patch
@@ -15,6 +16,8 @@ from studio import cloud, cloud_identity, org_chat, org_chat_cleanup, org_coordi
 from studio import org_groups, org_store as store
 from studio.org_discussions import Discussions
 from tests.neutral_portal_fixture import Projection
+from tests.borrowed_fixture import setup_fixture
+from tests.native_signed_checks import drop_discussion_triggers, measured, assert_read_only, schema, stored_text
 
 ORIGIN = "https://studio.example.invalid"
 TOKEN = "b"*43
@@ -23,9 +26,7 @@ PEOPLE = ["coordinator","community","engineering","protocol"]
 
 class Discussion(TestCase):
     def setUp(self):
-        fixture=Projection()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
+        fixture = setup_fixture(self, Projection())
         self.now,self.path,self.service=fixture.now,fixture.path,fixture.s
         self.enterContext(patch("time.time",return_value=self.now))
         self.service.config=SimpleNamespace(origin=ORIGIN,alias="",model="",workers=2,deployment="fixture")
@@ -55,6 +56,262 @@ class Discussion(TestCase):
         result=self.client.get("/api/studio",params=params,headers=self.headers)
         self.assertEqual(result.status_code,status,result.text)
         return result.json()
+
+    def owner_post(self, text, target=None, *, dm=False, **extra):
+        fields = dict(member_id="protocol") if dm else dict(group_id=self.room,revision=1)
+        if target:
+            fields.update(supersedes=target,reply_to=target)
+        data = dict(fields,version=1,request_id=uuid4().hex,body=text,**extra)
+        url = "/api/studio?op="+("message" if dm else "group-message")
+        saved = self.client.post(url,json=data,headers=self.headers)
+        self.assertEqual(saved.status_code,200,saved.text)
+        if target:
+            self.assertEqual(self.client.post(url,json=data,headers=self.headers).json(),saved.json())
+        return saved.json()["event_id"]
+
+    def test_owner_edit_direct_message_versions_and_exact_receipt(self):
+        original = self.owner_post("First.",dm=True)
+        second = self.owner_post("Second.",original,dm=True)
+        latest = self.owner_post("Third.",second,dm=True)
+        edit = dict(original=original,current=latest,body="Third.",created_at=self.now,previous=second)
+        for op,member in (("messages","protocol"),("conversation","dm:protocol")):
+            def read(**query):
+                result = self.client.get("/api/studio",params=dict(op=op,member=member,**query),headers=self.headers)
+                self.assertEqual(result.status_code,200,result.text)
+                return result.json()["items"]
+            rows = read()
+            self.assertEqual([(r["id"],r["body"]) for r in rows],
+                             [(original,"First."),(second,"Second."),(latest,"Third.")])
+            self.assertEqual([r["edit"] for r in rows],[edit]*3)
+            self.assertEqual(rows[0]["superseded_by"],second)
+            self.assertEqual(rows[1]["supersedes"],original)
+            self.assertEqual(rows[1]["superseded_by"],latest)
+            self.assertEqual(rows[2]["supersedes"],second)
+            self.assertEqual(read(before=original+1),rows[:1])
+            self.assertEqual(read(before=second+1),rows[:2])
+        with store.database(self.path) as db:
+            raw = org_chat.history(db,self.now,"dm:protocol",owner=True)
+            self.assertTrue(all("edit" not in r for r in raw["items"]))
+
+    def test_owner_edit_channel_root_and_reply_across_pages(self):
+        original = self.owner_post("Check Friday.")
+        first = self.owner_post("Check Monday.",original)
+        latest = self.owner_post("Check next Friday.",first)
+        edit = dict(original=original,current=latest,body="Check next Friday.",created_at=self.now,previous=first)
+        for row in self.read()["items"]:
+            self.assertEqual(row["edit"],edit)
+            self.assertNotIn("discussion",row)
+        self.assertEqual(self.read(root=first)["root"]["edit"],edit)
+        reply = self.owner_post("Reply one.",reply_to=latest)
+        reply_edit = self.owner_post("Reply two.",reply)
+        with store.database(self.path,write=True) as db:
+            for i in range(org_chat.PAGE):
+                org_chat.post(db,self.now,dict(group_id=self.room,revision=1,body=str(i),reply_to=original),
+                              actor="community",answer=True)
+        last = self.owner_post("Reply three.",reply_edit)
+        new = dict(original=reply,current=last,body="Reply three.",created_at=self.now,previous=reply_edit)
+        page = self.read()
+        self.assertNotIn(original,[r["id"] for r in page["items"]])
+        self.assertEqual(page["items"][-1]["edit"],new)
+        info = page["items"][-1]["discussion"]
+        self.assertEqual(info["count"],org_chat.PAGE+1)
+        self.assertEqual(info["body"],edit["body"])
+        self.assertEqual(info["root"],original)
+        older = self.read(root=last,before=reply+1)
+        self.assertEqual(older["root"]["edit"],edit)
+        self.assertEqual(older["root"]["discussion"],info)
+        self.assertEqual(older["items"][-1]["edit"],new)
+        self.assertEqual(older["items"][-1]["body"],"Reply one.")
+        self.assertEqual(self.read(root=original,before=first)["root"]["discussion"],info)
+        with store.database(self.path,write=True) as db:
+            db.execute("UPDATE org_discussion_rooms SET dirty=1 WHERE thread=%s",(self.thread,))
+        self.assertEqual(self.read(root=last,before=reply+1),older)
+
+    def test_owner_edit_keeps_the_pending_responder_without_assigning_again(self):
+        def responders(event):
+            with store.database(self.path) as db:
+                return [r[0] for r in db.execute(
+                    "SELECT member FROM org_chat_routes WHERE event=%s ORDER BY member",(event,))]
+
+        question = self.post("protocol","Can you confirm the schedule?")
+        original = self.owner_post("Please check Friday.",reply_to=question)
+        self.assertEqual(responders(original),["protocol"])
+        revised = self.owner_post("Please check Saturday.",original)
+        self.assertEqual(responders(revised),["protocol"])
+        answer = self.post("protocol","Confirmed.",reply=revised)
+        with store.database(self.path,write=True) as db:
+            db.execute("UPDATE org_chat_routes SET answer=%s WHERE event=%s",(answer,revised))
+        final = self.owner_post("Please check Saturday morning.",revised)
+        self.assertEqual(responders(final),[])
+        redirected = self.owner_post("Please check again.",final,mentions=["engineering"])
+        self.assertEqual(responders(redirected),["engineering"])
+
+    def test_owner_edit_preserves_selected_identity_and_never_reopens_a_tag(self):
+        from studio import org_lineage, org_replies
+
+        def pending():
+            with store.database(self.path) as db:
+                return sorted((r["event"],r["member"]) for r in org_replies.pending(
+                    db,self.now,rooms={self.room},include_waiting=True))
+
+        with store.database(self.path,write=True) as db:
+            for key,name in (("engineering","Sam"),("protocol","Sam May"),("community","Sam Reed")):
+                db.execute("UPDATE org_members SET name=%s WHERE id=%s",(name,key))
+        # Both a selected short name followed by a verb, and an explicit
+        # selection of the full name, have the same text on the wire.
+        body="@Sam May I see the Friday draft?"
+        first=self.owner_post(body,mentions=["engineering"])
+        second=self.owner_post(body,mentions=["protocol"])
+        short=self.owner_post(body.replace("Friday","Saturday"),first)
+        long=self.owner_post(body.replace("Friday","Sunday"),second)
+        self.assertEqual(pending(),[(short,"engineering"),(long,"protocol")])
+        reply=self.post("protocol","Ready.",reply=long)
+        with store.database(self.path,write=True) as db:
+            org_replies.settle_group(db,self.now,"protocol",{"group_request":{"posts":[long]}},reply)
+        with patch.object(org_lineage,"remember_wake",wraps=org_lineage.remember_wake) as wake:
+            fixed=self.owner_post("@Sam May I see the Sunday drafts?",long)
+            self.assertEqual(pending(),[(short,"engineering")])
+            wake.assert_not_called()
+        # An explicit, current selection still works, including after an answer.
+        chosen=self.owner_post("@Sam Reed Please verify the notes.",fixed,mentions=["community"])
+        self.assertEqual(pending(),[(short,"engineering"),(chosen,"community")])
+
+    def test_owner_edit_retains_only_the_unanswered_part_of_a_request(self):
+        from studio import org_replies
+
+        first=self.owner_post("Can you check?",mentions=["engineering","protocol"])
+        answer=self.post("engineering","Yes.",reply=first)
+        with store.database(self.path,write=True) as db:
+            org_replies.settle_group(db,self.now,"engineering",{"group_request":{"posts":[first]}},answer)
+        current=self.owner_post("Can you check the @community report?",first)
+        with store.database(self.path) as db:
+            routes=org_replies.pending(db,self.now,rooms={self.room},include_waiting=True)
+            self.assertEqual([(r["event"],r["member"]) for r in routes],[(current,"protocol")])
+
+    def test_owner_edit_incomplete_or_unrelated_source_stays_separate(self):
+        ordinary = self.owner_post("Separate original.")
+        self.owner_post("Unthreaded amendment.",supersedes=ordinary)
+        previous = self.owner_post("Before.")
+        middle = self.owner_post("Middle.",previous)
+        latest = self.owner_post("After.",middle)
+        with store.database(self.path,write=True) as db:
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(middle,self.now+60))
+        rows = {r["id"]:r for r in self.read()["items"]}
+        self.assertFalse(any("edit" in r for r in rows.values()))
+        self.assertTrue(rows[previous]["superseded"])
+        self.assertNotIn("superseded_by",rows[previous])
+        self.assertNotIn("supersedes",rows[latest])
+        self.assertEqual(rows[ordinary]["body"],"Separate original.")
+        self.assertIn("superseded_by",rows[ordinary])
+        self.assertNotIn("After.",str(self.read(before=previous+1)))
+
+    def test_owner_edit_withdrawn_successor_cannot_supply_preview_or_current_body(self):
+        root = self.owner_post("Original note.")
+        first = self.owner_post("Earlier edit.",root)
+        last = self.owner_post("Private version.",first)
+        with store.database(self.path,write=True) as db:
+            project = archived.brief(db,self.now,dict(track="engineering",title="Private",
+                                     body="Pending review."))["project_id"]
+            db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('event',%s,%s)",(last,project))
+            org_coordination.owner_review(db,self.now+1,dict(project_id=project,
+                revision=org_coordination.brief(db,project)["revision"],decision="archive"))
+        for data in (self.read(),self.read(root=root,before=last),self.read(before=first)):
+            self.assertNotIn("Private version.",str(data))
+            original = data.get("root",data["items"][0])
+            self.assertNotIn("edit",original)
+            self.assertEqual(original["discussion"]["body"],"Original note.")
+        previous = self.read(before=last)["items"][-1]
+        self.assertTrue(previous["superseded"])
+        self.assertNotIn("superseded_by",previous)
+        self.assertNotIn("edit",previous)
+
+    def test_owner_edit_only_complete_plain_text_chains_are_combined(self):
+        file = self.owner_post("Attached.")
+        self.owner_post("New caption.",file)
+        inferred = self.owner_post("Legacy.")
+        self.owner_post("Inferred successor.",inferred)
+        simulated = self.owner_post("Exercise.")
+        self.owner_post("Exercise successor.",simulated)
+        other = self.owner_post("Separate reply.")
+        with store.database(self.path,write=True) as db:
+            db.execute("""INSERT INTO studio_media(id,mime,size,preview,event_id,position)
+                VALUES(%s,'image/png',45,%s,%s,0)""",(uuid4(),b"private",file))
+            db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",(inferred,))
+            db.execute("INSERT INTO org_simulated_events(id) VALUES(%s)",(simulated,))
+        rows = {r["id"]:r for r in self.read()["items"]}
+        self.assertTrue(rows[inferred]["inferred"])
+        self.assertNotIn("inferred",rows[other])
+        self.assertIn("media",rows[file])
+        self.assertFalse(any("edit" in r for r in rows.values()))
+
+    def test_owner_edit_removing_last_attachment_keeps_original_nontext(self):
+        root = self.owner_post("Caption.")
+        reply = self.owner_post("Follow-up.",reply_to=root)
+        key = uuid4()
+        with self.service.pool.connection() as pg:
+            pg.execute("""INSERT INTO studio_media(id,mime,size,preview,event_id,position)
+                VALUES(%s,'image/png',45,%s,%s,0)""",(key,b"private",root))
+        self.assertTrue(self.read(root=root)["root"]["media"])
+        removed = self.client.post("/api/studio?op=remove-media",headers=self.headers,
+                                   json=dict(id=str(key),event_id=root,confirm=True))
+        self.assertEqual(removed.status_code,200,removed.text)
+        for row in (self.read()["items"][0],self.read(root=reply)["root"]):
+            self.assertNotIn("media",row)
+            self.assertNotIn(str(key),str(row))
+            self.assertIs(row.get("editable"),False)
+        self.assertNotIn("editable",self.read(root=root)["items"][0])
+
+    def test_owner_edit_historical_source_marker_is_not_inferred_from_text(self):
+        from studio import org_knowledge, org_voice_followup
+        with store.database(self.path,write=True) as db:
+            note = org_knowledge.remember(db,sector="engineering",member_id="protocol",kind="note",
+                title="Earlier call",body="An archived question.",source="Call",now=self.now)
+            old,plain = [store.event(db,self.now,"owner","message",org_voice_followup.SUBJECT,
+                                     "Same question.",peer="protocol") for _ in range(2)]
+            db.execute("""CREATE TABLE org_voice_followups(note BIGINT PRIMARY KEY REFERENCES org_notes(id),
+                       message BIGINT NOT NULL REFERENCES org_events(id), "grant" TEXT NOT NULL,
+                       answer BIGINT REFERENCES org_events(id))""")
+            db.execute("INSERT INTO org_voice_followups VALUES(%s,%s,'past',NULL)",(note,old))
+        for op,member in (("messages","protocol"),("conversation","dm:protocol")):
+            response = self.client.get("/api/studio",params=dict(op=op,member=member),headers=self.headers)
+            self.assertEqual(response.status_code,200,response.text)
+            rows = {row["id"]:row for row in response.json()["items"]}
+            self.assertIs(rows[old].get("editable"),False)
+            self.assertNotIn("editable",rows[plain])
+        with store.database(self.path) as db:
+            raw = org_chat.history(db,self.now,"dm:protocol",owner=True)
+            self.assertTrue(all("editable" not in row for row in raw["items"]))
+
+    def test_owner_edit_bounds_do_not_present_a_partial_chain_as_current(self):
+        first = self.owner_post("One.",dm=True)
+        second = self.owner_post("Two.",first,dm=True)
+        self.owner_post("Three.",second,dm=True)
+        with patch("studio.cloud_chat_edits._MAX_LINKS",1):
+            row = self.read(member="dm:protocol",before=second)["items"][0]
+            self.assertNotIn("edit",row)
+            self.assertEqual(row["superseded_by"],second)
+            self.assertEqual(row["body"],"One.")
+
+    def test_owner_edit_versions_are_checked_in_batches(self):
+        from studio import cloud_chat_edits
+        with store.database(self.path,write=True) as db:
+            ends = []
+            for i in range(12):
+                fields = dict(group_id=self.room,revision=1)
+                key = org_chat.post(db,self.now,dict(fields,body=f"Start {i}"),answer=True)["event_id"]
+                edited = dict(fields,body=f"Final {i}",reply_to=key,supersedes=key)
+                ends.append(org_chat.post(db,self.now,edited,answer=True)["event_id"])
+        with store.database(self.path) as db:
+            sizes = []
+            for count in (1,len(ends)):
+                sql = []
+                with measured(db,sql=sql):
+                    page = org_chat.history(db,self.now,self.thread,before=ends[count-1]+1,
+                                            owner=True,owner_display=cloud_chat_edits.annotate)
+                self.assertEqual([r["edit"]["current"] for r in page["items"]], [e for e in ends[:count] for _ in range(2)])
+                assert_read_only(sql)
+                sizes.append(len(sql))
+            self.assertEqual(sizes[0],sizes[1])
 
     def test_flat_and_normalized_views_share_projection(self):
         text="Check the latest version. "*20
@@ -108,9 +365,9 @@ class Discussion(TestCase):
             parent=root
             for i in range(1701):
                 key=db.execute("""INSERT INTO org_events(member_id,kind,title,body,created_at,reply_to)
-                       VALUES('engineering','group','Build',?,?,?)""",
-                       (f"Reply {i}",self.now,other if i%3==0 else parent)).lastrowid
-                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",(key,self.thread))
+                       VALUES('engineering','group','Build',%s,%s,%s) RETURNING id""",
+                       (f"Reply {i}",self.now,other if i%3==0 else parent)).fetchone()[0]
+                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",(key,self.thread))
                 if i%3:
                     keys.append(key)
                     parent=key
@@ -139,28 +396,30 @@ class Discussion(TestCase):
     def test_held_source_masks_root_quote_and_related_media_in_both_views(self):
         root=self.post("owner","Restricted attachment.",subject="Restricted subject")
         reply=self.post("community","Checking it.",root)
-        pool=self.service.pool
-        pool.execute=lambda sql,args:[(i,f"media-{i}","image/png",45) for i in args[0]]
-        self.service.swarm.db_path=SimpleNamespace(pool=pool,
-            org_database=lambda write=False:store.database(self.path,write=write))
+        attachments={event:uuid4() for event in (root,reply)}
+        with self.service.pool.connection() as pg:
+            for event, key in attachments.items():
+                pg.execute("""INSERT INTO studio_media(id,mime,size,preview,event_id,position)
+                    VALUES(%s,'image/png',45,%s,%s,0)""",(key,b"synthetic-private-preview",event))
         before=self.read(root=reply)
-        self.assertEqual(before["root"]["media"][0]["id"],f"media-{root}")
+        self.assertEqual(before["root"]["media"][0],dict(id=str(attachments[root]),mime="image/png",size=45))
         self.assertEqual(before["items"][0]["reply"]["body"],"Restricted attachment.")
         with store.database(self.path,write=True) as db:
             key=archived.brief(db,self.now,dict(track="engineering",title="Held brief",
                                                    body="Check the release."))["project_id"]
-            db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('event',?,?)",(root,key))
+            db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('event',%s,%s)",(root,key))
             org_coordination.owner_review(db,self.now+1,dict(project_id=key,
                 revision=org_coordination.brief(db,key)["revision"],decision="archive"))
         for data in (self.read(),self.read(root=reply)):
             self.assertNotIn("Restricted",str(data))
-            self.assertNotIn(f"media-{root}",str(data))
+            self.assertNotIn(str(attachments[root]),str(data))
+            self.assertNotIn("synthetic-private-preview",str(data))
             head=data.get("root") or data["items"][0]
             self.assertTrue(head["held"])
             self.assertNotIn("media",head)
             self.assertNotIn("reply",data["items"][-1])
             self.assertEqual(data["items"][-1]["discussion"]["body"],head["body"])
-            self.assertEqual(data["items"][-1]["media"][0]["id"],f"media-{reply}")
+            self.assertEqual(data["items"][-1]["media"][0],dict(id=str(attachments[reply]),mime="image/png",size=45))
 
     def test_missing_and_cross_conversation_anchors_do_not_disclose_content(self):
         foreign=self.post("community","Hidden group body.",room=self.create("Private review"))
@@ -192,15 +451,15 @@ class Discussion(TestCase):
         bad=self.post("coordinator","Detached.",root)
         later=self.post("community","Depends on detached.",bad)
         with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_events SET reply_to=? WHERE id=?",(remote,bad))
+            db.execute("UPDATE org_events SET reply_to=%s WHERE id=%s",(remote,bad))
         for key in (bad,later):
             self.read(409,root=key)
         self.assertNotIn("Elsewhere",str(self.read()))
-        for mutation in ("UPDATE org_events SET reply_to=999999 WHERE id=?",
-                         f"UPDATE org_events SET reply_to={later} WHERE id=?",
-                         f"UPDATE org_events SET reply_to={root} WHERE id=?",
-                         "UPDATE org_chat_log SET inferred=1 WHERE event_id=?",
-                         "INSERT INTO org_simulated_events(id) VALUES(?)"):
+        for mutation in ("UPDATE org_events SET reply_to=999999 WHERE id=%s",
+                         f"UPDATE org_events SET reply_to={later} WHERE id=%s",
+                         f"UPDATE org_events SET reply_to={root} WHERE id=%s",
+                         "UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",
+                         "INSERT INTO org_simulated_events(id) VALUES(%s)"):
             with store.database(self.path,write=True) as db:
                 db.execute(mutation,(bad,))
             if mutation.startswith(f"UPDATE org_events SET reply_to={root} "):
@@ -240,15 +499,15 @@ class Discussion(TestCase):
         with store.database(self.path,write=True) as db:
             expected=snapshot(db)
             self.assertEqual(expected[0]["created_at"],self.now+4)
-            for name, in db.execute("""SELECT name FROM sqlite_master
-                      WHERE type='trigger' AND name GLOB 'org_discussion_*'""").fetchall():
-                db.execute("DROP TRIGGER "+name)
+            drop_discussion_triggers(db)
             db.execute("DROP TABLE org_discussion_posts")
             db.execute("DROP TABLE org_discussion_rooms")
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
             self.assertFalse(org_discussions.indexed(db))
-            self.assertEqual(snapshot(db),expected)
+            sql=[]
+            with measured(db,sql=sql):
+                self.assertEqual(snapshot(db),expected)
+            assert_read_only(sql)
         with store.database(self.path,write=True) as db:
             db.execute("SAVEPOINT interrupted")
             org_discussions.upgrade(db)
@@ -256,11 +515,19 @@ class Discussion(TestCase):
             self.assertEqual(snapshot(db),expected)
             db.execute("ROLLBACK TO interrupted")
             self.assertFalse(org_discussions.indexed(db))
+            db.execute("RELEASE interrupted")
             org_discussions.upgrade(db)
-            changes=db.total_changes
+            db.execute("SET CONSTRAINTS ALL IMMEDIATE")
+            rebuilt=schema(db),stored_text(db)
+            # Explicit native installation may issue idempotent DDL; no
+            # derived schema or data may change once rebuilt.
             org_discussions.upgrade(db)
-            self.assertEqual(db.total_changes,changes)
-            self.assertEqual(snapshot(db),expected)
+            self.assertEqual((schema(db),stored_text(db)),rebuilt)
+        with store.database(self.path) as db:
+            sql=[]
+            with measured(db,sql=sql):
+                self.assertEqual(snapshot(db),expected)
+            assert_read_only(sql)
         self.post("owner","Thanks.",third)
         self.assertEqual(self.read(root=root)["root"]["discussion"]["count"],4)
 
@@ -272,6 +539,7 @@ class Discussion(TestCase):
             org_chat_cleanup._trash(db,self.now,"receipt",[self.room],[root,reply],{})
             self.assertFalse(org_discussions.indexed(db,self.thread))
             self.assertFalse(Discussions(db,self.thread).visible([root,reply]))
+            db.execute("SET CONSTRAINTS ALL IMMEDIATE")
             org_discussions.upgrade(db)
             self.assertFalse(Discussions(db,self.thread).visible([root,reply]))
         self.read(409,root=root)
@@ -279,8 +547,9 @@ class Discussion(TestCase):
             org_chat_cleanup._restore(db,"receipt")
             self.assertFalse(org_discussions.indexed(db,self.thread))
             self.assertEqual(Discussions(db,self.thread).visible([root,reply]),{root,reply})
+            db.execute("SET CONSTRAINTS ALL IMMEDIATE")
             org_discussions.upgrade(db)
-            newer=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(self.room,)).fetchone()[0]
+            newer=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(self.room,)).fetchone()[0]
             db.execute("SAVEPOINT discarded")
             org_chat.post(db,self.now,dict(group_id=self.room,revision=newer,body="Extra.",reply_to=reply))
             self.assertEqual(org_chat.history(db,self.now,self.thread,owner=True,
@@ -297,22 +566,18 @@ class Discussion(TestCase):
         with store.database(self.path,write=True) as db:
             for i in range(12000):
                 key=db.execute("""INSERT INTO org_events(member_id,kind,title,body,created_at,reply_to)
-                    VALUES('coordinator','group','Build',?,?,?)""",
-                    (str(i),self.now,root if i%2 else None)).lastrowid
-                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",(key,self.thread))
+                    VALUES('coordinator','group','Build',%s,%s,%s) RETURNING id""",
+                    (str(i),self.now,root if i%2 else None)).fetchone()[0]
+                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",(key,self.thread))
             self.assertTrue(org_discussions.indexed(db))
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
             for anchor in (None,key,answer):
-                # A VM-instruction allowance catches scans independently of
-                # machine speed. A single pass over these posts exceeds it.
+                # Native executor scanned-row allowance catches full-history
+                # scans independently of machine speed.
                 steps=[]
-                db.set_progress_handler(lambda:steps.append(1),100)
-                try:
+                with measured(db,work=steps):
                     page=org_chat.history(db,self.now,self.thread,owner=True,root=anchor)
-                finally:
-                    db.set_progress_handler(None,0)
-                self.assertLess(len(steps),600,(anchor,len(steps)))
+                self.assertLess(sum(steps),600,(anchor,sum(steps)))
                 self.assertEqual(len(page["items"]),1 if anchor==answer else org_chat.PAGE)
                 self.assertEqual(page["items"][-1]["discussion"]["count"],1 if anchor==answer else 6000)
             checked=[]

@@ -21,7 +21,7 @@ class HistoricalBuilder(PriorEngineering):
         self.job()
         with store.database(self.path) as db:
             job=db.execute("SELECT * FROM org_coding").fetchone()
-            proof=db.execute("SELECT * FROM org_engineering_receipts WHERE id=?",(job["receipt_id"],)).fetchone()
+            proof=db.execute("SELECT * FROM org_engineering_receipts WHERE id=%s",(job["receipt_id"],)).fetchone()
             self.assertEqual((job["engineer_id"],job["head"],proof["head"]),("rpc",HEAD,HEAD))
             self.assertEqual((proof["base"],proof["patch_sha256"]),(BASE,sha256(PATCH.encode()).hexdigest()))
             report=eng.summary(db,job["case_id"])
@@ -38,7 +38,7 @@ class HistoricalBuilder(PriorEngineering):
             row=db.execute("SELECT evidence FROM org_engineering_receipts").fetchone()
             evidence=json.loads(row[0])
             evidence["full"]["commit"]="f"*40
-            db.execute("UPDATE org_engineering_receipts SET evidence=?",(store.compact(evidence),))
+            db.execute("UPDATE org_engineering_receipts SET evidence=%s",(store.compact(evidence),))
         with store.database(self.path) as db:
             report=eng.summary(db,1)
             self.assertEqual(report["full"],"unknown")

@@ -15,7 +15,7 @@ class ProjectVisibility(TestCase):
         self.f = f = historical.History()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        f.update("UPDATE org_minds SET next_at=?,review_at=0", f.now+2*org_store.DAY)
+        f.update("UPDATE org_minds SET next_at=%s,review_at=0", f.now+2*org_store.DAY)
 
     def assign(self, db, i, work=None):
         turn = dict(action="create", id=0, title=f"Course {i}", body=f"Check release {i}.",
@@ -123,7 +123,7 @@ class ProjectVisibility(TestCase):
                 self.assign(db,i)
             private = archived.brief(db,f.now,dict(track="engineering",
                 title="Unpublished instructions",body="Private text."))["project_id"]
-            db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('update',122,?)",(private,))
+            db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('update',122,%s)",(private,))
             org_coordination.owner_review(db,f.now+1,dict(project_id=private,
                 revision=org_coordination.brief(db,private)["revision"],decision="archive"))
         f.restart()

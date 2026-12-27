@@ -30,7 +30,7 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false}={}){
       '<header><div class="shell mast"><a class="brand"><img src="/syscoin.svg" width="31" height="31">Syscoin <b>Studio</b></a>'+
       '<div class="actions" id="profile"><button class="quiet">Sign out</button></div></div></header>'+
       '<main class="shell"><div id="alert" hidden></div><section id="participant-home"></section></main>'});
-    if(url.origin!==origin||!/^\/((participants|ui|chat|media|work|storyboard|portraits|portrait-image)\.js|(participants|style|portraits)\.css|syscoin\.svg|(?:p01|team)\.png)$/.test(url.pathname)){
+    if(url.origin!==origin||!/^\/((participants|ui|chat|message-edits|media|work|storyboard|portraits|portrait-image)\.js|(participants|style|portraits)\.css|syscoin\.svg|(?:p01|team)\.png)$/.test(url.pathname)){
       errors.push("Unexpected request");return route.abort();
     }
     return route.fulfill({path:path.join(__dirname,"../portal",url.pathname)});
@@ -90,8 +90,11 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false}={}){
         const rows=messages[id].filter(m=>(!q.has("before")||m.id<Number(q.get("before")))&&(!root||m.reply?.id===roots.id));
         const items=rows.slice(-40);
         const data=structuredClone({thread:"group:"+id,names,root:roots,group:{id,revision:group.revision,title:group.title,
-          members:id===1?["ana","kai"]:[],people:f.people},items,before:rows.length>40?items[0].id:null});
-        if(f.wait){f.wait=false;await new Promise(resolve=>{f.release=resolve;});}
+          members:id===1?(f.groupMembers||["ana","kai"]):[],people:f.people},items,before:rows.length>40?items[0].id:null});
+        if(f.wait&&(!f.waitForThread||root)){
+          f.wait=false;await new Promise(resolve=>{f.release=resolve;});
+        }
+        if(!root&&f.channelError)throw Object.assign(Error("Channel read failed"),{status:f.channelError});
         return data;
       }
       if(op==="channel-preview"){
@@ -108,7 +111,8 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false}={}){
           {status:409,code:"thread_unavailable"});
       }
       if(f.conflict){g.revision++;f.people.push(joined);f.conflict=false;}
-      if(g.revision!==body.revision)throw Object.assign(Error("Membership changed"),{status:409});
+      if(g.revision!==body.revision)throw Object.assign(Error("Membership changed"),
+        {status:409,code:f.confirmAudience?"audience_changed":undefined});
       if(f.delay)await new Promise(resolve=>{f.complete=resolve;});
       add(g.id,++sequence,me.id,body.body,body.reply_to);
       const receipt={event_id:sequence,responders:body.body.includes("@Ana Cruz")?["ana"]:[]};
@@ -236,6 +240,738 @@ for(const width of [320,390,1280]){
     assert.equal(await p.locator("#participant-home").getByText(/human-1|Direct message|Settings/).count(),0);
   });
 }
+
+for(const width of [320,1180])test("Participant composer · pointer approval keeps an active draft at "+width,async t=>{
+  const p=await mount(t,width,"UTC",{height:width===320?210:620}),draft=typed(p,"Message #Release planning");
+  const approve=button(p,"Use current audience");
+  await draft.fill("Meet on Monday");
+  for(const editing of [false,true]){
+    await p.evaluate(async()=>{fixture.info.channels[0].revision++;await home.refresh();});
+    if(editing){
+      await draft.focus();await draft.evaluate(el=>el.setSelectionRange(8,14,"backward"));
+    }else await p.locator(".ph-main .ph-feed").focus();
+    if(width===320)await approve.tap();else await approve.click();
+    assert.equal(await draft.evaluate(el=>el===document.activeElement),editing);
+    assert.ok(await button(p,"Send message").isEnabled());
+  }
+  assert.ok(await draft.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  await p.keyboard.type("Friday");assert.equal(await draft.inputValue(),"Meet on Friday");
+  await noParticipantWrites(p);
+});
+
+for(const width of [320,750,751,1180])test("Participant composer · holding Enter to approve recipients at "+width,async t=>{
+  const p=await mount(t,width),draft=typed(p,"Message #Release planning"),text="I still need to check the dates.";
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await draft.fill(text);
+  await p.evaluate(async()=>{fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;await home.refresh("chat");});
+  const approve=button(p,"Use current audience");
+  await approve.focus();
+  await p.evaluate(async()=>{fixture.add(1,102,"kai","New message");await home.refresh("chat");});
+  await p.locator(".ph-body").filter({hasText:"New message"}).waitFor();
+  assert.ok(await approve.evaluate(el=>el===document.activeElement));
+  await p.keyboard.down("Enter");await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),text);assert.deepEqual(await posts(),[]);
+  await p.keyboard.press(width<=750?"Control+Enter":"Enter");
+  await p.waitForFunction(()=>document.querySelector(".ph-main textarea").value==="");
+  assert.deepEqual((await posts()).map(r=>[r.body,r.revision]),[[text,3]]);
+});
+
+test("Participant composer · a held mention selection cannot also send",async t=>{
+  const p=await mount(t,1180),draft=typed(p,"Message #Release planning");
+  await draft.fill("Can you check @An");
+  await button(p,"@Ana Cruz").waitFor();
+  await p.keyboard.down("Enter");await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  assert.equal((await draft.inputValue()).trim(),"Can you check @Ana Cruz");
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(r=>r.op==="channel-post").length),0);
+});
+
+for(const width of [320,1180])for(const change of ["opening","reply","rename","roster","new focus"])
+test("Participant thread · keep Back during "+change+" at "+width,async t=>{
+  const p=await mount(t,width);
+  const side=p.locator(".ph-side"),back=side.getByRole("button",{name:"Back",exact:true});
+  const active=el=>el===document.activeElement;
+  if(change==="opening")await p.evaluate(()=>{fixture.wait=fixture.waitForThread=true;});
+  await p.locator(".ph-main [data-message='40'] .ph-reply").press("Enter");
+  if(change==="opening"){
+    await p.waitForFunction(()=>fixture.release);
+    assert.ok(await back.evaluate(active));
+    await p.evaluate(()=>fixture.release());
+  }else{
+    await side.locator("[data-message='41']").waitFor();
+    await back.focus();
+    await p.evaluate(async change=>{
+      const {info,joined,people}=fixture;
+      if(change==="rename")info.channels[0].title="Next edition";
+      if(change==="roster"){people.push(joined);info.channels[0].revision++;}
+      fixture.add(1,43,"kai","Checked both editions.",40);
+      if(change==="new focus"){
+        fixture.wait=fixture.waitForThread=true;
+        fixture.pending=home.refresh();
+      }else await home.refresh();
+    },change);
+    if(change==="new focus"){
+      await p.waitForFunction(()=>fixture.release);
+      const draft=side.locator("textarea");
+      await draft.fill("Keep this reply");
+      await p.evaluate(async()=>{fixture.release();await fixture.pending;});
+      assert.ok(await draft.evaluate(active));
+      assert.equal(await draft.inputValue(),"Keep this reply");
+      return;
+    }
+    await side.locator("[data-message='43']").waitFor();
+  }
+  await side.locator("[data-message='41']").waitFor();
+  if(change==="rename")assert.match(await side.locator(".ph-heading small").textContent(),/Next edition/);
+  assert.ok(await back.evaluate(active));
+  await p.keyboard.press("Enter");
+  assert.ok(await side.isHidden());
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),0);
+});
+
+test("Participant composer · only mounted drafts are observed through navigation and access changes",async t=>{
+  const p=await mount(t,1280);
+  await p.evaluate(async()=>{
+    home.clear();
+    const targets=new Map(),proto=ResizeObserver.prototype;
+    const {observe,unobserve,disconnect}=proto;
+    proto.observe=function(el,...args){
+      if(el.matches(".ph-prompt,.ph-box textarea"))targets.set(el,this);
+      return observe.call(this,el,...args);
+    };
+    proto.unobserve=function(el){
+      if(targets.get(el)===this)targets.delete(el);
+      return unobserve.call(this,el);
+    };
+    proto.disconnect=function(){
+      for(const [el,watcher] of targets)if(watcher===this)targets.delete(el);
+      return disconnect.call(this);
+    };
+    window.watched=()=>[targets.size,Array.from(targets.keys()).filter(el=>el.matches("textarea")&&el.isConnected).length];
+    await home.refresh();
+  });
+  const check=async n=>assert.deepEqual(await p.evaluate(()=>watched()),[n*2,n]);
+  const thread=p.locator(".ph-side textarea");
+  const open=()=>p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  await check(1);
+  await open();await thread.fill("Save this draft.");await check(2);
+  await p.locator(".ph-side .ph-author").first().click();await check(1);
+  await button(p,"Back").click();await check(2);
+  assert.equal(await thread.inputValue(),"Save this draft.");
+  await button(p,"Back").click();await check(1);
+  await open();await thread.waitFor();await check(2);
+  await p.locator(".ph-nav").filter({hasText:"Design"}).click();
+  await typed(p,"Message #Design").waitFor();await check(1);
+  await p.locator(".ph-nav").filter({hasText:"Release planning"}).click();
+  await open();await thread.waitFor();await check(2);
+  await p.evaluate(async()=>{fixture.info.channels.shift();await home.refresh();});
+  await typed(p,"Message #Design").waitFor();await check(1);
+  await p.evaluate(()=>fixture.logout());await check(0);
+});
+
+const {rememberPassage,readMiddle}=require("./support/draft_reader.cjs");
+for(const [width,height,grow] of [[320,230],[390,320],[390,680,true]])for(const mode of ["reading","caret","selection"])
+test("Participant composer · rewrap a scrolled draft after "+mode+" at "+width+(grow?" with larger type":""),async t=>{
+  const p=await mount(t,grow?width:1180,"UTC",grow?{height}:{}),draft=typed(p,"Message #Release planning");
+  const text=Array.from({length:24},(_,i)=>`Day ${i+1}. Please check the morning notes.`).join("\n");
+  await draft.fill(text);
+  await p.keyboard.press("End");
+  const top=await draft.evaluate(el=>new Promise(resolve=>{
+    el.addEventListener("scroll",()=>resolve(el.scrollTop),{once:true});
+    el.scrollTop=(el.scrollHeight-el.clientHeight)/2;
+  }));
+  assert.ok(top>0);
+  if(mode!=="reading"){
+    const box=await draft.boundingBox();
+    await draft.click({position:{x:32,y:box.height*.75}});
+    if(mode==="selection")for(let i=0;i<3;i++)await p.keyboard.press("Shift+ArrowUp");
+  }
+  const selection=()=>draft.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]);
+  const before=await selection(),[start,end,direction]=before;
+  const check=mode==="reading"&&await rememberPassage(draft);
+  assert.equal(await draft.evaluate(el=>el.scrollTop),top);
+  if(mode==="selection")assert.ok(text.slice(start,end).includes("\n")&&direction==="backward");
+  if(mode!=="reading")assert.ok(start>0&&end<text.length);
+  if(grow)await draft.evaluate(el=>el.style.fontSize="22px");
+  else await p.setViewportSize({width,height});
+  await draft.evaluate(el=>new Promise(resolve=>{
+    const observer=new ResizeObserver(()=>{observer.disconnect();resolve();});
+    observer.observe(el);
+  }));
+  assert.deepEqual(await selection(),before);
+  assert.equal(await draft.inputValue(),text);
+  assert.ok(await draft.evaluate(el=>document.activeElement===el));
+  if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,`participant-rewrap-${mode}-${width}${grow?"-large":""}.png`)});
+  if(mode==="reading")await check();
+  else{
+    // A native textarea with the same wrapping measures the active line independently.
+    const line=await draft.evaluate(el=>{
+      const copy=el.cloneNode(),style=getComputedStyle(el);
+      Object.assign(copy.style,{position:"fixed",visibility:"hidden",height:"1px",minHeight:"0",width:el.offsetWidth+"px"});
+      el.after(copy);
+      try{
+        copy.value=el.value.slice(0,el.selectionStart+1);
+        const bottom=copy.scrollHeight-parseFloat(style.paddingBottom);
+        return {top:bottom-parseFloat(style.lineHeight),bottom,first:el.scrollTop,last:el.scrollTop+el.clientHeight};
+      }finally{copy.remove();}
+    });
+    assert.ok(line.top>=line.first&&line.bottom<=line.last,JSON.stringify(line));
+    await p.keyboard.insertText("X");
+    assert.equal(await draft.inputValue(),text.slice(0,start)+"X"+text.slice(end));
+  }
+  await noParticipantWrites(p);
+});
+
+test("Participant composer · keep a passage in one long paragraph through repeated reflow",async t=>{
+  const p=await mount(t,390,"UTC",{height:680}),draft=typed(p,"Message #Release planning");
+  const text="Take the lane past the bakery, then turn right at the next crossroads. ".repeat(16);
+  await draft.fill(text);
+  const check=await readMiddle(draft);
+  for(const [width,height,font] of [[320,180,""],[320,180,"23px"],[470,380,"23px"],[390,680,""]]){
+    await p.setViewportSize({width,height});
+    await draft.evaluate((el,font)=>{el.style.fontSize=font;},font);
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    await check();
+    assert.ok(await draft.evaluate(el=>document.activeElement===el&&el.selectionStart===el.value.length));
+  }
+  await p.keyboard.insertText("Done.");
+  assert.equal(await draft.inputValue(),text+"Done.");
+  assert.ok(await draft.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop<=1));
+  await noParticipantWrites(p);
+});
+
+test("Participant composer · keep a passage through a membership check during rotation",async t=>{
+  const p=await mount(t,1180),draft=p.locator(".ph-main textarea");
+  const text=Array.from({length:24},(_,i)=>`Day ${i+1}. Please check the morning notes.`).join("\n");
+  await draft.fill(text);
+  const check=await readMiddle(draft);
+  await p.evaluate(()=>{
+    fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;
+    fixture.wait=true;fixture.refreshing=home.refresh();
+  });
+  await p.waitForFunction(()=>fixture.release);
+  assert.ok(await draft.isHidden());assert.equal(await draft.inputValue(),"");
+  await p.setViewportSize({width:320,height:240});
+  await p.evaluate(async()=>{fixture.release();await fixture.refreshing;});
+  await button(p,"Use current audience").waitFor();await check();
+  assert.equal(await draft.inputValue(),text);
+  assert.ok(await button(p,"Send message").isDisabled());
+  await noParticipantWrites(p);
+});
+
+for(const thread of [false,true])test("Participant composer · a membership check preserves the selected "+(thread?"reply":"channel draft"),async t=>{
+  const p=await mount(t,320,undefined,{height:240});
+  if(thread)await p.locator("[data-message='40'] .ph-reply").click();
+  const pane=p.locator(thread?".ph-side":".ph-main"),draft=pane.locator("textarea"),feed=pane.locator(".ph-feed");
+  const text="Review the release notes.\n".repeat(12)+"Next Tuesday?";
+  await draft.fill(text);await p.keyboard.press("Shift+ArrowLeft");
+  const position=()=>draft.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection,el.scrollTop]);
+  await draft.evaluate(el=>{el.scrollTop=64;scrollTo(0,document.documentElement.scrollHeight);});
+  await feed.evaluate(el=>el.scrollTop=25);
+  const before=await position(),reading=await feed.evaluate(el=>el.scrollTop);
+  assert.deepEqual(before,[text.length-1,text.length,"backward",64]);assert.ok(reading>0);
+  await p.evaluate(()=>{
+    fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;
+    fixture.wait=true;fixture.refreshing=home.refresh();
+  });
+  await p.waitForFunction(()=>fixture.release);
+  assert.ok(await draft.isHidden());assert.equal(await draft.inputValue(),"");assert.equal(await feed.innerText(),"");
+  await p.evaluate(async()=>{fixture.release();await fixture.refreshing;});
+  await button(pane,"Use current audience").waitFor();
+  assert.equal(await draft.inputValue(),text);assert.deepEqual(await position(),before);
+  assert.equal(await feed.evaluate(el=>el.scrollTop),reading);
+  assert.ok(await draft.evaluate(el=>el===document.activeElement));assert.ok(await button(pane,"Send message").isDisabled());
+  await p.setViewportSize({width:320,height:180});
+  await p.waitForFunction(selector=>[...document.querySelectorAll(selector)].every(el=>{
+    const r=el.getBoundingClientRect();return r.top>=0&&r.height>=44&&r.bottom<=innerHeight;
+  }),(thread?".ph-side":".ph-main")+" .ph-box > :is(textarea,button)");
+  assert.deepEqual(await position(),before);
+  await p.keyboard.press("Control+Enter");await noParticipantWrites(p);
+  await button(pane,"Use current audience").press("Enter");
+  assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),text);await noParticipantWrites(p);
+});
+
+for(const move of ["search","read","switch"])test("Participant composer · no return after "+move+" during a membership check",async t=>{
+  const p=await mount(t,move==="read"?320:1180,undefined,{height:240}),draft=typed(p,"Message #Release planning");
+  await draft.fill("Keep my place.");
+  await p.evaluate(()=>{
+    scrollTo(0,document.documentElement.scrollHeight);
+    fixture.info.channels[0].revision++;fixture.wait=true;fixture.refreshing=home.refresh();
+  });
+  await p.waitForFunction(()=>fixture.release);
+  if(move==="read")await p.evaluate(()=>scrollTo(0,0));
+  if(move==="search")await p.getByRole("searchbox").focus();
+  if(move==="switch"){
+    await p.locator(".ph-nav").filter({hasText:"Design"}).click();
+    await typed(p,"Message #Design").fill("A different conversation.");
+  }
+  await p.evaluate(async()=>{fixture.release();await fixture.refreshing;});
+  if(move==="switch"){
+    assert.ok(await typed(p,"Message #Design").evaluate(el=>el===document.activeElement&&el.value==="A different conversation."));
+    assert.equal(await p.locator(".ph-post,.ph-options").count(),0);
+  }else{
+    assert.equal(await draft.inputValue(),"Keep my place.");assert.ok(await button(p,"Send message").isDisabled());
+    assert.ok(await draft.evaluate(el=>el!==document.activeElement));
+    if(move==="search")assert.ok(await p.getByRole("searchbox").evaluate(el=>el===document.activeElement));
+    if(move==="read")assert.equal(await p.evaluate(()=>scrollY),0);
+  }
+  await noParticipantWrites(p);
+});
+
+for(const label of ["Try again","Refresh"])for(const size of [1,2])
+test("Participant composer · "+label+" has a full touch target at text size "+size,async t=>{
+  const p=await mount(t,320,undefined,{height:180}),thread=label==="Try again";
+  if(thread)await p.locator("[data-message='40'] .ph-reply").click();
+  const pane=p.locator(thread?".ph-side":".ph-main"),draft=pane.locator("textarea");
+  await draft.waitFor();
+  if(size===2)await pane.locator(".ph-chat *").evaluateAll(nodes=>{
+    const fonts=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    nodes.forEach((el,i)=>{el.style.fontSize=2*fonts[i]+"px";el.style.fontFamily="monospace";});
+  });
+  await draft.fill("Save this draft.");
+  await p.evaluate(async thread=>{
+    scrollTo(0,document.documentElement.scrollHeight);
+    if(thread){
+      fixture.info.channels[0].revision++;fixture.disconnected=true;
+    }else{
+      // The channel list has seen a membership change before the message read.
+      const channels=structuredClone(fixture.info.channels);channels[0].revision++;
+      fixture.pages={first:{channels}};
+    }
+    await home.refresh();
+    if(thread)fixture.disconnected=false;
+    else{fixture.pages=null;fixture.info.channels[0].revision++;}
+  },thread);
+  const hit=await button(pane,label).evaluate((el,size)=>{
+    if(size===2){el.style.fontSize="inherit";el.style.fontFamily="inherit";}
+    const b=el.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2;
+    const full=Array.from({length:44},(_,i)=>i-21.5).every(d=>
+      el.contains(document.elementFromPoint(x+d,y))&&el.contains(document.elementFromPoint(x,y+d)));
+    return {x,y,full:full&&b.width>=44&&b.height>=44&&b.top>=0&&b.bottom<=innerHeight};
+  },size);
+  assert.ok(hit.full,JSON.stringify(hit));
+  await p.touchscreen.tap(hit.x,hit.y+(thread?20:-20));
+  await draft.waitFor();assert.equal(await draft.inputValue(),"Save this draft.");
+  assert.ok(await button(pane,"Send message").isDisabled());await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])test("Participant composer · a delayed retry respects newer channel focus at "+width,async t=>{
+  const p=await mount(t,width,undefined,{height:width===320?180:520}),side=p.locator(".ph-side");
+  const draft=typed(p,"Message #Release planning");
+  await draft.fill("Channel text");
+  await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  await side.locator("textarea").fill("Thread text");
+  await p.evaluate(async()=>{
+    fixture.info.channels[0].revision++;fixture.disconnected=true;await home.refresh();
+    fixture.disconnected=false;fixture.wait=true;
+  });
+  await button(side,"Try again").press("Enter");await p.waitForFunction(()=>fixture.release);
+  assert.ok(await side.locator(".ph-feed").evaluate(el=>el===document.activeElement));
+  if(width===320)await button(side,"Back").press("Enter");
+  await draft.focus();await p.keyboard.press("Shift+ArrowLeft");
+  await p.evaluate(()=>fixture.release());
+  if(width===320)assert.ok(await side.isHidden());
+  else{
+    await side.locator("textarea").waitFor();
+    assert.equal(await side.locator("textarea").inputValue(),"Thread text");
+  }
+  assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.selectionDirection==="backward"));
+  assert.equal(await draft.inputValue(),"Channel text");await noParticipantWrites(p);
+});
+
+for(const refused of [false,true])test("Participant composer · a "+(refused?"refused":"disconnected")+" thread check clears the view until recovery",async t=>{
+  const p=await mount(t,320,undefined,{height:180});
+  await p.locator("[data-message='40'] .ph-reply").click();
+  const side=p.locator(".ph-side"),draft=side.locator("textarea");
+  await draft.fill("Private reply");await p.keyboard.press("Shift+ArrowLeft");
+  await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+  await p.evaluate(async denied=>{
+    if(denied)fixture.blockedRoots=[40];else fixture.disconnected=true;
+    fixture.info.channels[0].revision++;await home.refresh();
+  },refused);
+  assert.ok(await draft.isHidden());assert.equal(await draft.inputValue(),"");assert.equal(await side.locator(".ph-post").count(),0);
+  assert.ok(await side.locator(".ph-chat > .ph-notice").evaluate(el=>{
+    const r=el.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;
+  }));
+  await p.evaluate(()=>{fixture.disconnected=false;fixture.blockedRoots=[];});
+  if(refused){
+    await side.getByText("This conversation is no longer available.").waitFor();
+    await p.evaluate(()=>home.refresh());
+  }else await button(side,"Try again").press("Enter");
+  await draft.waitFor();assert.ok(await side.locator(".ph-feed").evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),refused?"":"Private reply");
+  if(!refused){
+    assert.ok(await button(side,"Use current audience").isVisible());
+    assert.equal(await draft.evaluate(el=>el.selectionDirection),"backward");
+  }
+  assert.ok(await button(side,"Send message").isDisabled());await noParticipantWrites(p);
+});
+
+// On macOS, Option-Tab includes buttons in WebKit's keyboard traversal.
+const nextAction=(p,reverse=false)=>p.keyboard.press(
+  (process.platform==="darwin"&&p.context().browser().browserType().name()==="webkit"?"Alt+":"")+(reverse?"Shift+":"")+"Tab");
+for(const [width,height] of [[320,180],[390,720],[1180,800]])
+test("Participant composer · skip the feed to the live recipients or draft at "+width,async t=>{
+  const p=await mount(t,width,"UTC",{height}),draft=typed(p,"Message #Release planning");
+  const feed=p.locator(".ph-main .ph-feed"),list=p.locator(".ph-main .ph-prompt"),approve=button(p,"Use current audience");
+  const text="Check with everyone before sharing.";
+  const receive=id=>p.evaluate(async id=>{fixture.add(1,id,"kai","New message "+id);await home.refresh("chat");},id);
+  const heldEnter=async()=>{await p.keyboard.down("Enter");await p.keyboard.down("Enter");await p.keyboard.up("Enter");};
+  const reading=()=>feed.evaluate(el=>el.scrollTop);
+  const focused=el=>el===document.activeElement&&el.matches(":focus-visible");
+  const reachable=el=>{
+    const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+    return el.matches(":focus-visible")&&r.top>=0&&r.left>=0&&r.bottom<=innerHeight&&r.right<=innerWidth&&
+      r.height>=44&&r.width>=44&&Array.from({length:44},(_,i)=>i-21.5).every(d=>
+        el.contains(document.elementFromPoint(x+d,y))&&el.contains(document.elementFromPoint(x,y+d)));
+  };
+  await draft.fill(text);
+  const skip=button(p,"Skip to message box");
+  assert.equal(await skip.evaluate(el=>getComputedStyle(el).pointerEvents),"none");
+  await feed.focus();await nextAction(p);
+  assert.ok(await skip.evaluate(reachable));
+  await nextAction(p);
+  assert.ok(await button(p,"Earlier messages").evaluate(focused));
+  await feed.evaluate(el=>{el.scrollTop=el.scrollHeight/2;el.focus();});
+  const history=await reading();assert.ok(history>0);
+  await nextAction(p);await receive(101);
+  assert.ok(await skip.evaluate(reachable));
+  await heldEnter();
+  assert.ok(await draft.evaluate(focused));
+  assert.ok(Math.abs(await reading()-history)<=1);
+  assert.equal(await draft.inputValue(),text);
+  await feed.focus();await nextAction(p);
+  assert.ok(await skip.evaluate(reachable));
+  await p.evaluate(async()=>{
+    fixture.people.push(...Array.from({length:100},(_,i)=>({...fixture.joined,id:"guest"+i,name:"Reviewer "+(i+1)})));
+    fixture.info.channels[0].revision++;await home.refresh("chat");
+  });
+  await approve.waitFor();
+  await approve.evaluate(el=>el.style.setProperty("font-size","28px","important"));
+  await p.waitForFunction(()=>document.querySelector(".ph-prompt").tabIndex===0);
+  const review=button(p,"Review recipients");
+  assert.ok(await review.evaluate(reachable));
+  if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,"participant-skip-"+width+".png")});
+  await heldEnter();
+  assert.ok(await list.evaluate(focused));
+  assert.ok(await list.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  }));
+  await p.keyboard.press("End");
+  await p.waitForFunction(()=>{const el=document.querySelector(".ph-prompt");return el.scrollTop>0&&el.scrollTop+el.clientHeight>=el.scrollHeight-1;});
+  if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,"participant-names-"+width+".png")});
+  const position=await list.evaluate(el=>el.scrollTop);
+  const prompt=await list.elementHandle(),action=await approve.elementHandle();
+  await receive(102);
+  assert.ok(await prompt.evaluate(focused));
+  assert.ok(Math.abs(await list.evaluate(el=>el.scrollTop)-position)<=1);
+  await nextAction(p);await receive(103);
+  assert.ok(await action.evaluate(focused));
+  assert.ok(Math.abs(await list.evaluate(el=>el.scrollTop)-position)<=1);
+  assert.ok(await button(p,"Send message").isDisabled());
+  await heldEnter();
+  assert.ok(await draft.evaluate(focused));
+  assert.equal(await draft.inputValue(),text);
+  assert.ok(await button(p,"Send message").isEnabled());
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),0);
+});
+
+test("Participant composer · Space still scrolls the thread after a keyboard send",async t=>{
+  const p=await mount(t,390),side=p.locator(".ph-side"),feed=side.locator(".ph-feed"),draft=side.locator("textarea");
+  await p.evaluate(()=>{
+    for(let i=0;i<20;i++)fixture.add(1,50+i,"owner","Status update "+i,40);
+    fixture.delay=true;
+  });
+  await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  await draft.waitFor();
+  const focused=el=>el===document.activeElement,skip=button(side,"Skip to reply");
+  for(let i=0;i<10&&!await skip.evaluate(focused);i++)await nextAction(p);
+  assert.ok(await skip.evaluate(focused));
+  await p.keyboard.press("Enter");await p.keyboard.type("First reply.");await p.keyboard.press("Control+Enter");
+  await p.waitForFunction(()=>fixture.complete);
+  for(let i=0;i<10&&!await feed.evaluate(focused);i++)await nextAction(p,true);
+  assert.ok(await feed.evaluate(focused));
+  await p.evaluate(()=>fixture.complete());await p.waitForFunction(()=>!home.hasDraft());
+  await p.evaluate(async()=>{fixture.add(1,140,"kai","New reply",40);await home.refresh("chat");});
+  await side.getByText("New reply",{exact:true}).waitFor();
+  await p.keyboard.press("Home");await p.waitForFunction(()=>!document.querySelector(".ph-side .ph-feed").scrollTop);
+  assert.ok(await feed.evaluate(focused));
+  await p.keyboard.press("Space");
+  assert.equal(await draft.inputValue(),"");assert.ok(await feed.evaluate(focused));
+  await p.waitForFunction(()=>document.querySelector(".ph-side .ph-feed").scrollTop>0);
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),1);
+});
+
+for(const [width,touch] of [[320,true],[1180,false]])
+test("Participant composer · activate the keyboard shortcut by "+(touch?"touch":"mouse"),async t=>{
+  const p=await mount(t,width,"UTC",{height:180}),draft=typed(p,"Message #Release planning");
+  const feed=p.locator(".ph-main .ph-feed"),skip=feed.locator(".ph-skip");
+  const text="Review the schedule before sending.\nFriday at noon.\nCheck for conflicts.";
+  await draft.fill(text);
+  await draft.evaluate(el=>el.setSelectionRange(2,10,"backward"));
+  if(touch){
+    await p.evaluate(async()=>{
+      fixture.people.push(...Array.from({length:30},(_,i)=>({...fixture.joined,id:"guest"+i,name:"Reviewer "+i})));
+      fixture.info.channels[0].revision++;await home.refresh("chat");
+    });
+    await button(p,"Use current audience").waitFor();
+  }
+  await feed.evaluate(el=>{el.scrollTop=el.scrollHeight/2;el.focus();});await nextAction(p);
+  const history=await feed.evaluate(el=>el.scrollTop);
+  const focused=el=>el===document.activeElement;
+  assert.ok(await skip.evaluate(focused));
+  const r=await skip.boundingBox(),x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);
+  if(touch){
+    await p.touchscreen.tap(x,y);
+    assert.ok(await p.locator(".ph-main .ph-prompt").evaluate(focused));
+    assert.ok(await button(p,"Send message").isDisabled());
+  }else{
+    await p.mouse.move(x,y);await p.mouse.down();
+    assert.ok(await skip.evaluate(focused));
+    await p.mouse.move(r.x-10,y);await p.mouse.up();
+    assert.ok(await skip.evaluate(focused));
+    await p.mouse.click(x,y);
+    assert.ok(await draft.evaluate(focused));
+  }
+  assert.ok(Math.abs(await feed.evaluate(el=>el.scrollTop)-history)<=1);
+  assert.equal(await draft.inputValue(),text);
+  assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[2,10,"backward"]);
+  if(touch){
+    await p.setViewportSize({width:568,height:300});
+    await skip.evaluate(el=>el.style.fontSize="28px");
+  }
+  await feed.focus();await nextAction(p);
+  const box=await skip.boundingBox();
+  if(touch){
+    const point={x:box.x+box.width/2,y:box.y+box.height-2};
+    assert.ok(await skip.evaluate((el,{x,y})=>document.elementFromPoint(x,y)===el,point));
+    await p.touchscreen.tap(point.x,point.y);
+    assert.ok(await p.locator(".ph-main .ph-prompt").evaluate(focused));
+    assert.ok(await button(p,"Send message").isDisabled());
+  }else{
+    await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
+    await p.mouse.wheel(0,50);
+    await p.waitForFunction(top=>document.querySelector(".ph-main .ph-feed").scrollTop>top,history);
+    assert.ok(await skip.evaluate(focused));
+  }
+  await noParticipantWrites(p);
+});
+
+test("Participant composer · skip in a thread stops at an unknown delivery before Retry",async t=>{
+  const p=await mount(t,1180),thread=p.locator(".ph-side"),feed=thread.locator(".ph-feed");
+  const draft=typed(p,"Reply in thread"),text="Checking the thread.";
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await p.locator("[data-message='40'] .ph-reply").click();
+  await draft.fill(text);
+  await feed.focus();await nextAction(p);
+  assert.ok(await button(p,"Skip to reply").evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Space");
+  assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(await posts(),[]);
+  await p.evaluate(()=>fixture.lost=true);await p.keyboard.press("Enter");
+  await button(p,"Retry same message").waitFor();
+  await feed.focus();await nextAction(p);
+  assert.ok(await button(p,"Skip to delivery status").evaluate(el=>el===document.activeElement));
+  await p.keyboard.down("Enter");await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  assert.ok(await thread.locator(".ph-prompt").evaluate(el=>el===document.activeElement));
+  assert.equal((await posts()).length,1);
+  await nextAction(p);
+  assert.ok(await button(p,"Retry same message").evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");
+  await p.waitForFunction(()=>document.querySelector(".ph-side textarea").value==="");
+  const sent=await posts();assert.equal(sent.length,2);assert.deepEqual(sent[1],sent[0]);
+  assert.equal(await p.evaluate(()=>fixture.saved.size),1);
+});
+
+for(const [width,thread] of [[390,false],[320,true],[1180,true]])for(const lost of [false,true])
+test("Participant composer · membership recheck while awaiting "+(lost?"a lost":"a saved")+" receipt at "+width,async t=>{
+  const p=await mount(t,width);
+  if(thread)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const pane=p.locator(thread?".ph-side":".ph-main"),draft=pane.locator("textarea");
+  const text="The west door opens at eight.";
+  const sent=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await draft.fill(text);
+  await p.evaluate(lost=>{fixture.delay=true;fixture.lost=lost;},lost);
+  await button(pane,"Send message").click();await p.waitForFunction(()=>fixture.complete);
+  await p.evaluate(thread=>{
+    fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;
+    fixture.waitForThread=thread;fixture.wait=true;fixture.reading=home.refresh();
+  },thread);
+  await p.waitForFunction(()=>fixture.release);
+  await draft.waitFor({state:"hidden"});
+  await p.evaluate(async()=>{
+    fixture.delay=false;fixture.complete();
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+    fixture.release();await fixture.reading;await home.refresh();
+  });
+  await draft.waitFor();
+  const [request]=await sent();assert.equal((await sent()).length,1);assert.equal(request.body,text);
+  if(lost){
+    assert.equal(await draft.inputValue(),text);assert.ok(await draft.isDisabled());
+    assert.match(await pane.locator(".ph-compose .ph-prompt").textContent(),/Retry won’t post twice/);
+    await button(pane,"Retry same message").click();
+    await p.waitForFunction(()=>!home.hasDraft());
+    assert.deepEqual(await sent(),[request,request]);
+  }
+  assert.equal(await draft.inputValue(),"");assert.ok(await draft.isEditable());
+  assert.equal(await p.evaluate(()=>fixture.saved.size),1);
+});
+
+for(const thread of [false,true])test("Participant composer · a confirmed audience refusal returns an unsent "+(thread?"reply":"post")+" for review",async t=>{
+  const p=await mount(t,390);
+  if(thread)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const pane=p.locator(thread?".ph-side":".ph-main"),draft=pane.locator("textarea");
+  const text="Send after the rehearsal.",send=button(pane,"Send message"),approve=button(pane,"Use current audience");
+  const sent=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await draft.fill(text);
+  await p.evaluate(()=>{fixture.timeoutBeforePost=true;});
+  await send.click();await button(pane,"Retry same message").waitFor();
+  await p.evaluate(()=>{fixture.holdDirectory=true;fixture.conflict=true;fixture.confirmAudience=true;});
+  await button(pane,"Retry same message").click();
+  await p.waitForFunction(()=>fixture.releaseDirectory);
+  assert.equal(await approve.count(),0);assert.ok(await send.isDisabled());
+  assert.equal(await draft.inputValue(),text);assert.ok(await draft.isEditable());
+  await p.evaluate(()=>fixture.releaseDirectory());await approve.waitFor();
+  await pane.getByText("Luis Kim",{exact:false}).waitFor();
+  assert.ok(await send.isDisabled());
+  await approve.click();
+  assert.equal(await pane.locator(".ph-compose .ph-notice").textContent(),"");
+  assert.equal(await draft.inputValue(),text);
+  assert.ok(await send.isEnabled());
+  const [first]=await sent();assert.deepEqual(await sent(),[first,first]);
+  assert.equal(await p.evaluate(()=>fixture.saved.size),0);
+  await send.click();await p.waitForFunction(()=>!home.hasDraft());
+  const result=await sent();assert.equal(result.length,3);
+  assert.notEqual(result[2].request_id,first.request_id);
+  assert.deepEqual(result[2],{...first,request_id:result[2].request_id,revision:first.revision+1});
+  assert.equal(await p.evaluate(()=>fixture.saved.size),1);
+});
+
+test("Participant composer · a newly clipped audience stays accessible before approval",async t=>{
+  const p=await mount(t,390),draft=typed(p,"Message #Release planning");
+  await draft.fill("Review all recipients.");
+  await p.evaluate(async()=>{
+    fixture.people.push(...Array.from({length:14},(_,i)=>({...fixture.joined,id:"guest"+i,name:"Member "+(i+1)})));
+    fixture.info.channels[0].revision++;await home.refresh("chat");
+  });
+  const approve=button(p,"Use current audience"),list=p.locator(".ph-compose .ph-prompt");
+  await approve.waitFor();
+  assert.ok(await list.evaluate(e=>e.scrollHeight<=e.clientHeight));
+  await p.setViewportSize({width:320,height:180});
+  await p.waitForFunction(()=>document.querySelector(".ph-prompt")?.tabIndex===0);
+  await approve.focus();await p.keyboard.press("Shift+Tab");
+  assert.ok(await list.evaluate(e=>e===document.activeElement));
+  // End scrolls asynchronously. A rounded offset one pixel from the end
+  // can still clip the last name. Establish visibility before the refresh.
+  const lastNameVisible=e=>{
+    const end=document.createRange();end.selectNodeContents(e);const last=Array.from(end.getClientRects()).at(-1);
+    return e===document.activeElement&&last.bottom<=Math.min(innerHeight,e.getBoundingClientRect().bottom);
+  };
+  await p.keyboard.press("End");
+  await p.waitForFunction(()=>{const e=document.querySelector(".ph-prompt");return e.scrollTop>0&&e.scrollTop+e.clientHeight>=e.scrollHeight-1;});
+  await p.waitForFunction(lastNameVisible,await list.elementHandle());
+  await p.evaluate(async()=>{fixture.add(1,102,"kai","New message");await home.refresh("chat");});
+  await p.locator(".ph-body").filter({hasText:"New message"}).waitFor();
+  assert.ok(await list.evaluate(lastNameVisible));
+  assert.ok(await button(p,"Send message").isDisabled());
+  assert.equal(await draft.inputValue(),"Review all recipients.");
+  assert.equal(await p.evaluate(()=>fixture.saved.size),0);
+});
+
+test("Participant composer · retired retry and discard controls cannot act on another draft",async t=>{
+  const p=await mount(t,390),draft=typed(p,"Message #Release planning");
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await draft.fill("Check tomorrow.");await p.evaluate(()=>fixture.lost=true);await button(p,"Send message").click();
+  const retry=await button(p,"Retry same message").elementHandle(),dismiss=await button(p,"Dismiss").elementHandle();
+  await dismiss.click();
+  const forget=await button(p,"Forget this draft").elementHandle(),cancel=await button(p,"Cancel").elementHandle();
+  await forget.click();await draft.fill("Unrelated unsent text");
+  await retry.evaluate(el=>el.click());
+  assert.equal((await posts()).length,1);assert.equal(await draft.inputValue(),"Unrelated unsent text");
+  await p.evaluate(()=>fixture.lost=true);await button(p,"Send message").click();
+  await button(p,"Retry same message").waitFor();
+  await dismiss.evaluate(el=>el.click());assert.ok(await button(p,"Dismiss").isVisible());
+  await button(p,"Dismiss").click();await cancel.evaluate(el=>el.click());await forget.evaluate(el=>el.click());
+  assert.ok(await button(p,"Cancel").isVisible());assert.equal(await draft.inputValue(),"Unrelated unsent text");
+  await button(p,"Cancel").click();await button(p,"Retry same message").click();
+  await p.waitForFunction(()=>document.querySelector(".ph-main textarea").value==="");
+  const sent=await posts();assert.equal(sent.length,3);assert.deepEqual(sent[1],sent[2]);assert.equal(await p.evaluate(()=>fixture.saved.size),2);
+});
+
+for(const [width,height] of [[320,180],[390,720]])for(const path of ["retry","cancel","forget","audience","mention"])
+test("Participant composer · new post during "+path+" "+height,async t=>{
+  const p=await mount(t,width,"UTC",{height}),draft=typed(p,"Message #Release planning");
+  const text="Could you check both pictures and let me know which one to send?";
+  const reach=async label=>{
+    const b=button(p,label);await b.waitFor();
+    const full=await b.evaluate(async e=>{
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+      const hit=(x,y)=>e.contains(document.elementFromPoint(x,y));
+      return r.width>=44&&r.height>=44&&Array.from({length:44},(_,i)=>i-21.5).every(d=>hit(x+d,y)&&hit(x,y+d));
+    });
+    assert.ok(full,label);return b;
+  };
+  const refresh=async()=>{
+    await p.evaluate(async()=>{fixture.add(1,102,"kai","New message");await home.refresh("chat");});
+    await p.locator(".ph-body").filter({hasText:"New message"}).waitFor();
+  };
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+  await draft.fill(text);
+  if(path==="mention"){
+    await (await reach("Mention an agent")).tap();
+    const entry=await reach("@Ana Cruz");
+    const rect=await entry.boundingBox();await p.touchscreen.tap(rect.x+rect.width/2,rect.y+rect.height-1);
+    assert.equal((await draft.inputValue()).trim(),text+" @Ana Cruz");assert.deepEqual(await posts(),[]);return;
+  }
+  if(path==="audience"){
+    await p.evaluate(async()=>{
+      fixture.people.push(...Array.from({length:32},(_,i)=>({...fixture.joined,id:"guest"+i,name:"Reviewer "+(i+1)})));
+      fixture.info.channels[0].revision++;await home.refresh("chat");
+    });
+    const current=await reach("Use current audience");
+    assert.ok(await button(p,"Send message").isDisabled());
+    const list=p.locator(".ph-compose .ph-prompt");
+    const lines=await list.evaluate(el=>{
+      const range=document.createRange(),box=el.getBoundingClientRect();
+      range.selectNodeContents(el);
+      return Array.from(range.getClientRects()).filter(r=>r.bottom>box.top&&r.top<box.bottom)
+        .map(r=>r.top>=box.top-1&&r.bottom<=box.bottom+1);
+    });
+    assert.ok(lines.length&&lines.every(Boolean),"Show complete recipient lines above the decision");
+    await list.evaluate(el=>el.scrollTop=el.scrollHeight);const previous=await list.evaluate(el=>el.scrollTop);
+    assert.ok(previous>0);
+    await current.focus();await refresh();
+    assert.ok(await current.evaluate(el=>el===document.activeElement));
+    assert.equal(await list.evaluate(el=>el.scrollTop),previous);
+    await p.keyboard.press("Enter");assert.equal(await draft.inputValue(),text);
+    assert.ok(await draft.evaluate(el=>el===document.activeElement));
+    assert.deepEqual(await posts(),[]);assert.ok(await button(p,"Send message").isEnabled());
+    await (await reach("Send message")).tap();assert.deepEqual((await posts()).map(row=>row.revision),[3]);return;
+  }
+  await p.evaluate(()=>fixture.lost=true);await (await reach("Send message")).tap();
+  const retry=await reach("Retry same message"),dismiss=await reach("Dismiss");
+  assert.ok(await draft.isDisabled());
+  if(path==="retry"){
+    await retry.focus();await refresh();assert.ok(await retry.evaluate(e=>e===document.activeElement));
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(()=>document.querySelector(".ph-main textarea").value==="");
+    const sent=await posts();assert.equal(sent.length,2);assert.deepEqual(sent[0],sent[1]);
+    assert.equal(await p.evaluate(()=>fixture.saved.size),1);
+    assert.equal(await p.locator(".ph-body").filter({hasText:text}).count(),1);
+  }else{
+    await dismiss.press("Enter");const cancel=await reach("Cancel"),forget=await reach("Forget this draft");
+    assert.ok(await cancel.evaluate(e=>e===document.activeElement));
+    await refresh();assert.ok(await cancel.evaluate(e=>e===document.activeElement));
+    if(path==="forget"){await forget.tap();assert.equal(await draft.inputValue(),"");}
+    else{await cancel.press("Enter");await reach("Retry same message");assert.equal(await draft.inputValue(),text);assert.ok(await dismiss.evaluate(e=>e===document.activeElement));}
+    assert.equal((await posts()).length,1);
+    assert.equal(await p.evaluate(()=>fixture.saved.size),1);
+  }
+});
 
 for(const width of [320,390,1280]){
   test("Lost receipt, channel switch and membership change at "+width,async t=>{
@@ -448,6 +1184,199 @@ test("Chat polling reads only changed visible content and ignores revoked or sta
   assert.equal(await p.locator("#participant-home").textContent(),"");
 });
 
+for(const mode of ["channel","thread","two pages","arrival","scroll","focus","navigation","membership","second change","boundary","denied","retry"])
+test("Participant history · resume earlier reading after a membership check · "+mode,async t=>{
+  const thread=["thread","denied","retry"].includes(mode);
+  const p=await mount(t,thread||mode==="two pages"?390:1180);
+  if(thread)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const pane=p.locator(thread?".ph-side":".ph-main"),feed=pane.locator(".ph-feed"),draft=pane.locator("textarea");
+  await draft.waitFor();
+  await p.evaluate(async thread=>{
+    for(let i=43;i<=160;i++)fixture.add(1,i,"kai","Team log "+i,thread?40:undefined);
+    await home.refresh();
+  },thread);
+  const earlier=button(pane,"Earlier messages"),cue=feed.getByRole("status").filter({hasText:/earlier messages/});
+  const pages=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read"&&c.query.includes("&before=")).map(c=>c.query));
+  const deep=mode==="two pages";
+  await earlier.click();
+  if(deep)await earlier.click();
+  await draft.fill("Read this before posting.");
+  await p.keyboard.press("Shift+ArrowLeft");
+  await feed.locator(deep?"[data-message='55']":"[data-message='95']").evaluate(row=>row.scrollIntoView({block:"center"}));
+  const reading=()=>feed.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    const row=[...el.querySelectorAll("[data-message]")].find(e=>e.getBoundingClientRect().bottom>r.top);
+    return {id:Number(row.dataset.message),offset:row.getBoundingClientRect().top-r.top};
+  });
+  const before=await reading();
+  assert.ok(deep?before.id>=41&&before.id<81:before.id>=81&&before.id<121,JSON.stringify(before));
+  await p.evaluate(thread=>{
+    fixture.calls.length=0;
+    fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;
+    fixture.wait=true;fixture.waitForThread=thread;fixture.refreshing=home.refresh();
+  },thread);
+  await p.waitForFunction(()=>fixture.release);
+  assert.equal(await feed.locator("[data-message]").count(),0);assert.equal(await draft.inputValue(),"");
+  if(mode==="second change")await p.evaluate(async()=>{fixture.info.channels[0].revision++;await home.refresh();});
+  await p.evaluate(async()=>{fixture.release();await fixture.refreshing;});
+  await button(pane,"Use current audience").waitFor();
+  assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.selectionDirection==="backward"));
+  assert.equal(await feed.locator("[data-message='"+before.id+"']").count(),0);
+  assert.deepEqual(await pages(),[]);
+  if(mode==="second change"){
+    assert.equal(await cue.count(),0);await noParticipantWrites(p);return;
+  }
+  await cue.waitFor();
+  if(process.env.STUDIO_TEST_SHOTS&&["channel","thread"].includes(mode))
+    await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,"resume-"+mode+".png")});
+  if(mode==="arrival")await p.evaluate(async()=>{fixture.add(1,161,"kai","One more");await home.refresh();});
+  if(mode==="membership"||mode==="navigation"){
+    if(mode==="membership")await p.evaluate(async()=>{fixture.info.channels[0].revision++;await home.refresh();});
+    else{
+      await p.locator(".ph-main .ph-people").click();
+      await button(p,"Back").click();
+    }
+    assert.equal(await cue.count(),0);assert.deepEqual(await pages(),[]);
+    await noParticipantWrites(p);return;
+  }
+  if(mode==="denied")await p.evaluate(()=>fixture.blockedRoots=[40]);
+  if(mode==="boundary")await p.evaluate(()=>fixture.messages[1]=fixture.messages[1].filter(m=>m.id>=110));
+  if(mode==="retry")await p.evaluate(()=>fixture.disconnected=true);
+  if(mode==="scroll"||mode==="focus")await p.evaluate(()=>{fixture.wait=true;fixture.release=null;});
+  await earlier.press("Enter");
+  assert.equal((await pages()).length,1);
+  if(mode==="scroll"||mode==="focus"){
+    await p.waitForFunction(()=>!!fixture.release);
+    const author=feed.locator("[data-message='121'] .ph-author");
+    if(mode==="scroll")await feed.locator("[data-message='141']").evaluate(row=>row.scrollIntoView({block:"center"}));
+    else await author.focus();
+    const newer=await reading();
+    const row=feed.locator("[data-message='"+newer.id+"']");
+    await p.evaluate(()=>fixture.release());
+    await feed.locator("[data-message='95']").waitFor();
+    if(mode==="focus")assert.ok(await author.evaluate(el=>el===document.activeElement));
+    // The newly loaded page can put other rows in the space above this one.
+    const offset=await row.evaluate(el=>el.getBoundingClientRect().top-el.parentElement.getBoundingClientRect().top);
+    assert.ok(Math.abs(offset-newer.offset)<=1);
+  }else if(mode==="denied"){
+    await pane.getByText("This conversation is no longer available.").waitFor();
+    assert.equal(await feed.locator("[data-message]").count(),0);assert.ok(await draft.isHidden());
+  }else if(mode==="boundary"){
+    assert.equal(await earlier.count(),0);
+    assert.equal(await feed.locator("[data-message='95']").count(),0);
+  }else{
+    if(mode==="retry"){
+      await p.evaluate(()=>fixture.disconnected=false);
+      await button(pane,"Try again").press("Enter");
+    }else if(deep){
+      assert.ok(await cue.isVisible());await earlier.click();
+    }
+    const after=await reading();
+    assert.equal(after.id,before.id);
+    assert.ok(Math.abs(after.offset-before.offset)<=1);
+    assert.equal(await draft.inputValue(),"Read this before posting.");
+    assert.ok(await button(pane,"Send message").isDisabled());
+  }
+  assert.equal((await pages()).length,deep||mode==="retry"?2:1);
+  assert.equal(await cue.count(),0);
+  await noParticipantWrites(p);
+});
+
+for(const [height,depth,mode] of [
+  [180,1,"forward"],[240,2,"forward"],[640,1,"reverse"],[180,2,"reverse"],[180,1,"scroll"],[240,1,"new focus"]
+])
+test("Participant history · keyboard paging after a membership check · "+mode+" at 320×"+height,async t=>{
+  const p=await mount(t,320,"UTC",{height}),pane=p.locator(".ph-side"),feed=pane.locator(".ph-feed");
+  const earlier=button(pane,"Earlier messages"),draft=pane.locator("textarea"),cue=feed.getByRole("status");
+  const focused=el=>el===document.activeElement&&el.matches(":focus-visible");
+  const pages=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read"&&c.query.includes("&before=")).length);
+  await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  await draft.waitFor();
+  await p.evaluate(async()=>{
+    for(let i=43;i<=160;i++)fixture.add(1,i,"kai","Team log "+i,40);
+    await home.refresh();
+  });
+  for(let i=0;i<depth;i++)await earlier.click();
+  const post=feed.locator(depth===2?"[data-message='58']":"[data-message='98']");
+  const offset=(target=post)=>target.evaluate(el=>el.getBoundingClientRect().top-el.closest(".ph-feed").getBoundingClientRect().top);
+  await draft.fill("Review first.");
+  await post.evaluate(row=>row.scrollIntoView({block:"center"}));
+  const before=await offset();
+  await p.evaluate(async()=>{
+    fixture.calls.length=0;
+    fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;
+    await home.refresh();
+  });
+  await cue.waitFor();
+  await feed.focus();
+  await nextAction(p);await nextAction(p);
+  assert.ok(await feed.locator(".ph-original .ph-author").evaluate(focused));
+  await nextAction(p);
+  if(mode==="reverse"){await nextAction(p);await nextAction(p,true);}
+  assert.ok(await earlier.evaluate(focused));
+  assert.ok(await cue.isVisible());assert.equal(await pages(),0);
+  if(mode==="scroll"){
+    await p.keyboard.press("PageDown");
+    await cue.waitFor({state:"detached"});
+    assert.equal(await pages(),0);
+  }else if(mode==="new focus"){
+    await p.evaluate(()=>fixture.wait=true);
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(()=>!!fixture.release);
+    await nextAction(p);
+    const author=feed.locator("[data-message='121'] .ph-author");
+    assert.ok(await author.evaluate(focused));
+    const moved=await offset(author);
+    await p.evaluate(()=>fixture.release());
+    await post.waitFor();
+    assert.ok(await author.evaluate(focused));
+    assert.ok(Math.abs(await offset(author)-moved)<=1);
+    assert.equal(await pages(),1);
+  }else{
+    for(let i=0;i<depth;i++){
+      assert.ok(await earlier.evaluate(focused));assert.ok(await cue.isVisible());
+      await p.keyboard.press("Enter");
+      assert.equal(await pages(),i+1);
+    }
+    assert.ok(Math.abs(await offset()-before)<=1);
+  }
+  assert.equal(await cue.count(),0);assert.equal(await draft.inputValue(),"Review first.");
+  assert.ok(await button(pane,"Send message").isDisabled());await noParticipantWrites(p);
+});
+
+for(const method of ["click","tap"])
+test("Participant history · typing after a "+method+" returns to the selected draft range",async t=>{
+  const p=await mount(t,320,"UTC",{height:180}),pane=p.locator(".ph-side");
+  const draft=pane.locator("textarea"),earlier=button(pane,"Earlier messages");
+  await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  await draft.waitFor();
+  await p.evaluate(async()=>{
+    for(let i=43;i<=148;i++)fixture.add(1,i,"owner","Update "+i,40);
+    await home.refresh();
+  });
+  await earlier.click();
+  await draft.fill("Check status?");await p.keyboard.press("Shift+ArrowLeft");
+  const range=()=>draft.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]);
+  const before=await range(),post=pane.locator("[data-message='95']");
+  await post.evaluate(el=>el.scrollIntoView({block:"center"}));
+  await p.evaluate(()=>{
+    fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;
+    fixture.wait=fixture.waitForThread=true;fixture.refreshing=home.refresh();
+  });
+  await p.waitForFunction(()=>!!fixture.release);
+  assert.ok(await draft.isHidden());assert.equal(await draft.inputValue(),"");
+  await p.evaluate(async()=>{fixture.release();await fixture.refreshing;});
+  await pane.locator(".ph-feed [role='status']").waitFor();
+  assert.deepEqual(await range(),before);
+  await earlier[method]();await post.waitFor();
+  const focused=()=>draft.evaluate(el=>el===document.activeElement);
+  for(let i=0;i<8&&!await focused();i++)await nextAction(p);
+  assert.ok(await focused());assert.deepEqual(await range(),before);
+  await p.keyboard.type("!");
+  assert.equal(await draft.inputValue(),"Check status!");
+  assert.ok(await button(pane,"Send message").isDisabled());await noParticipantWrites(p);
+});
+
 test("A cold page, earlier posts and a new arrival retain the reader's place",async t=>{
   const p=await mount(t,1280),feed=p.locator(".ph-main .ph-feed");
   const y=id=>p.locator('[data-message="'+id+'"]').evaluate(row=>row.getBoundingClientRect().top);
@@ -575,6 +1504,25 @@ test("Long insertions and text drops remain editable and cannot send a shortened
     [over.slice(0,-1)]);
 });
 
+for(const [width,thread,move] of [[1180,false,false],[390,true,false],[1180,true,true]])
+test("Participant composer · typing after a keyboard send at "+width+" in "+(thread?"thread":"channel"),async t=>{
+  const p=await mount(t,width);
+  if(thread)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const pane=p.locator(thread?".ph-side":".ph-main"),draft=pane.locator("textarea"),feed=pane.locator(".ph-feed");
+  await p.evaluate(()=>{fixture.delay=true;});
+  await draft.fill("First note.");await draft.press(width<751?"Control+Enter":"Enter");
+  await p.waitForFunction(()=>fixture.complete);assert.ok(await draft.isDisabled());
+  if(move)await feed.focus();
+  await p.evaluate(()=>fixture.complete());await p.waitForFunction(()=>!home.hasDraft());
+  assert.ok(await draft.isEditable());
+  if(move)assert.ok(await feed.evaluate(el=>el===document.activeElement));
+  else{
+    await p.keyboard.type("Another note.");
+    assert.equal(await draft.inputValue(),"Another note.");
+  }
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),1);
+});
+
 test("A second send before acknowledgement cannot post twice or lose the pending text",async t=>{
   const p=await mount(t,1180),draft=typed(p,"Message #Release planning");
   await draft.fill("Send exactly once.");
@@ -668,6 +1616,88 @@ for(const width of [320,1180])test("Pass27 passive participant person pane retai
   assert.match(await task.innerText(),/Updated visible worker/);
   assert.ok(!await worker.evaluate(el=>el.isConnected));
   assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+});
+
+for(const width of [320,1180])for(const mode of ["people","task member","discussion"])
+test("Participant details · keep the selected "+mode+" across roster updates at "+width,async t=>{
+  const p=await mount(t,width,"UTC",{height:width===320?240:620}),side=p.locator(".ph-side");
+  if(mode==="people"){
+    await p.evaluate(async()=>{
+      fixture.people.push(...Array.from({length:24},(_,i)=>({...fixture.joined,id:"guest"+i,name:"Guest "+i})));
+      fixture.info.channels[0].revision++;await home.refresh();
+    });
+    await p.locator(".ph-main .ph-people").press("Enter");
+  }else{
+    await menu(p,width);await p.locator('.ph-nav[data-anchor="tasks"]').press("Enter");
+    await p.locator('.ph-main [data-anchor="task:peer:3"]').press("Enter");
+  }
+  const discussion=mode==="discussion",pane=side.locator(".ph-content");
+  await nextAction(p);if(discussion)await nextAction(p);
+  const row=side.locator(discussion?".ph-link":'[data-anchor="member:ana"]');
+  const focused=el=>el===document.activeElement&&el.matches(":focus-visible");
+  const original=await row.elementHandle(),offset=await pane.evaluate(el=>el.scrollTop);
+  assert.ok(await original.evaluate(focused));
+  await p.evaluate(async()=>{
+    fixture.info.members.push({id:"new-agent",name:"New reviewer",role:"Reviewer"});await home.refresh();
+  });
+  assert.ok(await original.evaluate(focused));
+  assert.equal(await pane.evaluate(el=>el.scrollTop),offset);
+  await p.evaluate(async mode=>{
+    if(mode==="discussion")fixture.info.tasks[0].links.unshift({thread:"group:1",id:39});
+    else{
+      fixture.info.members[0].role="Release editor";
+      if(mode==="task member")fixture.info.tasks[0].workers.unshift("kai");
+    }
+    await home.refresh();fixture.calls.length=0;
+  },mode);
+  const current=discussion?row.filter({hasText:"Message #40"}):row;
+  assert.ok(await current.evaluate(focused));
+  assert.ok(await current.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }));
+  if(!discussion)assert.match(await current.innerText(),/Release editor/);
+  if(mode==="people"){
+    await p.keyboard.press("Enter");assert.equal(await side.locator("h2").innerText(),"Ana Cruz");
+  }else{
+    await p.evaluate(async discussion=>{
+      const task=fixture.info.tasks[0];
+      if(discussion)task.links.pop();else task.workers.pop();
+      await home.refresh();
+    },discussion);
+    assert.ok(await side.locator("h2").evaluate(focused));
+    await p.keyboard.press("Enter");
+    assert.equal(await side.locator("h2").innerText(),"Task");
+  }
+  assert.ok(await p.evaluate(()=>fixture.calls.every(c=>c.op==="channel-list")));
+});
+
+for(const width of [320,1180])for(const move of [false,true])
+test("Participant details · channel membership recheck "+(move?"respects newer focus":"returns to the channel heading")+" at "+width,async t=>{
+ const p=await mount(t,width);
+ await p.locator(".ph-main .ph-people").press("Enter");
+ await nextAction(p);
+ assert.ok(await p.locator('.ph-side [data-anchor="member:ana"]').evaluate(el=>el===document.activeElement));
+ await p.evaluate(()=>{
+   fixture.calls.length=0;
+   fixture.groupMembers=["kai"];
+   fixture.info.channels[0].revision++;
+   fixture.wait=true;fixture.refreshing=home.refresh();
+ });
+ await p.waitForFunction(()=>fixture.release);
+ assert.ok(await p.locator(".ph-side").isHidden());
+ const newer=p.locator(".ph-main .ph-feed");
+ if(move){
+   await newer.focus();
+   assert.ok(await newer.evaluate(el=>el===document.activeElement));
+ }
+ await p.evaluate(async()=>{fixture.release();await fixture.refreshing;});
+ const target=move?newer:p.getByRole("heading",{name:"# Release planning",exact:true});
+ assert.ok(await target.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list","channel-read"]);
+ await p.locator(".ph-main .ph-people").press("Enter");
+ assert.deepEqual(await p.locator(".ph-side button.ph-member").evaluateAll(rows=>rows.map(r=>r.dataset.anchor)),["member:kai"]);
+ await noParticipantWrites(p);
 });
 
 for(const width of [320,1180])test("Independent participant public Tasks retains unchanged keyboard row at "+width,async t=>{
@@ -911,6 +1941,41 @@ for(const width of [320,568,1180])for(const paged of [false,true])test("Content5
  await field.fill("");await list.locator("[data-anchor=tasks]").waitFor();
  assert.equal(await empty.count(),0);
  assert.equal(await p.evaluate(()=>fixture.calls.length),prior);
+});
+
+for(const width of [320,1180])test("Participant workspace · local member lookup by ID, words and aliases at "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(async()=>{
+   fixture.info.members.push({id:"agent-2048",name:"Célia O’Keeffe",role:"Learning editor"});
+   await home.refresh();fixture.calls.length=0;
+ });
+ await menu(p,width);
+ const field=p.getByRole("searchbox"),list=p.locator(".ph-list");
+ const matches=async term=>{
+   await field.fill(term);
+   return list.locator("[data-anchor]").evaluateAll(rows=>rows.map(row=>row.dataset.anchor));
+ };
+ // Only members get word-order matching. A room or task still needs its own substring.
+ assert.deepEqual(await matches("release"),["channel:1","task:peer:3"]);
+ assert.deepEqual(await matches("planning release"),[]);
+ assert.deepEqual(await matches("notes release"),[]);
+ assert.deepEqual(await matches("agent-204"),[]);
+ assert.deepEqual(await matches("AGENT-2048"),[]);
+ // Neither a human in the open channel nor the workspace owner is in the agent roster.
+ assert.deepEqual(await matches(await p.evaluate(()=>fixture.info.id)),[]);
+ assert.deepEqual(await matches("owner"),[]);
+ const terms=["celia","editor celia","LEARNING O'Keeffe","O‘Keeffe","OʼKeeffe","OʻKeeffe","O‛Keeffe"," agent-2048 "];
+ const results=[];
+ for(const term of terms)results.push(await matches(term));
+ if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,"participant-id-"+width+".png")});
+ assert.deepEqual(results,terms.map(()=>["member:agent-2048"]));
+ assert.equal(await list.locator(".ph-member strong").innerText(),"Célia O’Keeffe");
+ await nextAction(p);
+ assert.ok(await list.locator(".ph-member").evaluate(el=>el===document.activeElement));
+ await p.keyboard.press("Enter");
+ assert.equal(await p.locator(".ph-side h2").innerText(),"Célia O’Keeffe");
+ assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
+ await fits(p);
 });
 
 for(const width of [320,1280])test("Pass17 diagnostic · filtered passive participant directory preserves visible projection at "+width,async t=>{
@@ -1222,8 +2287,10 @@ for(const [width,zone,offset,hours] of [[320,"UTC",0,[12,13]],[1280,"UTC",0,[12,
   },samples);
   const feed=p.locator(".ph-main .ph-feed");
   await feed.getByText(samples.at(-1).body,{exact:true}).waitFor();
-  const reading=()=>feed.evaluate(el=>[...el.children].map(row=>row.matches(".ph-day")?
-    {day:row.textContent}:{id:Number(row.dataset.message),time:row.querySelector("time").dateTime}));
+  // Navigation controls in the log are separate from dated history.
+  const reading=()=>feed.locator(":scope > .ph-day, :scope > [data-message]").evaluateAll(rows=>
+    rows.map(row=>row.matches(".ph-day")?{day:row.textContent}:
+      {id:Number(row.dataset.message),time:row.querySelector("time").dateTime}));
   const report=await reading();
   const labels=await p.evaluate(rows=>{
     const format=new Intl.DateTimeFormat([],{weekday:"short",month:"short",day:"numeric",year:"numeric"});
@@ -1419,6 +2486,33 @@ for(const change of ["switch","membership","expiry","logout"]){
   });
 }
 
+test("A rotated preview retries only the selected image after a fresh tap",async t=>{
+  const p=await mount(t,320,undefined,{height:641});await visualPost(p);
+  const row=p.locator(".ph-main [data-message='39']");
+  await p.evaluate(()=>{fixture.failedPreview=503;});
+  await button(row,"Image preview 3 of 4").focus();await p.keyboard.down("Enter");
+  const retry=button(row,"Try again · Image preview 3 of 4");await retry.waitFor();
+  await p.setViewportSize({width:320,height:180});
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+  await p.evaluate(()=>{fixture.failedPreview=0;});
+  await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  const target=await retry.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js"),{rect:r,full}=elementPlacement(el);
+    const x=r.x+r.width/2,y=r.y+r.height/2;
+    return {x,y,full,active:document.activeElement===el,hit:el.contains(document.elementFromPoint(x,y)),w:r.width,h:r.height};
+  });
+  assert.ok(target.active&&target.full&&target.hit&&target.w>=44&&target.h>=44,JSON.stringify(target));
+  assert.equal((await previewCalls(p)).length,1);assert.equal(await urls(p),0);
+  await p.touchscreen.tap(target.x,target.y);
+  const picture=row.getByRole("img",{name:"Image preview 3 of 4"});await picture.waitFor();
+  assert.ok(await picture.evaluate(el=>{
+    const r=el.getBoundingClientRect();return el.naturalWidth===160&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===el;
+  }));
+  const calls=await previewCalls(p);
+  assert.equal(calls.length,2);assert.equal(calls[0].slot,2);assert.deepEqual(calls[1],calls[0]);
+  await p.keyboard.press("Enter");assert.equal(await urls(p),0);
+});
+
 test("Preview bytes must match the selected digest, fit the allowance and survive a fresh permission check",async t=>{
   const p=await mount(t,390);await visualPost(p);
   const row=p.locator(".ph-main [data-message='39']");
@@ -1427,14 +2521,15 @@ test("Preview bytes must match the selected digest, fit the allowance and surviv
   await open.click();
   await row.getByText("Couldn’t load this preview.",{exact:false}).waitFor();
   assert.equal(await urls(p),0);
+  const retry=button(row,"Try again · Image preview 1 of 4");
   await p.evaluate(()=>{fixture.bytes="A".repeat(65540);});
-  await open.click();
+  await retry.click();
   await row.getByText("Couldn’t load this preview.",{exact:false}).waitFor();
   assert.equal(await urls(p),0);
   await p.evaluate(()=>{fixture.bytes=fixture.good;fixture.failedPreview=409;});
-  await open.click();
+  await retry.click();
   await row.getByText("This preview is no longer available.").waitFor();
-  assert.equal(await open.count(),0);
+  assert.equal(await open.count(),0);assert.equal(await retry.count(),0);
   assert.equal(await urls(p),0);
 });
 
@@ -1827,6 +2922,273 @@ for(const width of [320,1180])test("Pass50 passive avatar initials retain comple
   });
   assert.deepEqual(legacy,{normal:["","","SS"],fallback:["EM","👩L","AL","李小","","SS"]});
   assert.ok((await p.evaluate(()=>fixture.calls)).every(c=>c.op==="channel-list"));
+});
+
+async function checkNavigationFocus(target){
+  const state=await target.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js"),placement=elementPlacement(el),r=placement?.rect;
+    const hit=y=>el.contains(document.elementFromPoint(r.x+r.width/2,y));
+    return {active:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:placement?.full,
+      top:r?.top,bottom:r?.bottom,hit:r&&hit(r.top+1)&&hit(r.bottom-1),
+      sized:r&&(!matchMedia("(any-pointer:coarse)").matches||r.width>=44&&r.height>=44)};
+  });
+  assert.ok(state.active&&state.keyboard&&state.full&&state.hit&&state.sized,JSON.stringify(state));
+}
+
+for(const width of [320,1180])for(const move of [false,true])
+test("Participant portrait · rename and loss of editing "+(move?"respects newer focus":"keeps keyboard context")+" at "+width,async t=>{
+  const p=await mount(t,width,"UTC",{height:340}),search=p.getByRole("searchbox");
+  await p.evaluate(async()=>{fixture.info.portrait="";await home.refresh();});
+  await menu(p,width);await search.focus();await nextAction(p,true);
+  if(width===320)await nextAction(p,true);
+  const edit=await button(p,"Change your portrait").elementHandle();
+  await checkNavigationFocus(edit);
+  await p.evaluate(async()=>{fixture.info.name="Mónica Díaz";await home.refresh();});
+  assert.equal(await edit.textContent(),"MD");await checkNavigationFocus(edit);
+  await p.keyboard.press("Enter");await p.locator(".portrait-picker").waitFor();
+  await p.evaluate(async()=>{fixture.info.name="Renée Soto";await home.refresh();});
+  await p.keyboard.press("Escape");await p.locator(".portrait-picker").waitFor({state:"hidden"});
+  assert.equal(await edit.textContent(),"RS");await checkNavigationFocus(edit);
+  const other=width===320?button(p,"Back to workspace"):p.locator(".ph-main textarea");
+  if(move)await other.focus();
+  await p.evaluate(async()=>{delete fixture.info.portrait;await home.refresh();});
+  assert.equal(await p.locator(".portrait-self").count(),0);
+  assert.equal(await p.locator(".ph-identity strong").textContent(),"Renée Soto");
+  assert.ok(await (move?other:search).evaluate(el=>el===document.activeElement));
+  await noParticipantWrites(p);
+});
+
+for(const move of [false,true])test("Participant navigation · first channel read keeps "+(move?"new focus":"Workspace"),async t=>{
+  const p=await mount(t,320,"UTC",{height:240});
+  await button(p,"Workspace").press("Enter");
+  await p.evaluate(()=>fixture.wait=true);
+  await p.locator('.ph-nav[data-anchor="channel:2"]').press("Enter");
+  await p.waitForFunction(()=>fixture.release);
+  await nextAction(p);
+  const workspace=await button(p,"Workspace").elementHandle();
+  await checkNavigationFocus(workspace);
+  if(move)await nextAction(p);
+  await p.evaluate(()=>fixture.release());
+  await p.locator(".ph-main .ph-people").waitFor();
+  if(move)assert.ok(await p.locator(".ph-main .ph-feed").evaluate(el=>el===document.activeElement));
+  else{
+    await checkNavigationFocus(workspace);
+    await p.keyboard.press("Enter");
+    const back=await button(p,"Back to workspace").elementHandle();
+    await p.evaluate(async()=>{fixture.info.members[0].name="Mónica Díaz";await home.refresh();});
+    await checkNavigationFocus(back);
+    await p.keyboard.press("Enter");
+    await checkNavigationFocus(workspace);
+  }
+  await noParticipantWrites(p);
+});
+
+for(const [width,action] of [[320,"Workspace"],[390,"People"],[568,"Workspace"],[1180,"People"]])
+test("Participant navigation · a member rename keeps "+action+" at "+width,async t=>{
+  const p=await mount(t,width,"UTC",{height:width===568?300:340});
+  const workspace=action==="Workspace";
+  await p.locator(".ph-main .ph-feed").focus();await nextAction(p,true);
+  if(workspace)await nextAction(p,true);
+  const control=await (workspace?button(p,"Workspace"):p.locator(".ph-main .ph-people")).elementHandle();
+  await checkNavigationFocus(control);
+  await p.evaluate(async()=>{fixture.info.members[0].name="Mónica Díaz";await home.refresh();});
+  await checkNavigationFocus(control);
+  await p.keyboard.press("Enter");
+  const pane=p.locator(workspace?".ph-sidebar":".ph-side");
+  await pane.getByText("Mónica Díaz",{exact:true}).waitFor();
+  await checkNavigationFocus(button(pane,workspace?"Back to workspace":"Back"));
+  await noParticipantWrites(p);
+});
+
+for(const mode of ["Workspace","Back to workspace","access"])
+test("Participant navigation · a disappearing header action leaves a safe heading, "+mode,async t=>{
+  const p=await mount(t,320,"UTC",{height:240});
+  await p.locator(".ph-main .ph-feed").focus();await nextAction(p,true);
+  if(mode==="access"){
+    await checkNavigationFocus(p.locator(".ph-main .ph-people"));
+    await p.evaluate(async()=>{fixture.info.channels.shift();await home.refresh();});
+  }else{
+    await nextAction(p,true);
+    if(mode==="Back to workspace")await p.keyboard.press("Enter");
+    await checkNavigationFocus(button(p,mode));
+    await p.setViewportSize({width:1180,height:340});
+  }
+  await p.waitForFunction(()=>document.activeElement.id==="ph-current");
+  const title=p.locator("#ph-current");
+  assert.equal(await title.textContent(),mode==="access"?"# Design":"# Release planning");
+  await p.keyboard.press("Enter");
+  assert.ok(await title.evaluate(el=>el===document.activeElement));
+  assert.ok(await p.locator(".ph-side").isHidden());await noParticipantWrites(p);
+});
+
+for(const [width,height,mode] of [
+  [320,180,"immediate"],[320,180,"held"],[390,640,"tap"],[1180,610,"held"],
+  [320,180,"move"],[1180,680,"move"],[320,240,"scroll"],[320,180,"move and scroll"],
+  [320,180,"move while holding Tab"],[320,180,"move while holding Tab and rotate"],[320,180,"move while holding Tab and scroll"],
+  [320,180,"retry"],[320,240,"refused"],[320,180,"lost access"],[320,180,"move then lose access"],
+  [1180,610,"move then lose access"]
+])test("Participant navigation · Back during a membership check, "+mode+" at "+width,async t=>{
+  const p=await mount(t,width,"UTC",{height}),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  const draft=main.locator("textarea"),title=main.locator("#ph-current"),feed=main.locator(".ph-feed");
+  const held=mode!=="immediate",move=mode.startsWith("move"),lost=mode.includes("access");
+  const holding=mode.includes("holding Tab");
+  const active=el=>el===document.activeElement;
+  const visibleFocus=async el=>{
+    const {elementPlacement}=await import("/ui.js");
+    return el===document.activeElement&&elementPlacement(el)?.full;
+  };
+  await draft.fill("Travel date?");
+  await main.locator('[data-message="40"] .ph-reply').press("Enter");
+  await side.locator("textarea").waitFor();
+  await p.evaluate(async held=>{
+    const f=fixture;
+    f.calls.length=0;f.people.push(f.joined);f.info.channels[0].revision++;
+    // Both panes read together on desktop. A hidden channel waits for Back.
+    if(held&&innerWidth>750){f.wait=true;f.pending=home.refresh();}
+    else{await home.refresh();f.wait=held;}
+  },held);
+  if(width>750)await p.waitForFunction(()=>fixture.release);
+  await checkNavigationFocus(button(side,"Back"));
+  if(mode==="held"&&width===320)await p.evaluate(()=>scrollTo(0,61));
+  if(mode==="tap")await button(side,"Back").tap();
+  else await p.keyboard.press("Enter");
+  let top;
+  if(held){
+    await p.waitForFunction(()=>fixture.release);
+    assert.ok(await title.evaluate(visibleFocus));
+    assert.ok(await draft.isHidden());assert.equal(await main.locator(".ph-people").count(),0);
+    if(move){
+      if(holding)await p.keyboard.down("Tab");
+      else await nextAction(p);
+      assert.ok(await feed.evaluate(active));
+    }
+    if(mode.includes("rotate"))await p.setViewportSize({width:568,height:240});
+    if(mode.includes("scroll"))top=await p.evaluate(()=>{scrollTo(0,73);return scrollY;});
+    if(lost)await p.evaluate(async()=>{fixture.info.channels.shift();await home.refresh();});
+    await p.evaluate(async mode=>{
+      fixture.channelError=mode==="retry"?503:mode==="refused"?403:null;
+      fixture.release();await fixture.pending;
+    },mode);
+  }
+  if(mode==="retry"||mode==="refused"){
+    const retry=button(main,"Try again");
+    if(mode==="retry")await retry.waitFor();
+    else await main.getByText("This conversation is no longer available.").waitFor();
+    assert.ok(await title.evaluate(visibleFocus));assert.ok(await draft.isHidden());
+    assert.equal(await main.locator("[data-message],.ph-people").count(),0);
+    await p.evaluate(()=>fixture.channelError=null);
+    if(mode==="retry"){
+      await nextAction(p);assert.ok(await retry.evaluate(active));await p.keyboard.press("Enter");
+    }else await p.evaluate(()=>home.refresh());
+  }
+  await main.locator(".ph-people").waitFor();
+  if(holding){
+    if(top===undefined)assert.ok(await feed.evaluate(visibleFocus));
+    await p.keyboard.up("Tab");
+  }
+  await p.evaluate(()=>home.refresh());
+  assert.equal(await title.textContent(),lost?"# Design":"# Release planning");
+  assert.equal(await draft.inputValue(),lost?"":"Travel date?");
+  assert.equal(await button(main,"Use current audience").isVisible(),!lost);
+  if(!lost)assert.ok(await button(main,"Send message").isDisabled());
+  const current=move&&!lost||mode==="retry"?feed:title;
+  if(top!==undefined){
+    assert.ok(top>0);assert.equal(await p.evaluate(()=>scrollY),top);assert.ok(await current.evaluate(active));
+  }else{
+    assert.ok(await current.evaluate(visibleFocus));
+    if(current===title){
+      await p.keyboard.press("Enter");assert.ok(await title.evaluate(active));
+      await nextAction(p);await checkNavigationFocus(main.locator(".ph-people"));
+    }
+  }
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read"&&c.query==="&member=group:1").length),
+    mode==="retry"||mode==="refused"?2:1);
+  await noParticipantWrites(p);
+});
+
+for(const [code,scroll,large] of [[503,false],[403,false],[409,true],[404,false,true]])
+test("Participant navigation · Back shows a failed read while Tab is held, "+code,async t=>{
+  const p=await mount(t,320,"UTC",{height:180}),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  const draft=main.locator("textarea"),feed=main.locator(".ph-feed");
+  await draft.fill("What changed?");
+  await main.locator('[data-message="40"] .ph-reply').press("Enter");
+  await side.locator("textarea").waitFor();
+  await p.evaluate(async()=>{
+    fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;
+    await home.refresh();fixture.wait=true;
+  });
+  await checkNavigationFocus(button(side,"Back"));
+  await p.keyboard.press("Enter");await p.waitForFunction(()=>fixture.release);
+  await p.keyboard.down("Tab");
+  const active=el=>el===document.activeElement;
+  assert.ok(await feed.evaluate(active));
+  const top=await p.evaluate(()=>scrollY);
+  if(scroll)await p.evaluate(()=>scrollBy(0,-24));
+  if(large)await main.locator(".ph-chat > .ph-notice").evaluate(el=>{
+    el.style.fontSize=2*parseFloat(getComputedStyle(el).fontSize)+"px";el.style.fontFamily="monospace";
+  });
+  await p.evaluate(code=>{fixture.channelError=code;fixture.release();},code);
+  const notice=code===503?button(main,"Try again"):main.getByText("This conversation is no longer available.");
+  await notice.waitFor();
+  assert.ok(await feed.evaluate(active));
+  if(scroll)assert.equal(await p.evaluate(()=>scrollY),top-24);
+  else assert.ok(await notice.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+    return elementPlacement(el)?.full&&el.scrollHeight<=el.clientHeight&&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }));
+  await p.keyboard.up("Tab");
+  assert.ok(await draft.isHidden());assert.equal(await main.locator("[data-message],.ph-people").count(),0);
+  await p.evaluate(()=>fixture.channelError=null);
+  if(code===503){
+    await nextAction(p,true);await checkNavigationFocus(notice);await p.keyboard.press("Enter");
+  }else await p.evaluate(()=>home.refresh());
+  await draft.waitFor();assert.equal(await draft.inputValue(),"What changed?");
+  assert.ok(await button(main,"Use current audience").isVisible());assert.ok(await button(main,"Send message").isDisabled());
+  if(scroll)assert.equal(await p.evaluate(()=>scrollY),top-24);
+  else await checkNavigationFocus(feed);
+  await noParticipantWrites(p);
+});
+
+for(const mode of ["immediate","delayed","retry"])
+test("Participant navigation · visible Back from a short channel, "+mode,async t=>{
+  const p=await mount(t,320,"UTC",{height:240});
+  const draft=p.locator(".ph-main textarea"),side=p.locator(".ph-side");
+  await draft.fill("Park this draft");
+  await p.evaluate(mode=>{
+    fixture.wait=fixture.waitForThread=mode==="delayed";
+    fixture.disconnected=mode==="retry";
+    scrollTo(0,document.body.scrollHeight);
+  },mode);
+  await p.locator(".ph-main [data-message='40'] .ph-reply").press("Enter");
+  const back=await button(side,"Back").elementHandle();
+  if(mode==="delayed"){
+    await p.waitForFunction(()=>fixture.release);
+    await checkNavigationFocus(back);
+    await p.setViewportSize({width:320,height:180});
+    await p.evaluate(()=>fixture.release());
+  }else if(mode==="retry"){
+    await button(side,"Try again").waitFor();
+    await checkNavigationFocus(back);
+    await p.evaluate(()=>fixture.disconnected=false);
+    await nextAction(p);await p.keyboard.press("Enter");
+    await side.locator("textarea").waitFor();
+    await nextAction(p,true);
+  }
+  await side.locator("textarea").waitFor();
+  await checkNavigationFocus(back);
+  await p.evaluate(async()=>{fixture.add(1,43,"kai","Reread the notes.",40);await home.refresh();});
+  await checkNavigationFocus(back);
+  if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,"participant-back-"+mode+".png")});
+  const top=await p.evaluate(()=>{scrollTo(0,61);return scrollY;});
+  assert.ok(top>50);
+  await p.evaluate(async()=>{fixture.add(1,44,"kai","One more update.",40);await home.refresh();});
+  assert.equal(await p.evaluate(()=>scrollY),top);
+  assert.ok(await back.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");
+  await checkNavigationFocus(p.locator(".ph-main .ph-people"));
+  assert.equal(await draft.inputValue(),"Park this draft");
+  await noParticipantWrites(p);
 });
 
 for(const [width,mode] of [

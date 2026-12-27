@@ -1,16 +1,15 @@
 """Application-driven placement against an isolated workspace and local signed exchanges."""
-from contextlib import closing
+from contextlib import ExitStack,closing
 from pathlib import Path
-import sqlite3
+from psycopg import IntegrityError
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, model, org_arrivals, org_economy, org_formation as formation
-from studio import org_capacity, org_grants, org_knowledge, org_roster, org_store as store
+from studio import agent_arrival, model, org_arrivals, org_formation as formation
+from studio import org_grants, org_roster, org_store as store
 from studio.agent import Agent
-from tests import test_org_economy as economy, test_org_grants as grants, test_org_learning as learning
-from tests import test_org_quality as quality
+from tests import test_org_grants as grants, test_org_learning as learning
 from tests import seeded_roster
 
 
@@ -35,9 +34,9 @@ class Formation(TestCase):
         for target in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(target, side_effect=AssertionError("Stay offline.")))
         self.tmp = Path(self.enterContext(TemporaryDirectory()))
-        self.path = self.tmp/"workspace"
-        seeded_roster.init(self.path, NOW)
-        self.db = self.enterContext(store.database(self.path, write=True))
+        self.path = seeded_roster.init(self, NOW)
+        self.dbstack = self.enterContext(ExitStack())
+        self.db = self.dbstack.enter_context(store.database(self.path, write=True))
         self.clients = []
 
     def submit(self, name, sponsor="", *, batch="launch", role="Product manager"):
@@ -57,11 +56,10 @@ class Formation(TestCase):
 
     def bulk(self, count):
         # The boundary cases need a full cohort, independent of transport signing.
-        org_arrivals.install(self.db)
         self.db.executemany("""INSERT INTO org_arrivals(batch,identity,public_key,name,role,region,
              qualifications,introduction,state,reference,invite_hash,expires)
-             VALUES('launch',?,?,?,'Researcher','Global','Field studies','I run tests.',
-                    'submitted',?,'',?)""",
+             VALUES('launch',%s,%s,%s,'Researcher','Global','Field studies','I run tests.',
+                    'submitted',%s,'',%s)""",
              ((f"{i:032x}", f"{i:064x}", f"Person {i}", str(i), NOW+86400) for i in range(count)))
 
     def applications(self, batch="launch"):
@@ -112,7 +110,7 @@ class Formation(TestCase):
         self.assertEqual((member["role"], member["sector"], member["parent_id"]),
                          ("Demo writer", "developers", "auxpow"))
         self.assertEqual(store.member(self.db, "auxpow")["rank"], "manager")
-        self.assertEqual(self.db.execute("SELECT count(*) FROM org_arrivals WHERE placed=?", (NOW,)).fetchone()[0], 4)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM org_arrivals WHERE placed=%s", (NOW,)).fetchone()[0], 4)
         self.assertFalse(self.rows("org_milestones"))
         for hidden in ("Private old focus", *[c.identity for c in self.clients],
                        *[agent_arrival.public_key(c) for c in self.clients]):
@@ -120,10 +118,12 @@ class Formation(TestCase):
         self.assertNotIn("auxpow", store.compact([packet, spec]))
         with self.assertRaises(ValueError):
             formation.apply(self.db, "launch", NOW, plan)
-        self.db.commit()
-        seeded_roster.init(self.path, NOW+100)
-        self.assertEqual(store.member(self.db, "engineering")["parent_id"], "auxpow")
-        self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchall())
+        self.dbstack.close()
+        from tests.native_pg_fixture import reopen_workspace
+        self.cold=reopen_workspace(self,self.path)
+        with store.database(self.cold) as db:
+            self.assertEqual(store.member(db,"engineering")["parent_id"],"auxpow")
+            self.assertFalse(db.execute("SELECT 1 FROM org_members m LEFT JOIN org_members p ON p.id=m.parent_id WHERE m.parent_id IS NOT NULL AND p.id IS NULL").fetchone())
 
     def test_founder_only_and_later_entrants_keep_existing_hierarchy(self):
         self.submit("Aster Venn", "coordinator")
@@ -198,9 +198,11 @@ class Formation(TestCase):
         role = place(next(iter(self.applications().values())))
         tables = ("org_members","org_minds","org_arrivals","org_reserved_names","org_control")
         base = [self.rows(t) for t in tables]
-        self.db.execute("""CREATE TEMP TRIGGER delayed BEFORE UPDATE OF state ON org_arrivals WHEN NEW.sponsor=''
-            BEGIN SELECT RAISE(ABORT,'test interruption'); END""")
-        with self.assertRaises(sqlite3.IntegrityError):
+        self.db.execute("""CREATE FUNCTION test_interruption() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'test interruption' USING ERRCODE='23514'; END $$""")
+        self.db.execute("""CREATE TRIGGER delayed BEFORE UPDATE OF state ON org_arrivals
+            FOR EACH ROW WHEN (NEW.sponsor='') EXECUTE FUNCTION test_interruption()""")
+        with self.assertRaises(IntegrityError):
             formation.apply(self.db, "launch", NOW, dict(placements=[role]))
         self.assertTrue(self.db.in_transaction)
         self.assertEqual(base, [self.rows(t) for t in tables])
@@ -218,16 +220,13 @@ class Formation(TestCase):
         result = formation.apply(self.db, "launch", NOW, dict(placements=chain))
         self.assertEqual(result["active"], 17)
 
-    def test_hundred_including_founder_then_one_more_must_defer(self):
+    def test_valid_hierarchy_admits_more_than_hundred_including_founder(self):
         self.submit("Founder","coordinator")
         self.bulk(100)
         keys = list(self.applications().values())
         choices = [place(k,rank="manager") for k in keys[:6]] + [
             place(k,keys[i%6]) for i,k in enumerate(keys[6:])]
-        with self.assertRaises(ValueError):
-            formation.validate(self.db,"launch",NOW,dict(placements=choices))
-        choices[-1] = defer(keys[-1])
-        self.assertEqual(formation.apply(self.db,"launch",NOW,dict(placements=choices))["active"], 100)
+        self.assertEqual(formation.apply(self.db,"launch",NOW,dict(placements=choices))["active"], 101)
 
     def test_later_batch_respects_existing_capacity_and_retains_team_grant_scope(self):
         grants.issue(self.db)
@@ -299,25 +298,6 @@ class Formation(TestCase):
         with self.assertRaises(store.Conflict):
             formation.packet(self.db,"",NOW,reorganize=True)
 
-    def test_reputation_is_current_verified_peer_use_only(self):
-        self.db.execute("UPDATE org_control SET enabled=1, budget=8")
-        self.submit("Bina Voss", "auxpow")
-        self.submit("Aster Venn", "coordinator")
-        tool = economy.tool(self.db,"auxpow","counter",["sort","max"])
-        use = economy.adopt(self.db,tool)
-        first = formation.packet(self.db, "launch", NOW)
-        self.assertNotIn("evidence", first["applications"][0])
-        packet = formation.packet(self.db,"",NOW,reorganize=True)
-        facts = {r["name"]:r["evidence"] for r in packet["applications"]}
-        self.assertEqual(facts["Bina Voss"]["credits"], {"source_words":1})
-        self.assertEqual(facts["Bina Voss"]["reputation"], 1)
-        org_economy.withdraw(self.db,"rpc",NOW,use["id"],"Retract this measurement.")
-        with self.assertRaises(ValueError):
-            formation.apply(self.db,"",NOW,dict(placements=list(current(packet).values())),reorganize=True)
-        now = formation.packet(self.db,"",NOW,reorganize=True)
-        bina, = [r["evidence"] for r in now["applications"] if r["name"] == "Bina Voss"]
-        self.assertEqual((bina["reputation"],bina["credits"]), (0,{}))
-
     def test_studies_require_independent_verification_and_disappear_on_withdrawal(self):
         case = learning.Learning()
         case.db, case.now = self.db, NOW
@@ -338,20 +318,3 @@ class Formation(TestCase):
         packet = formation.packet(self.db, "", case.now, reorganize=True)
         result, = [r for r in packet["applications"] if r["name"] == "Nyx Feld"]
         self.assertEqual(result["evidence"]["studies"], {"onboarding_completion":dict(met=0,missed=1)})
-
-    def test_current_managed_evidence_is_read_only_and_omits_review_text(self):
-        org_capacity.start(self.db,2,NOW,deployment="",ceiling=2)
-        review = quality.Quality()
-        review.configure(self.db,quality.ASTRA)
-        job = review.launch(self.db, "engineering-tools")
-        source = review.finish(self.db, job)
-        self.assertEqual(review.review(self.db,quality.vote(job),actor="engineering-team"), "met")
-        def verified():
-            packet = formation.packet(self.db, "", NOW+5, reorganize=True)
-            self.assertNotIn(quality.EVIDENCE[0]["quote"], store.compact(packet))
-            return next(r["evidence"]["verified"] for r in packet["applications"] if r["name"]=="Keiko Tann")
-        self.db.execute("PRAGMA query_only=ON")
-        self.assertEqual(verified(), {"research":1})
-        self.db.execute("PRAGMA query_only=OFF")
-        org_knowledge.withdraw(self.db, source, now=NOW+5)
-        self.assertEqual(verified(), {})

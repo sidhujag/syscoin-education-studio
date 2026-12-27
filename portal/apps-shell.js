@@ -1,4 +1,4 @@
-import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, ownedReader, displayMark } from "./ui.js";
+import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, watchReaderScroll, ownedReader, displayMark, focusChatReader } from "./ui.js";
 import { appSource, createApps } from "./apps.js";
 
 // Loaded only for an authenticated session with Apps. The generic panel
@@ -121,15 +121,40 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     if(prior&&sources.has(prior))return;
     prior?.remove();
     const plus=button("+",()=>choose(plus,attach),"apps-add apps-source");
-    plus.ariaLabel=plus.title="Use an app";
+    plus.ariaLabel=plus.title=attach&&!attach.hidden?"Attachments and apps":"Use an app";
     plus.setAttribute("aria-haspopup","dialog");plus.setAttribute("aria-expanded","false");
     sources.set(plus,source);
+    const replace=attach&&document.activeElement===attach;
     box.prepend(plus);
+    if(replace)plus.focus({preventScroll:true});
+    if(attach)plus.onblur=e=>{
+      if(!e.relatedTarget)queueMicrotask(()=>recoverLauncher(plus));
+    };
   }
-  function dismiss(){
+  // A late failure or a narrower layout can replace the focused plus
+  // while the chooser is open. Leave newer focus and other composers alone.
+  function recoverLauncher(plus){
+    if(leaving||!alive()||document.activeElement!==document.body||plus.form!==$("send")||plus.clientWidth)return;
+    if($("remove-failed").clientWidth)$("remove-failed").focus();
+    else if(!$("send").clientWidth)focusChatReader();
+  }
+  // A short viewport can leave the chat composer below the fold.
+  // Only reveal a launcher that actually regained focus on dismissal.
+  function revealLauncher(plus){
+    if(!plus?.matches(".apps-add")||plus!==document.activeElement)return;
+    const place=elementPlacement(plus);
+    if(!place||place.full)return;
+    const composer=plus.closest(".ph-compose");
+    const target=composer&&composer.offsetHeight<=place.clip.bottom-place.clip.top?composer:plus;
+    target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
+  function dismiss(restore=false){
     if(!picker)return;
-    clearTimeout(picker.timer);picker.stopReading?.();picker.plus.setAttribute("aria-expanded","false");
+    const {plus,scope}=picker;
+    clearTimeout(picker.timer);picker.stopReading?.();picker.motion?.close();plus.setAttribute("aria-expanded","false");
     picker=null;menu.close();menu.replaceChildren();
+    recoverLauncher(plus);
+    if(restore&&current(scope))revealLauncher(plus);
   }
   function choose(plus,attach){
     const scope=origin(plus);
@@ -150,11 +175,99 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     list.setAttribute("aria-live","polite");
     const browse=action("Browse apps",()=>panel.open(null,plus),"apps-browse");
     const shared=action("Shared in this chat",()=>panel.shared(plus),"apps-shared");
-    if(!menu.childElementCount&&matchMedia("(pointer:coarse)").matches)browse.autofocus=true;
+    const findFirst=!menu.childElementCount&&!matchMedia("(pointer:coarse)").matches;
     browse.prepend(glyph());shared.prepend(glyph("shared"));
-    menu.append(search,list,browse,shared);
     plus.setAttribute("aria-expanded","true");
-    menu.showModal();position();
+    // A tap in WebKit can leave focus on the surrounding dialog. Give
+    // the native chooser the same return target as keyboard activation.
+    plus.focus({preventScroll:true});
+    // Start at Attach or the dialog itself. Adding Search after opening
+    // avoids summoning a touch keyboard or focusing a distant footer.
+    menu.showModal();
+    menu.append(search,list,browse,shared);
+    if(findFirst)search.focus({preventScroll:true});
+    position();
+    const selection=()=>{
+      const field=document.activeElement;
+      return list.contains(field)||field===browse||field===shared?field:null;
+    };
+    const nested=()=>list.scrollHeight>list.clientHeight;
+    const inView=({rect,clip})=>rect.top+rect.height/2>=clip.top&&rect.top+rect.height/2<=clip.bottom;
+    const layout=()=>[innerWidth,innerHeight,nested()].join(":");
+    let away,gestureLayout;
+    const release=()=>{away=null;};
+    // Browsing with the wheel leaves keyboard focus behind. Show a hidden
+    // selection on the first press, then require a new press to open it.
+    const guardOpen=e=>{
+      if(e.key!==" "&&(e.key!=="Enter"||e.type==="keyup"))return;
+      const row=selection();
+      if(!row?.matches("button")||e.target!==row)return;
+      if(e.repeat){e.preventDefault();return;}
+      const place=elementPlacement(row);
+      if(place&&inView(place))return;
+      e.preventDefault();
+      away=null;view.motion.reset();
+      row.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+    };
+    for(const area of [list,browse,shared]){
+      area.onfocusout=release;
+      area.onkeydown=area.onkeyup=guardOpen;
+    }
+    view.motion=watchReaderScroll({events:menu,focused:selection,
+      position:()=>menu.scrollTop+list.scrollTop,
+      limit:()=>menu.scrollHeight-menu.clientHeight+list.scrollHeight-list.clientHeight,
+      accepts:()=>{gestureLayout=layout();return true;},
+      sampled:(_,motion)=>{
+        // A small wheel movement can leave the selection in plain view.
+        // Only follow a different row once the reader has moved away.
+        const row=selection();
+        // Rotation itself can clamp the previous scroll offset before
+        // the resize listener runs. That isn't another reader gesture.
+        if(!row||motion!==row||gestureLayout!==layout())return;
+        const place=elementPlacement(row);
+        if(!place)return;
+        if(inView(place)){away=null;return;}
+        // At a menu boundary the reader is looking at Attach and Search
+        // or the two footer actions. Keep that edge when the menu shrinks.
+        if(menu.scrollTop<=0&&list.scrollTop<=0){away={row};return;}
+        if(!nested()&&menu.scrollHeight-menu.clientHeight-menu.scrollTop<1){
+          away={row,mark:shared};return;
+        }
+        const {clip}=place;
+        const bounds=list.getBoundingClientRect();
+        const top=Math.max(clip.top,bounds.top),bottom=Math.min(clip.bottom,bounds.bottom);
+        // The midpoint can land between two buttons. Keep the nearest
+        // visible result as the reading position even in that gap.
+        let mark=null,distance=Infinity;
+        const middle=(top+bottom)/2;
+        if(top<bottom)for(const item of list.querySelectorAll("button")){
+          const box=item.getBoundingClientRect();
+          if(box.bottom<=top)continue;
+          if(box.top>=bottom)break;
+          const delta=box.top+box.height/2-middle;
+          if(Math.abs(delta)<distance){mark=item;distance=Math.abs(delta);}
+          if(delta>=0)break;
+        }
+        away={row,mark};
+      }});
+    const revealMark=mark=>{
+      if(mark===shared){list.scrollTop=list.scrollHeight;menu.scrollTop=menu.scrollHeight;return;}
+      const place=elementPlacement(mark);
+      if(place&&!inView(place))mark.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+    };
+    view.keepReading=field=>{
+      // A resize can clamp both scrollers. Retire the old gesture even
+      // if a second rotation later restores the very same dimensions.
+      if(gestureLayout&&gestureLayout!==layout()){
+        gestureLayout=null;
+        view.motion.reset();
+      }else view.motion.focused();
+      if(away?.row!==field)return false;
+      // The catalog may settle before the menu receives its new height.
+      // Check the same reading position again after the menu is laid out.
+      revealMark(away.mark);
+      return true;
+    };
     let reading;
     view.pendingStatus=field=>reading?.status===field;
     const stopReading=view.stopReading=()=>{reading?.reader.close();reading=null;};
@@ -165,12 +278,18 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       }
       stopReading();
       const status=showProgress(node("small"),"Looking for apps…","Still looking for apps…");
+      // A resize can clip the selection before its event is delivered.
+      // Only a deliberate scroll transfers attention to a different app.
+      view.motion.focused();
+      const prior=away?.row===focused?away:null;
       const reader=list.contains(focused)&&ownedReader(focused,{port:menu,current:()=>view===picker&&current(scope),
+        revealOrigin:focused.matches(".apps-result")?!prior:undefined,
         // The list and the menu can scroll independently. Their current
         // intersection may be shorter than a row that fits both scrollports.
         revealHeight:el=>Math.min(menu.clientHeight,list.contains(el)?list.clientHeight:Infinity)+.5});
-      if(!reader){list.replaceChildren(status);return;}
-      reading={reader,status,query,key:focused.dataset.app,scroll:list.scrollTop};
+      if(!reader){list.replaceChildren(status);alignFooter();return;}
+      reading={reader,status,query,key:focused.dataset.app,scroll:list.scrollTop,
+        browsing:prior&&{key:prior.mark?.dataset.app,end:prior.mark===shared,top:menu.scrollTop}};
       // Keep only the loading status, not a stale callable catalog row.
       list.append(status);reader.park(status,()=>{
         for(const child of [...list.children])if(child!==status)child.remove();
@@ -181,19 +300,42 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       const focused=document.activeElement===reading.status;
       reading.reader.beforeApply();return focused;
     }
+    // Loading and replacing the results also moves the two persistent
+    // actions below them, without moving focus or resizing the window.
+    function alignFooter(){
+      if(document.activeElement===browse||document.activeElement===shared)position();
+    }
     function restoreReading(focused){
-      if(!reading)return;
-      const {reader,key,scroll}=reading;
-      const next=[...list.querySelectorAll(".apps-result")].find(row=>row.dataset.app===key)||search;
-      reader.handoff(next,()=>{list.scrollTop=scroll;});
+      if(!reading)return alignFooter();
+      const {reader,key,scroll,browsing}=reading;
+      const rows=[...list.querySelectorAll(".apps-result")];
+      const next=rows.find(row=>row.dataset.app===key)||search;
+      reader.handoff(next,moved=>{
+        list.scrollTop=scroll;
+        if(moved||!browsing||next===search)return;
+        // Short viewports scroll the menu, tall ones the result list.
+        // Follow the visible app across a reorder or change of scrollport.
+        menu.scrollTop=browsing.top;
+        const mark=browsing.end?shared:rows.find(row=>row.dataset.app===browsing.key);
+        away={row:next,mark};
+        revealMark(mark);
+      });
       // A deliberately re-focused loading status also retires, but does
       // not inherit the old result's focus ownership or reading offset.
       if(focused&&document.activeElement===document.body&&current(scope))search.focus({preventScroll:true});
       stopReading();
+      if(focused&&document.activeElement===search)position();
+      else alignFooter();
     }
     async function find(){
       const query=search.value.trim(),turn=++serial;
       const valid=()=>view===picker&&turn===serial&&current(scope);
+      const retry=()=>{
+        if(!valid())return;
+        // Keep the original query and position it against the new loading
+        // row, not the outgoing results or failure message.
+        search.focus({preventScroll:true});find();position();
+      };
       pending(query);
       try{
         const page=await panel.catalog({query});
@@ -216,22 +358,32 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
           list.append(row);
         }
         if(page.warming||page.partial){
-          const again=button("Search again",()=>{
-            if(valid()){search.focus();find();}
-          },"apps-retry");
+          const again=button("Search again",retry,"apps-retry");
           list.append(node("small","",page.warming?"More matches may appear shortly.":"Showing text matches only."),again);
         }else if(!seen.size)list.append(node("small","",query?"No matching apps.":"No apps available."));
         restoreReading(focused);
       }catch{
         if(valid()){
-          const focused=beforeReading();list.replaceChildren(action("Couldn’t load apps. Try again",()=>choose(plus,attach)));restoreReading(focused);
+          const focused=beforeReading();
+          list.replaceChildren(button("Couldn’t load apps. Try again",retry,"apps-retry"));
+          restoreReading(focused);
         }
       }
     }
     let serial=0;
-    search.oninput=()=>{++serial;clearTimeout(view.timer);stopReading();list.replaceChildren();view.timer=setTimeout(find,120);};
+    search.oninput=()=>{
+      ++serial;clearTimeout(view.timer);stopReading();list.replaceChildren();
+      position();
+      view.timer=setTimeout(find,120);
+    };
     search.onkeydown=e=>{
-      if(e.key==="ArrowDown"&&!e.isComposing&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey)list.querySelector("button")?.focus();
+      if(e.key!=="ArrowDown"||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+      const first=list.querySelector("button");
+      if(first){
+        // Moving focus already reveals the result. A second, native scroll
+        // would tuck its name behind the search field.
+        e.preventDefault();first.focus();
+      }
     };
     view.refresh=()=>{clearTimeout(view.timer);find();};
     find();
@@ -276,16 +428,29 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     // A parked catalog read already owns its focus and viewport lifetime.
     // Its reader, not this generic resize reveal, decides whether to scroll.
     if(menu.open&&field!==menu&&menu.contains(field)&&field.getClientRects().length&&!picker.pendingStatus?.(field)){
+      if(field.matches("button")){
+        if(picker.keepReading?.(field))return;
+        const reveal=()=>{
+          if(field===document.activeElement&&picker&&!picker.keepReading?.(field)&&!elementPlacement(field)?.full)
+            field.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+        };
+        reveal();
+        requestAnimationFrame(reveal);
+        return;
+      }
       const r=field.getBoundingClientRect(),bounds=menu.getBoundingClientRect();
-      const top=bounds.top+menu.clientTop,bottom=top+menu.clientHeight;
+      // Keep the focus ring clear of the rounded edge, including when
+      // scaled rows land on fractional pixels.
+      const gap=Math.max(0,Math.min(5,Math.floor((menu.clientHeight-r.height)/2)));
+      const top=bounds.top+menu.clientTop+gap,bottom=top+menu.clientHeight-2*gap;
       if(r.top<top&&r.bottom<=bottom)menu.scrollTop+=Math.floor(r.top-top);
       else if(r.bottom>bottom&&r.top>=top)menu.scrollTop+=Math.ceil(r.bottom-bottom);
     }
   }
-  menu.oncancel=e=>{e.preventDefault();dismiss();};
+  menu.oncancel=e=>{e.preventDefault();dismiss(true);};
   menu.onclick=e=>{
     const r=menu.getBoundingClientRect();
-    if(e.target===menu&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))dismiss();
+    if(e.target===menu&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))dismiss(true);
   };
 
   // Chat rows, composers and any existing side panel stay mounted. Dock
@@ -330,7 +495,9 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     preserve(()=>{root.close();document.body.append(root);});
     if(restore&&!leaving&&alive()){
       const fallback=guest?guest.space.querySelector(".apps-add"):chat.open?$("draft"):directory;
-      (focus?.getClientRects().length?focus:fallback)?.focus({preventScroll:true});
+      const target=focus?.getClientRects().length?focus:fallback;
+      if(owner&&chat.open&&!target?.clientWidth)focusChatReader();
+      else{target?.focus({preventScroll:true});revealLauncher(target);}
     }
   }
   function leave(){

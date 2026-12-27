@@ -1,6 +1,6 @@
 # Cost per independently verified outcome
 
-Open **Team → Work → Experiments & results → Cost by objective**. Each objective shows known costs, unconfirmed prices, held amounts, attempts, failed work, measured usage and the verified result count. The average divides all unique charges on that objective by current independently verified outcomes, including valid negative findings. The average stays unknown until every charge is priced, no attempt is pending and at least one outcome is verified. Withdrawal removes the outcome and preserves the cost.
+Open **Team → All work & history → Experiments & results → Cost by objective**. Each objective shows known costs, unconfirmed prices, held amounts, attempts, failed work, measured usage and the verified result count. The average divides all unique charges on that objective by current independently verified outcomes, including valid negative findings. The average stays unknown until every charge is priced, no attempt is pending and at least one outcome is verified. Withdrawal removes the outcome and preserves the cost.
 
 The owner's desk also shows per-category and per-member totals. A charge can describe a session and a study, so use the objective total for a combined cost. The former hosted coordinator's automatic cost-answer and recheck workflow is retired; the existing owner-visible ledger and historical receipts remain available.
 
@@ -30,14 +30,14 @@ A fresh owner sign-in is required for each write. After an interrupted acknowled
 
 ## Reuse the ledger in a personal store
 
-`studio.org_expenses` uses the Python standard library with SQLite. The caller authenticates receipts and owns the write transaction. One USD equals 1,000,000 integer micros. An objective ID hashes the NFC-normalized, whitespace-folded standing goal. Starting again with the same goal retains the objective. A different goal starts a different total. Studio binds native uses at authorization, including links from each parent to its helper and continuation. The grant claim, actual compute execution, voice call and managed session retain their own source IDs. A cached alias or an unsent reservation adds no usage.
+`studio.client_expenses` uses the Python standard library with personal SQLite; `studio.org_expenses` provides the native shared PostgreSQL ledger. The caller authenticates receipts and owns the write transaction. One USD equals 1,000,000 integer micros. An objective ID hashes the NFC-normalized, whitespace-folded standing goal. Starting again with the same goal retains the objective. A different goal starts a different total. Studio binds native uses at authorization, including links from each parent to its helper and continuation. The grant claim, actual compute execution, voice call and managed session retain their own source IDs. A cached alias or an unsent reservation adds no usage.
 
 This local example exercises a charged failure, a distinct retry, an independent verification and an out-of-order price. It sends no requests.
 
 ```sh
 python -B - <<'PY'
 import sqlite3
-from studio import org_expenses as costs
+from studio import client_expenses as costs
 
 db = sqlite3.connect(":memory:")
 goal = costs.objective_id("Check the zkSYS sample")
@@ -60,37 +60,21 @@ When RPC and Operations share a $1.25 portable receipt, Studio counts $1.25 once
 
 Portable receipts carry a total only. Import separate receipts when the provider bills members separately. Multiple attempts by one member on a single receipt count the price once. A confirmed zero total means every attempt on that receipt was free. These accounting views leave spending permissions and limits unchanged.
 
-## Migration and rollback
+## Current shared ledger
 
-The migration adds `org_cost_usage`, `org_cost_receipts`, `org_cost_outcomes` and, for workspaces with studies, `org_study_expenses`. It leaves source IDs, signed observations and historical prices intact. Older rows lacking objective links appear as **Unattributed**. Contradictory historical amounts stay unknown. A read of an old workspace computes the invoice grouping without writing. Hosted workspaces install the tables inside their normal serialized write transactions. Local workspace initialization also fills in missing links after an older writer. Repeating the migration is safe.
+A new Studio workspace installs the native PostgreSQL expense tables with the
+shared schema. Records without a verified objective are **Unattributed**;
+contradictory or missing amounts remain unknown. Never infer a charge or
+assign an earlier request to a newer goal.
 
-For a workspace that predates objective tracking, **Record a missing price** lists the original IDs of completed or interrupted charged requests, connected voice calls, executed jobs, rental attempts and tool runs. A held reservation or a cache hit creates no bill. An authenticated late model response can fill in the price for the same charged turn if the token counts match the saved counts. An explicit zero means free. A missing price stays unknown. Never assign these historical charges to a newer goal. Only an existing routing record can identify an older helper call.
-
-To rehearse on a local SQLite copy, set `SOURCE` to an existing disposable workspace, stop writers and run the following from the repository root. The source file remains untouched.
-
-```sh
-test -f "$SOURCE" || exit 1
-export TARGET="$(mktemp -d)/upgraded.sqlite"
-python -B - <<'PY'
-import os, pathlib, sqlite3, time
-from contextlib import closing
-from studio import org_expenses, org_store
-old = pathlib.Path(os.environ["SOURCE"]).resolve().as_uri() + "?mode=ro"
-new = os.environ["TARGET"]
-with closing(sqlite3.connect(old, uri=True)) as db, closing(sqlite3.connect(new)) as target:
-    db.backup(target)
-for _ in range(2):
-    org_store.init(new)
-    with org_store.database(new) as db:
-        print(org_expenses.totals(db, int(time.time())))
-PY
-```
-
-To roll back the rehearsal, run `export TARGET="$SOURCE"` and use the prior build with that untouched database. For a hosted rollback retain the additive tables and the latest committed workspace. An older build cannot show the new accounting. Reconcile outstanding provider effects before restoring an older snapshot to avoid repeating an external operation.
+For a recovery rehearsal, use a disposable native PostgreSQL workspace.
+Keep the latest compatible data and original provider receipt identities
+for code rollback; never restore an outdated database over newer work.
+There is no shared SQLite migration.
 
 ## Regression checks
 
-With repository dependencies installed, run the Python tests and then the offline browser checks with an installed Chromium executable and `playwright-core`.
+With repository dependencies installed and `STUDIO_TEST_PG_URL` set to an isolated loopback PostgreSQL database, run the Python tests and then the offline browser checks with an installed Chromium executable and `playwright-core`.
 
 ```sh
 python -B -m unittest tests.test_org_expenses tests.test_portable_expenses tests.test_org_outcome_costs tests.test_cloud_learning

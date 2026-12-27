@@ -1,8 +1,6 @@
 """Interleave scheduled and voice probes with an offline transport and registry."""
 from contextlib import nullcontext
 from importlib.util import find_spec
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from unittest import SkipTest, TestCase
@@ -23,8 +21,7 @@ METRICS = dict(cores=4,load100=55,disk_total_mib=65536,disk_free_mib=48000,ram_a
 
 class ProbeOrder(TestCase):
     def setUp(self):
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"test.db"
-        seeded_roster.init(self.path,NOW)
+        self.path=seeded_roster.init(self,NOW)
         with store.database(self.path,write=True) as db:
             fleet.sample(db,"sequencer",1,"Sequencer",NOW,METRICS,service="failed")
             fleet.watch(db,NOW+25)
@@ -36,7 +33,10 @@ class ProbeOrder(TestCase):
         self.enterContext(patch.object(servers,"time",SimpleNamespace(time=lambda:self.clock)))
         self.enterContext(patch.object(servers.vault,"_database",return_value=nullcontext((self.registry,None))))
         self.shutdown=Event()
-        self.claim=self.enterContext(patch.object(org_peer_compute,"claim",side_effect=AssertionError("No signed work grant")))
+        # Native installs the CPU relations eagerly. A current periodic probe
+        # may check for work; with no signed grant, the real claim must return
+        # nothing. Stale/voice/shutdown probes must not reach it at all.
+        self.claim=self.enterContext(patch.object(org_peer_compute,"claim",wraps=org_peer_compute.claim))
 
     def poll(self, voice, state, during=None):
         def check(info, **options):
@@ -46,11 +46,20 @@ class ProbeOrder(TestCase):
             if state is None:
                 raise ValueError("Unreachable")
             return METRICS,state,"sha256:"+"0"*64
-        service=SimpleNamespace(swarm=SimpleNamespace(db_path=self.path,org_shutdown=self.shutdown))
+        service=SimpleNamespace(swarm=SimpleNamespace(db_path=self.path,org_shutdown=self.shutdown,
+                                                         org_deployment="fixture"))
         with patch.object(self.transport,"call",side_effect=check):
             if voice:
-                return servers.refresh(service)["refreshed"]
-            servers.tick(service,Mock())
+                result=servers.refresh(service)["refreshed"]
+            else:
+                runners=Mock()
+                servers.tick(service,runners)
+                runners.submit.assert_not_called()
+                result=None
+        with store.database(self.path) as db:
+            for table in ("org_peer_cpu_grants","org_peer_cpu_jobs","org_peer_cpu_writes"):
+                self.assertFalse(db.execute("SELECT 1 FROM "+table).fetchone())
+        return result
 
     def updates(self):
         return sum(call.args[0].startswith("UPDATE studio_resources")
@@ -65,7 +74,7 @@ class ProbeOrder(TestCase):
         self.poll(False,"active")
         self.assertEqual(self.poll(True,"active"),1)
         self.assertEqual(self.updates(),2)
-        self.claim.assert_not_called()
+        self.claim.assert_called_once()
 
     def test_old_probe_finishing_after_shutdown_cannot_change_availability(self):
         self.poll(False,"active",self.shutdown.set)
@@ -86,7 +95,7 @@ class ProbeOrder(TestCase):
             row,=db.execute("SELECT service,seen FROM org_servers")
             self.assertEqual(tuple(row),("failed",NOW+34))
             self.assertFalse(fleet.inventory(db,self.clock)[0]["available"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE unread").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE unread=1").fetchone())
         self.clock=NOW+42
         self.assertEqual(self.poll(True,"active"),1)
         with store.database(self.path) as db:
@@ -100,7 +109,7 @@ class ProbeOrder(TestCase):
             with store.database(self.path) as db:
                 self.assertTrue(fleet.inventory(db,self.clock)[0]["available"])
         self.assertEqual(self.updates(),2)
-        self.claim.assert_not_called()
+        self.assertEqual(self.claim.call_count,2)
 
     def test_new_timeout_blocks_old_success_without_refreshing_last_seen(self):
         self.assertEqual(self.poll(True,"active"),1)

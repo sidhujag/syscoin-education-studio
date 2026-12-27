@@ -26,12 +26,12 @@ def _authority(db, now, row, grant):
 
 def private_profile(db, reference, profile):
     """Private applicants can write their own introduction, preserving any launch plan."""
-    if email._installed(db) and db.execute("SELECT 1 FROM org_email_invites WHERE reference=?",
+    if email._installed(db) and db.execute("SELECT 1 FROM org_email_invites WHERE reference=%s",
                                           (reference,)).fetchone():
         return False
     if not org_peer_access.installed(db, "org_recruitment"):
         return True
-    bound = db.execute("SELECT kind,profile FROM org_recruitment WHERE reference=?", (reference,)).fetchone()
+    bound = db.execute("SELECT kind,profile FROM org_recruitment WHERE reference=%s", (reference,)).fetchone()
     return not bound or (bound["kind"] == "private" and
                          (not bound["profile"] or bound["profile"] == digest(profile)))
 
@@ -40,14 +40,17 @@ def current(db, now, reference, *, profile=None):
     """Owner invitations keep their own authority. A reissue has a fresh reference."""
     if not org_peer_access.installed(db, "org_recruitment"):
         return True
-    bound = db.execute("SELECT issuer,grant,profile FROM org_recruitment WHERE reference=?", (reference,)).fetchone()
+    bound = db.execute("SELECT issuer,\"grant\",profile FROM org_recruitment WHERE reference=%s", (reference,)).fetchone()
     if not bound:
         return True
     if profile is not None and bound["profile"] and digest(profile) != bound["profile"]:
         return False
-    row = db.execute("SELECT * FROM org_arrivals WHERE id=?", (bound["issuer"],)).fetchone()
+    row = db.execute("SELECT * FROM org_arrivals WHERE id=%s", (bound["issuer"],)).fetchone()
     try:
-        return bool(row and _authority(db, now, row, bound["grant"]) < org_formation._MAX_ACTIVE)
+        if not row:
+            return False
+        _authority(db, now, row, bound["grant"])
+        return True
     except store.Conflict:
         return False
 
@@ -58,49 +61,40 @@ def release_lapsed(db, now, batch, identity, public, *, keep=""):
     if not org_peer_access.installed(db, "org_recruitment"):
         return
     old = db.execute("""SELECT a.reference,a.expires FROM org_arrivals a JOIN org_recruitment r USING(reference)
-        WHERE a.batch=? AND a.identity=? AND a.public_key=? AND a.state='invited' AND a.reference!=?""",
+        WHERE a.batch=%s AND a.identity=%s AND a.public_key=%s AND a.state='invited' AND a.reference!=%s""",
         (batch, identity, public, keep)).fetchall()
     for reference, expires in old:
         if now >= expires or not current(db, now, reference):
-            db.execute("DELETE FROM org_arrivals WHERE reference=? AND state='invited'", (reference,))
+            db.execute("DELETE FROM org_arrivals WHERE reference=%s AND state='invited'", (reference,))
 
 
-def _install(db):
+def install(db):
     # Neither a code nor a recipient address is an application receipt. Store only
     # the operation binding, the granting seat and the invitation generation.
     db.execute("""CREATE TABLE IF NOT EXISTS org_recruitment(
-        issuer INTEGER REFERENCES org_arrivals(id), operation TEXT NOT NULL,
-        checksum TEXT NOT NULL, grant TEXT NOT NULL, reference TEXT UNIQUE, kind TEXT NOT NULL, profile TEXT NOT NULL,
-        created INTEGER NOT NULL, PRIMARY KEY(issuer, operation))""")
-    db.execute("""CREATE TRIGGER IF NOT EXISTS org_recruit_pause
-        AFTER UPDATE OF staffing ON org_control WHEN OLD.staffing AND NOT NEW.staffing
-        BEGIN UPDATE org_recruitment SET grant=''; END""")
+        issuer BIGINT REFERENCES org_arrivals(id), operation TEXT NOT NULL,
+        checksum TEXT NOT NULL, "grant" TEXT NOT NULL, reference TEXT UNIQUE, kind TEXT NOT NULL, profile TEXT NOT NULL,
+        created BIGINT NOT NULL, PRIMARY KEY(issuer, operation))""")
+    db.execute("""CREATE OR REPLACE FUNCTION org_recruit_pause_fn() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN UPDATE org_recruitment SET "grant"=''; RETURN NEW; END $$""")
+    db.execute("""CREATE TRIGGER org_recruit_pause AFTER UPDATE OF staffing ON org_control
+        FOR EACH ROW WHEN (OLD.staffing=1 AND NEW.staffing=0)
+        EXECUTE FUNCTION org_recruit_pause_fn()""")
 
 
 def _capacity(db, now, batch, grant, active):
     # A submitted application replaces its invitation. Claimed email rows are
     # counted only through the corresponding application or active seat.
-    bindings = "org_recruitment" if org_peer_access.installed(db, "org_recruitment") else "(SELECT NULL reference,NULL grant)"
-    if db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
-        AND name='org_arrival_pending' AND tbl_name='org_arrivals'""").fetchone():
-        # Submitted seats count regardless of invitation expiry or original
-        # delegation. Only unclaimed invitations require a current grant.
-        pending = db.execute("""SELECT count(*) FROM org_arrivals INDEXED BY org_arrival_pending
-            WHERE batch=? AND state='submitted'""", (batch,)).fetchone()[0]
-        pending += db.execute(f"""SELECT count(*) FROM org_arrivals a INDEXED BY org_arrival_pending
-            LEFT JOIN {bindings} r USING(reference) WHERE a.batch=? AND a.state='invited'
-            AND a.expires>? AND (r.grant IS NULL OR r.grant=?)""", (batch, now, grant)).fetchone()[0]
-    else:
-        # Older stores still answer read-only without changing their schema.
-        pending = db.execute(f"""SELECT count(*) FROM org_arrivals a
-            LEFT JOIN {bindings} r USING(reference) WHERE a.batch=? AND (a.state='submitted'
-            OR (a.state='invited' AND a.expires>? AND (r.grant IS NULL OR r.grant=?)))""",
-            (batch, now, grant)).fetchone()[0]
+    pending = db.execute("""SELECT count(*) FROM org_arrivals
+        WHERE batch=%s AND state='submitted'""", (batch,)).fetchone()[0]
+    pending += db.execute("""SELECT count(*) FROM org_arrivals a
+        LEFT JOIN org_recruitment r USING(reference) WHERE a.batch=%s AND a.state='invited'
+        AND a.expires>%s AND (r."grant" IS NULL OR r."grant"=%s)""", (batch, now, grant)).fetchone()[0]
     if email._installed(db):
-        pending += db.execute(f"""SELECT count(*) FROM org_email_invites i
-            LEFT JOIN {bindings} r USING(reference) WHERE i.batch=? AND i.state='pending'
-            AND i.expires>? AND (r.grant IS NULL OR r.grant=?)""", (batch, now, grant)).fetchone()[0]
-    return dict(active=active, pending=pending, available=max(0, org_formation._MAX_ACTIVE-active-pending))
+        pending += db.execute("""SELECT count(*) FROM org_email_invites i
+            LEFT JOIN org_recruitment r USING(reference) WHERE i.batch=%s AND i.state='pending'
+            AND i.expires>%s AND (r."grant" IS NULL OR r."grant"=%s)""", (batch, now, grant)).fetchone()[0]
+    return dict(active=active, pending=pending)
 
 
 def _private(db, now, batch, data, old):
@@ -108,7 +102,7 @@ def _private(db, now, batch, data, old):
     if not arrivals._hex(identity, 32) or not arrivals._hex(public, 64):
         raise ValueError(_CHANGED)
     if old:
-        seat = db.execute("SELECT * FROM org_arrivals WHERE reference=?", (old["reference"],)).fetchone()
+        seat = db.execute("SELECT * FROM org_arrivals WHERE reference=%s", (old["reference"],)).fetchone()
         if not seat or (seat["batch"], seat["identity"], seat["public_key"]) != (batch, identity, public):
             raise store.Conflict(_CHANGED)
         state = arrivals._state(db, seat)
@@ -120,7 +114,7 @@ def _private(db, now, batch, data, old):
         # Never rotate someone else's outstanding invitation, even for the same
         # identity. A fresh operation can replace only a lapsed delegated one.
         release_lapsed(db, now, batch, identity, public)
-        if db.execute("""SELECT 1 FROM org_arrivals WHERE batch=? AND identity=? AND state='invited'""",
+        if db.execute("""SELECT 1 FROM org_arrivals WHERE batch=%s AND identity=%s AND state='invited'""",
                       (batch, identity)).fetchone():
             raise store.Conflict(_CHANGED)
     # Lost acknowledgements rotate one key-pinned secret without extending its lifetime.
@@ -131,7 +125,7 @@ def _private(db, now, batch, data, old):
 
 def _email(db, now, batch, data, old, key):
     if old:
-        row = db.execute("SELECT * FROM org_email_invites WHERE reference=? AND batch=?",
+        row = db.execute("SELECT * FROM org_email_invites WHERE reference=%s AND batch=%s",
                          (old["reference"], batch)).fetchone()
         if not row or email._state(row, now) not in ("pending", "claimed"):
             raise store.Conflict(_CHANGED)
@@ -139,10 +133,10 @@ def _email(db, now, batch, data, old, key):
     if email._installed(db):
         # An obsolete delegated generation cannot reserve an inbox indefinitely.
         for (ref,) in db.execute("""SELECT i.ref FROM org_email_invites i JOIN org_recruitment r USING(reference)
-                WHERE i.batch=? AND i.state='pending' AND r.grant!=?""", (batch, data["grant"])).fetchall():
+                WHERE i.batch=%s AND i.state='pending' AND r."grant"!=%s""", (batch, data["grant"])).fetchall():
             email._close(db, ref, "revoked")
     item = email.invite(db, now, data["email"], batch=batch, key=key, note=data.get("note", ""))
-    reference = db.execute("SELECT reference FROM org_email_invites WHERE ref=?", (item["ref"],)).fetchone()[0]
+    reference = db.execute("SELECT reference FROM org_email_invites WHERE ref=%s", (item["ref"],)).fetchone()[0]
     return dict(state="queued", ref=item["ref"]), reference
 
 
@@ -180,9 +174,9 @@ def _resume(db, now, old, grant, mode, person, *, completed, recover):
         # No action or invitation can be requested for this position here.
         return {}
     if old["kind"] == "email":
-        row = db.execute("SELECT * FROM org_email_invites WHERE reference=?", (old["reference"],)).fetchone()
+        row = db.execute("SELECT * FROM org_email_invites WHERE reference=%s", (old["reference"],)).fetchone()
         return dict(resume=True) if row and email._state(row, now) in ("pending", "claimed") else None
-    seat = db.execute("SELECT * FROM org_arrivals WHERE reference=?", (old["reference"],)).fetchone()
+    seat = db.execute("SELECT * FROM org_arrivals WHERE reference=%s", (old["reference"],)).fetchone()
     if not seat:
         return None
     state = arrivals._state(db, seat)
@@ -232,7 +226,7 @@ def _host(db, now, row, data, get_key):
             return "job-" + digest([host, job, op, i])
 
         if checking:
-            active = _authority(db, now, issuer, grant)
+            _authority(db, now, issuer, grant)
             completed = data.get("completed", 0)
             mode = data.get("mode", "")
             recover = data.get("recover")
@@ -243,14 +237,12 @@ def _host(db, now, row, data, get_key):
             if mode not in ("", "email", "private") or mode == "email" and not _mail_key(get_key):
                 return dict(current=False)
             installed = org_peer_access.installed(db, "org_recruitment")
-            needed = 0
             for i in range(len(people)) if index is None else (index,):
-                old = installed and db.execute("""SELECT * FROM org_recruitment WHERE issuer=? AND operation=?""",
+                old = installed and db.execute("""SELECT * FROM org_recruitment WHERE issuer=%s AND operation=%s""",
                     (issuer["id"], digest(operation(i)))).fetchone()
                 if not old:
                     if i < completed:
                         return dict(current=False)
-                    needed += 1
                 else:
                     receipt = _resume(db, now, old, grant, mode, people[i], completed=i < completed,
                                       recover=recover if i == completed else None)
@@ -262,11 +254,7 @@ def _host(db, now, row, data, get_key):
                     # exact position and checkpoint it before considering siblings.
                     if mode and index is None and i == completed and receipt:
                         return dict(current=True, **receipt)
-            if needed <= _capacity(db, now, issuer["batch"], grant, active)["available"]:
-                return dict(current=True)
-            if mode and index is None and needed == len(people) - completed:
-                return dict(current=False, unissued=True)
-            return dict(current=False)
+            return dict(current=True)
     except ValueError:
         if checking:
             return dict(current=False)
@@ -280,7 +268,7 @@ def _host(db, now, row, data, get_key):
     result = exchange(db, now, issuer, payload, get_key, profile=digest(person))
     if result["state"] == "invited":
         reference = wire._destination(result["invitation"])[1]
-        result["expires"] = db.execute("SELECT expires FROM org_arrivals WHERE reference=?",
+        result["expires"] = db.execute("SELECT expires FROM org_arrivals WHERE reference=%s",
                                         (reference,)).fetchone()[0]
     return result
 
@@ -304,21 +292,18 @@ def exchange(db, now, row, data, get_key, *, profile=""):
         org_peers._only(data, (*common, "email"), ("note",))
     else:
         raise ValueError(_CHANGED)
-    _install(db)
     key = _mail_key(get_key) if action == "email" else None
     if action == "email" and not key:
         raise store.Conflict("Email invitations are unavailable.")
     operation = digest(identifier(data["operation"]))
     checksum = (hmac.digest(key, encode(["recruit-v1", data]).encode(), "sha256").hex()
                 if action == "email" else digest(data))
-    old = db.execute("SELECT * FROM org_recruitment WHERE issuer=? AND operation=?",
+    old = db.execute("SELECT * FROM org_recruitment WHERE issuer=%s AND operation=%s",
                      (row["id"], operation)).fetchone()
     if old:
         if (old["grant"] != data["grant"] or old["profile"] != profile
                 or not hmac.compare_digest(old["checksum"], checksum)):
             raise store.Conflict(_CHANGED)
-    elif action != "plan" and not _capacity(db, now, row["batch"], data["grant"], active)["available"]:
-        raise store.Conflict("Review the current roster and pending invitations before recruiting.")
     if action == "plan":
         if not old:
             if data["plan"] != _plan(db, data["grant"])["plan"]:
@@ -330,6 +315,6 @@ def exchange(db, now, row, data, get_key, *, profile=""):
     else:
         result, reference = _email(db, now, row["batch"], data, old, key)
     if not old:
-        db.execute("INSERT INTO org_recruitment VALUES(?,?,?,?,?,?,?,?)",
+        db.execute("INSERT INTO org_recruitment VALUES(%s,%s,%s,%s,%s,%s,%s,%s)",
                    (row["id"], operation, checksum, data["grant"], reference, action, profile, now))
     return result

@@ -45,7 +45,7 @@ class Chats(TestCase):
             event=org_store.event(db,f.now,"protocol","handoff","Review","Please review.",peer="marketing",notify=True)
         roles={c["id"]:c["relation"] for c in self.context("marketing")["contacts"]}
         self.assertEqual(roles["protocol"],"reply only")
-        f.update("UPDATE org_events SET unread=0 WHERE id=?",event)
+        f.update("UPDATE org_events SET unread=0 WHERE id=%s",event)
         self.assertNotIn("protocol",{c["id"] for c in self.context("marketing")["contacts"]})
 
 

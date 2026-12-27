@@ -6,16 +6,15 @@ from unittest.mock import patch
 from studio import agent_arrival as wire, agent_cloud, agent_hiring as hiring, agent_host as host
 from studio import agent_resources, org_arrivals, org_arrival_mail, org_email_invites, org_shared_work
 from studio.agent import Agent
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_hiring as fixture
 from tests.test_agent_arrival import PROFILE
-from tests.independent_fixtures import _Pool
+from tests.native_pg_fixture import native_pool
 
 
 class Host(TestCase):
     def setUp(self):
-        self.f = f = fixture.Hiring()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f = f = setup_fixture(self,fixture.Hiring())
         self.provider, self.fleet = f.agent, f.fleet
         self.cfg = f.load()
         self.mail_ready = True
@@ -33,8 +32,7 @@ class Host(TestCase):
         self.client = agent_resources.Client(f.agent, send)
 
     def second_host(self, *, allow=True):
-        pool = _Pool()
-        self.addCleanup(pool.db.close)
+        pool = native_pool(self)
         self.fleet = agent_cloud.Fleet(pool, token_bytes(32))
         self.provider = Agent.create(self.fleet.slot("provider"), "Nova Vale")
         with self.f.db() as db:

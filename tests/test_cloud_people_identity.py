@@ -23,7 +23,7 @@ def address_hex(email):
 class PeopleIdentity(TestCase):
     def setUp(self):
         self.now = 1800000000
-        self.pool = self.enterContext(pg_pool())
+        self.pool = self.enterContext(pg_pool(shared=True))
         self.borrowed = 0
         self.grants = {address_hex(ADDRESS): PERSON}
         self.lookup = Mock(side_effect=self.membership)

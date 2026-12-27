@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from studio import org_compute, org_evidence, org_growth, org_knowledge, org_outcome_costs
 from studio import org_quality, org_research, org_reviews, org_sessions, org_store as store
-from tests import test_org_evidence as evidence, test_org_quality as q
+from tests import test_org_evidence as evidence, org_quality_fixture as q
 from tests import seeded_roster
 
 

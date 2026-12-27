@@ -184,6 +184,10 @@ def menu(db,row,config,records):
             plan=dict(previous,**{field:cursor})
         if digest(plan) not in used and plan not in methods.values():
             _offer(methods,kind,**{k:v for k,v in plan.items() if k!="studio"})
+    if "channels" in caps:
+        # A deliberate search is separate from page continuation. The model
+        # chooses a bounded directory label, never a guessed peer or a URL.
+        _offer(methods,"contacts",search=True)
     # One typed choice from the newest signed contacts page. Unlike a
     # shared post or invitation, a recipient's own delivery preference is
     # covered by its locally chosen change allowance, not a manager release.
@@ -303,23 +307,19 @@ def incoming_peers(page):
 
 
 def attention_contacts(agent,page,*,current):
-    """Read a bounded current signed contact page only for offered DM senders."""
+    """Resolve only exact received DM senders, independently of the roster size."""
     from . import agent_chat
-    wanted=incoming_peers(page)
+    wanted=sorted(incoming_peers(page))
     if not wanted:
         return []
     client=agent_chat.Client(agent,transport(agent),before_dispatch=current)
-    after,grant="",None
     found={}
-    for _ in range(100):  # Current Studio admits at most 100 members.
-        reply=client.contacts(after=after,grant=grant)
-        for contact in _tools(reply):
-            if contact["id"] in wanted:
+    for start in range(0,len(wanted),agent_chat._CONTACT_LIMIT):
+        ids=wanted[start:start+agent_chat._CONTACT_LIMIT]
+        for contact in _tools(client.contacts(ids=ids)):
+            if contact["id"] in ids:
                 found[contact["id"]]={k:contact[k] for k in ("id","seat")}
-        if wanted<=found.keys() or not reply["after"]:
-            return [found[k] for k in sorted(found)]
-        after,grant=reply["after"],reply["grant"]
-    return []
+    return [found[k] for k in sorted(found)]
 
 
 def attention_preference(page,contacts):
@@ -331,6 +331,9 @@ def attention_preference(page,contacts):
 
 
 def selection_schema(plan):
+    if plan.get("studio")=="contacts" and plan.get("search") is True:
+        return dict(type="object",properties=dict(query=dict(type="string",maxLength=200)),
+                    required=["query"],additionalProperties=False)
     if plan.get("studio")=="preference" and "contacts" in plan:
         return dict(type="object",properties=dict(
             member=dict(type="string",enum=[c["id"] for c in plan["contacts"]]),
@@ -343,6 +346,11 @@ def select(plan,choice):
         if choice is not None:
             raise ValueError("Choose a supported signed Studio selection.")
         return plan
+    if plan.get("studio")=="contacts" and plan.get("search") is True:
+        if type(choice) is not dict or set(choice)!={"query"}:
+            raise ValueError("Choose a current contact search.")
+        from .client_dialogue import clean
+        return dict(studio="contacts",query=clean(choice["query"],200,"contact search"))
     if (type(choice) is not dict or set(choice)!={"member","mode"}
             or choice["mode"] not in PREFERENCE_MODES):
         raise ValueError("Choose an offered colleague and direct-message preference.")
@@ -354,6 +362,9 @@ def select(plan,choice):
 
 def describe(plan):
     kind=plan["studio"]
+    if kind=="contacts" and plan.get("search") is True:
+        return dict(name="search_contacts",purpose="Search current permitted colleagues by directory name, role, sector or ID. Use only plain non-private labels, not private notes or credentials.",
+                    contract=selection_schema(plan))
     if selection_schema(plan):
         return dict(name="preference",purpose="Choose your own direct-message delivery preference for one listed colleague.",
                     contract=selection_schema(plan))
@@ -625,7 +636,8 @@ def recheck(agent,records,*,current):
                 raise ValueError("The original card changed.")
         elif kind=="contacts":
             reply=agent_chat.Client(agent,wire,before_dispatch=current).contacts(
-                after=plan.get("after",""),grant=plan.get("grant"))
+                after=plan.get("after",""),grant=plan.get("grant"),
+                **({"query":plan["query"]} if "query" in plan else {}))
             if _compact(plan,reply)!=record["value"]:
                 raise ValueError("The original contacts page changed.")
         else:
@@ -885,7 +897,8 @@ def execute(agent,goal,step,plan,config,route,*,current):
     elif kind=="channel":
         result=chat.get(plan["group_id"])
     elif kind=="contacts":
-        result=chat.contacts(after=plan.get("after",""),grant=plan.get("grant"))
+        result=chat.contacts(after=plan.get("after",""),grant=plan.get("grant"),
+                             **({"query":plan["query"]} if "query" in plan else {}))
     elif kind=="card":
         result=chat.card(plan["event"])
     elif attempted:

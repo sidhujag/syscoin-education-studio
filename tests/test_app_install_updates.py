@@ -3,27 +3,18 @@ import os
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import cloud_updates, cloud_view, pg_workspace
-from tests.independent_fixtures import _Pool, _Workspace
+from studio import cloud_updates, cloud_view
+from tests.native_pg_fixture import interrupt_write
 from tests import test_app_directory as fixtures
 
 _CATALOG = fixtures._CATALOG
 
 
 class InstallationUpdates(TestCase):
-    def exercise(self, postgres):
+    def exercise(self):
         f = fixtures.SharedApps()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        if postgres:
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            with patch.object(pg_workspace, "_initial_image", return_value=f.p.path.read_bytes()):
-                f.p.path = f.service.swarm.db_path = pg_workspace.Workspace(pool,None)
-        else:
-            pool = _Pool(workspace_image=f.p.path.read_bytes())
-            self.addCleanup(pool.db.close)
-            f.p.path = f.service.swarm.db_path = _Workspace(pool)
         self.assertEqual(f.api(_CATALOG)["items"], [])
         self.assertEqual(f.api(_CATALOG,"coordinator")["items"], [])
         def stamp():
@@ -37,7 +28,7 @@ class InstallationUpdates(TestCase):
                     self.assertEqual(hints, expected)
             install = f.plan(actor="coordinator",request="managed-install-001")
             check("preview",[])
-            with patch.object(pg_workspace, "_persist", side_effect=InterruptedError):
+            with interrupt_write():
                 with self.assertRaises(InterruptedError):
                     f.api(install,"coordinator")
             self.assertEqual(f.api(_CATALOG)["items"],[])
@@ -85,9 +76,6 @@ class InstallationUpdates(TestCase):
         f.t.discovery.assert_not_called()
         f.t.transport.assert_not_called()
 
-    def test_sqlite(self):
-        self.exercise(False)
-
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Disposable PostgreSQL")
     def test_postgres(self):
-        self.exercise(True)
+        self.exercise()

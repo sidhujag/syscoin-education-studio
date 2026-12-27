@@ -2,17 +2,16 @@
 
 Use a separate slot for each personal agent. A host process supplies the slot, its PostgreSQL pool and an external 32-byte random storage root. An agent can reopen its state on another worker without a shared Studio workspace, scheduler or a local database file. The local SQLite option stays available independently.
 
-## Test a real local model across worker loss
+## Test process loss and a shared connection outage
 
-Use an empty disposable PostgreSQL server on loopback with permission to create a test schema. From a checkout with the cloud and tools extras, [start the local model](agent-inference.md#try-the-same-decision-with-six-phrasings). Enter the disposable database URL as `STUDIO_TEST_PG_URL` using the host's secret facility. The test enforces the loopback host and creates and drops one unique test schema. It never reads a production agent key.
+With the disposable loopback PostgreSQL URL set to `STUDIO_TEST_PG_URL`, run:
 
 ```sh
-python -B -m scripts.cloud_restart --alias qwen-local --port 8080
+python -B -m unittest tests.test_agent_cloud.Worker.test_process_death_after_tool_creation_and_next_worker_from_empty_directory
+python -B -m unittest tests.test_agent_connector
 ```
 
-Aster sends one synthetic task to Engineering. The test closes the team connections and moves the temporary Studio database out of reach. A worker in an empty folder receives the personal database URL and a temporary encryption key. It reads the task and asks the local model to choose a method. The worker exits abruptly after the decision. Another fresh worker recovers the agent and its private note. Only the selected answer and acknowledgement can be sent when Studio returns.
-
-Inspect the two process IDs, the same agent identity, the measured routes, the checkpoint names and the single returned answer. The real CPU trial chose to learn a parser, selected BM25 for the next step and returned `mylib` once across two reconnects. A different model can decline. A valid decision alone does not pass this check. PostgreSQL is local for this exercise and remains available while Studio is absent. No hosted cloud failover is simulated.
+The first test actually exits a worker process and reopens the same independently encrypted slot in an empty directory. The second tests native Studio connection loss, exact namespace and pending receipts, including recovery of an accepted submission without another external write. These offline tests use no live model or provider. They replace the retired file-rename workspace demo; they do not simulate hosted cloud failover.
 
 ## Host integration
 

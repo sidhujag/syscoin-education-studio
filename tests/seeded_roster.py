@@ -1,8 +1,8 @@
 """Explicit fictional roster for offline diagnostics, never runtime bootstrap."""
-from contextlib import nullcontext
+from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
 
-from studio import org_roster, org_store, pg_workspace
+from studio import org_founder, org_roster
 from studio.client_roster import _name_key
 
 
@@ -163,20 +163,30 @@ def bootstrap(db, now, *, founder_only=False):
     db.executemany(org_roster._RESERVE, ((_name_key(row[0]), None) for row in rows))
 
 
-def init(path, now=None, *, founder_only=False):
-    with patch.object(org_roster, "bootstrap",
-                      lambda db, stamp: bootstrap(db, stamp, founder_only=founder_only)):
-        return org_store.init(path, now)
+@contextmanager
+def workspace(mode="demo", *, now=None):
+    """Select only synthetic roster/founder semantics during native bootstrap.
 
-
-def image(sources=None, *, founder_only=False):
-    return init(":memory:", founder_only=founder_only)
-
-
-def workspace(mode="demo"):
-    if mode == "independent":
-        return nullcontext()  # exercise actual fresh production path
-    if mode not in ("demo", "founder"):
+    No serialized image or local organization file is created. The fixture
+    changes bootstrap data only; all schema, SQL, locks and receipts use the
+    ordinary shared PostgreSQL Workspace.
+    """
+    if mode not in ("demo", "founder", "independent"):
         raise ValueError("Unknown test fixture.")
-    return patch.object(pg_workspace, "_initial_image",
-                        lambda sources: image(sources, founder_only=mode=="founder"))
+    with ExitStack() as stack:
+        if mode != "independent":
+            stack.enter_context(patch.object(org_roster, "bootstrap",
+                lambda db, stamp: bootstrap(db, stamp if now is None else now,
+                                            founder_only=mode=="founder")))
+            # Demo/founder-only hosted fixture never claims external authority.
+            # Keep native tables, omit just the independent founder row.
+            stack.enter_context(patch.object(org_founder, "initial", lambda db: None))
+        yield
+
+
+def init(testcase, now=None, *, founder_only=False):
+    """Register a fresh native organization on the test's cleanup stack."""
+    from tests.native_pg_fixture import native_workspace
+    if not hasattr(testcase, "enterContext"):
+        raise TypeError("Use native_workspace() or seeded_roster.init(testcase); no shared SQLite file.")
+    return testcase.enterContext(native_workspace("founder" if founder_only else "demo", now=now))

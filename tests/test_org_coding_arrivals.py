@@ -27,3 +27,19 @@ class HistoricalAssignment(PriorEngineering):
             org_coding.expire(db,self.now)
             self.assertEqual(db.execute("SELECT status FROM org_coding WHERE id=1").fetchone()[0],"stale")
             self.assertFalse(db.execute("SELECT * FROM org_turns").fetchone())
+
+    def test_reservation_is_only_a_hold_until_prior_assignment_expires(self):
+        from studio import org_capacity
+        self.job(state="queued",receipt=False,head="")
+        self.job(2,state="queued",marker=False,receipt=False,head="")
+        self.update("UPDATE org_coding SET calls=1 WHERE id=1")
+        self.update("UPDATE org_cloud_jobs SET prior_turn=3 WHERE job_id=1")
+        with store.database(self.path) as db:
+            self.assertEqual(org_capacity.reserved_calls(db,now=self.now),org_coding.MAX_CALLS-1)
+            self.assertEqual(org_capacity.reserved_calls(db,now=self.now,before=1),0)
+            self.assertEqual(org_capacity.reserved_calls(db,now=self.now,turn=3),0)
+        with store.database(self.path,write=True) as db:
+            org_coding.expire(db,self.now)
+        with store.database(self.path) as db:
+            self.assertEqual(org_capacity.reserved_calls(db,now=self.now),0)
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())

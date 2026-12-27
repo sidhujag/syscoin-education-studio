@@ -5,7 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_evidence, org_knowledge, org_quality, org_research, org_reviews, org_sessions, org_store as store
-from tests import test_org_quality as q, test_org_trial_rules as trials
+from tests import org_quality_fixture as q, test_org_trial_rules as trials
 from tests import seeded_roster
 
 

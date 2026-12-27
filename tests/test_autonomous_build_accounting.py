@@ -8,12 +8,14 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from scripts import autonomous_build as pilot
+from tests.native_pg_fixture import native_workspace
 
 
 @skipUnless(find_spec("wasmtime") and which("make") and which("cc"), "Requires tools, GNU make and C")
 class BuildAccounting(TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())) / "pilot"
+        self.workspace = self.enterContext(native_workspace("demo"))
 
     def check_report(self, result):
         report = json.loads((self.root / "report.json").read_text())
@@ -21,7 +23,7 @@ class BuildAccounting(TestCase):
         unpriced = set()
         for member in [*pilot.LIMITS, "studio"]:
             path = self.root / (member + ".db")
-            with (pilot.org_store.database(path) if member == "studio" else pilot.Agent(path).store()) as db:
+            with (pilot.org_store.database(self.workspace) if member == "studio" else pilot.Agent(path).store()) as db:
                 if member != "studio":
                     count, = db.execute("SELECT count(*) FROM agent_model_runs").fetchone()
                     self.assertLessEqual(count, pilot.LIMITS[member])
@@ -37,7 +39,7 @@ class BuildAccounting(TestCase):
         self.assertEqual(combined["unknown"], len(unpriced))
         self.assertEqual(combined["unknown"], combined["kinds"]["tools"])
         self.assertIsNone(combined["per_outcome_micros"])
-        self.assertEqual(report["expenses"], pilot._ledger(self.root))
+        self.assertEqual(report["expenses"], pilot._ledger(self.root,self.workspace))
         return report["before"]
 
     def test_review_permission_hold_counts_call_without_a_delivery(self):
@@ -47,7 +49,7 @@ class BuildAccounting(TestCase):
             return authorize(studio, agent, kinds=set(kinds) - {"review"}, **options)
 
         with patch.object(pilot.Studio, "authorize", restrict):
-            result = pilot.run(self.root)
+            result = pilot.run(self.root,self.workspace)
         before = self.check_report(result)
         self.assertEqual((result["state"], result["calls"], result["deliveries"]), ("held", 1, 0))
         self.assertEqual(before["active"]["state"], "running")
@@ -67,7 +69,7 @@ class BuildAccounting(TestCase):
         self.assertEqual(json.loads(path.read_text()), {"passed": True})
 
     def lose_compile_receipt(self, number):
-        pilot.prepare(self.root)
+        pilot.prepare(self.root,self.workspace)
         verify = pilot.CompileCheck.verify
         operations = []
 
@@ -81,23 +83,23 @@ class BuildAccounting(TestCase):
 
         with patch.object(pilot.CompileCheck, "verify", lose):
             for _ in range(20):
-                step = pilot.workshop(self.root).tick()
+                step = pilot.workshop(self.root,self.workspace).tick()
                 if step["state"] == "review":
-                    pilot.scripted_vote(self.root, step)
+                    pilot.scripted_vote(self.root,self.workspace,step)
                 if step["state"] == "held":
                     break
         self.assertEqual(step["state"], "held")
-        result = pilot._report(self.root, [step])
+        result = pilot._report(self.root,self.workspace,[step])
         before = self.check_report(result)
         operation = before["active"]["operation"]
         self.assertEqual(operation, operations[number - 1])
         self.assertTrue((self.root / f"verify-{operation}.json").exists())
         self.assertEqual(result["deliveries"], number - 1)
-        self.assertEqual(pilot.workshop(self.root).board.inspect(), before)
+        self.assertEqual(pilot.workshop(self.root,self.workspace).board.inspect(), before)
         with patch.object(pilot, "_build", side_effect=AssertionError("Do not repeat the compile")):
-            recovered = pilot.workshop(self.root).tick()
+            recovered = pilot.workshop(self.root,self.workspace).tick()
         self.assertEqual((recovered["operation"], recovered["state"]), (operation, "verified"))
-        self.assertEqual(pilot._ledger(self.root), result["expenses"])
+        self.assertEqual(pilot._ledger(self.root,self.workspace), result["expenses"])
 
     def test_lost_successful_compile_receipt_needs_board_acknowledgement(self):
         self.lose_compile_receipt(1)
@@ -105,19 +107,19 @@ class BuildAccounting(TestCase):
     def test_later_hold_keeps_prior_answers_and_can_still_finish(self):
         self.lose_compile_receipt(2)
         for _ in range(30):
-            step = pilot.workshop(self.root).tick()
+            step = pilot.workshop(self.root,self.workspace).tick()
             if step["state"] == "review":
-                pilot.scripted_vote(self.root, step)
+                pilot.scripted_vote(self.root,self.workspace,step)
             if step["state"] in ("held", "completed"):
                 break
         self.assertEqual(step["state"], "completed")
 
     def test_complete_run_reconciles_model_calls_and_approved_answers(self):
-        result = pilot.run(self.root)
+        result = pilot.run(self.root,self.workspace)
         before = self.check_report(result)
         self.assertEqual((result["state"], result["deliveries"]), ("completed", 4))
         self.assertIsNone(before["active"])
         self.assertEqual(result["calls"], sum(job["calls"] for job in before["jobs"]))
         self.assertEqual({job["need"] for job in before["jobs"] if job["state"] == "verified"},
                          set(before["goals"]))
-        self.assertEqual(len(pilot.workshop(self.root).board.inspect()["missing"]), 1)
+        self.assertEqual(len(pilot.workshop(self.root,self.workspace).board.inspect()["missing"]), 1)

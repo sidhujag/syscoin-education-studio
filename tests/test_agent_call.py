@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from studio import agent_arrival as wire, agent_call, agent_cloud, agent_hiring, agent_live_command, agent_live_sdk
 from studio import client_live, client_stream, cloud_voice, org_arrivals, org_store, agent_camera
+from tests.borrowed_fixture import setup_fixture
 from tests.test_live_connection import audio_sdp
 from tests.test_client_turn import DATA as TURN_RELAY
 import json, time
@@ -29,9 +30,7 @@ def turn(ticket):
 
 class Calls(TestCase):
     def setUp(self):
-        self.worker = worker = live.Live()
-        self.addCleanup(worker.doCleanups)
-        worker.setUp()
+        self.worker = worker = setup_fixture(self,live.Live())
         self.f = worker.f
         self.deploy = self.enterContext(patch.object(agent_cloud, "deployment",
             side_effect=lambda:nullcontext(self.f.fleet)))
@@ -391,6 +390,7 @@ class WorkerSocket(TestCase):
         from tests import test_agent_cross_provider as workers
         from studio import cloud_ring
         self.peer = p = workers.CrossProvider()
+        self.interrupt_before_terminal = False
         self.addCleanup(p.doCleanups)
         p.setUp()
         self.enterContext(patch.dict(os.environ, STUDIO_LIVE_OPERATOR=""))
@@ -424,8 +424,53 @@ class WorkerSocket(TestCase):
         async def respond(receive, send):
             await self.receiver(hire.PARENT, self.link, receive, send)
 
-        async with ring.Router(forward) as server, ring.Router(back, respond) as worker:
-            return await gateway._private(identity, profile, sdp, channel=server.open(),worker_turn=worker_turn)
+        boundary = asyncio.Event()
+        recv = p.recv
+
+        async def interrupt_delivery(relay):
+            # The worker publishes this notice only after settling the genuine
+            # provider receipt. Disconnect the recipient before confirmation.
+            send = relay.send
+            async def deliver(event):
+                if event["type"] == "session.closed":
+                    self.assertEqual((event["reason"], event["usage"]["seconds"]), ("remote_hangup", 2))
+                    boundary.set()
+                    raise ConnectionError("Synthetic peer disconnected")
+                return await send(event)
+            relay.send = deliver
+
+        async def interrupt_receive(**kw):
+            data = await recv(**kw)
+            event = json.loads(data)
+            if event["type"] == "session.closed":
+                self.assertEqual((event["session"]["id"],event["reason"],event["usage"]["seconds"]),
+                                 ("session_7","remote_hangup",2))
+                # The actual provider response is lost before SDK delivery.
+                boundary.set()
+                await asyncio.Future()
+            return data
+
+        interrupt = (patch.object(p, "recv", interrupt_receive) if self.interrupt_before_terminal else
+                     patch.object(p.call, "on_peer_run", interrupt_delivery))
+        with interrupt:
+            async with ring.Router(forward) as server, ring.Router(back, respond) as worker:
+                answer = await gateway._private(identity, profile, sdp, channel=server.open(),worker_turn=worker_turn)
+                await asyncio.wait_for(boundary.wait(), 8)
+                return answer
+
+    def browser_end(self):
+        from tests import test_agent_cross_provider as workers
+        p = self.peer
+        p.call.clock += 2
+        result=workers.cloud_voice.process(p.call.service,workers.live.TICKET,
+            dict(lines=[workers.calls.line(workers.SPOKEN),dict(workers.calls.line(workers.SPOKEN_REPLY,500),role="assistant")],seconds=2))
+        self.assertEqual(result["saved"],0)
+        with p.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+        workers.cloud_voice.end(p.call.service,workers.live.TICKET)
+        p.call.clock += 30
+        with patch.object(workers.hire,"NOW",p.call.clock):
+            return workers.agent_live.reconcile(p.f.agent,p.f.send)
 
     def test_signed_chat_to_worker_call_and_back_without_paired_host(self):
         from tests import test_agent_cross_provider as workers
@@ -450,16 +495,7 @@ class WorkerSocket(TestCase):
         self.assertIn(p.call.secret,context)
         self.assertNotIn(workers.recall.LESSON,context)
         p.separate()
-        p.call.clock += 2
-        result=workers.cloud_voice.process(p.call.service,workers.live.TICKET,
-            dict(lines=[workers.calls.line(workers.SPOKEN),dict(workers.calls.line(workers.SPOKEN_REPLY,500),role="assistant")],seconds=2))
-        self.assertEqual(result["saved"],0)
-        with p.f.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
-        workers.cloud_voice.end(p.call.service,workers.live.TICKET)
-        p.call.clock += 30
-        with patch.object(workers.hire,"NOW",p.call.clock):
-            workers.agent_live.reconcile(p.f.agent,p.f.send)
+        self.browser_end()
         with p.f.agent.store() as db:
             # Native provider terminal independently settles usage, but this
             # broker teardown leaves the separate observation unqualified.
@@ -477,6 +513,36 @@ class WorkerSocket(TestCase):
         with p.f.agent.store() as db:
             self.assertEqual([tuple(row) for row in db.execute("SELECT route,payer,state FROM agent_model_runs ORDER BY rowid")],
                 [(workers.CLAUDE,"claude","completed"),(workers.pool.MODEL,"self","completed"),(workers.CLAUDE,"claude","completed")])
+        p.separate()
+
+    def test_worker_socket_lost_terminal_never_prices_browser_usage(self):
+        from tests import test_agent_cross_provider as workers
+        p = self.peer
+        self.interrupt_before_terminal = True
+        observed = []
+        terminal = agent_live_sdk._Relay.terminal
+
+        async def observe(relay,event):
+            observed.append(event.type)
+            return await terminal(relay,event)
+
+        with patch.object(agent_live_sdk._Relay,"terminal",observe):
+            p.call.start()
+        self.assertEqual(observed,[])
+        self.assertEqual(p.call.status(),("live","session_7"))
+        session = workers.agent_live._opaque("session_7")
+        with p.f.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,session,seconds,final,polls FROM agent_live_calls").fetchone()),
+                             ("open",session,None,0,0))
+            self.assertEqual(db.execute("SELECT state FROM agent_direct_observers").fetchone()[0],"unknown")
+        self.assertEqual(self.browser_end(),1)
+        with p.f.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,session,seconds,final,polls FROM agent_live_calls").fetchone()),
+                             ("ended",session,None,0,1))
+            self.assertEqual(db.execute("SELECT state FROM agent_direct_observers").fetchone()[0],"unknown")
+        with p.f.db() as db:
+            self.assertEqual(tuple(db.execute("SELECT status,live_seconds,usage_final FROM org_calls WHERE ticket=%s",
+                                              (workers.live.TICKET,)).fetchone()),("ended",2,None))
         p.separate()
 
     def test_revocation_after_open_envelope_stops_creation(self):

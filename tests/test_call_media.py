@@ -27,20 +27,11 @@ def output(data):
 
 class Projection(TestCase):
     def test_current_camera_motion_matches_its_binding(self):
-        self._motion(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_current_camera_motion_matches_its_binding_postgres(self):
-        self._motion(postgres=True)
-
-    def _motion(self, *, postgres):
         from studio import client_live, org_appearance
         from tests import test_appearance
         f=test_appearance.Appearance()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        if postgres:
-            f.team._large_chart_backend()
         member=f.place()
         pair={"avatar_id":"face-one","voice_id":"voice-one"}
         chosen=f.client.propose(f.first,rights="self",previous=0,media=pair)

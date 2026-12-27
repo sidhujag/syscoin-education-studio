@@ -10,8 +10,8 @@ from .org_apps import require
 
 def registry():
     """The only Studio-owned app imports. Outside services use MCP."""
-    from . import app_knowledge, app_mail, app_meet, app_resources
-    return app_knowledge.APP, app_mail.APP, app_meet.APP, *app_resources.APPS
+    from . import app_knowledge, app_meet, app_resources
+    return app_knowledge.APP, app_meet.APP, *app_resources.APPS
 
 
 @dataclass(frozen=True)
@@ -44,7 +44,7 @@ class Context:
                 and org_arrivals._state(self.db, self.row) == "placed")
 
     def same_placement(self):
-        """Check the saved identity again at a private Mail or Meet read."""
+        """Check the saved identity again at a private Meet read."""
         from .org_apps import placement
         current = self.placed and placement(self.db, self.actor)
         return bool(current and current["id"] == self.row["id"] and current["reference"] == self.row["reference"])
@@ -223,14 +223,17 @@ def _stamp(access, subscription):
         return digest([access.authority, subscription, current])
 
 
+def install(db):
+    db.execute("""CREATE TABLE org_app_follows(
+        actor TEXT, app TEXT, subscription TEXT NOT NULL, stamp TEXT NOT NULL,
+        PRIMARY KEY(actor,app))""")
+
+
 def follow(db, access, subscribe):
     """Baseline a view. Retain a worker's change token even after an unfollow."""
     worker = access.actor != "owner" and not access.actor.startswith("human-")
     if not access.native and not worker:
         return
-    db.execute("""CREATE TABLE IF NOT EXISTS org_app_follows(
-        actor TEXT, app TEXT, subscription TEXT NOT NULL, stamp TEXT NOT NULL,
-        PRIMARY KEY(actor,app)) WITHOUT ROWID""")
     key = (access.actor, access.install.profile["id"])
     if subscribe and access.native:
         # Acknowledgements for a former subscription must not clear a new
@@ -238,13 +241,13 @@ def follow(db, access, subscribe):
         subscription = token_hex(16)
         stamp = _stamp(access, subscription)
         require(stamp, "Reconnect the app to follow its updates.")
-        db.execute("INSERT OR REPLACE INTO org_app_follows VALUES(?,?,?,?)", (*key, subscription, stamp))
+        db.execute("INSERT INTO org_app_follows VALUES(%s,%s,%s,%s) ON CONFLICT(actor,app) DO UPDATE SET subscription=excluded.subscription,stamp=excluded.stamp", (*key, subscription, stamp))
     elif worker:
         # Replacing a subscription must invalidate an older model decision in
         # either direction. An empty stamp is never a followed native notice.
-        db.execute("INSERT OR REPLACE INTO org_app_follows VALUES(?,?,?,?)", (*key, token_hex(16), ""))
+        db.execute("INSERT INTO org_app_follows VALUES(%s,%s,%s,%s) ON CONFLICT(actor,app) DO UPDATE SET subscription=excluded.subscription,stamp=excluded.stamp", (*key, token_hex(16), ""))
     else:
-        db.execute("DELETE FROM org_app_follows WHERE actor=? AND app=?", key)
+        db.execute("DELETE FROM org_app_follows WHERE actor=%s AND app=%s", key)
 
 
 def subscriptions(db, actor):
@@ -252,7 +255,7 @@ def subscriptions(db, actor):
     if not org_peer_access.installed(db, "org_app_follows"):
         return {}
     return {row["app"]: row for row in db.execute(
-        "SELECT app,subscription,stamp FROM org_app_follows WHERE actor=?", (actor,))}
+        "SELECT app,subscription,stamp FROM org_app_follows WHERE actor=%s", (actor,))}
 
 
 def changes(ctx, hub, data):
@@ -273,7 +276,7 @@ def changes(ctx, hub, data):
             require(stamp and data["revision"] == profile["revision"] and data["stamp"] == stamp,
                     "This update has changed. Refresh your updates.")
             if saved[app]["stamp"] != stamp:
-                db.execute("UPDATE org_app_follows SET stamp=? WHERE actor=? AND app=?", (stamp, actor, app))
+                db.execute("UPDATE org_app_follows SET stamp=%s WHERE actor=%s AND app=%s", (stamp, actor, app))
             return dict(acknowledged=True)
         if stamp and saved[app]["stamp"] != stamp:
             result.append(dict(app=app, name=profile["name"], revision=profile["revision"], stamp=stamp))

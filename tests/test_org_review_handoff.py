@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from studio import org_delivery, org_evidence, org_lineage, org_review_links, org_store as store
 from tests import test_org_review_memory as fixture
+from tests.archived_review_fixture import ArchivedReview
 
 
 AGENDA="Please schedule the next discussion."
@@ -13,7 +14,7 @@ PEER="auxpow"
 
 class Handoffs(TestCase):
     def setUp(self):
-        self.t=t=fixture.ReviewMemory()
+        self.t=t=ArchivedReview()
         self.addCleanup(t.doCleanups)
         t.setUp()
         self.f,self.boss=t.f,t.boss
@@ -65,13 +66,13 @@ class Handoffs(TestCase):
             mailbag=historical_delivery.packet(db,"community",now=self.f.now+2)
             self.assertIn(text,str(mailbag))
 
-    def test_amended_execution_checks_revalidate_exact_receipt_without_trial_replay(self):
+    def test_cancelled_archived_receipt_revalidates_without_trial_replay(self):
         inputs=org_lineage.Inputs()
         with store.database(self.f.path,write=True) as db, patch.object(org_evidence,"_resolve",
                                                                        side_effect=AssertionError("No replay")):
             self.assertFalse(inputs.filter(db,self.f.now,"event",[self.key]))
             self.assertTrue(inputs.current(db,self.f.now))
-            db.execute("""UPDATE org_quality SET checks='{"failed":1}' WHERE job=?""",(self.job,))
+            db.execute("UPDATE org_sessions SET cancel=1 WHERE id=%s",(self.job,))
             self.assertFalse(inputs.current(db,self.f.now))
             messages,*_=historical_delivery.packet(db,PEER,now=self.f.now)
             self.assertEqual([m["body"] for m in messages],[AGENDA])

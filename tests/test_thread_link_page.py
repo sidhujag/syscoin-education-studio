@@ -1,7 +1,6 @@
 """The owner's current conversation link directory stops parsing at page overflow."""
-import os
 from types import MethodType, SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from studio import cloud, cloud_identity, cloud_thread_files as library, organization, org_store
@@ -9,10 +8,9 @@ from tests.peer_workspace import peer_workspace
 
 
 class LinkPage(TestCase):
-    postgres = False
 
     def test_current_owner_link_window_stops_at_attachment_lookahead(self):
-        w = self.enterContext(peer_workspace(postgres=self.postgres))
+        w = self.enterContext(peer_workspace())
         self.enterContext(patch.object(cloud, "time", SimpleNamespace(time=lambda: w.now)))
         if not hasattr(w.service, "handle"):
             w.service.handle = MethodType(cloud.Service.handle, w.service)
@@ -71,13 +69,14 @@ class LinkPage(TestCase):
         dense = seed(message(i) for i in range(library._SCAN+1))
         held = post("https://held.example.invalid/source", "held-owner-message")
         with w.db(write=True) as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)", (held,w.now+5))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (held,w.now+5))
 
         def state():
             with w.db() as db:
                 return (db.execute("SELECT sum(unread) FROM org_events").fetchone()[0],
                         db.execute("SELECT count(*) FROM org_chat_seen").fetchone()[0],
-                        db.execute("PRAGMA schema_version").fetchone()[0])
+                        tuple(db.execute("SELECT relname,relkind FROM pg_class WHERE relnamespace=current_schema()::regnamespace ORDER BY relname")),
+                        w.workspace.revision())
         before = state()
         first_page = page(calls=library._PAGE+1)
         self.assertEqual(ids(first_page), dense[-16:][::-1])
@@ -107,8 +106,3 @@ class LinkPage(TestCase):
             "viewer@example.invalid", "viewer", w.now+900, w.now+300)
         page(status=403, calls=0)
         w.service.swarm.org_api_request.assert_not_called()
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use a disposable local PostgreSQL fixture.")
-class PostgresLinkPage(LinkPage):
-    postgres = True

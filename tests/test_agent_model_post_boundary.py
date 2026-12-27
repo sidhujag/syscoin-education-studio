@@ -9,8 +9,8 @@ from tests.test_agent_model_pool import LIMITS
 
 
 class PostBoundary(TestCase):
-    def exercise(self, postgres):
-        with peer_workspace(postgres=postgres) as w:
+    def exercise(self):
+        with peer_workspace() as w:
             a=w.reopen(0)
             for route,transport,provider in (
                 ("openai:test-chat",client_provider,"openai"),
@@ -45,13 +45,11 @@ class PostBoundary(TestCase):
                     self.assertEqual(infer(w.reopen(0)),result)
                     connection.connect.assert_called_once()
 
-    def test_native(self): self.exercise(False)
+    def test_native(self): self.exercise()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL")
-    def test_postgres(self): self.exercise(True)
 
-    def local_source(self, postgres):
-        with peer_workspace(postgres=postgres) as w:
+    def local_source(self):
+        with peer_workspace() as w:
             a=w.reopen(0)
             route="openai:test-chat"
             agent_cloud.grant_model(a,"original",route,value="synthetic-actor-local-credential",
@@ -72,14 +70,12 @@ class PostBoundary(TestCase):
                 self.assertTrue(any(r["route"]==route and r["available"] for r in ai.discover(db,a.actor)))
             self.assertEqual(result["reason"],"Authorization changed before dispatch.")
 
-    def test_current_source_native(self): self.local_source(False)
+    def test_current_source_native(self): self.local_source()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL")
-    def test_current_source_postgres(self): self.local_source(True)
 
 
     def test_original_receipt_settled_during_connect_is_not_redispatched(self):
-        with peer_workspace(postgres=False) as w:
+        with peer_workspace() as w:
             a=w.reopen(0)
             route="openai:test-chat"
             agent_cloud.grant_model(a,"original",route,value="synthetic-actor-local-credential",
@@ -96,8 +92,8 @@ class PostBoundary(TestCase):
                 self.assertEqual([result],confirmed)
                 connector.return_value.request.assert_not_called()
 
-    def uncertain(self, postgres):
-        with peer_workspace(postgres=postgres) as w:
+    def uncertain(self):
+        with peer_workspace() as w:
             a=w.reopen(0)
             route="openai:test-chat"
             agent_cloud.grant_model(a,"original",route,value="synthetic-actor-local-credential",
@@ -122,10 +118,8 @@ class PostBoundary(TestCase):
                 connection.request.assert_called_once()
                 connection.connect.assert_called_once()
 
-    def test_unknown_after_attempted_post_native(self): self.uncertain(False)
+    def test_unknown_after_attempted_post_native(self): self.uncertain()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL")
-    def test_unknown_after_attempted_post_postgres(self): self.uncertain(True)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL")
     def test_alternate_revocation_postgres(self):
@@ -133,7 +127,7 @@ class PostBoundary(TestCase):
         from tests.test_agent_model_pool import LABEL
         from tests.test_agent_operator_accounts import NAMES,KEYS,config,BUSY,success
         from tests.provider_fixtures import reply
-        with peer_workspace(postgres=True) as w, patch.dict(os.environ,
+        with peer_workspace() as w, patch.dict(os.environ,
                 dict(zip(NAMES,KEYS)),AGENT_MODEL_POOLS=config(accounts=NAMES)):
             a=w.reopen(0)
             route="openai:test-chat"

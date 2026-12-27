@@ -11,7 +11,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from studio import agent_account_file as files, agent_models, agent_parallel, agent_model_pool as pools
-from studio import agent_inference as ai, agent_cloud as cloud, client_provider, org_expenses
+from studio import agent_inference as ai, agent_cloud as cloud, client_provider, client_expenses
 from studio.agent import Agent
 from tests import test_agent_model_pool as fixture
 from tests.provider_fixtures import reply, response
@@ -93,7 +93,7 @@ class Accounts(TestCase):
             self.assertEqual(tuple(ai._window(db, "builds", NOW)), (2, 7, 0))
             stat, = ai.request_measurements(db, self.a.actor, "build")
             self.assertEqual((stat["attempts"], stat["completed"], stat["failed"]), (2, 1, 1))
-            self.assertEqual(org_expenses.summary(db, "build")["reported_micros"], 7)
+            self.assertEqual(client_expenses.summary(db, "build")["reported_micros"], 7)
             self.clean(db.serialize())
         with TemporaryDirectory() as tmp:
             export = Path(tmp) / "archive"

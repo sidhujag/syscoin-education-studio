@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from studio import agent_arrival as wire, agent_arrival_mail as mail, agent_cloud
 from studio import agent_inference as models, agent_local, agent_models, agent_online, agent_worker
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_push, test_agent_worker_mail as worker
 
 
@@ -18,9 +19,7 @@ OTHER = ("openai:second", "high")
 
 class Recipient(TestCase):
     def setUp(self):
-        self.f = f = worker.IndependentMail()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f = f = setup_fixture(self,worker.IndependentMail())
         f.place("https://example.invalid:443")
         self.sender = exchange = f.p.exchange
         def send(request):

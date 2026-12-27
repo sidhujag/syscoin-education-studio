@@ -4,14 +4,11 @@ https://docs.agentmail.to/api-reference/inboxes/messages/get documents why a
 received label alone need not authenticate the sender's From domain.
 """
 import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
-from studio import org_correspondence
 from studio import client_agentmail as mail, client_mail_send as outbound, org_store as store
-from tests import seeded_roster
+from tests.native_pg_fixture import native_workspace
 
 
 NOW = 1_800_000_000
@@ -36,12 +33,6 @@ class Outbound(TestCase):
     def setUp(self):
         self.enterContext(patch("socket.getaddrinfo", side_effect=AssertionError("Offline only")))
         self.enterContext(patch.object(mail, "HTTPSConnection", side_effect=self.client))
-        self.path = Path(self.enterContext(TemporaryDirectory())) / "test.sqlite"
-        seeded_roster.init(self.path, NOW-10)
-        with store.database(self.path, write=True) as db:
-            db.execute("INSERT INTO org_mail_pool VALUES('agentmail', 1, 1, 0)")
-            db.execute("""INSERT INTO org_accounts(member_id, channel, provider, account_id, handle, key_ref)
-                       VALUES('rpc','email','agentmail',?,?, 'agentmail')""", tuple(OWNER.values()))
         self.requests, self.responses, self.timeline = [], [], []
 
     def client(self, host, timeout):
@@ -84,26 +75,37 @@ class Outbound(TestCase):
             args.update(message_id=row["message_id"], binding=row["binding"], subject="")
         return outbound.send(KEY, OWNER["inbox_id"], **{**args, **changes})
 
+    def shared_mail_snapshot(self, workspace):
+        # Current shared tables contain only their existing coordination data;
+        # the actor's provider parser and send must not create central mail.
+        with store.database(workspace) as db:
+            for table in ("org_mail_contacts", "org_mail_outbox"):
+                self.assertFalse(db.table_exists(table))
+            self.assertFalse(db.execute("SELECT 1 FROM org_mail_pool WHERE provider='agentmail'").fetchone())
+            return {table: sorted(map(tuple, db.execute("SELECT * FROM " + table)), key=repr)
+                    for table in ("org_events", "org_notes", "org_mail_pool", "org_accounts",
+                                  "org_mail_requests", "org_notifications")}
+
     def test_agent_inquiry_reopens_privately_and_replies_only_to_original_author(self):
+        workspace = self.enterContext(native_workspace("demo", now=NOW-10))
+        before = self.shared_mail_snapshot(workspace)
         item = incoming(reply_to=[SENDER], headers={"Reply-To": SENDER, "Auto-Submitted": "no"})
         row, = self.deliver(item)
         self.assertEqual(row["sender"], SENDER)
         self.assertEqual(len(row["binding"]), 64)
         self.assertEqual(len(row["thread"]), 64)
         self.assertNotIn(THREAD, str(row))
-        with store.database(self.path) as db:
-            public = org_correspondence.view(db, NOW+2)
-            self.assertEqual(public["inquiries"], [])
-            targets = [target for target, _ in org_correspondence.targets(db, NOW+2)]
-            self.assertEqual(targets, [])
-            for value in (KEY, NATIVE, THREAD, row["binding"], item["text"]):
-                self.assertNotIn(value, str((public, targets)))
+        self.assertEqual(self.shared_mail_snapshot(workspace), before)
         self.responses.extend([OWNER, item, RECEIPT])
         self.assertEqual(self.send(row=row), RECEIPT["message_id"])
         self.assertEqual(self.timeline[-4:], ["GET", "GET", "dispatch", "POST"])
         self.assertEqual(self.requests[-1], ("POST",
             "/v0/inboxes/box%40provider.invalid/messages/%3Coriginal%40provider.invalid%3E/reply",
             dict(text="The first example.", to=[SENDER], reply_all=False, track_opens=False)))
+        after = self.shared_mail_snapshot(workspace)
+        self.assertEqual(after, before)
+        for value in (KEY, NATIVE, THREAD, row["binding"], item["text"], RECEIPT["message_id"]):
+            self.assertNotIn(value, str(after))
 
     def test_new_send_and_named_consent_origin_stay_separate(self):
         row, = self.deliver(incoming())

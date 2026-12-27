@@ -40,7 +40,7 @@ def _opening(identity):
                 or call["remote"]!="pending" or live.binding(db,call,who,service)!=identity):
             raise ValueError()
         row = db.execute("""SELECT id,member,reference,identity,public_key FROM org_arrivals
-                         WHERE id=? AND member=?""",(identity.pin[0],identity.actor)).fetchone()
+                         WHERE id=%s AND member=%s""",(identity.pin[0],identity.actor)).fetchone()
         link = dict(row,workspace=wire._public(org_arrivals._signer(db)))
         return _target(service,link), call["expires"]
 

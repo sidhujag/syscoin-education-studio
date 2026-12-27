@@ -19,7 +19,9 @@ OWNER=dict(email=source.OWNER,self=True)
 CODE="abc-defg-hij"
 
 
-def event(tag, *, ident="0abcde1", start=source.NOW, **extra):
+def event(tag, *, ident="0abcde1", start=None, **extra):
+    if start is None:
+        start=source.NOW
     base=source.event(start,start+3600,id=ident,iCalUID=ident+"@google.com",eventType="default",
                       creator=OWNER,organizer=OWNER,summary="Confidential meeting "+tag,
                       hangoutLink="https://meet.google.com/"+CODE,
@@ -35,6 +37,9 @@ class CalendarTags(TestCase):
     def setUp(self):
         verified.CalendarGuests.setUp(self)
         t=self.team
+        with t.service.pool.connection() as pg:
+            t.now=pg.execute("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint").fetchone()[0]
+        self.enterContext(patch.object(source,"NOW",t.now))
         self.enterContext(patch.dict(os.environ,STUDIO_CALENDAR_TAGS="1",STUDIO_SHARED_VOICE="1",STUDIO_LIVE_OPERATOR="synthetic"))
         self.enterContext(patch.object(cloud_operator_live,"route",return_value="calendar-paired-operator"))
         self.enterContext(patch.object(cloud_operator_live,"operator",side_effect=lambda:agent_arrival.public_key(t.agent)))
@@ -43,7 +48,6 @@ class CalendarTags(TestCase):
         t.service.swarm.org_index=SimpleNamespace(query=lambda q:None)
         t.service.swarm.org_deployment=t.service.config.deployment
         t.service.swarm.org_calendar=self.reader.member
-        t.service.pool.connection.return_value.__enter__.return_value.execute.return_value.fetchone.return_value=None
         self.reader.session=Mock()
         self.api=Mock(side_effect=AssertionError("No actual participant service."))
 
@@ -69,19 +73,24 @@ class CalendarTags(TestCase):
         return result
 
     def publish(self, events, previous=None):
-        # Only Calendar transport and the PostgreSQL receipt boundary are synthetic.
+        # Only Calendar transport is synthetic. Reopen the real claim window
+        # without sleeping, and compare the previous committed receipt if supplied.
         t=self.team
-        pg=t.service.pool.connection.return_value.__enter__.return_value
-        pg.execute.reset_mock()
-        pg.execute.return_value.fetchone.return_value=t.now,previous or {}
-        pg.execute.return_value.rowcount=1
+        with t.service.pool.connection() as pg:
+            if previous is not None:
+                self.assertEqual(pg.execute("SELECT matches FROM studio_invitation_check WHERE binding=%s",
+                                            (self.reader.binding,)).fetchone()[0],previous)
+            pg.execute("UPDATE studio_invitation_check SET started=clock_timestamp()-interval '30 seconds' WHERE binding=%s",
+                       (self.reader.binding,))
         self.reader.session.get.return_value=source.page(items=events)
         self.reader.tick(t.service)
-        sql,params=pg.execute.call_args.args
-        self.assertIn("UPDATE studio_invitation_check",sql)
-        state,payload,_,_=params
-        pg.execute.return_value.fetchone.return_value=(t.now,state,payload.obj,"checked")
-        return payload.obj
+        with t.service.pool.connection() as pg:
+            state,payload,seen=pg.execute("""SELECT state,matches,floor(extract(epoch FROM seen))::bigint
+                FROM studio_invitation_check WHERE binding=%s""",(self.reader.binding,)).fetchone()
+        self.assertIn(state,("checked","limited"))
+        self.assertIsNotNone(seen)
+        t.now=max(t.now,seen)
+        return payload
 
     def test_owner_profile_to_calendar_to_meet_and_removal_with_no_email(self):
         t=self.team
@@ -195,7 +204,7 @@ class CalendarTags(TestCase):
         with self.team.db(True) as db:
             row=store.member(db,ACTOR)
             for role in ("Temporary role",row["role"]):
-                db.execute("UPDATE org_members SET role=? WHERE id=?",(role,ACTOR))
+                db.execute("UPDATE org_members SET role=%s WHERE id=%s",(role,ACTOR))
         self.assertNotIn("calendar_tag",self.messages())
         self.assert_absent(event(next_tag))
 

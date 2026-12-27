@@ -1,7 +1,7 @@
 """Follow a current replacement visit through a prior departure receipt."""
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import Mock, patch
 from uuid import uuid4
 import os
@@ -13,8 +13,8 @@ from tests.peer_workspace import peer_workspace
 
 
 class DepartureFollow(TestCase):
-    def exercise(self, postgres):
-        with peer_workspace(postgres=postgres) as w:
+    def exercise(self):
+        with peer_workspace() as w:
             service = w.service
             agent, actor = w.agents[0], w.members[0]
             self.enterContext(patch("time.time", side_effect=lambda: w.now))
@@ -27,7 +27,7 @@ class DepartureFollow(TestCase):
             invite = event(actor, w.now)
             with w.db(write=True) as db:
                 db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                    VALUES(?,'email','agentmail',?,?,'fixture',?)""", (actor, actor, invite.address, w.now))
+                    VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""", (actor, actor, invite.address, w.now))
 
             def unresolved(visit):
                 # A named participant was admitted, but its departure was not
@@ -76,12 +76,12 @@ class DepartureFollow(TestCase):
             self.assertEqual(changes(), [])
             self.assertEqual(page(), [before])
             with w.db(write=True) as db:
-                prior = dict(db.execute("SELECT * FROM org_attendance WHERE ticket=?", (current.ticket,)).fetchone())
-                old_row = db.execute("SELECT expires,bot FROM org_attendance WHERE ticket=?", (old.ticket,)).fetchone()
+                prior = dict(db.execute("SELECT * FROM org_attendance WHERE ticket=%s", (current.ticket,)).fetchone())
+                old_row = db.execute("SELECT expires,bot FROM org_attendance WHERE ticket=%s", (old.ticket,)).fetchone()
                 self.assertLess(old_row["expires"], w.now)
                 self.assertTrue(old_row["bot"])
                 org_attendance.cleared(db, old.ticket, w.now)
-                self.assertEqual(dict(db.execute("SELECT * FROM org_attendance WHERE ticket=?", (current.ticket,)).fetchone()), prior)
+                self.assertEqual(dict(db.execute("SELECT * FROM org_attendance WHERE ticket=%s", (current.ticket,)).fetchone()), prior)
             after, = page()
             self.assertEqual(after["reference"], before["reference"])
             self.assertEqual((after["state"], after["actions"]), ("ready", ["leave", "join"]))
@@ -99,9 +99,5 @@ class DepartureFollow(TestCase):
             service.vault.for_sector.assert_not_called()
             service.swarm.org_api_request.assert_not_called()
 
-    def test_sqlite(self):
-        self.exercise(False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
-    def test_postgres(self):
-        self.exercise(True)
+    def test_current_departure_follow(self):
+        self.exercise()

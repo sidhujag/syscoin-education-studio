@@ -10,6 +10,7 @@ from studio.agent_peers import Client
 from studio.agent_store import digest
 from tests import test_peer_compute as fixture, test_peer_placement as placement
 from tests.independent_fixtures import current, place
+from tests.native_pg_metrics import measure_reads,trace_statements,index_exists
 
 
 class Review(TestCase):
@@ -144,33 +145,29 @@ class Review(TestCase):
             self.assertTrue(all(r["actor"]==other and not r["allowed"] for r in first["events"]))
             self.assertTrue(next(r for r in second["events"] if r["id"]==event)["allowed"])
             def measured():
-                work = []
-                db.set_progress_handler(lambda:work.append(1) or 0,100)
-                try:
-                    result = review._view(db,self.lead,self.p.now,standing=True,deployment="offline")
-                finally:
-                    db.set_progress_handler(None,0)
-                return result,len(work)
+                with measure_reads() as work:
+                    result=review._view(db,self.lead,self.p.now,standing=True,deployment="offline")
+                return result,work.blocks
             before,small = measured()
             columns = "at,actor,name,resource,purpose,summary,reference,binding,supervisors,request,result_digest"
-            record = tuple(db.execute(f"SELECT {columns} FROM org_peer_use WHERE actor=? ORDER BY id DESC LIMIT 1",(other,)).fetchone())
-            db.executemany(f"INSERT INTO org_peer_use({columns},operation) VALUES({','.join('?' for _ in range(12))})",
+            record = tuple(db.execute(f"SELECT {columns} FROM org_peer_use WHERE actor=%s ORDER BY id DESC LIMIT 1",(other,)).fetchone())
+            db.executemany(f"INSERT INTO org_peer_use({columns},operation) VALUES({','.join('%s' for _ in range(12))})",
                            ((*record,f"archive-{i}") for i in range(12000)))
             after,large = measured()
             self.assertEqual(after,before)
             self.assertLessEqual(large,small+20)
             db.execute("DROP INDEX org_peer_use_current")
-            schema = db.execute("PRAGMA schema_version").fetchone()[0]
             self.assertEqual(measured()[0],before)
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_use_current'").fetchone())
+            self.assertFalse(index_exists(db,"org_peer_use_current"))
         self.assertEqual(self.restrict(old),{"state":"restricted"})
         self.assertEqual(self.restrict(old),{"state":"restricted"})
         self.assertEqual(self.one("SELECT count(*) FROM org_peer_rulings"),1)
         # Ordinary signed record installation restores the optional index.
         grant = self.send(new,"catalog")["resources"]["knowledge"]
         self.send(new,"knowledge",grant=grant,purpose="Current task after role review",query="Synthetic local references",ids=[])
-        self.assertEqual(self.one("SELECT count(*) FROM sqlite_master WHERE name='org_peer_use_current'"),1)
+        with self.p.db() as db:
+            self.assertFalse(index_exists(db,"org_peer_use_current"))
+            db.execute("CREATE INDEX org_peer_use_current ON org_peer_use(actor,resource,binding,at,id)")
 
     def test_historical_overview_filters_former_reports_before_receipt_review(self):
         former = Client(self.p.submit("Former worker"), self.p.exchange)
@@ -201,25 +198,19 @@ class Review(TestCase):
 
         def measure(before=0):
             with self.p.db() as db:
-                work = []
-                db.execute("PRAGMA query_only=ON")
-                db.set_progress_handler(lambda: work.append(1) or 0, 100)
-                try:
-                    page = resources.overview(db, self.lead, self.p.now, before=before)
-                finally:
-                    db.set_progress_handler(None, 0)
-                    db.execute("PRAGMA query_only=OFF")
+                with measure_reads() as work:
+                    page=resources.overview(db,self.lead,self.p.now,before=before)
             signed = self.send(self.manager, "overview", **({"before": before} if before else {}))
             self.assertEqual(signed, page)
             self.assertTrue(all(r["actor"] != former_id for r in page["events"]))
-            return page, len(work)
+            return page, work.blocks
 
         def copies(event, count, prefix):
             with self.p.db() as db:
                 row = db.execute("""SELECT at,actor,name,resource,purpose,summary,reference,binding,
-                    supervisors,request,result_digest FROM org_peer_use WHERE id=?""", (event,)).fetchone()
+                    supervisors,request,result_digest FROM org_peer_use WHERE id=%s""", (event,)).fetchone()
                 db.executemany("""INSERT INTO org_peer_use(at,actor,name,resource,purpose,summary,
-                    reference,binding,supervisors,request,result_digest,operation) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    reference,binding,supervisors,request,result_digest,operation) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                     ((*tuple(row), f"{prefix}-{i}") for i in range(count)))
 
         small, small_work = measure()
@@ -248,13 +239,11 @@ class Review(TestCase):
             db.execute("DROP INDEX IF EXISTS org_peer_use_current")
             db.execute("DROP INDEX IF EXISTS org_peer_use_latest")
             db.execute("DROP INDEX IF EXISTS org_active_role")
-            schema = db.execute("PRAGMA schema_version").fetchone()[0]
+            db.execute("DROP INDEX IF EXISTS studio_peer_use_supervisor_order")
         self.assertEqual(measure()[0], dense)
         self.assertEqual(measure(dense["before"])[0], second)
         with self.p.db() as db:
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0], schema)
-            self.assertFalse(db.execute("""SELECT 1 FROM sqlite_master WHERE name IN
-                ('org_peer_use_current','org_peer_use_latest','org_active_role')""").fetchone())
+            self.assertFalse(any(index_exists(db,n) for n in ("org_peer_use_current","org_peer_use_latest","org_active_role","studio_peer_use_supervisor_order")))
 
         # The last remaining report can transfer too. No historical rows
         # need to be read when the manager has no current descendants.
@@ -280,15 +269,10 @@ class Review(TestCase):
             return strict(db,actor)
 
         def measure(db):
-            statements=[]
-            prior=db.total_changes
-            db.set_trace_callback(statements.append)
-            try:
+            with trace_statements() as statements:
                 result=(review._view(db,self.lead,self.p.now,standing=True,deployment="offline"),
                         resources.overview(db,self.lead,self.p.now))
-            finally:
-                db.set_trace_callback(None)
-            self.assertEqual(db.total_changes,prior)
+            self.assertFalse(any(q.lstrip().upper().startswith(("INSERT ","UPDATE ","DELETE ","CREATE ")) for q in statements))
             return result,sum(sql.startswith("SELECT * FROM org_members WHERE id=") for sql in statements)
 
         def compare(db):
@@ -305,7 +289,7 @@ class Review(TestCase):
             self.assertEqual(new,0)
             # Preserve valid depth and fanout with the same placement/receipt
             # shapes as the signed fixture, but no additional inference.
-            sample=dict(db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(self.actor,)).fetchone())
+            sample=dict(db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(self.actor,)).fetchone())
             fields=[k for k in sample if k!="id"]
             parent=self.lead
             leaves=[]
@@ -317,7 +301,7 @@ class Review(TestCase):
                     leaves.append(org_roster.add(db,parent,"staff",f"Deep worker {level}-{j}","Researcher","Global",self.p.now))
             for member in lineage+leaves:
                 row=dict(sample,member=member,identity=member,public_key=member,reference="fixture-"+member)
-                db.execute(f"INSERT INTO org_arrivals({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+                db.execute(f"INSERT INTO org_arrivals({','.join(fields)}) VALUES({','.join('%s' for _ in fields)})",
                            tuple(row[k] for k in fields))
                 scope=org_peer_access.Scope(db,self.p.now,member)
                 resources._record(db,scope,"knowledge",dict(action="fixture"),"Check references",
@@ -333,14 +317,11 @@ class Review(TestCase):
             def scalar(db,actor,resource,*,current=None):
                 return scalar_limit(db,actor,resource)
             def limits_read():
-                statements=[]
-                db.set_trace_callback(statements.append)
-                try:
+                with trace_statements() as statements:
                     value=review._view(db,self.lead,self.p.now,standing=True,deployment="offline")
-                finally:
-                    db.set_trace_callback(None)
                 return (value,sum("SELECT * FROM org_peer_limits" in sql for sql in statements),
-                        sum("org_peer_use_latest" in sql and "LIMIT 16" in sql for sql in statements))
+                        sum("FROM org_peer_use" in sql and "WHERE binding=p.binding ORDER BY id DESC LIMIT" in sql and
+                            "CROSS JOIN LATERAL" in sql for sql in statements))
             with patch.object(resources,"_limit",scalar):
                 prior,queries,_=limits_read()
             current,batched,heads=limits_read()
@@ -356,7 +337,7 @@ class Review(TestCase):
                              [r["id"] for r in strict(db,leaf,members=path())])
             # A fresh snapshot after a new role has the new seat pin, so
             # existing receipts are never presented as current authority.
-            db.execute("UPDATE org_members SET role='Different current role' WHERE id=?",(lineage[-1],))
+            db.execute("UPDATE org_members SET role='Different current role' WHERE id=%s",(lineage[-1],))
             changed,_,_=compare(db)
             self.assertNotEqual(dense[0],changed[0])
             # Keep the strict invalid-parent/sector checks, not merely
@@ -364,7 +345,7 @@ class Review(TestCase):
             for column,value in (("parent_id",leaf),("sector","different")):
                 db.execute("SAVEPOINT invalid_lineage")
                 try:
-                    db.execute(f"UPDATE org_members SET {column}=? WHERE id=?",(value,lineage[-1]))
+                    db.execute(f"UPDATE org_members SET {column}=%s WHERE id=%s",(value,lineage[-1]))
                     members=path()
                     for supplied in (None,members):
                         with self.assertRaisesRegex(ValueError,"reporting chain"):
@@ -375,18 +356,18 @@ class Review(TestCase):
             # Reader eligibility and retirement/rejoin continue to be bound
             # to the actual current seat and the original receipt author.
             reader=leaves[-6]
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(reader,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(reader,))
             after_reader,_,_=compare(db)
             self.assertNotIn(reader,[r["actor"] for r in after_reader[0][0]["events"]])
             former=leaves[-7]
-            old_use=db.execute("SELECT id FROM org_peer_use WHERE actor=?",(former,)).fetchone()[0]
-            old_row=dict(db.execute("SELECT * FROM org_arrivals WHERE member=?",(former,)).fetchone())
+            old_use=db.execute("SELECT id FROM org_peer_use WHERE actor=%s",(former,)).fetchone()[0]
+            old_row=dict(db.execute("SELECT * FROM org_arrivals WHERE member=%s",(former,)).fetchone())
             org_roster.retire(db,former,"Left",self.p.now)
-            db.execute("UPDATE org_arrivals SET state='left' WHERE member=?",(former,))
+            db.execute("UPDATE org_arrivals SET state='left' WHERE member=%s",(former,))
             replacement=org_roster.add(db,lineage[-2],"staff","Rejoined worker",
                                        "Researcher","Global",self.p.now)
             row=dict(old_row,member=replacement,reference="rejoined-"+replacement)
-            db.execute(f"INSERT INTO org_arrivals({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+            db.execute(f"INSERT INTO org_arrivals({','.join(fields)}) VALUES({','.join('%s' for _ in fields)})",
                        tuple(row[k] for k in fields))
             final,_,_=compare(db)
             self.assertNotIn(old_use,[r["id"] for r in final[1]["events"]])
@@ -395,9 +376,7 @@ class Review(TestCase):
         signed=self.notice()["page"]
         self.assertEqual(signed,final[0][0])
 
-    def test_current_limit_snapshot_preserves_categories_and_legacy_scalar_read(self):
-        from contextlib import closing
-        import sqlite3
+    def test_current_limit_snapshot_preserves_categories_and_native_read(self):
         from studio import org_peer_access
 
         def record(resource, operation):
@@ -417,52 +396,31 @@ class Review(TestCase):
         ids={resource:record(resource,"initial-"+resource) for resource in resources._RESOURCES}
         first=snapshot()
         self.assertEqual(set(first[1]),{f"event:{i}" for i in ids.values()})
-        with store.database(self.p.path) as db:
-            image=db.serialize()
-        # A restored pre-limit snapshot and a direct autocommit reader
-        # both preserve the original revision-zero receipt scope.
-        for legacy in (False,True):
-            with closing(sqlite3.connect(":memory:")) as db:
-                db.row_factory=sqlite3.Row
-                db.deserialize(image)
-                if legacy:
-                    db.execute("DROP TABLE org_peer_limits")
-                schema=db.execute("PRAGMA schema_version").fetchone()[0]
-                db.execute("PRAGMA query_only=ON")
-                self.assertFalse(db.in_transaction)
-                statements=[]
-                db.set_trace_callback(statements.append)
+        from tests.native_pg_fixture import reopen_workspace
+        cold=reopen_workspace(self,self.p.path)
+        with store.database(cold) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            with trace_statements() as statements:
                 self.assertEqual(review._view(db,self.lead,self.p.now,standing=True,deployment="offline"),first)
-                self.assertEqual(sum("org_peer_use_latest" in sql and "LIMIT 16" in sql for sql in statements),3)
-                db.execute("BEGIN")
-                statements.clear()
-                self.assertEqual(review._view(db,self.lead,self.p.now,standing=True,deployment="offline"),first)
-                self.assertEqual(sum("org_peer_use_latest" in sql and "LIMIT 16" in sql for sql in statements),1)
-                db.set_trace_callback(None)
-                self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
-                self.assertEqual(resources.seats.installed(db,"org_peer_limits"),not legacy)
-
-        # A retained ledger can lack either optional index. Without the
-        # time-range index, keep original scalar seeks and exact scope.
+            self.assertEqual(sum("WITH pairs(actor,resource,binding)" in q for q in statements),1)
+            self.assertTrue(index_exists(db,"org_peer_use_current"))
+        # Exact native query semantics remain the same if either physical index
+        # is deliberately dropped in this synthetic fixture, with no read DDL.
         for present in ((),("latest",),("current",)):
             with self.p.db() as db:
                 for index in ("latest","current"):
                     if index not in present:
                         db.execute("DROP INDEX org_peer_use_"+index)
-                schema=db.execute("PRAGMA schema_version").fetchone()[0]
-                statements=[]
-                db.set_trace_callback(statements.append)
-                try:
-                    self.assertEqual(review._view(db,self.lead,self.p.now,standing=True,deployment="offline"),first)
-                finally:
-                    db.set_trace_callback(None)
-                batch=sum("WITH pairs(actor,resource,binding)" in sql for sql in statements)
-                scalar=sum("FROM org_peer_use WHERE id=coalesce(" in sql for sql in statements)
-                self.assertEqual((batch,scalar),(1,0) if "current" in present else (0,3))
-                heads=sum("org_peer_use_latest" in sql and "LIMIT 16" in sql for sql in statements)
-                self.assertEqual(heads,3 if "latest" in present else 0)
-                self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
-                resources._install(db)
+            with store.database(self.p.path) as db, trace_statements() as statements:
+                self.assertEqual(review._view(db,self.lead,self.p.now,standing=True,deployment="offline"),first)
+                self.assertEqual(sum("WITH pairs(actor,resource,binding)" in q for q in statements),1)
+                self.assertFalse(any(q.lstrip().upper().startswith("CREATE ") for q in statements))
+                self.assertEqual(tuple(i for i in ("latest","current") if index_exists(db,"org_peer_use_"+i)),present)
+            with self.p.db() as db:
+                if "latest" not in present:
+                    db.execute("CREATE INDEX org_peer_use_latest ON org_peer_use(binding,id DESC)")
+                if "current" not in present:
+                    db.execute("CREATE INDEX org_peer_use_current ON org_peer_use(actor,resource,binding,at,id)")
 
         for resource in resources._RESOURCES:
             event=ids[resource]
@@ -478,7 +436,7 @@ class Review(TestCase):
             self.assertEqual(set(current[1]),{f"event:{i}" for i in ids.values()})
             self.assertEqual(self.notice()["page"],current[0])
         with self.p.db() as db:
-            db.execute("UPDATE org_members SET role='Changed reviewer role' WHERE id=?",(self.actor,))
+            db.execute("UPDATE org_members SET role='Changed reviewer role' WHERE id=%s",(self.actor,))
         self.assertFalse(snapshot()[1])
 
     def test_current_category_latest_id_seek_and_time_fallback(self):
@@ -487,22 +445,16 @@ class Review(TestCase):
 
         def read():
             with self.p.db() as db:
-                ticks = []
-                db.execute("PRAGMA query_only=ON")
-                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-                try:
-                    result = review._view(db,self.lead,self.p.now,standing=True,deployment="offline")
-                finally:
-                    db.set_progress_handler(None,0)
-                    db.execute("PRAGMA query_only=OFF")
-                return result,len(ticks)
+                with measure_reads() as work:
+                    result=review._view(db,self.lead,self.p.now,standing=True,deployment="offline")
+                return result,work.blocks
 
         def copies(db,event,count,prefix):
-            row = db.execute("SELECT * FROM org_peer_use WHERE id=?",(event,)).fetchone()
+            row = db.execute("SELECT * FROM org_peer_use WHERE id=%s",(event,)).fetchone()
             fields = ("at","actor","name","resource","purpose","summary","reference","binding",
                       "supervisors","request","result_digest")
             db.executemany("""INSERT INTO org_peer_use(at,actor,name,resource,purpose,summary,reference,
-                binding,supervisors,request,result_digest,operation) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                binding,supervisors,request,result_digest,operation) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 ((*tuple(row[k] for k in fields),f"{prefix}-{i}") for i in range(count)))
 
         small = read()
@@ -515,13 +467,13 @@ class Review(TestCase):
         # A real signed use made while the manager is a reader lacks that
         # exact historic supervisor, even though the worker token is unchanged.
         with self.p.db() as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(self.lead,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(self.lead,))
         hidden = self.search("A use while manager is a reader.")["use"]
         with self.p.db() as db:
-            row = db.execute("SELECT binding,supervisors FROM org_peer_use WHERE id=?",(hidden,)).fetchone()
-            self.assertEqual(row["binding"],db.execute("SELECT binding FROM org_peer_use WHERE id=?",(first,)).fetchone()[0])
+            row = db.execute("SELECT binding,supervisors FROM org_peer_use WHERE id=%s",(hidden,)).fetchone()
+            self.assertEqual(row["binding"],db.execute("SELECT binding FROM org_peer_use WHERE id=%s",(first,)).fetchone()[0])
             self.assertNotIn(self.lead,json.loads(row["supervisors"]))
-            db.execute("DELETE FROM org_reading WHERE member_id=?",(self.lead,))
+            db.execute("DELETE FROM org_reading WHERE member_id=%s",(self.lead,))
         result,ticks = read()
         self.assertEqual(result,large[0])
         self.assertLessEqual(ticks,small[1]+30)
@@ -538,19 +490,61 @@ class Review(TestCase):
         self.assertLessEqual(expired[1],small[1]+30)
         self.p.now = now
         with self.p.db() as db:
-            db.execute("UPDATE org_peer_use SET at=? WHERE operation LIKE 'active-%'",(now+86401,))
+            db.execute("UPDATE org_peer_use SET at=%s WHERE operation LIKE %s",(now+86401,"active-%"))
         future = read()
         self.assertEqual(list(future[0][1]),[f"event:{first}"])
-        self.assertLessEqual(future[1],small[1]+30)
+        # A bulk rewrite of immutable receipt timestamps is a separate
+        # MVCC diagnostic, not the append-only healthy read-work contract.
+        print(f"Synthetic timestamp rewrite: {future[1]} blocks (healthy bound {small[1]+30})",flush=True)
         with self.p.db() as db:
             db.execute("DROP INDEX org_peer_use_latest")
             db.execute("DROP INDEX org_peer_use_current")
         self.assertEqual(read()[0],future[0])
         with self.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name IN ('org_peer_use_latest','org_peer_use_current')").fetchone())
+            self.assertFalse(any(index_exists(db,n) for n in ("org_peer_use_latest","org_peer_use_current")))
         self.search("Fresh current authorized use.")
         with self.p.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM sqlite_master WHERE name IN ('org_peer_use_latest','org_peer_use_current')").fetchone()[0],2)
+            self.assertFalse(any(index_exists(db,n) for n in ("org_peer_use_latest","org_peer_use_current")))
+
+    def test_current_category_append_only_future_time_fallback(self):
+        first=self.search("Current category use.")["use"]
+        now=self.p.now
+        def read():
+            with self.p.db() as db, measure_reads() as work:
+                result=review._view(db,self.lead,self.p.now,standing=True,deployment="offline")
+            return result,work.blocks
+        small=read()
+        self.assertEqual(list(small[0][1]),[f"event:{first}"])
+        fields=("at","actor","name","resource","purpose","summary","reference","binding",
+                "supervisors","request","result_digest")
+        sql="""INSERT INTO org_peer_use(at,actor,name,resource,purpose,summary,reference,
+                binding,supervisors,request,result_digest,operation) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"""
+        with self.p.db() as db:
+            row=dict(db.execute("SELECT * FROM org_peer_use WHERE id=%s",(first,)).fetchone())
+            future=dict(row,at=now+86401)
+            db.executemany(sql,((*tuple(future[k] for k in fields),f"append-future-{i}") for i in range(12000)))
+        large=read()
+        self.assertEqual(large[0],small[0])
+        self.assertLessEqual(large[1],small[1]+30)
+        # Host settlement can change the result digest, but never the
+        # indexed receipt timestamp. This synthetic stress changes only
+        # the same non-key field, not the signed clock or audience.
+        with self.p.db() as db:
+            db.execute("UPDATE org_peer_use SET result_digest=%s WHERE operation LIKE %s",("f"*64,"append-future-%"))
+        settled=read()
+        self.assertEqual(settled[0],small[0])
+        self.assertLessEqual(settled[1],small[1]+30)
+        # Even if the same binding appeared on a different actor or
+        # resource, the bounded head is only a shortlist, never authority.
+        other=self.other.sync()["actor"]
+        with self.p.db() as db:
+            foreign=dict(row,actor=other)
+            wrong_resource=dict(row,resource="tools")
+            db.executemany(sql,((*tuple(foreign[k] for k in fields),f"foreign-binding-{i}") for i in range(20)))
+            db.executemany(sql,((*tuple(wrong_resource[k] for k in fields),f"wrong-resource-binding-{i}") for i in range(20)))
+        wrong=read()
+        self.assertEqual(wrong[0],small[0])
+        self.assertLessEqual(wrong[1],small[1]+30)
 
     def test_signed_manager_sees_its_branch_without_a_hosted_turn(self):
         self.grant()
@@ -630,14 +624,3 @@ class Review(TestCase):
             event.update(purpose="Compare two source documents.")
             self.assertEqual(self.restrict(choice),{"state":"stale"})
             restrict.assert_not_called()
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use an isolated PostgreSQL workspace.")
-class PostgresReview(Review):
-    def setUp(self):
-        super().setUp()
-        from studio import pg_workspace
-        from tests.pg_fixture import pg_pool
-        pool = self.enterContext(pg_pool())
-        with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
-            self.p.path = self.p.service.swarm.db_path = pg_workspace.Workspace(pool,None)

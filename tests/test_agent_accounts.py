@@ -1,4 +1,4 @@
-"""Real encrypted agent images over a SQLite model of the two PostgreSQL tables."""
+"""Real encrypted actor-local snapshots on disposable native PostgreSQL."""
 from contextlib import nullcontext, redirect_stdout, redirect_stderr
 from io import StringIO
 import json
@@ -13,7 +13,6 @@ import warnings
 from studio import agent_accounts as accounts, agent_cloud, agent_models
 from studio.agent import Agent
 from studio.agent_connector import Studio
-from tests.independent_fixtures import _Fixture
 
 
 NOW = 1_800_000_000
@@ -84,7 +83,10 @@ class Accounts(unittest.TestCase):
         for call in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(call, side_effect=AssertionError("Offline only")))
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.encrypted = _Fixture(self.root)
+        # Import at fixture setup, not module load: provider constants and
+        # environment safety tests are also used without a database.
+        from tests.native_pg_fixture import native_pool
+        self.encrypted = native_pool(self)
         self.key = os.urandom(32)
         self.fleet = agent_cloud.Fleet(self.encrypted,self.key)
         self.agent = Agent.create(self.fleet.slot("one"), "Personal")
@@ -347,7 +349,13 @@ class Accounts(unittest.TestCase):
             record = self.cli("store",kind,"--confirm",secret=(kind+" example",UNSAFE))
             self.cli("verify",record["id"],code=1)
         self.assertEqual(1,len(self.provider.calls))
-        self.clean(self.encrypted.personal.read_bytes())
+        with self.encrypted.connection() as pg:
+            self.assertEqual({"agent_snapshots", "agent_snapshot_blocks"},
+                {row[0] for row in pg.execute("SELECT tablename FROM pg_tables WHERE schemaname=current_schema()")})
+            for row in pg.execute("""SELECT slot,seal FROM agent_snapshots
+                                      UNION ALL SELECT slot,payload FROM agent_snapshot_blocks"""):
+                for value in row:
+                    self.clean(bytes(value))
         self.clean(self.agent.inspect())
         self.assertFalse(self.agent.recall("GitHub Build"))
         goal = self.agent.goal("Which package failed?",text="Linking failed.")
@@ -356,7 +364,10 @@ class Accounts(unittest.TestCase):
         self.assertEqual("completed",result["state"])
         self.assertTrue(model.called)
         self.clean(model.call_args_list)
-        team = Studio(self.encrypted.team,"auxpow",clock=lambda:NOW)
+        from tests.native_pg_fixture import native_workspace
+        from tests.native_signed_checks import stored_text
+        workspace = self.enterContext(native_workspace("demo",now=NOW))
+        team = Studio(workspace,"auxpow",clock=lambda:NOW)
         team.authorize(self.agent,kinds=["result"],expires=NOW+100)
         self.agent.connect(team)
         with self.assertRaises(accounts.Held):
@@ -365,10 +376,20 @@ class Accounts(unittest.TestCase):
             self.agent.share("memory",ref)
         self.agent.share("result",goal)
         self.assertEqual("shared",self.agent.sync()[0]["state"])
-        self.clean(self.encrypted.team.read_bytes())
+        def shared_data():
+            with workspace.org_database() as db:
+                data = stored_text(db).encode()
+            self.clean(data)
+            # Native row JSON renders BYTEA as hex. Check those representations
+            # too, preserving the original raw shared-storage exclusion check.
+            for value in (PAT, TOKEN, DEVICE, LOGIN, UNSAFE, USER_CODE, ref):
+                self.assertNotIn(value.encode().hex().encode(), data)
+            self.assertNotIn(self.key.hex().encode(),data)
+            return data
+        shared_data()
         path = self.root/"transfer"
         self.agent.export(path,include_outgoing=True)
-        for data in (path.read_bytes(),self.encrypted.team.read_bytes(),str(self.agent.inspect()).encode()):
+        for data in (path.read_bytes(),shared_data(),str(self.agent.inspect()).encode()):
             self.clean(data)
             self.assertNotIn(ref.encode(),data)
             self.assertNotIn(b"private_accounts",data)

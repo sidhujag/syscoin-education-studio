@@ -11,6 +11,10 @@ before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROM
 after(()=>browser?.close());
 
 const button=(page,name)=>page.getByRole("button",{name,exact:true});
+async function chooseMessageAction(row,name){
+  await row.locator(".message-more").click();
+  await row.getByRole("menuitem",{name,exact:true}).click();
+}
 const shot=async(p,name)=>{
   if(process.env.STUDIO_TEST_SHOTS)
     await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
@@ -142,6 +146,700 @@ test("No Apps setting leaves chat, media and network alone",async t=>{
   await dm();assert.ok(await p.isVisible("#attach"));
   assert.equal(await p.locator(".apps-nav,.apps-add,.apps-host").count(),0);
   assert.equal(assets.some(path=>path.includes("apps")),false);assert.deepEqual(requests,[]);
+});
+
+async function choosePhoto(p,apps,bad=false){
+  const launch=apps?"#send .apps-add":"#attach";
+  const picker=p.waitForEvent("filechooser");
+  await p.locator(launch).press("Enter");
+  if(apps)await p.locator(".apps-file").press("Enter");
+  const png=await p.evaluate(()=>document.createElement("canvas").toDataURL().split(",")[1]);
+  await (await picker).setFiles({name:"sample.png",mimeType:"image/png",
+    buffer:bad?Buffer.from("broken image"):Buffer.from(png,"base64")});
+  await p.waitForSelector(bad?"#remove-failed":"#attachments img[src]");
+}
+for(const apps of [false,true])for(const kind of ["rotate","remove","failure","partial"])
+test("Attachment keyboard · "+kind+" with Apps "+(apps?"on":"off"),async t=>{
+  const {p,dm,writes}=await mount(t,{apps,width:320,height:180});await dm();
+  const launch=apps?"#send .apps-add":"#attach";
+  const draft="Send after review";await p.fill("#draft",draft);
+  await choosePhoto(p,apps,kind==="failure");
+  if(kind==="rotate"){
+    await p.locator("#preview-access").press("Enter");await p.waitForSelector("#preview-details");
+    await p.setViewportSize({width:390,height:670});await p.waitForSelector("#preview-scope");
+    await p.keyboard.press("Escape");await p.locator("#preview-details").waitFor({state:"hidden"});
+  }else{
+    if(kind==="partial"){
+      await choosePhoto(p,apps);
+      await p.locator("#attachments img[src]").nth(1).waitFor();
+    }
+    await p.locator(kind==="failure"?"#remove-failed":".thumb .remove").first().focus();
+    await p.keyboard.down("Enter");
+    await p.waitForFunction(n=>document.querySelectorAll(".thumb").length===n&&document.querySelector("#failed-file").hidden,kind==="partial"?1:0);
+  }
+  await p.waitForSelector(launch+":focus");
+  if(kind!=="rotate"){
+    await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+    assert.equal(await p.isVisible(".apps-chooser"),false);
+  }
+  await p.keyboard.press("Tab");await p.waitForSelector("#draft:focus");
+  assert.equal(await p.inputValue("#draft"),draft);assert.deepEqual(writes,[]);
+});
+for(const prior of ["attach","draft"])
+test("Attachment keyboard · slow Apps load while focused on "+prior,async t=>{
+  const ready=Promise.withResolvers();t.after(()=>ready.resolve());
+  const {p,writes}=await mount(t,{width:320,height:480,styleGate:ready.promise});
+  await p.locator('#branches [data-member="eng"]').click();
+  await p.waitForSelector("#attach");await p.fill("#draft","Keep the caption");await p.focus("#"+prior);
+  assert.equal(await p.evaluate(()=>document.activeElement.id),prior);
+  ready.resolve();await p.waitForSelector("#send .apps-add");
+  await p.waitForSelector(prior==="attach"?"#send .apps-add:focus":"#draft:focus");
+  assert.equal(await p.inputValue("#draft"),"Keep the caption");assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,568])for(const target of ["launcher","menu","draft"])
+test("Attachment keyboard · failure after moving to "+target+" at "+width,async t=>{
+  const {p,dm,writes}=await mount(t,{width,height:240});await dm();
+  const launch=p.locator("#send .apps-add"),menu=p.locator(".apps-chooser");
+  await p.fill("#draft","Keep the caption");
+  // Transfer focus after staging, before the browser reports the decode failure.
+  await p.locator("#files").evaluate((input,target)=>{
+    input.addEventListener("change",()=>{
+      if(target==="draft")return;
+      const plus=input.form.querySelector(".apps-add");
+      plus.focus();
+      if(target==="menu")plus.click();
+    },{once:true});
+  },target);
+  await p.setInputFiles("#files",{name:"late.png",mimeType:"image/png",buffer:Buffer.from("invalid")});
+  await p.waitForSelector("#remove-failed");
+  if(width===568){
+    assert.ok(await launch.isVisible());
+    await p.setViewportSize({width:320,height:240});
+  }
+  await launch.waitFor({state:"hidden"});
+  if(target==="menu"){
+    assert.ok(await menu.isVisible());await p.keyboard.press("Escape");
+    await menu.waitFor({state:"hidden"});
+  }
+  await p.waitForSelector(target==="draft"?"#draft:focus":"#remove-failed:focus");
+  assert.ok(await p.locator("#draft").evaluate(el=>el.clientWidth>=44),"Room for a caption");
+  await p.locator("#remove-failed").press("Enter");await p.waitForSelector("#send .apps-add:focus");
+  assert.equal(await p.inputValue("#draft"),"Keep the caption");assert.deepEqual(writes,[]);
+});
+
+async function doubleComposerText(p){
+  await p.locator("#detail,#detail *").evaluateAll(els=>{
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    els.forEach((el,i)=>{el.style.fontSize=2*sizes[i]+"px";el.style.fontFamily="monospace";});
+  });
+}
+async function touchTarget(p,selector){
+  return p.locator(selector).evaluate(async el=>{
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    const b=el.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2;
+    const touch=(x,y)=>el.contains(document.elementFromPoint(x,y));
+    return b.width>=44&&b.height>=44&&Array.from({length:44},(_,i)=>i-21.5).every(d=>touch(x,y+d)&&touch(x+d,y));
+  });
+}
+
+for(const apps of [false,true])
+test("Attachment keyboard · doubled text and mixed photos with Apps "+(apps?"on":"off"),async t=>{
+  const {p,dm,writes}=await mount(t,{apps,width:320,height:670});await dm();
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  await p.fill("#draft","Check photo");
+  await choosePhoto(p,apps);await choosePhoto(p,apps,true);
+  await doubleComposerText(p);
+  for(const height of [670,541,240,180]){
+    await p.setViewportSize({width:320,height});await p.keyboard.insertText(".");
+    for(const selector of [".thumb .remove","#remove-failed","#post","#draft","#preview-access"])
+      assert.ok(await touchTarget(p,selector),selector+" at "+height);
+    assert.ok(await p.locator("#draft").evaluate(el=>el.clientWidth>=4*parseFloat(getComputedStyle(el).fontSize)),
+      "Keep at least four em for the caption at "+height);
+  }
+  await p.locator("#remove-failed").tap();await p.waitForSelector("#failed-file",{state:"hidden"});
+  assert.ok(await touchTarget(p,apps?"#send .apps-add":"#attach"));
+  assert.equal(await p.inputValue("#draft"),"Check photo....");assert.deepEqual(writes,[]);
+});
+
+for(const route of ["draft","quote","photo","preview"])
+test("Attachment keyboard · a quoted reply keeps the focused "+route+" reachable on resize",async t=>{
+  const {p,dm,writes}=await mount(t,{width:390,height:696});await dm();
+  await chooseMessageAction(p.locator('#messages [data-message="38"]'),"Quote in chat");
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  const photo=route==="photo"||route==="preview",caption=photo?"Check these photos.":"";
+  if(photo){await p.fill("#draft",caption);await choosePhoto(p,true);}
+  await p.setViewportSize({width:390,height:355});
+  const target={draft:"#draft",quote:"#quote button",photo:".thumb .remove",preview:"#preview-access"}[route];
+  if(route==="preview"){
+    await p.locator(target).tap();await p.waitForSelector("#preview-details");
+  }else await p.locator(target).focus();
+  await p.setViewportSize({width:320,height:180});
+  if(route==="preview")await p.keyboard.press("Escape");
+  await p.waitForSelector(target+":focus");assert.ok(await touchTarget(p,target));
+  assert.ok(await p.isVisible("#quote"));assert.equal(await p.inputValue("#draft"),caption);
+  assert.equal(await p.locator(".thumb img[src]").count(),Number(photo));assert.deepEqual(writes,[]);
+});
+
+for(const close of ["Escape","outside","panel","file picker"])
+test("Attachment keyboard · shrinking an open Apps chooser returns to a reachable launcher via "+close,async t=>{
+  const {p,dm,writes}=await mount(t,{width:320,height:240});await dm();
+  await p.fill("#draft","Keep this private.");await choosePhoto(p,true);
+  if(close==="Escape")await doubleComposerText(p);
+  const launch="#send .apps-add";
+  await p.locator(launch).tap();await p.waitForSelector(".apps-chooser[open]");
+  if(close==="panel"){
+    await p.locator(".apps-result").first().click();await p.waitForSelector(".apps-host .ap-form");
+  }
+  await p.setViewportSize({width:320,height:180});
+  if(close==="file picker"){
+    const file=p.waitForEvent("filechooser");
+    await p.locator(".apps-file").tap();await (await file).setFiles([]);
+  }else if(close==="outside")await p.touchscreen.tap(2,4);
+  else await p.keyboard.press("Escape");
+  await p.waitForSelector(launch+":focus");assert.ok(await touchTarget(p,launch));
+  await p.keyboard.press("Tab");await p.waitForSelector("#draft:focus");
+  assert.ok(await touchTarget(p,"#draft"));
+  assert.equal(await p.inputValue("#draft"),"Keep this private.");
+  assert.equal(await p.locator(".thumb img[src]").count(),1);assert.deepEqual(writes,[]);
+});
+
+for(const role of ["owner","participant"])for(const close of ["Escape","outside"])for(const status of [200,503])
+test("Apps chooser · return to "+role+" after shrinking via "+close+" with pending "+status,async t=>{
+  const {p,dm,writes,requests,app}=await mount(t,{role,width:320,height:240});
+  const owner=role==="owner";if(owner)await dm();
+  const target=(owner?"#send":".ph-main")+" .apps-add",launcher=p.locator(target);
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),menu=p.locator(".apps-chooser"),search=menu.getByRole("searchbox");
+  await draft.fill("Bring the revised field guide.");
+  if(owner)await choosePhoto(p,true);
+  const photo=owner&&await p.getAttribute("#attachments img","src");
+  const started=Promise.withResolvers(),release=Promise.withResolvers(),done=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="catalog"||data.query!=="Guide")return route.fallback();
+    started.resolve();await release.promise;
+    await route.fulfill({status,json:status===503?{error:"Unavailable."}:{items:[{...app,id:"old-guide"}],pins:[],next:null}});
+    done.resolve();
+  });
+  await launcher.tap();await menu.locator(".apps-result").first().waitFor();
+  await search.fill("Guide");await p.clock.fastForward(185);await started.promise;
+  await p.setViewportSize({width:320,height:180});
+  if(close==="outside")await p.touchscreen.tap(2,4);
+  else{
+    await p.keyboard.press("Escape");
+    // Some browsers consume the first Escape to clear a native search.
+    if(await menu.isVisible()){assert.equal(await search.inputValue(),"");await p.keyboard.press("Escape");}
+  }
+  await menu.waitFor({state:"hidden"});
+  assert.ok(await launcher.evaluate(el=>el===document.activeElement));
+  assert.ok(await touchTarget(p,target));assert.equal(await launcher.getAttribute("aria-expanded"),"false");
+  const selection=()=>draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection,el===document.activeElement]);
+  assert.equal(await draft.inputValue(),"Bring the revised field guide.");
+  await draft.focus();await draft.evaluate(el=>el.setSelectionRange(6,12,"backward"));
+  const chosen=await selection();assert.ok(chosen.at(-1));
+  release.resolve();await done.promise;
+  await p.clock.fastForward(300);await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  assert.deepEqual(await selection(),chosen);assert.equal(await menu.isVisible(),false);
+  await launcher.tap();await menu.locator(".apps-result").first().waitFor();
+  assert.equal(await search.inputValue(),"");assert.equal(await menu.locator('[data-app="old-guide"]').count(),0);
+  await p.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
+  if(owner)assert.equal(await p.getAttribute("#attachments img","src"),photo);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["tools","call","vote","share"].includes(r.action)));
+});
+const {readMiddle}=require("./support/draft_reader.cjs");
+for(const destination of ["direct message","channel","thread"])
+test("Owner draft reader · keep a passage in a "+destination+" through rotation and refresh",async t=>{
+  const {p,dm,writes}=await mount(t,{width:390,height:680});
+  await dm();
+  if(destination!=="direct message"){
+    if(!await p.isVisible('#chat-rail [data-thread="group:8"]'))await p.locator("#rail-toggle").click();
+    await p.locator('#chat-rail [data-thread="group:8"]').click();
+    const row=p.locator('#messages [data-message="38"]');
+    await row.waitFor();
+    if(destination==="thread"){
+      await chooseMessageAction(row,"Reply in thread");
+      await p.locator(".discussion-list .discussion-root").waitFor();
+    }
+  }
+  const draft=p.locator(destination==="thread"?"#discussion-draft":"#draft");
+  const text=Array.from({length:32},(_,i)=>`Day ${i+1}. Take the next left at the bridge.`).join("\n");
+  const settle=()=>p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await draft.click();await p.keyboard.insertText(text);await settle();
+  const check=await readMiddle(draft);
+  if(destination==="direct message")await p.locator("#emoji").click();
+  await p.setViewportSize({width:320,height:240});await settle();
+  if(destination==="direct message"){
+    await p.keyboard.press("Escape");await p.locator("#emoji-tray").waitFor({state:"hidden"});await settle();
+  }
+  await check();
+  const read=p.waitForResponse(r=>r.url().includes(destination==="direct message"?"op=messages":"op=conversation&"));
+  await p.clock.fastForward(6500);await read;await settle();await check();
+  assert.ok(await draft.evaluate(el=>document.activeElement===el&&el.selectionStart===el.value.length));
+  await p.keyboard.insertText("!");await settle();
+  assert.equal(await draft.inputValue(),text+"!");
+  assert.ok(await draft.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop<=1));
+  assert.deepEqual(writes,[]);
+});
+
+test("Owner draft reader · keep a passage only with its parked conversation",async t=>{
+  const {p,dm,writes}=await mount(t,{width:1180,height:760});await dm();
+  const draft=p.locator("#draft");
+  const text=Array.from({length:24},(_,i)=>`Day ${i+1}. Please check the morning notes.`).join("\n");
+  await draft.fill(text);
+  const check=await readMiddle(draft);
+  await p.locator('#chat-rail [data-thread="group:8"]').click();
+  await p.waitForFunction(()=>document.querySelector("#draft").placeholder.includes("Infrastructure"));
+  assert.equal(await draft.inputValue(),"");
+  await draft.fill(text.replaceAll("Day","May"));
+  await p.setViewportSize({width:320,height:240});
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.ok(await draft.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop<=1));
+  if(!await p.isVisible('#chat-rail [data-thread="dm:eng"]'))await p.locator("#rail-toggle").click();
+  await p.locator('#chat-rail [data-thread="dm:eng"]').click();
+  await p.waitForFunction(text=>document.querySelector("#draft").value===text,text);
+  await check();
+  assert.deepEqual(writes,[]);
+});
+
+for(const mode of ["near end","backward","middle","reading"])test("Apps chooser · keep a participant's place through rewrapping · "+mode,async t=>{
+  const {p,writes}=await mount(t,{role:"participant",width:390,height:680});
+  const draft=p.locator(".ph-main textarea");
+  const settle=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await draft.tap();
+  const text="Take the footpath to the east entrance.\n".repeat(28)+"Meet at noon.";
+  await p.keyboard.insertText(text);
+  await p.keyboard.press("ArrowLeft");
+  if(mode==="middle")for(let i=0;i<20;i++)await p.keyboard.press("ArrowUp");
+  if(mode==="backward"||mode==="middle")await p.keyboard.press("Shift+ArrowLeft");
+  await settle();
+  const place=()=>draft.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection,document.activeElement===e]);
+  const before=await place();assert.ok(before[3]);assert.ok(before[1]<text.length);
+  if(mode==="middle")assert.ok(before[0]>0&&before[0]<text.length-100);
+  if(mode==="reading"){await draft.evaluate(e=>e.scrollTop=0);await settle();}
+  await p.setViewportSize({width:320,height:180});await settle();
+  assert.deepEqual(await place(),before);assert.equal(await draft.inputValue(),text);
+  if(mode==="reading")assert.equal(await draft.evaluate(e=>e.scrollTop),0);
+  else if(mode==="middle"){
+    // Measure the active line with a native control independent of the scroll helper.
+    const visible=await draft.evaluate(e=>{
+      const copy=e.cloneNode(),s=getComputedStyle(e);
+      Object.assign(copy.style,{position:"fixed",visibility:"hidden",height:"1px",minHeight:"0",width:e.offsetWidth+"px"});
+      e.after(copy);
+      try{
+        copy.value=e.value.slice(0,e.selectionStart)+"M";
+        const y=copy.scrollHeight-parseFloat(s.paddingBottom)-parseFloat(s.lineHeight)/2;
+        return y>=e.scrollTop&&y<=e.scrollTop+e.clientHeight;
+      }finally{copy.remove();}
+    });
+    assert.ok(visible);
+  }else assert.ok(await draft.evaluate(e=>e.scrollHeight-e.clientHeight-e.scrollTop<=1));
+  assert.deepEqual(writes,[]);
+});
+
+for(const [width,height] of [[320,240],[568,205]])test("Apps chooser · retain participant caret and actions after rotation from "+width,async t=>{
+  const {p,writes,requests}=await mount(t,{role:"participant",width,height});
+  const draft=p.locator(".ph-main textarea");
+  await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+  await draft.tap();
+  const lines=Array.from({length:62},(_,i)=>(i+1)+". Review the entrance near the water.").join("\n");
+  const text=lines.slice(0,1130)+"\nEnd";
+  await p.keyboard.insertText(text.slice(0,94));await p.keyboard.insertText(text.slice(94));
+  assert.equal(await p.locator(".ph-main .ph-counter").innerText(),"66");
+  assert.ok(await draft.evaluate(e=>e.selectionStart===e.value.length&&e.scrollHeight-e.scrollTop-e.clientHeight<=parseFloat(getComputedStyle(e).lineHeight)));
+  await p.keyboard.press("Shift+ArrowLeft");
+  const selection=()=>draft.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection,document.activeElement===e]);
+  const before=await selection();
+  await p.setViewportSize({width:320,height:180});
+  for(const target of [".apps-add",'[aria-label="Mention an agent"]',"textarea",'[aria-label="Send message"]'])
+    assert.ok(await touchTarget(p,".ph-main .ph-box "+target),target);
+  assert.deepEqual(await selection(),before);assert.equal(await draft.inputValue(),text);
+  assert.ok(await draft.evaluate(e=>e.scrollHeight-e.clientHeight-e.scrollTop<=1));
+  await p.evaluate(()=>scrollTo(0,0));await p.waitForFunction(()=>scrollY===0);
+  await p.setViewportSize({width:350,height:210});
+  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  assert.equal(await p.evaluate(()=>scrollY),0);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["call","share","vote","tools"].includes(r.action)));
+});
+
+for(const method of ["typing","pasting"])
+test("Apps chooser · participant actions stay in reach during "+method,async t=>{
+  const {p,writes,requests}=await mount(t,{role:"participant",width:320,height:180});
+  const target=".ph-main .apps-add",draft=p.locator(".ph-main textarea");
+  await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+  assert.ok(await touchTarget(p,target));
+  await draft.tap();
+  const text="Could you send me the two latest photos of the footbridge this week?";
+  if(method==="typing")await p.keyboard.type(text,{delay:12});
+  else await p.keyboard.insertText(text);
+  assert.ok(await touchTarget(p,target));
+  assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.scrollHeight>el.clientHeight));
+  for(const control of ["textarea",'[aria-label="Mention an agent"]','[aria-label="Send message"]'])
+    assert.ok(await touchTarget(p,".ph-main .ph-box "+control),control);
+  await p.locator(target).tap();await p.locator(".apps-chooser").waitFor();
+  await p.keyboard.press("Escape");await p.waitForSelector(target+":focus");
+  assert.ok(await touchTarget(p,target));
+  assert.equal(await draft.inputValue(),text);assert.deepEqual(writes,[]);
+  assert.deepEqual(requests.filter(r=>["call","share","vote","tools"].includes(r.action)),[]);
+});
+
+test("Apps chooser · return from the open app to a participant in a shorter window",async t=>{
+  const {p,writes}=await mount(t,{role:"participant",width:320,height:240});
+  const target=".ph-main .apps-add",draft=p.locator(".ph-main textarea");
+  await draft.fill("Still working on this.");
+  await p.locator(target).tap();await p.locator(".apps-result").first().click();
+  await p.waitForSelector(".apps-host .ap-form");await p.setViewportSize({width:320,height:180});
+  await p.keyboard.press("Escape");await p.waitForSelector(target+":focus");
+  assert.ok(await touchTarget(p,target));
+  await p.keyboard.press("Tab");await p.keyboard.press("Tab");
+  assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),"Still working on this.");assert.deepEqual(writes,[]);
+});
+
+for(const route of ["menu","launcher","draft","panel"])
+test("Attachment keyboard · rotation into thread from "+route,async t=>{
+  const {p,dm,writes}=await mount(t,{width:1180,height:410});
+  await dm();await p.locator('#chat-rail [data-thread="group:8"]').click();
+  const row=p.locator('#messages [data-message="38"]');
+  await row.waitFor();await p.fill("#draft","Channel text");
+  await chooseMessageAction(row,"Reply in thread");
+  await p.waitForSelector(".discussion-list .discussion-root");await p.fill("#discussion-draft","Thread text");
+  const trigger=p.locator("#send .apps-add");
+  if(route==="launcher")await trigger.focus();
+  else if(route==="draft")await p.focus("#draft");
+  else{
+    await trigger.press("Enter");await p.waitForSelector(".apps-chooser");
+    if(route==="panel"){
+      await p.locator(".apps-result").first().click();await p.waitForSelector(".apps-host .ap-form");
+    }
+  }
+  await p.setViewportSize({width:320,height:240});await p.waitForSelector("#send",{state:"hidden"});
+  if(route==="panel"||route==="menu"){
+    await p.keyboard.press("Escape");await p.waitForSelector(route==="panel"?".apps-host":".apps-chooser",{state:"hidden"});
+  }
+  await p.waitForSelector(".discussion-list:focus");
+  assert.equal(await p.inputValue("#discussion-draft"),"Thread text");
+  assert.equal(await p.inputValue("#draft"),"Channel text");assert.deepEqual(writes,[]);
+});
+
+for(const doubled of [false,true])
+test("Apps chooser · the selected result stays usable after rotation"+(doubled?" at twice the text size":""),async t=>{
+  const {p,dm,state,app,writes,requests}=await mount(t,{width:385,height:571});await dm();
+  const items=Array.from({length:9},(_,i)=>({...app,id:"row"+i,name:"Build status "+i}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  await p.locator("#send .apps-add").tap();await p.locator(".apps-result").first().waitFor();
+  if(doubled)await p.locator(".apps-chooser,.apps-chooser *").evaluateAll(els=>{
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    els.forEach((el,i)=>{el.style.fontSize=2*sizes[i]+"px";el.style.fontFamily="monospace";});
+  });
+  await p.keyboard.press("Tab");await p.waitForSelector(".apps-chooser input:focus");await p.keyboard.press("ArrowDown");
+  await p.keyboard.press("Tab");await p.keyboard.press("Tab");
+  const selector='.apps-result[data-app="row2"]:focus';
+  await p.waitForSelector(selector);await p.setViewportSize({width:320,height:180});
+  assert.ok(await touchTarget(p,selector));
+  const row=p.locator(selector);
+  await p.waitForFunction(async s=>(await import("/ui.js")).elementPlacement(document.querySelector(s))?.full,selector);
+  const {x,y,width,height}=await row.boundingBox();
+  await p.touchscreen.tap(x+width/2,y+height/2);await p.waitForSelector(".apps-host .ap-form");
+  assert.equal(requests.find(d=>d.action==="tools").app,"row2");assert.deepEqual(writes,[]);
+});
+
+const visibleResults=menu=>menu.evaluate(e=>[...e.querySelectorAll(".apps-result")].filter(row=>{
+  const b=row.getBoundingClientRect();return row.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+}).map(row=>row.dataset.app));
+
+for(const [height,away,key] of [[571,false,"Enter"],[270,true,"Tab"],[571,true,"Enter"],[571,true,"Space"]])
+test("Apps chooser · rotate after scrolling "+(away?"away to read":"over the selected row")+" then "+key,async t=>{
+  const {p,dm,state,app,writes,requests}=await mount(t,{width:385,height});await dm();
+  const items=Array.from({length:10},(_,i)=>({...app,id:"task"+i,name:"Review "+i,provider:"Team"}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  await p.locator("#send .apps-add").tap();await p.locator(".apps-result").first().waitFor();
+  await p.locator(".apps-chooser input").press("ArrowDown");await p.keyboard.press("Tab");await p.keyboard.press("Tab");
+  const selected='.apps-result[data-app="task2"]:focus',menu=p.locator(".apps-chooser");
+  await p.waitForSelector(selected);
+  await p.waitForFunction(async s=>(await import("/ui.js")).elementPlacement(document.querySelector(s))?.full,selected);
+  await p.waitForTimeout(330);
+  const r=await p.locator(selected).boundingBox();
+  const offset=()=>menu.evaluate(e=>e.scrollTop+e.querySelector(".apps-found").scrollTop);
+  const before=await offset();await p.mouse.move(r.x+25,r.y+r.height/2);await p.mouse.wheel(0,away?900:4);
+  await p.waitForFunction(y=>{const m=document.querySelector(".apps-chooser");return m.scrollTop+m.querySelector(".apps-found").scrollTop>y;},before);
+  await p.waitForTimeout(200);
+  const hit=()=>p.locator(selected).evaluate(e=>{const b=e.getBoundingClientRect();return e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));});
+  assert.equal(await hit(),!away);
+  const reading=await visibleResults(menu);
+  await p.setViewportSize({width:320,height:180});await p.waitForTimeout(220);
+  assert.equal(await hit(),!away);
+  assert.ok((await visibleResults(menu)).some(id=>reading.includes(id)));
+  if(key==="Tab"){
+    await p.keyboard.press("Tab");
+    await p.waitForSelector('.apps-result[data-app="task3"]:focus');
+  }else if(away){
+    await p.keyboard.down(key);await p.keyboard.down(key);await p.keyboard.up(key);
+    assert.ok(await hit());assert.ok(!requests.some(d=>d.action==="tools"));
+  }
+  await p.waitForFunction(async()=>{const e=document.activeElement;return e.matches(".apps-result")&&(await import("/ui.js")).elementPlacement(e)?.full;});
+  await p.keyboard.press(key==="Tab"?"Enter":key);await p.waitForSelector(".apps-host .ap-form");
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),[key==="Tab"?"task3":"task2"]);
+  assert.deepEqual(writes,[]);
+});
+
+for(const [index,large] of [[6,true],[14,false]])
+test("Apps chooser · reading an earlier result survives a return to the same narrow layout"+(large?" at double size":""),async t=>{
+  const small={width:320,height:180};
+  const {p,dm,state,app,requests,writes}=await mount(t,small);await dm();
+  const items=Array.from({length:31},(_,i)=>({...app,id:"line"+String(i+1).padStart(2,"0"),name:"Log "+(i+1),provider:"Yard "+(i+1)}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  const menu=p.locator(".apps-chooser"),draft=p.locator("#draft");
+  await draft.fill("Wait for my review.");await choosePhoto(p,true);
+  const image=await p.getAttribute("#attachments img","src");
+  await p.locator("#send .apps-add").tap();await menu.locator(".apps-result").last().waitFor();
+  if(large)await p.locator(".apps-chooser,.apps-chooser *").evaluateAll(els=>{
+    const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    els.forEach((e,i)=>{e.style.fontSize=sizes[i]*2+"px";e.style.fontFamily="monospace";});
+  });
+  await menu.locator("input").press("ArrowDown");
+  for(let i=0;i<index;i++)await p.keyboard.press("Tab");
+  const selected=menu.locator(".apps-result:focus"),key=items[index].id;
+  await p.waitForTimeout(320);
+  assert.equal(await selected.getAttribute("data-app"),key);
+  const b=await selected.boundingBox();await p.mouse.move(b.x+40,b.y+b.height/2);
+  for(let i=0;i<3;i++){await p.mouse.wheel(0,-155);await p.waitForTimeout(120);}
+  const reading=await visibleResults(menu);
+  assert.ok(reading.length&&!reading.includes(key));
+  for(const size of [{width:1210,height:810},small]){
+    await p.setViewportSize(size);await p.waitForTimeout(250);
+    const rows=await visibleResults(menu);
+    assert.ok(rows.some(id=>reading.includes(id))&&!rows.includes(key));
+    assert.equal(await selected.getAttribute("data-app"),key);
+  }
+  await p.keyboard.down("Enter");await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  assert.ok((await visibleResults(menu)).includes(key));assert.ok(!requests.some(d=>d.action==="tools"));
+  await p.keyboard.press("Enter");await p.waitForSelector(".apps-host .ap-form");
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),[key]);
+  assert.equal(await draft.inputValue(),"Wait for my review.");assert.equal(await p.getAttribute("#attachments img","src"),image);
+  assert.deepEqual(writes,[]);
+});
+
+for(const [height,to,away] of [[180,180,true],[650,180,true],[180,650,true],[560,180,false]])
+test("Apps chooser · catalog refresh keeps "+(away?"the reading position":"the selection")+" at "+height+"→"+to,async t=>{
+  const {p,dm,channel,app,state,requests,writes}=await mount(t,{width:height===180?320:390,height});await dm();
+  const items=Array.from({length:31},(_,i)=>({...app,id:"item"+i,name:"Report "+i,provider:"Studio"}));
+  const gate=Promise.withResolvers();t.after(()=>gate.resolve());
+  let refresh=false;
+  state.hook=async d=>{
+    if(d.action!=="catalog")return null;
+    if(refresh&&away)await gate.promise;
+    return {items,pins:[],next:null};
+  };
+  const menu=p.locator(".apps-chooser"),draft=p.locator("#draft");
+  await draft.fill("Check this first.");await p.locator("#send .apps-add").tap();
+  await p.locator(".apps-result").first().waitFor();await menu.locator("input").press("ArrowDown");
+  const index=away?4:1,key=items[index].id;
+  for(let i=0;i<index;i++)await p.keyboard.press("Tab");
+  await p.waitForTimeout(300);
+  assert.ok((await visibleResults(menu)).includes(key));
+  if(away){
+    const b=await menu.locator(".apps-result:focus").boundingBox();
+    await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,470);
+    await p.waitForFunction(()=>{const m=document.querySelector(".apps-chooser");return m.scrollTop+m.querySelector(".apps-found").scrollTop>360;});
+    await p.waitForTimeout(180);
+  }
+  const seen=await visibleResults(menu);assert.equal(seen.includes(key),!away);
+  if(to!==height)items.unshift(...items.splice(-5));
+  refresh=true;channel.app_revision++;await p.clock.fastForward(6500);
+  if(away){
+    await menu.locator(".apps-found>small:focus").waitFor();
+    assert.equal(await menu.locator(".apps-result").count(),0);await p.keyboard.press("Enter");
+  }
+  await p.setViewportSize({width:to===180?320:390,height:to});gate.resolve();
+  await menu.locator('.apps-result[data-app="'+key+'"]:focus').waitFor();
+  await p.waitForTimeout(250);
+  assert.ok((await visibleResults(menu)).some(id=>away?seen.includes(id):id===key));
+  if(away){
+    channel.app_revision++;await p.clock.fastForward(6500);await p.waitForTimeout(200);
+    const current=await visibleResults(menu);
+    assert.ok(current.some(id=>seen.includes(id)));assert.ok(!current.includes(key));
+    await p.keyboard.press("Enter");assert.ok((await visibleResults(menu)).includes(key));
+  }
+  assert.ok(!requests.some(d=>d.action==="tools"));await p.keyboard.press("Enter");
+  await p.waitForSelector(".apps-host .ap-form");
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),[key]);
+  assert.equal(await draft.inputValue(),"Check this first.");assert.deepEqual(writes,[]);
+});
+
+for(const [role,browse,top] of [
+  ["owner",false],["participant",false],["owner",true],["owner",false,true],["participant",false,true]
+])
+test("Apps chooser · "+(top?"top":"bottom")+" edge of "+(browse?"Browse apps":"the first result")+" for "+role,async t=>{
+  const {p,dm,state,app,requests,writes}=await mount(t,{role,width:320,height:240});
+  if(role==="owner")await dm();
+  const items=Array.from({length:19},(_,i)=>({...app,id:"tool-"+i,name:"Reports "+i,provider:"Studio"}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");
+  await draft.fill("Check the forecast first.");
+  await p.locator((role==="owner"?"#send":".ph-main")+" .apps-add").tap();
+  const first=p.locator(".apps-result").first();
+  await first.waitFor();
+  const target=browse?p.locator(".apps-browse"):first;
+  if(browse){
+    await target.focus();
+    await p.setViewportSize({width:568,height:200});
+  }
+  if(top){
+    const search=p.locator(".apps-chooser input[type=search]");
+    const r=await search.boundingBox();
+    await p.touchscreen.tap(r.x+r.width/2,r.y+r.height-.25);
+    assert.ok(await search.evaluate(e=>e===document.activeElement));
+    assert.ok(!requests.some(r=>r.action==="tools"));
+    await p.keyboard.press("ArrowDown");
+  }
+  const {x,y}=await target.evaluate(async(el,top)=>{
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+    const r=el.getBoundingClientRect();
+    return {x:r.left+r.width/2,y:top?r.top+.125:r.top+Math.floor(r.height)-.5};
+  },top);
+  await p.touchscreen.tap(x,y);
+  if(browse){
+    await p.locator(".apps-host .ap-row").first().waitFor();
+    assert.equal(await p.locator(".apps-host .ap-heading").innerText(),"Find & apps");
+  }else await p.locator(".apps-host .ap-form").waitFor();
+  assert.deepEqual(requests.filter(r=>r.action==="tools").map(r=>r.app),browse?[]:[items[0].id]);
+  assert.deepEqual(writes,[]);
+  assert.equal(await draft.inputValue(),"Check the forecast first.");
+});
+
+for(const height of [180,240])test("Apps chooser · open a participant catalog at the top at "+height,async t=>{
+  const {p,state,app,writes}=await mount(t,{role:"participant",width:320,height});
+  const items=Array.from({length:10},(_,i)=>({...app,id:"entry-"+i,name:"App "+(i+1)}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  const menu=p.locator(".apps-chooser"),draft=p.locator(".ph-main textarea");
+  await draft.fill("Save this draft.");
+  for(let i=0;i<2;i++){
+    await p.locator(".ph-main .apps-add").tap();
+    await menu.locator(".apps-result").first().waitFor();
+    await p.clock.runFor(100);
+    const top=await menu.evaluate(async el=>{
+      const {elementPlacement}=await import("/ui.js");
+      return {focus:document.activeElement.className||document.activeElement.tagName,
+        search:elementPlacement(el.querySelector("input"))?.full,
+        result:elementPlacement(el.querySelector(".apps-result"))?.full};
+    });
+    assert.deepEqual(top,{focus:"apps-chooser",search:true,result:true});
+    await p.keyboard.press("Tab");await menu.locator("input:focus").waitFor();
+    await menu.locator(".apps-shared").focus();
+    await p.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
+    assert.equal(await draft.inputValue(),"Save this draft.");
+  }
+  assert.deepEqual(writes,[]);
+});
+
+for(const role of ["owner","participant"])for(const retry of [true,false])
+test("Apps chooser · Search while results change for "+role+(retry?" after a failed refresh":""),async t=>{
+  const {p,dm,app,state,requests,channel,writes}=await mount(t,{role,width:320,height:180});
+  const owner=role==="owner";if(owner)await dm();
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),menu=p.locator(".apps-chooser");
+  const search=menu.getByRole("searchbox"),rows=menu.locator(".apps-result");
+  await draft.fill("Keep this for review.");
+  if(owner)await choosePhoto(p,true);
+  const image=owner&&await p.getAttribute("#attachments img","src");
+  const items=Array.from({length:24},(_,i)=>({...app,id:"note"+i,name:"Notes "+(i+1)}));
+  state.hook=d=>d.action==="catalog"?{items:items.filter(a=>a.name.startsWith(d.query||"")),pins:[],next:null}:null;
+  await p.locator((owner?"#send":".ph-main")+" .apps-add").tap();await rows.last().waitFor();
+  const samples=[];
+  const check=async value=>{
+    const point=await search.evaluate(async el=>{
+      const {elementPlacement}=await import("/ui.js");
+      const r=el.getBoundingClientRect(),hit=el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      return {full:elementPlacement(el)?.full,hit,active:el===document.activeElement,value:el.value};
+    });
+    assert.equal(point.value,value);assert.ok(point.active);samples.push(point);
+  };
+  if(retry){
+    await search.press("ArrowDown");for(let i=0;i<4;i++)await p.keyboard.press("Tab");
+    const row=rows.nth(4);assert.ok(await row.evaluate(e=>e===document.activeElement));
+    const b=await row.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,470);
+    await p.waitForFunction(()=>document.querySelector(".apps-chooser").scrollTop>400);
+    const gate=Promise.withResolvers();t.after(()=>gate.resolve());
+    let failOnce=true;
+    await p.route("**/api/studio?op=apps",async route=>{
+      if(!failOnce||route.request().postDataJSON().action!=="catalog")return route.fallback();
+      failOnce=false;
+      await gate.promise;await route.fulfill({status:503,json:{error:"Unavailable."}});
+    });
+    channel.app_revision++;await p.clock.fastForward(6500);
+    await menu.locator(".apps-found>small:focus").waitFor();
+    gate.resolve();await menu.getByRole("button",{name:/Try again/}).waitFor();await check("");
+  }else{
+    await search.focus();
+  }
+  const start=requests.length;
+  for(const [text,query] of [["Notes","Notes"],[" 1","Notes 1"]]){
+    await p.keyboard.type(text);await check(query);await p.clock.fastForward(160);
+    await menu.locator('[data-app="note10"]').waitFor();
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    await check(query);
+  }
+  assert.ok(samples.every(p=>p.full&&p.hit),JSON.stringify(samples));
+  assert.deepEqual(requests.slice(start).filter(d=>d.action==="catalog").map(d=>d.query),["Notes","Notes 1"]);
+  await p.keyboard.press("ArrowDown");
+  await menu.locator('[data-app="note0"]:focus').waitFor();
+  await p.keyboard.press("Enter");await p.locator(".ap-form").waitFor();
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),["note0"]);
+  assert.equal(await draft.inputValue(),"Keep this for review.");
+  if(owner)assert.equal(await p.getAttribute("#attachments img","src"),image);
+  assert.deepEqual(writes,[]);
+});
+
+test("Apps chooser · ArrowDown from search leaves the first result in view",async t=>{
+  const {p,dm,state,app,writes,requests}=await mount(t,{width:390,height:650});await dm();
+  const items=Array.from({length:12},(_,i)=>({...app,id:"entry"+i,name:"Report "+i,provider:"Team"}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  await p.locator("#send .apps-add").tap();await p.locator(".apps-result").first().waitFor();
+  await p.locator(".apps-chooser input").press("ArrowDown");
+  const first=p.locator('.apps-result[data-app="entry0"]:focus');await first.waitFor();
+  // Wait out the browser's native key scroll, which starts after focus moves.
+  await p.waitForTimeout(450);
+  assert.ok(await first.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  await p.keyboard.press("Enter");await p.waitForSelector(".apps-host .ap-form");
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),["entry0"]);
+  assert.deepEqual(writes,[]);
+});
+
+for(const [index,refresh,end] of [[1,false,false],[2,true,false],[2,false,true],[2,true,true]])
+test("Apps chooser · scrolling to "+(end?"footer":"search")+" before rotation"+(refresh?" and refresh":""),async t=>{
+  const {p,dm,state,app,channel,writes,requests}=await mount(t,{width:393,height:270});await dm();
+  const items=Array.from({length:10},(_,i)=>({...app,id:"list"+i,name:"Review "+i,provider:"Team "+i}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  await p.fill("#draft","Keep this draft.");await p.locator("#send .apps-add").tap();
+  const menu=p.locator(".apps-chooser"),search=menu.locator("input");
+  await menu.locator(".apps-result").first().waitFor();
+  await menu.locator(".apps-result strong,.apps-result small").evaluateAll(els=>{
+    for(const e of els)e.style.font=(e.tagName==="STRONG"?"30":"24")+"px/1.3 monospace";
+  });
+  await search.press("ArrowDown");
+  for(let i=0;i<index;i++)await p.keyboard.press("Tab");
+  const row=menu.locator('.apps-result[data-app="list'+index+'"]:focus');
+  await row.waitFor();await p.waitForTimeout(400);assert.ok(await menu.evaluate(e=>e.scrollTop>0));
+  const b=await menu.boundingBox();await p.mouse.move(b.x+30,b.y+b.height/2);await p.mouse.wheel(0,end?1600:-1600);
+  const atEdge=end=>{
+    const m=document.querySelector(".apps-chooser");
+    return end?m.scrollHeight-m.clientHeight-m.scrollTop<1:m.scrollTop<=0;
+  };
+  await p.waitForFunction(atEdge,end);
+  await p.waitForTimeout(140);assert.ok(!(await visibleResults(menu)).includes(items[index].id));
+  if(refresh){channel.app_revision++;await p.clock.fastForward(6500);}
+  await p.setViewportSize({width:320,height:180});await p.waitForTimeout(300);await row.waitFor();
+  assert.ok(await p.evaluate(atEdge,end));
+  const controls=menu.locator(end?".apps-browse,.apps-shared":".apps-file,input");
+  assert.equal(await controls.count(),2);
+  assert.ok(await controls.evaluateAll(els=>els.every(e=>{
+    const r=e.getBoundingClientRect();
+    return Array.from({length:44},(_,i)=>e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2-21.5+i))).every(Boolean);
+  })));
+  await p.keyboard.press("Tab");await menu.locator('.apps-result[data-app="list'+(index+1)+'"]:focus').waitFor();
+  await p.keyboard.press("Enter");await p.waitForSelector(".apps-host .ap-form");
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),[items[index+1].id]);
+  assert.deepEqual(writes,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
 });
 
 // Test real JSON on both sides of the browser boundary. Parsing either body
@@ -460,6 +1158,92 @@ for(const width of [390,1320])test("A suffix belongs in the visible pin before o
   assert.ok(await fits(p));
 });
 
+for(const role of ["owner","participant"])for(const mode of ["partial","warming","move focus"])
+test("Apps chooser · Search again keeps the query reachable for "+role+" after "+mode,async t=>{
+  const {p,dm,writes,requests,app,state}=await mount(t,{role,width:320,height:180});
+  const owner=role==="owner";if(owner)await dm();
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),menu=p.locator(".apps-chooser");
+  await draft.fill("Keep these notes.");if(owner)await choosePhoto(p,true);
+  const photo=owner&&await p.getAttribute("#attachments img","src");
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  let attempts=0;
+  state.hook=async data=>{
+    if(data.action!=="catalog"||!data.query)return;
+    const items=[{...app,id:"notebook",name:"Notebook"}],page={items,pins:[],next:null};
+    if(!attempts++)return mode==="warming"?{...page,items:[],warming:true}:{...page,partial:true};
+    started.resolve();await release.promise;return page;
+  };
+  await p.locator((owner?"#send":".ph-main")+" .apps-add").tap();
+  const search=menu.getByRole("searchbox"),again=button(p,"Search again");
+  await menu.locator(".apps-result").first().waitFor();await search.fill("Notebook");await p.clock.fastForward(185);
+  await again.waitFor();await p.keyboard.press("ArrowDown");
+  if(mode!=="warming")await p.keyboard.press("Tab");
+  assert.ok(await again.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");await started.promise;
+  const visible=async()=>{
+    assert.ok(await search.evaluate(el=>el===document.activeElement));assert.equal(await search.inputValue(),"Notebook");
+    assert.ok(await touchTarget(p,".apps-chooser input"));
+  };
+  await visible();
+  if(mode==="move focus")await p.keyboard.press("Tab");
+  release.resolve();await menu.locator('[data-app="notebook"]').waitFor();await p.waitForTimeout(380);
+  if(mode==="move focus")assert.ok(await menu.locator(".apps-browse").evaluate(el=>el===document.activeElement));
+  else{
+    await visible();await p.keyboard.press("ArrowDown");await p.keyboard.press("Enter");
+    await p.locator(".apps-host .ap-form").waitFor();
+  }
+  assert.deepEqual(requests.filter(r=>r.action==="catalog"&&r.query).map(r=>r.query),["Notebook","Notebook"]);
+  assert.deepEqual(requests.filter(r=>r.action==="tools").map(r=>r.app),mode==="move focus"?[]:["notebook"]);
+  assert.equal(await draft.inputValue(),"Keep these notes.");if(owner)assert.equal(await p.getAttribute("#attachments img","src"),photo);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["call","share","vote"].includes(r.action)));
+});
+
+for(const role of ["owner","participant"])
+test("Apps chooser · retry a typed search after 503 for "+role,async t=>{
+  const {p,dm,writes,requests,app}=await mount(t,{role,width:320,height:180});
+  const owner=role==="owner";if(owner)await dm();
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),menu=p.locator(".apps-chooser");
+  await draft.fill("Keep this draft.");if(owner)await choosePhoto(p,true);
+  const photo=owner&&await p.getAttribute("#attachments img","src");
+  await p.locator((owner?"#send":".ph-main")+" .apps-add").tap();
+  await menu.locator(".apps-result").first().waitFor();
+  const search=menu.getByRole("searchbox"),query="  Field guide  ",queries=[];
+  const release=Promise.withResolvers();t.after(()=>release.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="catalog")return route.fallback();
+    queries.push(data.query);
+    if(queries.length===1)return route.fulfill({status:503,json:{error:"Unavailable."}});
+    await release.promise;
+    const guide={...app,id:"guide",name:"Field guide"};
+    await route.fulfill({json:{items:[data.query===query.trim()?guide:app],pins:[],next:null}});
+  });
+  await search.fill(query);await p.clock.fastForward(185);
+  const retry=menu.getByRole("button",{name:/Try again/});
+  await retry.waitFor();await p.keyboard.press("ArrowDown");
+  assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  const prior=await retry.elementHandle();
+  await shot(p,"chooser-failed-"+role);
+  if(owner)await p.keyboard.press("Enter");else await retry.tap();
+  await menu.getByText("Looking for apps…").waitFor();
+  await shot(p,"chooser-retrying-"+role);
+  assert.equal(await search.inputValue(),query);
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.ok(await touchTarget(p,".apps-chooser input"));
+  if(!owner)await p.keyboard.press("Tab");
+  await prior.evaluate(el=>el.click()); // A second activation of the retired retry must be inert.
+  release.resolve();await menu.locator('[data-app="guide"]').waitFor();
+  assert.ok(await (owner?search:menu.locator(".apps-browse")).evaluate(el=>el===document.activeElement));
+  assert.equal(await search.inputValue(),query);
+  await shot(p,"chooser-recovered-"+role);
+  await search.press("ArrowDown");await p.keyboard.press("Enter");await p.locator(".ap-form").waitFor();
+  assert.deepEqual(queries,[query.trim(),query.trim()]);
+  assert.deepEqual(requests.filter(r=>r.action==="tools").map(r=>r.app),["guide"]);
+  assert.equal(await draft.inputValue(),"Keep this draft.");if(owner)assert.equal(await p.getAttribute("#attachments img","src"),photo);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["call","share","vote"].includes(r.action)));
+});
+
 test("A cold picker keeps the query for a deliberate second search",async t=>{
   const {p,dm,state,requests}=await mount(t,{width:320,height:568});
   let cold=true;
@@ -487,7 +1271,7 @@ for(const width of [320,390,880,1320]){
   test("Composer, quote, attachment and reading position survive private work at "+width,async t=>{
     const {p,dm,run,writes,requests}=await mount(t,{width});await dm();
     const draft=p.locator("#draft");
-    await p.locator('#messages [data-message="38"] .reply-action').click();
+    await chooseMessageAction(p.locator('#messages [data-message="38"]'),"Quote in chat");
     await p.locator("#send .apps-add").click();
     const choose=p.waitForEvent("filechooser");
     await p.locator(".apps-file").click();
@@ -745,7 +1529,7 @@ test("Owner thread has a separate Apps destination and returns to the original t
   const {p,dm,pick,run,requests,writes}=await mount(t);
   await dm();await p.locator('#chat-rail [data-thread="group:8"]').click();
   const row=p.locator('#messages [data-message="38"]');
-  await row.locator(".thread-open").click();
+  await chooseMessageAction(row,"Reply in thread");
   await p.locator(".discussion-list .discussion-root").waitFor();
   await p.locator("#discussion-draft").fill("Keep this thread draft");
   await pick(".discussion-compose");
@@ -760,7 +1544,7 @@ test("Owner thread has a separate Apps destination and returns to the original t
 test("A docked panel yields to newer typing, Escape leaves the quote and caret alone",async t=>{
   const {p,dm,pick,writes,state}=await mount(t);
   await dm();
-  await p.locator('#messages [data-message="38"] .reply-action').click();
+  await chooseMessageAction(p.locator('#messages [data-message="38"]'),"Quote in chat");
   const draft=p.locator("#draft");await draft.fill("Do deploy.");
   await pick();await draft.focus();await draft.evaluate(el=>el.setSelectionRange(2,2));
   await p.keyboard.press("Escape");await p.keyboard.type(" not");
@@ -846,14 +1630,14 @@ test("A current, archived and threaded room all count the owner and keep meaning
   channel.status={archived:true,stale:true};
   await p.locator('#chat-rail [data-thread="group:8"]').click();
   const row=p.locator('#messages [data-message="39"]');
-  await row.locator(".thread-open").waitFor();
+  await row.locator(".message-more").waitFor();
   assert.match(await p.innerText("#sector"),/^3 members · Stale · Archived$/);
   assert.equal(await row.locator(".message-head small").innerText(),"Human");
   assert.doesNotMatch(await row.innerText(),/Human participant:/);
   assert.match(await p.innerText('#messages [data-message="38"]'),/Deployment plan/);
   assert.match(await p.innerText('#messages [data-message="37"]'),/Human participant: Sam/);
   await shot(p,"owner-room");
-  await row.locator(".thread-open").click();
+  await chooseMessageAction(row,"Reply in thread");
   const root=p.locator(".discussion-list .discussion-root");
   assert.equal(await root.locator(".message-head small").innerText(),"Human");
   assert.doesNotMatch(await root.innerText(),/Human participant:/);
@@ -1437,7 +2221,8 @@ for(const mode of ["inline resize","inline reader after resize","full resize","f
 for(const [role,width,to,mode] of [
   ["owner",320,568,"wheel"],["owner",1320,320,"wheel return"],["owner",1320,320,"stationary"],
   ["owner",320,568,"stationary"],["participant",320,568,"wheel"],["participant",1320,320,"wheel return"],
-  ["participant",1320,320,"stationary"],["owner",320,568,"newer"],["owner",1320,320,"refocus"]
+  ["participant",1320,320,"stationary"],["owner",320,568,"newer"],["owner",1320,320,"refocus"],
+  ["participant",320,568,"shared"],["owner",320,568,"shared away"],["owner",320,568,"shared return"]
 ])test("Chooser pending reader rotation · "+role+" "+width+"→"+to+" "+mode,async t=>{
   const {p,dm,state,app,requests,writes,channel}=await mount(t,{role,width,height:240});if(role==="owner")await dm();
   const items=[app,...Array.from({length:7},(_,i)=>({...app,id:"rotation-fixture-"+i,name:"App "+(i+1)}))];let gate;
@@ -1478,8 +2263,13 @@ for(const [role,width,to,mode] of [
     await wheel(0);const reader=await measure();assert.equal(reader.menuY,0);
     assert.ok(reader.wheels.length>=(mode==="wheel return"?2:1)&&reader.wheels.every(Boolean));
   }
-  if(mode==="newer"||mode==="refocus"){
+  if(mode==="newer"||mode==="refocus"||mode.startsWith("shared")){
     await p.keyboard.press("Tab");assert.match((await measure()).focus,/apps-browse/);
+    if(mode.startsWith("shared")){
+      await p.keyboard.press("Tab");assert.match((await measure()).focus,/apps-shared/);
+      if(mode!=="shared")await wheel(0);
+      if(mode==="shared return")await wheel(parked.menuMax);
+    }
     if(mode==="refocus"){await list.locator("small").click();assert.equal((await measure()).focus,"SMALL");}
   }
   const chosen=await measure();
@@ -1507,7 +2297,17 @@ for(const [role,width,to,mode] of [
     assert.equal(after.name,"Renamed exact app");assert.ok(after.full&&after.hit&&after.rect[0]>=after.menu[0]&&after.rect[1]<=after.menu[1],JSON.stringify(after));
   }else{
     assert.deepEqual(after.reveals,[]);
-    if(mode==="newer")assert.match(after.focus,/apps-browse/);else assert.equal(after.focus,"INPUT");
+    if(mode==="refocus")assert.equal(after.focus,"INPUT");
+    else{
+      assert.equal(after.focus,mode==="newer"?"apps-browse":"apps-shared");
+      if(mode==="shared away"){
+        assert.equal(after.menuY,0);assert.equal(after.hit,false);
+        await p.keyboard.press("Enter");await p.clock.runFor(100);
+        const shown=await measure();
+        assert.ok(shown.full&&shown.hit&&shown.focus===after.focus);
+        assert.ok(await chooser.isVisible());assert.deepEqual(writes,[]);
+      }else assert.ok(after.full&&after.hit,JSON.stringify(after));
+    }
   }
 });
 

@@ -4,7 +4,7 @@ import os
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_inference as ai, agent_local, agent_managed as managed, agent_shared, org_expenses
+from studio import agent_inference as ai, agent_local, agent_managed as managed, agent_shared, client_expenses
 from studio.agent import Agent
 from tests import test_agent_model_pool as fixture
 
@@ -196,7 +196,7 @@ class Sessions(TestCase):
         self.assertEqual(managed.status(self.agent, "sample")["session"], record["id"])
         self.assertEqual(self.window(), (1, 30000, 0))
         with self.agent.store() as db:
-            costs = org_expenses.summary(db, org_expenses.objective_id(PURPOSE))
+            costs = client_expenses.summary(db, client_expenses.objective_id(PURPOSE))
             self.assertEqual((costs["attempts"], costs["reported_micros"]), (1,30000))
             self.f.clean(db.serialize())
         self.assertEqual(len(self.wire), 4)

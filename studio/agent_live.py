@@ -58,6 +58,12 @@ def revoke_captures(db,agent):
         ticket TEXT PRIMARY KEY,binding TEXT NOT NULL)""")
     db.execute("""INSERT OR IGNORE INTO agent_live_revoked SELECT ticket,binding
         FROM agent_live_calls WHERE seat=? AND state IN ('ready','unknown','open')""",(seat,))
+    # Settlement precedes the final observer check. Fence only the original
+    # still-attached session in this window, never previously closed history.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_direct_observers'").fetchone():
+        db.execute("""INSERT OR IGNORE INTO agent_live_revoked SELECT c.ticket,c.binding
+            FROM agent_direct_observers d JOIN agent_live_calls c ON c.ticket=d.ticket AND c.session=d.session
+            WHERE c.seat=? AND c.state='ended' AND d.state='attached'""",(seat,))
 
 
 def _revoked(db,call):
@@ -192,6 +198,21 @@ def _row(db, ticket):
     row = db.execute("SELECT * FROM agent_live_calls WHERE ticket=?", (ticket,)).fetchone()
     _require(row)
     return row
+
+
+class _CallAgent(Agent):
+    def __init__(self,path,record):
+        super().__init__(path)
+        self._ticket,self._binding=record["ticket"],digest(record)
+
+    def _requested(self,db,message):
+        # A second call can open after terminal settlement while this
+        # worker drains. Check inside the serial allocation transaction.
+        # Read-only voice probes reuse the serial and skip this hook.
+        call=_row(db,self._ticket)
+        _require(call["binding"]==self._binding and call["state"]=="open"
+                 and int(time.time())<call["expires"] and not _revoked(db,call))
+        super()._requested(db,message)
 
 
 @dataclass(frozen=True, repr=False)
@@ -334,9 +355,9 @@ class Grant:
                         WHERE ticket=? AND binding=? AND state='ready'""",
                        (int(time.time()), self.ticket, digest(self._record)))
 
-    def current(self,db=None):
+    def current(self,db=None,*,ended=False):
         try:
-            self._check(False,db=db)
+            self._check(False,db=db,ended=ended)
             return True
         except (ValueError, OSError):
             return False
@@ -413,7 +434,8 @@ class Grant:
 
     def local_recall(self,arguments):
         from . import agent_call_memory,agent_observation_turn as attention,agent_recall
-        if not self.current() or not self.observer_current() or not self.local_recall_allowed():
+        from .agent_studio_turn import read_current
+        if not self.current() or not read_current(self.observer_current,self.current) or not self.local_recall_allowed():
             return {"result":"Local memory is not available under the current grant."}
         with self._agent.store() as db:
             authority=agent_call_memory.natural_authority(db,self._agent,self._cfg.live_route)
@@ -535,13 +557,12 @@ class Grant:
     def end_observer(self,session,*,closed):
         from . import agent_call_memory
         with self._agent.store(write=True) as db:
-            agent_call_memory.end_direct(db,self._record,session,closed=closed)
+            # A pause or local withdrawal can race the signed response.
+            agent_call_memory.end_direct(db,self._record,session,closed=closed and self.current(db,ended=True))
 
     def observer_current(self, *, ended=False):
         """Check exact local and workspace authority, including after terminal receipt."""
-        try:
-            self._check(False,ended=ended)
-        except (ValueError,OSError):
+        if not self.current(ended=ended):
             return False
         transport=wire.https(self._cfg.origin)
         reply=wire.call(self._agent,"voice",dict(ticket=self.ticket,observer=True),transport)
@@ -614,11 +635,11 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
         _require(cfg.voice_socket is True and record["channel"] == "Studio call"
                  and isinstance(connection, client_stream.Snapshot)
                  and all(record[k] == getattr(connection, k) for k in _SEAT))
-    parent = agent = Agent(fleet.slot(slot))
+    parent = agent = _CallAgent(fleet.slot(slot),record)
     hiring._parent(parent, cfg)
     if record["identity"] != parent.identity:
         slot, actor = _child_slot(parent, cfg, record, socket=connection is not None)
-        agent = Agent(fleet.slot(slot))
+        agent = _CallAgent(fleet.slot(slot),record)
         _require(actor == agent.actor)
     ticket, channel = record["ticket"], record["channel"]
     request = "live:" + digest([agent.identity, ticket])

@@ -191,6 +191,26 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     if(Math.abs(shift)>1&&(top>=bottom||left>=right||
        !middle.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2))))list.scrollTop-=shift;
   }
+  function updateCounts(total){
+    // All decision rows are returned, even when there are more than 64
+    // unread conversations. Subtract them from the durable total once.
+    const decisions=current.filter(row=>row.kind==="decision");
+    const messages=total-decisions.length;
+    const pending=decisions.length?decisions.length+" open decision"+(decisions.length===1?"":"s"):"";
+    const label=["Inbox",messages?messages+" unread":"",pending].filter(Boolean).join(", ");
+    unread?.(total===null?null:{messages,decisions,rows:current,offpage,label,name,jump});
+    for(const [id,n] of [["work-count",decisions.length],["inbox-count",total]]){
+      $(id).hidden=!n;text(id,n>99?"99+":n||"");
+    }
+    const work=$("work-count").closest("button");
+    if(work){
+      if(pending)work.title=work.ariaLabel="Work, "+pending;
+      else {work.removeAttribute("title");work.removeAttribute("aria-label");}
+    }
+    $("open-inbox").title=label;
+    $("open-inbox").setAttribute("aria-label",label);
+    return decisions;
+  }
   function render(total){
     const active=document.activeElement,prior=list.contains(active)?active:null;
     const focused=prior?.dataset.thread,moved=focused&&(rowMotion.has(prior)||listReader.focused()===prior);
@@ -198,11 +218,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const scroll=dialog.open?list.scrollTop:0,outer=dialog.open?dialog.scrollTop:0;
     // At the very top, new unread heads should remain available immediately.
     const markers=dialog.open&&!wasVisible&&scroll>0?readingMarkers(prior,moved):[];
-    unread?.(total,current);
-    for(const id of ["work-count","team-count","inbox-count"]){
-      $(id).hidden=!total;text(id,total>99?"99+":total||"");
-    }
-    $("open-inbox").setAttribute("aria-label",total?"Inbox, "+total+" unread":"Inbox");
+    const decisions=updateCounts(total);
     // The server returns only the newest conversation heads, not every
     // unread message. Explain the remainder without replacing focused rows.
     const windowStatus=$("inbox-window"),remainder=offpage===1?
@@ -210,7 +226,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       offpage>1?offpage+" unread messages in other conversations are not shown in this list.":"";
     if(windowStatus.textContent!==remainder)windowStatus.textContent=remainder;
     windowStatus.hidden=!remainder;
-    const key=JSON.stringify([current.map(r=>[r.id,r.count,name(r.sender),r.title]),!current.length&&!!offpage]);
+    const key=JSON.stringify([current.map(r=>[r.thread,r.id,r.kind,r.sender,r.count,name(r.sender),r.title]),!current.length&&!!offpage]);
     if(key===rendered){
       if(wasVisible&&document.activeElement===prior)reveal(prior);
       else if(dialog.open&&document.activeElement===active&&markers.length)
@@ -218,7 +234,9 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       return;
     }
     rendered=key;
-    const rows=current.map(row=>{
+    // Keep decisions reachable above the newest conversations without
+    // reordering the notification watermark's source.
+    const rows=[...decisions,...current.filter(row=>row.kind!=="decision")].map(row=>{
       const button=node("button","lineitem"),copy=node("span","copy");
       button.dataset.thread=row.thread;
       readingMarks.set(button,JSON.stringify([row.thread,row.id,row.sender,name(row.sender),row.kind,row.title,row.count]));
@@ -226,7 +244,8 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       copy.append(node("strong","",name(row.sender)),node("small","",
         row.kind==="decision"?decisionLabel(row.title):
           row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group));
-      button.append(copy,node("small","count",row.count));
+      button.append(copy);
+      if(row.kind!=="decision")button.append(node("small","count",row.count));
       button.onclick=()=>jump(row);
       return button;
     });
@@ -273,8 +292,13 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       }
     }).catch(()=>{}).finally(()=>sent.delete(thread));
   }
+  function stale(value=true){
+    $("inbox-stale").hidden=$("rail-stale").hidden=!value;
+  }
   function update(inbox){
-    if(!inbox||!owner())return;
+    if(!owner())return;
+    if(!inbox){if(ready)clear();return;}
+    stale(false);
     serial++;
     $("open-inbox").hidden=false;
     offpage=Math.max(0,inbox.unread-inbox.latest.reduce((sum,r)=>sum+r.count,0));
@@ -489,10 +513,12 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     }
   }
   $("organize").ontoggle=()=>review();
-  return {update,seen,visibility,release,clear(){
+  function clear(){
     release();
     serial++;permissionRequest=null;clearTimeout(hiddenTimer);current=[];ready=false;offpage=0;rendered="";reads.clear();sent.clear();closeAlerts();
     $("inbox-window").hidden=true;text("inbox-window","");
     dialog.close();list.replaceChildren();$("open-inbox").hidden=true;
-  }};
+    stale(false);updateCounts(null);
+  }
+  return {update,seen,visibility,release,clear,stale};
 }

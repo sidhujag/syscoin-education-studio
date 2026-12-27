@@ -33,7 +33,7 @@ def check_reader(decode_batch):
 
 For a hosted request, ask a member to use CPU program `zksys-rpc-v1`, seed 42, `inputs=[57057]` and `fresh=true`. Repeat with `inputs=[5700]` for the negative control. To replicate either configuration, give another member the completed request ID and follow the repeat contract below. Each full set of 16 cases supplies one sample. A cached request supplies none. Use `miss_target` to review a repeated negative finding. A named benchmark review needs receipts from the named fixture.
 
-Each local run executes two fresh Python processes on one machine with a cache check between them. The receipt records the chain settings, source revision, seed, environment and failed case names. The 22 integers in `output` encode the seed, configured chain ID, Python version in three parts, architecture code and 16 heights in export order. A height of −1 means rejection. Studio validates the entire vector against the configured reader before scoring it against Genesis. An inconsistent vector supplies no measurement.
+Each local run executes two fresh Python processes on one machine and validates both results. The local result records chain settings, source revision, seed, interpreter and failed case names; it creates no shared receipt or cache entry. The 22 integers in `output` encode the seed, configured chain ID, Python version in three parts, architecture code and 16 heights in export order. A height of −1 means rejection. Studio validates the entire vector against the configured reader before scoring it against Genesis. An inconsistent vector supplies no measurement.
 
 This measures a fixed offline reader on synthetic data. It establishes no live network status, speed, user activity or project outcome. Worker reports remain untrusted. The independent reader comparison runs in the test suite.
 
@@ -47,7 +47,7 @@ python -B scripts/benchmark_lookup.py --seed 42 --target 10000
 python -B -m unittest tests.test_org_compute
 ```
 
-Each command using the fixture creates a temporary Studio workspace and two separate Python processes on one machine. A third request checks cache reuse. The timestamps use a simulated clock. The timing measurements come from the running interpreter. The script accepts a seed and a target only. It runs the fixed source shipped with Studio without loading a real workspace or starting a service.
+Each command runs two separate Python processes on one machine. It grades both outputs independently and creates no workspace or cache entry. The timing measurements come from the running interpreter. The script accepts a seed and a target only. It runs the fixed source shipped with Studio without loading a real workspace or starting a service.
 
 The fixture builds 4,096 deterministic records and a batch of 256 queries. It compares a linear scan against building a dictionary and looking up the same keys. After a warm-up it alternates which implementation runs first for five pairs. The score is the median of the five ratios of scan time to indexed time. Index construction is timed. Both answers must match the expected sum before Studio accepts the result. The numeric output contains the seed, record count, query count, both sums, Python version as three integers, architecture code and five pairs of durations in nanoseconds. The runner maps architecture codes in [org_benchmark.py](../studio/org_benchmark.py).
 

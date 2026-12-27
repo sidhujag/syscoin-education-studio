@@ -66,6 +66,10 @@ class _Speech:
         self.buffer = bytearray()
         self.rise = 0
 
+    @property
+    def speaking(self):
+        return self.rise >= 2
+
     def active(self, pcm):
         import numpy as np
         self.buffer.extend(pcm)
@@ -74,7 +78,7 @@ class _Speech:
             del self.buffer[:960]
             mono = samples.reshape(-1, 3).mean(axis=1).astype("<i2")
             self.rise = self.rise + 1 if self.detector.is_speech(mono.tobytes(), 8000) else 0
-        return self.rise >= 2
+        return self.speaking
 
 
 def pcm(track):
@@ -135,6 +139,7 @@ class Conversation:
         self.calls = {}
         self.continue_turn = self.image = self.ended = None
         self.turn = 0
+        self.preparing = None
         self.private_input_context = None
         self.private_tools = set()
         self.near, self.far = _Speech(), _Speech()
@@ -428,8 +433,11 @@ class Conversation:
             await self._settle()
 
     def answer(self):
+        if self.onset is not None or self.heard is not None:
+            return
         if self.reply and not self.reply.done():
             self.reply.cancel()
+        self.preparing = self.turn
         self.reply = self._task(self._reply(self.turn))
 
     async def _reply(self, turn):
@@ -479,6 +487,7 @@ class Conversation:
                    for row in items]
         if turn != self.turn or self.closing:
             return
+        self.preparing = None
         events = await self.client.responses.create(**dict(plan, instructions=instructions), input=items,
                                                     store=False, stream=True)
         talk = action = None
@@ -522,7 +531,8 @@ class Conversation:
         await self._enqueue(SimpleNamespace(type="response.event", event=dict(type=kind, **data)))
 
     def tool_current(self,call):
-        return bool(not self.closing and call in self.calls and self.calls[call][0]==self.turn)
+        pending=self.calls.get(call)
+        return not self.closing and pending is not None and pending[0]==self.turn
 
     def discard_tool(self,call):
         self.calls.pop(call,None)
@@ -558,7 +568,7 @@ class Conversation:
             invite = kind == "session.instructions.append"
             # Returning a function output and requesting its continuation
             # are separate events. That gap still belongs to the original turn.
-            idle = (not self.stream and self.heard is None
+            idle = (not self.stream and self.heard is None and self.onset is None
                     and not self.calls and self.continue_turn != self.turn
                     and (not self.reply or self.reply.done()))
             # Do not remember an expired invitation as a new turn. Its
@@ -617,9 +627,16 @@ class Conversation:
         if self.closing or self.shutdown:
             return
         self.session.send_user_audio(data, sample_rate=24000, num_channels=1)
+        speaking = self.near.speaking
         if self.near.active(data):
             if self.onset is None:
+                if speaking:
+                    return  # Recognition already answered this same utterance.
                 self.onset = max(0, self._ms() - len(data) // 48 - 20)
+                # Local speech can precede recognition while the reply is
+                # waiting for a view or context. Retire only unstarted work.
+                if self.preparing == self.turn and not self.playback:
+                    await self._end_reply()
             if self.playback and not self.cut:
                 if not self.far.rise and (not self.stream or self.caption and self.said):
                     await self._end_reply()

@@ -64,7 +64,7 @@ class SessionReads(TestCase):
             with self.assertRaisesRegex(RuntimeError, "rollback"):
                 with self.pool.connection():
                     with org_store.database(self.service.swarm.db_path, write=True) as db:
-                        db.execute("UPDATE org_control SET budget=?", (initial+1,))
+                        db.execute("UPDATE org_control SET budget=%s", (initial+1,))
                     self.assertEqual(budget(),initial+1)
                     raise RuntimeError("rollback")
             self.assertEqual(budget(),initial)

@@ -57,13 +57,34 @@ class ProfileHTTP(TestCase):
             self.assertEqual(db.execute("SELECT unread FROM org_events WHERE body='Private question'").fetchone()[0], 1)
 
     def test_session_revoked_during_inspection_suppresses_response(self):
-        self.web.login()
-        original = self.web.service.identity.validate
-        def revoke(token):
-            user = original(token)
-            self.web.service.identity.logout(token)
-            return user
-        with patch.object(self.web.service.identity, "validate", side_effect=revoke):
-            response = self.client.get(self.profile)
-        self.assertEqual(response.status_code, 401)
-        self.assertEqual(set(response.json()), {"error"})
+        from concurrent.futures import ThreadPoolExecutor
+        from studio import cloud, cloud_inspection, org_standing
+        identity=self.web.service.identity
+        other=self.web.open()
+        self.web.login(client=other)
+        other_token=other.cookies[cloud.SESSION]
+        for module,op in ((cloud_inspection,"member-inspection"),(org_standing,"member-standing")):
+            with self.subTest(op=op):
+                self.web.login()
+                token=self.client.cookies[cloud.SESSION]
+                profile=web.API+op+"&member="+self.actor
+                original=module.view
+                def logout():
+                    identity.logout(token)
+                    self.assertIsNone(identity.validate(token))
+                def revoke(*args,**kwargs):
+                    result=original(*args,**kwargs)
+                    # Commit from another request/transaction while the
+                    # original owner projection is still in its snapshot.
+                    with ThreadPoolExecutor(max_workers=1) as worker:
+                        worker.submit(logout).result(timeout=5)
+                    return result
+                with patch.object(module,"view",side_effect=revoke) as observed:
+                    response=self.client.get(profile)
+                observed.assert_called_once()
+                self.assertEqual(response.status_code,401)
+                self.assertEqual(set(response.json()),{"error"})
+                self.assertEqual(self.client.get(profile).status_code,401)
+                self.assertEqual(self.client.get(web.API+"session").status_code,401)
+                self.assertIsNotNone(identity.validate(other_token))
+                self.assertEqual(other.get(profile).status_code,200)

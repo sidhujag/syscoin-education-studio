@@ -19,29 +19,32 @@ _SCHEMA = (
        project TEXT PRIMARY KEY REFERENCES org_community_projects(id),
        observer TEXT NOT NULL, policy TEXT NOT NULL, guide TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS org_developer_consent(
-       member INTEGER PRIMARY KEY REFERENCES org_community_members(id),
+       member BIGINT PRIMARY KEY REFERENCES org_community_members(id),
        viewer TEXT NOT NULL UNIQUE, first TEXT NOT NULL UNIQUE, follow TEXT NOT NULL UNIQUE)""",
     """CREATE TABLE IF NOT EXISTS org_developer_receipts(
-       member INTEGER NOT NULL REFERENCES org_developer_consent(member) ON DELETE CASCADE,
-       phase TEXT NOT NULL, recorded INTEGER NOT NULL, receipt TEXT NOT NULL UNIQUE,
+       member BIGINT NOT NULL REFERENCES org_developer_consent(member) ON DELETE CASCADE,
+       phase TEXT NOT NULL, recorded BIGINT NOT NULL, receipt TEXT NOT NULL UNIQUE,
        envelope TEXT NOT NULL, PRIMARY KEY(member,phase))""",
 )
+
+
+def install(db):
+    for statement in _SCHEMA:
+        db.execute(statement)
 
 
 def register(db, project, brief, baseline, observer):
     """The owner pins a public verification key and the protocol before anyone joins."""
     proof.observer(observer)
-    for statement in _SCHEMA:
-        db.execute(statement)
     if baseline and plan(db, baseline)["observer"] != observer:
         raise store.Conflict("Use the same observer and sample protocol as the control.")
-    db.execute("INSERT INTO org_developer_plans VALUES(?,?,?,?)",
+    db.execute("INSERT INTO org_developer_plans VALUES(%s,%s,%s,%s)",
                (project, observer, store.compact(RULES), proof.digest(brief.encode())))
 
 
 def plan(db, project, *, history=False):
     row = db.execute("""SELECT d.*, p.started, p.brief, p.baseline FROM org_developer_plans d
-                        JOIN org_community_projects p ON p.id=d.project WHERE p.id=? AND p.kind=?""",
+                        JOIN org_community_projects p ON p.id=d.project WHERE p.id=%s AND p.kind=%s""",
                      (project, KIND)).fetchone()
     current = (row and row["policy"] == store.compact(RULES)
                and row["guide"] == proof.digest(row["brief"].encode()))
@@ -59,20 +62,20 @@ def consent(db, member, email, data):
     from . import org_community
     removed = db.execute("""SELECT m.project,m.identity FROM org_community_members m
         JOIN org_developer_plans p ON p.project=m.project
-        WHERE m.state IN ('withdrawn','revoked') AND json_extract(p.policy,'$.sample')=?""",
+        WHERE m.state IN ('withdrawn','revoked') AND p.policy::jsonb->>'sample'=%s""",
                          (proof.VERSION,))
     if any(row["identity"]==org_community._hash(row["project"],email) for row in removed):
         raise store.Conflict("One study per participant for this sample version.")
     viewer = sha256(proof.canonical([proof.VERSION, email])).hexdigest()
-    if not db.execute("""INSERT OR IGNORE INTO org_developer_consent VALUES(?,?,?,?)""",
+    if not db.execute("""INSERT INTO org_developer_consent VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
                       (member, viewer, token_hex(32), token_hex(32))).rowcount:
         raise store.Conflict("One study per participant for this sample version.")
 
 
 def forget(db, member):
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_developer_consent'").fetchone():
-        db.execute("DELETE FROM org_developer_receipts WHERE member=?", (member,))
-        db.execute("DELETE FROM org_developer_consent WHERE member=?", (member,))
+    if db.table_exists('org_developer_consent'):
+        db.execute("DELETE FROM org_developer_receipts WHERE member=%s", (member,))
+        db.execute("DELETE FROM org_developer_consent WHERE member=%s", (member,))
 
 
 def _check(plan, actor, envelope, recorded, first=None):
@@ -93,7 +96,7 @@ def _checked(db, plan, actor, now):
     first = follow = None
     if not (actor and plan["started"] <= actor["joined"] < plan["started"] + DAY):
         raise ValueError("No eligible consent.")
-    for row in db.execute("""SELECT * FROM org_developer_receipts WHERE member=? AND recorded<=?
+    for row in db.execute("""SELECT * FROM org_developer_receipts WHERE member=%s AND recorded<=%s
                              ORDER BY phase""", (actor["member"], now)):
         event = _check(plan, actor, json.loads(row["envelope"]), row["recorded"], first)
         if row["phase"] != event["action"] or row["receipt"] != event["receipt"]:
@@ -110,8 +113,8 @@ def _open(db, project, now):
         return True  # The original control uses the fixed protocol alone.
     from . import org_learning
     if org_learning.installed(db):
-        row = db.execute("""SELECT id FROM org_studies WHERE scope=? AND source='community'
-                 AND metric=? AND status='running' AND predeclared=1 AND contested=0""",
+        row = db.execute("""SELECT id FROM org_studies WHERE scope=%s AND source='community'
+                 AND metric=%s AND status='running' AND predeclared=1 AND contested=0""",
                          ("live:"+project["project"], METRIC)).fetchone()
         return bool(row and org_learning.get(db, now, row["id"])["status"] == "running")
     return False
@@ -119,7 +122,7 @@ def _open(db, project, now):
 
 def _participant(db, member):
     return db.execute("""SELECT c.*, m.joined FROM org_developer_consent c
-         JOIN org_community_members m ON m.id=c.member WHERE m.id=? AND m.state='active'""",
+         JOIN org_community_members m ON m.id=c.member WHERE m.id=%s AND m.state='active'""",
                       (member,)).fetchone()
 
 
@@ -165,10 +168,10 @@ def submit(db, now, member, data):
     first, _ = _checked(db, current, actor, now)
     receipt = data.get("receipt")
     event = _check(current, actor, receipt, now, first)
-    if not db.execute("""INSERT OR IGNORE INTO org_developer_receipts VALUES(?,?,?,?,?)""",
+    if not db.execute("""INSERT INTO org_developer_receipts VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
                       (member["id"], event["action"], now, event["receipt"], store.compact(receipt))).rowcount:
         raise store.Conflict("This exercise is already recorded.")
-    db.execute("""UPDATE org_community_members SET updated=?,revision=revision+1 WHERE id=?""",
+    db.execute("""UPDATE org_community_members SET updated=%s,revision=revision+1 WHERE id=%s""",
                (now, member["id"]))
 
 
@@ -235,7 +238,7 @@ def bind(db, design):
         raise store.Conflict("Cite the accepted project brief or measure activity only.")
     work = int(artifact.split("/work:")[1].split("/")[0])
     row = db.execute("""SELECT w.member_id,p.manager_id FROM org_work w JOIN org_projects p ON p.work_id=w.id
-        WHERE p.id=? AND w.id=? AND w.kind='brief' AND w.body=?""",
+        WHERE p.id=%s AND w.id=%s AND w.kind='brief' AND w.body=%s""",
                      (int(artifact.split(":")[1].split("/")[0]), work, trial["brief"])).fetchone()
     if not row:
         raise store.Conflict("The participant guide must match the approved brief exactly.")
@@ -248,7 +251,7 @@ def panel(db, ident, report, now):
         sample = report[key]
         return {name:sample[name] for name in ("enrolled", "attempts", "builds", "recorded", "reason", "suppressed")
                 if name in sample}
-    owner_actions = db.execute("SELECT count(*) FROM org_study_history WHERE study=? AND actor='owner'",
+    owner_actions = db.execute("SELECT count(*) FROM org_study_history WHERE study=%s AND actor='owner'",
                                (ident,)).fetchone()[0]
     return dict(protocol=report["protocol"], baseline=side("baseline"), observed=side("observed"),
                 owner_study_actions=owner_actions,

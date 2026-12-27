@@ -1434,6 +1434,22 @@ for(const [width,height] of [[320,340],[1180,340]])for(const kind of ["first ret
  assert.deepEqual((await calls(p,"updates")).map(d=>d.after??0),[0,kind==="more"?2:0,...(mode==="failure then recovery"?[kind==="more"?2:0]:[])]);
  assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"changes"),[]);assert.deepEqual(await calls(p,"acknowledge"),[]);
 });
+// An outward wheel at the end can keep moving for several frames after
+// the results arrive, even if the first frame had perfect focus placement.
+async function settledUpdateVisible(current){
+ const bad=await current.evaluate(async target=>{
+   const pane=target.closest(".ap-scroll");
+   for(let i=0;i<16;i++){
+     await new Promise(requestAnimationFrame);
+     const r=target.getBoundingClientRect(),b=pane.getBoundingClientRect();
+     if(target!==document.activeElement||r.top<b.top||r.bottom>b.bottom)
+       return {frame:i,top:r.top,bottom:r.bottom,viewport:[b.top,b.bottom],focused:target===document.activeElement};
+   }
+   return null;
+ });
+ assert.equal(bad,null,JSON.stringify(bad));
+}
+
 for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["clipped","wheel","native return keys","boundary wheel"])test("Pass28 Updates keyboard reader motion "+mode+" at "+width,async t=>{
  const p=await mount(t,width,height);await p.evaluate(()=>{
    const card=(event,summary)=>({event,summary,name:"Planning",mode:"snapshot",author:"Finn",audience:"Studio"});
@@ -1479,6 +1495,7 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["clipped",
  if(mode==="boundary wheel"){
    assert.ok(after.hit&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify(after));
    assert.equal(motion.reveals.length,1);
+   await settledUpdateVisible(current);
  }else{
    assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));
    assert.deepEqual(motion.reveals,[]);assert.deepEqual(motion.writes,[]);
@@ -1533,6 +1550,7 @@ test("Pass28 Updates keyboard rotation "+mode+" at "+width+"x"+height+"→"+next
    assert.ok(await current.evaluate(el=>el===document.activeElement));
    if(["stationary","resize return","boundary after"].includes(mode)){
      assert.ok(after.hit&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify(after));
+     if(mode==="boundary after")await settledUpdateVisible(current);
    }else{
      assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));assert.deepEqual(reveals,[]);
    }
@@ -1982,6 +2000,29 @@ test("Choices past the preview limit still identify their targets on touch",asyn
   }
   assert.equal((await calls(p,"call")).length,1);
   await check(p,"limited-choices");
+});
+
+for(const [forcedColors,colorScheme] of [["none","dark"],["active","light"],["active","dark"]])
+test("Native member references · keyboard choice with parked pointer "+forcedColors+" "+colorScheme,async t=>{
+  const p=await mount(t,1180);await p.emulateMedia({forcedColors,colorScheme});
+  await p.evaluate(()=>{
+    fx.read.native=true;fx.read.inputSchema={type:"object",required:["recipient"],properties:{
+      recipient:{type:"string",title:"Recipient","x-studio-picker":"member"}}};fx.open();
+  });
+  await text(p,"Check availability").click();
+  const input=p.getByRole("combobox",{name:"Recipient"}),options=p.getByRole("listbox").getByRole("option");
+  await input.fill("Sam");assert.equal(await options.count(),2);
+  // Compare one member's actual pixels in all three states so different role labels cannot mask a missing marker.
+  const second=options.last(),paint=()=>second.screenshot({animations:"disabled"});
+  await second.hover();const hover=await paint();
+  await options.first().hover();await p.keyboard.press("ArrowDown");const idle=await paint();
+  await p.keyboard.press("ArrowDown");const selected=await paint();
+  assert.deepEqual(await options.evaluateAll(rows=>rows.map(r=>[r.matches(":hover"),r.ariaSelected])),[[true,"false"],[false,"true"]]);
+  assert.equal(await input.getAttribute("aria-activedescendant"),await second.getAttribute("id"));
+  await p.keyboard.press("Enter");assert.equal(await input.inputValue(),"member-003");
+  assert.equal(await p.locator(".ap-member-selected").innerText(),"Selected · Sam Rivera · Researcher · Developers");
+  assert.equal(await options.count(),0);assert.deepEqual(await calls(p,"call"),[]);
+  assert.ok(!selected.equals(hover)&&!selected.equals(idle),"Keyboard selection must differ from hover and idle");
 });
 
 for(const width of [320,1320])test("Native member references autocomplete to exact current IDs at "+width,async t=>{

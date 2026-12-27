@@ -206,7 +206,7 @@ class DailyQueue(TestCase):
             with patch("studio.org_engineering.summary",return_value={"current":False}):
                 self.assertFalse(self.current(data))
         self.assertEqual(self.context("marketing"),{})
-        self.r.update("UPDATE org_members SET active=0,retired_at=? WHERE id='developers'",self.r.now)
+        self.r.update("UPDATE org_members SET active=0,retired_at=%s WHERE id='developers'",self.r.now)
         self.assertFalse(self.current(data))
         self.assertTrue(self.card()["needs_assignment"])
 
@@ -216,7 +216,7 @@ class DailyQueue(TestCase):
         self.send(action="case_update",case_id=13,revision=1,operation="decision",note="Ready to proceed?")
         seen = set()
         for count in range(5):
-            self.r.update("UPDATE org_minds SET turns=? WHERE id='developers'",count)
+            self.r.update("UPDATE org_minds SET turns=%s WHERE id='developers'",count)
             assigned = self.context()["daily_cases"]
             self.assertEqual(assigned[0]["id"],13)
             self.assertLessEqual(len(assigned),6)

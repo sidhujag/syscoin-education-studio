@@ -2,7 +2,6 @@
 
 from enum import Enum
 
-from . import cloud_understand
 from .client_provider import (
     QUOTA_CODES, _AUTH, _CAPACITY, _CONFIG, _DECLINED, _INVALID, _KEY, _LARGE, _LIMIT,
     _NETWORK, _QUOTA, _RATE, _REPLY, _SERVICE, _SIZE, _STOP, _TIMEOUT, _USAGE,
@@ -23,6 +22,6 @@ class PrivateIssue(Enum):
 
 # The runtime may show these fixed strings. Never include transport exceptions,
 # API error bodies, credentials, or model-generated diagnostics.
-SAFE_ERRORS = frozenset({cloud_understand.ERROR,_CONFIG, _SIZE, _KEY, _STOP, _AUTH, _QUOTA, _RATE, _INVALID,
+SAFE_ERRORS = frozenset({_CONFIG, _SIZE, _KEY, _STOP, _AUTH, _QUOTA, _RATE, _INVALID,
                          _SERVICE, _NETWORK, _TIMEOUT, _LARGE, _DECLINED, _LIMIT, _REPLY, _USAGE, _CAPACITY,
                          *(issue.value for issue in PrivateIssue)})

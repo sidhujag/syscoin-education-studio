@@ -8,6 +8,7 @@ from studio import agent_wasm, cloud, cloud_identity, cloud_inspection, org_stor
 from studio.agent_peers import Client
 from tests.independent_fixtures import current
 from tests.peer_workspace import peer_workspace
+from tests.native_pg_metrics import measure_reads,index_exists,advance_fixture_identity
 from tests.test_agent_peer_tools import echo
 from tests.test_peer_records import HTTPStatusError, need, records
 
@@ -16,10 +17,8 @@ _INDEX = "agent_tool_actor_audit"
 
 
 class DecisionHistory(TestCase):
-    postgres = False
-
     def test_owner_profile_seeks_current_member_decisions(self):
-        w = self.enterContext(peer_workspace(postgres=self.postgres))
+        w = self.enterContext(peer_workspace())
         self.enterContext(patch.object(agent_wasm, "run", side_effect=AssertionError("Read or reject only.")))
         self.enterContext(patch.object(cloud, "time", SimpleNamespace(time=lambda: w.now)))
         if not hasattr(w.service, "handle"):
@@ -32,7 +31,7 @@ class DecisionHistory(TestCase):
         old, other, empty = (client.sync()["actor"] for client in (eng, mkt, a))
 
         def indexed(db):
-            return bool(db.execute("SELECT 1 FROM pragma_index_list('agent_tool_decisions') WHERE name=?", (_INDEX,)).fetchone())
+            return index_exists(db,_INDEX)
 
         def proposal(author, op, root=None):
             if root is None:
@@ -50,22 +49,16 @@ class DecisionHistory(TestCase):
                 decision="reject", reason="Retained independent review.")["state"], "rejected")
 
         def profile(actor, status=200):
-            steps, history = [], []
-            original, decisions = cloud_inspection.view, cloud_inspection._decisions
-
-            def decision_work(db, member):
-                start = len(steps)
-                result = decisions(db, member)
-                history.append(len(steps)-start)
+            history=[]
+            original,decisions=cloud_inspection.view,cloud_inspection._decisions
+            def decision_work(db,member):
+                with measure_reads() as work:
+                    result=decisions(db,member)
+                history.append(work.blocks)
                 return result
-
-            def read(db, *args):
-                db.execute("PRAGMA query_only=ON")
-                db.set_progress_handler(lambda: steps.append(1) or 0, 100)
-                try:
-                    return original(db, *args)
-                finally:
-                    db.set_progress_handler(None, 0)
+            def read(db,*args):
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                return original(db,*args)
 
             with patch.object(cloud_inspection, "view", side_effect=read), patch.object(
                     cloud_inspection, "_decisions", side_effect=decision_work):
@@ -120,7 +113,10 @@ class DecisionHistory(TestCase):
         _, key = proposal(b, "normal-migration", root)
         reject(mkt, key, "normal-migration")
         with w.db() as db:
-            migrated = indexed(db)
+            self.assertFalse(indexed(db))
+        with w.db(write=True) as db:
+            db.execute(f"CREATE INDEX {_INDEX} ON agent_tool_decisions(actor)")
+            migrated=indexed(db)
 
         # Scale the already proven terminal receipt shape with distinct past
         # rejected proposals, their artifacts, frozen review routes and audit
@@ -128,18 +124,19 @@ class DecisionHistory(TestCase):
         with w.db(write=True) as db:
             fields = "goal,actor,seat,name,created,kind,target,audience,circle,details,state,reason,changed"
             top = db.execute("SELECT max(id) FROM org_peer_entries").fetchone()[0]
-            entry = tuple(db.execute(f"SELECT {fields} FROM org_peer_entries WHERE id=?", (key,)).fetchone())
-            artifact = db.execute("SELECT artifact FROM org_peer_artifacts WHERE entry=?", (key,)).fetchone()[0]
-            review = tuple(db.execute("SELECT kind,version,author,digest,reviewers FROM org_tool_reviews WHERE kind='peer' AND tool=?", (str(key),)).fetchone())
-            decision = tuple(db.execute("SELECT version,actor,decision,reason,digest,evidence,fallback,created FROM agent_tool_decisions WHERE tool=?", (f"peer-{key}",)).fetchone())
+            entry = tuple(db.execute(f"SELECT {fields} FROM org_peer_entries WHERE id=%s", (key,)).fetchone())
+            artifact = db.execute("SELECT artifact FROM org_peer_artifacts WHERE entry=%s", (key,)).fetchone()[0]
+            review = tuple(db.execute("SELECT kind,version,author,digest,reviewers FROM org_tool_reviews WHERE kind='peer' AND tool=%s", (str(key),)).fetchone())
+            decision = tuple(db.execute("SELECT version,actor,decision,reason,digest,evidence,fallback,created FROM agent_tool_decisions WHERE tool=%s", (f"peer-{key}",)).fetchone())
             ids = range(top+1, top+4001)
-            db.executemany(f"INSERT INTO org_peer_entries(id,{fields}) VALUES({','.join('?'*14)})", ((i,*entry) for i in ids))
-            db.executemany("INSERT INTO org_peer_artifacts VALUES(?,?)", ((i,artifact) for i in ids))
-            db.executemany("INSERT INTO org_tool_reviews VALUES(?,?,?,?,?,?)", ((review[0],str(i),*review[1:]) for i in ids))
+            db.executemany(f"INSERT INTO org_peer_entries(id,{fields}) VALUES({','.join(['%s']*14)})", ((i,*entry) for i in ids))
+            db.executemany("INSERT INTO org_peer_artifacts VALUES(%s,%s)", ((i,artifact) for i in ids))
+            db.executemany("INSERT INTO org_tool_reviews VALUES(%s,%s,%s,%s,%s,%s)", ((review[0],str(i),*review[1:]) for i in ids))
             db.executemany("""INSERT INTO agent_tool_decisions
                 (tool,version,actor,decision,reason,digest,evidence,fallback,created)
-                VALUES(?,?,?,?,?,?,?,?,?)""", ((f"peer-{i}",*decision) for i in ids))
-            db.execute("ANALYZE")
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""", ((f"peer-{i}",*decision) for i in ids))
+            db.execute("ANALYZE agent_tool_decisions,org_peer_entries,org_peer_artifacts,org_tool_reviews")
+            advance_fixture_identity(db,"org_peer_entries")
         actors = (old, other, empty)
         modern = {actor:profile(actor) for actor in actors}
         self.assertEqual(modern[old][0], expected)
@@ -147,7 +144,7 @@ class DecisionHistory(TestCase):
         self.assertEqual(modern[empty][0]["decisions"], [])
         with w.db(write=True) as db:
             db.execute(f"DROP INDEX IF EXISTS {_INDEX}")
-            db.execute("ANALYZE")
+            db.execute("ANALYZE agent_tool_decisions,org_peer_entries,org_peer_artifacts,org_tool_reviews")
         legacy = {actor:profile(actor) for actor in actors}
         for actor in actors:
             self.assertEqual(modern[actor][0], legacy[actor][0])
@@ -162,8 +159,3 @@ class DecisionHistory(TestCase):
         w.service.identity.validate.return_value = cloud_identity.Principal("viewer@example.invalid", "viewer", w.now+9000, w.now+3000)
         profile(old, 403)
         w.service.swarm.org_api_request.assert_not_called()
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use a disposable local PostgreSQL fixture.")
-class PostgresDecisionHistory(DecisionHistory):
-    postgres = True

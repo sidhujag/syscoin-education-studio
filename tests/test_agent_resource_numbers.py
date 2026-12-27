@@ -1,7 +1,6 @@
 """Exact signed resource inputs and existing operation recovery, no provider calls."""
 import json
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_inference as ai, agent_initiative, agent_models, agent_resources, org_store
@@ -16,9 +15,9 @@ LEGACY = dict(EXPECTED, reference=9007199254740992.0)
 INVALID = '{"reference":0.10000000000000001}'
 
 
-class NumberChecks:
+class NumberChecks(TestCase):
     def prepare(self, wire=WIRE, *, owner=False):
-        self.w = w = self.enterContext(peer_workspace(postgres=self.postgres))
+        self.w = w = self.enterContext(peer_workspace())
         maker, reader = w.agents
         with maker.store(write=True) as db:
             ai.grant(db, maker.actor, route="llama:test", calls=30, private=True)
@@ -186,20 +185,11 @@ class NumberChecks:
         self.assertEqual(self.sent, [])
         self.assertEqual(self.jobs(), [])
         with self.w.db() as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_host_jobs'").fetchone():
-                self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0], 0)
+            self.assertTrue(db.table_exists("org_peer_host_jobs"))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0], 0)
 
     def test_owner_unrepresentable_number_never_dispatches(self):
         self.invalid(True)
 
     def test_initiative_unrepresentable_number_never_dispatches(self):
         self.invalid(False)
-
-
-class LocalNumbers(NumberChecks, TestCase):
-    postgres = False
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable loopback PostgreSQL")
-class PostgresNumbers(NumberChecks, TestCase):
-    postgres = True

@@ -1,16 +1,14 @@
 """Historical connection projection and retirement. Signed current dispatch lives in test_peer_services."""
-from concurrent.futures import ThreadPoolExecutor
 import os
 import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import cloud_requests, cloud_services, org_grants, org_requests, org_store as store
+from studio import cloud_requests, cloud_services, org_grants, org_requests, org_store as store, pg_workspace
 from tests import seeded_roster
+from tests.native_pg_fixture import native_workspace
 
 
 NOW=1800000000
@@ -37,14 +35,15 @@ class Requests(TestCase):
         for target in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen"):
             guard=self.enterContext(patch(target,side_effect=AssertionError("Offline only")))
             self.addCleanup(guard.assert_not_called)
+        self._pg_url=os.environ["STUDIO_TEST_PG_URL"]
         self.enterContext(patch.dict(os.environ,{"STUDIO_CONNECTION_SAMPLE_KEY":"synthetic-offline-example"},clear=True))
         self.enterContext(patch.object(cloud_services,"_exchange",self.exchange))
         self.reset()
 
     def reset(self):
         self.now=NOW
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"service.db"
-        seeded_roster.init(self.path,NOW)
+        with patch.dict(os.environ,{"STUDIO_TEST_PG_URL":self._pg_url}):
+            self.path=self.enterContext(native_workspace("demo",now=NOW))
         self.swarm=SimpleNamespace(db_path=self.path,org_shutdown=Event())
         self.service=SimpleNamespace(swarm=self.swarm)
         self.swarm.org_api_request=Mock(side_effect=AssertionError("No model calls"))
@@ -55,16 +54,14 @@ class Requests(TestCase):
         self.update("UPDATE org_control SET enabled=1")
 
     def use_workspace(self,pool):
-        from studio import pg_workspace
-        with patch.object(pg_workspace,"_initial_image",return_value=self.path.read_bytes()):
+        # Existing receipt-reader fixtures can select a fresh native pool;
+        # no serialized state is copied.
+        with seeded_roster.workspace("demo"):
             self.path=self.swarm.db_path=pg_workspace.Workspace(pool,None)
+        self.update("UPDATE org_control SET enabled=1")
 
     def restart(self,now=None):
-        from studio import pg_workspace
-        if isinstance(self.path,pg_workspace.Workspace):
-            self.path=self.swarm.db_path=pg_workspace.Workspace(self.path.pool,None)
-        else:
-            seeded_roster.init(self.path,self.now if now is None else now)
+        self.path=self.swarm.db_path=pg_workspace.Workspace(self.path.pool,None)
 
     def exchange(self,*_):
         self.calls+=1
@@ -101,7 +98,6 @@ class Requests(TestCase):
 
     def inventory(self,actor=ACTOR):
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
             choices=org_requests.discover(db,actor,self.now)
             return {"services":choices} if choices else {}
 
@@ -113,7 +109,6 @@ class Requests(TestCase):
                 return "held"
             selected,=choices
             plan,encoded=org_requests.prepare(selected,"check",json.loads(arguments))
-            org_requests._install(db)
             request="historical:"+org_requests._key(actor,db.execute(
                 "SELECT count(*) FROM org_service_requests").fetchone()[0])
             key=org_requests.enqueue(db,self.now,store.member(db,actor),selected,plan,encoded,request,question or None)
@@ -126,41 +121,86 @@ class Requests(TestCase):
         with store.database(self.path) as db:
             return [dict(r,response=json.loads(r["response"]) if r["response"] else None) for r in db.execute("""
                 SELECT r.*,c.spent_micros FROM org_service_requests r JOIN org_grant_claims c ON r.claim=c.id
-                WHERE r.actor=? ORDER BY r.id DESC""",(actor,))]
+                WHERE r.actor=%s ORDER BY r.id DESC""",(actor,))]
 
 
 
-    def test_retired_queued_request_is_held_without_provider_or_data(self):
-        self.permit()
-        self.assertIn("queued",self.seed())
-        self.assertFalse(self.tick()) # no new historical dispatch on old active epoch
-        self.update("UPDATE org_control SET enabled=0,epoch=epoch+1")
-        self.assertTrue(self.tick())
-        self.assertFalse(self.tick())
-        row,=self.status()
-        self.assertEqual((row["state"],row["spent_micros"],row["response"]),("held",0,None))
-        self.assertEqual(self.calls,0)
-        self.assertEqual(self.rows("SELECT outcome,spent_micros FROM org_grant_claims"),[("failed",0)])
 
-    def test_historical_in_flight_expiry_preserves_unknown_reservation_without_retry(self):
-        self.permit()
-        self.assertIn("queued",self.seed())
-        # An earlier process crossed a dispatch boundary before retirement.
-        self.update("UPDATE org_service_requests SET state='dispatch',deadline=?",self.now+120)
-        self.update("UPDATE org_control SET enabled=0,epoch=epoch+1")
-        self.assertFalse(self.tick())
-        self.now+=121
-        self.assertTrue(self.tick())
-        self.assertFalse(self.tick())
-        row,=self.status()
-        self.assertEqual((row["state"],row["spent_micros"],row["response"]),("unknown",None,None))
-        self.assertEqual(self.calls,0)
-        with store.database(self.path) as db:
-            self.assertEqual(tuple(org_grants._usage(db,self.now,self.grant["id"])),(0,80,1))
+class CurrentRequests(TestCase):
+    def service(self):
+        from tests.test_peer_services import SignedServices
+        service=SignedServices()
+        self.addCleanup(service.doCleanups)
+        service.setUp()
+        service.prepare()
+        return service
 
-class PostgresRequests(Requests):
-    def setUp(self):
-        from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
-        super().setUp()
-        self.use_workspace(pool)
+    def test_daemon_admits_only_current_signed_queue_and_retains_original_unknown(self):
+        from studio import cloud_daemon, cloud_operations, cloud_public, cloud_requests
+        service=self.service()
+        swarm=service.w.service.swarm
+        with patch.object(cloud_operations,"due",side_effect=AssertionError("No retired rollout lane")) as rollout, \
+             patch.object(cloud_public,"due",side_effect=AssertionError("No retired social lane")) as social:
+            with service.w.db() as db:
+                self.assertFalse(db.table_exists("org_operations"))
+                self.assertFalse(db.table_exists("org_public_attempts"))
+                self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[])
+            queued=service.call(service.request)
+            self.assertEqual(queued["state"],"queued")
+            with service.w.db() as db:
+                self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[cloud_requests.tick])
+            service.transport.side_effect=PowerLoss
+            with self.assertRaises(PowerLoss):
+                service.tick()
+            with service.w.db() as db:
+                self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[])
+            service.w.now+=121
+            with service.w.db() as db:
+                self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[cloud_requests.tick])
+            self.assertTrue(service.tick())
+            self.assertFalse(service.tick())
+            with service.w.db() as db:
+                self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[])
+                receipt=db.execute("SELECT state,response FROM org_service_requests WHERE id=%s",(queued["id"],)).fetchone()
+                self.assertEqual(tuple(receipt),("unknown",None))
+            rollout.assert_not_called()
+            social.assert_not_called()
+            self.assertEqual(service.usage(),(0,80,1))
+            service.transport.assert_called_once()
+
+    def test_departed_queued_request_is_held_without_provider_or_data(self):
+        from studio import agent_arrival
+        service=self.service()
+        queued=service.call(service.request)
+        self.assertEqual(queued["state"],"queued")
+        agent_arrival.call(service.w.reopen(0),"leave",{},service.w.transport)
+        service.denied(service.lookup)
+        self.assertTrue(service.tick())
+        self.assertFalse(service.tick())
+        service.transport.assert_not_called()
+        with service.w.db() as db:
+            row=db.execute("SELECT state,response FROM org_service_requests WHERE id=%s",(queued["id"],)).fetchone()
+            self.assertEqual(tuple(row),("held",None))
+            claim=db.execute("""SELECT c.outcome,c.spent_micros FROM org_grant_claims c
+                JOIN org_service_requests r ON r.claim=c.id WHERE r.id=%s""",(queued["id"],)).fetchone()
+            self.assertEqual(tuple(claim),("failed",0))
+
+    def test_departure_after_dispatch_expiry_preserves_unknown_hold_without_retry(self):
+        from studio import agent_arrival
+        service=self.service()
+        queued=service.call(service.request)
+        self.assertEqual(queued["state"],"queued")
+        service.transport.side_effect=PowerLoss
+        with self.assertRaises(PowerLoss):
+            service.tick()
+        agent_arrival.call(service.w.reopen(0),"leave",{},service.w.transport)
+        service.denied(service.lookup)
+        self.assertFalse(service.tick())
+        service.w.now+=121
+        self.assertTrue(service.tick())
+        self.assertFalse(service.tick())
+        service.transport.assert_called_once()
+        self.assertEqual(service.usage(),(0,80,1))
+        with service.w.db() as db:
+            row=db.execute("SELECT state,response FROM org_service_requests WHERE id=%s",(queued["id"],)).fetchone()
+            self.assertEqual(tuple(row),("unknown",None))

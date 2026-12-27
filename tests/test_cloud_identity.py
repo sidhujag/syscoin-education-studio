@@ -36,7 +36,7 @@ def claims(now, nonce, **extra):
 class IdentityTests(TestCase):
     def setUp(self):
         self.now = 1800000000
-        self.pool = self.enterContext(pg_pool())
+        self.pool = self.enterContext(pg_pool(shared=True))
         self.auth = auth.Identity(CLIENT, OWNER.upper(), [VIEWER], pool=self.pool, clock=lambda: self.now)
         self.verify = self.enterContext(patch.object(auth, "_verify"))
 
@@ -221,7 +221,7 @@ class GoogleVerificationTests(TestCase):
 
     def setUp(self):
         self.now = int(time.time())
-        self.pool = self.enterContext(pg_pool())
+        self.pool = self.enterContext(pg_pool(shared=True))
         self.auth = auth.Identity(CLIENT, OWNER, [], pool=self.pool)
         self.request = self.enterContext(patch.object(requests.Session, "request", autospec=True))
         response = requests.Response()

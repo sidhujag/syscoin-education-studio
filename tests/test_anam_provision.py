@@ -10,6 +10,7 @@ from unittest.mock import patch
 from studio import agent_anam_provision as provision, agent_arrival, agent_models, org_appearance, org_voice_access
 from studio import cloud_voice, client_live, agent_anam_account, agent_cloud
 from studio.agent_postgres import Postgres
+from tests.borrowed_fixture import setup_fixture
 from tests import test_appearance
 
 KEY="synthetic-local-anam-key"
@@ -99,8 +100,7 @@ class Wire:
 class Provision(TestCase):
     def setUp(self):
         self.f=f=test_appearance.Appearance()
-        f.setUp()
-        self.addCleanup(f.doCleanups)
+        setup_fixture(self,f)
         self.member=f.place()
         self.enterContext(patch.dict(os.environ,{"STUDIO_SHARED_VOICE":"1","STUDIO_LIVE_OPERATOR":""}))
         self.grant=dict(id="avatar-payer",operator=agent_arrival.public_key(f.staff),
@@ -465,7 +465,7 @@ class Provision(TestCase):
         # charge an intact local paying host twice under the same operation.
         with self.f.team.db() as db:
             db.execute("""UPDATE org_arrival_render_jobs SET state='requested',attempts=0,charged=0,
-                          avatar='',next_at=?""",(self.f.team.now,))
+                          avatar='',next_at=%s""",(self.f.team.now,))
         self.assertEqual(self.advance(),"held")
         self.assertEqual(len(self.wire.posts),1)
         self.f.team.now+=30

@@ -36,5 +36,5 @@ class HistoricalDraft(PriorEngineering):
         self.job()
         self.draft(state="open",number=17,report={"ci":"passed","head":HEAD})
         self.assertFalse(self.read(1)["unconfirmed"])
-        self.update("UPDATE org_coding SET head=? WHERE id=1","c"*40)
+        self.update("UPDATE org_coding SET head=%s WHERE id=1","c"*40)
         self.assertIsNone(self.read(1))

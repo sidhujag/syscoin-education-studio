@@ -4,6 +4,8 @@ from unittest.mock import patch
 
 from studio import org_app_chat as chat
 from tests import test_app_forms as forms
+from tests.app_pg_observe import indexes, relation_revision, advance_identity
+from tests.native_signed_checks import measured, assert_read_only
 
 
 class UpdateAudience(TestCase):
@@ -44,26 +46,23 @@ class UpdateAudience(TestCase):
 
         def measure(view, data):
             db = view.db
-            changes = db.total_changes
-            schema = db.execute("PRAGMA schema_version").fetchone()[0]
-            examined, ticks, statements = [], [], []
+            before = relation_revision(db)
+            schema = indexes(db)
+            examined = []
 
             def project(obj, row, **kw):
                 examined.append(row["event"])
                 return card(obj, row, **kw)
 
-            db.set_trace_callback(statements.append)
-            db.set_progress_handler(lambda: ticks.append(1) or 0, 100)
-            try:
+            work, calls = [], []
+            with measured(db, work=work, sql=calls):
                 with patch.object(chat._View, "card", project):
                     result = original(view, data)
-            finally:
-                db.set_progress_handler(None, 0)
-                db.set_trace_callback(None)
-            self.assertEqual(db.total_changes, changes)
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0], schema)
+            self.assertEqual(relation_revision(db), before)
+            self.assertEqual(indexes(db), schema)
+            assert_read_only(calls)
             self.projected[view.actor] = examined
-            self.work[view.actor] = (len(ticks), len(statements))
+            self.work[view.actor] = (sum(work), len(calls))
             return result
 
         with patch.object(chat, "_page", measure):
@@ -73,11 +72,11 @@ class UpdateAudience(TestCase):
         return [r["event"] for r in result["items"]]
 
     def test_current_stays_skip_repeated_hidden_updates_without_advancing_cursor(self):
-        # No card store yet, and reading must not create one.
+        # Fresh native card store is empty; reading must not mutate it.
         for page in self.read():
             self.assertEqual(page, dict(items=[], after=0, more=False))
         with self.f.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_app_cards'").fetchone())
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_cards").fetchone()[0],0)
         owner, = self.f.api(dict(action="catalog"))["items"]
         proof = {k: owner[k] for k in ("preference_stamp",) if k in owner}
         self.f.api(dict(action="preferences", subscribed=True, **self.fixture.app, **proof))
@@ -104,7 +103,7 @@ class UpdateAudience(TestCase):
         self.assertEqual(self.ids(owner_page), hidden[:12])
         self.assertTrue(owner_page["more"])
 
-        # Older restored schemas need no write or optional membership index.
+        # The read is still correct without optional accelerator indexes.
         with self.f.p.db() as db:
             db.execute("DROP INDEX org_my_groups")
             db.execute("DROP INDEX org_people_access")
@@ -112,7 +111,7 @@ class UpdateAudience(TestCase):
             self.assertEqual(page, dict(items=[], after=after, more=False))
         self.assertEqual(self.projected, {self.actor: [], self.human: []})
         with self.f.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name IN ('org_my_groups','org_people_access')").fetchone())
+            self.assertTrue({"org_my_groups","org_people_access"}.isdisjoint(name for name,_ in indexes(db)))
 
         direct = self.publish(dict(thread="owner:" + self.actor, root=0), "audience-own-dm-01")
         visible = self.publish(self.f.dest, "audience-visible")
@@ -127,12 +126,12 @@ class UpdateAudience(TestCase):
         self.f.room.add(self.foreign, 2)
         fresh = self.publish(self.foreign_group, "audience-new-stay")
         with self.f.p.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)", (visible, self.f.p.now + 60))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (visible, self.f.p.now + 60))
         worker, human = self.read(after)
         self.assertEqual(self.ids(worker), [direct, fresh])
         self.assertEqual(self.ids(human), [fresh])
         with self.f.p.db() as db:
-            db.execute("DELETE FROM org_held_events WHERE event_id=?", (visible,))
+            db.execute("DELETE FROM org_held_events WHERE event_id=%s", (visible,))
         worker, human = self.read(after)
         self.assertEqual(self.ids(worker), [direct, visible, fresh])
         self.assertEqual(self.ids(human), [visible, fresh])
@@ -195,18 +194,20 @@ class UpdateAudience(TestCase):
             floor = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
             rooms = range(start+1, start+12001)
             db.executemany("""INSERT INTO org_chat_groups(id,title,creator,created_at,revision)
-                VALUES(?,?,'owner',?,2)""", ((room, f"Quiet channel {room}", self.f.p.now) for room in rooms))
+                VALUES(%s,%s,'owner',%s,2)""", ((room, f"Quiet channel {room}", self.f.p.now) for room in rooms))
             db.executemany("""INSERT INTO org_chat_members(group_id,member_id,joined_after,seen)
-                VALUES(?,?,?,?)""", ((room, actor, floor, floor) for room in rooms
+                VALUES(%s,%s,%s,%s)""", ((room, actor, floor, floor) for room in rooms
                                      for actor in ("coordinator", self.actor)))
-            db.executemany("INSERT INTO org_people_channels VALUES(?,?,?)",
+            db.executemany("INSERT INTO org_people_channels VALUES(%s,%s,%s)",
                            ((room, self.human, floor) for room in rooms))
+
+            advance_identity(db,"org_chat_groups")
 
         def bounded():
             self.assertEqual(self.read(), baseline)
             self.assertEqual(self.projected, {self.actor: [first], self.human: [first]})
             for actor in (self.actor, self.human):
-                # Count real SQLite work, allowing small planner overhead,
+                # Count native executor rows, allowing small planner overhead,
                 # not the linear cost of rebuilding the membership directory.
                 self.assertLess(self.work[actor][0], small[actor][0]+100)
 
@@ -224,17 +225,17 @@ class UpdateAudience(TestCase):
         # Existing publication writers do not produce these aliases.
         after = baseline[0]["after"]
         with self.f.p.db() as db:
-            card = dict(db.execute("SELECT * FROM org_app_cards WHERE event=?", (first,)).fetchone())
-            event = dict(db.execute("SELECT * FROM org_events WHERE id=?", (first,)).fetchone())
+            card = dict(db.execute("SELECT * FROM org_app_cards WHERE event=%s", (first,)).fetchone())
+            event = dict(db.execute("SELECT * FROM org_events WHERE id=%s", (first,)).fetchone())
             event_fields = [key for key in event if key != "id"]
             card_fields = [key for key in card if key != "event"]
             room = self.f.room.room
             for i, alias in enumerate((f"group:0{room}", f"group:{room}tail", f"GROUP:{room}", f"group:{room}.0"), 1):
-                copied = db.execute(f"INSERT INTO org_events({','.join(event_fields)}) VALUES({','.join('?' for _ in event_fields)})",
-                                    tuple(event[key] for key in event_fields)).lastrowid
-                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)", (copied, alias))
+                copied = db.execute(f"INSERT INTO org_events({','.join(event_fields)}) VALUES({','.join('%s' for _ in event_fields)}) RETURNING id",
+                                    tuple(event[key] for key in event_fields)).fetchone()[0]
+                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)", (copied, alias))
                 altered = dict(card, thread=alias, seq=after+i)
-                db.execute(f"INSERT INTO org_app_cards(event,{','.join(card_fields)}) VALUES(?,{','.join('?' for _ in card_fields)})",
+                db.execute(f"INSERT INTO org_app_cards(event,{','.join(card_fields)}) VALUES(%s,{','.join('%s' for _ in card_fields)})",
                            (copied, *(altered[key] for key in card_fields)))
         for page in self.read(after):
             self.assertEqual(page, dict(items=[], after=after, more=False))

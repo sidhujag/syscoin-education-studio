@@ -8,6 +8,7 @@ from unittest.mock import patch
 from studio import agent_arrival as wire, agent_cli, agent_cloud, agent_inference as ai
 from studio import agent_initiative, agent_models, agent_online, agent_worker
 from studio.agent import Agent
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_hiring as host, test_agent_model_pool as pool
 from tests.test_agent_initiative_revisit import choice
 
@@ -18,9 +19,7 @@ GOAL = "Verify the build"
 
 class Ongoing(TestCase):
     def setUp(self):
-        self.f = f = host.Hiring()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f = f = setup_fixture(self,host.Hiring())
         self.enterContext(patch.object(agent_cloud, "deployment", side_effect=lambda: nullcontext(f.fleet)))
         self.enterContext(patch.object(wire, "https", return_value=f.send))
         self.model = self.enterContext(patch.object(agent_models, "complete",

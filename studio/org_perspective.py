@@ -3,7 +3,7 @@ from . import org_knowledge, org_store as store
 
 
 def installed(db):
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_perspectives'").fetchone())
+    return db.table_exists("org_perspectives")
 
 
 def _task_ids(context):
@@ -20,11 +20,11 @@ def _task_origin(db,origin):
     from . import org_sessions
     if not origin or not org_sessions.policy(db):
         return False
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_note_inputs'").fetchone():
-        return db.execute("SELECT 1 FROM org_sessions WHERE note=?",(origin,)).fetchone()
+    if not db.table_exists("org_note_inputs"):
+        return db.execute("SELECT 1 FROM org_sessions WHERE note=%s",(origin,)).fetchone()
     return db.execute("""WITH RECURSIVE ancestors(id) AS (
-            SELECT ? UNION SELECT i.source FROM org_note_inputs i JOIN ancestors a ON i.result=a.id)
-        SELECT 1 FROM org_sessions WHERE note IN ancestors LIMIT 1""",(origin,)).fetchone()
+            SELECT %s::bigint UNION SELECT i.source FROM org_note_inputs i JOIN ancestors a ON i.result=a.id)
+        SELECT 1 FROM org_sessions WHERE note IN (SELECT id FROM ancestors) LIMIT 1""",(origin,)).fetchone()
 
 
 def link_results(db,context,result,after,reflection,lesson,origin):
@@ -49,7 +49,7 @@ def link_results(db,context,result,after,reflection,lesson,origin):
     implicit=shared if messages=={event for event,_,_ in links} else set()
     defaults=selected or (asked & (returned|offered|shared)) or (returned|implicit)
     inspiration=origin if _task_origin(db,origin) else None
-    for key,title,body in db.execute("SELECT id,title,body FROM org_notes WHERE id IN (SELECT value FROM json_each(?))",
+    for key,title,body in db.execute("SELECT id,title,body FROM org_notes WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))",
                                (store.compact(notes),)):
         jobs=set(org_review_links.copied(db,context,body))
         jobs.update(org_review_links.copied(db,context,title))
@@ -61,7 +61,7 @@ def link_results(db,context,result,after,reflection,lesson,origin):
         sources=[inspiration] if inspiration and key!=cited else []
         if jobs:
             sources.extend(r[0] for r in db.execute("""SELECT note FROM org_sessions WHERE state='completed'
-                       AND note IS NOT NULL AND id IN (SELECT value FROM json_each(?))""",
+                       AND note IS NOT NULL AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",
                        (store.compact(sorted(jobs)),)))
         org_knowledge.depends_on(db,key,sources)
 
@@ -74,7 +74,7 @@ def foreground(db, member):
         SELECT p.note_id,CASE WHEN category='goal' AND attention='active' THEN 1
           WHEN attention='core' THEN 2 ELSE 3 END AS priority
         FROM org_perspectives p JOIN org_notes n ON p.note_id=n.id
-        WHERE p.member_id=? AND p.attention!='background' AND n.withdrawn_at IS NULL
+        WHERE p.member_id=%s AND p.attention!='background' AND n.withdrawn_at IS NULL
           AND n.superseded_by IS NULL)
         SELECT max(note_id) FROM priorities GROUP BY priority ORDER BY priority""",(member,))]
 
@@ -85,7 +85,7 @@ def describe(db, member, ids):
     return {r["note_id"]:dict(kind=r["category"],attention=r["attention"],
             confidence=r["confidence"],replaces=r["changed_from"],evidence=r["evidence"])
             for r in db.execute("""SELECT p.* FROM org_perspectives p
-            WHERE member_id=? AND note_id IN (SELECT value FROM json_each(?))""",
+            WHERE member_id=%s AND note_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",
             (member,store.compact(list(ids))))}
 
 def changes(db, member, now, limit=5):
@@ -97,9 +97,9 @@ def changes(db, member, now, limit=5):
         p.category,p.evidence,p.changed_from,old.body AS prior FROM org_perspectives p
         JOIN org_notes n ON n.id=p.note_id
         LEFT JOIN org_notes old ON old.id=p.changed_from AND old.withdrawn_at IS NULL
-        WHERE p.member_id=? AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
+        WHERE p.member_id=%s AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
         ORDER BY (p.category='goal' AND p.attention='active') DESC,
-        (p.attention='core') DESC,p.note_id DESC LIMIT ?""", (member,limit*4)))
+        (p.attention='core') DESC,p.note_id DESC LIMIT %s""", (member,limit*4)))
     hidden = org_lineage.Inputs().filter(db,now,"note",
         [i for row in rows for i in (row["id"],row["changed_from"])])
     items = []
@@ -118,7 +118,7 @@ def changes(db, member, now, limit=5):
                               "voice":"Voice note"}[source]
             if source in ("message", "post"):
                 author = db.execute("""SELECT m.name FROM org_events e JOIN org_members m
-                    ON m.id=e.member_id WHERE e.id=?""",(int(ref),)).fetchone()
+                    ON m.id=e.member_id WHERE e.id=%s""",(int(ref),)).fetchone()
                 if author:
                     item["source"] += " · " + author[0]
             else:
@@ -129,11 +129,11 @@ def changes(db, member, now, limit=5):
     return items
 
 def _influence(db, member, note, now):
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_influences'").fetchone():
+    if not db.table_exists("org_influences"):
         return None
     from . import org_lineage
     row = db.execute("""SELECT step,at,lesson,work FROM org_influences
-                        WHERE origin=? AND member_id=? ORDER BY turn_id DESC LIMIT 1""",
+                        WHERE origin=%s AND member_id=%s ORDER BY turn_id DESC LIMIT 1""",
                      (note,member)).fetchone()
     if not row:
         return None
@@ -143,9 +143,9 @@ def _influence(db, member, note, now):
     result = dict(step=row["step"],at=row["at"])
     lesson = row["lesson"]
     if (lesson and not guards.filter(db,now,"note",[lesson]) and db.execute(
-        "SELECT 1 FROM org_notes WHERE id=? AND withdrawn_at IS NULL AND superseded_by IS NULL",
+        "SELECT 1 FROM org_notes WHERE id=%s AND withdrawn_at IS NULL AND superseded_by IS NULL",
         (lesson,)).fetchone()):
         result["lesson"] = lesson
         result["applied"] = db.execute("""SELECT count(DISTINCT member_id) FROM org_influences
-            WHERE origin=? AND member_id<>?""",(lesson,member)).fetchone()[0]
+            WHERE origin=%s AND member_id<>%s""",(lesson,member)).fetchone()[0]
     return result

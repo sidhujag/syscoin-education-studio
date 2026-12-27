@@ -165,6 +165,6 @@ class Authority(TestCase):
             with self.assertRaises(ValueError):
                 h.call(h.reader,"host_finish", **target, **params)
         with h.f.db(True) as db:
-            db.execute("DELETE FROM org_peer_use WHERE resource='services' AND reference=?", (-job["id"],))
+            db.execute("DELETE FROM org_peer_use WHERE resource='services' AND reference=%s", (-job["id"],))
         with self.assertRaises(ValueError):
             h.result(h.manager, offer)

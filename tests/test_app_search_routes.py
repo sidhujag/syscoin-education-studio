@@ -6,8 +6,9 @@ from fastapi.testclient import TestClient
 
 from studio import agent_apps, agent_history, agent_store, app_native, app_search, cloud
 from studio import org_apps, org_arrival_context, org_knowledge, org_peer_resources, org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_studio_apps
-from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 
 
 def _offer(ctx):
@@ -25,9 +26,7 @@ APP = app_native.App("studio.flight", "Flights", "Flight timetable", _offer)
 
 class Routes(TestCase):
     def setUp(self):
-        f = self.f = test_studio_apps.Apps()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = self.f = setup_fixture(self,test_studio_apps.Apps())
         self.p, self.service = f.p, f.service
         self.service.config.origin = "https://studio.example.invalid"
         self.service.config.alias = ""
@@ -81,7 +80,11 @@ class Routes(TestCase):
         forged = self.post(dict(packet,signature="0"*128))
         self.assertEqual(forged.status_code,403)
         self.assertNotIn("code",forged.json())
-        seeded_roster.init(self.p.path,self.p.now)
+        previous=self.p.path
+        self.p.path=self.service.swarm.db_path=reopen_workspace(self,previous)
+        if hasattr(self.service,"pool"):
+            self.service.pool=self.p.path.pool
+        previous.pool.close()
         self.assertEqual(self.client.discover("Falcon"),page)
         with self.p.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_use WHERE resource='knowledge'").fetchone()[0],1)
@@ -196,8 +199,7 @@ class Routes(TestCase):
         self.assertNotIn("version",operation)
         with self.p.db() as db:
             # Seed a service-only hold without dispatching an external service.
-            org_peer_resources._install(db)
-            db.execute("INSERT INTO org_peer_limits VALUES(?,'services',1,1,0)",(self.client.member,))
+            db.execute("INSERT INTO org_peer_limits VALUES(%s,'services',1,1,0)",(self.client.member,))
         self.assertFalse(self.client.discover("availability",kinds=["operation"])["items"])
         self.assertTrue(self.client.discover(f"knowledge:{self.note}")["items"])
         self.assertTrue(self.client.discover("look_up",kinds=["operation"])["items"])

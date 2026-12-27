@@ -1,9 +1,9 @@
 """Historical reviewed answers and exact quote visibility, without a model turn."""
 from unittest import TestCase
 from studio import org_chat, org_knowledge, org_review_links, org_spoken, org_store as store
-from tests import test_org_review_memory as reviewed
+from tests import historical_workspace_fixture as historical, historical_session_fixture as receipts
 
-FACT=reviewed.FACT
+FACT="Red v12 returned a block hash."
 ANSWER="The supported conclusion was “"+FACT+"”"
 OTHER="Bring the notebooks to tomorrow’s meeting."
 ACTOR="engineering"
@@ -11,12 +11,18 @@ ACTOR="engineering"
 
 class DirectReview(TestCase):
     def setUp(self):
-        self.t=reviewed.ReviewMemory()
-        self.addCleanup(self.t.doCleanups)
-        self.t.setUp()
-        self.f=self.t.f
-        self.job,self.note=self.t.result()
-        self.context=self.t.reviewed(self.job)
+        self.f=f=historical.History()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        # This reader consumes one already completed archived session and
+        # its exact source note. Never configure hosted quality or steering,
+        # start a scheduler, dispatch a turn, or infer a historical review.
+        with store.database(f.path,write=True) as db:
+            self.job,self.note=receipts.seed_completed(db,f.now,ACTOR,FACT)
+
+    def withdraw(self):
+        with store.database(self.f.path,write=True) as db:
+            self.assertTrue(org_knowledge.withdraw(db,self.note,now=self.f.now+1))
 
     def seed(self,body=ANSWER,actor=ACTOR,*,linked=True):
         with store.database(self.f.path,write=True) as db:
@@ -42,12 +48,12 @@ class DirectReview(TestCase):
         self.assertIn(FACT,self.item(reply)["reply"]["body"])
         self.f.restart()
         self.assertIn(FACT,self.item(reply)["reply"]["body"])
-        self.t.withdraw(self.note)
+        self.withdraw()
         self.f.restart()
         self.assertNotIn(FACT,str(self.item(reply)))
         with store.database(self.f.path) as db:
             self.assertEqual(org_review_links.hidden(db,[report]),{report})
-            self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=?",(report,)).fetchone()[0],ANSWER)
+            self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=%s",(report,)).fetchone()[0],ANSWER)
             self.assertNotIn(FACT,str(org_spoken.history(db,ACTOR,self.f.now)))
         self.f.request.assert_not_called()
 
@@ -55,7 +61,7 @@ class DirectReview(TestCase):
         original=self.seed()
         independent=self.seed(OTHER,linked=False)
         same_words=self.seed(ANSWER,actor="marketing",linked=False)
-        self.t.withdraw(self.note)
+        self.withdraw()
         self.assertTrue(self.item(original)["held"])
         self.assertEqual(self.item(independent)["body"],OTHER)
         self.assertEqual(self.item(same_words,"marketing")["body"],ANSWER)

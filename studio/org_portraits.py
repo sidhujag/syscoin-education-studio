@@ -10,9 +10,9 @@ def _installed(db):
     return org_peer_access.installed(db, "org_portraits")
 
 
-def _install(db):
+def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_portraits(
-        actor TEXT PRIMARY KEY, portrait TEXT NOT NULL) WITHOUT ROWID""")
+        actor TEXT PRIMARY KEY, portrait TEXT NOT NULL)""")
 
 
 def _agents(db):
@@ -26,14 +26,10 @@ def _agents(db):
         return {}
     counts = dict.fromkeys(CHOICES, 0)
     result, missing = {}, []
-    objects = {r[0] for r in db.execute("""SELECT name FROM sqlite_master
-               WHERE name IN ('org_portraits','org_active_role')""")}
-    # The pinned-portrait join can otherwise scan the retired roster. Reuse
-    # the existing active-role index, retaining roster order and legacy reads.
-    source = "org_members m" + (" INDEXED BY org_active_role" if "org_active_role" in objects else "")
-    query = (f"SELECT m.id,p.portrait FROM {source} LEFT JOIN org_portraits p ON p.actor=m.id"
-             if "org_portraits" in objects else f"SELECT m.id,NULL FROM {source}")
-    for actor, code in db.execute(query+" WHERE m.active=1 ORDER BY m.rank!='coordinator',m.rowid"):
+    for actor, code in db.execute("""SELECT m.id,p.portrait
+            FROM org_members m LEFT JOIN LATERAL (
+                SELECT portrait FROM org_portraits WHERE actor=m.id LIMIT 1) p ON TRUE
+            WHERE m.active=1 ORDER BY m.rank!='coordinator',m.ordinal"""):
         if code in counts:
             result[actor] = code
             counts[code] += 1
@@ -52,23 +48,22 @@ def preserve(db, *, original=None):
         choices = _agents(db)
     else:
         before = _agents(original)
-        choices = {key:before[key] for key, in db.execute("SELECT id FROM org_members WHERE active")
+        choices = {key:before[key] for key, in db.execute("SELECT id FROM org_members WHERE active=1")
                    if key in before}
         if owner := current(original, "owner"):
             choices["owner"] = owner
-    _install(db)
-    db.executemany("INSERT OR IGNORE INTO org_portraits VALUES(?,?)", choices.items())
+    db.executemany("INSERT INTO org_portraits VALUES(%s,%s) ON CONFLICT(actor) DO NOTHING", choices.items())
 
 
 def successor(db, actor, previous):
     """Do not recycle a retired founder's stock likeness on the new identity."""
-    old = db.execute("SELECT portrait FROM org_portraits WHERE actor=?", (previous,)).fetchone()
+    old = db.execute("SELECT portrait FROM org_portraits WHERE actor=%s", (previous,)).fetchone()
     counts = dict.fromkeys(CHOICES, 0)
     for person, code in _agents(db).items():
         if person != actor:
             counts[code] += 1
     code = min((code for code in counts if not old or code != old[0]), key=counts.get)
-    db.execute("INSERT INTO org_portraits VALUES(?,?)", (actor, code))
+    db.execute("INSERT INTO org_portraits VALUES(%s,%s)", (actor, code))
 
 
 def members(db, rows):
@@ -94,7 +89,7 @@ def current(db, member):
         canonical = org_appearance.portrait(db,member)
         return _agents(db).get(member,"") if canonical is None else canonical
     if _installed(db):
-        row = db.execute("SELECT portrait FROM org_portraits WHERE actor=?", (member,)).fetchone()
+        row = db.execute("SELECT portrait FROM org_portraits WHERE actor=%s", (member,)).fetchone()
         if row and row[0] in CHOICES:
             return row[0]
     return ""
@@ -105,7 +100,7 @@ def people(db, group):
     rows = org_people.people(db, group)
     if rows and _installed(db):
         portraits = dict(db.execute("""SELECT c.person,p.portrait FROM org_people_channels c
-            JOIN org_portraits p ON p.actor=c.person WHERE c.group_id=?""", (group,)))
+            JOIN org_portraits p ON p.actor=c.person WHERE c.group_id=%s""", (group,)))
         for person in rows:
             if code := portraits.get(person["id"]):
                 person["portrait"] = code
@@ -120,7 +115,7 @@ def revisions(db, channels):
     hashes = defaultdict(sha256)
     for group, person, code in db.execute("""SELECT c.group_id,c.person,p.portrait
             FROM org_people_channels c JOIN org_portraits p ON p.actor=c.person
-            WHERE c.group_id IN (SELECT value FROM json_each(?)) ORDER BY c.group_id,c.person""",
+            WHERE c.group_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) ORDER BY c.group_id,c.person""",
             (store.compact(list(rooms)),)):
         hashes[group].update((person + code).encode())
     for key, stamp in hashes.items():
@@ -136,19 +131,17 @@ def _change(db, data, old, *, human):
     if old != code:
         if old != previous:
             raise store.Conflict("Refresh the portrait first.")
-        if human:
-            _install(db)
-        else:
+        if not human:
             preserve(db)
             if org_peer_access.installed(db, "org_meet_visuals"):
                 # Even a rapid switch back to this portrait needs a new decision.
                 db.execute("""UPDATE org_meet_visuals SET camera=0,present=0,revision=revision+1
-                              WHERE actor=?""",(member,))
+                              WHERE actor=%s""",(member,))
         if code:
-            db.execute("""INSERT INTO org_portraits VALUES(?,?)
+            db.execute("""INSERT INTO org_portraits VALUES(%s,%s)
                 ON CONFLICT(actor) DO UPDATE SET portrait=excluded.portrait""", (member, code))
         else:
-            db.execute("DELETE FROM org_portraits WHERE actor=?", (member,))
+            db.execute("DELETE FROM org_portraits WHERE actor=%s", (member,))
     return dict(member_id=member, portrait=code)
 
 
@@ -177,8 +170,8 @@ def signed(db, now, row, data):
     assembly = cloud_assembly.current(db)
     if (not isinstance(target, str) or not assembly or assembly["state"] != "active"
             or assembly["batch"] != row["batch"] or row["sponsor"] or row["state"] != "placed"
-            or db.execute("SELECT 1 FROM org_reading WHERE member_id=?", (actor,)).fetchone()
-            or db.execute("SELECT 1 FROM org_arrivals WHERE member=? AND state='placed' AND id!=?",
+            or db.execute("SELECT 1 FROM org_reading WHERE member_id=%s", (actor,)).fetchone()
+            or db.execute("SELECT 1 FROM org_arrivals WHERE member=%s AND state='placed' AND id!=%s",
                           (actor, row["id"])).fetchone()):
         raise PermissionError()
     if target != actor:

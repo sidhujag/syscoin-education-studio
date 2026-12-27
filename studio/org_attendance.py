@@ -30,7 +30,7 @@ choose none and stay out. Don't ask the team to check attendance or retry."""
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_attendance'").fetchone()
+    return db.table_exists("org_attendance")
 
 
 # The prior-departure fence includes expired visits, but a confirmed exit
@@ -39,24 +39,30 @@ _PRIOR_BOT_INDEX = """CREATE INDEX IF NOT EXISTS org_attendance_prior_bot
     ON org_attendance(actor) WHERE bot<>''"""
 
 
-def _install(db):
-    if installed(db):
-        if not db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
-            AND name='org_attendance_prior_bot' AND tbl_name='org_attendance'""").fetchone():
-            db.execute(_PRIOR_BOT_INDEX)
-        return
-    org_spoken.install(db)
+def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_attendance(
         actor TEXT NOT NULL REFERENCES org_members(id), room TEXT NOT NULL,
-        binding TEXT NOT NULL, expires INTEGER NOT NULL, cleanup_until INTEGER NOT NULL, checked INTEGER NOT NULL,
-        state TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, after_event INTEGER NOT NULL,
+        binding TEXT NOT NULL, expires BIGINT NOT NULL, cleanup_until BIGINT NOT NULL, checked BIGINT NOT NULL,
+        state TEXT NOT NULL, revision BIGINT NOT NULL DEFAULT 1, after_event BIGINT NOT NULL,
         attempt INTEGER NOT NULL DEFAULT 0, ticket TEXT UNIQUE NOT NULL,
         bot TEXT NOT NULL DEFAULT '', recoveries INTEGER NOT NULL DEFAULT 0,
-        physical TEXT NOT NULL DEFAULT '', begins INTEGER NOT NULL DEFAULT 0,
-        stay_out INTEGER NOT NULL DEFAULT 0, leave_after INTEGER NOT NULL DEFAULT 0,
+        physical TEXT NOT NULL DEFAULT '', begins BIGINT NOT NULL DEFAULT 0,
+        stay_out INTEGER NOT NULL DEFAULT 0, leave_after BIGINT NOT NULL DEFAULT 0,
         PRIMARY KEY(actor,room))""")
     db.execute("CREATE INDEX IF NOT EXISTS org_attendance_expiry ON org_attendance(expires)")
+    db.execute("CREATE INDEX IF NOT EXISTS org_attendance_actor_expiry ON org_attendance(actor,expires,checked)")
     db.execute(_PRIOR_BOT_INDEX)
+    db.execute("""CREATE TABLE IF NOT EXISTS org_meet_hosts(
+        ticket TEXT PRIMARY KEY, scheduled BIGINT NOT NULL, ceiling BIGINT NOT NULL,
+        observed BIGINT NOT NULL DEFAULT 0)""")
+
+
+def _install(db):
+    # Current schema is installed eagerly. Only admitted writes can restore an
+    # explicitly removed performance index; reads never issue DDL.
+    if not db.execute("""SELECT 1 FROM pg_indexes WHERE schemaname=current_schema()
+            AND tablename='org_attendance' AND indexname='org_attendance_prior_bot'""").fetchone():
+        db.execute(_PRIOR_BOT_INDEX)
 
 
 def _last(db):
@@ -65,26 +71,26 @@ def _last(db):
 
 def _register(db, invite, now):
     # A committed call ticket is never reusable, even without a matching invite.
-    if invite.attempt or db.execute("""SELECT 1 FROM org_attendance WHERE actor=? AND room=?
-            UNION ALL SELECT 1 FROM org_calls WHERE ticket=? LIMIT 1""",
+    if invite.attempt or db.execute("""SELECT 1 FROM org_attendance WHERE actor=%s AND room=%s
+            UNION ALL SELECT 1 FROM org_calls WHERE ticket=%s LIMIT 1""",
             (invite.actor,invite.room,invite.ticket)).fetchone():
         return
     # A replacement may inherit an unprocessed leave, never an older
     # instruction to enter. An explicit later return advances both fences.
     last=_last(db)
-    held,prior=db.execute("""SELECT coalesce(max(stay_out),0),coalesce(min(leave_after),?)
-            FROM org_attendance WHERE actor=? AND
-            ((physical=? AND begins<? AND expires>?) OR binding=?)""",
+    held,prior=db.execute("""SELECT coalesce(max(stay_out),0),coalesce(min(leave_after),%s)
+            FROM org_attendance WHERE actor=%s AND
+            ((physical=%s AND begins<%s AND expires>%s) OR binding=%s)""",
             (last,invite.actor,invite.physical,invite.end,invite.start,invite.binding)).fetchone()
     db.execute("""INSERT INTO org_attendance(
         actor,room,binding,expires,cleanup_until,checked,state,after_event,ticket,physical,begins,stay_out,leave_after)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (invite.actor,invite.room,invite.binding,invite.end,invite.end+FRESH,now,
          "held" if held else "ready",last,invite.ticket,invite.physical,invite.start,held,prior))
 
 
 def _row(db, ticket):
-    return db.execute("SELECT * FROM org_attendance WHERE ticket=?",(ticket,)).fetchone()
+    return db.execute("SELECT * FROM org_attendance WHERE ticket=%s",(ticket,)).fetchone()
 
 
 def _another_visit(db,row):
@@ -93,36 +99,36 @@ def _another_visit(db,row):
     # A shorter Calendar window stops audio, but does not change the
     # maximum uptime already sent to the participant service. cleanup_until
     # covers that original window and one final reconciliation interval.
-    return db.execute("""SELECT 1 FROM org_attendance WHERE actor=? AND room<>? AND bot<>''
-        AND (binding=? OR (physical=? AND physical<>'' AND begins<? AND cleanup_until>?)) LIMIT 1""",
+    return db.execute("""SELECT 1 FROM org_attendance WHERE actor=%s AND room<>%s AND bot<>''
+        AND (binding=%s OR (physical=%s AND physical<>'' AND begins<%s AND cleanup_until>%s)) LIMIT 1""",
         (row["actor"],row["room"],row["binding"],row["physical"],row["expires"],row["begins"]+FRESH)).fetchone()
 
 
 def _change(db, ticket, state, *, through=None):
-    db.execute("""UPDATE org_attendance SET state=?,revision=revision+1,
-        after_event=CASE WHEN ?='held' THEN max(after_event,?) ELSE after_event END
-        WHERE ticket=?""",(state,state,_last(db) if through is None else through,ticket))
+    db.execute("""UPDATE org_attendance SET state=%s,revision=revision+1,
+        after_event=CASE WHEN %s='held' THEN greatest(after_event,%s) ELSE after_event END
+        WHERE ticket=%s""",(state,state,_last(db) if through is None else through,ticket))
 
 
 def _pending(db,actor,after,now,seen=(),*,through=None):
     """Outstanding instructions to this same member, across conversations."""
     params=(actor,after,through if through is not None else 2**63-1,store.compact(seen))
-    if db.execute("""SELECT 1 FROM org_events WHERE member_id='owner' AND peer_id=?
-            AND kind='message' AND unread AND id>? AND id<=?
-            AND id NOT IN (SELECT value FROM json_each(?))""",params).fetchone():
+    if db.execute("""SELECT 1 FROM org_events WHERE member_id='owner' AND peer_id=%s
+            AND kind='message' AND unread=1 AND id>%s AND id<=%s
+            AND id NOT IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",params).fetchone():
         return True
     # "Reply now" is explicit even while the team is stopped. A saved DM
     # without an active reply lease must not postpone attendance indefinitely.
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_direct_replies'").fetchone() and db.execute("""
+    if db.table_exists("org_direct_replies") and db.execute("""
             SELECT 1 FROM org_direct_replies d JOIN org_turns t ON t.id=d.turn_id
-            WHERE t.member_id=? AND d.message>? AND d.message<=?
-            AND d.message NOT IN (SELECT value FROM json_each(?))
-            AND t.status IN ('preparing','working') AND t.deadline>?""",(*params,now)).fetchone():
+            WHERE t.member_id=%s AND d.message>%s AND d.message<=%s
+            AND d.message NOT IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))
+            AND t.status IN ('preparing','working') AND t.deadline>%s""",(*params,now)).fetchone():
         return True
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_chat_routes'").fetchone()
+    return bool(db.table_exists("org_chat_routes")
         and db.execute("""SELECT 1 FROM org_chat_routes r JOIN org_events e ON r.event=e.id
-            WHERE r.member=? AND e.member_id='owner' AND e.id>? AND e.id<=? AND r.answer IS NULL
-            AND e.id NOT IN (SELECT value FROM json_each(?))""",params).fetchone())
+            WHERE r.member=%s AND e.member_id='owner' AND e.id>%s AND e.id<=%s AND r.answer IS NULL
+            AND e.id NOT IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",params).fetchone())
 
 
 def _awaiting_instruction(db,row,now):
@@ -134,12 +140,9 @@ def follow_host(db, ticket, scheduled, ceiling):
     """Reserve the remote cleanup horizon. This does not extend admission."""
     if ceiling <= scheduled:
         return
-    db.execute("""CREATE TABLE IF NOT EXISTS org_meet_hosts(
-        ticket TEXT PRIMARY KEY, scheduled INTEGER NOT NULL, ceiling INTEGER NOT NULL,
-        observed INTEGER NOT NULL DEFAULT 0)""")
-    db.execute("INSERT INTO org_meet_hosts(ticket,scheduled,ceiling) VALUES(?,?,?)",
+    db.execute("INSERT INTO org_meet_hosts(ticket,scheduled,ceiling) VALUES(%s,%s,%s)",
                (ticket,scheduled,ceiling))
-    db.execute("UPDATE org_attendance SET cleanup_until=max(cleanup_until,?) WHERE ticket=?",
+    db.execute("UPDATE org_attendance SET cleanup_until=greatest(cleanup_until,%s) WHERE ticket=%s",
                (ceiling+FRESH,ticket))
 
 
@@ -147,36 +150,36 @@ def observe_host(db, ticket, now):
     if now is None:
         # The roster no longer establishes the owner. Preserve the invitation
         # and its scheduled end, but withdraw the basis for extra time.
-        db.execute("UPDATE org_meet_hosts SET observed=0 WHERE ticket=?", (ticket,))
+        db.execute("UPDATE org_meet_hosts SET observed=0 WHERE ticket=%s", (ticket,))
         return
     # Only the active connector can attest presence. No participant identifier
     # or label goes to the workspace or survives the connection.
     # After the scheduled end a gap ends the visit. A delayed fetch
     # cannot restart an expired lease, even before the controller notices.
-    db.execute("""UPDATE org_meet_hosts SET observed=? WHERE ticket=? AND observed<?
-               AND (scheduled>? OR observed>=?)
+    db.execute("""UPDATE org_meet_hosts SET observed=%s WHERE ticket=%s AND observed<%s
+               AND (scheduled>%s OR observed>=%s)
                AND EXISTS (SELECT 1 FROM org_attendance a JOIN org_calls c ON c.ticket=a.ticket
-                    WHERE a.ticket=? AND a.state='active' AND c.status='live' AND a.checked>?
-                    AND c.expires>=org_meet_hosts.ceiling AND a.expires>?
+                    WHERE a.ticket=%s AND a.state='active' AND c.status='live' AND a.checked>%s
+                    AND c.expires>=org_meet_hosts.ceiling AND a.expires>%s
                     AND a.expires>=org_meet_hosts.scheduled)""",
                (now,ticket,now,now,now-HOST_FRESH,ticket,now-FRESH,now))
 
 
 def _host(db, ticket):
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_hosts'").fetchone():
-        return db.execute("SELECT scheduled,observed FROM org_meet_hosts WHERE ticket=?", (ticket,)).fetchone()
+    if db.table_exists("org_meet_hosts"):
+        return db.execute("SELECT scheduled,observed FROM org_meet_hosts WHERE ticket=%s", (ticket,)).fetchone()
 
 
 def following(db, now):
     """A short extension requires both a fresh roster and a fresh Calendar snapshot."""
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_hosts'").fetchone():
+    if not db.table_exists("org_meet_hosts"):
         return {}
     return {(r["actor"],r["room"]): r for r in db.execute("""SELECT a.actor,a.room,
             a.binding,a.ticket,h.scheduled,h.ceiling,h.observed FROM org_attendance a
             JOIN org_meet_hosts h ON h.ticket=a.ticket JOIN org_calls c ON c.ticket=a.ticket
-            WHERE a.state='active' AND c.status='live' AND a.expires>? AND a.checked>?
-            AND a.expires>=h.scheduled AND h.scheduled<? AND c.expires>=h.ceiling
-            AND h.observed BETWEEN ? AND ? AND h.ceiling>?""",
+            WHERE a.state='active' AND c.status='live' AND a.expires>%s AND a.checked>%s
+            AND a.expires>=h.scheduled AND h.scheduled<%s AND c.expires>=h.ceiling
+            AND h.observed BETWEEN %s AND %s AND h.ceiling>%s""",
             (now,now-FRESH,now+FRESH,now-HOST_FRESH,now,now))}
 
 
@@ -196,7 +199,7 @@ def sync(db, events, now):
         if not invite.scheduled:
             _register(db,invite,now)
     current=Admissions()
-    for row in db.execute("SELECT * FROM org_attendance WHERE expires>? ORDER BY actor",(now,)).fetchall():
+    for row in db.execute("SELECT * FROM org_attendance WHERE expires>%s ORDER BY actor",(now,)).fetchall():
         actor=row["actor"]
         invite=events.get(actor)
         ticket=row["ticket"]
@@ -206,7 +209,7 @@ def sync(db, events, now):
                 # A poll can require departure, but it isn't a later owner
                 # instruction and cannot consume a pending stay-out request.
                 leaving(db,ticket,now,through=row["after_event"])
-                db.execute("UPDATE org_attendance SET checked=0 WHERE ticket=?",(ticket,))
+                db.execute("UPDATE org_attendance SET checked=0 WHERE ticket=%s",(ticket,))
             continue
         if invite.scheduled:
             # A continuation can never register an applicant, attempt a
@@ -219,14 +222,14 @@ def sync(db, events, now):
             invite=replace(invite,attempt=row["attempt"])
         else:
             invite=replace(invite,end=min(invite.end,row["expires"]),attempt=row["attempt"])
-        db.execute("UPDATE org_attendance SET checked=?,expires=? WHERE ticket=?",(now,invite.end,ticket))
+        db.execute("UPDATE org_attendance SET checked=%s,expires=%s WHERE ticket=%s",(now,invite.end,ticket))
         if invite.end<row["expires"]:
             # Losing a renewal changes attendance immediately. Only an
             # earlier appointment end also shortens the call's hard limit.
             host = _host(db,ticket)
             if not host or invite.end < host[0]:
-                db.execute("""UPDATE org_calls SET expires=min(expires,?)
-                           WHERE ticket=? AND channel='Meet' AND status IN ('opening','live')""",(invite.end,ticket))
+                db.execute("""UPDATE org_calls SET expires=least(expires,%s)
+                           WHERE ticket=%s AND channel='Meet' AND status IN ('opening','live')""",(invite.end,ticket))
         if row["state"]=="active":
             current[actor]=invite
             continue
@@ -238,15 +241,15 @@ def sync(db, events, now):
         if (row["state"] not in ("ready","return","waiting") or row["bot"]
                 or _another_visit(db,row) or _awaiting_instruction(db,row,now)):
             continue
-        if db.execute("""SELECT 1 FROM org_calls WHERE actor=? AND status IN ('opening','live')
-                AND ((channel='Meet' AND expires>?) OR
-                    (channel='Studio call' AND expires>? AND coalesce(last_ping,start)>=?))""",
+        if db.execute("""SELECT 1 FROM org_calls WHERE actor=%s AND status IN ('opening','live')
+                AND ((channel='Meet' AND expires>%s) OR
+                    (channel='Studio call' AND expires>%s AND coalesce(last_ping,start)>=%s))""",
                 (actor,now-RECEIPT_GRACE,now,now-120)).fetchone():
             continue
         if row["state"] in ("return","waiting"):
             invite=replace(invite,attempt=invite.attempt+1)
-            db.execute("""UPDATE org_attendance SET ticket=?,attempt=?,state='ready',revision=revision+1
-                          WHERE ticket=?""",(invite.ticket,invite.attempt,ticket))
+            db.execute("""UPDATE org_attendance SET ticket=%s,attempt=%s,state='ready',revision=revision+1
+                          WHERE ticket=%s""",(invite.ticket,invite.attempt,ticket))
         current[actor]=invite
     return current
 
@@ -261,8 +264,8 @@ def claim(db, invite, now):
     if not row or _another_visit(db,row) or _awaiting_instruction(db,row,now):
         raise store.Conflict("The invitation is not current.")
     if not db.execute("""UPDATE org_attendance SET state='active',revision=revision+1
-              WHERE ticket=? AND state='ready' AND bot='' AND binding=?
-              AND checked>? AND expires>=? AND expires>?""",
+              WHERE ticket=%s AND state='ready' AND bot='' AND binding=%s
+              AND checked>%s AND expires>=%s AND expires>%s""",
               (invite.ticket,invite.binding,now-FRESH,invite.end,now)).rowcount:
         raise store.Conflict("This Meet invitation changed.")
 
@@ -296,18 +299,18 @@ def leaving(db,ticket,now,*,returning=False,through=None):
         _change(db,ticket,"return" if returning else "held",through=through)
         # Keep the final usage drain, but exclude speech captured after the
         # privacy request even if the connector is still closing its socket.
-        db.execute("""UPDATE org_calls SET expires=min(expires,?) WHERE ticket=?
+        db.execute("""UPDATE org_calls SET expires=least(expires,%s) WHERE ticket=%s
                    AND status IN ('opening','live')""",(now,ticket))
 
 
 def retired(db,actor,now):
     """Stop the old identity as part of the roster change, without waiting for Calendar."""
     if installed(db):
-        for ticket, in db.execute("SELECT ticket FROM org_attendance WHERE actor=? AND expires>?",
+        for ticket, in db.execute("SELECT ticket FROM org_attendance WHERE actor=%s AND expires>%s",
                                   (actor,now)).fetchall():
             _change(db,ticket,"held")
     if org_spoken.installed(db):
-        db.execute("""UPDATE org_calls SET expires=min(expires,?) WHERE actor=?
+        db.execute("""UPDATE org_calls SET expires=least(expires,%s) WHERE actor=%s
                    AND status IN ('opening','live')""",(now,actor))
 
 
@@ -325,17 +328,17 @@ def finished(db,ticket,now,*,disrupted=False,departed=False):
 
 def cleared(db,ticket,now):
     """A named participant has actually left. Wake only this member, at normal pace."""
-    db.execute("UPDATE org_attendance SET bot='' WHERE ticket=?",(ticket,))
+    db.execute("UPDATE org_attendance SET bot='' WHERE ticket=%s",(ticket,))
     db.execute("""UPDATE org_attendance SET state='decide',revision=revision+1
-            WHERE ticket=? AND state='dropped' AND expires>? AND checked>?""",
+            WHERE ticket=%s AND state='dropped' AND expires>%s AND checked>%s""",
             (ticket,now+15,now-FRESH))
 
 
 def _current(db,actor,now):
     if installed(db):
-        rows=db.execute("""SELECT a.*,c.status,c.last_ping FROM org_attendance a
-                LEFT JOIN org_calls c ON c.ticket=a.ticket
-                WHERE a.actor=? AND a.expires>? AND a.checked>?""",(actor,now,now-FRESH)).fetchall()
+        rows=db.execute("""SELECT a.*,c.status,c.last_ping FROM
+                (SELECT * FROM org_attendance WHERE actor=%s AND expires>%s AND checked>%s OFFSET 0) a
+                LEFT JOIN org_calls c ON c.ticket=a.ticket""",(actor,now,now-FRESH)).fetchall()
         if len(rows)==1:
             return rows[0]
 
@@ -353,7 +356,7 @@ def _matching(db,actor,now,reference):
     # right to leave this exact occurrence. Never look up another member.
     if installed(db):
         for row in db.execute("""SELECT a.*,c.status,c.last_ping FROM org_attendance a
-                LEFT JOIN org_calls c ON c.ticket=a.ticket WHERE a.actor=? AND a.expires>?""",
+                LEFT JOIN org_calls c ON c.ticket=a.ticket WHERE a.actor=%s AND a.expires>%s""",
                 (actor,now)):
             if _reference(row)==reference:
                 return row
@@ -416,8 +419,8 @@ def _sources(db,actor,context):
     if not ids:
         return []
     return [r[0] for r in db.execute("""SELECT id FROM org_events WHERE member_id='owner'
-            AND id IN (SELECT value FROM json_each(?)) AND
-            ((kind='message' AND peer_id=?) OR kind='group') ORDER BY id""",(store.compact(ids),actor))]
+            AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) AND
+            ((kind='message' AND peer_id=%s) OR kind='group') ORDER BY id""",(store.compact(ids),actor))]
 
 
 def due(db,now):
@@ -426,8 +429,8 @@ def due(db,now):
     if not installed(db):
         return set()
     return {a for a, in db.execute("""SELECT actor FROM org_attendance
-            WHERE expires>? AND checked>? GROUP BY actor HAVING count(*)=1
-            AND max(state)='decide' AND max(expires)>?""",(now,now-FRESH,now+15))}
+            WHERE expires>%s AND checked>%s GROUP BY actor HAVING count(*)=1
+            AND max(state)='decide' AND max(expires)>%s""",(now,now-FRESH,now+15))}
 
 
 def current_decision(db,actor,now,info):
@@ -460,8 +463,8 @@ def offer(db,actor,now,context,schema):
     if row["state"]=="decide":
         peers=db.execute("""SELECT m.name,a.attempt FROM org_attendance a
             JOIN org_calls c ON c.ticket=a.ticket JOIN org_members m ON m.id=a.actor
-            WHERE a.room=? AND a.state='active' AND c.status='live' AND m.active
-              AND a.expires>? AND c.last_ping>=? ORDER BY m.name""",(row["room"],now,now-40)).fetchall()
+            WHERE a.room=%s AND a.state='active' AND c.status='live' AND m.active=1
+              AND a.expires>%s AND c.last_ping>=%s ORDER BY m.name""",(row["room"],now,now-40)).fetchall()
         info.update(seconds_left=row["expires"]-now,
                     connected_peers=[p["name"] for p in peers[:20]],
                     returned_peers=[p["name"] for p in peers if p["attempt"]][:20])
@@ -509,11 +512,11 @@ def offer(db,actor,now,context,schema):
 def _intent(db,row,now,*,stay_out,through=None):
     """Share a hold, never a right of entry, with an overlapping replacement."""
     fence = _last(db) if through is None else through
-    for peer in db.execute("""SELECT ticket,expires FROM org_attendance WHERE actor=? AND
-            (ticket=? OR (physical=? AND physical<>'' AND begins<? AND expires>?))""",
+    for peer in db.execute("""SELECT ticket,expires FROM org_attendance WHERE actor=%s AND
+            (ticket=%s OR (physical=%s AND physical<>'' AND begins<%s AND expires>%s))""",
             (row["actor"],row["ticket"],row["physical"],row["expires"],row["begins"])).fetchall():
-        db.execute("""UPDATE org_attendance SET stay_out=?,after_event=max(after_event,?),
-                      leave_after=max(leave_after,?) WHERE ticket=?""",
+        db.execute("""UPDATE org_attendance SET stay_out=%s,after_event=greatest(after_event,%s),
+                      leave_after=greatest(leave_after,%s) WHERE ticket=%s""",
                    (int(stay_out),fence,fence,peer["ticket"]))
         if stay_out and peer["expires"]>now:
             leaving(db,peer["ticket"],now,through=fence)
@@ -543,7 +546,7 @@ def request(db,actor,now,reference,action,*,owner,through=None):
         text="I’m waiting to join this Meet. Admission is pending."
     else:
         if not owner:
-            db.execute("UPDATE org_attendance SET recoveries=recoveries+1 WHERE ticket=?",(row["ticket"],))
+            db.execute("UPDATE org_attendance SET recoveries=recoveries+1 WHERE ticket=%s",(row["ticket"],))
         leaving(db,row["ticket"],now,returning=True)
         text="I’ve requested to "+action+" this Meet. Admission is pending."
     return {"accepted":True,"status":text}
@@ -581,8 +584,8 @@ def apply(db,actor,now,context,result):
         return "I couldn’t match the attendance change to a current request."
     if action=="leave":
         if source and not row and installed(db):
-            for candidate in db.execute("""SELECT * FROM org_attendance WHERE actor=?
-                                        AND cleanup_until>=? ORDER BY expires DESC""",
+            for candidate in db.execute("""SELECT * FROM org_attendance WHERE actor=%s
+                                        AND cleanup_until>=%s ORDER BY expires DESC""",
                                         (actor,info.get("ends",now))):
                 if _occurrence(candidate)==info.get("occurrence") and source>candidate["leave_after"]:
                     # The original invitation can end during inference. Keep
@@ -626,5 +629,5 @@ def apply(db,actor,now,context,result):
             if action=="none":
                 # Declining a return is a completed decision for this
                 # physical visit. Reissuing the event must not undo it.
-                db.execute("UPDATE org_attendance SET stay_out=1 WHERE ticket=?",(row["ticket"],))
+                db.execute("UPDATE org_attendance SET stay_out=1 WHERE ticket=%s",(row["ticket"],))
             _change(db,row["ticket"],"out")

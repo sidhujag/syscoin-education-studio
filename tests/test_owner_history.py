@@ -5,19 +5,17 @@ from unittest import TestCase, main
 from unittest.mock import patch
 
 from studio import app_native, cloud, cloud_view, org_apps, org_store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_studio_apps as apps
-from tests.neutral_portal_fixture import Pool
 
 
 class OwnerHistory(TestCase):
     def setUp(self):
-        fixture = self.fixture = apps.Apps()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
+        fixture = self.fixture = setup_fixture(self,apps.Apps())
         self.enterContext(patch.object(cloud, "time", SimpleNamespace(time=lambda: fixture.p.now)))
         self.service = cloud.Service.__new__(cloud.Service)
         self.service.__dict__.update(vars(fixture.service))
-        self.service.pool = Pool()
+        self.service.pool = self.service.swarm.db_path.pool
         self.member = fixture.room.t.member
 
     def read(self, op, thread, token="owner", **query):
@@ -31,7 +29,8 @@ class OwnerHistory(TestCase):
             for owner in (False, True):
                 view = cloud_view.snapshot(self.service.swarm, owner=owner)
                 self.assertNotIn("app_revision", view)
-        self.assertIn("studio.mail", hub.native)
+        self.assertIn("studio.meet", hub.native)
+        self.assertNotIn("studio.mail", hub.native)
 
     def test_caption_alone_does_not_load_an_installation(self):
         with self.fixture.p.db() as db:

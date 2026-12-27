@@ -4,10 +4,11 @@ Give Aster an objective, two consenting volunteers, independent checks and a cal
 
 ## Reproduce the run
 
-Use a checkout with GNU Make, `cc`, Python and the standalone tools extra. Choose a **new** private output directory.
+Use a checkout with GNU Make, `cc`, Python with the cloud and tools extras. Choose a **new** private output directory.
 
 ```sh
-python3 -m pip install '.[tools]'
+python3 -m pip install '.[cloud,tools]'
+# Set STUDIO_TEST_PG_URL to a disposable loopback PostgreSQL server.
 python3 -B -m scripts.autonomous_build /tmp/studio-build-trial
 ```
 

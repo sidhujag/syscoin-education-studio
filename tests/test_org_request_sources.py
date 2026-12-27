@@ -18,17 +18,10 @@ class ServiceSources(TestCase):
         # hosted dispatch opportunity or infer a dependency from a prompt.
         with t.w.db(write=True) as db:
             now=t.w.now-2
-            who=store.member(db,t.actor)
-            self.source=store.remember(db,now,t.actor,"personal",who,"note","Compatibility finding",
-                "Red v12 returned a block hash.","Historical reviewed result")
-            event=store.event(db,now,t.actor,"progress","Historical result")
-            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES(?,0,?,?,'historical','completed')""",(t.actor,now,now+1)).lastrowid
-            historical_sessions.install(db)
-            self.job=db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,
-                title,kind,brief,helpers,cents,created,updated,state,event_id,note)
-                VALUES(?,?,?,'historical','prior-fixture',0,0,'Compatibility','research','Prior result',0,0,
-                ?,?,'completed',?,?)""",(turn,t.actor,who["sector"],now,now,event,self.source)).lastrowid
+            self.job,self.source=historical_sessions.seed_completed(db,now,t.actor,
+                "Red v12 returned a block hash.",title="Compatibility finding")
+            historical_sessions.reference_proofs(db)
+
 
     def bind(self):
         with self.t.w.db(write=True) as db:

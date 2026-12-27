@@ -1,5 +1,7 @@
 """Personal worker mail against signed independent placements with no hosted turns."""
-from tests import seeded_roster
+from tests.activity_fixture import track_activity_reporters
+from tests.borrowed_fixture import setup_fixture
+from tests.native_pg_fixture import reopen_workspace
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
@@ -15,19 +17,18 @@ from studio import organization
 from studio.agent import Agent
 from tests import test_peer_placement as setup
 from tests.test_arrival_mail import QUESTION
-from tests.independent_fixtures import _Pool
+from tests.native_pg_fixture import native_pool
 
 
 class IndependentMail(TestCase):
     def setUp(self):
         # Signed founder, no hosted inference, explicit shared work approval.
-        p = self.p = setup.Placement()
-        self.addCleanup(p.doCleanups)
-        p.setUp()
+        p = self.p = setup_fixture(self,setup.Placement())
         p.service.swarm.model_provider = "local"
-        pool = _Pool()
-        self.addCleanup(pool.db.close)
+        pool = native_pool(self)
         self.fleet = agent_cloud.Fleet(pool,token_bytes(32))
+        self.activity = track_activity_reporters(
+            self,owns=lambda agent:getattr(agent.path,"_pool",None) is pool)
 
     def place(self, origin="", *, name="Leo Grey"):
         p = self.p
@@ -40,7 +41,7 @@ class IndependentMail(TestCase):
         agent_arrival.join(self.a,token,dict(setup.PROFILE,name=self.a.name),send)
         self.assertEqual(p.call(p.decision())["placed"],1)
         with p.db() as db:
-            self.member = db.execute("SELECT id FROM org_members WHERE name=?",(name,)).fetchone()[0]
+            self.member = db.execute("SELECT id FROM org_members WHERE name=%s",(name,)).fetchone()[0]
             self.assertFalse(store.settings(db)["enabled"])
         self.assertEqual(agent_arrival.receipt(self.a)["state"],"submitted")
         p.sent.clear()
@@ -239,7 +240,10 @@ class IndependentMail(TestCase):
         return event
 
     def cold_wake(self):
-        seeded_roster.init(self.p.path, now=self.p.now)
+        self.activity.drain()
+        self.p.path = self.p.service.swarm.db_path = reopen_workspace(self,self.p.path)
+        if hasattr(self.p.service,"pool"):
+            self.p.service.pool = self.p.path.pool
         self.fleet = agent_cloud.Fleet(self.fleet._pool, self.fleet._key)
         self.a = Agent(self.fleet.slot("agent"))
         return self.wake()

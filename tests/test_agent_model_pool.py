@@ -12,11 +12,11 @@ from unittest.mock import patch
 from uuid import UUID
 
 from studio import agent_arrival_mail, agent_cli, agent_cloud as cloud, agent_inference as ai
-from studio import agent_models, agent_store, client_provider, cloud_usage, org_expenses, org_store, organization
+from studio import agent_models, agent_store, client_provider, cloud_usage, client_expenses, org_store, organization
 from studio.agent import Agent
 from tests import provider_fixtures as http
 from tests.peer_workspace import peer_workspace
-from tests.independent_fixtures import _Pool
+from tests.native_pg_fixture import native_pool
 
 
 LABEL = "build-operators"
@@ -37,8 +37,7 @@ class ModelPool(TestCase):
         for method in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(method, side_effect=AssertionError("Stay offline.")))
         self.enterContext(patch.dict(os.environ, dict(zip(NAMES, VALUES)), AGENT_MODEL_POOLS=config()))
-        pool = _Pool()
-        self.addCleanup(pool.db.close)
+        pool = native_pool(self)
         self.fleet = cloud.Fleet(pool, b"a"*32)
         # Fixed identities and request IDs make the distribution check reproducible.
         with patch.object(agent_store, "uuid4", side_effect=[UUID(int=i) for i in (1, 2, 3)]):
@@ -102,7 +101,7 @@ class ModelPool(TestCase):
                 self.grant(worker, OTHER)
                 self.assertEqual(self.invoke(cold, "extra", OTHER)["state"], "held")
                 with cold.store() as db:
-                    totals = org_expenses.summary(db, "build")
+                    totals = client_expenses.summary(db, "build")
                     self.assertEqual((totals["attempts"], totals["reported_micros"]), (8, 56))
                     self.clean(db.serialize())
                 self.clean(cold.inspect())
@@ -154,7 +153,7 @@ class ModelPool(TestCase):
                 self.assertEqual(self.invoke(worker, "fresh", OTHER)["state"], "held")
                 client.request.assert_called_once()
                 with worker.store() as db:
-                    self.assertEqual(org_expenses.summary(db, "build")["attempts"], 1)
+                    self.assertEqual(client_expenses.summary(db, "build")["attempts"], 1)
 
     def test_no_new_privileges_no_leak_on_reply_and_no_budget_reset(self):
         self.grant(self.a, budget_micros=8)
@@ -289,7 +288,7 @@ class ModelPool(TestCase):
             self.assertEqual(send.call_args.kwargs["key"], single)
 
     def test_signed_studio_reply_contains_only_the_selected_answer(self):
-        with peer_workspace(postgres=False) as w:
+        with peer_workspace() as w:
             self.grant(w.reopen(0), private=True)
             with w.db() as db:
                 version = org_store.settings(db)["version"]

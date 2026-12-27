@@ -141,7 +141,7 @@ def _owners(db):
     owners={}
     for actor,email in db.execute("""SELECT a.member_id,a.handle FROM org_accounts a
             JOIN org_members m ON a.member_id=m.id
-            WHERE m.active AND a.channel='email' AND a.checked_at IS NOT NULL AND a.issue=''"""):
+            WHERE m.active=1 AND a.channel='email' AND a.checked_at IS NOT NULL AND a.issue=''"""):
         if not re.fullmatch(r"[^@\s]+@[^@\s]+",email):
             continue
         key=email.casefold()

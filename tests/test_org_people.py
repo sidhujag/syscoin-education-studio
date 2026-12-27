@@ -1,11 +1,13 @@
 """Room-scoped, owner-managed participation. No Google credentials or external calls."""
 from tests import historical_session_fixture as historical_sessions
 from hashlib import sha256
+from contextlib import ExitStack
 from unittest import TestCase
 
 from studio import org_chat, org_chat_cleanup as trash
-from studio import org_groups, org_people as api, org_store as store, pg_workspace
-from tests import seeded_roster
+from studio import org_groups, org_people as api, org_store as store
+from tests.native_pg_fixture import native_workspace, reopen_workspace
+from tests.native_signed_checks import stored_text
 
 
 NOW = 1_800_000_000
@@ -16,24 +18,21 @@ ADDRESS = sha256(EMAIL.lower().encode()).hexdigest()
 
 
 class People(TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.image = seeded_roster.image(None)
-
-    def open(self, image):
-        self.db = store.connect(":memory:")
-        self.addCleanup(self.db.close)
-        self.db.deserialize(image)
-        self.db.execute("PRAGMA foreign_keys=ON")
+    def open(self, *, write=True):
+        self.transaction=ExitStack()
+        self.addCleanup(self.transaction.close)
+        self.db=self.transaction.enter_context(store.database(self.workspace,write=write))
 
     def setUp(self):
-        self.open(self.image)
+        self.workspace=self.enterContext(native_workspace("demo",now=NOW))
+        self.open()
         self.first = self.room("Workshop")
         self.second = self.room("Roadmap")
 
     def reopen(self):
-        self.db.commit()
-        self.open(self.db.serialize())
+        self.transaction.close()
+        self.workspace=reopen_workspace(self,self.workspace)
+        self.open()
 
     def room(self, title, *, actor="owner"):
         return org_chat.change(self.db, NOW, dict(action="create_group", title=title,
@@ -61,8 +60,9 @@ class People(TestCase):
         return org_groups.owner(self.db, NOW, dict(action="restore_group" if restore else "archive_group",
             group_id=room, checkpoint=group["status"]["checkpoint"]))
 
-    def test_read_only_legacy_workspace_has_no_implicit_grants(self):
-        self.db.execute("PRAGMA query_only=ON")
+    def test_read_only_fresh_workspace_has_no_implicit_grants(self):
+        self.transaction.close()
+        self.open(write=False)
         self.assertIsNone(api.identity(self.db, ADDRESS))
         self.assertEqual(api.channels(self.db, "human-" + "1"*32), [])
         self.assertEqual(api.people(self.db, self.first), [])
@@ -96,7 +96,7 @@ class People(TestCase):
         added = page["group"]["changes"][-1]
         self.assertEqual((added["after_event"], added["actor"], added["members"]), (first, "owner", [actor]))
         self.assertNotIn(ADDRESS, str(page))
-        self.assertNotIn(EMAIL.lower().encode(), db.serialize().lower())
+        self.assertNotIn(EMAIL.lower(), stored_text(db).lower())
         self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
     def test_same_person_in_two_rooms_and_new_identity_after_last_removal(self):
@@ -225,25 +225,24 @@ class Title(TestCase):
         from studio import org_sessions, org_knowledge, org_review_links
         # Seed a completed historical review receipt and its exact heading link.
         # Current projection is tested, never a hosted review turn.
-        db=store.connect(":memory:")
-        self.addCleanup(db.close)
-        db.deserialize(seeded_roster.image(None))
+        workspace=self.enterContext(native_workspace("demo",now=NOW))
+        db=self.enterContext(store.database(workspace,write=True))
         title="Result — Prior sample"
         group=org_chat.change(db,NOW,dict(action="create_group",title=title,body="Historical finding",members=["engineering"]))
         room=group["group_id"]
         event=org_chat.post(db,NOW,dict(group_id=room,revision=1,body="Historical finding"))["event_id"]
         note=org_knowledge.remember(db,sector="engineering",member_id="engineering",kind="lesson",
                                     title="Recorded evidence",body="Prior sample",source="Historical receipt",now=NOW)
-        turn=db.execute("INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status) VALUES('engineering',1,?,?,?,'completed')",(NOW,NOW+30,"historical")).lastrowid
-        historical_sessions.install(db)
+        turn=db.execute("INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status) VALUES('engineering',1,%s,%s,%s,'completed') RETURNING id",(NOW,NOW+30,"historical")).fetchone()[0]
+        historical_sessions.install(db,include_workflow=False)
         job=db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,title,kind,brief,helpers,cents,created,updated,state,event_id,note)
-          VALUES(?,'engineering','engineering','historical','fixture',1,1,'Reviewed','research','Prior sample',0,0,?,?,'completed',?,?)""",(turn,NOW,NOW,event,note)).lastrowid
+          VALUES(%s,'engineering','engineering','historical','fixture',1,1,'Reviewed','research','Prior sample',0,0,%s,%s,'completed',%s,%s) RETURNING id""",(turn,NOW,NOW,event,note)).fetchone()[0]
         org_review_links.bind(db,event,{job})
-        db.execute("""CREATE TABLE org_group_titles(room INTEGER REFERENCES org_chat_groups(id),event INTEGER NOT NULL,
-          job INTEGER NOT NULL,PRIMARY KEY(room,job),FOREIGN KEY(event,job) REFERENCES org_review_events(event,job)) WITHOUT ROWID""")
-        db.execute("INSERT INTO org_group_titles VALUES(?,?,?)",(room,event,job))
+        db.execute("""CREATE TABLE org_group_titles(room BIGINT REFERENCES org_chat_groups(id),event BIGINT NOT NULL,
+          job BIGINT NOT NULL,PRIMARY KEY(room,job),FOREIGN KEY(event,job) REFERENCES org_review_events(event,job))""")
+        db.execute("INSERT INTO org_group_titles VALUES(%s,%s,%s)",(room,event,job))
         revision=org_chat._group(db,room)["revision"]
         actor=api.change(db,NOW,dict(action="add",group_id=room,revision=revision,email=EMAIL,name=NAME),owner=OWNER)["id"]
         self.assertEqual(api.channels(db,actor)[0]["title"],title)
-        db.execute("UPDATE org_notes SET withdrawn_at=? WHERE id=?",(NOW+1,note))
+        db.execute("UPDATE org_notes SET withdrawn_at=%s WHERE id=%s",(NOW+1,note))
         self.assertEqual(api.channels(db,actor)[0]["title"],f"Group #{room} · source on hold")

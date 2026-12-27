@@ -4,9 +4,9 @@ from studio import org_store as store, org_work, org_review_links, org_coordinat
 
 def link_update(db,message,work):
     db.execute("""CREATE TABLE IF NOT EXISTS org_chat_update_work(
-        message INTEGER PRIMARY KEY REFERENCES org_events(id),
-        work_id INTEGER NOT NULL REFERENCES org_work(id))""")
-    db.execute("INSERT INTO org_chat_update_work VALUES(?,?)",(message,work))
+        message BIGINT PRIMARY KEY REFERENCES org_events(id),
+        work_id BIGINT NOT NULL REFERENCES org_work(id))""")
+    db.execute("INSERT INTO org_chat_update_work VALUES(%s,%s)",(message,work))
 
 
 def owner_update(db,now,who,context,mail,work_id):
@@ -19,7 +19,7 @@ def owner_update(db,now,who,context,mail,work_id):
 
 
 def direct(db,now,ident):
-    db.execute("INSERT INTO org_decision_queue(event_id,queued_at,action) VALUES(?,?,'direct')",(ident,now))
+    db.execute("INSERT INTO org_decision_queue(event_id,queued_at,action) VALUES(%s,%s,'direct')",(ident,now))
 
 
 def brief(db,now,data):
@@ -30,6 +30,6 @@ def brief(db,now,data):
     coordinator=org_roster.coordinator(db)
     key=org_projects.apply(db,store.member(db,coordinator),now,
         dict(action="create",id=0,title=data["title"],body=data["body"],status="proposed",lead_id=""))
-    db.execute("INSERT INTO org_briefs_workflow(project_id,track,phase) VALUES(?,?,'plan')",(key,data["track"]))
+    db.execute("INSERT INTO org_briefs_workflow(project_id,track,phase) VALUES(%s,%s,'plan')",(key,data["track"]))
     org_coordination._notify(db,now,key,"owner",coordinator,"Choose the first lead for this Studio brief.")
     return dict(project_id=key)

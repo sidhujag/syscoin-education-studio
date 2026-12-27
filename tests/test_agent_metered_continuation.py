@@ -6,21 +6,19 @@ from unittest.mock import patch
 from studio import agent_inference, agent_local, agent_models, agent_studio_turn
 from studio.agent import Agent
 from tests import test_peer_services as fixture
-from tests.peer_workspace import PeerWorkspace, peer_workspace
+from tests.peer_workspace import PeerWorkspace
 
 ROUTE="llama:private-metered"
 ORIGIN="https://peers.example.invalid"
 
 
 class MeteredContinuation(TestCase):
-    postgres=False
 
     def setUp(self):
         self.enterContext(patch.object(PeerWorkspace.transport,"studio_origin",ORIGIN,create=True))
         f=self.f=fixture.SignedServices()
         self.addCleanup(f.doCleanups)
-        with patch.object(fixture,"peer_workspace",side_effect=lambda **kw:peer_workspace(postgres=self.postgres)):
-            f.setUp()
+        f.setUp()
         f.share()
         f.approve()
         self.service=f.menu()["services"][0]
@@ -281,7 +279,3 @@ class MeteredContinuation(TestCase):
         self.assertEqual(self.step(goal)["state"],"completed")
         self.assertEqual(self.f.usage(),(0,0,0))
         self.f.transport.assert_not_called()
-
-
-class PostgresMeteredContinuation(MeteredContinuation):
-    postgres=True

@@ -6,6 +6,7 @@ from unittest.mock import patch
 from studio import agent_arrival_mail as mail, agent_cloud, agent_inference, agent_mail_log
 from studio import agent_messages, agent_models, agent_store, cloud_usage, org_chat
 from studio.agent import Agent
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_worker_mail
 
 
@@ -15,9 +16,7 @@ ANSWER = "The Violet build passed."
 
 class PlainMail(TestCase):
     def setUp(self):
-        t = self.t = test_agent_worker_mail.IndependentMail()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
+        t = self.t = setup_fixture(self,test_agent_worker_mail.IndependentMail())
         t.place()
         self.p, self.a = t.p, t.a
         self.model = self.enterContext(patch.object(agent_models, "complete",
@@ -103,12 +102,13 @@ class PlainMail(TestCase):
         # The storage adapter persists only encrypted blocks. The Studio's
         # authorized shared thread is the canonical message record, not an
         # actor-private observation/history database or hosted model turn.
-        encrypted=b"".join(bytes(r[0]) for r in self.a.path._pool.db.execute("SELECT payload FROM agent_snapshot_blocks"))
+        with self.a.path._pool.connection() as pg:
+            encrypted=b"".join(bytes(r[0]) for r in pg.execute("SELECT payload FROM agent_snapshot_blocks"))
         self.assertTrue(encrypted)
         for marker in ("Amethyst", "Hyacinth", "Violet", "Hibiscus"):
             self.assertNotIn(marker.encode(), encrypted)
         with self.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observations'").fetchone())
+            self.assertFalse(db.table_exists("arrival_observations"))
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
         return state["costs"][goal["objective"]]
 

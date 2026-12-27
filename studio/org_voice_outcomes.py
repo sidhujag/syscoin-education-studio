@@ -19,20 +19,20 @@ _WEEK = 7 * 24
 # as a previous assignment without ever replaying the evidence for that job.
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS org_voice_outcomes(
- hour INTEGER NOT NULL CHECK(hour>=0),
- revision TEXT NOT NULL CHECK(length(revision) IN (0,40,64) AND revision NOT GLOB '*[^0-9a-f]*'),
+ hour BIGINT NOT NULL CHECK(hour>=0),
+ revision TEXT NOT NULL CHECK(length(revision) IN (0,40,64) AND revision !~ '[^0-9a-f]'),
  outcome TEXT NOT NULL CHECK(outcome IN {OUTCOMES}),
  elapsed TEXT NOT NULL CHECK(elapsed IN {_BUCKETS}),
  feedback TEXT NOT NULL CHECK(feedback IN {("", *FEEDBACK)}),
- samples INTEGER NOT NULL CHECK(samples>0),
- pending INTEGER NOT NULL CHECK(pending BETWEEN 0 AND samples),
+ samples BIGINT NOT NULL CHECK(samples>0),
+ pending BIGINT NOT NULL CHECK(pending BETWEEN 0 AND samples),
  PRIMARY KEY(hour,revision,outcome,elapsed,feedback)
-) WITHOUT ROWID;
+);
 """
 
 
 def installed(db):
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_voice_outcomes'").fetchone())
+    return db.table_exists('org_voice_outcomes')
 
 
 def _revision():
@@ -55,10 +55,10 @@ def record(db, now, outcome, seconds=None, *, feedback=""):
     if type(feedback) is not str or feedback not in FEEDBACK:
         feedback = ""
     hour = int(now) // _HOUR
-    db.execute("DELETE FROM org_voice_outcomes WHERE hour<=?", (hour - _WEEK,))
+    db.execute("DELETE FROM org_voice_outcomes WHERE hour<=%s", (hour - _WEEK,))
     db.execute("""INSERT INTO org_voice_outcomes(hour,revision,outcome,elapsed,feedback,samples,pending)
-               VALUES(?,?,?,?,?,1,1) ON CONFLICT(hour,revision,outcome,elapsed,feedback) DO UPDATE SET
-               samples=samples+1,pending=pending+1""", (hour, _revision(), outcome, _elapsed(seconds), feedback))
+               VALUES(%s,%s,%s,%s,%s,1,1) ON CONFLICT(hour,revision,outcome,elapsed,feedback) DO UPDATE SET
+               samples=org_voice_outcomes.samples+1,pending=org_voice_outcomes.pending+1""", (hour, _revision(), outcome, _elapsed(seconds), feedback))
 
 
 def assigned(db, now, key):
@@ -66,10 +66,10 @@ def assigned(db, now, key):
     end = int(now) // _HOUR
     build = _revision()
     rows = db.execute("""SELECT hour,revision,outcome,elapsed,feedback FROM org_voice_outcomes
-                         WHERE hour>? AND hour<=? AND revision=? AND pending>0""",
+                         WHERE hour>%s AND hour<=%s AND revision=%s AND pending>0""",
                       (end - _WEEK, end, build)).fetchall()
     db.executemany("""UPDATE org_voice_outcomes SET pending=0
-                      WHERE hour=? AND revision=? AND outcome=? AND elapsed=? AND feedback=?""",
+                      WHERE hour=%s AND revision=%s AND outcome=%s AND elapsed=%s AND feedback=%s""",
                    (tuple(row) for row in rows if _signal(*tuple(row)[2:]) == key))
 
 
@@ -130,7 +130,7 @@ def summarize(db, now, *, since=None, generation=None):
     timed = 0
     for hour, build, outcome, elapsed, feedback, samples, pending in db.execute("""
             SELECT hour,revision,outcome,elapsed,feedback,samples,pending FROM org_voice_outcomes
-            WHERE hour>? AND hour<=? ORDER BY hour""", (end - _WEEK, end)):
+            WHERE hour>%s AND hour<=%s ORDER BY hour""", (end - _WEEK, end)):
         if (outcome not in OUTCOMES or elapsed not in _BUCKETS or (feedback and feedback not in FEEDBACK)
                 or type(samples) is not int or not 0 <= pending <= samples):
             continue

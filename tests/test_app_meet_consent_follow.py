@@ -1,7 +1,7 @@
 """Current owner attendance Follow uses signed Meet consent, not unrelated voice."""
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import Mock, patch
 from uuid import uuid4
 import os
@@ -9,14 +9,15 @@ import os
 from studio import agent_arrival, app_meet, cloud_apps, cloud_meet, cloud_operator_live, cloud_voice
 from studio import org_apps, org_attendance, org_voice_access
 from studio.app_native import Context
+from tests.native_signed_checks import measured
 from tests.independent_fixtures import current as current_roles
 from tests.meet_fixtures import event
 from tests.peer_workspace import peer_workspace
 
 
 class ConsentFollow(TestCase):
-    def exercise(self, postgres, *, blocked=False, invalidation="", scale=False):
-        with peer_workspace(postgres=postgres) as w:
+    def exercise(self, *, blocked=False, invalidation="", scale=False):
+        with peer_workspace() as w:
             service = w.service
             agent, actor = w.agents[0], w.members[0]
             self.enterContext(patch("time.time", side_effect=lambda: w.now))
@@ -33,7 +34,7 @@ class ConsentFollow(TestCase):
             invite = event(actor, w.now)
             with w.db(write=True) as db:
                 db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                    VALUES(?,'email','agentmail',?,?,'fixture',?)""", (actor, actor, invite.address, w.now))
+                    VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""", (actor, actor, invite.address, w.now))
             if blocked:
                 # A preceding participant's departure remains unconfirmed.
                 # Renewed consent must not restore entry until that changes.
@@ -71,7 +72,7 @@ class ConsentFollow(TestCase):
 
             def state():
                 with w.db() as db:
-                    return tuple(db.execute("SELECT state,revision,checked,expires FROM org_attendance WHERE ticket=?",
+                    return tuple(db.execute("SELECT state,revision,checked,expires FROM org_attendance WHERE ticket=%s",
                                             (invite.ticket,)).fetchone())
 
             def acknowledge():
@@ -86,26 +87,23 @@ class ConsentFollow(TestCase):
             if scale:
                 def measure():
                     with w.db() as db:
-                        db.execute("PRAGMA query_only=ON")
+                        self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0], "on")
                         ctx = Context(db, w.now, "owner", service=service, deployment=service.config.deployment)
                         ticks = []
-                        db.set_progress_handler(lambda: ticks.append(1) or 0, 100)
-                        try:
+                        with measured(db,work=ticks):
                             stamp = app_meet._attendance_stamp(ctx)
-                        finally:
-                            db.set_progress_handler(None, 0)
-                        return stamp, len(ticks)
+                        return stamp, sum(ticks)
                 old_grant = consent(None)
                 stamp, small = measure()
                 with w.db(write=True) as db:
                     db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                         personality,interests,active,created_at,retired_at)
-                        VALUES(?,'coordinator','studio','staff',?,'Former role','Global','','',0,1,2)""",
+                        VALUES(%s,'coordinator','studio','staff',%s,'Former role','Global','','',0,1,2)""",
                         ((f"retired-position-{i}", f"Former member {i}") for i in range(12000)))
                     db.execute("""INSERT INTO org_peer_positions SELECT id,1 FROM org_members
                         WHERE id LIKE 'retired-position-%'""")
                 current_stamp, large = measure()
-                print("MEET_CONSENT_POSITION_WORK", postgres, small, large)
+                print("MEET_CONSENT_POSITION_WORK", "native", small, large)
                 self.assertEqual(current_stamp, stamp)
                 self.assertEqual(consent(None), old_grant)
                 self.assertEqual(page(), [before])
@@ -179,37 +177,21 @@ class ConsentFollow(TestCase):
             service.vault.for_sector.assert_not_called()
             service.swarm.org_api_request.assert_not_called()
 
-    def test_sqlite(self):
-        self.exercise(False)
+    def test_current_consent_follow(self):
+        self.exercise()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
-    def test_postgres(self):
-        self.exercise(True)
 
-    def test_prior_departure_sqlite(self):
-        self.exercise(False, blocked=True)
+    def test_prior_departure(self):
+        self.exercise(blocked=True)
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
-    def test_prior_departure_postgres(self):
-        self.exercise(True, blocked=True)
 
-    def test_role_invalidation_sqlite(self):
-        self.exercise(False, invalidation="role")
+    def test_role_invalidation(self):
+        self.exercise(invalidation="role")
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
-    def test_role_invalidation_postgres(self):
-        self.exercise(True, invalidation="role")
 
-    def test_route_invalidation_sqlite(self):
-        self.exercise(False, invalidation="route")
+    def test_route_invalidation(self):
+        self.exercise(invalidation="route")
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
-    def test_route_invalidation_postgres(self):
-        self.exercise(True, invalidation="route")
 
-    def test_retired_positions_sqlite(self):
-        self.exercise(False, scale=True)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
-    def test_retired_positions_postgres(self):
-        self.exercise(True, scale=True)
+    def test_retired_positions(self):
+        self.exercise(scale=True)

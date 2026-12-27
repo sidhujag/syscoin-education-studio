@@ -137,7 +137,7 @@ def exchange(db, scope, data, *, applicant, deployment):
         raise ValueError("Choose a current review or its receipt.")
     key = applicant,"resource:supervise",identifier(data["operation"])
     prior = db.execute("""SELECT checksum,result FROM org_arrival_receipts
-        WHERE applicant=? AND action=? AND operation=?""",key).fetchone()
+        WHERE applicant=%s AND action=%s AND operation=%s""",key).fetchone()
     if prior and prior["checksum"]!=checksum:
         raise store.Conflict("Check the original review decision.")
     if action=="receipt":
@@ -151,7 +151,7 @@ def exchange(db, scope, data, *, applicant, deployment):
             and offered[target]==data["stamp"] and data["reason"] in _REASONS):
         result["state"] = _restrict(db,scope.actor,scope.now,target,data["operation"],data["reason"],
                                     deployment=deployment)
-    db.execute("INSERT INTO org_arrival_receipts VALUES(?,?,?,?,?)",(*key,checksum,encode(result)))
+    db.execute("INSERT INTO org_arrival_receipts VALUES(%s,%s,%s,%s,%s)",(*key,checksum,encode(result)))
     return result
 
 
@@ -166,22 +166,19 @@ def offer(db, actor, now, context, schema):
 def apply(db, who, choice, now, key, view):
     """A stale or refused restriction must not discard the manager's independent work."""
     actor = who["id"]
-    db.execute("SAVEPOINT peer_restriction")
     try:
-        if (not view or view.actor!=actor or view.turn!=key or not view.review
-                or not model._matches(choice,_choice(view.review))):
-            raise ValueError
-        target = choice["target"]
-        if _view(db,actor,now)[1].get(target)!=view.review[target]:
-            raise ValueError
-        kind, reference = target.split(":")
-        _restrict(db,actor,now,target,f"review-{key}",choice["reason"])
+        with db.transaction():
+            if (not view or view.actor!=actor or view.turn!=key or not view.review
+                    or not model._matches(choice,_choice(view.review))):
+                raise ValueError
+            target = choice["target"]
+            if _view(db,actor,now)[1].get(target)!=view.review[target]:
+                raise ValueError
+            kind, reference = target.split(":")
+            _restrict(db,actor,now,target,f"review-{key}",choice["reason"])
     except ValueError:
-        db.execute("ROLLBACK TO peer_restriction")
         store.event(db,now,actor,"returned","Shared restriction held",
                     "Check the member's current role and recent shared use.")
     else:
         title = "Shared CPU grant revoked" if kind=="grant" else "Shared resource restricted"
         store.event(db,now,actor,"peer",title,f"{kind.capitalize()} #{reference}. {choice['reason']}.")
-    finally:
-        db.execute("RELEASE peer_restriction")

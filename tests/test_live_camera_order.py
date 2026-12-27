@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from studio import agent_arrival as wire, agent_live_sdk, org_arrival_mail, org_arrivals, org_portraits, org_store
 from tests import test_agent_live as fixture
+from tests.borrowed_fixture import setup_fixture
 
 
 class Socket:
@@ -36,18 +37,17 @@ class Socket:
 
 class CameraOrder(IsolatedAsyncioTestCase):
     async def test_context_cannot_overtake_a_committed_display(self):
-        worker = fixture.Live()
-        self.addCleanup(worker.doCleanups)
-        worker.setUp()
+        worker = setup_fixture(self, fixture.Live())
         self.enterContext(patch.object(org_portraits, "current", return_value="p01"))
         worker.agent.memory(enabled=True)
         wire.voice(worker.agent, worker.f.send, enabled=True, worker=True)
-        grant = worker.open()
-        worker.outside(grant.ticket, state="live", seconds=0)
+        grant = worker.reserve()
+        grant.dispatch()
+        grant.settle({"session_id": "s1"}, final=False)
+        worker.outside(grant.ticket, state="live", seconds=0, remote="s1")
         with worker.f.db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS org_private_voice_calls(call INTEGER PRIMARY KEY REFERENCES org_calls(id))")
-            db.execute("INSERT INTO org_private_voice_calls SELECT id FROM org_calls WHERE ticket=?", (grant.ticket,))
-            db.execute("UPDATE org_calls SET sector=? WHERE ticket=?",
+            db.execute("INSERT INTO org_private_voice_calls SELECT id FROM org_calls WHERE ticket=%s", (grant.ticket,))
+            db.execute("UPDATE org_calls SET sector=%s WHERE ticket=%s",
                        (org_store.member(db, grant._record["member"])["sector"], grant.ticket))
         service = NS(config=NS(deployment="test-build"), vault=NS(metadata=lambda:dict(revision=1)))
         committed, release = Event(), Event()
@@ -78,6 +78,7 @@ class CameraOrder(IsolatedAsyncioTestCase):
                 # Even while that read waits, the watchdog must be independent.
                 refresh = asyncio.create_task(relay.refresh_context())
                 await asyncio.wait({refresh}, timeout=.1)
+                self.assertFalse(pages)
                 status = await asyncio.to_thread(wire.voice, worker.agent, worker.f.send)
                 self.assertTrue(status["enabled"])
                 for action, data in (("status", {}), ("voice", dict(ticket=grant.ticket))):
@@ -98,6 +99,7 @@ class CameraOrder(IsolatedAsyncioTestCase):
                 release.set()
                 reader.cancel()
                 await asyncio.gather(reader, return_exceptions=True)
+                await relay.abort()
         self.assertEqual(tools, ["camera-1", "camera-2"])
         self.assertEqual([(event["agent_camera_id"], event["agent_camera"]) for (event,), _ in
                           browser.await_args_list if event["type"] == "studio.display"],
@@ -145,6 +147,7 @@ class CameraOrder(IsolatedAsyncioTestCase):
             release.set()
             pump.cancel()
             await asyncio.gather(pump, return_exceptions=True)
+            await relay.abort()
 
     async def test_close_during_context_releases_waiting_tool_and_settles_terminal(self):
         await self._close_during_context(remote=False)
@@ -188,21 +191,27 @@ class CameraOrder(IsolatedAsyncioTestCase):
                 self.assertFalse(relay.pending)
 
     async def _close_during_tool(self, *, during_context):
-        dispatched, release = Event(), Event()
+        dispatched, release, finished = Event(), Event(), Event()
+        terminal = asyncio.Event()
+
+        async def deliver(event):
+            if event["type"] == "session.closed":
+                terminal.set()
 
         def delayed(*args):
             dispatched.set()
-            release.wait(5)
+            self.assertTrue(release.wait(5))
+            finished.set()
             return dict(result="late", agent_camera=True, agent_camera_id="display")
 
         grant = NS(context="private", api_key="test-api-key", current=lambda:True, observer_current=lambda:True,
                    live_tool=Mock(side_effect=delayed), settle=Mock())
-        socket, commands, browser = Socket(), asyncio.Queue(), AsyncMock()
+        socket, commands, browser = Socket(), asyncio.Queue(), AsyncMock(side_effect=deliver)
         relay = agent_live_sdk._Relay(grant, socket, browser, {"present_steps"}, "s1", worker=object())
         pump = asyncio.create_task(relay.pump(commands.get))
         try:
             if during_context:
-                async with relay._operations:
+                async with relay._serial:
                     socket.tool("present_steps", "display", {"deck": '{"camera":true}'})
                     async with asyncio.timeout(2):
                         while "display" not in relay.pending:
@@ -214,8 +223,17 @@ class CameraOrder(IsolatedAsyncioTestCase):
             socket.close()
             if during_context:
                 await commands.put(dict(type="session.close"))
-            await asyncio.wait_for(pump, 2)
+            # The receipt settles immediately, but the admitted thread still
+            # owns the signer until its operation finishes.
+            await asyncio.wait_for(terminal.wait(), 2)
+            self.assertTrue(relay.closed)
+            self.assertFalse(pump.done())
+            self.assertFalse(finished.is_set())
             grant.settle.assert_called_once_with({"seconds":7}, final=True)
+            release.set()
+            await asyncio.wait_for(pump, 2)
+            self.assertTrue(finished.is_set())
+            self.assertFalse(relay._serial.locked())
             grant.live_tool.assert_called_once()
             socket.send.assert_not_awaited()
             self.assertEqual([args[0]["type"] for args, _ in browser.await_args_list], ["session.closed"])
@@ -224,3 +242,4 @@ class CameraOrder(IsolatedAsyncioTestCase):
             release.set()
             pump.cancel()
             await asyncio.gather(pump, return_exceptions=True)
+            await relay.abort()

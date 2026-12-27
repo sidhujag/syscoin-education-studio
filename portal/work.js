@@ -396,16 +396,17 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       current.source=card;
     }
   }
-  async function open(source,inbox,cards){
+  async function open(source,inbox,cards,returnFocus){
     if(!ready()||current)return;
     const {id,revision}=source,who=memberName(source.lead_id);
     let data,request,pinned,unconfirmed=false;
-    const dialog=node("dialog","site-request"),content=node("div"),status=showProgress(node("p"),"Loading…","Still loading the decision…");
+    const dialog=node("dialog","site-request"),content=node("div","decision-body"),status=showProgress(node("p"),"Loading…","Still loading the decision…");
     const form=node("form"),buttons=node("div","buttons"),later=node("button","","Later");
     const send=node("button","primary","Send decision"),input=node("textarea"),retry=node("button","quiet","Retry");
     retry.type="button";
     const item=current={source,dialog,stale(){
       item.changed=true;
+      const retiring=content.contains(document.activeElement)||document.activeElement===send;
       content.replaceChildren();
       input.value="";input.disabled=true;
       if(item.sending)return;
@@ -419,18 +420,28 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
         "This request is no longer current. Check Work before answering.";};
       if(reader){reader.park(status,draw);reader.beforeApply();reader.handoff(later);}
       else draw();
+      if(retiring&&document.activeElement===document.body)later.focus({preventScroll:true});
     }};
     const live=()=>item===current;
-    function dismiss(){
-      if(item.sending)return;
+    // Native dialog dismissal restores a surviving launcher. A live board
+    // can replace it while the prompt is open. Only that invocation may
+    // recover the origin, never an account teardown or superseding prompt.
+    function finish(){
+      if(!live())return;
       close();
+      if(document.activeElement===document.body)returnFocus?.();
+    }
+    function dismiss(){
+      if(!live()||item.sending)return;
+      finish();
       if(unconfirmed)notice("Answer unconfirmed. Check "+who+"’s private chat.");
     }
     dialog.setAttribute("aria-label","Owner decision");
     dialog.oncancel=e=>{e.preventDefault();dismiss();};
     later.type="button";later.onclick=dismiss;
     send.type="submit";send.disabled=true;
-    input.required=true;input.rows=3;input.maxLength=1200;
+    input.required=true;input.rows=3;input.maxLength=1200;input.dir="auto";
+    input.setAttribute("aria-describedby","decision-scope");
     input.oninput=()=>{send.disabled=item.changed||!input.value.trim();};
     status.setAttribute("role","status");
     buttons.append(later,send);form.append(content,status,buttons);dialog.append(form);
@@ -464,19 +475,32 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       const linked=data.work?validId(data.work_id)&&validId(data.work_version):data.work_id===0&&data.work_version===0;
       if(!linked){item.stale();reader?.handoff(later);return;}
       item.source=data;
-      content.append(node("small","",who+" · Decision #"+id),node("h2","",data.title),
-         node("p","",data.question));
-      if(!direct)content.append(node("strong","","Coordinator’s recommendation"),node("p","",data.recommendation));
+      const by=node("small","",who+" · Decision #"+id),question=node("h2","",data.question);
+      if(data.title&&data.title!==data.question)by.append(" · ",node("bdi","",data.title));
+      question.dir="auto";question.tabIndex=-1;
+      content.append(by,question);
+      if(!direct){
+        const advice=node("p","",data.recommendation);
+        advice.dir="auto";content.append(node("strong","","Coordinator’s recommendation"),advice);
+      }
       if(data.work){
         const work=node("details","trace");
         work.append(node("summary","","Work #"+data.work_id+" · Revision "+data.work_version+" · "+data.work.title),
                     node("p","answer",data.work.body));
         content.append(work);
       }
-      const label=node("label","","Your answer to "+who);
+      const label=node("label","","Your answer");
+      input.ariaLabel="Your answer to "+who;
       label.append(input);
-      content.append(label,node("small","","Private direction only. Permissions and external systems stay unchanged."));
+      const scope=node("small","","Private direction only. Permissions and external systems stay unchanged.");
+      scope.id="decision-scope";
+      content.append(label,scope);
       status.textContent="";
+      // On a short screen the initial Later button can be below the fold
+      // once the question loads. Start at the question, without opening a
+      // software keyboard or interfering with an explicit Retry handoff.
+      if(!trigger&&document.activeElement===later&&dialog.scrollHeight>dialog.clientHeight)
+        question.focus({preventScroll:true});
       reader?.handoff(input);
       // A deliberate return to the parked status cannot reacquire the old
       // keyboard handoff. Keep that current focus meaningful instead.
@@ -505,7 +529,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
            receipt.member_id!==request.member_id||!validId(receipt.event_id)||
            receipt.event_id<=revision||("request_id" in receipt&&receipt.request_id!==request.request_id))
           throw Error("No matching decision receipt.");
-        if(live()){close();notice("Decision sent to "+who+".");}
+        if(live()){finish();notice("Decision sent to "+who+".");}
       }catch(e){
         if(!live())return;
         item.sending=later.disabled=false;

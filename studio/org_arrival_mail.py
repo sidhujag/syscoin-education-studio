@@ -16,14 +16,46 @@ _LOOKUP = {"lookup", "check"}
 _RECALL = {"recall", "recall_check"}
 
 
+def concurrent(action, data):
+    """Only a bounded current inbox read or a plain explicit read receipt."""
+    if action == "poll":
+        return set(data) in (set(), {"groups_after"}, {"delivered", "checksum"},
+                             {"receipt", "checksum"})
+    return action == "deliver" and set(data) == _REPLY and data["body"] == ""
+
+
+def _inbox_fence(db, actor, action, data):
+    """Hold the same admitted event snapshot as replay, with pair ordering for ACK."""
+    if not db.scoped or not concurrent(action, data):
+        return
+    audience=[actor]
+    if action == "deliver":
+        event = store.integer(data["event"], 1, 2**63-1, "a message")
+        origin = db.execute("""SELECT member_id,peer_id,kind FROM org_events WHERE id=%s""",
+                            (event,)).fetchone()
+        # Only an actual incoming direct pair can contend with that pair's
+        # unread backlog. This is a lock choice, never a grant: _question
+        # below still rechecks the exact current source/audience. Group and
+        # owner actions retain their existing event/authority boundaries.
+        if origin and origin["kind"] == "handoff" and origin["peer_id"] == actor:
+            audience.append(origin["member_id"])
+            db.lock_scope("pair", *sorted(audience))
+        # A cold/missing receipt index is repaired later in this transaction.
+        # Serialize that exceptional DDL before taking any shared event gate.
+        if not db.execute("SELECT to_regclass('org_arrival_mail_event')").fetchone()[0]:
+            db.lock_scope("events")
+            return
+    db.lock_event_audience(*audience, shared=action!="deliver")
+
+
 def _installed(db, name):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+    return db.table_exists(name)
 
 
 def _private_text(db, now, actor, messages):
     """A typed DM routed to a call also has a voice audience."""
-    if _installed(db, "org_calls") and db.execute("""SELECT 1 FROM org_calls WHERE actor=?
-            AND status IN ('opening','live') AND expires>?""", (actor, now)).fetchone():
+    if _installed(db, "org_calls") and db.execute("""SELECT 1 FROM org_calls WHERE actor=%s
+            AND status IN ('opening','live') AND expires>%s""", (actor, now)).fetchone():
         return []
     from . import org_arrival_media
     ids = [m["id"] for m in messages if m["sender"] == "owner" and m["kind"] == "message"]
@@ -45,8 +77,8 @@ def external(db, actors=None):
     if not query:
         return set()
     if actors is not None:
-        return {r[0] for r in db.execute(f"SELECT actor FROM ({query}) WHERE actor IN (SELECT value FROM json_each(?))",
-                                         (store.compact(list(actors)),))}
+        return {r[0] for r in db.execute(f"SELECT actor FROM ({query}) AS external_members WHERE actor=ANY(%s::text[])",
+                                         (list(actors),))}
     return {r[0] for r in db.execute(query)}
 
 
@@ -60,7 +92,7 @@ def _leave(db, now, applicant):
     if not applicant["sponsor"]:
         who = store.member(db, applicant["member"], active=False)
         if who["active"]:
-            if db.execute("SELECT 1 FROM org_members WHERE active AND parent_id=?", (who["id"],)).fetchone():
+            if db.execute("SELECT 1 FROM org_members WHERE active=1 AND parent_id=%s", (who["id"],)).fetchone():
                 raise store.Conflict("Transfer the team and its reports before leaving Studio.")
             store.retire(db, now, who, "The independent member left Studio.", False)
     return {"state": "left"}
@@ -68,7 +100,7 @@ def _leave(db, now, applicant):
 
 def _contact_roster(db, *, actor=None, ids=None):
     """Current signed directory facts, bounded by active members."""
-    from . import org_founder
+    from . import org_arrivals, org_founder
     head=org_roster.coordinator(db)
     # All currently placed colleagues are discoverable. Restrict the
     # historical arrival/reader probes to active roster IDs, not the archive.
@@ -77,22 +109,20 @@ def _contact_roster(db, *, actor=None, ids=None):
         # Include only the exact selected contacts, actor, coordinator and
         # their managers needed for the unchanged relationship projection.
         keys={actor,head,*ids}
-        keys.update(parent for parent, in db.execute("""SELECT parent_id FROM org_members WHERE active
-            AND id IN (SELECT value FROM json_each(?))""",(store.compact(list(keys)),)) if parent)
-        source, where, args = ("org_members m"," AND m.id IN (SELECT value FROM json_each(?))",
-                               (store.compact(list(keys)),))
+        keys.update(parent for parent, in db.execute("""SELECT parent_id FROM org_members WHERE active=1
+            AND id=ANY(%s::text[])""",(list(keys),)) if parent)
+        source, where, args = ("org_members m"," AND m.id=ANY(%s::text[])",
+                               (list(keys),))
     roster={r["id"]:dict(r) for r in db.execute(f"""SELECT m.id,m.name,m.role,m.rank,m.sector,m.parent_id,
         EXISTS(SELECT 1 FROM org_minds b WHERE b.id=m.id) AS mind
-        FROM {source} WHERE m.active=1{where} ORDER BY m.rowid""",args)}
-    args=(store.compact(list(roster)),)
-    readers={r[0] for r in db.execute("SELECT member_id FROM org_reading WHERE member_id IN (SELECT value FROM json_each(?))",args)}
+        FROM {source} WHERE m.active=1{where} ORDER BY m.ordinal""",args)}
+    args=(list(roster),)
+    readers={r[0] for r in db.execute("SELECT member_id FROM org_reading WHERE member_id=ANY(%s::text[])",args)}
     siblings=None
     if org_founder.independent(db):
-        placements=dict(db.execute("""SELECT a.member,a.placed FROM org_arrivals a
+        placements=dict(db.execute(f"""SELECT a.member,a.placed {org_arrivals.LATEST_MEMBERS}
             JOIN org_assembly b ON b.batch=a.batch AND b.state='active'
-            WHERE a.state='placed' AND a.sponsor='' AND a.identity!=''
-            AND a.member IN (SELECT value FROM json_each(?))
-            AND a.id=(SELECT max(latest.id) FROM org_arrivals latest WHERE latest.member=a.member)""",args))
+            WHERE a.state='placed' AND a.sponsor='' AND a.identity!=''""",args))
         siblings=set(placements)
         for key,at in placements.items():
             roster[key]["joined_at"]=at
@@ -169,34 +199,34 @@ def _current(db, now, event, *related):
         return False
     ids = direction | {i for i in related if i}
     if org_chat._held(db, now, ids) or db.execute("""SELECT 1 FROM org_held_events
-            WHERE event_id IN (SELECT value FROM json_each(?))""", (store.compact(sorted(ids)),)).fetchone():
+            WHERE event_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""", (store.compact(sorted(ids)),)).fetchone():
         return False
     for key, sender, recipient in db.execute("""SELECT e.id,e.member_id,e.peer_id FROM org_events e
-            WHERE e.id IN (SELECT value FROM json_each(?))""", (store.compact(sorted(ids)),)):
+            WHERE e.id=ANY(%s::bigint[])""", (sorted(ids),)):
         if sender.startswith("human-"):
             from . import org_people_chat
             if not org_people_chat.current(db, sender, key):
                 return False
         elif sender != "owner" and not db.execute(
-                "SELECT 1 FROM org_members WHERE id=? AND active", (sender,)).fetchone():
+                "SELECT 1 FROM org_members WHERE id=%s AND active=1", (sender,)).fetchone():
             return False
     return True
 
 
-def _group(db, now, actor, event, answer=None):
+def _group(db, now, actor, event, answer=None, *, committed=False):
     """Access starts at this stay in the room, even on receipt replay."""
     group = db.execute("""SELECT g.id,g.revision,c.joined_after,e.reply_to FROM org_chat_routes r
         JOIN org_chat_groups g ON g.id=r.room
         JOIN org_chat_members c ON c.group_id=g.id AND c.member_id=r.member
         JOIN org_events e ON e.id=r.event AND e.kind='group'
         JOIN org_chat_log l ON l.thread='group:'||g.id AND l.event_id=e.id
-        WHERE r.event=? AND r.member=? AND r.answer IS ? AND c.joined_after<r.event
+        WHERE r.event=%s AND r.member=%s AND r.answer IS NOT DISTINCT FROM %s AND c.joined_after<r.event
         AND e.work_id IS NULL AND e.id NOT IN (SELECT id FROM org_simulated_events)""",
         (event, actor, answer)).fetchone()
     # Pending questions check their branches together in org_replies.pending.
     # Receipt replays need the same check after the question has been answered.
     if answer and group and group["reply_to"] and not org_replies.visible_parent(
-            db, now, group["id"], group["reply_to"], group["joined_after"]):
+            db, now, group["id"], group["reply_to"], group["joined_after"],committed=committed):
         return None
     return group
 
@@ -251,18 +281,18 @@ def _receipt(db, now, applicant, data):
     # owner-visible question and reply in this seat's DM. Return only the
     # original actor's own authored event, never the inputs or linked evidence.
     row = db.execute("""SELECT r.id,r.created_at,r.kind,r.title,r.body,h.thread FROM org_arrival_mail m
-        JOIN org_chat_answers a ON a.report=m.event AND a.message=:event
+        JOIN org_chat_answers a ON a.report=m.event AND a.message=%(event)s
         JOIN org_events q ON q.id=a.message JOIN org_events r ON r.id=a.report
-        JOIN org_chat_log l ON l.event_id=q.id AND l.thread=:thread AND NOT l.inferred
-        JOIN org_chat_log h ON h.event_id=r.id AND h.thread=l.thread AND NOT h.inferred
-        WHERE m.applicant=:applicant AND m.operation=:operation AND m.checksum=:checksum
-          AND q.member_id='owner' AND q.peer_id=:actor AND q.kind='message'
-          AND r.member_id=:actor AND r.kind='progress' AND r.peer_id IS NULL AND r.reply_to=q.id
+        JOIN org_chat_log l ON l.event_id=q.id AND l.thread=%(thread)s AND l.inferred=0
+        JOIN org_chat_log h ON h.event_id=r.id AND h.thread=l.thread AND h.inferred=0
+        WHERE m.applicant=%(applicant)s AND m.operation=%(operation)s AND m.checksum=%(checksum)s
+          AND q.member_id='owner' AND q.peer_id=%(actor)s AND q.kind='message'
+          AND r.member_id=%(actor)s AND r.kind='progress' AND r.peer_id IS NULL AND r.reply_to=q.id
           AND r.work_id IS NULL AND length(r.body)>0
-          AND q.created_at BETWEEN :placed AND :now AND r.created_at BETWEEN :placed AND :now
+          AND q.id>%(placed_after)s AND r.id>%(placed_after)s AND q.created_at>0 AND r.created_at>0
           AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id IN (q.id,r.id))""",
         dict(event=event, actor=actor, thread="dm:"+actor, applicant=applicant["id"],
-             operation="reply:"+str(event), checksum=checksum, placed=placed, now=now)).fetchone()
+             operation="reply:"+str(event), checksum=checksum, placed_after=applicant["placed_after"])).fetchone()
     if not row:
         return _group_receipt(db,now,applicant,event,checksum,placed)
     if not _current(db,now,event,row[0]):
@@ -272,10 +302,10 @@ def _receipt(db, now, applicant, data):
     observation=dict(id=key,at=at,kind=kind,thread=thread,sender=actor,name=name,title=name,text=body,reply_to=event)
     if subject:
         observation["subject"]=subject
-    org_chat_sources.annotate(db,now,actor,[observation])
+    org_chat_sources.annotate(db,now,actor,[observation],committed=True)
     from . import org_interactive
     if body==org_interactive.BODY and org_interactive.available(db) and db.execute(
-            "SELECT 1 FROM org_app_cards WHERE event=? AND mode='interactive'",(key,)).fetchone():
+            "SELECT 1 FROM org_app_cards WHERE event=%s AND mode='interactive'",(key,)).fetchone():
         if display:=org_interactive.own_display(db,now,applicant,key,event):
             observation.update(display)
         else:
@@ -288,29 +318,29 @@ def _group_receipt(db,now,applicant,event,checksum,placed):
     from . import org_agent_history as history, org_interactive
     actor=applicant["member"]
     row=db.execute("""SELECT m.event,h.thread FROM org_arrival_mail m
-        JOIN org_chat_answers a ON a.report=m.event AND a.message=?
-        JOIN org_events e ON e.id=m.event AND e.member_id=? AND e.kind='group'
-        JOIN org_chat_log h ON h.event_id=e.id AND NOT h.inferred
-        WHERE m.applicant=? AND m.operation=? AND m.checksum=? AND e.reply_to=?
-        AND e.created_at BETWEEN ? AND ? AND e.work_id IS NULL AND length(e.body)>0
+        JOIN org_chat_answers a ON a.report=m.event AND a.message=%s
+        JOIN org_events e ON e.id=m.event AND e.member_id=%s AND e.kind='group'
+        JOIN org_chat_log h ON h.event_id=e.id AND h.inferred=0
+        WHERE m.applicant=%s AND m.operation=%s AND m.checksum=%s AND e.reply_to=%s
+        AND e.id>%s AND a.message>%s AND e.created_at>0 AND e.work_id IS NULL AND length(e.body)>0
         AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)""",
-        (event,actor,applicant["id"],"reply:"+str(event),checksum,event,placed,now)).fetchone()
+        (event,actor,applicant["id"],"reply:"+str(event),checksum,event,applicant["placed_after"],applicant["placed_after"])).fetchone()
     if not row or not _current(db,now,event,row[0]):
         return {"event":0}
     key,thread=row
-    group=_group(db,now,actor,event,key)
+    group=_group(db,now,actor,event,key,committed=True)
     if not group or thread!="group:"+str(group["id"]):
         return {"event":0}
-    params=dict(placed=placed,now=now,search=False,actor=actor,direct="dm:"+actor,
+    params=dict(placed=placed,placed_after=applicant["placed_after"],now=now,search=False,actor=actor,direct="dm:"+actor,
                 thread=thread,direction="both",author="",before=2**63-1,
-                exclude=0,after=0,wire=True,ids=store.compact([key]))
+                exclude=0,after=0,wire=True,replay=True,ids=store.compact([key]))
     observation=next(history._items(db,now,params,history._names(db),()),None)
     if not observation or observation.get("reply_to")!=event or observation["sender"]!=actor:
         return {"event":0}
     if org_interactive.available(db) and db.execute(
-            "SELECT 1 FROM org_app_cards WHERE event=? AND mode='interactive'",(key,)).fetchone():
+            "SELECT 1 FROM org_app_cards WHERE event=%s AND mode='interactive'",(key,)).fetchone():
         try:
-            card_row,card=org_interactive.current(db,now,actor,key)
+            card_row,card=org_interactive.current(db,now,actor,key,committed=True)
             source=org_interactive._source(card_row)
             if (source["applicant"]!=applicant["id"] or source["body"]["actions"]
                     or card_row["thread"]!=thread):
@@ -326,14 +356,14 @@ def _quote(db, now, applicant, group, event, participants):
     """A single explicit reply link to an exchange already handled by this seat."""
     parent = group["reply_to"]
     if not _installed(db, "org_arrival_mail") or not db.execute("""SELECT 1 FROM org_arrival_mail
-            WHERE applicant=? AND (operation=? OR event=?)""",
+            WHERE applicant=%s AND (operation=%s OR event=%s)""",
             (applicant["id"], "reply:"+str(parent), parent)).fetchone():
         return
     # A reply is visible to the entire room. A later join narrows the shared history.
-    after = db.execute("SELECT max(joined_after) FROM org_chat_members WHERE group_id=?",
+    after = db.execute("SELECT max(joined_after) FROM org_chat_members WHERE group_id=%s",
                        (group["id"],)).fetchone()[0]
     if participants:
-        joined = db.execute("SELECT max(joined_after) FROM org_people_channels WHERE group_id=?",
+        joined = db.execute("SELECT max(joined_after) FROM org_people_channels WHERE group_id=%s",
                             (group["id"],)).fetchone()[0]
         after = max(after, joined or 0)
     if after >= parent or not org_replies.visible_parent(db, now, group["id"], parent, after):
@@ -361,44 +391,57 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         epoch=scope.seat(actor).grant
     else:
         epoch=ctl["epoch"]
+    # A resource/card offer requires a full executable scope, unlike an
+    # ordinary inbox or replay. Construct it only for an actual offer.
+    card_scope=scope if getattr(scope,"grant",None) else None
+    def offered_card(room):
+        nonlocal card_scope
+        if scope is not None and card_scope is None:
+            try:
+                card_scope=org_peer_access.Scope(db,now,actor)
+            except (ValueError,PermissionError):
+                return None
+        return _card_audience(db,now,applicant,room,scope=card_scope)
     extra = org_chat.replay_filter(db)
     if _installed(db, "org_portable_relay"):
         extra += " AND e.id NOT IN (SELECT event FROM org_portable_relay)"
-    posted = "0"
+    posted = "FALSE"
     if _installed(db, "org_arrival_mail"):
-        posted = ("EXISTS(SELECT 1 FROM org_arrival_mail m WHERE m.event=e.id AND m.operation LIKE 'post:%')"
-                  if db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='org_arrival_mail_event'").fetchone()
-                  else "e.id IN (SELECT event FROM org_arrival_mail WHERE operation LIKE 'post:%')")
-    requested = "0"
+        posted = "EXISTS(SELECT 1 FROM org_arrival_mail m WHERE m.event=e.id AND starts_with(m.operation,'post:'))"
+    requested = "FALSE"
     if org_replies._installed(db):
         extra += """ AND NOT EXISTS(SELECT 1 FROM org_chat_routes r
             WHERE r.event=e.id AND r.member=e.peer_id AND r.answer IS NOT NULL)"""
         requested = """EXISTS(SELECT 1 FROM org_chat_routes r WHERE r.event=e.id
             AND r.member=e.peer_id AND r.room IS NULL AND r.answer IS NULL)"""
-    args = (actor, now)
+    # Signed replay orders committed events by ID. The timestamp is a
+    # descriptive source label, not a reason to permanently skip an event.
+    # Normal inbox reads retain their existing current-time bound.
+    time_guard=" AND e.created_at<=%s" if replay_after is None else ""
+    args = (actor, now) if replay_after is None else (actor,)
     # An exact reply/lookup already names its event. Keep a direct PK
     # predicate instead of scanning the recipient's unrelated unread mail.
     if event is not None:
-        extra += " AND e.id=?"
+        extra += " AND e.id=%s"
         args += (event,)
     limit = _PAGE
     if replay_after is not None:
         # Delivery replay preserves the normal current-message eligibility,
         # but does not require an answer before receiving a later message.
         limit = replay_limit
-        extra += " AND e.id>? AND e.created_at>=?"
-        args += (replay_after,applicant["placed"])
+        extra += " AND e.id>%s"
+        args += (max(replay_after,applicant["placed_after"]),)
     if candidates is not None:
         # A scoped reply needs only enough eligible messages to detect ambiguity.
         if replay_after is None:
             limit=2
-        extra += " AND e.id IN (SELECT value FROM json_each(?))"
+        extra += " AND e.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))"
         args += (store.compact(sorted(candidates)),)
-    quiet=blocked="0"
+    quiet=blocked="FALSE"
     if _installed(db,"org_contact_preferences"):
         peer_identity="(SELECT a.identity FROM org_arrivals a WHERE a.member=e.member_id ORDER BY a.id DESC LIMIT 1)"
-        boundary=" OR e.id<=p.quiet_through" if _quiet_column(db) else ""
-        quiet=f"""EXISTS(SELECT 1 FROM org_contact_preferences p WHERE p.recipient=?
+        boundary=" OR e.id<=p.quiet_through"
+        quiet=f"""EXISTS(SELECT 1 FROM org_contact_preferences p WHERE p.recipient=%s
             AND (p.mode!='normal'{boundary}) AND p.sender={peer_identity})"""
         preference_args=(applicant["identity"],)
         from . import org_founder
@@ -406,20 +449,20 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             # The sender's current inbox may no longer accept our reply.
             # Only move newly ineligible replies after other requests, not
             # ordinary FYIs or acknowledgements; expose no preference reason.
-            wants=requested if requested!="0" else "FALSE"
-            explicit=posted if posted!="0" else "FALSE"
+            wants=requested
+            explicit=posted
             blocked=f"""e.kind='handoff' AND e.reply_to IS NULL AND
-                ({wants} OR NOT({explicit})) AND {_mode_sql(peer_identity,'?')}='blocked'"""
+                ({wants} OR NOT({explicit})) AND {_mode_sql(peer_identity,'%s')}='blocked'"""
             preference_args+=(applicant["identity"],)
         args=(*preference_args,*args)
     rows = db.execute(f"""SELECT e.id, e.member_id AS sender, e.title AS subject, e.body,
                e.kind, e.reply_to, l.thread, {requested} AS requested, {posted} AS posted,
                {quiet} AS quiet, {blocked} AS blocked
           FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
-          WHERE e.peer_id=? AND e.unread=1 AND e.created_at<=?
-          AND e.work_id IS NULL AND NOT l.inferred
+          WHERE e.peer_id=%s AND e.unread=1{time_guard}
+          AND e.work_id IS NULL AND l.inferred=0
           AND (e.kind='message' AND e.member_id='owner' OR e.kind='handoff' AND EXISTS(
-            SELECT 1 FROM org_members m WHERE m.id=e.member_id AND m.active
+            SELECT 1 FROM org_members m WHERE m.id=e.member_id AND m.active=1
             AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)))
           AND e.id NOT IN (SELECT id FROM org_simulated_events)
           AND e.id NOT IN (SELECT event_id FROM org_delivery)
@@ -479,7 +522,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
                         and not applicant["sponsor"] else ())
         # Reuse this inbox read's current full scope; every card still checks its
         # exact placement and audience. No scope is retained for a later write.
-        card_audience=_card_audience(db,now,applicant,None,scope=scope) if card_questions else None
+        card_audience=offered_card(None) if card_questions else None
         for item in direct:
             item["recipient_rank"] = who["rank"]
             if not ctl["enabled"] and ctl["explicit"]:
@@ -511,16 +554,19 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     groups = []
     archive_pins, native_rooms, card_audiences = {}, {}, {}
     participants = _installed(db, "org_people_channels")
-    routes = org_replies.pending(db, now, actor=actor, after=replay_after, incoming_groups=True, events=candidates)
+    if replay_after is not None:
+        replay_after=max(replay_after,applicant["placed_after"])
+    routes = org_replies.pending(db, now, actor=actor, after=replay_after, incoming_groups=True, events=candidates,committed=replay_after is not None)
     if replay_after is not None:
         routes = sorted(routes,key=lambda r:r["event"])
     for route in routes:
         key = route["event"]
-        if replay_after is not None and (key<=replay_after or route["asked_at"]<applicant["placed"]):
+        if replay_after is not None and key<=max(replay_after,applicant["placed_after"]):
             continue
         if candidates is not None and key not in candidates:
             continue
-        if not route["room"] or route["answer"] or route["asked_at"] > now or (event and key != event):
+        if (not route["room"] or route["answer"] or replay_after is None and route["asked_at"]>now
+                or (event and key != event)):
             continue
         group = _group(db, now, actor, key)
         if not group or not _current(db, now, key):
@@ -537,7 +583,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             archive_pins[key]=native["archive_serial"]
             if replay_after is None and ctl["enabled"] and not applicant["sponsor"]:
                 if room not in card_audiences:
-                    card_audiences[room]=_card_audience(db,now,applicant,room,scope=scope)
+                    card_audiences[room]=offered_card(room)
 
         try:
             body = _text(route["body"], 1200)
@@ -555,7 +601,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         item["as_member"] = {k: who[k] for k in ("name", "role")}
         if route["question"] is None and route["voice"] is None:
             item["can_acknowledge"] = True
-        if participants and db.execute("SELECT 1 FROM org_people_channels WHERE group_id=? LIMIT 1",
+        if participants and db.execute("SELECT 1 FROM org_people_channels WHERE group_id=%s LIMIT 1",
                                        (group["id"],)).fetchone():
             item["human_participants"] = True
         if route["sender"].startswith("human-"):
@@ -589,16 +635,20 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     yield from groups
 
 
-def _pair_placements(db, now, actor, recipient):
+def _pair_scope(db, now, actor, recipient):
     from . import org_coord_events, org_peer_access
     if actor==recipient:
         raise store.Conflict("Choose a current contact.")
-    scope=org_peer_access.Scope(db,now,actor,read_only=True)
+    scope=org_peer_access.Scope.current_actors(db,now,actor,[recipient],read_only=True)
     placed=org_coord_events.placements(db,[actor,recipient],scope,capture=True)
     if len(placed)!=2 or any(not row["identity"] or scope._arrivals.get(key)!=(row["identity"],row["reference"],"placed")
                              for key,row in placed.items()):
         raise store.Conflict("Choose a current contact.")
-    return placed[actor],placed[recipient]
+    return scope,placed[actor],placed[recipient]
+
+
+def _pair_placements(db,now,actor,recipient):
+    return _pair_scope(db,now,actor,recipient)[1:]
 
 
 def _mode_sql(recipient, sender):
@@ -608,7 +658,7 @@ def _mode_sql(recipient, sender):
 
 def _mode(db, recipient, sender):
     if _installed(db,"org_contact_preferences"):
-        return db.execute(f"SELECT {_mode_sql('?','?')}",(recipient,sender)).fetchone()[0]
+        return db.execute(f"SELECT {_mode_sql('%s','%s')}",(recipient,sender)).fetchone()[0]
     return "normal"
 
 
@@ -620,7 +670,8 @@ def contact_quiet(db, recipient, sender, event):
     placed=org_coord_events.current_placements(db,[recipient,sender])
     if len(placed)!=2:
         return False
-    mode,through=_preference_states(db,placed[recipient]["identity"],{sender:placed[sender]}).get(sender,("normal",0))
+    mode,through=db.execute("SELECT mode,quiet_through FROM org_contact_preferences WHERE recipient=%s AND sender=%s",
+                            (placed[recipient]["identity"],placed[sender]["identity"])).fetchone() or ("normal",0)
     return mode!="normal" or event<=through
 
 
@@ -628,17 +679,13 @@ def preferences(db, identity, placed):
     return {peer:mode for peer,(mode,_) in _preference_states(db,identity,placed).items() if mode!="normal"}
 
 
-def _quiet_column(db):
-    return any(r[1]=="quiet_through" for r in db.execute("PRAGMA table_info(org_contact_preferences)"))
-
-
 def _preference_states(db, identity, placed):
     if not _installed(db,"org_contact_preferences"):
         return {}
     peers={row["identity"]:key for key,row in placed.items()}
-    through="quiet_through" if _quiet_column(db) else "0"
+    through="quiet_through"
     return {peers[sender]:(mode,cutoff) for sender,mode,cutoff in db.execute(f"""SELECT sender,mode,{through}
-        FROM org_contact_preferences WHERE recipient=? AND sender IN (SELECT value FROM json_each(?))""",
+        FROM org_contact_preferences WHERE recipient=%s AND sender IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))""",
         (identity,store.compact(list(peers))))}
 
 
@@ -673,61 +720,86 @@ def current_preference(db, now, applicant, result):
     return dict(member=target["member"],mode=mode,through=cutoff)
 
 
+def install(db):
+    """Install current personal contact preferences and signed mail receipt pointers."""
+    db.execute("""CREATE TABLE IF NOT EXISTS org_contact_preferences(
+        recipient TEXT NOT NULL, sender TEXT NOT NULL, mode TEXT NOT NULL,
+        quiet_through BIGINT NOT NULL DEFAULT 0,
+        PRIMARY KEY(recipient,sender))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_mail(
+        applicant BIGINT REFERENCES org_arrivals(id), operation TEXT, checksum TEXT NOT NULL,
+        event BIGINT NOT NULL REFERENCES org_events(id), PRIMARY KEY(applicant,operation))""")
+    db.execute("CREATE INDEX IF NOT EXISTS org_arrival_mail_event ON org_arrival_mail(event)")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_handoff_recent
+        ON org_events(member_id,peer_id,reply_to,created_at) WHERE kind='handoff'""")
+
+
 def preference(db, applicant, target, mode):
     if mode not in ("normal","muted","blocked"):
         raise ValueError("Choose normal, muted or blocked direct messages.")
-    db.execute("""CREATE TABLE IF NOT EXISTS org_contact_preferences(
-        recipient TEXT NOT NULL, sender TEXT NOT NULL, mode TEXT NOT NULL,
-        quiet_through INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY(recipient,sender)) WITHOUT ROWID""")
-    if not _quiet_column(db):
-        db.execute("ALTER TABLE org_contact_preferences ADD COLUMN quiet_through INTEGER NOT NULL DEFAULT 0")
     key=(applicant["identity"],target["identity"])
-    old=db.execute("SELECT mode,quiet_through FROM org_contact_preferences WHERE recipient=? AND sender=?",key).fetchone()
+    old=db.execute("SELECT mode,quiet_through FROM org_contact_preferences WHERE recipient=%s AND sender=%s",key).fetchone()
     if mode!="normal" or old:
         # Do not manufacture a new wake when unmuting offline. This boundary
         # only covers the recipient's own pair, not global event positions.
         cutoff=old["quiet_through"] if old else 0
         if mode!="normal" or old["mode"]!="normal":
             cutoff=max(cutoff,db.execute("""SELECT coalesce(max(e.id),0) FROM org_chat_log l
-                JOIN org_events e ON e.id=l.event_id WHERE l.thread=? AND e.member_id=? AND e.peer_id=?
-                AND e.created_at>=? AND NOT l.inferred AND e.work_id IS NULL
+                JOIN org_events e ON e.id=l.event_id WHERE l.thread=%s AND e.member_id=%s AND e.peer_id=%s
+                AND e.id>%s AND l.inferred=0 AND e.work_id IS NULL
                 AND e.id NOT IN (SELECT id FROM org_simulated_events)""",
-                (org_chat.pair(applicant["member"],target["member"]),target["member"],applicant["member"],applicant["placed"])).fetchone()[0])
-        db.execute("""INSERT INTO org_contact_preferences(recipient,sender,mode,quiet_through) VALUES(?,?,?,?)
+                (org_chat.pair(applicant["member"],target["member"]),target["member"],applicant["member"],applicant["placed_after"])).fetchone()[0])
+        db.execute("""INSERT INTO org_contact_preferences(recipient,sender,mode,quiet_through) VALUES(%s,%s,%s,%s)
             ON CONFLICT(recipient,sender) DO UPDATE SET mode=excluded.mode,quiet_through=excluded.quiet_through""",
             (*key,mode,cutoff))
     return dict(member=target["member"],preference=mode)
 
 
-def _handoff(db, now, actor, recipient, subject, body, reply=None):
-    if db.execute("""SELECT count(*) FROM org_events WHERE member_id=? AND peer_id=? AND unread=1""",
+def _handoff(db, now, actor, recipient, subject, body, reply=None, *, return_admission=False, scoped_pair=False, pair_admission=None):
+    if db.execute("""SELECT count(*) FROM org_events WHERE member_id=%s AND peer_id=%s AND unread=1""",
                   (actor, recipient)).fetchone()[0] >= 2:
         raise store.Conflict("Two messages are already waiting with this person.")
-    indexed = db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
-        AND name='org_handoff_recent' AND tbl_name='org_events'""").fetchone()
-    source = "org_events INDEXED BY org_handoff_recent" if indexed else "org_events"
-    if db.execute(f"""SELECT 1 FROM {source} WHERE member_id=? AND peer_id=? AND kind='handoff'
-              AND body=? AND reply_to IS ? AND created_at>?""", (actor, recipient, body, reply, now-3600)).fetchone():
+    indexed = bool(db.execute("SELECT to_regclass('org_handoff_recent')").fetchone()[0])
+    # The exact NULL or non-NULL parent is part of the duplicate identity.
+    # An explicit typed predicate also lets PostgreSQL seek the composite
+    # parent/time index instead of scanning the pair's retained history.
+    parent = "reply_to IS NULL" if reply is None else "reply_to=%s"
+    params = (actor, recipient, body, now-3600) if reply is None else (actor, recipient, body, reply, now-3600)
+    if db.execute(f"""SELECT 1 FROM org_events WHERE member_id=%s AND peer_id=%s AND kind='handoff'
+              AND body=%s AND {parent} AND created_at>%s""", params).fetchone():
         raise store.Conflict("This person already received that message.")
     from . import org_founder
     mode="normal"
-    if org_founder.independent(db):
-        sender,target=_pair_placements(db,now,actor,recipient)
+    admission=None
+    if pair_admission is not None or org_founder.independent(db):
+        # A successful transaction-local pair proof has already established
+        # the same independent contact membership. Only the fresh direct
+        # signed path supplies it; other callers retain the original check.
+        scope,sender,target=pair_admission or _pair_scope(db,now,actor,recipient)
         mode=_mode(db,target["identity"],sender["identity"])
         if mode=="blocked":
             raise store.Conflict("This contact is unavailable for direct messages.")
-    sent=store.event(db, now, actor, "handoff", subject, body, peer=recipient, notify=mode=="normal", reply_to=reply)
+        if return_admission and reply is None and db.scoped and db.in_transaction:
+            admission=scope,sender,target
+    if not indexed:
+        # Only an admitted new handoff repairs the optional exact seek. Take
+        # the current event fence before DDL and before the first event row
+        # queues native deferred triggers; a failed receipt rolls back both.
+        db.lock_scope("events")
+        db.execute("""CREATE INDEX IF NOT EXISTS org_handoff_recent
+            ON org_events(member_id,peer_id,reply_to,created_at) WHERE kind='handoff'""")
+    # Optional index repair and any cross-source action keep the broad fence.
+    # Test both seeks before taking a shared publication gate; never upgrade it.
+    pair_publication=(scoped_pair and indexed and admission is not None
+                      and not sender["sponsor"] and not target["sponsor"]
+                      and bool(db.execute("SELECT to_regclass('org_arrival_mail_event')").fetchone()[0]))
+    sent=store.event(db, now, actor, "handoff", subject, body, peer=recipient, notify=mode=="normal",
+                     reply_to=reply, scoped_pair=pair_publication)
     if mode=="muted":
         # Delivery stays unread and manually replyable. The normal write
         # does not wake the recipient or schedule central inference.
-        db.execute("UPDATE org_events SET unread=1 WHERE id=?",(sent,))
-    if not indexed:
-        # Only an actual new handoff upgrades the retained duplicate history.
-        # A denied send, read or rolled-back receipt never creates the index.
-        db.execute("""CREATE INDEX IF NOT EXISTS org_handoff_recent
-            ON org_events(member_id,peer_id,reply_to,created_at) WHERE kind='handoff'""")
-    return sent
+        db.execute("UPDATE org_events SET unread=1 WHERE id=%s",(sent,))
+    return (sent,admission) if return_admission else sent
 
 
 def _deliver(db, now, actor, msg, body, *, mirror=False):
@@ -739,16 +811,16 @@ def _deliver(db, now, actor, msg, body, *, mirror=False):
         if body:
             data = dict(group_id=msg["group_id"], revision=msg["revision"], body=body, reply_to=source)
             sent = org_chat.post(db, now, data, actor=actor, answer=True, subject="Group reply")["event_id"]
-            db.execute("INSERT INTO org_chat_answers VALUES(?,?)", (sent, source))
+            db.execute("INSERT INTO org_chat_answers VALUES(%s,%s)", (sent, source))
             accepted = org_replies._answered(db, now, source, actor, sent)
         else:
             accepted = org_replies.acknowledge(db, source, actor)
         if not accepted:
             raise store.Conflict("That group request already has a reply.")
         # Never walk the reader's cursor over a post this mailbox didn't show.
-        db.execute("""UPDATE org_chat_members SET seen=? WHERE group_id=? AND member_id=? AND seen<?
+        db.execute("""UPDATE org_chat_members SET seen=%s WHERE group_id=%s AND member_id=%s AND seen<%s
             AND NOT EXISTS(SELECT 1 FROM org_chat_log WHERE thread='group:'||org_chat_members.group_id
-                AND event_id>org_chat_members.seen AND event_id<?)""",
+                AND event_id>org_chat_members.seen AND event_id<%s)""",
             (source, msg["group_id"], actor, source, source))
     elif body and msg["sender"] == "owner":
         sent = store.event(db, now, actor, "progress", "Independent reply", body, reply_to=source)
@@ -764,7 +836,7 @@ def _deliver(db, now, actor, msg, body, *, mirror=False):
 
 
 def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=None, candidates=None,
-           service=None):
+           service=None, frontier_clock=None):
     """Recheck the seat and exact input in the same transaction as the reply."""
     if action == "appearance":
         from . import org_appearance, cloud_appearance
@@ -785,16 +857,33 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
     who = store.member(db, actor)
     if applicant["state"] != "placed" or who["reading_project"] is not None:
         raise store.Conflict("A current placement is required.")
+    if action=="events":
+        db.lock_event_audience(actor, shared=True)
+        # Replay authorization and expiry use the actual current audience
+        # frontier, not the request's earlier admission timestamp.
+        if frontier_clock is not None and db.scoped:
+            now=frontier_clock()
     from . import org_shared_work
     ctl = org_shared_work.access(db)
     # An explicitly placed independent actor may converse while shared work is
     # paused. No executable work, reference or resource grant is created.
     communication=ctl["enabled"] or (ctl["explicit"] and not applicant["sponsor"])
     scope=None
+    # For the existing small full-directory response, contacts are independent
+    # of unread messages. Project those exact current targets with the actor
+    # once. Large responses still select sender labels from the actual inbox.
+    small_directory=directory_partial=None
+    if action=="poll" and candidates is None and (not data or set(data)=={"media_previews"}) and not applicant["sponsor"]:
+        from . import org_founder
+        if org_founder.independent(db):
+            directory_partial=bool(db.execute("SELECT 1 FROM org_members WHERE active=1 LIMIT 1 OFFSET 32").fetchone())
+            if not directory_partial:
+                small_directory=_contacts(db,who)
     if communication and not ctl["enabled"]:
         from . import org_peer_access
-        scope=org_peer_access.Scope(db,now,actor,read_only=True)
-    busy = db.execute("""SELECT 1 FROM org_turns WHERE member_id=? AND deadline>?
+        scope=(org_peer_access.Scope.current_actors(db,now,actor,small_directory or (),read_only=True)
+               if action in ("events","poll") else org_peer_access.Scope(db,now,actor,read_only=True))
+    busy = db.execute("""SELECT 1 FROM org_turns WHERE member_id=%s AND deadline>%s
         AND status IN ('preparing','working')""", (actor, now)).fetchone()
     if action == "events":
         from . import org_agent_history
@@ -805,7 +894,8 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         from . import org_arrival_context
         if not ctl["enabled"] or busy or applicant["sponsor"]:
             raise store.Conflict("Check this independent placement and shared work.")
-        return org_arrival_context.history(db, now, actor, data, intent=intent, vector=vector)
+        return org_arrival_context.history(db, now, actor, data, intent=intent, vector=vector, clock=frontier_clock)
+    _inbox_fence(db, actor, action, data)
     if action == "poll":
         if set(data) == {"delivered", "checksum"}:
             # Settle a lost automatic delivery without re-sending the body.
@@ -816,10 +906,10 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                     or not _installed(db,"org_arrival_mail")):
                 return {"event": 0}
             ack = db.execute("""SELECT e.id,e.kind FROM org_arrival_mail m JOIN org_events e ON e.id=m.event
-                WHERE m.applicant=? AND m.operation=? AND m.checksum=? AND e.member_id=? AND e.id>?""",
+                WHERE m.applicant=%s AND m.operation=%s AND m.checksum=%s AND e.member_id=%s AND e.id>%s""",
                 (applicant["id"], "reply:"+str(event), checksum, actor, event)).fetchone()
             if (not ack or not _current(db, now, event, ack[0])
-                    or ack[1]=="group" and not _group(db, now, actor, event, ack[0])):
+                    or ack[1]=="group" and not _group(db, now, actor, event, ack[0],committed=True)):
                 return {"event": 0}
             if ack[1] in ("progress","group") and not applicant["sponsor"]:
                 own=_receipt(db,now,applicant,dict(receipt=event,checksum=checksum))
@@ -865,31 +955,63 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         if communication and not busy:
             if ctl["explicit"] and scope is None:
                 from . import org_peer_access
-                scope=org_peer_access.Scope(db,now,actor)
-            inbox = _incoming(db, now, who, applicant, ctl, groups_after=cursor, media=media,
-                              candidates=candidates, scope=scope)
+                scope=org_peer_access.Scope.current_actors(db,now,actor,small_directory or ())
+            inbox = list(_incoming(db, now, who, applicant, ctl, groups_after=cursor, media=media,
+                              candidates=candidates, scope=scope))
         contacts=[]
+        partial=False
         if not data and candidates is None:
-            directory=_contacts(db,who)
             from . import org_founder, org_peer_access
-            if directory and not applicant["sponsor"] and org_founder.independent(db):
-                scope=scope or org_peer_access.Scope(db,now,actor,read_only=True)
-                items,_=_contact_items(db,directory,scope)
+            independent=not applicant["sponsor"] and org_founder.independent(db)
+            # A large organization must not make ordinary inbox transport
+            # exceed the signed response bound. Keep exact sender/lead labels
+            # and expose explicit paged contacts rather than auto-fetching the
+            # complete directory. Small responses retain the original shape.
+            partial=(directory_partial if directory_partial is not None else bool(independent and db.execute("""SELECT 1 FROM org_members
+                WHERE active=1 LIMIT 1 OFFSET 32""").fetchone()))
+            related=None
+            if partial:
+                related={m["sender"] for m in inbox}
+                related.add(org_roster.coordinator(db))
+                if who["parent_id"]:
+                    related.add(who["parent_id"])
+                related.discard(actor)
+                related.discard("owner")
+            directory=small_directory if small_directory is not None else _contacts(db,who,ids=related)
+            if directory and independent:
+                directory_scope=(scope if scope is not None and directory.keys()<=scope._members.keys()
+                                 else org_peer_access.Scope.current_actors(db,now,actor,directory,read_only=True))
+                items,_=_contact_items(db,directory,directory_scope)
                 eligible={item["id"]:{k:v for k,v in item.items() if k!="seat"} for item in items}
-                contacts=[eligible[key] for key in directory if key in eligible]
+                contacts=[eligible[key] for key in directory
+                          if key in eligible and (related is None or key in related)]
             else:
                 contacts=list(directory.values())
         view = dict(enabled=bool(communication), busy=bool(busy), messages=list(inbox), contacts=contacts)
+        if partial:
+            view["contacts_partial"]=True
         if (ctl["enabled"] and view["messages"] and not applicant["sponsor"] and
                 (private := _private_text(db, now, actor, view["messages"]))):
             view["private_text"] = private
         return view
-    event = None
+    event = admission = pair_admission = prior = None
     if action == "post" and set(data)-{"supersedes"} == {"to", "subject", "body", "needs_reply", "operation"}:
         key = "post:" + identifier(data["operation"])
         recipient = identifier(data["to"])
+        db.lock_scope("pair", *sorted((actor,recipient)))
         subject = _text(data["subject"], 125, optional=True) or "Team message"
-        if recipient not in _contacts(db, who, ids=[recipient]) or type(data["needs_reply"]) is not bool:
+        prior = db.execute("SELECT checksum,event FROM org_arrival_mail WHERE applicant=%s AND operation=%s",
+                           (applicant["id"],key)).fetchone()
+        from . import org_founder
+        if prior is None and db.scoped and db.in_transaction and not applicant["sponsor"] and org_founder.independent(db):
+            try:
+                pair_admission=_pair_scope(db,now,actor,recipient)
+            except (store.Conflict,ValueError):
+                # Preserve the original contact/error and historical receipt
+                # behavior when an exact current pair cannot be established.
+                pass
+        if (pair_admission is None and recipient not in _contacts(db, who, ids=[recipient])
+                or type(data["needs_reply"]) is not bool):
             raise ValueError("Choose a current contact and whether to request a reply.")
     elif action == "deliver" and set(data)-{"supersedes","delivery","attachment","reply_card"} in (_REPLY, _REPLY | _LOOKUP, _REPLY | _RECALL,
                                                _REPLY | _LOOKUP | _RECALL, _REPLY | {"app_evidence"},
@@ -909,16 +1031,14 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         raise ValueError("Use a plain conversation message to amend an earlier message.")
     body = _text(data["body"], 1200, optional=bool(event))
     checksum = digest(data)
-    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_mail(
-        applicant INTEGER REFERENCES org_arrivals(id), operation TEXT, checksum TEXT NOT NULL,
-        event INTEGER NOT NULL REFERENCES org_events(id), PRIMARY KEY(applicant,operation))""")
-    prior = db.execute("SELECT checksum,event FROM org_arrival_mail WHERE applicant=? AND operation=?",
-                       (applicant["id"], key)).fetchone()
+    if event:
+        prior = db.execute("SELECT checksum,event FROM org_arrival_mail WHERE applicant=%s AND operation=%s",
+                           (applicant["id"], key)).fetchone()
     if prior:
         sent = prior["event"]
-        group = db.execute("SELECT 1 FROM org_events WHERE id=? AND kind='group'", (sent,)).fetchone()
+        group = db.execute("SELECT 1 FROM org_events WHERE id=%s AND kind='group'", (sent,)).fetchone()
         if (prior["checksum"] != checksum or not _current(db, now, event or sent, sent)
-                or group and not _group(db, now, actor, event, sent)):
+                or group and not _group(db, now, actor, event, sent,committed=True)):
             raise store.Conflict("The original message changed or is unavailable.")
     else:
         if not communication or busy or not ctl["enabled"] and set(data)&{"lookup","recall","app_evidence"}:
@@ -964,7 +1084,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             # transaction, including a read whose response never arrived.
             # A lost delivery ACK uses the existing signed receipt.
             if msg["kind"] == "message" and _installed(db, "org_app_sources"):
-                db.execute("DELETE FROM org_app_sources WHERE event=?", (event,))
+                db.execute("DELETE FROM org_app_sources WHERE event=%s", (event,))
             if "app_evidence" in data:
                 # Keep this mutable result out of ambient history. The owner's
                 # original question remains a valid personal return address.
@@ -979,15 +1099,17 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 org_arrival_media.mark(db, sent)
                 org_personal.isolate(db, sent, {})
         else:
-            sent = _handoff(db, now, actor, recipient, subject, body)
+            sent,admission = _handoff(db,now,actor,recipient,subject,body,return_admission=True,
+                                      scoped_pair="supersedes" not in data,pair_admission=pair_admission)
             if data["needs_reply"]:
                 org_replies._save(db, sent, recipient, None, None)
         if "supersedes" in data:
             if not body:
                 raise ValueError("An amendment needs a replacement message.")
             org_chat_sources.add(db,now,actor,sent,data["supersedes"])
-        db.execute("CREATE INDEX IF NOT EXISTS org_arrival_mail_event ON org_arrival_mail(event)")
-        db.execute("INSERT INTO org_arrival_mail VALUES(?,?,?,?)", (applicant["id"], key, checksum, sent))
+        if not db.execute("SELECT to_regclass('org_arrival_mail_event')").fetchone()[0]:
+            db.execute("CREATE INDEX org_arrival_mail_event ON org_arrival_mail(event)")
+        db.execute("INSERT INTO org_arrival_mail VALUES(%s,%s,%s,%s)", (applicant["id"], key, checksum, sent))
     result={"state":"delivered" if body else "read","event":sent}
     if event and body and communication and not busy and not applicant["sponsor"]:
         own=_receipt(db,now,applicant,dict(receipt=event,checksum=checksum))
@@ -995,6 +1117,6 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             result.update(own)
     elif action=="post" and communication and not busy and not applicant["sponsor"]:
         from . import org_agent_history
-        if observation:=org_agent_history.own_post(db,now,applicant,sent,"handoff"):
+        if observation:=org_agent_history.own_post(db,now,applicant,sent,"handoff",admission=admission):
             result["observation"]=observation
     return result

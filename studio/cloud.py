@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import client_json, cloud_identity, cloud_media, cloud_vault, cloud_view
-from . import org_capacity, org_chat, org_replies, org_store, organization
+from . import org_capacity, org_chat, org_people_chat, org_replies, org_store, organization
 from .pg_store import Pool, controls
 from .pg_workspace import Workspace
 
@@ -25,10 +25,10 @@ NONCE = "__Host-nonce"
 # Only local projections. Never keep a workspace lock over a provider call
 # or fold a mixed read/write operation into session validation.
 _PROJECTIONS = {"snapshot","messages","conversation","conversations","inbox","thread_files",
-                "worklog","briefing","knowledge","peers","learning","member-inspection","member-standing",
+                "worklog","team-board","briefing","knowledge","peers","learning","member-inspection","member-standing",
                 "settings","engineering"}
 READS = {"meet-host","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation", "conversations",
-         "channel-list","channel-read",
+         "channel-list","channel-read","team-board",
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","storyboard", "nonce", "login", "logout",    "message",  "decision",  "seen", "cleanup",
           "resource", "heartbeat", "batch", "group", "group-message", "upload", "media", "remove-media",  "voice", "contribute", "learning_action","public",
@@ -78,6 +78,8 @@ class Config:
 class Service:
     def __init__(self, config, pool, *, member_cipher=None):
         config.check()
+        if not pool.shared_coordination:
+            raise ValueError("Use a shared coordination PostgreSQL pool.")
         self.config, self.pool = config,pool
         self.identity = cloud_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
         self.vault = cloud_vault.Vault(pool,config.encryption)
@@ -133,8 +135,7 @@ class Service:
             row = pg.execute("""SELECT floor(extract(epoch FROM seen))::bigint,
                 seen > clock_timestamp()-interval '90 seconds',
                 deployment=%s AND model=%s AND capacity=%s AS compatible
-                FROM (SELECT deployment,model,capacity,seen FROM studio_presence_workers
-                      UNION ALL SELECT deployment,model,capacity,seen FROM studio_presence WHERE id=1) workers
+                FROM studio_presence_workers
                 ORDER BY compatible DESC,seen DESC LIMIT 1""",
                 (self.config.deployment, self.config.model, self.config.workers)).fetchone()
         return (row[0], bool(row[1] and row[2])) if row else (None,False)
@@ -178,6 +179,21 @@ class Service:
             from . import cloud_thread_files
             before=organization._cursor(data,"before") or 0
             return response(cloud_thread_files.read(self.swarm,int(time.time()),member,data.get("category"),before))
+        if op=="team-board":
+            from . import org_team_board
+            expanded = {k:v for k,v in data.items() if k not in ("start","end","lane","before")}
+            if (member or not {"start","end"} <= data.keys() or ("lane" in data) != ("before" in data)
+                    or not all(data.values())
+                    or not all(re.fullmatch(r"[1-9][0-9]{0,9}",data[key]) for key in ("start","end"))):
+                raise ValueError("Choose a local day or continue a board lane.")
+            # Only completed work uses the browser's calendar bounds. Allow
+            # clock skew, midnight rollover and daylight-saving transitions.
+            start,end=int(data["start"]),int(data["end"])
+            if not 22*3600 <= end-start <= 26*3600:
+                raise ValueError("Choose one local day.")
+            with org_store.database(self.swarm.db_path) as db:
+                return response(org_team_board.read(db,int(time.time()),day_start=start,day_end=end,
+                    lane=data.get("lane",""),before=data.get("before",""),expanded=expanded))
         if op in ("worklog","task-link"):
             from . import org_worklog
             with org_store.database(self.swarm.db_path,write=op=="task-link") as db:
@@ -284,19 +300,18 @@ class Service:
                 history,items,visible=cloud_briefing.owner_history(db,now,"dm:"+member,before,
                     apps=getattr(self,"apps",None))
                 attendance = app_meet.owner_context(db, self, member, now, latest=not before)
-                from . import org_perspective, org_steering
-                learning = org_perspective.changes(db, member, now)
+                from . import org_steering
                 steering = org_steering.receipts(db,visible)
                 # A busy conversation must not push the latest reports out of view.
                 reports = [dict(row) for row in db.execute("""SELECT id,title,kind,created_at
-                    FROM org_events WHERE member_id=?
+                    FROM org_events WHERE member_id=%s
                     AND kind IN ('progress','blocked','waiting','interruption')
                     ORDER BY id DESC LIMIT 5""", (member,))]
                 held = org_chat._held(db, now, [r["id"] for r in reports])
                 for report in reports:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
-                cloud_media.describe(self.pool,items,db=db)
+                cloud_media.describe(self.pool,items)
                 from . import org_arrival_media, org_role_briefs
                 brief=org_role_briefs.profile(db,member)
                 # The owner can edit the profile from any page. A fresh read
@@ -323,10 +338,8 @@ class Service:
                     cloud_voice.media_for(self,member,meeting=True)
                 except ValueError:
                     meet_voice=False
-            keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
-                    "work","work_unavailable","meet_delivery","tasks","subject","app_card")
-            return response({"member":member, **attendance, "items":[{k:item[k] for k in keys if k in item}
-                                                       for item in items],
+            return response({"member":member, **attendance,
+                             "items":[cloud_briefing.owner_post(item,direct=True) for item in items],
                              "before":history["before"], "reports":reports,**history["owner"],
                              "voice":available, "meet_voice":meet_voice,
                              **({"voice_transport":"worker_relay"} if available else {}),
@@ -335,8 +348,7 @@ class Service:
                              **({"private_transcript":True} if private_transcript else {}),
                              **({"media_previews":True} if previews else {}),
                              **({"role_brief":brief} if brief else {}),
-                             **({"directions":steering} if steering else {}),
-                             **({"learning":learning} if learning else {})})
+                             **({"directions":steering} if steering else {})})
         with self.pool.connection() as pg:
             if op=="remove-media":
                 return response(cloud_media.remove(pg,data))
@@ -377,7 +389,7 @@ class Service:
             if op in ("message","group-message") and "media" in data:
                 from . import org_arrival_media
                 result=organization.act(self.swarm,data,validate_previews=lambda ids:org_arrival_media.validate(pg,ids))
-                cloud_media.bind(pg,data["media"],result["event_id"],analyze=False)
+                cloud_media.bind(pg,data["media"],result["event_id"])
             else:
                 result=organization.act(self.swarm,data)
             return response(result)
@@ -477,6 +489,7 @@ class Service:
                 info["community"] = True
             if user.role=="owner":
                 info["briefing"] = True
+                info["team_board"] = True
                 info["conversations"] = True
                 info["channel_previews"] = True
                 info["standing"] = True
@@ -490,7 +503,7 @@ class Service:
         if op in ("community","contribute"):
             from . import org_community
             authorize = None
-            if op=="contribute" and user.role=="owner" and data.get("action") in ("invite","answer","approve_exchange"):
+            if op=="contribute" and user.role=="owner" and data.get("action") in ("invite","answer"):
                 authorize = lambda: auth.validate(session,fresh=True)==user
             try:
                 if authorize and not authorize():
@@ -560,9 +573,12 @@ class Service:
                 else:
                     from . import cloud_inspection
                     details=cloud_inspection.view(db,self.swarm,member,int(time.time()))
-                if auth.validate(session)!=user:
-                    return error(401, "Sign in to Studio.")
-                return response(details)
+            # The portal's initial validation and projection share one
+            # read-only snapshot. Recheck the exact session after releasing
+            # it, so independently committed logout wins before disclosure.
+            if auth.validate(session)!=user:
+                return error(401, "Sign in to Studio.")
+            return response(details)
         if op in ("learning","learning_action"):
             from . import cloud_learning
             receipt={}
@@ -616,9 +632,9 @@ class Service:
             if not auth.validate(session, fresh=True):
                 return error(428, "You’re signed in. Confirm with Google for this change.")
         result = self.owner_action(op, data, member)
-        if op in ("media", "thread_files") and auth.validate(session) != user:
-            # A delayed private attachment read cannot disclose its original
-            # bytes or directory after the exact owner session is revoked.
+        if op in ("media", "thread_files", "team-board") and auth.validate(session) != user:
+            # Recheck after releasing the projection so an intervening
+            # logout cannot disclose private attachments or owner decisions.
             return error(401, "Sign in to Studio.")
         return result
 
@@ -685,7 +701,7 @@ def configured_service():
         from . import cloud_worker
         cloud_worker.credentials()
     config = Config.env()
-    pool = Pool(pg_tls.settings(os.environ))
+    pool = Pool(pg_tls.settings(os.environ),shared=True)
     try:
         service = Service(config,pool)
         if remote:
@@ -742,6 +758,7 @@ def routes(service=None):
         if op not in (WRITES if write else READS):
             return error(404, "Unknown operation.")
         allowed = ({"op","member","before","category"} if op=="thread_files" else
+                   {"op","start","end","lane","before","ready","working","attention","review","done","decisions"} if op=="team-board" else
                    {"op","member","before","item","thread","events","linked_before","outputs_before","search"} if op=="worklog" else
                    {"op","member","before","root"} if op in ("conversation","channel-read") else
                    {"op","member","before"} if op in ("messages","member-standing") else
@@ -793,7 +810,7 @@ def routes(service=None):
                 return error(413, "Request too large.")
             if not _valid_body(op,data) or (op=="cleanup" and "page" in data) or (op=="assembly" and not data):
                 return error(400, "Invalid request.")
-        elif op in ("worklog","thread_files","conversation","channel-read","conversations","knowledge"):
+        elif op in ("worklog","team-board","thread_files","conversation","channel-read","conversations","knowledge"):
             data = {k:v for k,v in query.items() if k not in ("member","op")}
         elif op=="cleanup" and "page" in query:
             if not re.fullmatch("[1-9][0-9]{0,7}",query["page"]):
@@ -827,6 +844,8 @@ def routes(service=None):
             return response({"error":"The temporary upload expired. Send again to restart it.","code":"expired"},400)
         except cloud_media.StorageFull:
             return error(400,"Chat storage is full. Remove an earlier attachment or wait up to a day for unfinished uploads to expire.")
+        except org_people_chat.AudienceChanged as exc:
+            return response({"error":str(exc),"code":"audience_changed"},409)
         except org_replies.ThreadUnavailable:
             return response({"error":org_replies.ThreadUnavailable.message,"code":"thread_unavailable"},409)
         except organization.CitationChanged:

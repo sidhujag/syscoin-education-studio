@@ -5,6 +5,7 @@ from unittest import TestCase, skipUnless
 
 from studio import cloud_learning, org_grants as grants, org_store as store
 from tests import test_peer_services
+from tests.native_pg_metrics import trace_statements, index_exists, advance_fixture_identity
 
 
 class Scenario:
@@ -13,7 +14,7 @@ class Scenario:
     def setUp(self):
         f=self.fixture=test_peer_services.SignedServices()
         self.addCleanup(f.doCleanups)
-        f.setUp(postgres=self.postgres)
+        f.setUp()
         self.addCleanup(f.transport.assert_not_called)
         self.workspace=f.w
         f.share()
@@ -32,7 +33,7 @@ class Scenario:
         w,g=self.workspace,self.current
         ids=[]
         with w.db(write=True) as db:
-            actor,action,target=db.execute('SELECT actor,action,target FROM org_grants WHERE id=?',(g,)).fetchone()
+            actor,action,target=db.execute('SELECT actor,action,target FROM org_grants WHERE id=%s',(g,)).fetchone()
             # Genuine local reservations and settlement state; never dispatch.
             for i,(outcome,spent) in enumerate((('succeeded',25),('failed',None),('unknown',12),('pending',None),('failed',0))):
                 claim=grants.claim(db,w.now,actor,action,target,f'fixture-request-{g}-{i}',
@@ -45,12 +46,12 @@ class Scenario:
 
     def insert(self, db, table, template, changes):
         columns=list(template)
-        db.executemany('INSERT INTO '+table+'('+','.join(columns)+') VALUES('+','.join('?' for _ in columns)+')',
+        db.executemany('INSERT INTO '+table+'('+','.join(columns)+') VALUES('+','.join('%s' for _ in columns)+')',
             (tuple(dict(template,**change)[k] for k in columns) for change in changes))
 
     def clone_claims(self, db, source, targets, at):
-        row=dict(db.execute('SELECT * FROM org_grant_claims WHERE id=?',(source,)).fetchone())
-        expense=dict(db.execute('SELECT * FROM org_cost_usage WHERE usage_ref=?',(f'operation:{source}',)).fetchone())
+        row=dict(db.execute('SELECT * FROM org_grant_claims WHERE id=%s',(source,)).fetchone())
+        expense=dict(db.execute('SELECT * FROM org_cost_usage WHERE usage_ref=%s',(f'operation:{source}',)).fetchone())
         start=db.execute('SELECT max(id) FROM org_grant_claims').fetchone()[0]+1
         targets=list(targets)
         def token(k):return sha256(f'fixture:{k}'.encode()).hexdigest()
@@ -59,12 +60,13 @@ class Scenario:
             receipt=token(start+i+2*len(targets)) if row['receipt'] else '') for i,g in enumerate(targets)))
         self.insert(db,'org_cost_usage',expense,(dict(usage_ref=f'operation:{start+i}',charge_ref=f'operation:{start+i}',
             started=at(g,i)) for i,g in enumerate(targets)))
+        advance_fixture_identity(db,"org_grant_claims")
 
     def archive(self, source, count, receipt=None):
         w=self.workspace
         with w.db(write=True) as db:
-            grant=dict(db.execute('SELECT * FROM org_grants WHERE id=?',(source,)).fetchone())
-            member=dict(db.execute('SELECT * FROM org_grant_members WHERE grant_id=?',(source,)).fetchone())
+            grant=dict(db.execute('SELECT * FROM org_grants WHERE id=%s',(source,)).fetchone())
+            member=dict(db.execute('SELECT * FROM org_grant_members WHERE grant_id=%s',(source,)).fetchone())
             first=db.execute('SELECT max(id) FROM org_grants').fetchone()[0]+1
             keys=range(first,first+count)
             def at(k):return w.now-2*store.DAY-(k-first)*3601
@@ -73,22 +75,17 @@ class Scenario:
             self.insert(db,'org_grants',grant,(dict(id=k,created_at=at(k),expires_at=at(k)+3600) for k in keys))
             self.insert(db,'org_grant_members',member,(dict(grant_id=k) for k in keys))
             if source in grants.managed(db):
-                db.executemany('INSERT INTO org_managed_grants VALUES(?)',((k,) for k in keys))
+                db.executemany('INSERT INTO org_managed_grants VALUES(%s)',((k,) for k in keys))
+            advance_fixture_identity(db,"org_grants")
             if receipt is not None:
                 self.clone_claims(db,receipt,keys,lambda g,i:at(g))
 
     def owner(self):
         w=self.workspace
-        trace=[]
         with w.db() as db:
-            db.execute('PRAGMA query_only=ON')
-            before=db.total_changes
-            db.set_trace_callback(trace.append)
-            try:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            with trace_statements() as trace:
                 page=cloud_learning.view(db,w.now,deployment=self.fixture.deployment)
-            finally:
-                db.set_trace_callback(None)
-            self.assertEqual(db.total_changes,before)
         return page,sum('sum(spent_micros)' in query and 'FROM org_grant_claims' in query for query in trace)
 
     def amounts(self, page):
@@ -131,7 +128,7 @@ class Scenario:
         self.assertEqual(self.amounts(updated),amounts|{revoked:('revoked',45,80)})
         self.assertEqual(aggregates,1)
         with w.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM pragma_index_list('org_grant_claims') WHERE name='org_grant_usage'").fetchone())
+            self.assertFalse(index_exists(db,"org_grant_usage"))
 
     def test_one_busy_current_grant_keeps_lifetime_and_daily_limits(self):
         w=self.workspace

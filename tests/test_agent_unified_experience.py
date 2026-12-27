@@ -1,10 +1,9 @@
 """Full actor-local experience acceptance; no live keys, provider or external calls."""
 import json
-import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_inference, agent_live, agent_messages, agent_models
@@ -29,7 +28,6 @@ class UnifiedExperience(TestCase):
     def setUp(self):
         self.mail=f=mail.Mailbox()
         self.addCleanup(f.doCleanups)
-        self.prepare_store()
         f.setUp()
         self.live=f.f
         self.team=self.live.f
@@ -42,9 +40,6 @@ class UnifiedExperience(TestCase):
         self.agent.prefer(ROUTE)
         self.agent.memory(enabled=True,profile="I keep source-specific private records.")
         self.agent.remember(NOTE)
-
-    def prepare_store(self):
-        pass
 
     def owner(self,action,**fields):
         with self.team.db() as db:
@@ -979,8 +974,8 @@ class UnifiedExperience(TestCase):
         payload,=deliveries
         self.assertEqual(payload["body"],text)
         with self.team.db() as db:
-            sent,=db.execute("SELECT report FROM org_chat_answers WHERE message=?",(event,)).fetchone()
-            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=?",(sent,)).fetchone())
+            sent,=db.execute("SELECT report FROM org_chat_answers WHERE message=%s",(event,)).fetchone()
+            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=%s",(sent,)).fetchone())
         rows=[row for row in self.agent.history("Quince")["personal"]["items"] if text in row["text"]]
         own,=rows
         self.assertEqual((own["direction"],own["audience"],own["pending"]),("outgoing","direct",False))
@@ -1801,7 +1796,7 @@ class UnifiedExperience(TestCase):
         # roster rename, then obtain the genuine signed post and replay.
         with self.team.db() as db:
             db.execute("UPDATE org_members SET name='Renamed current actor' WHERE id='coordinator'")
-            db.execute("UPDATE org_members SET name=? WHERE id=?",(original["body"]["name"],member))
+            db.execute("UPDATE org_members SET name=%s WHERE id=%s",(original["body"]["name"],member))
         other=agent_chat.Client(child,self.transport)
         incoming=other.post(other.get(room),"Same-name peer incoming.",operation="other-replay")["event_id"]
         self.assertEqual(self.catch(),"caught_up")
@@ -1911,7 +1906,7 @@ class UnifiedExperience(TestCase):
         sent=chat.post(chat.get(room),words,operation="own-exact-post")
         ident=sent["event_id"]
         with self.team.db() as db:
-            self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=?",(ident,)).fetchone()[0],words)
+            self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=%s",(ident,)).fetchone()[0],words)
             self.assertEqual(json.loads(db.execute("""SELECT result FROM org_arrival_receipts
                 WHERE operation='own-exact-post' AND action='chat'""").fetchone()[0]),sent)
         with self.agent.store() as db:
@@ -2015,17 +2010,3 @@ class UnifiedExperience(TestCase):
         self.assertFalse(self.agent.open_observations([direct_id])["items"])
         with self.agent.store() as db:
             self.assertFalse(db.execute("SELECT 1 FROM agent_insights").fetchone())
-
-
-
-@skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-class PostgresExperience(UnifiedExperience):
-    def prepare_store(self):
-        from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
-        # Existing signed fixtures still use their own isolated Studio DB.
-        # Their actor block store is actual PostgreSQL instead of SQL shim.
-        class FixturePool:
-            db=SimpleNamespace(close=lambda:None)
-            connection=pool.connection
-        self.enterContext(patch("tests.test_agent_hiring._Pool",return_value=FixturePool()))

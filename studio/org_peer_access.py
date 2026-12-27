@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from functools import cached_property
 
-from . import org_expenses, org_grants, org_shared_work, org_store as store, org_roster
+from . import org_arrivals, org_expenses, org_grants, org_shared_work, org_store as store, org_roster
 from .agent_store import digest
 
 
@@ -10,21 +10,29 @@ UNQUALIFIED_OPERATORS = frozenset(("hosted", "unattributed"))
 
 
 def installed(db, table="org_peer_entries"):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
+    return db.table_exists(table)
 
 
 def install(db):
     # A move back into an old seat must not reopen a previous claim. A change
     # to a manager also changes the effective ancestry of every report.
-    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_positions(
-        actor TEXT PRIMARY KEY, revision INTEGER NOT NULL)""")
-    db.execute("""CREATE TRIGGER IF NOT EXISTS org_peer_position
-        AFTER UPDATE OF parent_id,sector,rank,role,active ON org_members
-        WHEN OLD.parent_id IS NOT NEW.parent_id OR OLD.sector!=NEW.sector OR OLD.rank!=NEW.rank
-          OR OLD.role!=NEW.role OR OLD.active!=NEW.active
-        BEGIN INSERT INTO org_peer_positions VALUES(NEW.id,1)
-          ON CONFLICT(actor) DO UPDATE SET revision=revision+1; END""")
-    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_operators(
+    if installed(db, "org_peer_positions"):
+        return
+    db.execute("""CREATE TABLE org_peer_positions(
+        actor TEXT PRIMARY KEY, revision BIGINT NOT NULL)""")
+    db.execute("""CREATE FUNCTION org_peer_position_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          INSERT INTO org_peer_positions VALUES(NEW.id,1)
+            ON CONFLICT(actor) DO UPDATE SET revision=org_peer_positions.revision+1;
+          RETURN NEW;
+        END
+        $$""")
+    db.execute("""CREATE TRIGGER org_peer_position
+        AFTER UPDATE OF parent_id,sector,rank,role,active ON org_members FOR EACH ROW
+        WHEN (OLD.parent_id IS DISTINCT FROM NEW.parent_id OR OLD.sector IS DISTINCT FROM NEW.sector
+              OR OLD.rank IS DISTINCT FROM NEW.rank OR OLD.role IS DISTINCT FROM NEW.role OR OLD.active IS DISTINCT FROM NEW.active)
+        EXECUTE FUNCTION org_peer_position_changed()""")
+    db.execute("""CREATE TABLE org_peer_operators(
         identity TEXT PRIMARY KEY, operator TEXT NOT NULL)""")
 
 
@@ -34,31 +42,69 @@ def register(db, applicant, tag):
         return
     if not isinstance(tag,str) or len(tag)!=64 or set(tag)-set("0123456789abcdef"):
         raise ValueError("Use the original operator binding.")
-    db.execute("INSERT OR IGNORE INTO org_peer_operators VALUES(?,?)", (applicant["identity"], tag))
-    if db.execute("SELECT operator FROM org_peer_operators WHERE identity=?",
-                  (applicant["identity"],)).fetchone()[0]!=tag:
+    prior=db.execute("SELECT operator FROM org_peer_operators WHERE identity=%s", (applicant["identity"],)).fetchone()
+    if prior is None:
+        # First attribution can change public evidence independence. Freeze
+        # it with publications while existing immutable bindings need no fence.
+        db.lock_scope("board-publication")
+        db.execute("INSERT INTO org_peer_operators VALUES(%s,%s) ON CONFLICT(identity) DO NOTHING", (applicant["identity"], tag))
+        prior=db.execute("SELECT operator FROM org_peer_operators WHERE identity=%s", (applicant["identity"],)).fetchone()
+    if prior[0]!=tag:
         raise store.Conflict("Check the original operator binding.")
 
 
-def _placements(db, actors):
-    """Current roster bindings and custody hints from the same arrival row.
+def _roster_projection(db, actors=None):
+    """One current active-roster projection; no second active-member seek.
 
-    A hint can disqualify independence, never authorize it. Keep every state
-    for current members: a later non-placed row must not revive an old seat.
-    Historical root attribution has its own exact receipt path.
+    A member without an arrival remains in the roster. For placed and
+    non-placed arrivals alike, select the latest row before interpreting its
+    state, sponsorship or operator. All facts belong to this native statement.
     """
-    query = ("LEFT JOIN org_peer_operators o ON o.identity=a.identity"
-             if installed(db, "org_peer_operators") else "LEFT JOIN (SELECT NULL operator) o ON 1")
+    operator = ("""(SELECT operator FROM org_peer_operators
+                    WHERE identity=a.identity LIMIT 1)"""
+                if installed(db,"org_peer_operators") else "NULL::text")
+    revision = ("""(SELECT revision FROM org_peer_positions
+                    WHERE actor=m.id LIMIT 1)"""
+                if installed(db,"org_peer_positions") else "NULL::bigint")
+    fields = ("id","name","rank","role","parent_id","sector","created_at")
+    members, placed, changes, readers = {}, [], {}, set()
+    if actors is None:
+        source=org_roster.active_source(db,"m")
+        where,params="",()
+    else:
+        # An ordered point seek avoids repeated whole-roster scans on a
+        # small cold table. The exact equality below rejects its successor.
+        source="""unnest(%s::text[]) wanted(id) CROSS JOIN LATERAL (
+            SELECT id,name,rank,role,parent_id,sector,created_at,ordinal,active
+            FROM org_members WHERE id>=wanted.id ORDER BY id LIMIT 1) m"""
+        where,params=" AND m.id=wanted.id",(sorted(set(actors)),)
+    for row in db.execute(f"""SELECT m.id,m.name,m.rank,m.role,m.parent_id,m.sector,m.created_at,
+        a.id AS arrival_id,a.identity,a.reference,a.state,a.sponsor,
+        {operator} AS operator,{revision} AS position_revision,
+        (SELECT TRUE FROM org_reading WHERE member_id=m.id LIMIT 1) AS reader
+        FROM {source} LEFT JOIN LATERAL (
+            SELECT candidate.id,candidate.identity,candidate.reference,candidate.state,candidate.sponsor
+            FROM org_arrivals candidate WHERE candidate.member=m.id ORDER BY candidate.id DESC LIMIT 1
+        ) a ON TRUE WHERE m.active=1{where} ORDER BY m.ordinal""",params):
+        actor = row["id"]
+        members[actor] = {key:row[key] for key in fields}
+        if row["arrival_id"] is not None:
+            placed.append(row)
+        if row["position_revision"] is not None:
+            changes[actor] = row["position_revision"]
+        if row["reader"]:
+            readers.add(actor)
     arrivals, operators = {}, {}
-    for member, identity, ref, state, sponsor, tag in db.execute(
-            f"""SELECT a.member,a.identity,a.reference,a.state,a.sponsor,o.operator
-                FROM org_arrivals a JOIN org_members m ON m.id=a.member AND m.active
-                {query} WHERE a.id IN (SELECT max(id) FROM org_arrivals
-                    WHERE member IN (SELECT value FROM json_each(?)) GROUP BY member)
-                ORDER BY a.id""", (store.compact(list(actors)),)):
-        arrivals[member] = identity,ref,state
-        operators[member] = "hosted" if sponsor else tag if tag and tag!="0"*64 else "unattributed"
-    return arrivals, operators
+    # Preserve the arrival-ID order of the former exact placement projection.
+    for row in sorted(placed,key=lambda r:r["arrival_id"]):
+        actor, tag = row["id"], row["operator"]
+        arrivals[actor] = row["identity"],row["reference"],row["state"]
+        operators[actor] = "hosted" if row["sponsor"] else tag if tag and tag!="0"*64 else "unattributed"
+    return members,arrivals,operators,changes,readers
+
+
+def _full_roster(db):
+    return _roster_projection(db)
 
 
 def position_revisions(db, actors=None):
@@ -66,7 +112,7 @@ def position_revisions(db, actors=None):
     if not installed(db, "org_peer_positions"):
         return {}
     where, params = ("", ()) if actors is None else (
-        " WHERE actor IN (SELECT value FROM json_each(?))", (store.compact(list(actors)),))
+        " WHERE actor=ANY(%s::text[])", (list(actors),))
     return dict(db.execute("SELECT actor,revision FROM org_peer_positions"+where,params))
 
 
@@ -110,21 +156,17 @@ class Scope:
         self._historical_keys = {}
         # The signed status projection is deliberately restricted to the
         # current reporting lineage and cannot issue a board grant.
-        narrow = _lineage is not None
+        self.narrow = narrow = _lineage is not None
         self._retired_roots = (set(map(tuple,db.execute("""SELECT a.member,s.previous_key
             FROM org_founder_successions s JOIN org_arrivals a ON a.id=s.previous
             WHERE s.state='placed'"""))) if not narrow and installed(db,"org_founder_successions") else set())
         # Every seat and executable grant uses only the current active
         # roster. Historical attribution is explicit above; placement stamps
         # bind their full revision ledger separately in the placement caller.
-        self._members = ({r["id"]:r for r in _lineage} if narrow else
-                         {r["id"]:r for r in db.execute(
-                             f"""SELECT id,name,rank,role,parent_id,sector,created_at
-                                 FROM {org_roster.active_source(db)} WHERE active=1 ORDER BY rowid""")})
-        self._arrivals, self._ops = _placements(db, self._members)
-        self._changes = position_revisions(db,self._members)
-        self._readers = {r[0] for r in db.execute("""SELECT member_id FROM org_reading
-            WHERE member_id IN (SELECT value FROM json_each(?))""",(store.compact(list(self._members)),))}
+        if narrow:
+            self._members,self._arrivals,self._ops,self._changes,self._readers = _roster_projection(db,[r["id"] for r in _lineage])
+        else:
+            self._members,self._arrivals,self._ops,self._changes,self._readers = _full_roster(db)
         if not owner:
             # A paused collaboration grant stops work and chat mutations, not
             # passive replay of authored conversations for a current member.
@@ -135,6 +177,16 @@ class Scope:
                 raise store.Conflict("Recheck the current team, assignment and shared work access.")
             if not read_only and not narrow:
                 self.grant = who.grant
+
+    @classmethod
+    def current_actors(cls, db, now, actor, actors=(), *, read_only=False):
+        """Only the actual current actor, specified targets and their paths."""
+        members=org_roster.active_lineages(db,{actor,*actors})
+        try:
+            org_roster._lineage(db,actor,members=members)
+        except ValueError:
+            raise store.Conflict("Recheck the current team, assignment and shared work access.") from None
+        return cls(db,now,actor,read_only=read_only,_lineage=members.values())
 
     @cached_property
     def _coordinator(self):
@@ -219,7 +271,7 @@ class Scope:
             keys = self._historical_keys[actor] = set()
             if seat and not seat.reader and installed(self.db,"org_succession_history"):
                 old_by_new = dict(self.db.execute(
-                    "SELECT new_key,old_key FROM org_succession_history WHERE actor=?",(actor,)))
+                    "SELECT new_key,old_key FROM org_succession_history WHERE actor=%s",(actor,)))
                 cursor = seat.key
                 while cursor in old_by_new and old_by_new[cursor] not in keys:
                     cursor = old_by_new[cursor]

@@ -241,7 +241,7 @@ class Inbox(TestCase):
         self.assertIn(state,("held","check slot"))
         self.assertEqual(self.model.call_count,1)
         with self.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers WHERE message=?",(event,)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers WHERE message=%s",(event,)).fetchone())
         with self.w.c.actor.store() as db:
             raw,=db.execute("SELECT proposed FROM agent_model_runs WHERE state='completed'").fetchone()
             self.assertEqual(json.loads(raw)["reply_card"],initial["reply_card"])

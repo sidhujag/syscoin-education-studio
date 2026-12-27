@@ -9,8 +9,9 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
 from studio import cloud_calendar, cloud_invitation_reader, cloud_meet, cloud_meet_link as link
+from tests.borrowed_fixture import drain_fixture_executor
 from tests import test_org_invited as fixtures
-from tests.meet_fixtures import signed_workspace
+from tests.meet_fixtures import preload_sdk, signed_workspace
 from studio import agent_arrival, org_store as store
 
 INFO=dict(username="studio",host="8.8.8.8",private="test-private",host_key="pinned",
@@ -205,6 +206,7 @@ class Linked(IsolatedAsyncioTestCase):
 
     def setUp(self):
         team,self.member=signed_workspace(self,child=True)
+        preload_sdk()
         team.now=fixtures.NOW
         self.enterContext(patch("time.time",side_effect=lambda:team.now))
         third=team.submit("Romi Tejada")
@@ -219,7 +221,7 @@ class Linked(IsolatedAsyncioTestCase):
         self.service.config.owner=fixtures.OWNER
         with self.f.db(True) as db:
             db.executemany("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-              VALUES(?,'email','agentmail',?,?,'fake',?)""",[(actor,actor,fixtures.guest(actor)["email"],team.now)
+              VALUES(%s,'email','agentmail',%s,%s,'fake',%s)""",[(actor,actor,fixtures.guest(actor)["email"],team.now)
                 for actor in (self.member,self.other)])
         self.status=[]
         self.service.calendar_checked=Mock()
@@ -239,6 +241,10 @@ class Linked(IsolatedAsyncioTestCase):
                                       side_effect=AssertionError("No model when not admitted")))
         self.enterContext(patch.object(cloud_meet,"watch",side_effect=self.watch))
         self.lobby=cloud_meet.Lobby(link._ORIGIN)
+        # A linked watcher may cancel an asyncio wrapper before its native
+        # database executor thread has returned. Worker cleanup is registered
+        # later and runs first; drain before restoring patches or dropping schemas.
+        self.addAsyncCleanup(drain_fixture_executor)
 
     def event(self):
         return fixtures.event(attendees=[fixtures.guest(self.member),fixtures.guest("guest")])
@@ -341,7 +347,7 @@ class Linked(IsolatedAsyncioTestCase):
         self.capacity=2
         with self.f.db(True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                        VALUES(?,'email','agentmail',?,?,'fake',?)""",
+                        VALUES(%s,'email','agentmail',%s,%s,'fake',%s)""",
                        (self.third,self.third,fixtures.guest(self.third)["email"],self.f.now))
         self.page["items"][0]["attendees"].append(fixtures.guest(self.third))
         bots={}
@@ -379,8 +385,8 @@ class Linked(IsolatedAsyncioTestCase):
         self.assertEqual(len(self.calls),2)
         with self.f.db() as db:
             self.assertEqual(tuple(db.execute("""SELECT state,bot FROM org_attendance
-                                                WHERE actor=?""",(self.third,)).fetchone()),("ready",""))
-            self.assertFalse(db.execute("SELECT 1 FROM org_calls WHERE actor=?",(self.third,)).fetchone())
+                                                WHERE actor=%s""",(self.third,)).fetchone()),("ready",""))
+            self.assertFalse(db.execute("SELECT 1 FROM org_calls WHERE actor=%s",(self.third,)).fetchone())
         prior["state"]="ended"
         await self.wait(lambda:len(self.calls)==3)
         with self.f.db() as db:

@@ -84,12 +84,13 @@ def assign(members, inventory, *, saved=None, allowed=None, preferred_model=DEFA
     # exhausting a voice another member could have used.
     pairs, choices = {}, {}
     def take(face, seen):
-        for voice, pair in choices[face].items():
+        # Use a free voice before displacing a preferred match.
+        for voice in sorted(choices[face], key=pairs.__contains__):
             if voice in seen:
                 continue
             seen.add(voice)
             if voice not in pairs or take(pairs[voice][0], seen):
-                pairs[voice] = (face, pair)
+                pairs[voice] = (face, choices[face][voice])
                 return True
         return False
 

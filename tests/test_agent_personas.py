@@ -85,6 +85,10 @@ class Personas(unittest.TestCase):
             return {p["voice_id"] for p in personas.assign(["a","b"], inventory).values()}
         self.assertEqual(chosen(rows), {"a","c"})
         self.assertEqual(chosen(rows[:3]), {"a","b"})
+        for row in rows[2:]:
+            row["voice"]["providerModelId"] = "eleven_flash_v2_5"
+        rows[2]["voice"].update(id="a-flash", providerVoiceId="a")
+        self.assertEqual(chosen(rows), {"a","c"})
         # Two models can expose the same underlying voice on the same face.
         rows[1]["voice"]["providerVoiceId"] = "a"
         self.assertEqual(personas.assign(["a"],rows[:2])["a"]["voice_id"], "a")

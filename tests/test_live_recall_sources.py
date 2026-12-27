@@ -34,18 +34,11 @@ class RecallSources(TestCase):
             if after:
                 after()
             return result
-        class Socket:
-            async def send(self,packet):
-                captured.append(packet)
-            async def __aiter__(self):
-                yield SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",
-                    item=dict(type="function_call",name="local_recall",call_id="ask",arguments=args)))
-        async def run():
-            relay=agent_live_sdk._Relay(self.grant,Socket(),None,{"local_recall"},"fixture",worker=object())
-            with self.assertRaisesRegex(RuntimeError,"Missing Live receipt"):
-                await relay.outgoing()
+        request=SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",
+            item=dict(type="function_call",name="local_recall",call_id="ask",arguments=args)))
         with patch.object(self.grant,"live_tool",side_effect=tool):
-            asyncio.run(run())
+            with self.assertRaisesRegex(RuntimeError,"Missing Live receipt"):
+                asyncio.run(fixture.run_tool(self.grant, object(), None, request, captured))
         if expect_none:
             self.assertEqual(captured,[])
             return
@@ -215,21 +208,14 @@ class RemoteConsent(TestCase):
     def test_lost_remote_voice_withdrawal_after_shared_read_stops_actual_tool_output(self):
         grant,send,after=self.fixture()
         output=[]
-        class Socket:
-            async def send(self,packet):
-                output.append(packet)
-            async def __aiter__(self):
-                yield SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",
-                    item=dict(type="function_call",name="local_recall",call_id="ask",
-                    arguments=json.dumps(dict(query="Group source",cursor="",open=[])))))
-        async def run():
-            relay=agent_live_sdk._Relay(grant,Socket(),None,{"local_recall"},"fixture",worker=object())
-            with self.assertRaisesRegex(RuntimeError,"Missing Live receipt"):
-                await relay.outgoing()
+        request=SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",
+            item=dict(type="function_call",name="local_recall",call_id="ask",
+                arguments=json.dumps(dict(query="Group source",cursor="",open=[])))))
         with patch.object(agent_arrival,"https",return_value=send):
             self.assertTrue(grant.observer_current())
             with patch.object(agent_call_memory,"shared_context_plan",side_effect=after):
-                asyncio.run(run())
+                with self.assertRaisesRegex(RuntimeError,"Missing Live receipt"):
+                    asyncio.run(fixture.run_tool(grant, object(), None, request, output))
             self.assertFalse(grant.observer_current())
         self.assertEqual(output,[])
 

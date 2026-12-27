@@ -441,7 +441,7 @@ class _Relay:
         return event
 
     async def _events(self,waiting):
-        """Keep the one socket reader live throughout a deferred tool."""
+        """Read the socket throughout each tool, including while it waits for context."""
         stream=aiter(self.live)
         incoming=tool=None
         try:
@@ -514,18 +514,15 @@ class _Relay:
                         await self._discard_native()
                 if nested.get("type")=="response.output_item.done":
                     item=nested["item"]
-                    if waiting or (self.worker is not None and item["name"]!="studio_native" and self._operations.locked()):
-                        # Already admitted and bounded by pending. Only the
-                        # head runs, even while the reader accepts more events.
-                        waiting.append(item)
-                        continue
-                    if item["name"]=="studio_native":
+                    if item["name"]=="studio_native" and not waiting:
                         if self.native:
                             self._native_call=item["call_id"]
                             self._native_task=asyncio.create_task(self._native_read(item))
                         continue
                     if self.worker is not None:
-                        await self._worker_tool(item)
+                        # Bound by pending. Only the head can run, and a hang-up
+                        # must remain readable even when no context page is due.
+                        waiting.append(item)
                 if self.worker is not None:
                     continue  # Tool args/results/response events stay worker-local.
                 data["event"] = nested

@@ -89,6 +89,9 @@ class CameraOrder(IsolatedAsyncioTestCase):
                 self.assertTrue(pages)
                 socket.tool("present_steps", "camera-1", {"deck": '{"camera":true}'})
                 socket.tool("present_steps", "camera-2", {"deck": '{"camera":false}'})
+                async with asyncio.timeout(3):
+                    while socket.sent.count({"type":"response.create"}) < 2:
+                        await asyncio.sleep(.005)
                 socket.close()
                 await asyncio.wait_for(reader, 3)
             finally:
@@ -150,6 +153,37 @@ class CameraOrder(IsolatedAsyncioTestCase):
         await self._close_during_context(remote=True)
 
     async def test_remote_receipt_wins_over_overlapping_close_and_late_tool(self):
+        await self._close_during_tool(during_context=True)
+
+    async def test_remote_receipt_during_an_immediate_tool(self):
+        await self._close_during_tool(during_context=False)
+
+    async def test_peer_already_gone_cannot_start_a_tool(self):
+        class Buffered(Socket):
+            async def __aiter__(self):
+                while not self.inbox.empty():
+                    yield self.inbox.get_nowait()
+
+        for final in (True, False):
+            with self.subTest(final=final):
+                grant = NS(context="private", api_key="synthetic", current=lambda:True,
+                           live_tool=Mock(), settle=Mock())
+                socket = Buffered()
+                socket.tool("present_steps", "early", {"deck": '{"camera":true}'})
+                relay = agent_live_sdk._Relay(grant, socket, AsyncMock(), {"present_steps"}, "s1", worker=object())
+                if final:
+                    socket.close()
+                    await relay.outgoing()
+                    grant.settle.assert_called_once_with({"seconds":7}, final=True)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "Missing Live receipt"):
+                        await relay.outgoing()
+                    grant.settle.assert_not_called()
+                grant.live_tool.assert_not_called()
+                self.assertFalse(socket.sent)
+                self.assertFalse(relay.pending)
+
+    async def _close_during_tool(self, *, during_context):
         dispatched, release = Event(), Event()
 
         def delayed(*args):
@@ -163,15 +197,19 @@ class CameraOrder(IsolatedAsyncioTestCase):
         relay = agent_live_sdk._Relay(grant, socket, browser, {"present_steps"}, "s1", worker=object())
         pump = asyncio.create_task(relay.pump(commands.get))
         try:
-            async with relay._operations:  # A context page already owns the signed sequence.
+            if during_context:
+                async with relay._operations:
+                    socket.tool("present_steps", "display", {"deck": '{"camera":true}'})
+                    async with asyncio.timeout(2):
+                        while "display" not in relay.pending:
+                            await asyncio.sleep(.005)
+            else:
                 socket.tool("present_steps", "display", {"deck": '{"camera":true}'})
-                async with asyncio.timeout(2):
-                    while "display" not in relay.pending:
-                        await asyncio.sleep(.005)
             self.assertTrue(await asyncio.to_thread(dispatched.wait, 2))
             socket.send = AsyncMock(side_effect=ConnectionError("Provider already closed"))
             socket.close()
-            await commands.put(dict(type="session.close"))
+            if during_context:
+                await commands.put(dict(type="session.close"))
             await asyncio.wait_for(pump, 2)
             grant.settle.assert_called_once_with({"seconds":7}, final=True)
             grant.live_tool.assert_called_once()

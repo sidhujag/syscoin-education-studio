@@ -1,4 +1,5 @@
 """Actual signed group events, source-scoped actor-owned call context."""
+import asyncio
 import os
 from types import SimpleNamespace
 from unittest import TestCase
@@ -477,24 +478,41 @@ class Context(TestCase):
 from unittest import IsolatedAsyncioTestCase
 
 
+async def run_tool(grant, worker, control, request, sent, terminal=None):
+    """Keep the simulated peer connected through completion, even when output is withheld."""
+    from studio import agent_live_sdk
+    finished = asyncio.Event()
+
+    class Relay(agent_live_sdk._Relay):
+        async def _worker_tool(self, item):
+            await super()._worker_tool(item)
+            finished.set()
+
+    class Socket:
+        async def __aiter__(self):
+            yield request
+            await asyncio.wait_for(finished.wait(), 3)
+            if terminal is not None:
+                yield terminal
+
+        async def send(self, event):
+            sent.append(event)
+
+    name = request.event["item"]["name"]
+    await Relay(grant, Socket(), control, {name}, "s1", worker=worker).outgoing()
+
+
 class WorkerLocalTool(IsolatedAsyncioTestCase):
     async def test_leave_receipt_does_not_respeak_or_forward_tool(self):
-        from studio import agent_live_sdk
         events=[SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",item=dict(
                          type="function_call",name="leave_call",call_id="tool-leave",arguments="{}"))),
                 SimpleNamespace(type="session.closed",session=SimpleNamespace(id="s1"),reason="close_requested",
                                 usage=SimpleNamespace(seconds=4))]
         sent=[]; browser=[]; settled=[]
-        class Socket:
-            async def __aiter__(self):
-                for event in events:
-                    yield event
-            async def send(self,event): sent.append(event)
         async def control(event): browser.append(event)
         grant=SimpleNamespace(context="private",api_key="local-test-key",current=lambda:True,
              live_tool=lambda *args:dict(result=dict(leaving=True)),settle=lambda usage,final:settled.append((usage,final)))
-        relay=agent_live_sdk._Relay(grant,Socket(),control,{"leave_call"},"s1",worker=object())
-        await relay.outgoing()
+        await run_tool(grant, object(), control, events[0], sent, events[1])
         self.assertEqual(sent,[dict(type="session.close")])
         self.assertEqual([e["type"] for e in browser],["session.closed"])
         self.assertEqual(settled,[({"seconds":4},True)])
@@ -511,23 +529,18 @@ class WorkerLocalTool(IsolatedAsyncioTestCase):
 
     async def test_display_result_never_confuses_intent_with_ui_acceptance(self):
         import json
-        from studio import agent_live_sdk
         for delivery,accepted,expected in ((False,False,"unavailable"),(True,False,"unconfirmed"),(True,True,"ui_accepted")):
             events=[SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",item=dict(
                          type="function_call",name="present_steps",call_id="display-one",arguments='{"deck":""}'))),
                     SimpleNamespace(type="session.closed",session=SimpleNamespace(id="s1"),reason="close_requested",
                                     usage=SimpleNamespace(seconds=1))]
             sent=[]
-            class Socket:
-                async def __aiter__(self):
-                    for event in events: yield event
-                async def send(self,event): sent.append(event)
             async def control(event): return delivery
             grant=SimpleNamespace(context="private",api_key="local-test-key",current=lambda:True,
                 live_tool=lambda *args:dict(result=dict(status="Requested screen sharing."),
                     presentation_id="display-one",presentation=None),settle=lambda *args,**kw:None)
             worker=SimpleNamespace(display_accepted=lambda ident:accepted and ident=="display-one")
-            await agent_live_sdk._Relay(grant,Socket(),control,{"present_steps"},"s1",worker=worker).outgoing()
+            await run_tool(grant, worker, control, events[0], sent, events[1])
             result=json.loads(sent[0]["item"]["output"])
             self.assertEqual(result["status"],"Requested screen sharing.")
             self.assertEqual(result["ui_delivery"],expected)

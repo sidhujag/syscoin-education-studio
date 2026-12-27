@@ -28,7 +28,7 @@ class PublicTitles(TestCase):
             org_knowledge.withdraw(db, withdrawn, now=w.now)
 
         with w.db() as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0], "on")
             for query, first in (("HTTPS", exact), ("—", punctuation), ("the", stopword)):
                 with (patch.object(org_agent_library, "_projected_terms", wraps=org_agent_library._projected_terms) as terms,
                       patch.object(org_agent_library, "_item", wraps=org_agent_library._item) as screens):

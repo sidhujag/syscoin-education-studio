@@ -351,9 +351,7 @@ class Turn(TestCase):
 
 class MetadataRecovery(TestCase):
     def setUp(self):
-        self.turn=Turn()
-        self.addCleanup(self.turn.doCleanups)
-        self.turn.setUp()
+        self.turn=setup_fixture(self,Turn())
         self.agent=self.turn.agent
 
     def cold(self):
@@ -604,6 +602,8 @@ class PostgresMetadataRecovery(MetadataRecovery):
         from studio.pg_store import Pool
         pool=Pool(self.pool.fixture_dsn,schema=self.schema)
         self.addCleanup(pool.close)
+        from tests.activity_fixture import register_activity_drains
+        register_activity_drains(self)
         return Agent(Postgres(pool,"read-backoff",self.secret))
 
 

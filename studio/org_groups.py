@@ -116,10 +116,18 @@ def groups(db, now, ids=None, *, owner_chat=False):
     args = {"keys": keys}
     thread = "group:"+str(ids[0]) if ids and len(ids)==1 else None
     if org_discussions.indexed(db, thread):
+        head = "LEFT JOIN org_discussion_rooms d ON d.thread='group:'||g.id"
+        if thread is not None and type(ids[0]) is int:
+            # An exact room key need not materialize a bitmap of old MVCC
+            # versions. Keep the ordered singleton seek independent of g.
+            args["thread"] = thread
+            head = """LEFT JOIN (SELECT n,last,stamp,owner FROM org_discussion_rooms
+                                 WHERE thread>=%(thread)s AND thread<=%(thread)s
+                                 ORDER BY thread DESC LIMIT 1) d ON TRUE"""
         totals = """SELECT g.id,g.creator,g.revision,g.title,
                coalesce(d.n,0) AS count, coalesce(d.last,0) AS last,
                coalesce(d.stamp,g.created_at) AS created_at, coalesce(d.owner,0) AS owner
-             FROM org_chat_groups g LEFT JOIN org_discussion_rooms d ON d.thread='group:'||g.id""" + where
+             FROM org_chat_groups g """ + head + where
     else:
         totals = """SELECT g.id,g.creator,g.revision,g.title,
                count(l.event_id) AS count, coalesce(max(l.event_id),0) AS last,

@@ -129,6 +129,8 @@ class Conversations(TestCase):
             self.assertEqual(exact()[room],self.now)
             db.execute("UPDATE org_chat_log SET thread=substr(thread,7) WHERE event_id=%s",(b,))
             self.assertEqual(exact()[room],self.now+11)
+        # The real next writer starts after deferred revision publication.
+        with store.database(self.path, write=True) as db:
             org_discussions.upgrade(db)
             self.assertTrue(org_discussions.indexed(db))
             replacement=store.event(db,self.now,"engineering","group","Clock","Replacement")

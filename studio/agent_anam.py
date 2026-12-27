@@ -333,7 +333,8 @@ class Conversation:
         value=self._chunk_value(event,self.output_chunks,("persona::","assistant::"),1)
         if value is None:
             return
-        spoken=self._spoken_text(value,partial=not event.end_of_speech)
+        # An interruption can end the provider message mid-direction.
+        spoken=self._spoken_text(value,partial=event.interrupted or not event.end_of_speech)
         start,end=self.said or (0,0)
         if spoken:
             self.output_partial=(key,spoken)
@@ -395,21 +396,15 @@ class Conversation:
                 # The SDK's append-only aggregate can repeat retried chunks.
                 # Use the exact contiguous provider chunks we authenticated.
                 value="".join(part for part,_ in chunks)
-            value=self._spoken_text(value)
-            if not value:
-                return
             # Match the complete provider message, never the arrival order.
             # For older engines without IDs only a verbatim echo can bind.
             if not chunks:  # Otherwise every exact current utterance chunk is already checked.
                 if msg.utterances:
                     if any(u.id != self.stream.correlation_id for u in msg.utterances):
                         return
-                else:
-                    draft = "".join(self.spoken)
-                    if self.directed:
-                        draft = _CUE.sub("", draft)
-                    if value.split() != draft.split():
-                        return
+                elif self._spoken_text(value).split() != self._spoken_text("".join(self.spoken)).split():
+                    return
+            value=self._spoken_text(value,partial=msg.interrupted)
             start,end=self.said or (0,0)
             if msg.interrupted:
                 if chunks or msg.utterances:
@@ -420,7 +415,10 @@ class Conversation:
                     # neither this turn's timing nor cancellation follows
                     # from that match. Keep the exact playback signal live.
                     start=end=0
-                await self._enqueue(_caption(agent_call_memory.OUTPUT_INTERRUPTED,msg.id,value,start,end))
+                if value:
+                    await self._enqueue(_caption(agent_call_memory.OUTPUT_INTERRUPTED,msg.id,value,start,end))
+                return
+            if not value:
                 return
             self.output_partial=None
             self.caption = msg.id, value

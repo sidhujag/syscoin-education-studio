@@ -48,7 +48,8 @@ def _opening(now):
         text=f"This private call starts now. Snapshot as of {org_spoken.utc(now)}. "
              "Use your own language preference or listen for the caller first. "
              "Use your own local memory if available. Don't presume this is a first exchange."
-             " If they speak first, just respond to them. Let them resume earlier topics.")])
+             " If they speak first, just respond to them. Otherwise greet them naturally in your own style."
+             " Introduce yourself if you seem new to each other. Let them resume earlier topics.")])
 
 
 def setup(db, who, now, model, *, shared=False, swarm=None, screen=False):

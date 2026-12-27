@@ -165,6 +165,34 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r["content"] for r in self.requests[1]["input"]],
                          ["I marked it [warm].", "[Voice draft, playback unconfirmed] " + speech, "Yes."])
 
+    async def test_interrupted_output_omits_unfinished_direction_only(self):
+        import anam
+        await self.start()
+        for kind in ("stream", "complete", "cue-only"):
+            with self.subTest(kind=kind):
+                self.replies.append(["[wa", "rm] Hello [wing] [cu", "rious] later"])
+                await self.hear("Keep [warm] and [cu", key=kind)
+                caller = await self.wait_for(agent_call_memory.INPUT_COMPLETE)
+                self.assertEqual(caller.delta, "Keep [warm] and [cu")
+                await self.wait_for("response.event")
+                talk = self.live.stream.correlation_id
+                if kind == "stream":
+                    for i, part in enumerate(("[wa", "rm] Hello [wing] [cu")):
+                        await self.session.data("speechText", message_id=kind, role="persona",
+                            content=part, content_index=i, end_of_speech=bool(i),
+                            interrupted=bool(i), utterance_id=talk)
+                else:
+                    text = "[wa" if kind == "cue-only" else "[warm] Hello [wing] [cu"
+                    await self.session.client._emit(anam.AnamEvent.MESSAGE_RECEIVED,
+                        anam.Message("persona::"+kind, anam.MessageRole.ASSISTANT, text,
+                            interrupted=True, utterances=[anam.MessageUtterance(talk, text)]))
+                self.assertIsNone(self.live.stream)
+                if kind != "cue-only":
+                    observed = await asyncio.wait_for(self.live.recv(), 1)
+                    self.assertEqual((observed.type, observed.delta),
+                                     (agent_call_memory.OUTPUT_INTERRUPTED, "Hello [wing]"))
+                self.assertTrue(self.live.queue.empty())
+
     async def test_new_speaker_invalidates_previous_draft_and_duplicate(self):
         await self.start()
         self.replies.extend([["old"],["current"]])

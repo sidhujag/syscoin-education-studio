@@ -67,7 +67,8 @@ def _index_threads(db):
         UNION ALL
         SELECT min(thread),'pair;' COLLATE "C" FROM org_chat_log WHERE thread>'pair:' AND thread<'pair;')
         UNION ALL
-        SELECT (SELECT min(l.thread) FROM org_chat_log l WHERE l.thread>t.thread AND l.thread<t.ceiling),t.ceiling
+        SELECT (SELECT min(l.thread) FROM org_chat_log l WHERE l.thread>t.thread AND l.thread<t.ceiling
+            AND ((l.thread>'group:' AND l.thread<'group;') OR (l.thread>'pair:' AND l.thread<'pair;'))),t.ceiling
         FROM threads t WHERE t.thread IS NOT NULL
     ) SELECT thread FROM threads WHERE thread IS NOT NULL LIMIT %s""",(PAGE+1,))]
     return keys if len(keys)<=PAGE else None
@@ -140,8 +141,9 @@ def _messages(db, now, thread, before, query):
     branch_read=org_replies.branch_reader(db,now)
     # Begin with the ordered log, not a backwards scan of unrelated event
     # IDs. The dependent event projection keeps the exact existing checks.
-    sql = """SELECT l.event_id,e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
-        FROM (SELECT l.event_id,l.thread FROM org_chat_log l WHERE l.inferred=0"""
+    projection = "SELECT l.event_id,e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread"
+    raw_source = "SELECT l.event_id,l.thread FROM org_chat_log l WHERE l.inferred=0"
+    sql = projection+" FROM ("+raw_source
     order = " ORDER BY l.event_id DESC"
     event = """) l LEFT JOIN LATERAL (
         SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at
@@ -170,7 +172,7 @@ def _messages(db, now, thread, before, query):
         # PostgreSQL executes the whole statement before client iteration.
         # Fetch bounded raw pages; the exact event check may reject any or
         # all of them. Advance by the raw key, not by an accepted result.
-        limit = 2 if head else PAGE+1
+        limit = PAGE+1
         while True:
             if ref:
                 where = (f" AND (l.thread,l.event_id){low_edge}(%(ref)s::text COLLATE \"C\",%(low)s::bigint)"
@@ -180,8 +182,39 @@ def _messages(db, now, thread, before, query):
                 where = (" AND (l.thread LIKE 'pair:%%' OR l.thread LIKE 'group:%%')"
                          f" AND l.event_id{high_edge}%(high)s::bigint")
                 key_order = order
+            params = dict(values,ref=ref,low=low,high=high,head_limit=limit)
+            if head:
+                # Seek two raw keys, but expose only the first event. A
+                # one-row thread needs no empty continuation. If the first
+                # event fails the exact checks, the second key is already
+                # known in this snapshot and needs no second ordered-range seek.
+                first = db.execute(projection+",l.next_id FROM (SELECT r.event_id,r.thread,"
+                    "lead(r.event_id) OVER (ORDER BY r.event_id DESC) AS next_id FROM ("
+                    +raw_source+where+key_order+" LIMIT 2) r ORDER BY r.event_id DESC LIMIT 1"
+                    +event,params).fetchone()
+                if first is None:
+                    return
+                if first[1] is not None:
+                    yield first[1:-1]
+                    if ref in seen:
+                        return
+                next_id = first[-1]
+                if next_id is None:
+                    return
+                # Revalidate the original exact log binding before exposing
+                # the captured next event. If it disappeared, do not skip
+                # the remainder of the original raw range.
+                second = db.execute(sql+" AND l.event_id=%(next_id)s"
+                    ' AND l.thread=%(ref)s::text COLLATE "C"'+event,
+                    dict(params,next_id=next_id)).fetchone()
+                if second is not None and second[1] is not None:
+                    yield second[1:]
+                    if ref in seen:
+                        return
+                high, high_edge, limit, head = first[0] if second is None else next_id, "<", 64, False
+                continue
             page = db.execute(sql+where+key_order+" LIMIT %(head_limit)s"+event+order,
-                              dict(values,ref=ref,low=low,high=high,head_limit=limit)).fetchall()
+                              params).fetchall()
             if not ref:
                 # Only rooms appearing in this bounded raw page. Closing or
                 # a missing stay still fails the same per-event checks.
@@ -197,7 +230,10 @@ def _messages(db, now, thread, before, query):
             if len(page)<limit:
                 return
             high, high_edge = page[-1][0], "<"
-            limit = 64
+            # A global search without a match can read a larger bounded
+            # page, avoiding repeated empty round trips without changing its
+            # exact Unicode comparison or the ordinary fast-head path.
+            limit = 128 if not ref and query and not seen else 64
 
     def rows():
         if thread:

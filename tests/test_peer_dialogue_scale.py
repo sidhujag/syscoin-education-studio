@@ -284,8 +284,10 @@ class Scale(TestCase):
             expected=[dialogue.read(db,"coordinator",f.team.now,q) for q in requests]
             db.execute("SAVEPOINT legacy")
             db.execute("DROP INDEX org_chat_history")
+            db.execute("DROP INDEX org_chat_thread_keys")
             self.assertEqual([dialogue.read(db,"coordinator",f.team.now,q) for q in requests],expected)
             self.assertFalse(index_exists(db,"org_chat_history"))
+            self.assertFalse(index_exists(db,"org_chat_thread_keys"))
             db.execute("ROLLBACK TO legacy")
             db.execute("RELEASE legacy")
             org_chat_cleanup._trash(db,f.team.now,"native-cutoff-archive",[room],[fresh],{})

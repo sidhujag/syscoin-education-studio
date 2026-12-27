@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS org_chat_log(
 -- Matching key directions support exact composite (thread,event_id)
 -- intervals; each single-thread ascending or descending page can seek.
 CREATE INDEX IF NOT EXISTS org_chat_history ON org_chat_log(thread,event_id);
+-- Distinct oversight thread seeks use a compact, deduplicatable key index.
+CREATE INDEX IF NOT EXISTS org_chat_thread_keys ON org_chat_log(thread)
+ WHERE (thread>'group:' AND thread<'group;') OR (thread>'pair:' AND thread<'pair;');
 -- A room's navigation clock is an exact secondary index of its original
 -- event, independent of discussion ancestry and the newest event ID.
 CREATE INDEX IF NOT EXISTS org_chat_navigation_time ON org_chat_log(thread,nav_stamp DESC)

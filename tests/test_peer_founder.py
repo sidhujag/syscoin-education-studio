@@ -8,7 +8,8 @@ from tests.pg_fixture import pg_pool
 from tests.native_pg_fixture import native_workspace, SOURCES
 from tests.native_signed_checks import unvalidated_fks, reopen
 from tests.independent_fixtures import current, place, defer
-from tests.test_peer_placement import Placement, PROFILE
+from tests import test_peer_placement
+from tests.test_peer_placement import PROFILE
 
 
 class Founder(TestCase):
@@ -43,7 +44,7 @@ class Founder(TestCase):
             self.assertFalse(unvalidated_fks(db))
 
     def test_first_signed_leader_then_report_and_deferral_without_demo_formation(self):
-        p=Placement(); self.addCleanup(p.doCleanups); p.setUp()
+        p=test_peer_placement.Placement(); self.addCleanup(p.doCleanups); p.setUp()
         a=p.submit("Sam Green")
         def first(packet):
             only,=packet["applications"]

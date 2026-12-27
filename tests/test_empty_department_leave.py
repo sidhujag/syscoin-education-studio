@@ -8,7 +8,8 @@ from tests.test_peer_compute import authorize, sample
 from tests.test_peer_hosts import METHODS
 from tests.test_peer_placement import PROFILE
 from tests.test_peer_records import need
-from tests.test_peer_services import SignedServices, HTTPStatusError
+from tests import test_peer_services
+from tests.test_peer_services import HTTPStatusError
 
 
 class EmptyDepartmentLeave(TestCase):
@@ -16,7 +17,7 @@ class EmptyDepartmentLeave(TestCase):
         self._leave()
 
     def _leave(self):
-        services=SignedServices()
+        services=test_peer_services.SignedServices()
         self.addCleanup(services.doCleanups)
         services.setUp()
         w=services.w

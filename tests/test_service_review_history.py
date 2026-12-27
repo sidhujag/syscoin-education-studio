@@ -4,13 +4,14 @@ from unittest import TestCase
 
 from studio import cloud_learning, org_expenses, org_grants, org_requests
 from studio import org_service_receipts, org_store as store
-from tests.test_peer_services import PowerLoss, SignedServices
+from tests import test_peer_services
+from tests.test_peer_services import PowerLoss
 from tests.native_pg_metrics import measure_reads, index_exists, trace_statements
 
 
 class ServiceReviewHistory(TestCase):
     def pressure(self):
-        f=SignedServices()
+        f=test_peer_services.SignedServices()
         self.addCleanup(f.doCleanups)
         f.setUp()
         w=f.w

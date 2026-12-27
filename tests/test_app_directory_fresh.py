@@ -3,12 +3,12 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import app_native
-from tests.test_app_directory import SharedApps
+from tests import test_app_directory
 
 
 class FreshLifecycle:
     def workspace(self):
-        f = SharedApps("test_owner_fresh_and_no_ambient_parameters")
+        f = test_app_directory.SharedApps("test_owner_fresh_and_no_ambient_parameters")
         self.addCleanup(f.doCleanups)
         f.setUp()
         return f

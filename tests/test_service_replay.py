@@ -3,12 +3,12 @@ from unittest import TestCase
 
 from studio import agent_messages, cloud_learning, cloud_voice, org_chat, org_coordination
 from studio import org_dialogue, org_spoken, org_store as store
-from tests.test_peer_services import SignedServices
+from tests import test_peer_services
 
 
 class ServiceReplay(TestCase):
     def setUp(self):
-        self.f=f=SignedServices()
+        self.f=f=test_peer_services.SignedServices()
         self.addCleanup(f.doCleanups)
         f.setUp()
         f.prepare()

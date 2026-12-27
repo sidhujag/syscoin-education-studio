@@ -6,12 +6,13 @@ from unittest.mock import patch
 from studio import agent_memory
 from studio.agent import Agent
 from tests.borrowed_fixture import setup_fixture
-from tests.test_agent_observation_attention import Attention, ROUTE
+from tests import test_agent_observation_attention
+from tests.test_agent_observation_attention import ROUTE
 
 
 class UnifiedReflection(TestCase):
     def setUp(self):
-        self.f=Attention()
+        self.f=test_agent_observation_attention.Attention()
         setup_fixture(self,self.f)
         self.agent=self.f.agent
         self.agent.memory(enabled=True,profile="I compare evidence before stating a conclusion.")

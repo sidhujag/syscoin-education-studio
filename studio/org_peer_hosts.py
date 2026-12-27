@@ -157,7 +157,7 @@ def _queue_targets(db, provider, host):
         db.execute("SET LOCAL enable_bitmapscan=off")
         return [r[0] for r in db.execute("""WITH candidates AS MATERIALIZED (
                 SELECT member,id FROM org_arrivals
-                WHERE state='placed' AND sponsor='' AND public_key!='' AND public_key=ANY(ARRAY(
+                WHERE (CASE WHEN state='placed' AND sponsor='' AND public_key!='' THEN public_key END)=ANY(ARRAY(
                     SELECT jsonb_array_elements_text(h.audience::jsonb) FROM org_peer_hosts h
                     WHERE h.provider=%s AND h.host=%s)))
             SELECT m.id FROM candidates a JOIN org_members m ON m.id=a.member AND m.active=1

@@ -11814,6 +11814,7 @@ for(const width of [320,1180]){
     handlers.resources=()=>({servers:{sequencer:{},explorer:{},faucet:{}},
       providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:{accounts:[],posts:[],questions:[]}});
     await open("/#settings");await p.click("#resources > summary");
+    await p.waitForSelector("#resource-body:visible");
     assert.equal(reads.filter(op=>op==="resources").length,1);
     assert.ok(await p.isHidden("#project-accounts"));
     assert.equal(await p.locator("#project-enable").count(),0);

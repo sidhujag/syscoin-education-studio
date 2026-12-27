@@ -413,6 +413,9 @@ class _Relay:
             kind = event["type"]
             if kind=="session.close":
                 _require(set(event)=={"type"})
+                # Cut playback before returning control to the event loop.
+                # The pump still owns the upstream close and final receipt.
+                self._stop_delivery()
                 return
             if self.worker is not None:
                 # The qualified browser is only a media endpoint. It cannot
@@ -580,12 +583,17 @@ class _Relay:
                 await notify(data)
         return seconds
 
-    def _request_close(self):
-        # A rejected or stalled write says nothing about buffered usage.
-        # Only the socket reader can validate the final receipt.
+    def _stop_delivery(self):
         self.draining=True
         if self._payload:
             self._payload.cancel()
+        if stop:=getattr(self.worker,"stop_output",None):
+            stop()
+
+    def _request_close(self):
+        # A rejected or stalled write says nothing about buffered usage.
+        # Only the socket reader can validate the final receipt.
+        self._stop_delivery()
         if self._terminal_received or self._close_write is not None:
             return
         if self._native_task:
@@ -696,8 +704,6 @@ class _Relay:
                         self._remote_end=not self.draining
                         self._terminal_received=True
                         self._request_close()
-                        if stop:=getattr(self.worker,"stop_output",None):
-                            stop()
                         frames.put_nowait((event,0))
                         return
                     cost=max(minimum,size)

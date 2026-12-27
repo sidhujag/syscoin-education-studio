@@ -165,6 +165,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   function fitBox(){
     if(activeBox?.contains(document.activeElement)&&scrollY>=boxScroll&&!fullyVisible(activeBox))
       activeBox.scrollIntoView({block:"nearest",behavior:"instant"});
+    // The viewport can grow and shrink before one resize event. Keep
+    // its upward clamp unless the reader already released the handoff.
+    const pending=pendingFeeds.get(document.activeElement);
+    if(pending?.top!=null&&scrollY<pending.top)pending.top=scrollY;
+    fitPendingFeed();
     trackBox();
   }
   const sidebar=node("aside","ph-sidebar"),identity=node("div","ph-identity");
@@ -394,14 +399,25 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   // keyboard scroll position until it loads, loses focus or is replaced.
   const pendingFeeds=new WeakMap();
   function followPendingFeed(feed){
-    const top=pendingFeeds.get(feed);
+    const pending=pendingFeeds.get(feed),top=pending?.top;
     if(typeof top==="number"&&top!==scrollY){
       // Rotation can shorten the page and clamp its scroll position.
       // Any other motion releases the handoff until the next focus.
       const end=Math.max(0,document.scrollingElement.scrollHeight-innerHeight);
-      pendingFeeds.set(feed,Math.min(top,end)===scrollY?scrollY:null);
+      pending.top=Math.min(top,end)===scrollY?scrollY:null;
     }
-    return pendingFeeds.get(feed)===scrollY;
+    return pending?.top===scrollY;
+  }
+  // An empty list can fill the screen. Keep its status and the start of
+  // the focused list together through a slow read, an error or a resize.
+  function fitPendingFeed(){
+    const feed=document.activeElement;
+    if(!followPendingFeed(feed))return;
+    const pending=pendingFeeds.get(feed);
+    if(!elementPlacement(pending.note)?.full||!elementPlacement(feed)?.visible){
+      pending.note.scrollIntoView({block:"start",behavior:"instant"});
+      pending.top=scrollY;
+    }
   }
   function layout(){
     if(!overview)return;
@@ -720,7 +736,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const el=node("section","ph-panel ph-chat"),feed=node("div","ph-feed"),note=status();
     const entry={el,id,thread,type:"chat",update,sync,stopResume,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
-    entry.watch=write.watch;
+    entry.watch=fields=>{write.watch(fields);fields.set(note,fitPendingFeed);};
     let snapshot,appRevision,headerVersion,position,serial=0,items=[],before,loading,people={},drawn=new Map();
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
     const memberCount=()=>1+entry.room.members.length+entry.room.people.length;
@@ -861,15 +877,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }else if(target.closest("[data-message]"))stopResume();
     });
     feed.addEventListener("click",({target})=>{if(target.closest("[data-message]"))stopResume();},true);
-    // A read can finish before Tab is released. Settle WebKit's pending
-    // focus scroll now so a later scroll by the reader still wins.
+    // A read can finish before Tab is released. Record the keyboard
+    // destination now. WebKit repeats its focus scroll after focusin,
+    // so reveal the status before paint if the reader has stayed put.
     feed.addEventListener("focus",()=>{
       if(loading&&!entry.room&&feed.matches(":focus-visible")){
         feed.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-        pendingFeeds.set(feed,scrollY);
+        pendingFeeds.set(feed,{note,top:scrollY});
+        requestAnimationFrame(fitPendingFeed);
       }
     });
     feed.addEventListener("blur",()=>pendingFeeds.delete(feed));
+    // A wheel can move the page before resize and scroll are delivered together.
+    el.addEventListener("wheel",()=>followPendingFeed(feed),{passive:true});
     function render(page,older,version){
       checkResume();
       const save=position?.feed||older&&resume?.restore||rememberPosition(feed);
@@ -946,12 +966,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(unavailable)reset();
       note.replaceChildren(...content);
       interrupted?.reveal(note);
-      // The pending list is empty. Show its recovery notice without
-      // moving focus, and keep following the list through a later read.
-      if(reveal&&document.activeElement===feed&&!elementPlacement(note)?.full){
-        note.scrollIntoView({block:"nearest",behavior:"instant"});
-        pendingFeeds.set(feed,scrollY);
-      }
+      if(reveal&&document.activeElement===feed)fitPendingFeed();
     }
     function update(){
       const current=channel(id);

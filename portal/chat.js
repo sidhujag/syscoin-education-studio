@@ -288,6 +288,11 @@ function watchComposer(port,focused){
 // A draft and its surrounding history scroll independently. Honor reading
 // in either one until the owner edits again or moves focus.
 export function trackDraft(input,pane,send,review){
+  // A focused submit button handles Enter independently of the textarea.
+  // Wait for a fresh press after reviewing recipients or a failed send.
+  send.addEventListener("keydown",e=>{
+    if(e.key==="Enter"&&e.repeat)e.preventDefault();
+  });
   const section=input.form.parentElement;
   const draft=draftReader(input);
   // A picker or the conversation may temporarily own keyboard focus.

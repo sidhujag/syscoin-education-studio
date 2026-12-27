@@ -97,14 +97,21 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   function focusList(keyboard){
     // A tap should reveal the available chats without a software keyboard.
     const touch=phone.matches&&!keyboard&&matchMedia("(pointer:coarse)").matches;
+    if(phone.matches)rail.scrollTop=0;
     (touch?exit:query).focus({preventScroll:true});
   }
   function toggleList(value,keyboard=false){
-    const log=$("messages");
+    const log=$("messages"),pane=$("side-discussion");
     if(log.clientHeight)restore=rememberPosition(log);
+    // A phone thread replaces the main log. Preserve the outer
+    // scroll position of the current reply or receipt on Resume.
+    else if(pane.clientHeight){
+      const top=pane.scrollTop;
+      restore=()=>{pane.scrollTop=top;};
+    }
     showList=value;hidden=!value;
     layout();draw();
-    if(log.clientHeight&&restore){restore();restore=null;}
+    if((log.clientHeight||pane.clientHeight)&&restore){restore();restore=null;}
     if(value)focusList(keyboard);
     else if(thread()){
       toggle.focus({preventScroll:true});

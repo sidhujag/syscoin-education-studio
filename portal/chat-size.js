@@ -232,6 +232,9 @@ export function sizeChat({resize}){
   const context=$("thread-context"),header=context.closest(".chat-head");
   const exit=$("side-close"),sideHeader=exit.parentElement;
   function placeExit(){
+    // A hidden title cannot tell us if the exit fits. Keep it in
+    // place while Chats covers the thread, then measure on return.
+    if(modal.classList.contains("rail-only"))return;
     const next=modal.dataset.side==="discussion"&&context.getClientRects().length?header:sideHeader;
     if(exit.parentElement===next)return;
     if(next.moveBefore)next.moveBefore(exit,null);

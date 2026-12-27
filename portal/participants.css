@@ -200,7 +200,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-box:focus-within{border-color:#6cc6a3}
 #participant-home .ph-box textarea{
   --field-height:40px;
-  flex:1;resize:none;line-height:max(22px,1.2em);min-height:var(--field-height);max-height:124px;align-self:center;
+  flex:1;resize:none;line-height:max(22px,1.2em);min-height:max(var(--field-height),1lh);max-height:124px;align-self:center;
   /* Center one line beside the controls. Larger text gets the spare space,
      so the observed content box also reflects a font-only resize. */
   padding:max(0px,calc((var(--field-height) - 1lh)/2)) 2px;
@@ -220,7 +220,9 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   overflow:auto;max-height:22dvh;
 }
 /* While the message list is empty, let its status use the space. */
-#participant-home .ph-notice:has(+ .ph-feed:empty){max-height:none}
+#participant-home .ph-notice:has(+ .ph-feed:empty){
+  max-height:none;padding:4px 8px;line-height:1.2;margin-bottom:2px;
+}
 #participant-home .ph-inline{padding:4px 6px;color:var(--mint);text-decoration:underline;text-underline-offset:3px}
 /* Let a long audience scroll separately from the decision. */
 #participant-home .ph-compose .ph-notice{
@@ -236,7 +238,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 }
 /* Use the bounded fallback above if the browser cannot round to a line. */
 @supports (height:round(nearest,1px,1lh)){
-  #participant-home .ph-prompt{max-height:round(var(--ph-line-fit,nearest),max(56px,26dvh - 56px),1lh)}
+  #participant-home .ph-prompt{max-height:round(nearest,max(56px,26dvh - 56px),1lh)}
 }
 #participant-home .ph-options{display:flex;flex:none;gap:4px;align-items:center}
 #participant-home .ph-options button{min-height:44px;scroll-margin-block:1px;padding:0 8px;line-height:1.15;text-decoration:none}
@@ -289,8 +291,10 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-box textarea{max-height:64px}
 }
 @media (max-height:240px){
-  #participant-home .ph-prompt{--ph-line-fit:down}
-  #participant-home .ph-compose:has(.ph-options){padding-block-start:0}
-  #participant-home .ph-notice:has(.ph-options)~.ph-box{padding-block:4px}
+  /* Leave room for one enlarged draft line and the decision. Keep the
+     recipient list scrollable in whole lines on a short screen. */
+  #participant-home .ph-prompt{max-height:round(down,25dvh,1lh)}
+  #participant-home .ph-compose:has(.ph-options){padding-block:0 max(4px,env(safe-area-inset-bottom))}
+  #participant-home .ph-notice:has(.ph-options)~.ph-box{padding-block:2px}
   #participant-home .ph-notice:has(.ph-options)~.ph-box textarea{max-height:44px;padding-block:0}
 }

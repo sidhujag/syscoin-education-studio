@@ -304,6 +304,62 @@ test("Attachment keyboard · shrinking an open Apps chooser returns to a reachab
   assert.equal(await p.locator(".thumb img[src]").count(),1);assert.deepEqual(writes,[]);
 });
 
+for(const role of ["owner","participant"])for(const close of ["Escape","outside"])for(const status of [200,503])
+test("Apps chooser · return to "+role+" after shrinking via "+close+" with pending "+status,async t=>{
+  const {p,dm,writes,requests,app}=await mount(t,{role,width:320,height:240});
+  const owner=role==="owner";if(owner)await dm();
+  const target=(owner?"#send":".ph-main")+" .apps-add",launcher=p.locator(target);
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),menu=p.locator(".apps-chooser"),search=menu.getByRole("searchbox");
+  await draft.fill("Bring the revised field guide.");
+  if(owner)await choosePhoto(p,true);
+  const photo=owner&&await p.getAttribute("#attachments img","src");
+  const started=Promise.withResolvers(),release=Promise.withResolvers(),done=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="catalog"||data.query!=="Guide")return route.fallback();
+    started.resolve();await release.promise;
+    await route.fulfill({status,json:status===503?{error:"Unavailable."}:{items:[{...app,id:"old-guide"}],pins:[],next:null}});
+    done.resolve();
+  });
+  await launcher.tap();await menu.locator(".apps-result").first().waitFor();
+  await search.fill("Guide");await p.clock.fastForward(185);await started.promise;
+  await p.setViewportSize({width:320,height:180});
+  if(close==="outside")await p.touchscreen.tap(2,4);
+  else{
+    await p.keyboard.press("Escape");
+    // Some browsers consume the first Escape to clear a native search.
+    if(await menu.isVisible()){assert.equal(await search.inputValue(),"");await p.keyboard.press("Escape");}
+  }
+  await menu.waitFor({state:"hidden"});
+  assert.ok(await launcher.evaluate(el=>el===document.activeElement));
+  assert.ok(await touchTarget(p,target));assert.equal(await launcher.getAttribute("aria-expanded"),"false");
+  const selection=()=>draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection,el===document.activeElement]);
+  assert.equal(await draft.inputValue(),"Bring the revised field guide.");
+  await draft.focus();await draft.evaluate(el=>el.setSelectionRange(6,12,"backward"));
+  const chosen=await selection();assert.ok(chosen.at(-1));
+  release.resolve();await done.promise;
+  await p.clock.fastForward(300);await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  assert.deepEqual(await selection(),chosen);assert.equal(await menu.isVisible(),false);
+  await launcher.tap();await menu.locator(".apps-result").first().waitFor();
+  assert.equal(await search.inputValue(),"");assert.equal(await menu.locator('[data-app="old-guide"]').count(),0);
+  await p.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
+  if(owner)assert.equal(await p.getAttribute("#attachments img","src"),photo);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["tools","call","vote","share"].includes(r.action)));
+});
+test("Apps chooser · return from the open app to a participant in a shorter window",async t=>{
+  const {p,writes}=await mount(t,{role:"participant",width:320,height:240});
+  const target=".ph-main .apps-add",draft=p.locator(".ph-main textarea");
+  await draft.fill("Still working on this.");
+  await p.locator(target).tap();await p.locator(".apps-result").first().click();
+  await p.waitForSelector(".apps-host .ap-form");await p.setViewportSize({width:320,height:180});
+  await p.keyboard.press("Escape");await p.waitForSelector(target+":focus");
+  assert.ok(await touchTarget(p,target));
+  await p.keyboard.press("Tab");await p.keyboard.press("Tab");
+  assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),"Still working on this.");assert.deepEqual(writes,[]);
+});
+
 for(const route of ["menu","launcher","draft","panel"])
 test("Attachment keyboard · rotation into thread from "+route,async t=>{
   const {p,dm,writes}=await mount(t,{width:1180,height:410});
@@ -964,6 +1020,47 @@ for(const width of [390,1320])test("A suffix belongs in the visible pin before o
   }
   assert.ok(requests.every(d=>d.action==="catalog"));
   assert.ok(await fits(p));
+});
+
+for(const role of ["owner","participant"])for(const mode of ["partial","warming","move focus"])
+test("Apps chooser · Search again keeps the query reachable for "+role+" after "+mode,async t=>{
+  const {p,dm,writes,requests,app,state}=await mount(t,{role,width:320,height:180});
+  const owner=role==="owner";if(owner)await dm();
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),menu=p.locator(".apps-chooser");
+  await draft.fill("Keep these notes.");if(owner)await choosePhoto(p,true);
+  const photo=owner&&await p.getAttribute("#attachments img","src");
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  let attempts=0;
+  state.hook=async data=>{
+    if(data.action!=="catalog"||!data.query)return;
+    const items=[{...app,id:"notebook",name:"Notebook"}],page={items,pins:[],next:null};
+    if(!attempts++)return mode==="warming"?{...page,items:[],warming:true}:{...page,partial:true};
+    started.resolve();await release.promise;return page;
+  };
+  await p.locator((owner?"#send":".ph-main")+" .apps-add").tap();
+  const search=menu.getByRole("searchbox"),again=button(p,"Search again");
+  await menu.locator(".apps-result").first().waitFor();await search.fill("Notebook");await p.clock.fastForward(185);
+  await again.waitFor();await p.keyboard.press("ArrowDown");
+  if(mode!=="warming")await p.keyboard.press("Tab");
+  assert.ok(await again.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");await started.promise;
+  const visible=async()=>{
+    assert.ok(await search.evaluate(el=>el===document.activeElement));assert.equal(await search.inputValue(),"Notebook");
+    assert.ok(await touchTarget(p,".apps-chooser input"));
+  };
+  await visible();
+  if(mode==="move focus")await p.keyboard.press("Tab");
+  release.resolve();await menu.locator('[data-app="notebook"]').waitFor();await p.waitForTimeout(380);
+  if(mode==="move focus")assert.ok(await menu.locator(".apps-browse").evaluate(el=>el===document.activeElement));
+  else{
+    await visible();await p.keyboard.press("ArrowDown");await p.keyboard.press("Enter");
+    await p.locator(".apps-host .ap-form").waitFor();
+  }
+  assert.deepEqual(requests.filter(r=>r.action==="catalog"&&r.query).map(r=>r.query),["Notebook","Notebook"]);
+  assert.deepEqual(requests.filter(r=>r.action==="tools").map(r=>r.app),mode==="move focus"?[]:["notebook"]);
+  assert.equal(await draft.inputValue(),"Keep these notes.");if(owner)assert.equal(await p.getAttribute("#attachments img","src"),photo);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["call","share","vote"].includes(r.action)));
 });
 
 test("A cold picker keeps the query for a deliberate second search",async t=>{

@@ -18140,7 +18140,52 @@ test("Shared Links · returning after pointer paging at "+width+(mode==="focused
   await p.clock.runFor(500);await visible(".shelf-older");
   assert.equal(count(),before+1);assert.deepEqual(posts,[]);
   assert.deepEqual(reads.filter(op=>op==="media"||op==="briefing"),[]);await kept();
-});for(const width of [320,1180])test("Shared Links · keyboard next page preserves a safe focus at "+width,async t=>{
+});
+for(const [width,height,shorter,action,poll] of [
+  [320,319,318,"Enter",false],[320,319,318,"Space",true],[982,321,300,"Enter",true],
+  [320,300,289,"Home",false],[320,300,289,"Home",true]
+])test("Shared Links · keyboard paging after resize at "+width+" "+action+(poll?" with refresh":""),async t=>{
+  const {p,state,page,item,reads,posts,kept}=await passiveLinkIndex(t,width,"pager",{height,long:true});
+  const count=()=>reads.filter(op=>op==="thread_files").length,initial=count();
+  const short=page("dm:eng",[item(47,"https://guide.example.invalid/unit/47")]);
+  const read=async refresh=>{
+    const request=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+    const tick=refresh?p.clock.fastForward(16000):p.keyboard.press("Enter");
+    await request.started.promise;
+    state.held=null;request.response.resolve(short);await tick;
+    await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  };
+  await p.locator(".shelf-older").focus();await read(false);
+  const first=await shelfGeometry(p,".shelf-newer");
+  assert.ok(first.focused&&first.top>=first.paneTop&&first.bottom<=first.paneBottom,JSON.stringify(first));
+  await p.setViewportSize({width,height:shorter});await p.clock.runFor(480);
+  const clipped=await shelfGeometry(p,".shelf-newer");
+  assert.ok(clipped.focused&&clipped.bottom>clipped.paneBottom&&clipped.scroll===first.scroll,JSON.stringify({first,clipped}));
+  if(action==="Home"){
+    assert.ok(clipped.scroll>0);
+    await p.keyboard.press("Home");await p.waitForFunction(()=>document.querySelector("#side-shared").scrollTop===0);
+  }
+  const before=await shelfGeometry(p,".shelf-newer");
+  if(poll)await read(true);
+  const next=await shelfGeometry(p,".shelf-newer");
+  assert.ok(next.focused&&next.scroll===before.scroll,JSON.stringify({before,next}));
+  await p.keyboard.press(action==="Space"?"Space":"Enter");
+  await p.locator('.shelf-entry[data-event="81"]').waitFor();await p.clock.runFor(760);
+  const after=await shelfGeometry(p,".shelf-older");
+  assert.ok(after.focused,JSON.stringify(after));
+  if(action==="Home")assert.ok(after.scroll===0&&after.top>after.paneBottom,JSON.stringify(after));
+  else{
+    assert.ok(after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify(after));
+    assert.ok(await p.locator(".shelf-older").evaluate(async el=>{
+      const style=getComputedStyle(el);
+      return (await import("/ui.js")).elementPlacement(el)?.full&&el.matches(":focus-visible")&&
+        style.outlineStyle!=="none"&&parseFloat(style.outlineWidth)>0&&parseFloat(style.outlineOffset)+parseFloat(style.outlineWidth)<=0;
+    }));
+  }
+  assert.equal(count(),initial+(poll?3:2));assert.deepEqual(posts,[]);
+  assert.deepEqual(reads.filter(op=>op==="media"||op==="briefing"),[]);await kept();
+});
+for(const width of [320,1180])test("Shared Links · keyboard next page preserves a safe focus at "+width,async t=>{
   const {p,tab,state,page,item,posts,kept}=await passiveLinkIndex(t,width,"pager");
   const earlier=p.locator(".shelf-older"),newer=p.locator(".shelf-newer");
   await earlier.waitFor();await earlier.focus();assert.ok(await earlier.evaluate(el=>el===document.activeElement));

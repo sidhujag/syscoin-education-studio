@@ -138,12 +138,23 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     if($("remove-failed").clientWidth)$("remove-failed").focus();
     else if(!$("send").clientWidth)focusChatReader();
   }
-  function dismiss(){
+  // A short viewport can leave the chat composer below the fold.
+  // Only reveal a launcher that actually regained focus on dismissal.
+  function revealLauncher(plus){
+    if(!plus?.matches(".apps-add")||plus!==document.activeElement)return;
+    const place=elementPlacement(plus);
+    if(!place||place.full)return;
+    const composer=plus.closest(".ph-compose");
+    const target=composer&&composer.offsetHeight<=place.clip.bottom-place.clip.top?composer:plus;
+    target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
+  function dismiss(restore=false){
     if(!picker)return;
-    const {plus}=picker;
+    const {plus,scope}=picker;
     clearTimeout(picker.timer);picker.stopReading?.();picker.motion?.close();plus.setAttribute("aria-expanded","false");
     picker=null;menu.close();menu.replaceChildren();
     recoverLauncher(plus);
+    if(restore&&current(scope))revealLauncher(plus);
   }
   function choose(plus,attach){
     const scope=origin(plus);
@@ -342,7 +353,10 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
         }
         if(page.warming||page.partial){
           const again=button("Search again",()=>{
-            if(valid()){search.focus();find();}
+            if(!valid())return;
+            // Place the input against the new loading row. Native focus
+            // can otherwise align it to the outgoing partial results.
+            search.focus({preventScroll:true});find();position();
           },"apps-retry");
           list.append(node("small","",page.warming?"More matches may appear shortly.":"Showing text matches only."),again);
         }else if(!seen.size)list.append(node("small","",query?"No matching apps.":"No apps available."));
@@ -430,10 +444,10 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       else if(r.bottom>bottom&&r.top>=top)menu.scrollTop+=Math.ceil(r.bottom-bottom);
     }
   }
-  menu.oncancel=e=>{e.preventDefault();dismiss();};
+  menu.oncancel=e=>{e.preventDefault();dismiss(true);};
   menu.onclick=e=>{
     const r=menu.getBoundingClientRect();
-    if(e.target===menu&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))dismiss();
+    if(e.target===menu&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))dismiss(true);
   };
 
   // Chat rows, composers and any existing side panel stay mounted. Dock
@@ -480,7 +494,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       const fallback=guest?guest.space.querySelector(".apps-add"):chat.open?$("draft"):directory;
       const target=focus?.getClientRects().length?focus:fallback;
       if(owner&&chat.open&&!target?.clientWidth)focusChatReader();
-      else target?.focus({preventScroll:true});
+      else{target?.focus({preventScroll:true});revealLauncher(target);}
     }
   }
   function leave(){

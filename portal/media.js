@@ -60,14 +60,31 @@ async function sample(entry){
   }
 }
 
-export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
+export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,changed,remember}) {
   let entries=[],mode="none",revision=0;
   // An in-flight draft can finish uploading while the next one is typed.
   // Only its own restore action can put those files back in the composer.
   const parked=new Set();
   const kept=f=>entries.includes(f)||parked.has(f);
   const input=$("files"),strip=$("attachments"),attach=$("attach");
-  const notice=node("small");strip.append(notice);
+  const notice=$("preview-scope"),access=$("preview-access"),details=$("preview-details");
+  access.onclick=()=>{
+    if(strip.hidden||details.open)return;
+    access.focus({preventScroll:true});
+    details.showModal();
+  };
+  // The full notice replaces the button when the keyboard goes away.
+  // Only recover a focus that the browser could not return itself.
+  const returnFromNotice=()=>{
+    if(details.open||!$("detail").open||strip.hidden||access.clientWidth)return;
+    const active=document.activeElement;
+    if(active===document.body||active===access||details.contains(active))
+      (attach.clientWidth&&!attach.disabled?attach:$("draft")).focus({preventScroll:true});
+  };
+  details.onclose=returnFromNotice;
+  access.onblur=event=>{
+    if(!event.relatedTarget&&!access.clientWidth)queueMicrotask(returnFromNotice);
+  };
   const failed=$("failed-file"),removeFailed=$("remove-failed");
   const types=input.accept,title=attach.title,label=attach.ariaLabel;
   const available=()=>mode!=="none";
@@ -80,6 +97,7 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
     attach.title=limited?"Add photos or videos · Previews only":title;
     attach.ariaLabel=limited?"Attach photos or videos for preview":label;
     if(entries.length)draw();
+    if(!available()&&document.activeElement===attach)focusAttachment();
   }
   function draw(){
     const restore=remember?.();
@@ -98,6 +116,7 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
       $("post").removeAttribute("aria-disabled");
       $("post").removeAttribute("aria-describedby");
       removeFailed.removeAttribute("aria-label");
+      previewError();
     }
     // A sibling can finish decoding while Remove has focus. Keep each
     // surviving thumbnail and avoid collapsing the strip between paints.
@@ -106,10 +125,11 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
       if(entry.failed)continue;
       if(!entry.frame){
         const frame=node("span","thumb"),image=node("img"),remove=node("button","remove","×");
-        entry.frame=frame;
+        entry.frame=frame;entry.remove=remove;
         image.alt="Preparing…";
         remove.type="button";remove.ariaLabel="Remove "+entry.file.name;
         remove.onclick=()=>{
+          if(!canRemoveFile(entry.id))return;
           const focused=document.activeElement===remove;
           discard([entry]);
           if(focused)focusAttachment();
@@ -128,7 +148,20 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
       "People in this channel and tagged agents with preview access can see images or silent video stills. Originals stay in Studio.":
       available()?"This agent can receive image previews and silent video stills only. Originals stay in Studio.":
       "Previews unavailable. Remove the attachments to send text.";
+    const scope=available()?"Previews only":"No access";
+    access.querySelector("span").textContent=scope;
+    access.ariaLabel=scope+" · Preview access";
+    $("preview-description").textContent=notice.textContent;
+    if(strip.hidden&&details.open)details.close();
     changed?.();
+  }
+  // Removing an upload can still cancel a send. Once the message is
+  // on its way, the attached files belong to that delivery.
+  function lockRemoval(files,active){
+    for(const f of files){
+      if(active&&document.activeElement===f.remove)$("draft").focus();
+      f.remove.disabled=active;
+    }
   }
   function park(files){
     for(const f of files)if(entries.includes(f))parked.add(f);
@@ -152,7 +185,7 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
     const label=feedback(reason);
     label.className="file-rejection";
     const where=elementPlacement(label);
-    if(!where||where.full)return;
+    if(!where||where.full&&elementPlacement($("post"))?.full)return;
     const {rect,clip}=where;
     const post=$("post").getBoundingClientRect();
     if(rect.bottom-post.top>clip.bottom-clip.top)label.textContent=" "+short;
@@ -166,10 +199,10 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
     if(files.some(f=>!f.size))return reject("Empty file.");
     if(files.some(f=>!formats.has(normalize(f.type))||f.type.startsWith("audio/")))
       return reject(mode==="channel"?"Choose a photo or video. Channels share visual previews only.":
-        "Choose a photo or video. This agent receives visual previews only.","Photos or videos only.");
+        "Choose a photo or video. This agent receives visual previews only.","Photo/video only.");
     const tooMany=entries.length+files.length>4;
     if(tooMany||[...entries.map(f=>f.file),...files].reduce((n,f)=>n+f.size,0)>maxBytes)
-      return reject("Use up to four attachments, 24 MiB total.",tooMany?"Four files maximum.":"24 MiB maximum.");
+      return reject("Use up to four attachments, 24 MiB total.",tooMany?"Max four files.":"24 MiB maximum.");
     feedback();
     for(const file of files){
       const f={id:crypto.randomUUID(),file,mime:normalize(file.type),url:URL.createObjectURL(file),next:0};
@@ -185,7 +218,11 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
         // Keep the failure with its draft, including a parked draft. Losing
         // a preview must never turn the next Send into a caption-only post.
         f.failed=true;
-        if(entries.includes(f)){draw();feedback(error.message,true);}
+        if(entries.includes(f)){
+          const focus=document.activeElement;
+          draw();previewError(error.message,true);
+          if(focus===attach||f.frame?.contains(focus)||focus===access&&strip.hidden)removeFailed.focus();
+        }
       });
     }
     draw();$("draft").focus();
@@ -197,8 +234,13 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
     const next=!failed.hidden?removeFailed:available()?attach:$("draft");
     next.focus();
   }
+  // Enter may move focus here from the blocked draft. A held key must
+  // not remove a file or open the chooser at its new focus.
+  $("send").addEventListener("keydown",e=>{
+    if(e.key==="Enter"&&e.repeat&&(e.target===removeFailed||e.target===attach||strip.contains(e.target)))e.preventDefault();
+  });
   removeFailed.onclick=()=>{
-    discard(entries.filter(f=>f.failed));feedback();
+    discard(entries.filter(f=>f.failed));
     focusAttachment();
   };
   attach.onclick=()=>{if(!locked()&&available())input.click();};
@@ -216,7 +258,7 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
     let done=0;
     for(const f of files){
       const preview=await f.prepared;
-      if(preview==null)throw Error("Choose a supported photo or recording.");
+      if(preview==null)return false;
       for(;f.next*chunk<f.file.size;f.next++){
         const offset=f.next*chunk,data=await encode(f.file.slice(offset,offset+chunk));
         if(!valid()||!available()||revision!==current||!kept(f))return false;
@@ -227,7 +269,7 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
     }
     return valid()&&available()&&revision===current&&files.every(kept);
   }
-  return {list:()=>entries.slice(),reset:()=>discard([...entries,...parked]),upload,park,restore,discard,setMode,available};
+  return {list:()=>entries.slice(),reset:()=>discard([...entries,...parked]),upload,lockRemoval,park,restore,discard,setMode,available};
 }
 
 export function validMedia(file){

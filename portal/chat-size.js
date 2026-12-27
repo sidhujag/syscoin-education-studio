@@ -53,8 +53,61 @@ function follow(box){
   }).observe(box);
 }
 
+function compactTools(modal){
+  const more=$("chat-tools"),tools=$("chat-actions");
+  const open=()=>more.getAttribute("aria-expanded")==="true";
+  let last;
+  const close=restore=>{
+    if(!open())return;
+    if(restore)more.focus({preventScroll:true});
+    more.setAttribute("aria-expanded","false");
+  };
+  more.onclick=()=>{
+    if(open())close(true);
+    else{
+      more.focus({preventScroll:true});
+      more.setAttribute("aria-expanded","true");
+    }
+  };
+  // Return from secondary dialogs to the visible launcher. The original
+  // controls still handle the actions, including their permission checks.
+  modal.addEventListener("click",event=>{
+    if(tools.contains(event.target))last=event.target.closest("button");
+    if(!more.contains(event.target))close(tools.contains(event.target));
+  },true);
+  modal.addEventListener("focusin",event=>{
+    if(tools.contains(event.target))last=event.target;
+    // WebKit focuses the dialog between a tap and its eventual click.
+    else if(event.target!==more&&event.target!==modal)close(false);
+  });
+  modal.addEventListener("keydown",event=>{
+    if(open()&&event.key==="Escape"){
+      event.preventDefault();event.stopPropagation();close(true);
+    }
+  },true);
+  // A viewport change can retire either the launcher or an inline tool.
+  // Transfer only that control's focus, never a newer focus or dialog.
+  function transfer(from){
+    if(!modal.open||!document.hasFocus()||from.getClientRects().length)return;
+    const actual=document.activeElement;
+    if(actual!==from&&actual!==document.body)return;
+    const to=from===more?[last,...tools.children,$("close")].find(el=>el?.clientWidth&&!el.disabled):more;
+    if(to?.clientWidth)to.focus({preventScroll:true});
+  }
+  for(const el of [more,...tools.children])el.addEventListener("blur",event=>{
+    if(!event.relatedTarget&&!el.getClientRects().length)queueMicrotask(()=>transfer(el));
+  });
+  modal.addEventListener("close",()=>{last=null;close(false);});
+  new ResizeObserver(()=>{
+    if(!more.clientWidth)close(false);
+    const active=document.activeElement;
+    if(active===more||tools.contains(active))transfer(active);
+  }).observe(more);
+}
+
 export function sizeChat({resize}){
   const modal=$("detail"),side=$("chat-side"),body=$("chat-body");
+  compactTools(modal);
   const expand=$("expand-chat"),desktop=matchMedia("(min-width:860px)"),compactHeader=matchMedia("(max-width:405px)");
   const corner=node("button","chat-size"),bar=node("div","side-size");
   corner.type="button";

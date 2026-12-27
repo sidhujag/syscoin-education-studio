@@ -36761,10 +36761,10 @@ test("Team return · a refreshed task button retains reader intent through a res
   assert.equal(current.at,parked.at);
 });
 
-for(const [width,height] of [[320,640],[320,340],[320,240],[406,362],[568,300],[980,634],[1180,760]])
-test("Team tasks · distinguish the thread exit from Back to task at "+width+"×"+height,async t=>{
+async function linkedTaskThread(t,width,height,previews=false){
   const {p,open,handlers,user,state,posts}=await channelFixture(t,width);
   user.conversations=true;
+  if(previews)user.channel_previews=true;
   const card={key:"peer:31",title:"Verify the image",updated:now-44,state:"working",closed:false,
     creator:"coordinator",assignees:["eng"],stamp:"stable",audience:"studio"};
   handlers.snapshot().members.find(m=>m.id==="eng").assignment={key:card.key,title:card.title,at:card.updated,active:true};
@@ -36780,6 +36780,12 @@ test("Team tasks · distinguish the thread exit from Back to task at "+width+"×
   const close=p.locator("#side-close"),back=p.locator("#close");
   assert.equal(await close.getAttribute("aria-label"),"Close thread");
   assert.equal(await back.getAttribute("aria-label"),"Back to task");
+  return {p,posts,handlers,reply,close,back};
+}
+
+for(const [width,height] of [[320,640],[320,340],[320,240],[406,362],[568,300],[980,634],[1180,760]])
+test("Team tasks · distinguish the thread exit from Back to task at "+width+"×"+height,async t=>{
+  const {p,posts,reply,close,back}=await linkedTaskThread(t,width,height);
   for(const scale of [1,2]){
     if(scale===2)await p.evaluate(()=>{
       const nodes=[...document.querySelectorAll(".chat-head,.chat-head *,.side-head,.side-head *")];
@@ -36825,6 +36831,51 @@ test("Team tasks · distinguish the thread exit from Back to task at "+width+"×
   if(width<500)await back.tap();else await back.press("Enter");
   await p.waitForSelector("#team-task .task-conversation:focus");
   assert.deepEqual(posts,[]);
+});
+
+async function chatTargets(p,selectors){
+  for(const selector of selectors)assert.ok(await p.locator(selector).evaluate(async el=>{
+    const {full,rect:r}=(await import("/ui.js")).elementPlacement(el)||{};
+    return full&&[r.y+2,r.y+r.height/2,r.bottom-2].every(y=>el.contains(document.elementFromPoint(r.x+r.width/2,y)));
+  }),selector);
+}
+
+for(const [width,height] of [[320,180],[320,205],[320,240],[568,180]])
+test("Team tasks · replace a failed photo in the linked chat at "+width+"×"+height,async t=>{
+  const {p,posts,handlers,close,back}=await linkedTaskThread(t,width,height,true);
+  handlers.upload=()=>({ok:true});
+  await close.press("Enter");await p.waitForSelector("#side-discussion",{state:"hidden"});
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  const draft=p.locator("#draft"),remove=p.locator("#remove-failed"),caption="Check this layout";
+  await draft.fill(caption);
+  await p.locator("#detail,#detail *").evaluateAll(els=>{
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    els.forEach((el,i)=>{el.style.fontSize=2*sizes[i]+"px";el.style.fontFamily="monospace";});
+  });
+  const choose=async buffer=>{
+    const files=p.waitForEvent("filechooser");await p.locator("#attach").press("Enter");
+    await (await files).setFiles({name:"layout.png",mimeType:"image/png",buffer});
+  };
+  await choose(Buffer.from("bad photo"));await remove.waitFor();
+  const common=["#close","#person","#chat-tools","#side-close","#draft","#post"];
+  await chatTargets(p,[...common,"#file-warning","#remove-failed"]);
+  assert.ok(await p.locator("#file-warning").evaluate(el=>{
+    const range=new Range();range.selectNodeContents(el);
+    const remove=document.getElementById("remove-failed").getBoundingClientRect();
+    return [...range.getClientRects()].every(r=>r.right<=remove.left+.5||r.left>=remove.right-.5);
+  }));
+  assert.equal(await back.getAttribute("aria-label"),"Back to task");
+  await draft.press("Enter");await p.waitForSelector("#remove-failed:focus");
+  await p.keyboard.press("Enter");
+  const image=await p.evaluate(()=>document.createElement("canvas").toDataURL().split(",")[1]);
+  await choose(Buffer.from(image,"base64"));await p.waitForSelector("#attachments img[src]");
+  await chatTargets(p,[...common,".thumb .remove","#preview-access"]);
+  assert.equal(await draft.inputValue(),caption);assert.deepEqual(posts,[]);
+  await draft.press("Enter");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(posts.map(x=>x.op),["upload","group-message"]);
+  assert.equal(posts[0].body.data,image);
+  assert.deepEqual([posts[1].body.body,posts[1].body.media],[caption,[posts[0].body.id]]);
+  await back.press("Enter");await p.waitForSelector("#team-task .task-conversation:focus");
 });
 
 for(const width of [320,1180])test("Team Work · pointer activation owns the page only while its control is current at "+width,async t=>{
@@ -37467,6 +37518,62 @@ async function emojiProfile(t,width,height,dm,photo){
   return {p,posts,handlers,enlarge};
 }
 
+for(const dm of [false,true])
+test("Chats profile · compact tools keep the keyboard path in "+(dm?"a DM":"a channel"),async t=>{
+  const {p,posts,handlers,enlarge}=await emojiProfile(t,320,180,dm,false);await enlarge();
+  handlers.knowledge=()=>({items:[],total:0,disputed:0});
+  handlers.thread_files=(thread,_before,_job,q)=>({thread,category:q.get("category"),items:[],before:0});
+  const tools=p.getByRole("button",{name:"Chat tools",exact:true});
+  await tools.press("Enter");await p.keyboard.press("Tab");
+  assert.ok(await p.isVisible("#top-knowledge:focus"));
+  await p.keyboard.press("Escape");assert.ok(await p.isVisible("#chat-tools:focus"));
+  assert.equal(await tools.getAttribute("aria-expanded"),"false");
+  for(const [action,pane,exit] of [["#top-knowledge","#knowledge","#knowledge-close"],
+    ...dm?[]:[["#manage-group","#group-picker","#group-close"]],
+    ["#open-work","#side-work","#side-close"],["#open-shared","#side-shared","#side-close"]]){
+    await tools.tap();await chatTargets(p,[action]);
+    await p.tap(action);await p.waitForSelector(pane);
+    await p.tap(exit);await p.waitForSelector(pane,{state:"hidden"});
+    await p.waitForSelector("#chat-tools:focus");
+    assert.equal(await tools.getAttribute("aria-expanded"),"false");
+  }
+  await tools.press("Enter");await p.focus("#open-work");
+  for(const [height,focus] of [[670,"#open-work"],[180,"#chat-tools"],[670,"#open-work"]]){
+    await p.setViewportSize({width:320,height});
+    // The same tool can still be focused in the previous layout.
+    await tools.waitFor({state:height===180?"visible":"hidden"});
+    await p.waitForSelector('#chat-tools[aria-expanded="false"]',{state:"attached"});
+    await p.waitForSelector(focus+":focus");
+  }
+  assert.equal(await p.inputValue("#draft"),"Keep this draft ");assert.deepEqual(posts,[]);
+});
+
+for(const dm of [true,false])
+test("Chats profile · preview access returns to the same "+(dm?"private":"channel")+" draft",async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,180,dm,true);await enlarge();
+  const access=p.locator("#preview-access"),dialog=p.locator("#preview-details");
+  await chatTargets(p,[".thumb .remove","#preview-access","#post"]);
+  await access.tap();await dialog.waitFor();
+  assert.match(await dialog.innerText(),dm?/This agent.*Originals stay in Studio/:/People in this channel.*Originals stay in Studio/);
+  await p.keyboard.press("Escape");await p.waitForSelector("#preview-access:focus");
+  await p.keyboard.press("Enter");await dialog.waitFor();
+  await p.setViewportSize({width:390,height:670});await dialog.locator("button").tap();
+  await p.waitForSelector("#attach:focus");assert.ok(await p.isVisible("#preview-scope"));
+  assert.equal(await p.inputValue("#draft"),"Keep this draft ");
+  assert.ok(await p.isVisible("#attachments img[src]"));assert.deepEqual(posts,[]);
+});
+
+// A resize observer can run after the next animation frame. Check the actual
+// focused choice, draft and Send together, including clipping by either pane.
+async function emojiPlaced(i){
+  const {elementPlacement}=await import("/ui.js"),at=id=>document.getElementById(id);
+  const option=at("emoji-tray").children[i];
+  return document.activeElement===option&&[option,at("draft"),at("post")].every(el=>{
+    const {full,rect:r}=elementPlacement(el)||{};
+    return full&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  });
+}
+
 for(const [width,height,dm,photo,tabs] of [
   [320,240,true,false],[320,180,true,true],[320,281,false,true],[320,361,false,true],[568,240,false,true],[320,541,true,true],
   [320,540,true,true,1],[320,400,true,false,5],[500,400,false,false,8]
@@ -37488,13 +37595,8 @@ test("Chats profile · opening emoji keeps the first row and Send visible at "+w
     for(let i=0;i<tabs;i++)await p.keyboard.press("Tab");
     const pick=p.locator("#emoji-tray button").nth(tabs-1),symbol=await pick.innerText();
     await p.setViewportSize({width:320,height:180});
-    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    await p.waitForFunction(emojiPlaced,tabs-1,{timeout:1000});
     assert.equal(await columns(),4);
-    assert.ok(await pick.evaluate(el=>el===document.activeElement));
-    for(const control of [pick,p.locator("#post")])assert.ok(await control.evaluate(async el=>{
-      const r=el.getBoundingClientRect();
-      return (await import("/ui.js")).elementPlacement(el)?.full&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
-    }));
     await p.keyboard.press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft "+symbol);
   }else{
     await first.tap();assert.equal(await p.inputValue("#draft"),"Keep this draft 👍");
@@ -37531,15 +37633,27 @@ for(const height of [180,361])test("Chats profile · returning from Emoji after 
 });
 
 test("Chats profile · resizing an open emoji tray keeps the last choice and Send in view",async t=>{
-  const {p,posts,enlarge}=await emojiProfile(t,320,240,true,false);await enlarge();
+  const {p,posts,handlers,enlarge}=await emojiProfile(t,320,240,true,false);await enlarge();
   const choices=p.locator("#emoji-tray button");
   await p.locator("#emoji").press("Enter");
   for(let i=await choices.count();i>0;i--)await p.keyboard.press("Tab");
-  await p.setViewportSize({width:320,height:180});
-  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-  assert.ok(await choices.last().evaluate(el=>el===document.activeElement));
-  for(const control of [choices.last(),p.locator("#draft"),p.locator("#post")])
-    assert.ok(await control.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  const last=await choices.count()-1;
+  for(const [height,status] of [[180,"Checking the draft"],[190,"Reading notes"],[240,"Writing a reply"]]){
+    // WebKit can report the new size before dispatching the resize event.
+    // Finish the rotation before advancing the poll clock.
+    await p.evaluate(()=>{
+      window.pickerResized=false;
+      addEventListener("resize",()=>requestAnimationFrame(()=>{window.pickerResized=true;}),{once:true});
+    });
+    await p.setViewportSize({width:320,height});
+    await p.waitForFunction(h=>window.pickerResized&&innerHeight===h,height);
+    await p.waitForFunction(emojiPlaced,last,{timeout:1000});
+    // A routine presence refresh must not reset the chat or its nested tray.
+    handlers.snapshot().members.find(m=>m.id==="coordinator").live=[{label:status}];
+    await p.clock.fastForward(4000);
+    await p.waitForFunction(label=>document.getElementById("sector").textContent===label,status);
+    assert.ok(await p.evaluate(emojiPlaced,last));
+  }
   await p.keyboard.press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft 👋");
   assert.deepEqual(posts,[]);
 });
@@ -37628,6 +37742,211 @@ async function holdBadPhoto(p){
   await p.setInputFiles("#files",{name:"late.png",mimeType:"image/png",buffer:Buffer.from("invalid")});
   await p.waitForSelector("#attachments img:not([src])",{state:"attached"});
 }
+
+for(const target of ["#attach",".thumb .remove"])
+test("Independent previews · late failure replaces the focused "+target,async t=>{
+  const {p,posts}=await previewDM(t);
+  await holdBadPhoto(p);await p.focus(target);
+  await p.evaluate(()=>releasePreview());await p.waitForSelector("#failed-file");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"remove-failed");
+  await p.keyboard.press("Enter");await p.waitForSelector("#attach:focus");
+  assert.deepEqual(posts,[]);
+});
+
+test("Independent previews · losing attach access keeps keyboard focus in the draft",async t=>{
+  const {p,page,posts}=await previewDM(t);
+  await pasteMedia(p);await p.waitForSelector(".thumb img[src]");await p.focus("#attach");
+  page.media_previews=false;await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
+  await p.press(".thumb .remove","Enter");await p.waitForSelector("#draft:focus");
+  assert.deepEqual(posts,[]);
+});
+
+for(const first of [true,false])
+test("Independent previews · a rejected file survives "+(first?"later failure":"failed file removal"),async t=>{
+  const {p,receipt,answer,posts}=await waitingChannel(t,1180);
+  await holdBadPhoto(p);
+  const reject=()=>p.setInputFiles("#files",silence());
+  if(first)await reject();
+  await p.evaluate(()=>releasePreview());await p.waitForSelector("#failed-file");
+  if(!first)await reject();
+  assert.match(await receipt(),/^Waiting for Sam\..*visual previews only/);
+  await p.press("#remove-failed","Enter");
+  assert.match(await receipt(),/^Waiting for Sam\..*visual previews only/);
+  await answer(13,"eng");assert.match(await receipt(),/visual previews only/);
+  assert.equal(posts.length,1);
+});
+
+test("Independent previews · Send while preparing a bad photo never asks to retry an upload",async t=>{
+  const {p,posts}=await previewDM(t);
+  await p.fill("#draft","Keep this");await holdBadPhoto(p);await p.press("#draft","Enter");
+  assert.ok(await p.isDisabled("#post"));
+  await p.evaluate(()=>releasePreview());await p.waitForSelector("#post:enabled");
+  await p.press("#draft","Enter");await p.waitForSelector("#remove-failed:focus");
+  await p.keyboard.press("Enter");await p.waitForSelector("#attach:focus");
+  assert.doesNotMatch(await p.innerText("#receipt"),/retry the attachment upload/i);
+  assert.equal(await p.inputValue("#draft"),"Keep this");assert.deepEqual(posts,[]);
+});
+
+for(const sibling of [false,true])
+test("Chats profile · holding Enter cannot discard "+(sibling?"a good sibling":"the failed file"),async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,sibling?205:180,false,true);
+  await enlarge();await holdBadPhoto(p);await p.evaluate(()=>releasePreview());await p.waitForSelector("#failed-file");
+  await p.focus("#draft");await p.keyboard.down("Enter");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"remove-failed");
+  if(sibling){
+    await p.keyboard.press("Shift+Tab");
+    assert.ok(await p.isVisible("#preview-access:focus"));
+    await p.keyboard.down("Enter");
+    assert.ok(await p.isHidden("#preview-details"));
+    await p.keyboard.press("Shift+Tab");
+  }
+  const target=p.locator(sibling?".thumb .remove":"#remove-failed");
+  assert.ok(await target.evaluate(el=>el===document.activeElement));
+  await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  assert.equal(await p.getAttribute("#post","aria-disabled"),"true");
+  assert.ok(await p.isVisible("#attachments img[src]"));assert.ok(await p.isVisible("#failed-file"));
+  await p.keyboard.press("Enter");
+  assert.equal(await p.isVisible("#attachments"),!sibling);
+  assert.equal(await p.isVisible("#failed-file"),sibling);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft ");assert.deepEqual(posts,[]);
+});
+
+test("Independent previews · removal cancels an upload but cannot rewrite a dispatched photo",async t=>{
+  const {p,posts,handlers}=await previewDM(t);
+  const upload=Promise.withResolvers(),send=Promise.withResolvers(),result=Promise.withResolvers();
+  handlers.upload=()=>upload.promise;
+  handlers.message=()=>{send.resolve();return result.promise;};
+  await p.fill("#draft","Exact caption");await pasteMedia(p);
+  await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('Uploading')");
+  const remove=p.locator(".thumb .remove");
+  await remove.press("Enter");upload.resolve({ok:true});await p.waitForSelector("#post:enabled");
+  assert.deepEqual(posts.map(r=>r.op),["upload"]);
+  await pasteMedia(p);await p.press("#draft","Enter");await send.promise;
+  assert.ok(await remove.isDisabled());
+  result.resolve("drop");await p.waitForSelector("#receipt:has-text('No confirmation')");
+  assert.ok(await remove.isEnabled());
+  let warning;
+  p.once("dialog",d=>{warning=d.message();return d.dismiss();});
+  await remove.tap();assert.match(warning,/new message/);
+  handlers.message=()=>({event_id:8});
+  await p.press("#draft","Enter");await p.waitForSelector("#attachments",{state:"hidden"});
+  assert.deepEqual(posts.map(r=>r.op),["upload","upload","message","message"]);
+  assert.deepEqual(posts[2].body,posts[3].body);
+});
+
+for(const change of ["the file","the caption","one of two files"])
+test("Independent previews · changing "+change+" after a lost receipt is explicit",async t=>{
+  const {p,posts,handlers}=await previewDM(t);
+  handlers.upload=()=>({ok:true});handlers.message=()=>"drop";
+  await p.fill("#draft","Original");await pasteMedia(p);
+  if(change==="one of two files")await pasteMedia(p);
+  await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('No confirmation')");
+  const messages=()=>posts.filter(r=>r.op==="message").map(r=>r.body);
+  let warning;
+  p.once("dialog",d=>{warning=d.message();return d.accept();});
+  if(change==="the caption")await p.fill("#draft","Edited");
+  else await p.locator(".thumb .remove").first().press("Enter");
+  assert.equal(messages().length,1);
+  handlers.message=()=>({event_id:8});await p.press("#draft","Enter");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.match(warning,/may have arrived.*new message/);
+  const [first,next]=messages();
+  assert.notEqual(next.request_id,first.request_id);assert.equal(next.body,change==="the caption"?"Edited":"Original");
+  if(change==="the file")assert.equal(next.media,undefined);
+  else{
+    const uploads=posts.filter(r=>r.op==="upload").map(r=>r.body);
+    assert.equal(uploads.length,first.media.length+1);
+    assert.deepEqual(next.media,[uploads.at(-1).id]);assert.ok(!first.media.includes(next.media[0]));
+    assert.equal(uploads.at(-1).data,uploads.at(-2).data);
+  }
+});
+
+for(const [change,start,count] of [["remove",2,1],["caption",2,2],["add",2,3],["attach",0,1],["quote",0,0]])
+test("Owner composer · checking an earlier delivery keeps a changed draft · "+change,async t=>{
+  const {p,state,user,handlers,posts,enter}=await channelFixture(t,390);
+  user.channel_previews=true;
+  handlers.upload=()=>({ok:true});handlers["group-message"]=()=>"drop";
+  const sends=()=>posts.filter(r=>r.op==="group-message").map(r=>r.body);
+  await enter();
+  if(change==="quote")await chooseMessageAction(p,4,"Quote in chat");
+  await p.fill("#draft","Check this");
+  for(let i=0;i<start;i++)await pasteMedia(p);
+  await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('No confirmation')");
+  if(change==="quote")await chooseMessageAction(p,5,"Quote in chat");
+  else if(change==="add"||change==="attach")await pasteMedia(p);
+  else if(change==="caption")await p.fill("#draft","New caption");
+  else{p.once("dialog",d=>d.accept());await p.locator(".thumb .remove").first().press("Enter");}
+  const body=change==="caption"?"New caption":"Check this";
+  state.group.revision++;state.group.members=["eng"];await p.clock.fastForward(4100);
+  await p.waitForSelector("#audience:has-text('Check delivery')");
+  handlers["group-message"]=()=>({event_id:11});
+  await p.click("#audience");await p.waitForSelector("#receipt:has-text('Already delivered')");
+  const [first,check]=sends();
+  assert.deepEqual(check,first);assert.equal(await p.inputValue("#draft"),body);
+  assert.equal(await p.locator(".thumb img[src]").count(),count);assert.ok(await p.isDisabled("#post"));
+  await p.press("#draft","Enter");assert.equal(sends().length,2);
+  p.once("dialog",d=>d.accept());await p.click("#audience");await p.waitForSelector("#post:enabled");
+  assert.equal(sends().length,2);
+  await p.press("#draft","Enter");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  const next=sends()[2];
+  assert.notEqual(first.request_id,next.request_id);assert.equal(next.revision,state.group.revision);
+  assert.equal(next.body,body);assert.equal(next.reply_to,change==="quote"?5:undefined);
+  assert.equal(next.media?.length??0,count);assert.ok(!next.media?.some(id=>first.media?.includes(id)));
+  assert.ok(await p.isHidden("#attachments"));
+});
+
+for(const citation of [false,true])
+test("Owner composer · checking an earlier delivery keeps identical text with a changed "+(citation?"citation":"recipient"),async t=>{
+  const desk=citation?await libraryDesk(t,1180):await chatDesk(t,1180);
+  const {p,handlers,channel,posts}=desk;
+  if(citation)await desk.rail();
+  else{handlers.snapshot().members.find(m=>m.id==="eng").name="Alex Reed";await desk.start();}
+  const group=handlers.conversation("group:7").group,sends=()=>posts.filter(r=>r.op==="group-message").map(r=>r.body);
+  await p.click(channel);await p.waitForSelector("#draft:enabled");
+  const select=async id=>{
+    await p.fill("#draft","@Alex");await p.click("#mentions button:has-text('Alex Reed · "+id+"')");
+  };
+  if(citation){
+    await p.click("#top-knowledge");await desk.row.getByRole("button",{name:"Cite",exact:true}).click();
+    await p.waitForSelector("#knowledge",{state:"hidden"});
+  }else await select("dev-1");
+  const body=await p.inputValue("#draft");
+  handlers["group-message"]=()=>"drop";
+  await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('No confirmation')");
+  if(citation){await p.fill("#draft","");await p.fill("#draft",body);}
+  else await select("eng");
+  assert.equal(await p.inputValue("#draft"),body);
+  group.revision++;group.members.push("coordinator");await p.clock.fastForward(4100);
+  await p.waitForSelector("#audience:has-text('Check delivery')");handlers["group-message"]=()=>({event_id:13});
+  await p.click("#audience");await p.waitForSelector("#receipt:has-text('Already delivered')");
+  const [first,check]=sends();assert.deepEqual(check,first);assert.equal(await p.inputValue("#draft"),body);
+  if(citation)assert.deepEqual(first.citations,[{key:desk.item.key,status:desk.item.status}]);
+  else assert.deepEqual(first.mentions,["dev-1"]);
+  p.once("dialog",d=>d.accept());await p.click("#audience");await p.waitForSelector("#post:enabled");
+  assert.equal(sends().length,2);
+  await p.press("#draft","Enter");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  const next=sends()[2];assert.equal(next.body,body);assert.notEqual(next.request_id,first.request_id);
+  assert.equal(next.citations,undefined);assert.deepEqual(next.mentions,citation?undefined:["eng"]);
+});
+
+test("Owner composer · a separate draft keeps the earlier channel delivery result",async t=>{
+  const {p,state,user,handlers,posts,enter}=await channelFixture(t,390);
+  user.channel_previews=true;
+  const reached=Promise.withResolvers(),result=Promise.withResolvers();
+  handlers.upload=()=>({ok:true});handlers["group-message"]=()=>{reached.resolve();return result.promise;};
+  const sends=()=>posts.filter(r=>r.op==="group-message").map(r=>r.body);
+  await enter();await p.fill("#draft","First photo");await pasteMedia(p);
+  await p.press("#draft","Enter");await reached.promise;await p.keyboard.type("Separate message");
+  result.resolve("drop");await p.waitForSelector(".unsent");
+  state.group.revision++;state.group.members=["eng"];await p.clock.fastForward(4100);await p.waitForSelector("#audience:has-text('Check delivery')");
+  handlers["group-message"]=()=>({event_id:14});
+  await p.click("#audience");await p.waitForSelector("#audience:has-text('Review channel members')");
+  const value=await p.inputValue("#draft"),receipt=await p.innerText("#receipt"),images=await p.locator(".thumb").count();
+  assert.equal(value,"Separate message");assert.equal(images,0);assert.ok(await p.isDisabled("#post"));assert.equal(sends().length,2);
+  assert.deepEqual(sends()[0],sends()[1]);assert.ok(await p.isHidden(".unsent"));
+  assert.match(receipt,/Already delivered.*Review/);
+});
 
 test("Chats profile · a late preview error preserves focus on the other photo",async t=>{
   const {p,posts,enlarge}=await emojiProfile(t,320,180,true,true);
@@ -37725,10 +38044,12 @@ test("Chats profile · a failed file needs explicit removal at "+width+"×"+heig
   else assert.deepEqual([sent.group_id,sent.revision],[7,2]);
 });
 
-test("Chats profile · rejected files explain the limit without blocking the existing draft",async t=>{
+for(const mono of [false,true])
+test("Chats profile · rejected files explain the limit without blocking the existing draft"+(mono?" in monospace":""),async t=>{
   const {p,posts,handlers,enlarge}=await emojiProfile(t,320,180,false,false);
   handlers.upload=()=>({ok:true});handlers["group-message"]=()=>({event_id:45});
   await enlarge();await p.focus("#draft");
+  if(mono)await p.locator("#detail,#detail *").evaluateAll(els=>els.forEach(el=>el.style.fontFamily="monospace"));
   async function visible(reason){
     assert.match(await p.textContent("#receipt"),reason);
     for(const id of ["#receipt .file-rejection","#post","#draft"])

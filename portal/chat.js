@@ -555,7 +555,7 @@ export function messageAction(article,item,icon,first=false){
   if(first)menu.prepend(item);else menu.append(item);
 }
 
-export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,apps}){
+export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,apps,canRemoveFile}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   guardChannelActions($("detail"));
   const hint=value=>text("receipt",value);
@@ -569,7 +569,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       label.textContent=" "+value;$("receipt").append(label);return label;
     };
   }
-  const media=mediaDraft({api,hint,feedback:prompt(),remember:()=>rememberPosition(box),changed(){showQuestion();previewPost();},
+  const media=mediaDraft({api,hint,canRemoveFile,feedback:prompt(),previewError:prompt(),remember:()=>rememberPosition(box),changed(){showQuestion();previewPost();},
     locked:()=>!active?.owner||input.readOnly||busy()||$("send").hidden});
   const viewer=mediaViewer(api,hint,refresh,{removed});
   let people=new Map(),humanPortraits=new Map();
@@ -1225,12 +1225,27 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       fields:{body,...(selectedMentions.length?{mentions:selectedMentions}:{}),...(citations.length?{citations}:{}),...(target?{reply_to:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
               ...(active?.channel&&files.length?{share_previews:true}:{}),
 },
-      restart:()=>files.forEach(f=>{f.next=0;}),
+      changed(){
+        const current=media.list();
+        return !submitted.edited&&(input.value!==raw||target?.id!==quote?.id||
+          current.length!==files.length||files.some((f,i)=>current[i]!==f)||
+          JSON.stringify(mentions.snapshot())!==JSON.stringify(submitted.mentions)||
+          JSON.stringify(activeReferences())!==JSON.stringify(citations));
+      },
+      freshMedia(replace){
+        return files.map(f=>{
+          if(replace(f.id)){f.id=crypto.randomUUID();f.next=0;}
+          return f.id;
+        });
+      },
+      restart(){media.lockRemoval(files,false);for(const f of files)f.next=0;},
+      dispatched:()=>media.lockRemoval(files,true),
       upload:async valid=>!files.length||media.upload(files,valid),
       sending(){
         dismiss();sending=submitted;
       },
       failed(uncertain,resume){
+        media.lockRemoval(files,false);
         if(!submitted.edited&&input.value!==raw)nextDraft();
         sending=null;
         if(!submitted.edited)return;
@@ -1269,6 +1284,9 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   }
   function presence(roster,selected,thread,memberLabels){
     if(!active)return;
+    // A header repaint can briefly give the chat and picker extra height
+    // in WebKit. Keep both offsets, including a deliberate reader scroll.
+    const top=emojiReader&&pane.scrollTop,row=emojiReader&&tray.scrollTop;
     const p=roster.get(selected);
     const phase=speaking===selected?"Speaking":p?.live?.map(job=>job.label).join(" · ");
     if(p&&p.name!==active.title){
@@ -1291,6 +1309,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     identifyContact(active.group?active.identity||"":detail?memberIdentity(p,detail)||p.id:"");
     $("sector").classList.toggle("independent",!!p?.independent);
     $("sector").classList.toggle("live",!!phase);
+    if(top&&pane.scrollTop!==top)pane.scrollTop=top;
+    if(row&&tray.scrollTop!==row)tray.scrollTop=row;
   }
   return {reset,begin,channelIdentity,draw,renderPost,validTags,capture,addCitation,hasDraft,plainDraft,restorePlain,resize,presence,page,showDelivery,previews,previewPost,focusComposer,closePickers,
           speaker:id=>{speaking=id;}};

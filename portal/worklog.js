@@ -1455,6 +1455,10 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     if(panel==="profile")loadStanding(person);
     if(panel==="work")work.show(member,item,message,back);
     if(panel==="shared"){gallery.open(identity);mediaRefresh=Date.now();}
+    const launcher=$("chat-tools");
+    if((panel==="work"||panel==="shared")&&document.activeElement===launcher)
+      $("side-close").focus({preventScroll:true});
+    if(!panel&&launcher.clientWidth&&$("chat-actions").contains(trigger))trigger=launcher;
     // Knowledge returns to its opener, or the composer after a citation.
     if(!panel&&prior&&prior!=="knowledge")
       (trigger||$("messages").querySelector(".read-retry button")||$("draft")).focus({preventScroll:true});

@@ -471,6 +471,10 @@
 </button></h2>
 <small id="sector"></small>
 </div>
+<button type="button" class="icon" id="chat-tools" aria-label="Chat tools" title="Chat tools" aria-expanded="false" aria-controls="chat-actions">
+<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
+</button>
+<div id="chat-actions">
 <button id="top-knowledge" class="icon side-trigger" type="button" aria-controls="knowledge" aria-label="Knowledge" aria-expanded="false" title="Search knowledge" hidden>
 <svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></svg><span>Knowledge</span></button>
 <button id="open-work" class="icon side-trigger" type="button" aria-controls="chat-side" aria-expanded="false" aria-label="All tasks" title="All tasks" hidden>
@@ -488,7 +492,8 @@
 <button id="expand-chat" class="icon side-trigger" type="button" aria-pressed="false" aria-label="Maximize chat" title="Maximize chat" hidden>
 <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/><path d="M10 4v6H4m16 0h-6V4m0 16v-6h6M4 14h6v6"/></svg>
 </button>
-<button id="close" class="icon chat-exit" aria-label="Close chat" type="button"><span>Close chat</span>
+</div>
+<button id="close" class="icon chat-exit" aria-label="Close chat" type="button"><span>Close chat</span><b aria-hidden="true">Task</b>
 <svg width="19" height="19" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
 <small id="chat-member-key" hidden></small>
 </div>
@@ -605,7 +610,12 @@
 <button id="audience" hidden>Review channel members</button>
 <form id="send">
 <div id="quote" class="quote" hidden></div>
-<div id="attachments" hidden></div>
+<div id="attachments" hidden>
+<small id="preview-scope"></small>
+<button id="preview-access" type="button" aria-haspopup="dialog" aria-controls="preview-details" aria-label="Preview access" aria-describedby="preview-scope" title="Preview access">
+<svg width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg>
+<span>Previews only</span></button>
+</div>
 <div id="mentions" role="listbox" aria-label="Mention a channel member" hidden></div>
 <button type="button" id="follow-up" aria-keyshortcuts="Tab" title="Click or press Tab to edit this suggestion" hidden></button>
 <div class="composer-bar">
@@ -670,6 +680,10 @@
 <div id="edit-versions"></div>
 <p id="versions-status" role="status"></p>
 <button id="versions-more" type="button" hidden>Earlier version</button>
+</dialog>
+<dialog id="preview-details" class="message-dialog" aria-labelledby="preview-title" aria-describedby="preview-description">
+<form method="dialog" class="row"><h2 id="preview-title">Preview access</h2><button class="icon" aria-label="Close preview details">×</button></form>
+<p id="preview-description"></p>
 </dialog>
 <dialog id="photo-view" aria-label="Attached image">
 <button id="photo-close" class="icon" aria-label="Close image">×</button>

@@ -612,10 +612,10 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #failed-file{display:flex;align-items:center;align-self:center;color:#ffccac;background:#462c20;border-radius:10px;
  padding-left:7px;font-size:12px;line-height:1;flex:none}
 @container conversation (max-width:370px){
- #file-warning{max-width:max(56px,2.55em);overflow-wrap:normal}
+ #file-warning{min-width:min-content;max-width:max(56px,2.55em);overflow-wrap:normal}
 }
 #remove-failed:focus{outline:2px solid currentColor}
-#detail #send #post[aria-disabled=true]{color:#b1c1bb;background-color:#36463f;cursor:not-allowed}
+#detail #send #post[aria-disabled=true]{color:#b1c1bb;background-color:#36463f;cursor:not-allowed;transition:none}
 @container chat (max-height:540px){
  #failed-file{margin-block:-4px}
  #receipt:has(.file-rejection){line-height:1.1}
@@ -651,6 +651,9 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 .frames,#attachments{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}
 #attachments{padding:3px 8px}
 #attachments small{font-size:11px}
+#preview-access{display:none}
+#preview-details .row{flex-wrap:nowrap;justify-content:space-between}
+#preview-details p{margin:6px 0;line-height:1.45}
 .thumb{position:relative;display:block}
 .thumb span{position:absolute;inset:auto auto 2px 2px;font-size:10px;line-height:1;pointer-events:none;text-shadow:0 1px 2px #000}
 .thumb img{display:block;border-radius:9px;width:60px;height:52px;object-fit:cover;font-size:10px}
@@ -1179,7 +1182,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #chat-rail svg,#rail-toggle svg,.chat-exit svg{flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 #rail-toggle[aria-expanded=true] svg{color:#82ebbe}
 #rail-toggle svg{color:var(--muted)}
-#rail-toggle .chats-back,#close span{display:none}
+#rail-toggle .chats-back,#close span,#close b{display:none}
 #detail #rail-close{display:inline-flex;align-items:center;gap:7px;width:auto;padding:0 8px;
  border-radius:9px;font-size:13px;font-weight:500;white-space:nowrap}
 .rail-find{display:flex;align-items:center;flex:none;margin-bottom:4px;border-radius:9px;border:1px solid #3c554c;background:var(--bg)}
@@ -1396,7 +1399,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[open] .chat-head #close{grid-column:-2}
  /* The last two columns hold the actual return destination beside the chat tools. */
  #detail[open] .chat-head:has(#rail-toggle:not([hidden])){grid-template-columns:repeat(4,minmax(44px,1fr)) auto minmax(0,2fr)}
- #detail[open] #rail-toggle:not([hidden])~#expand-chat{grid-column:5}
+ #detail[open] #rail-toggle:not([hidden])~#chat-actions #expand-chat{grid-column:5}
  #detail[open] .chat-head #rail-toggle:not([hidden])~#close{
   display:flex;align-items:center;justify-content:center;width:auto;height:auto;max-width:100%;min-height:44px;
   line-height:1.15;padding:2px;color:var(--mint);overflow-wrap:anywhere}
@@ -1568,7 +1571,17 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail #attachments{max-height:clamp(52px,16cqh,78px);overflow:auto;margin-block:0;padding-block:7px;gap:5px;align-items:flex-start}
  #detail:not([data-side=profile]) #attachments{max-height:min(30cqh,112px)}
  #detail #attachments img{width:44px;height:36px}
- #detail #attachments small{flex:1 1 84px;line-height:1.25}
+ /* A clipped paragraph cannot explain who receives a preview. Keep the
+    full notice available in a readable dialog beside the staged files. */
+ #detail #attachments #preview-scope{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+ #preview-access{display:flex;align-items:center;justify-content:flex-start;gap:4px;container:access / inline-size;
+  flex:1 0 44px;min-width:44px;height:44px;margin-block:-4px;padding:0 2px;background:transparent;border:0;
+  color:var(--muted);font-size:12px;font-weight:500;white-space:nowrap;outline-offset:-2px;-webkit-tap-highlight-color:transparent}
+ #preview-access:is(:active,:hover,:focus-visible){color:var(--mint)}
+ @container access (width < calc(8em + 22px)){
+  #preview-access span{display:none}
+  #preview-access svg{margin:auto}
+ }
  /* Reserve two text lines plus row/menu padding and borders, within the same cap. */
  #detail #mentions{bottom:54px;max-height:min(144px,var(--mention-clip,100dvh),max(82px,30cqh,calc(2lh + 2 * var(--mention-edge) + 2 * var(--mention-row-pad) + 2px)))}
  /* A full emoji line and its keyboard outline share the same scroll row. */
@@ -1646,15 +1659,34 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[data-side=profile]:has(#attachments:not([hidden])):not(:has(#group-status:not([hidden]))) #chat-side{
   max-height:max(45px,calc(100% - 104px))}
 }
-@container chat (max-width:500px) and (height < 240px){
- #detail[data-side=profile]:has(#attachments:not([hidden]),#failed-file:not([hidden]),.file-rejection){
-  & .chat-head #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px}
-  &.channel-chat:not([data-team-task]):has(#rail-toggle:not([hidden])){
-   & .chat-head{display:flex;padding-inline:0}
-   & .chat-head .identity{margin:0}
-   & #person{grid-column:1/-1}
-   & #profile-toggle svg,& #person::before{display:none}
+/* With the keyboard up, keep the conversation and return path together.
+   The usual tools open on demand without moving the draft. */
+#chat-actions{display:contents}
+#detail .chat-head #chat-tools{display:none}
+@container chat ((max-width:500px) and (max-height:320px)) or (height < 240px){
+ #detail[open]:not(.view-only,.rail-only,.board-only,[data-side=discussion],[data-side=knowledge])
+  :is(.chat-head:has(#rail-toggle:not([hidden])),[data-side=profile] .chat-head,[data-team-task] .chat-head):has(#open-work:not([hidden])){
+  display:flex;align-items:center;gap:0;padding:0;position:relative;z-index:6;
+  & .identity{min-width:0;display:grid;gap:0;flex:1;margin:0 0 0 8px}
+  & #rail-toggle:not([hidden])~.identity{margin:0}
+  & .identity h2{max-width:100%;min-width:0}
+  @container chat (height < 240px){
+   & .identity h2{display:block}
+   & #profile-toggle{display:flex;align-items:center;max-width:100%;gap:2px}
+   & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
   }
+  & #chat-tools{display:inline-grid;width:44px;height:44px}
+  & #chat-tools[aria-expanded=false]+#chat-actions{display:none}
+  & #chat-tools[aria-expanded=true]{background:#244236;color:var(--mint)}
+  & #chat-tools[aria-expanded=true]+#chat-actions{
+   position:absolute;top:100%;right:5px;display:flex;align-items:center;padding:4px;gap:3px;
+   border:1px solid #43574e;background:#182822;border-radius:12px;box-shadow:0 4px 20px #0005}
+  & #chat-actions button{min-width:44px;min-height:44px}
+  & #chat-actions button span{display:none}
+  [data-team-task] & #close{padding:0 8px;width:auto;max-width:50%;white-space:nowrap;line-height:1.1}
+  [data-team-task] & #close span{display:none}
+  [data-team-task] & #close b{display:flex;align-items:center;gap:4px;font-weight:inherit}
+  [data-team-task] & #close b::before{content:"";width:7px;height:7px;border:solid currentColor;border-width:0 0 2px 2px;transform:rotate(45deg)}
  }
 }
 /* Two 45px headers and the regular composer need about 200px together. */

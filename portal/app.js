@@ -205,7 +205,18 @@ const edits=messageEdits({api,refresh,sameAudience,confirmed:editedReply,size:me
         (!thread||!audience.status?.restore_required&&!checkingDelivery(audience)&&!!(audience.members.length||audience.people?.length))};
   }
 });
+// Warn before changing an unconfirmed photo message. A separate draft
+// may use its own files while the original is parked.
+function unconfirmedFile(id){
+  return pendingPost?.uncertain&&pendingPost.payload.media?.includes(id);
+}
 const chat=chatPanel({api,edits,name:memberName,apps:()=>apps,busy:()=>busy,refresh,
+  canRemoveFile(id){
+    if(!unconfirmedFile(id)||pendingPost.fileRemoved)return true;
+    if(!confirm("Your message may have arrived. Remove this file and make your next send a new message?"))return false;
+    pendingPost.fileRemoved=true;
+    return true;
+  },
   portrait:id=>id==="owner"?state?.owner_portrait:roster.get(id)?.portrait,
   references:body=>{if(hasRail())linkReferences(body,rail.reference);},
   sharedVoice:()=>memberDetails?.sharedVoice,sharedMeet:meetAllowed,
@@ -1996,8 +2007,13 @@ function drawAudience(list){
         try{
           await api("group-message",prior.payload);
           if(prior!==pendingPost)return;
-          pendingPost=null;prior.saved();
+          pendingPost=null;
+          // A receipt for the original must not clear a revised draft.
+          const kept=prior.draft.changed();
+          if(kept)prior.draft.freshMedia(()=>true);
+          else prior.draft.saved();
           text("receipt","Already delivered to the earlier channel.");
+          if(chat.hasDraft())$("receipt").append(" ",audienceReview);
         }catch(error){
           if(prior!==pendingPost)return;
           if(error.status!==409)throw error;
@@ -3362,15 +3378,21 @@ $("send").onsubmit=e=>{
   const op=thread?"group-message":"message";
   const recipients=thread?[...audience.members]:[member];
   const fields={...draft.fields,...(thread?{group_id:audience.id,revision:audience.revision}:{member_id:member})};
-  const signature=JSON.stringify(fields);
+  let signature=JSON.stringify(fields);
   if(pendingPost?.signature!==signature){
+    if(fields.media?.some(unconfirmedFile)){
+      if(!pendingPost.fileRemoved&&!confirm("Your message may have arrived. Send these changes as a new message?"))return;
+      // A delivered attachment is bound to its original message.
+      fields.media=draft.freshMedia(unconfirmedFile);
+      signature=JSON.stringify(fields);
+    }
     // Bind only once. Retrying an unconfirmed save must replay the exact
     // request, even if Meet has started, ended or rejoined in the meantime.
     if(op==="message"&&draft.visit&&draft.visit===liveVisit())fields.meet_reference=draft.visit;
     pendingPost={signature,payload:{...fields,version:state.version,request_id:crypto.randomUUID()}};
   }
   const request=pendingPost;
-  request.saved=draft.saved;
+  request.draft=draft;
   request.interrupted=false;
   const valid=()=>!retired&&selected===member&&request===pendingPost&&(thread||roster.has(member));
   const canDispatch=()=>valid()&&!request.interrupted;
@@ -3398,13 +3420,13 @@ $("send").onsubmit=e=>{
               if(!request.uncertain)pendingPost=null;
               if(request.interrupted)text("receipt",request.uncertain?
                 "Delivery unconfirmed. Check the channel before retrying.":"Message not sent. Review the channel before trying again.");
-              else text("receipt",roster.get(member)?.independent?
-                "Attachment or access changed. Review your draft.":"Attachment removed. Review your draft.");
+              else text("receipt",request.uncertain?
+                "Delivery unconfirmed. Check before retrying.":"Message not sent. Review your draft.");
             }
             return;
           }
           showProgress($("receipt"),"Sending…","Still sending…");
-          request.dispatched=true;
+          request.dispatched=true;draft.dispatched();
           saved=await api(op,request.payload);
           break;
         }catch(error){

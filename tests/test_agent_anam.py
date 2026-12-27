@@ -723,6 +723,53 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
             reader.cancel()
             await asyncio.gather(reader,return_exceptions=True)
 
+    async def test_interrupt_after_lookup_preserves_the_reader(self):
+        await self.replace_finished_lookup(delivered=False)
+
+    async def test_interrupt_after_lookup_delivery_preserves_the_reader(self):
+        await self.replace_finished_lookup(delivered=True)
+
+    async def replace_finished_lookup(self,*,delivered):
+        await self.start()
+        entered,release,closed=Event(),Event(),Event()
+        def pause():
+            entered.set()
+            self.assertTrue(release.wait(4))
+        def current():
+            if delivered and "first" in self.live.private_tools and not entered.is_set():
+                pause()
+            return True
+        def check(ids):
+            if not delivered and "first" in ids:
+                pause()
+            return ids
+        def choose(choice,call):
+            return dict(state="unavailable" if closed.is_set() else "read",title=choice)
+        native=NS(choose=Mock(side_effect=choose),current_results=check,close=closed.set)
+        grant=NS(api_key="synthetic",context="private",media=MEDIA,current=current,settle=Mock(),
+                 observer_current=lambda:True)
+        relay=agent_live_sdk._Relay(grant,self.live,None,{"studio_native"},
+                                    self.session.session_id,worker=object(),native=native)
+        for key in ("first","second"):
+            self.replies.append([dict(tool(key),name="studio_native",arguments=json.dumps(dict(choice=key)))])
+        self.replies.append(["Done."])
+        reader=asyncio.create_task(relay.outgoing())
+        try:
+            self.live.answer()
+            self.assertTrue(await asyncio.to_thread(entered.wait,2))
+            self.assertEqual("first" in self.live.private_tools,delivered)
+            await self.hear("Check another item.")
+            await until(lambda:grant.settle.call_count==3)
+            self.assertFalse(closed.is_set())
+            self.assertEqual([entry.args for entry in native.choose.call_args_list],
+                             [("first","first"),("second","second")])
+            self.assertIn("second",self.live.private_tools)
+            self.assertEqual(len(self.requests),3)
+        finally:
+            release.set()
+            reader.cancel()
+            await asyncio.gather(reader,return_exceptions=True)
+
     async def test_meet_result_must_belong_to_the_turn_that_requested_it(self):
         await self.start()
         self.replies.extend([[tool(enabled=False)], [tool()], ["Unexpected continuation."]])

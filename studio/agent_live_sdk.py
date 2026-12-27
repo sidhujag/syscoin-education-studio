@@ -285,7 +285,11 @@ def _usage(response):
 
 class _Reservation(NamedTuple):
     turn: int | None
-    started: bool = False
+    state: str = "queued"
+
+    @property
+    def started(self):
+        return self.state != "queued"
 
 
 class _Relay:
@@ -739,12 +743,18 @@ class _Relay:
             if reservation is not None:
                 if reservation.started:
                     return False
-                self.seen[call]=_Reservation(reservation.turn,True)
+                self.seen[call]=_Reservation(reservation.turn,"running")
             return True
 
     def _run_current(self,call,reservation,operation,*args):
         if self._begin_tool(call,reservation):
-            return operation(*args)
+            result=operation(*args)
+            # A result can sit in the executor queue, await a permission
+            # check or wait on delivery. The operation itself is finished.
+            if reservation is not None:
+                with self._admission:
+                    self.seen[call]=_Reservation(reservation.turn,"returned")
+            return result
 
     async def _signed(self,operation,*args,tool=False,call=None):
         # An event sweep or native app read can advance the same signed
@@ -1249,12 +1259,13 @@ class _Relay:
                 self._native_call=None
 
     async def _discard_native(self,*,replacing=False):
-        # Closing the reader disables every subsequent lookup in the
-        # session. A retired turn still waiting to start owns no read.
+        # Only interrupt the reader itself while a lookup can be active.
+        # Terminal shutdown always closes it.
         with self._admission:
             binding=self.seen.get(self._native_call)
-            unused=binding and not binding.started and not self._current_turn(binding.turn)
-        if self.native and not (replacing and unused):
+            active=(not binding or binding.state=="running"
+                    or (not binding.started and self._current_turn(binding.turn)))
+        if self.native and (not replacing or active):
             self.native.close()
         if self._native_task:
             self._native_task.cancel()

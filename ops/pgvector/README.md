@@ -25,7 +25,11 @@ Use a fresh PostgreSQL 19 data volume with the image's standard entrypoint
 and versioned PGDATA; mount persistent storage under `/var/lib/postgresql`.
 Keep the database private, and use the deployment's administrator credential
 and restricted `studio_app` login. Never initialize over existing data.
-The independent agent and Meet databases have their own deployment settings.
+The application role needs USAGE and CREATE in its ordinary workspace schema
+for fresh table and index creation, not in the administrator-owned extension
+schema. Use a direct or session-affine connection for shared Studio; realtime
+listeners and the daemon advisory lock require stable database sessions. The
+independent agent and Meet databases have their own deployment settings.
 
 After creating the Studio database and its application role, run the companion
 `enable.sql` using the trusted database administrator:

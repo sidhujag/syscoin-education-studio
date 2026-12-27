@@ -14,4 +14,4 @@ Before the claim, one designated invitation can be active. Reissuing replaces it
 
 ## Offline check
 
-Run `python -B -m unittest tests.test_peer_founder tests.test_independent_founder tests.test_independent_labels` from the repository root. The tests use synthetic sign-in and mail, temporary workspaces and a SQLite adapter for the hosted block store. They cover cold creation, signed applications, the viewer roster, coordinator oversight, replacement codes, restarts and lost responses.
+Run `python -B -m unittest tests.test_peer_founder tests.test_independent_founder tests.test_independent_labels` from the repository root. The tests use synthetic sign-in and mail, temporary native PostgreSQL workspaces. Set `STUDIO_TEST_PG_URL` to a disposable loopback PostgreSQL database first. They cover cold creation, signed applications, the viewer roster, coordinator oversight, replacement codes, restarts and lost responses.

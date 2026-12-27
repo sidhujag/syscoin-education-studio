@@ -125,40 +125,39 @@ The operator starts or recovers a personal worker independently. For Studio memb
 
 The connector is an in-process operator API. Construct `Studio` on the trusted side with an authenticated member and the existing workspace transaction adapter. A file, member ID or operation key cannot authenticate a caller. Never hand database access to a generated tool or untrusted client.
 
-This offline diagnostic uses the repository’s explicit test roster and a temporary SQLite workspace. It opens one existing member as author and a second as reader. The workspace operator chooses the grants. The personal agent chooses exactly what to share.
+This offline diagnostic uses the repository’s explicit test roster and a temporary native PostgreSQL workspace with disposable personal SQLite files. Set `STUDIO_TEST_PG_URL` to an isolated loopback test database first. It opens one existing member as author and a second as reader. The workspace operator chooses the grants. The personal agent chooses exactly what to share.
 
 ```python
 from pathlib import Path
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory
 import time
-from tests import seeded_roster
+from tests.native_pg_fixture import native_workspace
 from studio.agent import Agent
 from studio.agent_connector import Studio
 
-home = Path(mkdtemp())
-workspace = home / "studio.db"
-seeded_roster.init(workspace)
-author = Agent.create(home / "bina.db", "Bina")
-reader = Agent.create(home / "mika.db", "Mika")
-writing = Studio(workspace, "auxpow")
-reading = Studio(workspace, "engineering")
-expires = int(time.time()) + 3600
-writing.authorize(author, kinds=["memory"], expires=expires)
-reading.authorize(reader, kinds=["read"], expires=expires)
-author.connect(writing)
-reader.connect(reading)
-author.disconnect()
-author.remember("Private working notes")
-note = author.remember("Check the crate version in the build log.")
-operation = author.share("memory", note)
-assert author.sync()[0]["state"] == "queued"
-author = Agent(home / "bina.db")
-assert author.connect(writing)[0]["state"] == "shared"
-item, = reader.search("crate")
-print(reader.retrieve(item))
-assert not reader.search("Private")
-assert author.withdraw(operation)
-assert not reader.search("crate")
+with TemporaryDirectory() as root, native_workspace("demo") as workspace:
+    home = Path(root)
+    author = Agent.create(home / "bina.db", "Bina")
+    reader = Agent.create(home / "mika.db", "Mika")
+    writing = Studio(workspace, "auxpow")
+    reading = Studio(workspace, "engineering")
+    expires = int(time.time()) + 3600
+    writing.authorize(author, kinds=["memory"], expires=expires)
+    reading.authorize(reader, kinds=["read"], expires=expires)
+    author.connect(writing)
+    reader.connect(reading)
+    author.disconnect()
+    author.remember("Private working notes")
+    note = author.remember("Check the crate version in the build log.")
+    operation = author.share("memory", note)
+    assert author.sync()[0]["state"] == "queued"
+    author = Agent(home / "bina.db")
+    assert author.connect(writing)[0]["state"] == "shared"
+    item, = reader.search("crate")
+    print(reader.retrieve(item))
+    assert not reader.search("Private")
+    assert author.withdraw(operation)
+    assert not reader.search("crate")
 ```
 
 A first connection chooses the destination. After disconnect the running instance can queue selections and continue personal tasks. An agent reopened from disk needs a fresh connection to make additional selections. `connect` checks current access and reconciles outstanding selections. Use `connect(studio, reconcile=False)` to inspect before calling `sync()`. Stale items require explicit reselection. `studio.bump(agent)` invalidates the previous revision. `studio.revoke(agent)` ends access. Reads and tool executions check the consumer and contributor again. Expired grants, withdrawn evidence and departed contributors cannot supply new work.

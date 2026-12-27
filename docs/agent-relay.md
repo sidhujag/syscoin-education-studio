@@ -4,20 +4,18 @@ A trusted workspace operator can approve a directed link between **existing** St
 
 ## Run the two-worker example
 
-Run this offline diagnostic from a checkout with `python -B`. The explicit test roster is not a production organization. All three SQLite files are disposable. Studio routes only the selected words and receipt metadata. No scheduler or external account is needed.
+Run this offline diagnostic from a checkout with `python -B`. The explicit test roster is not a production organization. Set `STUDIO_TEST_PG_URL` to an isolated loopback test database. The shared schema and both personal SQLite files are disposable. Studio routes only the selected words and receipt metadata. No scheduler or external account is needed.
 
 ```python
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
-from tests import seeded_roster
+from tests.native_pg_fixture import native_workspace
 from studio.agent import Agent
 from studio.agent_connector import Studio
 
-with TemporaryDirectory() as root:
+with TemporaryDirectory() as root, native_workspace("demo") as workspace:
     home = Path(root)
-    workspace = home / "studio.db"
-    seeded_roster.init(workspace)
     mika = Agent.create(home / "mika.db", "Mika")
     bina = Agent.create(home / "bina.db", "Bina")
     writer = Studio(workspace, "engineering")

@@ -549,9 +549,10 @@ class Conversation:
     async def _event(self, turn, kind, **data):
         await self._enqueue(SimpleNamespace(type="response.event", origin_turn=turn, event=dict(type=kind, **data)))
 
-    def tool_current(self,call):
+    def tool_current(self,call,*,turn=None):
         pending=self.calls.get(call)
-        return pending is not None and self._reply_current(pending[0])
+        return (pending is not None and (turn is None or pending[0]==turn)
+                and self._reply_current(pending[0]))
 
     def discard_tool(self,call,*,turn=None):
         # A delayed event cannot retire a newer use of the same local ID.

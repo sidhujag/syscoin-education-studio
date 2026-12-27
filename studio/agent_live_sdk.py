@@ -12,14 +12,14 @@ import os
 import re
 import secrets
 import time
-from threading import Condition
+from threading import Condition, Lock
 from types import SimpleNamespace
+from typing import NamedTuple
 
 from . import agent_arrival, agent_model_pool, agent_store, client_dialogue, client_live, client_media, agent_call_memory
 
 MAX_PACKET = 2**20
 _CONTEXT_INTERVAL = 5
-_NOT_STARTED = object()
 _CLIENT = ["response.item.create","response.create","session.close","session.input_audio.mute",
            "session.thinking.append"]
 _RESULTS = ("response.completed","response.incomplete","response.failed")
@@ -283,6 +283,11 @@ def _usage(response):
     return row
 
 
+class _Reservation(NamedTuple):
+    turn: int | None
+    started: bool = False
+
+
 class _Relay:
     """One Live socket. Only return function outputs for outstanding calls on this socket."""
 
@@ -293,6 +298,7 @@ class _Relay:
         # A dispatched ID belongs to one turn for the lifetime of this socket.
         # The renderer's pending entry can change while signed work is held.
         self.seen = {}
+        self._admission = Lock()
         self.draining = False
         self._close_write = None
         self._read_deadline = None
@@ -492,8 +498,17 @@ class _Relay:
             _require(name in self.names and item.get("status","completed")=="completed"
                      and item.get("caller") in (None,{"type":"direct"}) and not item.get("namespace")
                      and len(self.pending)+len(self.ready)<32)
+            previous=self.seen.get(call)
+            if (origin is not None and previous and origin!=previous.turn
+                    and not previous.started and call==self._native_call):
+                # Retire the previous lookup before deciding whether this
+                # ID was spent. Its executor may still be waiting to start.
+                await self._discard_native(replacing=True)
+                if self.draining or not self._current_turn(origin):
+                    self.live.discard_tool(call,turn=origin)
+                    return
             if call in self.seen:
-                if origin is not None and (origin!=self.seen[call] or call not in self.pending):
+                if origin is not None and (origin!=self.seen[call].turn or call not in self.pending):
                     self.live.discard_tool(call,turn=origin)
                 return
             _require(len(self.seen)<8192)
@@ -527,7 +542,7 @@ class _Relay:
                 self.live.discard_tool(call,turn=origin)
                 return
             _require(current)
-            self.seen[call]=origin
+            self.seen[call]=_Reservation(origin)
             self.pending[call] = name
             return dict(type=kind,item=dict(type="function_call",name=name,call_id=call,arguments=args))
 
@@ -680,38 +695,56 @@ class _Relay:
         # still belongs to the same admitted turn and live peer.
         if self.draining or self.authority_lost or getattr(self.worker,"media_stopped",False) is True:
             return False
+        if call is None:
+            return True
+        binding=self.seen.get(call)
+        origin=binding.turn if binding else None
         current=getattr(self.live,"tool_current",None)
-        return call is None or (self._current_turn(self.seen.get(call))
-                                and (consumed or current is None or current(call)))
+        if consumed or current is None:
+            return self._current_turn(origin)
+        return current(call,turn=origin) if origin is not None else current(call)
 
     async def _send_tool(self,send,event,call):
         # _while_open schedules delivery on another turn of the event loop.
         consumed=event["type"]=="response.create"
         if not self._can_deliver(call,consumed=consumed):
             if not consumed:
-                getattr(self.live,"discard_tool",lambda _call:None)(call)
+                self._discard_tool(call)
             return False
         return await send(event)
 
-    def _keep_tool(self,call,valid=True,*,started=True):
+    def _discard_tool(self,call):
+        self.pending.pop(call,None)
+        # Cancellation and executor admission race. Only the winner can
+        # retire an unspent ID or start the action, never both.
+        with self._admission:
+            binding=self.seen.get(call)
+            if binding and binding.turn is not None and not binding.started:
+                del self.seen[call]
+        if not binding or binding.turn is None:
+            getattr(self.live,"discard_tool",lambda _call:None)(call)
+        else:
+            self.live.discard_tool(call,turn=binding.turn)
+
+    def _keep_tool(self,call,valid=True):
         if valid and self._can_deliver(call):
             return True
-        self.pending.pop(call,None)
-        # Only a definite pre-dispatch stop can free a reservation. An
-        # absent or uncertain result is never evidence that nothing ran.
-        if not started and (origin:=self.seen.get(call)) is not None:
-            del self.seen[call]
-            self.live.discard_tool(call,turn=origin)
-        else:
-            getattr(self.live,"discard_tool",lambda _call:None)(call)
+        self._discard_tool(call)
         return False
 
-    def _run_current(self,call,operation,*args):
-        # The executor can be busy long after admission on the event loop.
-        # Recheck the originating turn on the thread that starts the work.
-        if self._can_deliver(call):
+    def _begin_tool(self,call,reservation):
+        with self._admission:
+            if self.seen.get(call) is not reservation or not self._can_deliver(call):
+                return False
+            if reservation is not None:
+                if reservation.started:
+                    return False
+                self.seen[call]=_Reservation(reservation.turn,True)
+            return True
+
+    def _run_current(self,call,reservation,operation,*args):
+        if self._begin_tool(call,reservation):
             return operation(*args)
-        return _NOT_STARTED if call is not None else None
 
     async def _signed(self,operation,*args,tool=False,call=None):
         # An event sweep or native app read can advance the same signed
@@ -722,7 +755,7 @@ class _Relay:
             self._serial.release()
             if not task.cancelled():
                 task.exception()  # An optional read may have lost its waiter.
-        task=asyncio.create_task(asyncio.to_thread(self._run_current,call,operation,*args))
+        task=asyncio.create_task(asyncio.to_thread(self._run_current,call,self.seen.get(call),operation,*args))
         task.add_done_callback(release)
         try:
             return await asyncio.shield(task)
@@ -966,21 +999,27 @@ class _Relay:
                     if self._native_call is None:
                         await asyncio.gather(self._native_task,return_exceptions=True)
                     else:
-                        await self._discard_native()
+                        await self._discard_native(replacing=True)
                 # Waiting for the previous native task can outlive this
                 # turn. Recheck before local work or forwarding to Meet.
-                if nested.get("type")=="response.output_item.done" and not self._keep_tool(
-                        nested["item"]["call_id"],started=False):
-                    continue
-                if nested.get("type")=="response.output_item.done" and nested["item"]["name"]=="studio_native":
-                    if self.native:
-                        self._native_call=nested["item"]["call_id"]
-                        self._native_task=asyncio.create_task(self._native_read(nested["item"]))
-                    continue
+                if nested.get("type")=="response.output_item.done":
+                    item=nested["item"]
+                    call=item["call_id"]
+                    if not self._keep_tool(call):
+                        continue
+                    # The peer and screen paths dispatch here. Background
+                    # tools take the same reservation on the executor.
+                    if item["name"]=="studio_native":
+                        if self.native:
+                            self._native_call=call
+                            self._native_task=asyncio.create_task(self._native_read(item))
+                        continue
+                    if self.worker is None or item["name"]=="view_screen":
+                        if not self._begin_tool(call,self.seen[call]):
+                            self._discard_tool(call)
+                            continue
                 if self.worker is not None:
                     if nested.get("type")=="response.output_item.done":
-                        item=nested["item"]
-                        call=item["call_id"]
                         if item["name"]=="view_screen":
                             import json
                             args=json.loads(item["arguments"])
@@ -994,12 +1033,11 @@ class _Relay:
                             action=(self.grant.live_tool,item["name"],call,item["arguments"])
                             if item["name"]=="local_recall":
                                 result=await self._while_open(
-                                    asyncio.to_thread(self._run_current,call,*action),replayable_read=True)
+                                    asyncio.to_thread(self._run_current,call,self.seen[call],*action),replayable_read=True)
                             else:
                                 result=await self._while_open(self._signed(*action,tool=True,call=call))
                         self.pending.pop(call,None)
-                        started=result is not _NOT_STARTED
-                        if not self._keep_tool(call,started and result is not None,started=started):
+                        if not self._keep_tool(call,result is not None):
                             continue
                         current=await self._permission()
                         if not self._keep_tool(call):
@@ -1176,7 +1214,7 @@ class _Relay:
             # app/source read. Even an unavailable result must not trigger
             # another model response after voice revocation.
             from .agent_studio_turn import read_current
-            if value is _NOT_STARTED or value is None or not self._can_deliver(call) or not await asyncio.to_thread(self._current):
+            if value is None or not self._can_deliver(call) or not await asyncio.to_thread(self._current):
                 return
             if value.get("state")=="read":
                 if call not in await asyncio.to_thread(self._probe,self.native.current_results,{call}):
@@ -1203,22 +1241,27 @@ class _Relay:
             # second model/session. Never replay an uncertain send.
             self.native.close()
         finally:
-            self.pending.pop(call,None)
-            if not delivered:
-                getattr(self.live,"discard_tool",lambda _call:None)(call)
+            if delivered:
+                self.pending.pop(call,None)
+            else:
+                self._discard_tool(call)
             if self._native_call==call:
                 self._native_call=None
 
-    async def _discard_native(self):
-        if self.native:
+    async def _discard_native(self,*,replacing=False):
+        # Closing the reader disables every subsequent lookup in the
+        # session. A retired turn still waiting to start owns no read.
+        with self._admission:
+            binding=self.seen.get(self._native_call)
+            unused=binding and not binding.started and not self._current_turn(binding.turn)
+        if self.native and not (replacing and unused):
             self.native.close()
         if self._native_task:
             self._native_task.cancel()
             await asyncio.gather(self._native_task,return_exceptions=True)
             self._native_task=None
         if self._native_call:
-            self.pending.pop(self._native_call,None)
-            getattr(self.live,"discard_tool",lambda _call:None)(self._native_call)
+            self._discard_tool(self._native_call)
             self._native_call=None
 
     async def _discard_opening_context(self):

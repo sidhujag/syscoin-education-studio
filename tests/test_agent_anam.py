@@ -682,6 +682,47 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
             reader.cancel()
             await asyncio.gather(reader, return_exceptions=True)
 
+    async def test_interrupted_queued_lookup_releases_id_for_another_tool(self):
+        await self.replace_queued_lookup(tool(enabled=False))
+
+    async def test_interrupted_queued_lookup_releases_id_for_another_lookup(self):
+        await self.replace_queued_lookup(dict(tool(),name="studio_native",arguments='{"choice":"next"}'))
+
+    async def replace_queued_lookup(self,replacement):
+        await self.start()
+        old=dict(tool(),name="studio_native",arguments='{"choice":"catalog"}')
+        self.replies.extend([[old],[replacement],["Done."]])
+        native=NS(choose=Mock(return_value=dict(state="read")),current_results=lambda ids:ids,close=Mock())
+        grant=NS(api_key="synthetic",context="private",media=MEDIA,current=lambda:True,settle=Mock(),
+                 live_tool=Mock(return_value=dict(result=dict(visual="camera",visual_order=1))))
+        relay=agent_live_sdk._Relay(grant,self.live,None,{"present_steps","studio_native"},
+                                    self.session.session_id,worker=object(),native=native)
+        await relay._serial.acquire()
+        reader=asyncio.create_task(relay.outgoing())
+        try:
+            self.live.answer()
+            await until(lambda:relay._native_task is not None)
+            first=relay._native_task
+            old_turn=self.live.turn
+            await self.hear("Change of plan.")
+            await self.live.reply
+            self.assertNotEqual(old_turn,self.live.turn)
+            await until(first.done)
+            relay._serial.release()
+            await until(lambda:grant.settle.call_count==3)
+            if replacement["name"]=="studio_native":
+                native.choose.assert_called_once_with("next","t0")
+                grant.live_tool.assert_not_called()
+            else:
+                native.choose.assert_not_called()
+                grant.live_tool.assert_called_once_with("present_steps","t0",replacement["arguments"])
+            self.assertFalse(relay.pending or self.live.calls)
+            native.close.assert_not_called()
+            self.assertEqual(len(self.requests),3)
+        finally:
+            reader.cancel()
+            await asyncio.gather(reader,return_exceptions=True)
+
     async def test_meet_result_must_belong_to_the_turn_that_requested_it(self):
         await self.start()
         self.replies.extend([[tool(enabled=False)], [tool()], ["Unexpected continuation."]])

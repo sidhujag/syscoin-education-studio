@@ -120,7 +120,10 @@ Within an actor-local media adapter, `session.output_draft.delta` uses the same 
 ### Expression and voice
 
 When proposing a new face and voice, `python -m studio.agent_personas --cloud SLOT MEMBER --allow PERSONA_ID`
-prefers ElevenLabs v4 Turbo (`eleven_v4_turbo`) among the approved Anam personas.
+prefers [ElevenLabs v4 Turbo](https://anam.ai/changelog/elevenlabs-v4-voices) among the approved Anam personas.
+The default matches both the provider (`ELEVENLABS`) and model (`eleven_v4_turbo`).
+For a roster, the helper keeps saved identities and matches distinct faces and voices
+for all new members with the fewest fallback choices.
 Repeat `--allow` to offer more pairs. Pass `--prefer-voice-model sonic-3.6` to prefer
 another model. The worker reads the catalog once during setup and can use another
 approved pair if the preferred model is unavailable. The command prints a proposal.

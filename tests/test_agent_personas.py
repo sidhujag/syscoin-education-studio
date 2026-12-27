@@ -14,7 +14,7 @@ from contextlib import nullcontext
 def pair(name, face, voice, **tags):
     return dict(id=name, systemPrompt="private", tools=["secret"],
                 avatar=dict(id=face, displayName=tags.get("display",face), activeVersion="cara-4.1-express"),
-                voice=dict(id=voice, provider="test", providerVoiceId=tags.get("voice_ref",voice)))
+                voice=dict(id=voice, provider=tags.get("provider","ELEVENLABS"), providerVoiceId=tags.get("voice_ref",voice)))
 
 
 class Personas(unittest.TestCase):
@@ -60,7 +60,7 @@ class Personas(unittest.TestCase):
             personas.assign(["a","b"],inventory,allowed=["1","2"])
 
     def test_voice_preference_applies_only_to_new_approved_pairs(self):
-        sonic = pair("1","f1","sonic")
+        sonic = pair("1","f1","sonic",provider="other")
         sonic["voice"]["providerModelId"] = "sonic-3.6"
         turbo = pair("2","f2","turbo")
         turbo["voice"]["providerModelId"] = "eleven_v4_turbo"
@@ -74,6 +74,21 @@ class Personas(unittest.TestCase):
         self.assertEqual(voice(preferred_model="sonic-3.6"), "sonic")
         self.assertEqual(voice(saved=personas.assign(["a"],[sonic])), "sonic")
         self.assertEqual(voice(preferred_model="unavailable"), "sonic")
+
+    def test_model_name_is_scoped_to_its_provider(self):
+        rows=[pair("a","f1","v1",provider="other"),pair("b","f2","v2",provider="ElevenLabs")]
+        for row in rows:
+            row["voice"]["providerModelId"]="eleven_v4_turbo"
+        self.assertEqual(personas.assign(["x"],rows)["x"]["voice_id"],"v2")
+        self.assertEqual(personas.assign(["x"],rows,allowed=["a"])["x"]["voice_id"],"v1")
+
+    def test_preference_survives_an_alternative_using_the_same_voice(self):
+        rows=[pair("1","f0","v1"),pair("2","f1","v0"),pair("3","f2","v0"),
+              pair("4","f2","fast",voice_ref="v1")]
+        rows[-1]["voice"]["providerModelId"]="eleven_v4_turbo"
+        for inventory in (rows,reversed(rows)):
+            slots=personas.assign(["x","y"],inventory)
+            self.assertEqual({p["voice_id"] for p in slots.values()},{"v0","fast"})
 
     def test_preference_preserves_distinct_voices_and_falls_back_when_needed(self):
         rows = [pair("1","f1","a"), pair("2","f1","b"),

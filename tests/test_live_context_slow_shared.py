@@ -261,3 +261,68 @@ class SlowShared(TestCase):
 
     def test_local_discard_during_signed_proof_cannot_send_tail(self):
         self._opening_tail("local")
+
+    def _renderer_opening(self,stop):
+        room=self.f.room()
+        source="A genuinely current shared renderer source."
+        self.f.post(room,source)
+        self.grant.media=True
+        self.grant.settle=lambda *args,**kwargs:None
+        entered,release=Event(),Event()
+        read=self.grant.live_context
+        reads=[]
+        def held(*args):
+            value=read(*args)
+            self.assertIn(source,value)
+            reads.append(value)
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("fixture did not release rendered context")
+            return value
+        self.grant.live_context=held
+
+        async def scenario():
+            provider=SimpleNamespace(send=AsyncMock())
+            relay=agent_live_sdk._Relay(self.grant,provider,None,set(),"fixture",worker=object())
+            initial=asyncio.create_task(relay.prime_context())
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait,3))
+                await asyncio.wait_for(initial,2)
+                opening=relay._opening_context
+                self.assertFalse(opening.done())
+                self.assertIsNone(relay.renderer_context)
+                self.assertEqual(await asyncio.to_thread(relay.current_renderer_context,"",set()),("",set()))
+                if stop:
+                    await relay.terminal(SimpleNamespace(reason="remote_hangup",
+                        session=SimpleNamespace(id="fixture"),usage=None))
+                release.set()
+                if stop:
+                    self.assertTrue(opening.cancelled())
+                    self.assertIsNone(relay.renderer_context)
+                else:
+                    # Cache becomes available with no second inference or
+                    # watchdog wake, then every actual request rechecks it.
+                    async with asyncio.timeout(3):
+                        await asyncio.shield(opening)
+                    context,_=await asyncio.to_thread(relay.current_renderer_context,"",set())
+                    self.assertEqual(context.count(source),1)
+                    self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
+                    self.assertTrue(self.grant.current())
+                    self.assertEqual(await asyncio.to_thread(relay.current_renderer_context,"",set()),("",set()))
+                self.assertEqual(len(reads),1)
+                self.assertFalse(relay.context_seen)
+                provider.send.assert_not_awaited()
+            finally:
+                release.set()
+                initial.cancel()
+                await asyncio.gather(initial,return_exceptions=True)
+                await relay.abort()
+
+        with patch.object(agent_arrival,"https",return_value=self.f.team.exchange):
+            asyncio.run(scenario())
+
+    def test_renderer_opening_cache_continues_without_another_wake(self):
+        self._renderer_opening(False)
+
+    def test_renderer_terminal_cancels_unpublished_opening_cache(self):
+        self._renderer_opening(True)

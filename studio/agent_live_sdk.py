@@ -405,7 +405,7 @@ class _Relay:
 
     async def terminal(self,event):
         self.draining = True
-        await self._discard_context()
+        await self._discard_opening_context()
         await self._discard_native()
         _require(getattr(getattr(event,"session",None),"id",None if self.worker is not None else self.session)==self.session)
         _require(event.reason in ("close_requested","remote_hangup","expired","content","connection_lost"))
@@ -686,12 +686,15 @@ class _Relay:
             getattr(self.live,"discard_tool",lambda _call:None)(self._native_call)
             self._native_call=None
 
-    async def _discard_context(self):
+    async def _discard_opening_context(self):
         if self._opening_context:
             task=self._opening_context
             self._opening_context=None
             task.cancel()
             await asyncio.gather(task,return_exceptions=True)
+
+    async def _discard_context(self):
+        await self._discard_opening_context()
         if self._context_read:
             task,_=self._context_read
             self._context_read=None
@@ -916,7 +919,7 @@ class _Relay:
             self.authority_lost = authority in done
             self.draining = True
             writer.cancel()
-            await self._discard_context()
+            await self._discard_opening_context()
             async with asyncio.timeout(2):
                 await self.live.send(dict(type="session.close"))
                 await reader
@@ -1006,12 +1009,10 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
             _require(await asyncio.to_thread(grant.current))
             await send(result)
             if private:
-                # Same current, source-labelled local context as native audio.
-                # No reserve-time caption copy and no separate model request.
-                # Voice admission never depends on optional memory retrieval.
-                with contextlib.suppress(Exception):
-                    async with asyncio.timeout(.8):
-                        await relay.refresh_context()
+                # Same optional actor-local context task as native audio.
+                # A slow signed read may finish after admission without a new
+                # wake, caption copy, or separate model request.
+                await relay.prime_context()
                 await speaker.run(live,relay)
             else:
                 await relay.pump(receive)

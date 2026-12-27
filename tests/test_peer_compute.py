@@ -174,6 +174,11 @@ class Queue(TestCase):
             expected=self.member.call(db,NOW,action="status")
             self.assertEqual([g["grant"] for g in expected["grants"]],[self.token])
             self.assertEqual([j["id"] for j in expected["jobs"]],[second["id"],first["id"]])
+        with self.write() as db:
+            # The diagnostic drop/rebuild needs a heap without pre-existing
+            # HOT chains. A concurrent older XID can otherwise defer the new
+            # index despite identical visible grants and a valid index.
+            db.execute("CLUSTER org_peer_cpu_grants USING org_peer_cpu_grants_pkey")
             db.execute("ANALYZE org_peer_cpu_grants,org_peer_cpu_jobs")
         def read(indexed):
             with store.database(self.path) as db:

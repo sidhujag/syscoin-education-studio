@@ -68,19 +68,27 @@ class DirectorySnapshot(TestCase):
                     work.append(reads.blocks)
                 self.assertEqual(db.execute("SELECT revision FROM studio_workspace").fetchone()[0],version)
                 return work
-        baseline=pressure()
+        pressure()
+        def archive(begin,end):
+            with t.db() as db:
+                # Former identities may share a role with live auditors, but
+                # neither their names nor their lineage enter current lookup.
+                db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at,retired_at)
+                    VALUES(%s,%s,'engineering','staff',%s,'Evidence auditor','Global','','',0,1,2)""",
+                    ((f"old-auditor-{i}",manager,f"Former auditor {i:05d}") for i in range(begin,end)))
+        # Compare archived-roster reads at two sizes, not the tiny-table
+        # plan against a different fixed-cost indexed path after archive.
+        archive(0,1024)
         with t.db() as db:
-            # Former identities may share a role with live auditors, but
-            # neither their names nor their lineage enter the current lookup.
-            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
-                personality,interests,active,created_at,retired_at)
-                VALUES(%s,%s,'engineering','staff',%s,'Evidence auditor','Global','','',0,1,2)""",
-                ((f"old-auditor-{i}",manager,f"Former auditor {i:05d}") for i in range(12000)))
+            db.execute("ANALYZE org_members")
+        baseline=pressure()
+        archive(1024,12000)
         fresh=pressure()
         for work,small in zip(fresh,baseline):
             self.assertLessEqual(work,small+2)
         with t.db() as db:
-            db.execute("ANALYZE")
+            db.execute("ANALYZE org_members")
         analyzed=pressure()
         self.assertLessEqual(analyzed[1],baseline[1]+2)
         with t.db() as db:

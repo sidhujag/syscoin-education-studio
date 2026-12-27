@@ -40,6 +40,50 @@ class Accounts(TestCase):
         record=self.worker.record(agent,channel=channel,content=digest(packet))
         return agent_live.reserve(self.worker.f.fleet,cfg or self.worker.cfg,record,packet=packet)
 
+    def test_live_speech_requires_its_own_approved_identity(self):
+        from hashlib import sha256
+        legacy = dict(profile(0), voice_id="marin", avatar_model="cara-4", language_code="en")
+        native = dict(legacy, speech_model=client_live.MODEL)
+        old_id = "anam-" + sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest()
+        self.assertEqual(client_live.media_id(legacy), old_id)
+        self.assertFalse(client_live.passthrough(None))
+        self.assertFalse(client_live.passthrough(legacy))
+        self.assertEqual(client_live.renderer(legacy),
+                         dict(avatar_id="avatar-0", avatar_model="cara-4", voice_id="marin", language_code="en"))
+        self.assertTrue(client_live.passthrough(native))
+        self.assertEqual(client_live.render_model(native), "anam")
+        self.assertNotEqual(client_live.media_id(native), old_id)
+        self.assertEqual(client_live.media_id(native), client_live.media_id(dict(native, provider="anam")))
+        self.assertEqual(client_live.renderer(native),
+                         dict(avatar_id="avatar-0", avatar_model="cara-4", enable_audio_passthrough=True))
+        account.configure(self.agent, "renderer", "org-0", value="synthetic-anam-key-slot-0", media=legacy)
+        with self.assertRaises(ValueError):
+            self.opening(self.agent, native)
+        self.opening(self.agent, legacy).unstarted()
+        account.configure(self.agent, "renderer", "org-0", media=native)
+        for channel in ("Studio call", "Meet"):
+            with self.assertRaises(ValueError):
+                self.opening(self.agent, dict(native, voice_id="ash"), channel=channel)
+            grant = self.opening(self.agent, native, channel=channel)
+            self.assertEqual(grant.media, native)
+            self.assertTrue(grant.current())
+            grant.unstarted()
+        self.assertEqual(self.worker.rows("agent_model_runs"), [])
+
+    def test_unknown_speech_options_cannot_select_a_renderer(self):
+        native = dict(profile(1), speech_model=client_live.MODEL, voice_id="marin")
+        for change in (dict(speech_model="other"), dict(speech_model=None), dict(voice_id="provider-voice"),
+                       dict(provider="independent")):
+            media = dict(native, **change)
+            with self.subTest(change=change):
+                self.assertFalse(client_live.passthrough(media))
+                with self.assertRaises(ValueError):
+                    client_live.profiles(json.dumps({"slot":media}))
+                with self.assertRaises(ValueError):
+                    client_live.renderer(media)
+        with self.assertRaises(ValueError):
+            client_live.profiles(json.dumps({"slot":dict(profile(1), enable_audio_passthrough="true")}))
+
     def test_five_separate_signed_slot_reservations_and_sessions(self):
         f=self.worker.f
         cfg=f.load(max_agents=4,voice=True,live_route=fixture.ROUTE,grants=[fixture.TERMS])

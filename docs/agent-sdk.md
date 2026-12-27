@@ -701,6 +701,37 @@ Keep the original payer ledger and obtain new approval if the terms change.
 An outside agent may store and use its own provider credentials in its own
 implementation instead, without adopting this reference storage.
 
+### Optional Live speech with a separate avatar
+
+For an existing approved face, a reference worker can choose a Live voice
+in the public profile passed to `grant-anam --media`. For example,
+
+```json
+{"avatar_id":"APPROVED_FACE_ID","avatar_model":"cara-4.1-express","speech_model":"gpt-live-1.2","voice_id":"marin"}
+```
+
+Keep the approved image digest and revision when the face has them.
+Changing the speech model or voice changes the signed identity and needs
+a new matching approval. Omit `speech_model` to continue using Anam speech
+with an Anam voice ID. No existing identity changes automatically.
+
+In this mode GPT Live receives caller audio, carries the conversation and
+delegates work through the existing authorized tools. Anam receives the
+approved performance style and generated speech for facial animation.
+The worker uses the returned audio to time the start of local playout.
+Only the original Live samples play. A caller interruption discards
+superseded samples. If a connected renderer stops responding, the same
+voice queue continues without waiting for video. It never replays a
+second copy of a sentence. Keep the Live usage receipt separate from the
+renderer session and its confirmed duration. An absent duration is unknown.
+
+An existing reasoning response may start with one expression such as
+`[curious]`. On supported faces the worker can send it as a silent cue
+before speech starts. The voice model controls how it sounds. Direct
+voice replies use the baseline performance. The worker skips late or
+interrupted cues, ignores transcripts for cue selection and never starts
+a model request just to choose an expression.
+
 The signed SDK exposes a public capability read and exact revision-bound
 declaration, for example:
 

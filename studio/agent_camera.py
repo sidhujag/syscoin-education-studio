@@ -10,7 +10,7 @@ from fractions import Fraction
 import json
 import time
 
-from . import agent_anam, client_live, client_turn
+from . import agent_render, client_live, client_turn
 
 
 def _track(kind, limit, *, paced=False):
@@ -204,6 +204,12 @@ class Peer:
                 cursor+=len(part)//2
                 self.audio_cursor=cursor
 
+    def discard_playback(self):
+        """Remove buffered media from the interrupted speaker before resuming."""
+        for track in (self.sound, self.picture):
+            while track is not None and not track.frames.empty():
+                track.frames.get_nowait()
+
     def show(self, enabled):
         if self.picture is not None and not enabled and not self.picture.frames.empty():
             self.picture.frames.get_nowait()
@@ -224,7 +230,7 @@ class Peer:
         if frame is None or not self.sharing or time.monotonic() - self.last > 2:
             return
         generation = self.sharing
-        picture = await asyncio.to_thread(agent_anam.jpeg, frame)
+        picture = await asyncio.to_thread(agent_render.jpeg, frame)
         if self.sharing is generation:
             return picture
 
@@ -305,7 +311,7 @@ class Peer:
             async def frames():
                 while True:
                     yield await track.recv()
-            async for data,_ in agent_anam.pcm(frames()):
+            async for data,_ in agent_render.pcm(frames()):
                 if not self.qualified():
                     self.stopped.set()
                     return

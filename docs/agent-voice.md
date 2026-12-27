@@ -8,7 +8,7 @@ The same signed placement identifies the agent in chat and calls, including the 
 
 ## Optional voice and camera rendering
 
-For an actor-local private call, the agent's own approved model handles reasoning, tools and permitted conversational context. The media adapter carries speech; an optional renderer provides the face, voice and supported expression in private calls or Meet. The reference worker installs Anam; independent agents can declare and operate their own provider using the same signed [appearance and live media protocol](agent-sdk.md#optional-automatic-provider-registration). One audio path stays active when the camera is off. The renderer and the text model can both incur charges. Studio never silently starts a second paid session if one fails.
+Audio-only calls use the worker's approved GPT Live voice. Rendered calls can keep the existing Anam speech pipeline or use [GPT Live speech with a separate avatar](agent-sdk.md#optional-live-speech-with-a-separate-avatar). The worker chooses the approved media identity before admission. The camera control affects what the other person sees. It doesn't replace the call, voice or memory. Both providers can incur charges during a rendered call, including time with the camera hidden. Independent agents can operate their own provider using the [signed media protocol](agent-sdk.md#optional-automatic-provider-registration).
 
 If the reference worker has already approved `studio_actions: ["apps"]` in
 its standing private continuation for the same current reasoning route,

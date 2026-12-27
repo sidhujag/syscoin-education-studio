@@ -1,7 +1,7 @@
 """Optional Anam media on an approved agent-local worker.
 
-Anam gets microphone PCM, spoken text and optional delivery cues. The
-text model runs with the same Studio context, tools and authority as a call.
+In text mode Anam gets microphone PCM, spoken text and optional delivery cues.
+In audio passthrough mode it gets the agent's speech and public style only.
 No session is created on import or retried after an uncertain start.
 """
 import asyncio
@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import uuid
 
 from . import client_dialogue, client_live, agent_call_memory
+from .agent_render import _Speech, _choice, jpeg, pcm
 
 
 # Anam Director Notes vocabulary for text-driven Cara 4 sessions. The
@@ -58,51 +59,10 @@ def director_notes(config):
     return Notes(custom_style_prompt=speaking or None,expressivity=style["expressivity"],listening=style["listening"])
 
 
-class _Speech:
-    """Detect a new speaker from two consecutive 20 ms frames. Keep the original audio."""
-    def __init__(self):
-        import webrtcvad
-        self.detector = webrtcvad.Vad(2)
-        self.buffer = bytearray()
-        self.rise = 0
-
-    def active(self, pcm):
-        import numpy as np
-        self.buffer.extend(pcm)
-        while len(self.buffer) >= 960:
-            samples = np.frombuffer(bytes(self.buffer[:960]), dtype="<i2")
-            del self.buffer[:960]
-            mono = samples.reshape(-1, 3).mean(axis=1).astype("<i2")
-            self.rise = self.rise + 1 if self.detector.is_speech(mono.tobytes(), 8000) else 0
-        return self.rise >= 2
-
-
-def pcm(track):
-    """20 ms, 24 kHz mono packets on the decoded source timeline."""
-    import av
-    converter = av.AudioResampler(format="s16", layout="mono", rate=24000, frame_size=480)
-
-    async def packets():
-        async for frame in track:
-            for audio in converter.resample(frame):
-                yield bytes(audio.planes[0])[:audio.samples * 2], audio.time
-    return packets()
-
-
 def _caption(kind, key, text, start, end):
     # Provider identifiers are opaque and may contain punctuation.
     return SimpleNamespace(type=kind, event_id=sha256(key.encode()).hexdigest(),
                            delta=text, start_ms=start, end_ms=max(start, end))
-
-
-def _choice(item, output):
-    """A camera request takes effect only on the corresponding Studio tool receipt."""
-    if item["name"] == "present_steps" and isinstance(output, str):
-        with suppress(KeyError, TypeError, ValueError, AttributeError):
-            deck = json.loads(json.loads(item["arguments"])["deck"])
-            result = json.loads(output)
-            if result.get("visual") == "camera" and type(deck["camera"]) is bool:
-                return deck["camera"]
 
 
 class Conversation:
@@ -702,19 +662,140 @@ class Conversation:
         return await self.recv()
 
 
-def jpeg(frame):
-    """One bounded canvas JPEG for the existing screen/meeting transports."""
-    from io import BytesIO
-    from PIL import Image, ImageOps
-    with BytesIO() as output:
-        picture = ImageOps.pad(frame.to_image(), (1280, 720), method=Image.Resampling.BILINEAR)
-        picture.save(output, "JPEG", quality=80)
-        if output.tell() <= 180 * 1024:
-            return b64encode(output.getvalue()).decode("ascii")
+class _AudioRenderer:
+    """One face driven by external speech. The return audio is for timing only."""
+    def __init__(self, media):
+        self.directed = client_dialogue.director_supported(media)
+        self.ready = asyncio.Event()
+        self.closed = False
+        self.readers = set()
+        self.session = self.stream = None
+
+    def lost(self, *args):
+        self.closed = True
+        self.ready.set()
+        # The SDK can report an error before either WebRTC track ends.
+        for read in self.readers:
+            read.cancel()
+
+    def check(self):
+        if self.closed:
+            raise ConnectionError("The avatar disconnected.")
+
+    async def write(self, pcm):
+        self.check()
+        if not isinstance(pcm, bytes) or not pcm or len(pcm) % 2:
+            raise ValueError("Expected whole PCM16 samples.")
+        await self.stream.send_audio_chunk(pcm)
+
+    async def end(self):
+        self.check()
+        if self.stream.get_sequence_number():
+            await self.stream.end_sequence()
+
+    async def interrupt(self):
+        # End of input does not mean the renderer finished playing that audio.
+        async with asyncio.timeout(1):
+            await self.end()
+            await self.session.interrupt()
+
+    async def cue(self, tag):
+        """Send a public expression only if it can be dispatched immediately."""
+        if self.closed or not self.directed or not isinstance(tag, str) or tag not in _CUES:
+            return False
+        # The SDK sends synchronously on an open channel. Drop a late gesture
+        # instead of waiting up to ten seconds for the channel during speech.
+        with suppress(Exception):
+            async with asyncio.timeout(0):
+                await self.session.send_director_note_cue(tag)
+                return True
+        return False
+
+    async def _frames(self, track):
+        while not self.closed:
+            read = asyncio.create_task(anext(track))
+            self.readers.add(read)
+            try:
+                frame = await read
+            except StopAsyncIteration:
+                self.lost()
+                return
+            except asyncio.CancelledError:
+                if self.closed and not asyncio.current_task().cancelling():
+                    return
+                raise
+            finally:
+                self.readers.discard(read)
+            if not self.closed:
+                yield frame
+
+    def audio(self):
+        return self._frames(pcm(self.session.audio_frames()))
+
+    def video(self):
+        return self._frames(self.session.video_frames())
+
+
+class RendererUnavailable(ConnectionError):
+    """The optional video connection failed before any speech was sent."""
+
+
+@asynccontextmanager
+async def render_audio(media, config, *, account, duration_current, receipt):
+    """Bind the separately approved renderer before forwarding any generated audio."""
+    import anam
+    from .agent_live_command import _finish
+    from .agent_personas import duration
+    if (not client_live.passthrough(media) or config["model"] != client_live.render_model(media)
+            or config["audio"]["output"]["voice"] != client_live.media_id(media)):
+        raise ValueError("The selected media identity changed.")
+    face = _AudioRenderer(media)
+    style = director_notes(config) if face.directed else None
+    avatar = anam.AnamClient(api_key=account.key,
+        persona_config=anam.PersonaConfig(**client_live.renderer(media), director_notes=style))
+    avatar.on(anam.AnamEvent.SESSION_READY)(face.ready.set)
+    for event in (anam.AnamEvent.ERROR, anam.AnamEvent.CONNECTION_CLOSED, anam.AnamEvent.MESSAGE_DELIVERY_FAILED):
+        avatar.on(event)(face.lost)
+    binding = None
+
+    async def close():
+        face.lost()
+        # Failed or incomplete usage reports leave the duration unconfirmed.
+        with suppress(Exception):
+            async with asyncio.timeout(3):
+                await avatar.close()
+                if binding is not None:
+                    # A cancelled admission can still be committing on the store thread.
+                    await binding
+                    seconds = await asyncio.to_thread(duration, sid, key=account.key, before_send=duration_current)
+                    if type(seconds) is int and 0 <= seconds <= 86400:
+                        await asyncio.to_thread(receipt, sid, seconds)
+
+    try:
+        from anam.errors import AnamError
+        try:
+            async with asyncio.timeout(10):
+                face.session = await avatar.connect_async(anam.SessionOptions(enable_session_replay=False))
+                await face.ready.wait()
+            face.check()
+        except (AnamError, OSError) as exc:
+            raise RendererUnavailable("The avatar did not connect.") from exc
+        sid = face.session.session_id
+        if not isinstance(sid, str) or not client_live.KEY.fullmatch(sid):
+            raise ValueError("Invalid avatar session.")
+        binding = asyncio.create_task(asyncio.to_thread(receipt, sid))
+        await asyncio.shield(binding)
+        face.check()
+        face.stream = face.session.create_agent_audio_input_stream(anam.AgentAudioInputConfig(sample_rate=24000))
+        yield face
+    finally:
+        await _finish(close())
 
 
 @asynccontextmanager
 async def connect(key, media, *, account, duration_current, speaker=None):
+    if "speech_model" in media:
+        raise ValueError("This media profile requires an external voice.")
     import anam
     from openai import AsyncOpenAI, DefaultAsyncHttpxClient
     # Build an ephemeral persona with a persistent media identity. Never

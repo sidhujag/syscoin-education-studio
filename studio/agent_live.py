@@ -40,6 +40,9 @@ def _install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS agent_live_responses(
         ticket TEXT REFERENCES agent_live_calls(ticket), response TEXT PRIMARY KEY,
         inputs INTEGER, outputs INTEGER, cached INTEGER)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_live_renderers(
+        ticket TEXT PRIMARY KEY REFERENCES agent_live_calls(ticket),
+        account TEXT NOT NULL, session TEXT UNIQUE, seconds INTEGER)""")
 
 
 def revoke_captures(db,agent):
@@ -286,6 +289,9 @@ class Grant:
             actor, request = self._agent.actor, call["request"]
             pools.reserve(db, actor, request, row, keys.index(self.api_key), left)
             db.execute("UPDATE agent_live_calls SET state='unknown' WHERE ticket=?", (self.ticket,))
+            if client_live.passthrough(media):
+                db.execute("INSERT INTO agent_live_renderers(ticket,account) VALUES(?,?)",
+                           (self.ticket, account.authority))
             # Count one request against the existing rolling allowance. Token rates
             # do not price audio. Never infer a dollar charge from its duration.
             db.execute("""INSERT INTO agent_model_runs(actor,request_id,digest,objective,kind,payer,route,
@@ -550,6 +556,27 @@ class Grant:
                 and reply["result"]["state"] in (("open","ended") if ended else ("open",)))
         return authorized
 
+    def renderer_receipt(self, session_id, seconds=None):
+        """Bind the renderer once. Its duration never settles the Live connection."""
+        session = _opaque(session_id)
+        media = self.media
+        _require(self._anam and client_live.passthrough(media))
+        _require(seconds is None or type(seconds) is int and 0 <= seconds <= 86400)
+        with self._agent.store(write=True) as db:
+            call = _row(db, self.ticket)
+            _require(call["binding"] == digest(self._record) and call["model"] == client_live.media_id(media)
+                     and call["state"] in ("unknown", "open", "ended")
+                     and int(time.time()) <= call["expires"] + _GRACE)
+            if seconds is None:
+                # A session already attached to another ticket affects zero rows.
+                _require(db.execute("""UPDATE OR IGNORE agent_live_renderers SET session=?
+                    WHERE ticket=? AND account=? AND (session IS NULL OR session=?)""",
+                    (session, self.ticket, self._anam.authority, session)).rowcount)
+            else:
+                _require(db.execute("""UPDATE agent_live_renderers SET seconds=?
+                    WHERE ticket=? AND account=? AND session=? AND (seconds IS NULL OR seconds=?)""",
+                    (seconds, self.ticket, self._anam.authority, session, seconds)).rowcount)
+
     def settle(self, usage, *, final):
         """The original provider may settle after revocation, without re-arming the grant."""
         with self._agent.store(write=True) as db:
@@ -705,6 +732,8 @@ def _settle(db, actor, call, usage, final):
     if set(usage) == {"refused"}:
         _require(usage["refused"] is True and final and call["seconds"] is None
                  and state in ("ready", "unknown", "refused"))
+        _require(not db.execute("SELECT 1 FROM agent_live_renderers WHERE ticket=? AND session IS NOT NULL",
+                                (ticket,)).fetchone())
         _record(db, actor, call, now, refused=True)
         db.execute("UPDATE agent_live_calls SET state='refused',ended=coalesce(ended,?) WHERE ticket=?",
                    (now, ticket))

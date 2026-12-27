@@ -74,6 +74,7 @@
 !studio/agent_recall.py
 !studio/agent_reflection.py
 !studio/agent_relay.py
+!studio/agent_render.py
 !studio/agent_resource_turn.py
 !studio/agent_resources.py
 !studio/agent_session_controls.py

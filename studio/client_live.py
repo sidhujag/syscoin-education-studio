@@ -97,6 +97,12 @@ def rendered_id(identity):
     return isinstance(identity,str) and bool(re.fullmatch(r"(?:anam|rendered)-[a-f0-9]{64}",identity))
 
 
+def passthrough(media):
+    """Only an explicit, signed Anam profile can select native Live speech."""
+    return (isinstance(media, dict) and provider(media) == "anam"
+            and media.get("speech_model") == MODEL and media.get("voice_id") in VOICES)
+
+
 def profiles(raw):
     """Only immutable rendering options belong in the public identity map."""
     def unique(items):
@@ -110,7 +116,9 @@ def profiles(raw):
         if isinstance(values, dict) and all(
                 name and isinstance(media, dict)
                 and {"avatar_id", "voice_id"} <= media.keys()
-                <= {"avatar_id", "voice_id", "avatar_model", "language_code", "appearance_digest", "appearance_revision", "provider"}
+                <= {"avatar_id", "voice_id", "avatar_model", "language_code", "appearance_digest",
+                    "appearance_revision", "provider", "speech_model"}
+                and ("speech_model" not in media or passthrough(media))
                 and isinstance(provider(media),str) and re.fullmatch(r"[a-z][a-z0-9-]{0,31}",provider(media))
                 and provider(media)!="unavailable"
                 and (("appearance_digest" in media)==("appearance_revision" in media))
@@ -132,7 +140,12 @@ def renderer(media):
     """Only provider rendering fields cross into the Anam SDK."""
     if provider(media)!="anam":
         raise ValueError("This worker has no approved adapter for this renderer.")
-    return {key:value for key,value in media.items() if key not in ("appearance_digest","appearance_revision","provider")}
+    if "speech_model" in media:
+        if not passthrough(media):
+            raise ValueError("Check the approved Live speech model and voice.")
+        face = {key:media[key] for key in ("avatar_id", "avatar_model") if key in media}
+        return dict(face, enable_audio_passthrough=True)
+    return {key:media[key] for key in ("avatar_id", "avatar_model", "voice_id", "language_code") if key in media}
 
 
 def media_id(media):

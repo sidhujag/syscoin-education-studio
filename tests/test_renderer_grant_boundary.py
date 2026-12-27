@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock,Mock,patch
 
 from studio import agent_anam,agent_anam_account,agent_arrival,agent_cloud
 from studio import agent_inference,agent_live,agent_live_sdk,agent_store,client_live,org_arrivals
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_live as fixture
 from tests.anam_local import MEDIA,Session,profile,text_client,until
 
@@ -18,9 +19,7 @@ AVAILABLE=all(find_spec(name) for name in ("anam","av","aiortc","openai","webrtc
 @skipUnless(AVAILABLE,"Install optional call media dependencies")
 class RendererBoundary(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        f=self.f=fixture.Live()
-        f.setUp()
-        self.addCleanup(f.doCleanups)
+        f=self.f=setup_fixture(self,fixture.Live())
         self.agent=f.agent
         agent_anam_account.configure(self.agent,"renderer","test-org",
             value="synthetic-local-renderer-key",media=MEDIA)

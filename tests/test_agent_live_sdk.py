@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from studio import agent_live_sdk as sdk, cloud_live_screen, cloud_voice, org_arrival_mail, org_store as store,agent_camera
 from studio.agent_store import digest
+from tests.borrowed_fixture import setup_fixture
 from tests.test_live_connection import audio_sdp,TURN_RELAY
 
 if not all(find_spec(m) for m in ("agents","openai","httpx2","websockets")):
@@ -616,9 +617,7 @@ class Live(TestCase):
     def test_signed_child_real_operator_receipt_binds_each_cost_to_original_slot(self):
         from tests.test_agent_live import Live as Placements
         from studio import agent_store
-        worker = Placements()
-        self.addCleanup(worker.doCleanups)
-        worker.setUp()
+        worker = setup_fixture(self,Placements())
         child = worker.f.invite(worker.cfg)
         worker.f.place()
         worker.f.sweep(worker.cfg)
@@ -666,9 +665,7 @@ class Live(TestCase):
     def test_reusing_an_internal_grant_cannot_release_the_earlier_unknown(self):
         from tests.test_agent_live import Live as Placements
         from studio import agent_store
-        worker = Placements()
-        self.addCleanup(worker.doCleanups)
-        worker.setUp()
+        worker = setup_fixture(self,Placements())
         self.enterContext(patch.dict(os.environ,ANAM_TURN=json.dumps(TURN_RELAY)))
         start = self.packet()
         self.grant = worker.reserve(ticket=start["turn"]["ticket"],content=agent_store.digest(start))

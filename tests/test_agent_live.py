@@ -12,6 +12,7 @@ from studio import agent_inference as ai, agent_live as live, agent_model_pool a
 from studio import cloud_operator_live as gateway, cloud_voice, org_arrivals, org_voice_access
 from studio.agent import Agent
 from studio.agent_store import digest
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_hiring as fixture, test_agent_operator_accounts as accounts
 
 
@@ -22,9 +23,7 @@ del TERMS["budget_micros"]
 
 class Live(TestCase):
     def setUp(self):
-        self.f = f = fixture.Hiring()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f = f = setup_fixture(self,fixture.Hiring())
         self.agent = f.agent
         self.now = fixture.NOW
         self.enterContext(patch.object(live, "time", SimpleNamespace(time=lambda: self.now)))

@@ -6,6 +6,7 @@ from unittest.mock import patch
 from studio import agent_arrival, agent_arrival_mail as mail, agent_cloud, agent_inference, agent_initiative as initiative
 from studio import agent_shared, org_peer_compute
 from studio.agent import Agent
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_initiative as board, test_agent_mail_context as context, test_agent_worker_mail as worker
 from tests import test_peer_compute as cpu, test_peer_placement as setup
 
@@ -345,9 +346,7 @@ class LiveReceipts(TestCase):
 class LiveRecovery(TestCase):
     def test_explicit_wrong_origin_refused_then_pinned_origin_settles_once(self):
         from tests import test_agent_hiring as hierarchy, test_agent_live as live
-        ticket = live.Live()
-        self.addCleanup(ticket.doCleanups)
-        ticket.setUp()
+        ticket = setup_fixture(self,live.Live())
         call = ticket.open()
         ticket.outside(call.ticket)
         f = ticket.f

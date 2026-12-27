@@ -18,6 +18,7 @@ from studio import agent_arrival,agent_live,agent_live_sdk,agent_messages,agent_
 from studio import org_arrivals,org_arrival_mail,org_store,organization,cloud_voice
 from studio.agent import Agent
 from studio.agent_store import digest
+from tests.borrowed_fixture import drain_fixture_executor,setup_fixture
 from tests.anam_local import local_camera_peer,until
 from tests import test_agent_live as live_fixture
 from tests.test_agent_anam import AVAILABLE
@@ -96,9 +97,7 @@ class ActorAudio(IsolatedAsyncioTestCase):
         from aiortc import AudioStreamTrack,RTCPeerConnection,RTCConfiguration
         import numpy as np
         self.prepare_store()
-        self.live_fixture=live_fixture.Live()
-        self.addCleanup(self.live_fixture.doCleanups)
-        self.live_fixture.setUp()
+        self.live_fixture=setup_fixture(self,live_fixture.Live())
         self.hiring=self.live_fixture.f
         self.enterContext(patch("studio.agent_local.now",side_effect=lambda:self.live_fixture.now))
         self.enterContext(patch.object(agent_inference,"time",NS(time=lambda:self.live_fixture.now,
@@ -134,6 +133,19 @@ class ActorAudio(IsolatedAsyncioTestCase):
         self.requests=asyncio.Queue()
         self.answer=asyncio.Future()
         self.calls=0
+
+    async def asyncTearDown(self):
+        # Canceling an asyncio wrapper does not stop its running executor
+        # thread. Finish media and signed local exchanges before unittest
+        # restores the offline patches and drops the disposable schemas.
+        try:
+            if hasattr(self,"runner"):
+                await self.cancel(self.runner)
+        finally:
+            try:
+                await self.browser.close()
+            finally:
+                await drain_fixture_executor()
 
     def prepare_store(self):
         pass

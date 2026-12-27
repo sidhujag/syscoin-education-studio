@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from studio import client_live,client_turn,cloud_ice,agent_camera
 from studio import agent_arrival as wire, agent_inference, agent_live, agent_live_command as command
 from studio import agent_live_sdk, client_stream, cloud_operator_live as gateway, cloud_ring, cloud_voice, org_store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_hiring as hire, test_agent_model_pool as pool
 from tests.test_client_turn import RAW as TURN_SDP, DATA as TURN_RELAY
 
@@ -67,9 +68,7 @@ class Frames(TestCase):
         from studio import org_arrivals
         from studio.agent_store import digest
         from tests.test_agent_live import Live
-        f=Live()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f=setup_fixture(self,Live())
         entered,release=Event(),Event()
         authorize=command._authorize
         def delayed(*args,**kwargs):
@@ -132,9 +131,7 @@ class Frames(TestCase):
 
 class Connection(TestCase):
     def setUp(self):
-        self.f = f = hire.Hiring()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f = f = setup_fixture(self,hire.Hiring())
         self.clock = hire.NOW
         self.enterContext(patch("time.time",side_effect=lambda:self.clock))
         self.settings = self.settings_for(f.agent)

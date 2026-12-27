@@ -1,0 +1,117 @@
+"""Real unittest regression controls for nested fixture error reporting."""
+import asyncio
+from contextlib import contextmanager
+from threading import Event
+from unittest import IsolatedAsyncioTestCase, TestCase, TestResult
+
+from tests.borrowed_fixture import drain_fixture_executor, setup_fixture
+
+
+class BorrowedFixture(TestCase):
+    def test_cleanup_failure_reports_original_traceback_and_preserves_lifo(self):
+        trace = []
+
+        def fail():
+            trace.append("failure")
+            raise RuntimeError("injected cleanup")
+
+        @contextmanager
+        def resource():
+            trace.append("open")
+            try:
+                yield
+            finally:
+                trace.append("close")
+
+        class Inner(TestCase):
+            def setUp(self):
+                self.addCleanup(trace.append, "inner-old")
+                self.addCleanup(fail)
+                self.enterContext(resource())
+
+        class Middle(TestCase):
+            def setUp(self):
+                self.addCleanup(trace.append, "middle-old")
+                setup_fixture(self, Inner())
+                self.addCleanup(trace.append, "middle-new")
+
+        class Outer(TestCase):
+            def runTest(self):
+                self.addCleanup(trace.append, "outer-old")
+                setup_fixture(self, Middle())
+                self.addCleanup(trace.append, "outer-new")
+
+        result = Outer().run(TestResult())
+        self.assertEqual(result.testsRun, 1)
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("RuntimeError: injected cleanup", result.errors[0][1])
+        self.assertIn("in fail", result.errors[0][1])
+        self.assertEqual(trace, ["open", "outer-new", "middle-new", "close",
+                                 "failure", "inner-old", "middle-old", "outer-old"])
+
+    def test_setup_failure_still_releases_every_acquired_resource(self):
+        trace = []
+
+        class Inner(TestCase):
+            def setUp(self):
+                self.addCleanup(trace.append, "inner")
+                raise RuntimeError("injected setup")
+
+        class Middle(TestCase):
+            def setUp(self):
+                self.addCleanup(trace.append, "middle")
+                setup_fixture(self, Inner())
+
+        class Outer(TestCase):
+            def setUp(self):
+                self.addCleanup(trace.append, "outer")
+                setup_fixture(self, Middle())
+
+            def runTest(self):
+                self.fail("Must not enter body after setup failed")
+
+        result = Outer().run(TestResult())
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("RuntimeError: injected setup", result.errors[0][1])
+        self.assertEqual(result.failures, [])
+        self.assertEqual(trace, ["inner", "middle", "outer"])
+
+    def test_cancelled_executor_work_settles_before_owner_cleanup(self):
+        entered, release, finished = Event(), Event(), Event()
+        trace = []
+
+        class Fixture(TestCase):
+            def setUp(self):
+                def assert_drained():
+                    if not finished.is_set():
+                        raise AssertionError("fixture released before executor settled")
+                    trace.append("cleanup")
+                self.addCleanup(assert_drained)
+
+        class Outer(IsolatedAsyncioTestCase):
+            async def asyncSetUp(self):
+                setup_fixture(self, Fixture())
+
+            async def runTest(self):
+                def background():
+                    entered.set()
+                    if release.wait(2):
+                        trace.append("thread")
+                        finished.set()
+                task = asyncio.create_task(asyncio.to_thread(background))
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                self.assertTrue(task.cancelled())
+                self.assertFalse(finished.is_set())
+                asyncio.get_running_loop().call_later(.01, release.set)
+
+            async def asyncTearDown(self):
+                await drain_fixture_executor()
+
+        try:
+            result = Outer().run(TestResult())
+            self.assertTrue(result.wasSuccessful(), result.errors)
+            self.assertEqual(trace, ["thread", "cleanup"])
+        finally:
+            release.set()

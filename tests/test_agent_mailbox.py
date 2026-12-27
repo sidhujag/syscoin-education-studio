@@ -4,6 +4,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import MagicMock, patch
 
 from studio import agent_mailbox as local, agent_cloud, client_agentmail as org_mail, client_mail, agent_local
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_live as fixture
 
 
@@ -18,9 +19,7 @@ _CLIENT_HTTP=client_mail._request
 
 class Mailbox(TestCase):
     def setUp(self):
-        self.f=fixture.Live()
-        self.f.setUp()
-        self.addCleanup(self.f.doCleanups)
+        self.f=setup_fixture(self,fixture.Live())
         self.agent=self.f.agent
         self.meta=dict(type="bearer",api_key_id=KEY_ID,inbox_id=INBOX,prefix=KEY[:12],
                        permissions={k:True for k in (*local._BASE,"message_send")})

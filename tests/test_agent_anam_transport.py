@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from studio import agent_anam, agent_arrival, agent_live_sdk, agent_store, call_media, agent_anam_account, agent_live
 from studio import client_live, cloud_meet, cloud_meet_stage, cloud_operator_live, cloud_voice, org_appearance, org_arrivals, org_store
+from tests.borrowed_fixture import setup_fixture
 from tests.anam_local import MEDIA, Session, text_client, tool, until
 from tests.test_agent_anam import AVAILABLE
 
@@ -18,9 +19,7 @@ from tests.test_agent_anam import AVAILABLE
 class SignedMedia(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from tests.test_agent_live import Live
-        self.worker = Live()
-        self.addCleanup(self.worker.doCleanups)
-        self.worker.setUp()
+        self.worker = setup_fixture(self,Live())
         member = self.worker.record()["member"]
         # Real calls use the accepted signed appearance. This transport
         # fixture isolates its exact public profile without legacy host maps.

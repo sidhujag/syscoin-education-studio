@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from studio import agent_arrival as wire, agent_call, agent_cloud, agent_hiring, agent_live_command, agent_live_sdk
 from studio import client_live, client_stream, cloud_voice, org_arrivals, org_store, agent_camera
+from tests.borrowed_fixture import setup_fixture
 from tests.test_live_connection import audio_sdp
 from tests.test_client_turn import DATA as TURN_RELAY
 import json, time
@@ -29,9 +30,7 @@ def turn(ticket):
 
 class Calls(TestCase):
     def setUp(self):
-        self.worker = worker = live.Live()
-        self.addCleanup(worker.doCleanups)
-        worker.setUp()
+        self.worker = worker = setup_fixture(self,live.Live())
         self.f = worker.f
         self.deploy = self.enterContext(patch.object(agent_cloud, "deployment",
             side_effect=lambda:nullcontext(self.f.fleet)))

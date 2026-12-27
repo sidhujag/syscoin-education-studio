@@ -5,13 +5,13 @@ from unittest import TestCase
 from studio import cloud_learning, org_requests
 from studio import org_store as store
 from tests.test_org_requests import PowerLoss
-from tests.test_peer_services import SignedServices
+from tests import test_peer_services
 FINGERPRINT=sha256(b"synthetic-service-record-19").hexdigest()
 
 
 class Receipts(TestCase):
     def setUp(self):
-        self.f=f=SignedServices()
+        self.f=f=test_peer_services.SignedServices()
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.number=0

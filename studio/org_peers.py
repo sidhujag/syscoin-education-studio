@@ -139,15 +139,20 @@ class Board:
         # Reference search needs only active public versions, their original
         # parents and all evidence, including negative or withdrawn checks.
         params = dict(goal=scope.goal)
-        branch = ""
+        branch, prefix, source = "", "", "org_peer_entries"
         if opportunities is not None:
             params["roots"] = list(opportunities)
-            branch = """AND e.id IN (
+            if not scope.db.execute("SELECT to_regclass('org_peer_references') IS NOT NULL").fetchone()[0]:
+                # With no target index, read the current goal once rather
+                # than scanning the same archive for each branch level.
+                prefix = "WITH goal_entries AS MATERIALIZED (SELECT * FROM org_peer_entries WHERE goal=%(goal)s) "
+                source = "goal_entries"
+            branch = f"""AND e.id IN (
                 WITH roots(id) AS (SELECT unnest(%(roots)s::bigint[])), outputs(id) AS (
-                    SELECT id FROM org_peer_entries WHERE goal=%(goal)s AND kind='contribution'
+                    SELECT id FROM {source} WHERE goal=%(goal)s AND kind='contribution'
                     AND target IN (SELECT id FROM roots))
                 SELECT id FROM roots UNION ALL SELECT id FROM outputs UNION ALL
-                SELECT id FROM org_peer_entries WHERE goal=%(goal)s AND kind='evidence'
+                SELECT id FROM {source} WHERE goal=%(goal)s AND kind='evidence'
                 AND target IN (SELECT id FROM outputs))"""
         elif references:
             restrict = ""
@@ -170,8 +175,8 @@ class Board:
         hidden = []
         # Only opportunities can be reserved. A null key avoids a claim
         # index lookup for every contribution and evidence row in a branch.
-        for row in scope.db.execute(f"""SELECT e.*, c.actor claimant,c."grant" claim_grant,c.lease,c.until
-                FROM org_peer_entries e LEFT JOIN org_peer_claims c ON c.entry=CASE WHEN e.kind='opportunity' THEN e.id END
+        for row in scope.db.execute(f"""{prefix}SELECT e.*, c.actor claimant,c."grant" claim_grant,c.lease,c.until
+                FROM {source} e LEFT JOIN org_peer_claims c ON c.entry=CASE WHEN e.kind='opportunity' THEN e.id END
                 WHERE e.goal=%(goal)s {branch} ORDER BY e.id""", params):
             item, author = row["id"], row["actor"]
             circle = json.loads(row["circle"])

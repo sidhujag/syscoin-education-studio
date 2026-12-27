@@ -6,6 +6,7 @@ from functools import partial
 from importlib.util import find_spec
 import json
 import os
+import threading
 from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import patch
@@ -249,6 +250,34 @@ class SignedPassthrough(IsolatedAsyncioTestCase):
 
     async def test_signed_private_audio_and_local_context(self):
         await self.call(meet=False)
+
+    async def test_context_page_cannot_overtake_committed_camera_change(self):
+        # Try to allocate the signed context page after the accepted display
+        # change but before its receipt is returned, without retrying either.
+        committed, page = threading.Event(), threading.Event()
+        request, exchange = agent_arrival._request, agent_arrival._exchange
+        calls = []
+
+        def allocate(agent, action, data, *args, **kwargs):
+            if action == "events":
+                committed.wait(.4)
+            packet = request(agent, action, data, *args, **kwargs)
+            if action == "events":
+                page.set()
+            return packet
+
+        def complete(packet, transport):
+            reply = exchange(packet, transport)
+            if "tool" in packet["data"]:
+                calls.append(packet["data"]["tool"]["call_id"])
+                committed.set()
+                page.wait(.4)
+            return reply
+
+        with patch.object(agent_arrival, "_request", allocate), patch.object(agent_arrival, "_exchange", complete):
+            await self.call(meet=False)
+        self.assertTrue(page.is_set())
+        self.assertEqual(calls, ["camera-1", "camera-2"])
 
     async def test_signed_meet_without_owner_background(self):
         await self.call(meet=True)

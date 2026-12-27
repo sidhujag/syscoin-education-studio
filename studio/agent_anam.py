@@ -31,6 +31,15 @@ _DIRECTION = (" You may shape your expression as you speak. Sparingly put one of
               "Voice support varies. Use cues only in speech, never in tool calls or quoted material.")
 
 
+def spoken_parts(value, *, partial):
+    """Return spoken output and at most one unfinished direction prefix."""
+    value = _CUE.sub("", value)
+    if partial and (at := value.rfind("[")) >= 0 and any(
+            f"[{cue}]".startswith(value[at:]) for cue in _CUES):
+        return value[:at], value[at:]
+    return value, ""
+
+
 def director_notes(config):
     import anam
     from dataclasses import dataclass
@@ -273,11 +282,7 @@ class Conversation:
 
     def _spoken_text(self,value,*,partial=False):
         if self.directed:
-            value=_CUE.sub("",value)
-            # Do not count a split renderer direction cue as spoken words.
-            if partial and (at:=value.rfind("["))>=0 and any(
-                    ("["+cue+"]").startswith(value[at:]) for cue in _CUES):
-                value=value[:at]
+            value,_=spoken_parts(value,partial=partial)
         return value.strip()
 
     async def _output_chunk(self,event):
@@ -365,9 +370,7 @@ class Conversation:
                     if any(u.id != self.stream.correlation_id for u in msg.utterances):
                         return
                 else:
-                    draft = "".join(self.spoken)
-                    if self.directed:
-                        draft = _CUE.sub("", draft)
+                    draft = self._spoken_text("".join(self.spoken))
                     if value.split() != draft.split():
                         return
             start,end=self.said or (0,0)

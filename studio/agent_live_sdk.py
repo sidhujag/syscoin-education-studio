@@ -255,6 +255,9 @@ class _Relay:
         self._native_call=None
         self.context_seen={}
         self._context_read=None
+        # Context catch-up and tool requests advance the same signed sequence.
+        # Keep these ordered without locking media or permission watchdogs.
+        self._operations=asyncio.Lock()
         self.renderer_context=None
         self.recall_sources=set()
         self.recalled=False
@@ -262,6 +265,7 @@ class _Relay:
         self.closed = False
         self.authority_lost = False
         self.caption_writer=False
+        self._cue_tail=""
         self.captions=(asyncio.Queue(maxsize=64) if hasattr(grant,"remember_captions") and (
                        worker is not None or grant.context=="meet" or grant.context=="private"
                        and getattr(grant,"anam_account",None)) else None)
@@ -273,6 +277,13 @@ class _Relay:
         if (self.draining and not (renderer and self.caption_writer) or self.authority_lost
                 or not await asyncio.to_thread(self.grant.current)):
             return
+        if (data["type"]==client_live.OUTPUT_DRAFT and self.playback
+                and getattr(self.playback.renderer,"directed",False)):
+            from .agent_anam import spoken_parts
+            words,self._cue_tail=spoken_parts(self._cue_tail+data["delta"],partial=True)
+            if not words.strip():
+                return
+            data=dict(data,delta=words)
         # Bound only the in-flight buffer; never evict an already received
         # caption merely because the encrypted local writer is slower.
         await self.captions.put((observed,data.copy()))
@@ -468,7 +479,10 @@ class _Relay:
                                   dict(type="input_image",image_url="data:image/jpeg;base64,"+picture,detail="high")]
                                   if picture else "No current shared view."}
                         else:
-                            result=await asyncio.to_thread(self.grant.live_tool,item["name"],call,item["arguments"])
+                            async with self._operations:
+                                if self.draining:
+                                    continue
+                                result=await asyncio.to_thread(self.grant.live_tool,item["name"],call,item["arguments"])
                         _require(await asyncio.to_thread(self.grant.current))
                         self.pending.pop(call,None)
                         if isinstance(result.get("result"),dict) and result["result"].get("leaving") is True:
@@ -809,6 +823,12 @@ class _Relay:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(wake.wait(),1)
 
+    async def _read_context(self,seen):
+        async with self._operations:
+            if self.draining:
+                return ""
+            return await asyncio.to_thread(self.grant.live_context,"",seen)
+
     async def refresh_context(self):
         if self.draining or not hasattr(self.grant,"live_context"):
             return
@@ -819,8 +839,7 @@ class _Relay:
         reused=self._context_read is not None
         if not reused:
             seen={} if renderer else dict(self.context_seen)
-            self._context_read=(asyncio.create_task(asyncio.to_thread(
-                self.grant.live_context,"",seen)),seen)
+            self._context_read=(asyncio.create_task(self._read_context(seen)),seen)
         task,seen=self._context_read
         try:
             context=await asyncio.shield(task)

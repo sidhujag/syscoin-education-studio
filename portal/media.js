@@ -1,4 +1,4 @@
-import { $, node, showProgress, elementPlacement, focusChatReader } from "./ui.js";
+import { $, node, pathIcon, showProgress, elementPlacement, focusChatReader, watchFocusedReader } from "./ui.js";
 
 const chunk=256*1024, maxBytes=24*1024*1024;
 const formats=new Set(["image/jpeg","image/png","image/webp","image/gif","video/mp4","video/webm","video/quicktime",
@@ -339,10 +339,15 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     const image=node("img"),label=node("span","",audio?"▶ Audio":video?(readOnly?"▶":"▶ Play"):open);
     image.alt=video?"Video preview":"Image preview";
     button.type="button";if(audio)button.classList.add("audio-file");else button.append(image);button.append(label);
-    const remove=node("button","delete-file","×");
+    const remove=node("button","delete-file");
     remove.type="button";remove.title=remove.ariaLabel="Remove attachment";
     frame.append(button);
-    if(!readOnly)frame.append(remove);
+    if(!readOnly){
+      const bin=pathIcon("M3 6h18M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7");
+      Object.assign(bin.style,{display:"block",margin:"auto",width:"20px",height:"20px",fill:"none",
+        stroke:"currentColor",strokeWidth:"1.75",strokeLinecap:"round",strokeLinejoin:"round"});
+      remove.append(bin);frame.append(remove);
+    }
     let released=false,opening;
     const valid=()=>!released&&gen===generation&&frame.isConnected;
     const local=new Set();
@@ -419,6 +424,11 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
       // original read, but never let a repeated activation start another.
       const guard=opening=new AbortController(),prior=document.activeElement;
       pending.add(guard);guard.signal.addEventListener("abort",()=>pending.delete(guard),{once:true});
+      // A late thumbnail can grow below the log edge in the very frame
+      // that the original arrives, before the resize observer runs.
+      const launch=video&&root&&prior===button&&!image.naturalWidth&&elementPlacement(button);
+      const reader=launch?.full?watchFocusedReader(button,{port:root}):null;
+      if(reader)guard.signal.addEventListener("abort",reader.close,{once:true});
       let owned=true,settleScroll=()=>{};
       const abandon=()=>{owned=false;};
       const options={capture:true,passive:true,signal:guard.signal};
@@ -481,14 +491,22 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
           },{once:true});
           player.controls=true;player.playsInline=true;player.src=url;
           player.ariaLabel=audio?"Audio recording":"Video recording";
-          // A native player can be taller than the pending thumbnail.
-          // Only reveal the handoff if its launcher was still in view.
-          const focused=document.activeElement===button;
-          const reveal=focused&&elementPlacement(button)?.full;
+          const focused=document.activeElement===button,placed=focused&&elementPlacement(button);
+          const reveal=placed&&(placed.full||placed.visible&&reader?.reveal()&&placed.rect.height>launch.rect.height);
           button.replaceWith(player);
           if(focused)player.focus({preventScroll:!reveal});
           player.play().catch(()=>{});
         }else{
+          // A complete response can still contain an unreadable image.
+          // Check it before taking focus. Only an explicit retry reads again.
+          const photo=node("img");
+          photo.src=url;
+          try{await photo.decode();}
+          catch{
+            if(valid()){original=null;revoke(url);failed();}
+            return;
+          }
+          if(!valid())return;
           // The original is cached for another explicit Open if the reader
           // chose a different focus while it was loading.
           settleScroll();

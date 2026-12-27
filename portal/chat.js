@@ -1060,16 +1060,38 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(id)$("profile-toggle").setAttribute("aria-describedby","chat-member-key");
     else $("profile-toggle").removeAttribute("aria-describedby");
   }
+  // Keep a complete identity when the compact heading runs out of room.
+  function fitProfile(){
+    const heading=$("person"),detail=$("profile-name");
+    const name=active?.dm&&heading.scrollWidth>heading.clientWidth?active.title:"";
+    if(detail.textContent!==name)detail.textContent=name;
+    if(active?.group){
+      const title=$("profile-channel");
+      title.classList.toggle("in-heading",heading.textContent===title.textContent&&
+        heading.scrollWidth<=heading.clientWidth&&!!elementPlacement(heading)?.full);
+    }
+    const status=$("sector"),activity=$("description").querySelector(".profile-activity");
+    if(!activity)return;
+    const repeated=!!active?.dm&&activity.textContent===" · "+status.textContent&&
+      status.scrollWidth<=status.clientWidth&&!!elementPlacement(status)?.full;
+    if(activity.hidden!==repeated)activity.hidden=repeated;
+  }
+  const profileSize=new ResizeObserver(fitProfile);
+  for(const el of [$("person"),$("sector"),$("person-more")])profileSize.observe(el);
   function channelIdentity(title,identity){
     if(!active?.group)return;
+    // The compact heading can ellipsize. Keep the full confirmed title
+    // with the recipients, including while the owner has a draft.
+    if($("profile-channel").textContent!==title)text("profile-channel",title);
     // A known collision belongs to this exact opened title, not a later
     // rename or conversation. Paging the directory does not erase that fact.
     if(active.title!==title){active.title=title;active.identity="";}
     if(identity)active.identity=identity;
     identifyContact(active.identity||"");
+    fitProfile();
   }
   function begin({title,sub,group=false,person=false,owner=true,independent=false,channel=false,identity=""}){
-    active={title,group,owner,independent,channel,identity};
+    active={title,group,owner,independent,channel,identity,dm:owner&&person&&!group};
     media.setMode(channel?"channel":"none");
     $("attach").hidden=!media.available();
     text("person",title);text("sector",sub);$("sector").removeAttribute("title");
@@ -1097,6 +1119,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     viewer.reset();media.reset();
     $("quote").hidden=true;$("quote").replaceChildren();
     $("person-more").hidden=true;$("manage-group").hidden=true;
+    text("profile-channel","");text("profile-name","");
     measured=restoreScroll=tabEntry=null;
     input.value="";input.placeholder="Message…";mentions.clear();input.style.removeProperty("height");
     $("draft-size").hidden=true;
@@ -1566,6 +1589,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     identifyContact(active.group?active.identity||"":detail?memberIdentity(p,detail)||p.id:"");
     $("sector").classList.toggle("independent",!!p?.independent);
     $("sector").classList.toggle("live",!!phase);
+    fitProfile();
     if(top&&pane.scrollTop!==top)pane.scrollTop=top;
     if(row&&tray.scrollTop!==row)tray.scrollTop=row;
   }

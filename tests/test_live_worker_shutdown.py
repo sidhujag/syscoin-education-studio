@@ -182,6 +182,102 @@ class Shutdown(IsolatedAsyncioTestCase):
         self.assertEqual(delivered,["session.usage.updated","session.closed"])
         self.assertEqual(self.writes,[{"type":"session.close"}])
 
+    async def test_close_reads_the_final_before_joining_a_dispatched_worker_tool(self):
+        await self.close_during_operation(Event(type="response.event",event=dict(type="response.output_item.done",
+            item=dict(type="function_call",name="studio_status",call_id="progress",arguments="{}"))),
+            ("studio_status","progress"))
+
+    async def test_close_while_recording_a_rate_limit_keeps_the_final(self):
+        await self.close_during_operation(Event(type="error",error=Event(code="rate_limit_exceeded")),
+                                          ("cooldown",60))
+
+    async def close_during_operation(self,operation,expected):
+        self.final_ready.clear()
+        entered=asyncio.Event()
+        confirmed=asyncio.Event()
+        release=threading.Event()
+        loop=asyncio.get_running_loop()
+        tools=[]; receipts=[]; notices=[]
+        def tool(name,call,args):
+            tools.append((name,call))
+            loop.call_soon_threadsafe(entered.set)
+            if not release.wait(5):
+                raise TimeoutError("Test did not release the operation")
+            tools.append("finished")
+            return {"result":{"state":"ok"}}
+        class Socket:
+            async def __aiter__(inner):
+                self.reads.append(asyncio.current_task())
+                yield operation
+                await self.final_ready.wait()
+                yield terminal(7)
+            async def send(inner,event): await self.send(event)
+        async def receive():
+            await entered.wait()
+            return {"type":"session.close"}
+        async def notify(event):
+            notices.append(event)
+            if event["type"]=="session.closed":
+                confirmed.set()
+        self.grant.live_tool=tool
+        self.grant.cooldown=lambda seconds:tool("cooldown",seconds,None)
+        self.grant.settle=lambda usage,final:receipts.append((usage,final))
+        relay=agent_live_sdk._Relay(self.grant,Socket(),notify,{"studio_status"},"s1",worker=object())
+        pump=asyncio.create_task(relay.pump(receive))
+        try:
+            try:
+                await asyncio.wait_for(confirmed.wait(),3)
+                self.assertEqual(receipts,[({"seconds":7},True)])
+                self.assertEqual(tools,[expected])
+                self.assertFalse(pump.done())
+            finally:
+                release.set()
+                await asyncio.wait_for(pump,3)
+            self.assertEqual(tools,[expected,"finished"])
+        finally:
+            await relay.finish_observer()
+        self.assertEqual(len(self.reads),1)
+        self.assertEqual(self.writes,[{"type":"session.close"}])
+        self.assertEqual(notices,[{"type":"session.closed","reason":"remote_hangup","usage":{"seconds":7}}])
+        self.assertEqual(self.ends,[("s1",True)])
+
+    async def test_private_audio_backpressure_releases_the_reader_on_close(self):
+        self.final_ready.clear()
+        playing=asyncio.Event()
+        stopped=asyncio.Event()
+        receipts=[]; notices=[]
+        async def output(pcm,*,start_ms):
+            self.assertEqual((pcm,start_ms),(bytes(2),40))
+            playing.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+        class Socket:
+            async def __aiter__(inner):
+                self.reads.append(asyncio.current_task())
+                yield Event(type="session.usage.updated",usage=Event(seconds=3))
+                yield Event(type="session.output_audio.delta",delta="AAA=",start_ms=40)
+                await self.final_ready.wait()
+                self.assertTrue(stopped.is_set())
+                yield terminal(8)
+            async def send(inner,event): await self.send(event)
+        async def receive():
+            await playing.wait()
+            return {"type":"session.close"}
+        async def notify(event): notices.append(event["type"])
+        self.grant.settle=lambda usage,final:receipts.append((usage,final))
+        relay=agent_live_sdk._Relay(self.grant,Socket(),notify,set(),"s1",worker=Event(output_pcm=output))
+        try:
+            await asyncio.wait_for(relay.pump(receive),3)
+        finally:
+            await relay.finish_observer()
+        self.assertEqual(len(self.reads),1)
+        self.assertEqual(receipts,[({"seconds":3},False),({"seconds":8},True)])
+        self.assertEqual(notices,["session.usage.updated","session.closed"])
+        self.assertEqual(self.writes,[{"type":"session.close"}])
+        self.assertEqual(self.ends,[("s1",True)])
+
     async def test_open_grant_watcher_hands_off_to_ended_grant_before_commit(self):
         for allowed in (True,False):
             with self.subTest(allowed=allowed):
@@ -204,6 +300,55 @@ class Shutdown(IsolatedAsyncioTestCase):
                     await relay.finish_observer()
                 self.assertEqual(checks,[True])
                 self.assertEqual(self.ends[-1],("s1",allowed))
+
+    async def test_withdrawal_during_local_close_survives_a_later_successful_grant_check(self):
+        for renderer in (False,True):
+            with self.subTest(renderer=renderer):
+                self.final_ready.clear()
+                release=threading.Event()
+                withdrawn=asyncio.Event()
+                loop=asyncio.get_running_loop()
+                saved=[]; receipts=[]
+                def current():
+                    loop.call_soon_threadsafe(withdrawn.set)
+                    if not release.wait(3):
+                        raise TimeoutError("Watchdog did not finish")
+                    return True
+                def output(n):
+                    return Event(type=agent_call_memory.OUTPUT_PROVIDER,event_id=f"out-{n}",
+                                 start_ms=n,end_ms=n+1,delta="speech")
+                class Socket:
+                    async def __aiter__(inner):
+                        await self.final_ready.wait()
+                        if renderer:
+                            yield output(1)
+                            yield terminal(8,local_output=output(2))
+                        else:
+                            withdrawn.set()
+                            await relay._authority
+                            yield terminal(8)
+                    async def send(inner,event): await self.send(event)
+                async def notify(event): pass
+                async def receive(): return {"type":"session.close"}
+                self.grant.media={"renderer":"local"} if renderer else None
+                self.grant.current=current
+                self.grant.remember_captions=lambda sid,rows,**kw:saved.extend(rows)
+                self.grant.settle=lambda usage,final:receipts.append((usage,final))
+                relay=agent_live_sdk._Relay(self.grant,Socket(),notify,set(),"s1",worker=object())
+                relay.authorized=withdrawn.wait
+                task=asyncio.create_task(relay.pump(receive))
+                try:
+                    await asyncio.wait_for(withdrawn.wait(),2)
+                    await asyncio.wait_for(asyncio.shield(relay._authority),2)
+                finally:
+                    release.set()
+                    try:
+                        await asyncio.wait_for(task,4)
+                    finally:
+                        await relay.finish_observer()
+                self.assertEqual(receipts,[({"seconds":8},True)])
+                self.assertEqual(saved,[])
+                self.assertEqual(self.ends[-1],("s1",False))
 
     async def test_full_caption_queue_does_not_block_final_usage(self):
         def caption(n):
@@ -241,3 +386,87 @@ class Shutdown(IsolatedAsyncioTestCase):
             await relay.finish_observer()
         self.assertEqual(calls,[({"seconds":8},True)])
         self.assertEqual(saved,[f"spoken-{n}" for n in range(66)])
+
+    async def test_close_preserves_an_admitted_caption_waiting_for_space(self):
+        writing=asyncio.Event()
+        waiting=asyncio.Event()
+        release=threading.Event()
+        loop=asyncio.get_running_loop()
+        saved=[]; receipts=[]
+        class Queue(asyncio.Queue):
+            async def put(inner,item):
+                if inner.full():
+                    waiting.set()
+                await super().put(item)
+        def remember(sid,batch,**kwargs):
+            loop.call_soon_threadsafe(writing.set)
+            if not release.wait(4):
+                raise TimeoutError("Missing terminal")
+            saved.extend(row["event_id"] for row in batch)
+        def settle(usage,final):
+            receipts.append((usage,final))
+            release.set()
+        def caption(n,kind="session.input_transcript.delta"):
+            return Event(type=kind,event_id=f"text-{n}",start_ms=n,end_ms=n+1,delta="speech")
+        class Socket:
+            async def __aiter__(inner):
+                yield caption(0)
+                await writing.wait()
+                yield caption(1)
+                yield caption(2)
+                yield terminal(7,local_output=caption(3,agent_call_memory.OUTPUT_PROVIDER))
+            async def send(inner,event): await self.send(event)
+        async def receive():
+            await waiting.wait()
+            return {"type":"session.close"}
+        async def notify(event): pass
+        self.grant.media={"renderer":"local"}
+        self.grant.remember_captions=remember
+        self.grant.settle=settle
+        relay=agent_live_sdk._Relay(self.grant,Socket(),notify,set(),"s1",worker=object())
+        relay.captions=Queue(maxsize=1)
+        try:
+            await asyncio.wait_for(relay.pump(receive),5)
+        finally:
+            release.set()
+            await relay.finish_observer()
+        self.assertEqual(receipts,[({"seconds":7},True)])
+        self.assertEqual(saved,[f"text-{n}" for n in range(4)])
+
+    async def test_local_stop_during_a_native_continuation_keeps_response_and_session_usage(self):
+        sending=asyncio.Event()
+        interrupted=asyncio.Event()
+        loop=asyncio.get_running_loop()
+        receipts=[]
+        class Socket:
+            async def __aiter__(inner):
+                yield Event(type="response.event",event=dict(type="response.output_item.done",
+                    item=dict(type="function_call",name="studio_native",call_id="read",arguments='{"choice":"catalog"}')))
+                await sending.wait()
+                yield Event(type="response.event",event=dict(type="response.incomplete",
+                    response=dict(id="answer",usage=dict(input_tokens=3,output_tokens=2))))
+                yield terminal(8)
+            async def send(inner,event):
+                self.writes.append(event["type"])
+                if event["type"]=="response.create":
+                    sending.set()
+                    await asyncio.Future()
+        def settle(usage,final):
+            receipts.append((usage,final))
+            if not final:
+                loop.call_soon_threadsafe(interrupted.set)
+        async def receive():
+            await interrupted.wait()
+            return {"type":"session.close"}
+        async def notify(event): pass
+        self.grant.settle=settle
+        native=Event(choose=lambda *args:dict(state="read"),current_results=lambda calls:calls,close=lambda:None)
+        relay=agent_live_sdk._Relay(self.grant,Socket(),notify,{"studio_native"},"s1",worker=object(),native=native)
+        try:
+            await asyncio.wait_for(relay.pump(receive),4)
+        finally:
+            await relay.finish_observer()
+        self.assertEqual(self.writes,["response.item.create","response.create","session.close"])
+        self.assertEqual(receipts,[({"responses":[dict(id="answer",inputs=3,outputs=2,cached=None)]},False),
+                                   ({"seconds":8},True)])
+        self.assertEqual(self.ends,[("s1",True)])

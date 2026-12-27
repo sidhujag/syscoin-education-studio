@@ -1,11 +1,17 @@
 """Exercise the installed voice SDK with a real loopback socket and a synthetic grant."""
 import asyncio
+from contextlib import closing, contextmanager
 import json
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
 from threading import Event
+import time
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, SkipTest
 
-from studio.agent_live_sdk import _Relay
+from studio import agent_live, client_live
+from studio.agent_live_sdk import _native_started, _PCM, _Relay
 
 try:
     from openai.resources.live.live import AsyncLiveConnection
@@ -97,3 +103,99 @@ class BufferedTerminal(IsolatedAsyncioTestCase):
 
     async def test_missing_receipt(self):
         await self.exchange(None, RuntimeError)
+
+
+class MeteredReceipts(IsolatedAsyncioTestCase):
+    """Read the committed local row through a fresh connection after SDK teardown."""
+
+    session = dict(id="123", model=client_live.MODEL, expires_at=2_000_000_000, status="active")
+    terminal = dict(type="session.closed", event_id="end", reason="close_requested", session=session)
+
+    async def exchange(self, private, *events, invalid=False):
+        path = Path(self.enterContext(TemporaryDirectory())) / "calls.sqlite"
+
+        @contextmanager
+        def store(*, write=False):
+            with closing(sqlite3.connect(path)) as db, db:
+                db.row_factory = sqlite3.Row
+                yield db
+
+        # Seed only the already admitted call. Grant.settle still checks its binding.
+        actor = SimpleNamespace(actor="fixture", store=store)
+        record = dict(ticket="ticket", channel="Studio call" if private else "Meet")
+        context = "private" if private else "meet"
+        grant = agent_live.Grant("synthetic-loopback", "local", "", context, "ticket", actor, actor, None, record)
+        with store(write=True) as db:
+            agent_live._install(db)
+            db.execute("""INSERT INTO agent_live_calls(ticket,channel,binding,expires,state,session)
+                          VALUES('ticket',?,?,?,'open',?)""",
+                       (record["channel"], agent_live.digest(record), int(time.time()) + 300,
+                        agent_live.digest(self.session["id"])))
+
+        async def remote(ws):
+            await ws.send(json.dumps(dict(type="session.started", event_id="start", session=self.session)))
+            for event in events:
+                await ws.send(event if isinstance(event, str) else json.dumps(event))
+
+        observers, sent = [], []
+
+        async def notify(event):
+            sent.append(event)
+
+        admission = SimpleNamespace(context=context, api_key=grant.api_key, current=lambda: True,
+                                    settle=grant.settle, observer_current=lambda **kw: True,
+                                    end_observer=lambda sid, closed: observers.append((sid, closed)))
+        async with serve(remote, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with connect(f"ws://127.0.0.1:{port}", proxy=None) as ws:
+                live = AsyncLiveConnection(ws, max_retries=2, initial_delay=.25, max_delay=1)
+                sid = await _native_started(grant, await live.recv())
+                relay = _Relay(admission, _PCM(live) if private else live, notify, set(), sid,
+                               worker=object() if private else None)
+                try:
+                    async with asyncio.timeout(5):
+                        if invalid:
+                            with self.assertRaises(ValueError):
+                                await relay.pump(asyncio.Queue().get)
+                        else:
+                            await relay.pump(asyncio.Queue().get)
+                finally:
+                    await relay.finish_observer()
+        with store() as db:
+            row = tuple(db.execute("SELECT state,seconds,final FROM agent_live_calls").fetchone())
+        return row, observers, sent
+
+    async def test_preserve_numeric_type_and_exact_identity_in_both_native_routes(self):
+        for private in (False, True):
+            for value in (0, 1.0, 86400):
+                with self.subTest(private=private, seconds=value):
+                    event = dict(self.terminal, usage={"seconds": value, "active_seconds": int(value)})
+                    row, observers, sent = await self.exchange(private, event)
+                    self.assertEqual(row, ("ended", value, 1))
+                    self.assertEqual(observers, [("123", True)])
+                    self.assertEqual(sent, [dict(type="session.closed", reason="close_requested",
+                                                 usage={"seconds": value})])
+            matched = dict(self.terminal, usage={"seconds": 12})
+            missing = {key: value for key, value in matched.items() if key != "session"}
+            fractional = json.dumps(matched).replace('"seconds": 12', '"seconds": 12.0000000000000001')
+            bad = [missing, dict(matched, session=None), dict(matched, session={"id": 123}),
+                   dict(matched, usage=None), dict(matched, usage={}), fractional]
+            bad.extend(dict(matched, usage={"seconds": value}) for value in (True, False, "12", None))
+            for event in bad:
+                with self.subTest(private=private, event=event):
+                    result = await self.exchange(private, event, invalid=True)
+                    self.assertEqual(result, (("open", None, 0), [("123", False)], []))
+
+    async def test_missing_meter_only_records_closure(self):
+        interim = dict(type="session.usage.updated", event_id="u", usage={"seconds": 4})
+        row, observers, sent = await self.exchange(False, interim, self.terminal)
+        self.assertEqual(row, ("ended", 4, 0))
+        self.assertEqual(observers, [("123", False)])
+        self.assertEqual(sent[-1], dict(type="session.closed", reason="close_requested"))
+
+    async def test_invalid_interim_does_not_hide_the_buffered_terminal(self):
+        interim = dict(type="session.usage.updated", event_id="u", usage={"seconds": "9"})
+        final = dict(self.terminal, session={"id": "123"}, usage={"seconds": 7})
+        row, _, sent = await self.exchange(True, interim, final, invalid=True)
+        self.assertEqual(row, ("ended", 7, 1))
+        self.assertEqual(sent, [])

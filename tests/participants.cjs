@@ -94,6 +94,7 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false}={}){
         if(f.wait&&(!f.waitForThread||root)){
           f.wait=false;await new Promise(resolve=>{f.release=resolve;});
         }
+        if(!root&&f.channelError)throw Object.assign(Error("Channel read failed"),{status:f.channelError});
         return data;
       }
       if(op==="channel-preview"){
@@ -2972,6 +2973,79 @@ test("Participant navigation · a disappearing header action leaves a safe headi
   await p.keyboard.press("Enter");
   assert.ok(await title.evaluate(el=>el===document.activeElement));
   assert.ok(await p.locator(".ph-side").isHidden());await noParticipantWrites(p);
+});
+
+for(const [width,height,mode] of [
+  [320,180,"immediate"],[320,180,"held"],[390,640,"tap"],[1180,610,"held"],
+  [320,180,"move"],[1180,680,"move"],[320,240,"scroll"],[320,180,"move and scroll"],
+  [320,180,"retry"],[320,240,"refused"],[320,180,"lost access"],[320,180,"move then lose access"],
+  [1180,610,"move then lose access"]
+])test("Participant navigation · Back during a membership check, "+mode+" at "+width,async t=>{
+  const p=await mount(t,width,"UTC",{height}),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  const draft=main.locator("textarea"),title=main.locator("#ph-current"),feed=main.locator(".ph-feed");
+  const held=mode!=="immediate",move=mode.startsWith("move"),lost=mode.includes("access");
+  const active=el=>el===document.activeElement;
+  const visibleFocus=async el=>{
+    const {elementPlacement}=await import("/ui.js");
+    return el===document.activeElement&&elementPlacement(el)?.full;
+  };
+  await draft.fill("Travel date?");
+  await main.locator('[data-message="40"] .ph-reply').press("Enter");
+  await side.locator("textarea").waitFor();
+  await p.evaluate(async held=>{
+    const f=fixture;
+    f.calls.length=0;f.people.push(f.joined);f.info.channels[0].revision++;
+    // Both panes read together on desktop. A hidden channel waits for Back.
+    if(held&&innerWidth>750){f.wait=true;f.pending=home.refresh();}
+    else{await home.refresh();f.wait=held;}
+  },held);
+  if(width>750)await p.waitForFunction(()=>fixture.release);
+  await checkNavigationFocus(button(side,"Back"));
+  if(mode==="held"&&width===320)await p.evaluate(()=>scrollTo(0,61));
+  if(mode==="tap")await button(side,"Back").tap();
+  else await p.keyboard.press("Enter");
+  let top;
+  if(held){
+    await p.waitForFunction(()=>fixture.release);
+    assert.ok(await title.evaluate(visibleFocus));
+    assert.ok(await draft.isHidden());assert.equal(await main.locator(".ph-people").count(),0);
+    if(move){await nextAction(p);assert.ok(await feed.evaluate(active));}
+    if(mode.includes("scroll"))top=await p.evaluate(()=>{scrollTo(0,73);return scrollY;});
+    if(lost)await p.evaluate(async()=>{fixture.info.channels.shift();await home.refresh();});
+    await p.evaluate(async mode=>{
+      fixture.channelError=mode==="retry"?503:mode==="refused"?403:null;
+      fixture.release();await fixture.pending;
+    },mode);
+  }
+  if(mode==="retry"||mode==="refused"){
+    const retry=button(main,"Try again");
+    if(mode==="retry")await retry.waitFor();
+    else await main.getByText("This conversation is no longer available.").waitFor();
+    assert.ok(await title.evaluate(visibleFocus));assert.ok(await draft.isHidden());
+    assert.equal(await main.locator("[data-message],.ph-people").count(),0);
+    await p.evaluate(()=>fixture.channelError=null);
+    if(mode==="retry"){
+      await nextAction(p);assert.ok(await retry.evaluate(active));await p.keyboard.press("Enter");
+    }else await p.evaluate(()=>home.refresh());
+  }
+  await main.locator(".ph-people").waitFor();await p.evaluate(()=>home.refresh());
+  assert.equal(await title.textContent(),lost?"# Design":"# Release planning");
+  assert.equal(await draft.inputValue(),lost?"":"Travel date?");
+  assert.equal(await button(main,"Use current audience").isVisible(),!lost);
+  if(!lost)assert.ok(await button(main,"Send message").isDisabled());
+  const current=move&&!lost||mode==="retry"?feed:title;
+  if(top!==undefined){
+    assert.ok(top>0);assert.equal(await p.evaluate(()=>scrollY),top);assert.ok(await current.evaluate(active));
+  }else{
+    assert.ok(await current.evaluate(visibleFocus));
+    if(current===title){
+      await p.keyboard.press("Enter");assert.ok(await title.evaluate(active));
+      await nextAction(p);await checkNavigationFocus(main.locator(".ph-people"));
+    }
+  }
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read"&&c.query==="&member=group:1").length),
+    mode==="retry"||mode==="refused"?2:1);
+  await noParticipantWrites(p);
 });
 
 for(const mode of ["immediate","delayed","retry"])

@@ -416,7 +416,13 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   $("rail-more").onclick=()=>{if(page?.before)load([...stack,page.before]);};
   $("rail-newer").onclick=()=>load(stack.slice(0,-1));
   $("rail-contacts").onclick=()=>{const first=limit;limit+=40;draw(first);};
-  retry.onclick=()=>{if(!request&&failed)load(failed);};
+  retry.onclick=()=>{
+    if(request||!failed)return;
+    // WebKit can focus the dialog on click. Let draw hand off only if
+    // the reader is still on Retry when the response arrives.
+    retry.focus({preventScroll:true});
+    load(failed);
+  };
   $("rail-home").onclick=()=>{if(current()&&!blocked(switchReason))team();};
   const shortcut=$("rail-knowledge"),key=/Mac|iPhone|iPad/.test(navigator.platform)?"⌘ K":"Ctrl K";
   shortcut.querySelector("kbd").textContent=key;

@@ -47,13 +47,18 @@ class RecallSources(TestCase):
                 await relay.outgoing()
         with patch.object(self.grant,"live_tool",side_effect=tool):
             asyncio.run(run())
+        # This iterator ends without a receipt. The relay attempts one close
+        # even if it had to withhold the entire recall and its continuation.
         if expect_none:
-            self.assertEqual(captured,[])
+            self.assertEqual(captured,[{"type":"session.close"}])
             return
-        item,continuation=captured
+        item,continuation,close=captured
+        self.assertEqual(close,{"type":"session.close"})
         self.assertEqual(continuation,{"type":"response.create"})
         self.assertEqual(item["type"],"response.item.create")
         self.assertEqual(set(item["item"]),{"type","call_id","output"})
+        self.assertEqual(item["item"]["type"],"function_call_output")
+        self.assertEqual(item["item"]["call_id"],"ask")
         return json.loads(item["item"]["output"])
 
     def shared(self):
@@ -230,7 +235,7 @@ class RemoteConsent(TestCase):
             with patch.object(agent_call_memory,"shared_context_plan",side_effect=after):
                 asyncio.run(run())
             self.assertFalse(grant.observer_current())
-        self.assertEqual(output,[])
+        self.assertEqual(output,[{"type":"session.close"}])
 
 
     def test_renderer_remote_voice_withdrawal_after_shared_read_stops_actual_reply(self):

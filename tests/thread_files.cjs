@@ -69,9 +69,11 @@ async function fixture(t){
   global.Element=Element;
   global.document=Object.assign(new EventTarget(),{body,activeElement:body,scrollingElement:body,hidden:false,getElementById:get,createElement:tag=>{
     const el=new Element(tag);
+    if(tag==="img")el.decode=async()=>assert(blobs.has(el.src),"decode uses a live object URL");
     el.click=()=>{if(el.download)saved.push([el.download,blobs.get(el.href)]);else return el.onclick?.();};
     return el;
   }});
+  document.createElementNS=(_,tag)=>Object.assign(new Element(tag),{style:{}});
   global.IntersectionObserver=class{
     constructor(cb){this.cb=cb;this.targets=new Set();observers.push(this);}
     observe(target){this.targets.add(target);}

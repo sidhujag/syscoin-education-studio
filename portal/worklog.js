@@ -975,9 +975,10 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     if(submit.textContent!==label)submit.replaceChildren(label==="Reply"?reply:label);
     submit.title=label==="Reply"?"Reply in thread":label;
     submit.classList.toggle("send-arrow",label==="Reply");
-    // Live updates also call controls. Keep the original two-second timer
-    // running until this send or initial thread read settles.
-    const operation=sending?pending:!checking&&!page&&!notice&&request;
+    // Keep the progress timer across updates. A failed read stays in the
+    // log during a background retry, separate from reply delivery feedback.
+    const failed=reload?.isConnected;
+    const operation=sending?pending:!checking&&!page&&!failed&&!notice&&request;
     if(operation&&operation===progress)return;
     progress=operation;
     if(sending)return showProgress(status,"Sending…","Still sending…");
@@ -988,7 +989,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       if(document.activeElement.check)focusStatus();else input.focus();
     }
     const message=checking?"Delivery unconfirmed. Retry checks the original reply.":
-      !page?notice||"Loading thread…":waiting?"Updating channel members…":
+      !page?notice||(failed?"":"Loading thread…"):waiting?"Updating channel members…":
       closed?"Replies are unavailable.":archived()?"Checking channel status…":size.over?size.hint:
       review?"Membership changed. Review who will see your reply.":notice||size.hint||
       (checkedChannel?"Channel open.":"");
@@ -1060,8 +1061,9 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       // Pointer activation can leave focus elsewhere. Give the log this read
       // only while the reader stays there, and retire the action immediately.
       log.focus({preventScroll:true});
-      action.remove();
-      load(before,action===reload?requestedReply?.id||null:null,!!at&&!before);
+      const retry=action===reload;
+      (retry?action.parentElement:action).remove();
+      load(before,retry?requestedReply?.id||null:null,!!at&&!before);
     },"discussion-earlier");
     action.dataset.threadPage=before||"latest";
     return action;
@@ -1135,18 +1137,23 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     // transport failures. Retire both on a refusal or scope change.
     if(!transient)requestedReply=restorePage=null;
     else if(page)restorePage=rememberReader();
-    if(!transient||!reload?.isConnected){
-      const focused=document.activeElement!==log&&log.contains(document.activeElement);
-      clearPage();
-      reload=pageButton("Reload thread",cursor);
-      log.append(reload);
-      if(focused)reload.focus({preventScroll:true});
-    }
-    notice="Couldn’t load the thread.";controls();
+    if(transient&&reload?.isConnected)return controls();
+    const focused=document.activeElement!==log&&log.contains(document.activeElement);
+    clearPage();
+    reload=pageButton("Reload thread",cursor);
+    const line=node("div","read-retry");
+    line.append("Thread didn’t load.",reload);
+    log.append(line);
+    if(focused)reload.focus({preventScroll:true});
+    controls();
+    // Enlarged text can push the action below the outer pane. Leave the
+    // composer alone if the reader has already moved on to their draft.
+    if(log.contains(document.activeElement)&&!elementPlacement(line)?.full)
+      line.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
   async function load(before=cursor,focus,end=false){
     if(!current()||checkHistory)return;
-    if(!page)notice="";
+    if(!page&&!reload)notice="";
     if(before!==cursor){suspend();cursor=before;}
     if(focus!==undefined){
       requestedReply=focus?{id:focus,follow:true}:null;

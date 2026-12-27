@@ -423,15 +423,19 @@ class WorkerSocket(TestCase):
             await self.receiver(hire.PARENT, self.link, receive, send)
 
         boundary = asyncio.Event()
-        terminal = agent_live_sdk._Relay.terminal
         recv = p.recv
 
-        async def settle_and_interrupt(relay, event):
-            # Observe the genuine provider terminal only after local settlement.
-            await terminal(relay, event)
-            boundary.set()
-            # The synthetic broker then disconnects before observer qualification.
-            await asyncio.Future()
+        async def interrupt_delivery(relay):
+            # The worker publishes this notice only after settling the genuine
+            # provider receipt. Disconnect the recipient before confirmation.
+            send = relay.send
+            async def deliver(event):
+                if event["type"] == "session.closed":
+                    self.assertEqual((event["reason"], event["usage"]["seconds"]), ("remote_hangup", 2))
+                    boundary.set()
+                    raise ConnectionError("Synthetic peer disconnected")
+                return await send(event)
+            relay.send = deliver
 
         async def interrupt_receive(**kw):
             data = await recv(**kw)
@@ -445,7 +449,7 @@ class WorkerSocket(TestCase):
             return data
 
         interrupt = (patch.object(p, "recv", interrupt_receive) if self.interrupt_before_terminal else
-                     patch.object(agent_live_sdk._Relay, "terminal", settle_and_interrupt))
+                     patch.object(p.call, "on_peer_run", interrupt_delivery))
         with interrupt:
             async with ring.Router(forward) as server, ring.Router(back, respond) as worker:
                 answer = await gateway._private(identity, profile, sdp, channel=server.open(),worker_turn=worker_turn)

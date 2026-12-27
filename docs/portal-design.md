@@ -32,7 +32,7 @@ git rev-parse HEAD 'HEAD^{tree}'
 board='Team Work ·|Work participation ·|Team visibility ·|Team return ·|Team masthead ·|Team activity ·|Team reader ·|Team projections ·|Team tasks ·|Owner decision reading|Chats landing ·'
 links='Linked channel retry ·|Channel history ·|Channel thread reload ·|Channel thread polling ·|Channel threads ·|Thread continuity ·|Archived thread ·|Linked archive ·|Linked plain draft ·|Plain draft sizing ·|Profile task shortcut ·|Profile assignment ·|Chats profile ·|Shared (Links|Files) ·'
 media='Recording attachment and local playback|A group recording does not request|Channel composer · native|Chat media ·|Chat Send ·|Shared Media pager · (native resize ownership|wheel away and return)|Independent previews ·|Owner composer · (checking an earlier delivery|a separate draft keeps)'
-chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader|Chats exits ·|Chat controls ·|Chats · (touch suggestion|a failed preview|a changed audience|a changed channel keeps|approving members)|Plain draft sizing ·|Message menu ·|Profile archive ·|Profile actions ·|Live chat · Edit message|Live call keyboard ·|Edit message ·|Correction qualification ·|Correction ACL ·|Short channel thread ·|Owner composer · (first input|blocked restore|no mixed or stale)|A late send receipt|Meet DM · one plain cue'
+chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader|Chats exits ·|Chat controls ·|Chats · (touch suggestion|a failed preview|a changed audience|a changed channel keeps|approving members)|Plain draft sizing ·|Message menu ·|Profile archive ·|Profile actions ·|Live chat · Edit message|Live call keyboard ·|Edit message ·|Correction qualification ·|Correction ACL ·|Short channel thread ·|Owner composer · (first input|blocked restore|no mixed or stale)|A late send receipt|Meet DM · one plain cue|Chat zoom ·|Chats rail · Retry channels|Profile reading ·|Member initials ·'
 compact='Actual enlarged short chat|Open mention placement|Offscreen mention anchor|Mention placement|Compact mention ·|Compact Chats shortcuts|Meet video keyboard ·'
 STUDIO_TEST_SHOTS="$evidence/portal" node --test \
   --test-name-pattern="^($board|$links|$media|$chat|$compact)" tests/cloud_portal.cjs
@@ -42,7 +42,7 @@ node --test --test-name-pattern='^(Owner draft reader ·|Attachment keyboard ·|
 python -m unittest -v tests.test_team_board tests.test_team_board_api tests.test_team_board_index tests.test_team_board_scale
 python -m unittest -v tests.test_worklog tests.test_worklog_headline_order tests.test_worklog_pages tests.test_people_worklog
 python -m unittest -v tests.test_cloud_discussions tests.test_cloud_portal_stream tests.test_chat_corrections
-python -B -m unittest -v tests.test_live_context_private.WorkerLocalTool tests.test_live_terminal tests.test_live_worker_shutdown tests.test_agent_live_sdk tests.test_cloud_meet_operator
+python -B -m unittest -v tests.test_live_context_private.WorkerLocalTool tests.test_live_terminal tests.test_live_worker_shutdown tests.test_agent_live_sdk tests.test_cloud_meet_operator tests.test_operator_voice_wire
 STUDIO_TEST_TEAM_BOARD=1 STUDIO_TEAM_BOARD_EVIDENCE="$evidence/flow" \
   python -m unittest -v tests.test_team_board_live
 ```
@@ -245,17 +245,29 @@ With a slow send, start typing in the same conversation. Check the first charact
 
 Reopen **Edit message** before a verified newer version reaches the message list. Let the list catch up. Open a different message’s history and have its author revise that message. Return to the original editor, restore the exact draft and save once. Withhold restoration on an uncertain save or changed audience. From a reply, visit a linked task, rotate and return. Check the whole focus ring. Try a refused read and a delayed read after moving focus elsewhere.
 
+Open a channel thread at 840 pixels wide. The arrow beside **Thread** returns to the channel. **Chats** has its own list icon. At 841 pixels, both panes fit and the thread has an X. Use the keyboard to return in both layouts. Repeat at 320 × 180 with a draft, a failed read and a pending reply. Confirm that the whole arrow and chat exit remain usable after the header moves. Try **Retry** after changing the audience. Look for one current audience, one reply and the original channel draft.
+
+Tab backwards from the reply field, then forwards to a linked task just inside the bottom edge. Open the task, press Escape and wait for the next poll. Check all 44 pixels of the return target. Repeat in a touch browser with overlay scrollbars. Try the space between **Edit message** and **Link to task**. Neither action should run.
+
 From a thread reply field, press Shift+Tab to focus **More actions** in the middle of the thread. Shrink the window and receive another post. Check that the whole target stays visible. Repeat after deliberately scrolling away. In a separate run, open the menu, move to the last item and resize. Keep the command visible and press Escape to return to its message.
 
 In the menu, move to **Edit message** with the keyboard and scroll that post away. Pressing Enter should leave the hidden command inactive. In a short window check that a fresh keypress on a focused **More actions** button reveals it. Verify punctuation in mixed right-to-left and left-to-right paragraphs through Save and history.
 
 Read the middle of a long draft and rotate. Check the actual words in view. Tap elsewhere and type. Repeat with Emoji open and after visiting another conversation. In a participant thread, change membership while reading an older page. Reach **Earlier messages** by tabbing past an author. Compare touch and keyboard routes to the same post and offset. Return to the field and type over the saved selection. At 320 × 180, check **Back** on entry and after refresh. Switch channels, remove access and sign out. Only mounted composers should receive resize events.
 
+Open a direct message with a member whose name is too long for the heading. Check that the profile shows the full name once, with or without a portrait. Rotate, rename the member and wait for a refresh. A status clipped in the header should remain readable in the profile. Return to the same unsent draft.
+
+Try a damaged image with the expected byte count in a message and in Shared. The viewer should stay closed and offer **Try again** on the same control. Supply a working original, press Enter and check the decoded image. Close and reopen after a refresh. Only the explicit retry should read the original again.
+
 Return an unreadable recording and then a playable one. Check that **Try again** loads a fresh copy. Rotate while the player has focus and again after scrolling away. Drop a removal response while a delivery is unconfirmed. Both notices should stay with their own actions. Retry removal by keyboard, then check focus and the unsent text.
 
 Change an open reply in another session. Repeat while the tab is hidden and return to it. The thread should explain why the editor closed. Reopening shows the current text. Check that restoring a draft needs a separate Save and that a recipient change removes the offer. Interrupt a save with a refusal or a lost confirmation. The next available action should have keyboard focus if the reader stayed on Save. When a newer version supersedes an edit, allow explicit recovery after a confirmed refusal. An uncertain save must never become a fresh write. Double the thread text at 320 × 180. Read the full explanation and use the entire More actions target to reopen the message. Expand the window with the button focused, then scroll away and shrink it. Confirm both the focus and the deliberate reading position survive.
 
 During a synthetic call, hold the opening context and queue the final usage before input starts. Repeat with an earlier usage write in flight, a refused close and a client disconnect. Verify ordered accounting, exactly one valid final, notification and observer status separately. Omit the final or change its session or reason and verify no final is invented. The SDK test needs the managed and stream dependencies and a loopback socket. Meet operator tests use local pipes and a private Unix socket.
+
+Hold a committed camera action while private context refreshes. Require a single browser update, one tool receipt and a successful refresh. Reverse the order and close the call before the action starts. Verify the receipt and confirm that the waiting action never ran. Repeat with a local recall and a change in authority. Rechecking a superseded read must never replay an action or disclose withdrawn text.
+
+Hold an already dispatched tool past the normal socket timeout. Queue a final receipt, close the call and wait for the tool. Repeat while the private audio queue is full and while a preceding write fails. Check the original reader, the single tool invocation and whether the usage was stored. A failed write must remain visible. Send a boolean duration, an omitted duration and numeric zero separately over the SDK connection. Only the last is a measured zero. Withdraw authority while a close is pending and verify it stays withdrawn.
 
 For an agent card containing an ordered series, check that the chart fills the reading column, the exact values remain readable and displaying the card makes no provider call.
 

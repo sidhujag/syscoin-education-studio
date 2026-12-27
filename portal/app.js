@@ -2709,15 +2709,16 @@ function openRelatedMember(from,id,name,manager=false,focus=manager){
     else $("close").focus({preventScroll:true});
   }
 }
+const profileActivity=node("span","profile-activity");
 function drawMemberDescription(person){
   const box=$("description"),manager=roster.get(person.manager_id);
   const prefix=rosterRole(person)+(manager?" · Reports to ":"");
   const suffix=" · "+(activityLabel(person)||lastActivity(person));
+  if(profileActivity.textContent!==suffix)profileActivity.textContent=suffix;
   const prior=box.querySelector("[data-manager]");
   if(manager&&prior?.dataset.manager===manager.id&&prior.dataset.from===person.id){
     if(prior.textContent!==rosterContact(manager))prior.textContent=rosterContact(manager);
     if(box.firstChild.data!==prefix)box.firstChild.data=prefix;
-    if(box.lastChild.data!==suffix)box.lastChild.data=suffix;
     prior.ariaLabel=(owner()?"Message manager ":"Open manager profile ")+rosterContact(manager);
     prior.onclick=()=>openRelatedMember(person.id,manager.id,manager.name,true);
     return;
@@ -2728,8 +2729,8 @@ function drawMemberDescription(person){
     contact.type="button";contact.dataset.manager=manager.id;contact.dataset.from=person.id;
     contact.ariaLabel=(owner()?"Message manager ":"Open manager profile ")+rosterContact(manager);
     contact.onclick=()=>openRelatedMember(person.id,manager.id,manager.name,true);
-    box.replaceChildren(prefix,contact,suffix);
-  }else if(prior||box.textContent!==prefix+suffix)box.textContent=prefix+suffix;
+    box.replaceChildren(prefix,contact,profileActivity);
+  }else if(prior||box.textContent!==prefix+suffix)box.replaceChildren(prefix,profileActivity);
   if(focused){box.tabIndex=-1;box.focus({preventScroll:true});}
 }
 // The exchange is historical and read-only. Its current participants can

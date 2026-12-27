@@ -313,9 +313,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   // Reveal a new destination, even when its opener was below the fold.
   function focusNavigation(target,reveal=true){
     if(!target)return;
-    if(target.matches("h2"))target.tabIndex=-1;
+    // A returning member count can move the title within its header.
+    let anchor=target===base?base.querySelector(".ph-head"):target;
+    if(target.matches("h2")){target.tabIndex=-1;anchor=target.closest(".ph-head")||target;}
     target.focus({preventScroll:true});
-    const anchor=target===base?base.querySelector(".ph-head"):target;
     if(reveal&&anchor&&document.activeElement===target&&!elementPlacement(anchor)?.full)
       anchor.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
@@ -351,8 +352,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   function back(){
     apps()?.leave();
     detail=stack.pop()||null;layout();
-    focusNavigation((detail?side:base).querySelector("button:not(.ph-mobile)")||base);
+    // While membership is being checked, People is absent and the
+    // composer's controls are hidden. The channel heading survives the read.
+    const pane=detail||main;
+    const target=pane.type==="chat"?pane.el.querySelector(".ph-head"):pane.el;
+    focusNavigation(target.querySelector("button:not(.ph-mobile)")||target.querySelector("h2"));
   }
+  // A focused loading list may be taller than the viewport. Keep its
+  // keyboard scroll position until it loads, loses focus or is replaced.
+  const pendingFeeds=new WeakMap();
   function layout(){
     if(!overview)return;
     const feed=base.querySelector(".ph-feed");
@@ -364,8 +372,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const replaceMain=main.el!==base.firstChild,replaceDetail=(detail?.el||null)!==side.firstChild;
     const active=document.activeElement;
     const retiring=space.contains(active)&&(!compact.matches&&active.matches(".ph-mobile")||
-      replaceMain&&active.closest(".ph-head"));
-    const reveal=retiring&&elementPlacement(active)?.full;
+      replaceMain&&(active.closest(".ph-head")||active===feed));
+    const reveal=retiring&&(pendingFeeds.has(active)?pendingFeeds.get(active)===scrollY:elementPlacement(active)?.full);
     if(menu||replaceMain||replaceDetail)for(const pane of [main,detail,...stack])pane?.stopResume?.();
     if(replaceMain)base.replaceChildren(main.el);
     if(replaceDetail){
@@ -811,6 +819,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }else if(target.closest("[data-message]"))stopResume();
     });
     feed.addEventListener("click",({target})=>{if(target.closest("[data-message]"))stopResume();},true);
+    // Tab can reach the empty list before the read finishes. Removing the
+    // loading note moves it up. Respect any subsequent focus or scroll.
+    feed.addEventListener("keyup",event=>{
+      if(event.key==="Tab"&&event.target===feed&&loading&&!entry.room)pendingFeeds.set(feed,scrollY);
+    });
+    feed.addEventListener("blur",()=>pendingFeeds.delete(feed));
     function render(page,older,version){
       checkResume();
       const save=position?.feed||older&&resume?.restore||rememberPosition(feed);
@@ -935,7 +949,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         }
         if(pending.appRevision!==channel(id).app_revision){pending.refresh=true;return;}
         if(!cursor)appRevision=pending.appRevision;
+        const reveal=pendingFeeds.get(feed)===scrollY;pendingFeeds.delete(feed);
         note.replaceChildren();render(page,!!cursor,version);snapshot=stamp;
+        if(reveal&&document.activeElement===feed&&!elementPlacement(feed)?.full)
+          feed.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
       }catch(error){
         if(!current())return;
         if([403,404,409].includes(error.status)){

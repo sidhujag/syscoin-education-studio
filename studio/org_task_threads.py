@@ -324,19 +324,26 @@ def _anchors(db, tables, key, ids):
     source = " UNION ALL ".join(attachments)
     if project is None:
         parts.append(f"SELECT 'work:'||work,event,work FROM ({source})")
+    def messages(match):
+        if project is None:
+            return f"JOIN ({source}) m ON m.work {match}"
+        # Seek attachments for each selected work. Keep the correlated
+        # lookup separate from unrelated historical handoffs.
+        return f"CROSS JOIN LATERAL (SELECT * FROM ({source}) r WHERE r.work {match} OFFSET 0) m"
+
     ordinary = " WHERE u.project_id=%(project)s" if project is not None else ""
     if "org_briefs_workflow" in tables:
         # A joint brief can have two concurrent deliverables. Returned
         # drafts are no longer a submission even if an old update was pinned.
-        parts.append(f"""SELECT 'project:'||b.project_id,m.event,m.work FROM ({source}) m
-            JOIN org_briefs_workflow b ON m.work IN (b.engineering_work,b.marketing_work)
+        parts.append(f"""SELECT 'project:'||b.project_id,m.event,m.work FROM org_briefs_workflow b
+            {messages("IN (b.engineering_work,b.marketing_work)")}
             WHERE b.phase!='archived'"""+(" AND b.project_id=%(project)s" if project is not None else ""))
         ordinary += (" AND " if ordinary else " WHERE ") + "NOT EXISTS (SELECT 1 FROM org_briefs_workflow b WHERE b.project_id=u.project_id)"
     if {"org_attachment_pins","org_project_updates"}<=tables:
-        parts.append(f"""SELECT 'project:'||u.project_id,m.event,m.work FROM ({source}) m
-            JOIN org_work w ON w.id=m.work
-            JOIN org_attachment_pins p ON p.kind='update' AND p.work_id=w.id AND p.version=w.version
-            JOIN org_project_updates u ON u.id=p.ref AND u.work_id=w.id{ordinary}""")
+        parts.append(f"""SELECT 'project:'||u.project_id,m.event,m.work FROM org_project_updates u
+            JOIN org_attachment_pins p ON p.kind='update' AND p.ref=u.id AND p.work_id=u.work_id
+            JOIN org_work w ON w.id=p.work_id AND w.version=p.version
+            {messages("= w.id")}{ordinary}""")
     if not parts:
         return []
     where = "task=%(ref)s" if key else """origin = ANY(%(ref)s::bigint[])

@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS org_attachment_pins(
  ref BIGINT NOT NULL, work_id BIGINT NOT NULL REFERENCES org_work(id),
  version BIGINT NOT NULL, PRIMARY KEY(kind,ref)
 );
+CREATE INDEX IF NOT EXISTS org_handoff_work ON org_attachment_pins(work_id) WHERE kind='handoff';
 CREATE TABLE IF NOT EXISTS org_project_cursor(
  member_id TEXT PRIMARY KEY REFERENCES org_members(id), shown BIGINT NOT NULL
 );

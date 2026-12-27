@@ -393,7 +393,9 @@ class Knowledge(TestCase):
             sql="INSERT INTO org_peer_entries("+fields+") VALUES("+values+")"
             db.executemany(sql,(dict(entry,id=base+i) for i in range(1,n+1)))
             db.executemany(sql,(dict(contribution,id=base+n+i,target=base+i) for i in range(1,n+1)))
-            db.execute("ANALYZE")
+            # Refresh only the archive workload. Replanning unrelated roster
+            # tables here would compare different statistics across the two claims.
+            db.execute("ANALYZE org_peer_entries")
             advance_fixture_identity(db,"org_peer_entries")
             self.assertFalse(unvalidated_fks(db))
         fresh,cost=claim(2)

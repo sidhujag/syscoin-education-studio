@@ -175,25 +175,29 @@ class Queue(TestCase):
             self.assertEqual([g["grant"] for g in expected["grants"]],[self.token])
             self.assertEqual([j["id"] for j in expected["jobs"]],[second["id"],first["id"]])
             db.execute("ANALYZE org_peer_cpu_grants,org_peer_cpu_jobs")
-        def read():
+        def read(indexed):
             with store.database(self.path) as db:
                 self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                self.assertEqual(index_exists(db,index),indexed)
                 view=cpu._View(db,NOW,"fixture")
                 with measure_reads() as work:
                     result=cpu._status(view,self.member.actor)
                 self.assertEqual(result,expected)
                 return work.blocks
-        after=read()
+        indexed=read(True)
         with self.write() as db:
             db.execute("DROP INDEX "+index)
-        before=read()
-        self.assertGreater(before,after)
+        before=read(False)
+        self.assertGreater(before,indexed)
         with self.assertRaisesRegex(RuntimeError,"abort receipt"):
             with self.write() as db:
                 self.assertEqual(self.member.call(db,NOW,action="status"),expected)
                 self.assertFalse(index_exists(db,index))
                 raise RuntimeError("abort receipt")
-        self.assertEqual(read(),before)
+        # The first sequential pass can count more buffer hits than a repeat.
+        # Check the index state and exact status on each side of the abort.
+        rolled_back=read(False)
+        self.assertGreater(rolled_back,indexed)
         with self.write() as db:
             db.execute(cpu._PERMISSIONS_INDEX)
             packet=self.member.sign(action="status")
@@ -201,7 +205,7 @@ class Queue(TestCase):
             self.assertEqual(wire._verify(self.member.workspace,b"reply",reply)["result"],expected)
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_grants").fetchone()[0],12001)
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_jobs").fetchone()[0],2)
-        self.assertLess(read(),before)
+        self.assertLess(read(True),min(before,rolled_back))
 
     def test_signed_submission_quota_retry_and_public_inspection(self):
         self.grant(limit=1)

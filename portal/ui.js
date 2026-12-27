@@ -1,5 +1,20 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
+// When a chat control disappears, an open thread may have replaced the
+// channel. Reach its recovery action or reader without entering another draft.
+export function focusChatReader(){
+  if(!$("detail").open)return;
+  const log=$("messages"),thread=$("side-discussion");
+  const retry=log.querySelector(".read-retry button"),check=thread.querySelector(".discussion-status .channel-check");
+  if(retry?.clientWidth)return retry.focus();
+  if(check?.clientWidth)return check.focus();
+  const reader=log.clientWidth?log:thread.querySelector(".discussion-list");
+  if(reader?.clientWidth&&reader.clientHeight){
+    if(reader===log)log.tabIndex=-1;
+    reader.focus({preventScroll:true});
+  }else $("side-close").focus();
+}
+
 // Task states describe commitments, not each member's current activity.
 const taskLabels={offered:"Invited",offer:"Invited",working:"Accepted",update:"Progress",volunteer:"Volunteered",submit:"Submitted",
   approve:"Approved",changes:"Changes requested",decline:"Declined",interest:"Role request",transfer:"Offered handoff",

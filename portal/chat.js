@@ -207,22 +207,31 @@ function watchComposer(port,focused){
 }
 // A draft and its surrounding history scroll independently. Honor reading
 // in either one until the owner edits again or moves focus.
-export function trackDraft(input,pane,send){
-  let outer,inner,width,height,frame;
+export function trackDraft(input,pane,send,review){
+  let outer,inner,width,height,fontSize,frame;
   const focused=()=>document.activeElement===input?input:null;
   function reveal(){
     const post=elementPlacement(send);
-    if(post&&(post.rect.top<post.clip.top||post.rect.bottom>=post.clip.bottom)){
-      const {rect,clip}=post;
-      pane.scrollTop+=(rect.top+rect.bottom-clip.top-clip.bottom)/2;
+    if(!post)return;
+    const {rect,clip}=post;
+    // Include the draft, its attachments and any required review as room
+    // permits. Leave as much space as possible for the receipt below.
+    let top=rect.top;
+    for(const el of [input,input.form,review]){
+      if(!el||el.hidden)continue;
+      const start=el.getBoundingClientRect().top;
+      if(start<top&&rect.bottom-start<=clip.bottom-clip.top)top=start;
     }
+    if(top<clip.top&&rect.bottom<=clip.bottom)pane.scrollTop-=Math.ceil(clip.top-top);
+    else if(rect.bottom>=clip.bottom)
+      pane.scrollTop+=(top+rect.bottom-clip.top-clip.bottom)/2;
   }
   function fit(){
     frame=undefined;
     if(!outer||!focused())return;
-    const w=input.clientWidth,h=input.clientHeight;
-    if((w!==width||h<height)&&!inner.focused())revealCaret(input);
-    width=w;height=h;
+    const w=input.clientWidth,h=input.clientHeight,size=getComputedStyle(input).fontSize;
+    if((w!==width||h<height||size!==fontSize)&&!inner.focused())revealCaret(input);
+    width=w;height=h;fontSize=size;
     if(outer.focused())return;
     const before=pane.scrollTop,reader=outer;
     reveal();
@@ -231,18 +240,26 @@ export function trackDraft(input,pane,send){
       if(reader===outer&&focused()&&pane.scrollTop===before&&!outer.focused())reveal();
     });
   }
-  const schedule=()=>{if(frame===undefined)frame=requestAnimationFrame(fit);};
+  const schedule=()=>{if(outer&&frame===undefined)frame=requestAnimationFrame(fit);};
   const resize=new ResizeObserver(schedule);
   function editing(){
     if(!focused())return;
     if(!outer){
       outer=watchComposer(pane,focused);inner=watchComposer(input,focused);
-      width=input.clientWidth;height=input.clientHeight;
-      for(const el of [input,input.form,pane])resize.observe(el);
+      // Text zoom can enlarge the history or a notice above a fixed-height
+      // composer, moving the buttons without resizing the input or pane.
+      for(const el of [input,pane,...input.form.parentElement.children])resize.observe(el);
+      // A keyboard can open and close between two ResizeObserver samples.
+      // The pane can return to its original size with its scroll reset.
+      window.addEventListener("resize",schedule);
     }else{outer.reset();inner.reset();}
+    // Native editing reveals the insertion point in the current layout.
+    // A resize queued before this edit must not undo a later scroll.
+    width=input.clientWidth;height=input.clientHeight;fontSize=getComputedStyle(input).fontSize;
     schedule();
   }
   function stop(){
+    window.removeEventListener("resize",schedule);
     resize.disconnect();outer?.close();inner?.close();outer=inner=null;
     if(frame!==undefined)cancelAnimationFrame(frame);
     frame=undefined;
@@ -250,7 +267,7 @@ export function trackDraft(input,pane,send){
   input.addEventListener("focus",()=>{if(input.value)editing();});
   input.addEventListener("input",editing);
   input.addEventListener("blur",stop);
-  return {stop,reveal};
+  return {stop,reveal,schedule};
 }
 
 // Match the server's Unicode character limit. Native maxlength clips pasted
@@ -761,7 +778,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   const pane=$("chat"),space=new ResizeObserver(scheduleFit);
   for(const el of [input,pane,$("receipt"),$("draft-size")])space.observe(el);
   input.addEventListener("focus",fitDraft);
-  const editor=trackDraft(input,pane,$("post"));
+  const editor=trackDraft(input,pane,$("post"),$("audience"));
   function resize(){
     const size=messageSize(input.value);
     $("draft-size").hidden=!size.hint;
@@ -1140,6 +1157,9 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     edits.observe(list,box);
     const current=list.group?.people||[];
     fitDraft();
+    // Updating the channel header or recipients can move the editor without
+    // resizing it. Honor the same reader and focus checks as a resize.
+    editor.schedule();
     people=new Map([...Object.entries(list.names||{}),...current.map(p=>[p.id,p.name])]);
     humanPortraits=new Map(current.map(p=>[p.id,p.portrait]));
     const next=[...(list.group?.members||[]),...current.map(p=>p.id)];

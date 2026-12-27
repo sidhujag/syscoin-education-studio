@@ -21703,7 +21703,7 @@ for(const width of [320,1180]){
     await p.keyboard.type(" Please check.");
     group.members=["eng"];group.revision++;
     await p.clock.fastForward(4100);
-    await p.waitForSelector("#audience:has-text('Review channel members')");
+    await p.getByRole("button",{name:"Review members",exact:true}).waitFor();
     p.once("dialog",d=>d.accept());await p.click("#audience");
     await p.waitForSelector("#post:enabled");
     await p.click("#post");await p.waitForSelector("#receipt:has-text('selected mention is no longer current')");
@@ -36914,6 +36914,38 @@ test("Chats · touch suggestion and quote cancellation leave the draft editable"
   assert.equal(await p.inputValue("#draft"),"What changed?");assert.deepEqual(posts,[]);
 });
 
+for(const zoom of [false,true])
+test("Chats · a changed channel keeps Review and the focused draft together "+(zoom?"at double size":"with two lines"),async t=>{
+  const {p,state,user,posts,enter}=await channelFixture(t,320);
+  user.channel_previews=true;
+  state.group.status={archived:false,checkpoint:"open",waiting:["eng"]};
+  const text="Keep this\nnote";
+  await enter();await p.fill("#draft",text);
+  if(zoom)await p.locator("#detail,#detail *").evaluateAll(els=>{
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    els.forEach((el,i)=>{el.style.fontSize=2*sizes[i]+"px";el.style.fontFamily="monospace";});
+  });
+  await p.setViewportSize({width:320,height:180});await p.clock.runFor(160);
+  state.group.members=["eng"];state.group.revision++;
+  for(let i=0;i<2;i++){
+    const read=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="conversation");
+    await p.clock.fastForward(5400);const response=await read;
+    assert.equal(response.status(),200);await response.finished();await p.clock.runFor(160);
+    assert.ok(await p.isVisible("#group-status"));assert.ok(await p.isDisabled("#post"));
+    assert.ok(await p.isVisible("#draft:focus"));
+    await composerTarget(p,"#audience");await composerTarget(p,"#post");
+    await chatTargets(p,["#person","#draft","#side-close"]);
+    if(!zoom){
+      await chatTargets(p,["#description","#group-status p"]);
+      assert.ok(await p.locator("#draft").evaluate(el=>el.scrollHeight<=el.clientHeight+1));
+    }
+  }
+  const review=p.waitForEvent("dialog").then(async d=>{await d.accept();return d.message();});
+  await p.locator("#audience").press("Enter");assert.equal(await review,"Use this audience?\nSam");
+  await p.waitForSelector("#draft:focus");assert.ok(await p.isEnabled("#post"));
+  assert.equal(await p.inputValue("#draft"),text);assert.deepEqual(posts,[]);
+});
+
 test("Chats · a changed audience remains reviewable by scrolling and keyboard",async t=>{
   const {p,start,channel,user,handlers,posts}=await chatDesk(t,320),room=handlers.conversation("group:7").group;
   user.channel_previews=true;
@@ -36944,6 +36976,24 @@ test("Chats · a changed audience remains reviewable by scrolling and keyboard",
   await composerTarget(p,"#audience");
   p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");await p.waitForSelector("#post:enabled");
   assert.equal(await p.inputValue("#draft"),"Keep this");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])
+test("Chats · approving members returns to the photo without sending at "+width,async t=>{
+  const {p,start,channel,user,handlers,posts}=await chatDesk(t,width),room=handlers.conversation("group:7").group;
+  user.channel_previews=true;
+  if(width===320)await p.setViewportSize({width,height:180});
+  await start();await p.locator(channel).press("Enter");await p.waitForSelector("#messages article");
+  await pasteMedia(p);await p.waitForSelector("#attachments img[src]");
+  room.members=["eng"];room.revision++;await p.clock.fastForward(5200);
+  const review=p.getByRole("button",{name:"Review members",exact:true});
+  await review.focus();assert.ok(await p.isDisabled("#post"));
+  p.once("dialog",d=>d.accept());await p.keyboard.down("Enter");await p.waitForSelector("#post:enabled");
+  // A repeat from the same press must not dispatch the staged photo.
+  await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  await p.waitForSelector("#draft:focus");await chatTargets(p,["#draft","#post"]);
+  assert.equal(await p.inputValue("#draft"),"");assert.equal(await p.locator("#attachments img[src]").count(),1);
+  assert.deepEqual(posts,[]);
 });
 
 test("Chats · a failed preview leaves a full touch target for its healthy neighbour",async t=>{
@@ -36991,11 +37041,55 @@ test("Team tasks · keep the active line in a "+(thread?"thread":"channel")+" af
   await p.clock.runFor(120);await visible();
   const next=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
   await p.clock.fastForward(5400);await (await next).finished();await p.clock.runFor(120);
-  await visible();assert.equal(await draft.inputValue(),text);assert.deepEqual(posts,[]);
+  await visible();
+  // The fixed-height field still has to follow the insertion point when
+  // only the type changes. No further input or focus moves before sampling.
+  if(where==="middle")for(const zoom of [true,false]){
+    const before=await draft.evaluate((el,zoom)=>{
+      const y=el.scrollTop;el.style.fontSize=zoom?2*parseFloat(getComputedStyle(el).fontSize)+"px":"";
+      return y;
+    },zoom);
+    await p.waitForFunction(([field,y])=>document.querySelector(field).scrollTop!==y,[field,before],{timeout:1000});
+    await visible();
+  }
+  assert.equal(await draft.inputValue(),text);assert.deepEqual(posts,[]);
 });
 
-for(const [width,height,reading,photo,rtl] of [[320,180,false],[568,180,false],[320,240,true],[320,180,false,true],[320,180,false,true,true]])
-test("Team tasks · focused draft after linked history resize at "+width+"×"+height+(photo?" with a photo":"")+(rtl?" RTL":""),async t=>{
+for(const profile of [false,true])test("Team tasks · growing a photo caption keeps the address and Send visible"+(profile?" with Profile":""),async t=>{
+  const {p,posts,close}=await linkedTaskThread(t,320,650,true);
+  await close.press("Enter");await p.waitForSelector("#side-discussion",{state:"hidden"});
+  if(profile){await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");}
+  const png=await p.evaluate(()=>document.createElement("canvas").toDataURL().split(",")[1]);
+  await p.setInputFiles("#files",{name:"proof.png",mimeType:"image/png",buffer:Buffer.from(png,"base64")});
+  await p.waitForSelector("#attachments img[src]");
+  await p.locator("#detail,#detail *").evaluateAll(els=>{
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    els.forEach((el,i)=>{el.style.fontSize=2*sizes[i]+"px";el.style.fontFamily="monospace";});
+  });
+  const draft=p.locator("#draft"),caption="Please check the address on the illustrated map and confirm the new opening hours. ".repeat(3);
+  await draft.focus();await p.keyboard.insertText(caption);
+  await p.setViewportSize({width:320,height:180});await p.clock.runFor(120);
+  await p.keyboard.insertText("Thanks.");await p.clock.runFor(120);
+  await p.setViewportSize({width:320,height:profile?541:650});await p.clock.runFor(160);
+  // Native viewport changes can arrive after the page clock advances.
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const visible=async()=>{
+    await chatTargets(p,["#close","#person","#draft","#post"]);await composerTarget(p,"#post");
+    assert.equal(await p.locator("#detail").evaluate(el=>el.scrollTop),0);
+    assert.deepEqual(await draft.evaluate(el=>[document.activeElement===el,el.selectionEnd]),[true,caption.length+7]);
+  };
+  // Check before another key or a locator action can scroll a hidden target into view.
+  await visible();
+  const reads=["snapshot","conversation"].map(op=>p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")===op));
+  await p.clock.fastForward(5400);
+  for(const r of await Promise.all(reads)){assert.equal(r.status(),200);await r.finished();}
+  await p.clock.runFor(120);await visible();
+  assert.equal(await p.locator("#attachments img[src]").count(),1);
+  assert.equal(await draft.inputValue(),caption+"Thanks.");assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,reading,photo,rtl] of [[320,180,false],[568,180,false],[320,240,true],[320,240,false],[320,180,false,true],[320,180,false,true,true]])
+test("Team tasks · focused draft after linked history resize at "+width+"×"+height+(reading?" while reading":"")+(photo?" with a photo":"")+(rtl?" RTL":""),async t=>{
   const {p,posts,close}=await linkedTaskThread(t,320,650,true);
   await close.press("Enter");await p.waitForSelector("#side-discussion",{state:"hidden"});
   if(rtl)await p.evaluate(()=>document.documentElement.dir="rtl");
@@ -37025,12 +37119,6 @@ test("Team tasks · focused draft after linked history resize at "+width+"×"+he
     assert.ok(await draft.evaluate(el=>document.activeElement===el));
   };
   await p.setViewportSize({width,height});await ready();
-  if(photo){
-    const next=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
-    await p.clock.fastForward(5400);await (await next).finished();await p.clock.runFor(100);
-    assert.equal(await p.locator("#attachments img[src]").count(),1);
-    await ready();
-  }
   if(reading){
     const r=await chat.boundingBox();assert.ok(await chat.evaluate(el=>el.scrollTop>0));
     await p.mouse.move(r.x+3,r.y+r.height/2);await p.mouse.wheel(0,-300);
@@ -37038,6 +37126,13 @@ test("Team tasks · focused draft after linked history resize at "+width+"×"+he
     await p.setViewportSize({width,height:180});await p.clock.runFor(160);
     assert.equal(await chat.evaluate(el=>el.scrollTop),0);
   }
+  // A profile and historical page can move the editor on a healthy read.
+  const reads=["snapshot","conversation"].map(op=>p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")===op));
+  await p.clock.fastForward(5400);
+  for(const r of await Promise.all(reads)){assert.equal(r.status(),200);await r.finished();}
+  await p.clock.runFor(120);
+  if(photo)assert.equal(await p.locator("#attachments img[src]").count(),1);
+  if(reading)assert.equal(await chat.evaluate(el=>el.scrollTop),0);else await ready();
   assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[7,10,"backward"]);
   await p.keyboard.insertText("this");await ready();
   assert.equal(await draft.inputValue(),"Review this illustration");assert.deepEqual(posts,[]);
@@ -37755,6 +37850,7 @@ for(const dm of [true,false])
 test("Chats profile · preview access returns to the same "+(dm?"private":"channel")+" draft",async t=>{
   const {p,posts,enlarge}=await emojiProfile(t,320,180,dm,true);await enlarge();
   const access=p.locator("#preview-access"),dialog=p.locator("#preview-details");
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   await chatTargets(p,[".thumb .remove","#preview-access","#post"]);
   await access.tap();await dialog.waitFor();
   assert.match(await dialog.innerText(),dm?/This agent.*Originals stay in Studio/:/People in this channel.*Originals stay in Studio/);
@@ -38179,7 +38275,7 @@ test("Owner composer · a separate draft keeps the earlier channel delivery resu
   result.resolve("drop");await p.waitForSelector(".unsent");
   state.group.revision++;state.group.members=["eng"];await p.clock.fastForward(4100);await p.waitForSelector("#audience:has-text('Check delivery')");
   handlers["group-message"]=()=>({event_id:14});
-  await p.click("#audience");await p.waitForSelector("#audience:has-text('Review channel members')");
+  await p.click("#audience");await p.getByRole("button",{name:"Review members",exact:true}).waitFor();
   const value=await p.inputValue("#draft"),receipt=await p.innerText("#receipt"),images=await p.locator(".thumb").count();
   assert.equal(value,"Separate message");assert.equal(images,0);assert.ok(await p.isDisabled("#post"));assert.equal(sends().length,2);
   assert.deepEqual(sends()[0],sends()[1]);assert.ok(await p.isHidden(".unsent"));
@@ -38613,6 +38709,50 @@ test("Channel history · "+status+" closes Preview access and focuses Retry with
   assert.equal(await photo.getAttribute("src"),src);
   assert.deepEqual(await draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),["Original caption",2,8,"backward"]);
   assert.deepEqual(posts,[]);
+});
+
+for(const [status,phone] of [[404,false],[409,false],[404,true],[409,true],[200,true]])
+test("Channel history · "+status+" during Preview access with an open thread "+(phone?"after rotation":"on desktop"),async t=>{
+  const {p,user,handlers,posts,enter}=await channelFixture(t,1180);
+  user.channel_previews=true;await p.setViewportSize({width:1180,height:410});await enter();
+  const draft=p.locator("#draft"),reply=p.locator("#discussion-draft");
+  await draft.fill("Hold the caption");await pasteMedia(p);await p.waitForSelector("#attachments img[src]");
+  const src=await p.getAttribute("#attachments img","src");
+  await p.locator("#messages .thread-summary").press("Enter");
+  await p.waitForSelector('.discussion-list [data-message="12"]');await reply.fill("Check the response");
+  await p.locator("#preview-access").press("Enter");await p.waitForSelector("#preview-details");
+  if(phone)await p.setViewportSize({width:320,height:240});
+  if(status===200){
+    await p.keyboard.press("Escape");await p.waitForSelector(".discussion-list:focus");
+    assert.equal(await draft.inputValue(),"Hold the caption");assert.equal(await reply.inputValue(),"Check the response");
+    assert.equal(await p.getAttribute("#attachments img","src"),src);assert.deepEqual(posts,[]);
+    return;
+  }
+  const read=handlers.conversation;
+  handlers.conversation=(...args)=>{
+    if(args[3].has("root"))return read(...args);
+    handlers.conversation=read;return {status,error:"Channel unavailable"};
+  };
+  await pauseAfterSetup(p);await p.clock.fastForward(8100);
+  const check=p.locator(".discussion-status .channel-check");
+  await check.waitFor();await p.locator("#preview-details").waitFor({state:"hidden"});
+  await p.clock.runFor(100);
+  assert.ok(await p.isHidden("#messages .read-retry button"));
+  // Hiding the native dialog precedes its close event and focus handoff.
+  await p.locator(".discussion-status .channel-check:focus").waitFor({timeout:1000});
+  await chatTargets(p,[".discussion-status .channel-check"]);
+  await p.keyboard.press("Enter");await p.waitForSelector('.discussion-list [data-message="12"]');
+  assert.equal(await reply.inputValue(),"Check the response");
+  assert.equal(await draft.inputValue(),"Hold the caption");
+  assert.equal(await p.getAttribute("#attachments img","src"),src);
+  // Cancelling the close keeps the reply. Only leave after clearing it explicitly.
+  let prompt;
+  p.once("dialog",d=>{prompt=d.message();return d.dismiss();});
+  await p.locator("#side-close").press("Enter");assert.match(prompt,/Discard the unsent thread reply/);
+  assert.ok(await reply.isVisible());assert.equal(await reply.inputValue(),"Check the response");
+  await reply.fill("");await p.locator("#side-close").press("Enter");await p.waitForSelector("#post:enabled");
+  assert.equal(await draft.inputValue(),"Hold the caption");
+  assert.equal(await p.getAttribute("#attachments img","src"),src);assert.deepEqual(posts,[]);
 });
 
 for(const status of [404,409])for(const automatic of [true,false])for(const emoji of [true,false])

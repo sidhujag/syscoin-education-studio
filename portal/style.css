@@ -176,7 +176,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 #briefing .copy small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 #job details{margin:10px 0}
 #job summary{cursor:pointer;color:var(--mint);padding:12px 0}
-#audience{margin:12px 0}
+#audience{position:relative;z-index:1;margin:12px 0;flex:none;min-height:44px;padding-block:0;line-height:1.2}
 .time{color:#94b2a6;margin-top:7px;font-size:12px;line-height:18px}
 .avatar{display:grid;place-items:center;width:42px;height:42px;border-radius:50%;font-size:14px;font-weight:600;letter-spacing:-.04em;flex:none;background:color-mix(in srgb,var(--tint,var(--mint)) 12%,#11241b);color:var(--tint,var(--mint));border:1px solid color-mix(in srgb,currentColor 35%,transparent)}
 [data-sector=engineering]{--tint:#9eccff}
@@ -511,7 +511,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 /* Repeated taps on Leave must never land on a newly revealed Join. */
 #meet-leave{grid-column:2}
 #meet-return{grid-column:3}
-#chat{display:flex;flex:1;flex-direction:column;min-height:0;padding:0 18px 14px;gap:6px}
+#chat{display:flex;flex:1;flex-direction:column;min-height:0;overflow-y:auto;padding:0 18px 14px;gap:6px}
 #pages{justify-content:center;padding-top:8px}
 #pages button{font-size:12px;padding-inline:7px}
 .message-day{color:var(--muted);font-size:12px;text-align:center;margin:12px 0 6px}
@@ -605,7 +605,8 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 @media(hover:hover) and (min-width:600px){
  #follow-up::after{content:"Tab";font-size:11px;margin-left:8px;border:1px solid #50675e;border-radius:4px;padding:1px 4px}
 }
-:is(#draft,#discussion-draft){background:none;resize:none;padding:9px 3px;min-height:calc(1lh + 18px);border:0;border-radius:0;line-height:max(22px,1.15em);
+/* Text-only zoom changes the content box even when the field is capped. */
+:is(#draft,#discussion-draft){background:none;resize:none;padding:9px .125em;min-height:calc(1lh + 18px);border:0;border-radius:0;line-height:max(22px,1.15em);
  flex:1;field-sizing:content;outline:0;max-height:min(138px,21dvh);overflow-y:auto;scrollbar-width:thin}
 :is(#draft,#discussion-draft)::placeholder{color:#95a99f;opacity:1}
 #failed-file:not([hidden])+#attach{display:none}
@@ -613,6 +614,11 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  padding-left:7px;font-size:12px;line-height:1;flex:none}
 @container conversation (max-width:370px){
  #file-warning{min-width:min-content;max-width:max(56px,2.55em);overflow-wrap:normal}
+ @container chat (height > 540px){
+  #detail .composer-bar:has(#failed-file:not([hidden])){flex-wrap:wrap;row-gap:6px}
+  #failed-file{flex-basis:100%;justify-content:space-between}
+  #file-warning{max-width:none}
+ }
 }
 #remove-failed:focus{outline:2px solid currentColor}
 #detail #send #post[aria-disabled=true]{color:#b1c1bb;background-color:#36463f;cursor:not-allowed;transition:none}
@@ -719,7 +725,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  #chat-filter button{font-size:12px}
  .contact .copy strong{font-size:14px}
 }
-@media(max-height:510px){#person-more{max-height:25%}.chat-head{padding-block:4px}#chat{overflow-y:auto}#messages{min-height:75px}}
+@media(max-height:510px){#person-more{max-height:25%}.chat-head{padding-block:4px}#messages{min-height:75px}}
 
 #ssh-login label{display:block;margin:14px 0 6px}
 #ssh-key{max-width:100%;min-width:0;padding:9px}
@@ -1076,8 +1082,10 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  @container chat (height > 540px){
   #detail[data-side=profile] #chat-main{flex:1 0 auto;max-height:calc(100% - 100px)}
   #detail[data-side=profile] #messages{flex-basis:128px}
+  #detail[data-side=profile] #emoji-tray{max-height:calc(2 * var(--emoji-row) + 2px);padding-block:0;overflow:auto;scroll-snap-type:y mandatory}
+  #detail[data-side=profile] #emoji-tray button{scroll-snap-align:start}
   #detail[data-side=profile] #draft{max-height:min(16cqh,138px)}
-  #detail[data-side=profile] #attachments{max-height:16cqh;overflow:auto;padding-top:7px;margin-top:2px}
+  #detail[data-side=profile] #attachments{max-height:16cqh;overflow:auto;align-items:flex-start;padding-top:7px;margin-top:2px}
   #detail[data-side=profile] #attachments small{flex:1 1 84px}
  }
  #detail:is([data-side=work],[data-side=shared]) #chat-main{order:-1;flex:0 0 auto}
@@ -1397,8 +1405,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[open] .chat-head .identity{grid-column:1/-1;justify-self:stretch}
  #detail[open] .chat-head #rail-toggle:not([hidden])~.identity{grid-column-start:2}
  #detail[open] .chat-head #close{grid-column:-2}
- /* The last two columns hold the actual return destination beside the chat tools. */
- #detail[open] .chat-head:has(#rail-toggle:not([hidden])){grid-template-columns:repeat(4,minmax(44px,1fr)) auto minmax(0,2fr)}
+ /* Give the return destination room to wrap as a phrase at large text sizes. */
+ #detail[open] .chat-head:has(#rail-toggle:not([hidden])){grid-template-columns:repeat(4,minmax(44px,1fr)) auto minmax(0,3fr)}
  #detail[open] #rail-toggle:not([hidden])~#chat-actions #expand-chat{grid-column:5}
  #detail[open] .chat-head #rail-toggle:not([hidden])~#close{
   display:flex;align-items:center;justify-content:center;width:auto;height:auto;max-width:100%;min-height:44px;
@@ -1415,7 +1423,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #detail[data-team-task] #close svg{display:none}
 @container chat (max-width:450px){
  #detail[open][data-team-task] .chat-head:has(#rail-toggle){display:grid;justify-items:center;gap:0;
-  grid-template-columns:repeat(4,minmax(44px,1fr)) auto minmax(0,2fr)}
+  grid-template-columns:repeat(4,minmax(44px,1fr)) auto minmax(0,3fr)}
  #detail[open][data-team-task] .chat-head .identity{grid-column:2/-1;justify-self:stretch}
  #detail[open][data-team-task] .chat-head #expand-chat{grid-column:5}
  #detail[open][data-team-task] .chat-head #close{grid-column:-2}
@@ -1476,7 +1484,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  }
 }
 #detail #chat{container:conversation / inline-size}
-#detail #messages{padding:14px 6px 6px;scrollbar-color:#395047 transparent;overflow-anchor:none}
+#detail #messages{padding:14px 6px 6px;scrollbar-color:#395047 transparent;overflow-anchor:none;min-height:75px}
 @media(min-width:860px){
  #detail[open][data-side=knowledge] #chat{padding-inline:18px}
 }
@@ -1548,9 +1556,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   /* Enlarged warning text can extend into the last pixels of the file row. */
   #attachments .remove,#preview-access{z-index:1}
   #detail .send-arrow{margin-block:-3px;margin-inline:-1px -5px;border-width:3px;border-radius:16px}
-  /* A scrolling phone chat can put an overlay scrollbar over the outer tap targets. */
-  @media(max-width:560px){#detail[open] #chat{padding-inline:16px}}
  }
+ /* A scrolling phone chat can put an overlay scrollbar over the outer tap targets. */
+ @media(max-width:560px){#detail[open] #chat{padding-inline:16px}}
 }
 
 /* The message list gives up height before the draft or its send button. */
@@ -1565,7 +1573,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 }
 @container chat (max-height:540px){
  #detail .chat-head,#detail .chat-head:has(#rail-toggle:not([hidden])){padding-block:4px}
- #detail #chat{gap:3px;padding-block-end:max(6px,env(safe-area-inset-bottom));overflow-y:auto}
+ #detail #chat{gap:3px;padding-block-end:max(6px,env(safe-area-inset-bottom))}
  #detail #messages{min-height:0;padding-block:2px}
  /* Preserve the same two lines when a failed preview becomes a warning. */
  #detail #chat:has(#emoji-tray:not([hidden])) #messages{min-height:clamp(58px,calc(2lh + 4px),75px)}
@@ -1585,6 +1593,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail #quote .quoted:has(small) span{display:none}
  #detail #quote .icon{width:28px;height:28px}
  #detail #follow-up{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}
+@container chat (max-height:540px) or (max-width:360px){
  #detail #attachments{max-height:clamp(52px,16cqh,78px);overflow:auto;margin-block:0;padding-block:7px;gap:5px;align-items:flex-start}
  #detail:not([data-side=profile]) #attachments{max-height:min(30cqh,112px)}
  #detail #attachments img{width:44px;height:36px}
@@ -1596,6 +1606,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   color:var(--muted);font-size:12px;font-weight:500;white-space:nowrap;outline-offset:-2px;-webkit-tap-highlight-color:transparent}
  #preview-access:is(:active,:hover,:focus-visible){color:var(--mint)}
  #preview-access svg{flex:none}
+}
+@container chat (max-height:540px){
  /* Reserve two text lines plus row/menu padding and borders, within the same cap. */
  #detail #mentions{bottom:54px;max-height:min(144px,var(--mention-clip,100dvh),max(82px,30cqh,calc(2lh + 2 * var(--mention-edge) + 2 * var(--mention-row-pad) + 2px)))}
  /* A full emoji line and its keyboard outline share the same scroll row. */
@@ -1635,7 +1647,6 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 @container chat (max-height:280px){
  #detail[open] .chat-head:has(#rail-toggle),#detail #chat-side .side-head{padding-block:0}
  #detail #draft{max-height:1lh}
- @media(any-pointer:coarse){#detail #draft{padding-block:max(0px,22px - .5lh)}}
  #detail .discussion-status:has(button),#detail .discussion-status button{line-height:max(18px,1.1em)}
  #detail .discussion-compose:has(+.discussion-status:not(:empty)){scroll-margin-block-end:2lh}
 }
@@ -1680,9 +1691,12 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[data-side=profile] #chat{gap:2px}
  #detail[data-side=profile] #messages{padding-block:0}
 }
-/* With a raised keyboard, keep the photo, its Remove control and the
-   caption together. A channel recovery notice still owns its full space. */
+/* Keep the active review or photo with the draft above the keyboard.
+   A focused channel recovery action can still use the full profile. */
 @container chat (max-width:500px) and (max-height:280px){
+ #detail[data-side=profile]:has(#audience:not([hidden])) #person-more{padding-block:0}
+ #detail[data-side=profile]:has(#audience:not([hidden])) #group-status p{margin-block:0}
+ #detail[data-side=profile]:has(#audience:not([hidden])) #chat-side:not(:focus-within),
  #detail[data-side=profile]:has(#attachments:not([hidden])):not(:has(#group-status:not([hidden]))) #chat-side{
   max-height:max(45px,calc(100% - 104px))}
 }
@@ -1728,12 +1742,14 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 }
 /* Two 45px headers and the regular composer need about 200px together. */
 @container chat (max-width:500px) and (height < 200px){
+ #detail[data-side=profile]:has(#audience:not([hidden])) #chat{gap:0}
+ #detail[data-side=profile]:has(#audience:not([hidden])),
  #detail[data-side=profile]:has(#attachments:not([hidden])):not(:has(#group-status:not([hidden]))){
-  & #chat-side{flex-basis:45px}
+  & #chat-side:not(:has(#group-status:not([hidden]))){flex-basis:45px}
   & #chat{padding-bottom:env(safe-area-inset-bottom)}
   & #send{padding-block:0}
   & #attachments{max-height:44px;padding-block:4px}
-  & :is(#post,#attach,#emoji){height:44px;margin-block:0}
+  & :is(#post,#attach,#emoji,.apps-add){height:44px;margin-block:0}
   /* Two lines at twice the usual type size fit beside a 44px control. */
   & #failed-file{margin-block:0;line-height:calc(11 / 12)}
  }

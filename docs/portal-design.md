@@ -32,12 +32,12 @@ git rev-parse HEAD 'HEAD^{tree}'
 board='Team Work ·|Team visibility ·|Team return ·|Team masthead ·|Team activity ·|Team reader ·|Team projections ·|Team tasks ·|Owner decision reading|Chats landing ·'
 links='Linked channel retry ·|Channel history ·|Channel thread reload ·|Channel thread polling ·|Channel threads ·|Thread continuity ·|Archived thread ·|Linked archive ·|Linked plain draft ·|Plain draft sizing ·|Profile task shortcut ·|Profile assignment ·|Chats profile ·'
 media='Recording attachment and local playback|A group recording does not request|Channel composer · native|Chat media ·|Chat Send ·|Shared Media pager · native resize ownership|Independent previews ·|Owner composer · (checking an earlier delivery|a separate draft keeps)'
-chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader|Chats exits ·|Chat controls ·|Chats · (touch suggestion|a failed preview|a changed audience)|Plain draft sizing ·|Message menu ·|Profile archive ·|Live chat · Edit message|Live call keyboard · compact|Edit message ·|Correction qualification ·|Correction ACL ·|Short channel thread ·|Owner composer · (first input|blocked restore)|A late send receipt|Meet DM · one plain cue'
+chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader|Chats exits ·|Chat controls ·|Chats · (touch suggestion|a failed preview|a changed audience|a changed channel keeps|approving members)|Plain draft sizing ·|Message menu ·|Profile archive ·|Live chat · Edit message|Live call keyboard · compact|Edit message ·|Correction qualification ·|Correction ACL ·|Short channel thread ·|Owner composer · (first input|blocked restore|no mixed or stale)|A late send receipt|Meet DM · one plain cue'
 compact='Actual enlarged short chat|Open mention placement|Offscreen mention anchor|Mention placement|Compact mention ·|Compact Chats shortcuts|Meet video keyboard ·'
 STUDIO_TEST_SHOTS="$evidence/portal" node --test \
   --test-name-pattern="^($board|$links|$media|$chat|$compact)" tests/cloud_portal.cjs
-node --test --test-name-pattern='^(Sidebar Close ·|Owner chat · agent card chart|Passive plot contrast|Native member references · keyboard choice)' \
-  tests/sidebar_close_static.cjs tests/apps_forms.cjs tests/plot_forced_colors_static.cjs tests/apps_native_panel.cjs
+node --test --test-name-pattern='^(Attachment keyboard ·|Sidebar Close ·|Owner chat · agent card chart|Passive plot contrast|Native member references · keyboard choice)' \
+  tests/apps_shell.cjs tests/sidebar_close_static.cjs tests/apps_forms.cjs tests/plot_forced_colors_static.cjs tests/apps_native_panel.cjs
 python -m unittest -v tests.test_team_board tests.test_team_board_api tests.test_team_board_index tests.test_team_board_scale
 python -m unittest -v tests.test_worklog tests.test_worklog_headline_order tests.test_worklog_pages tests.test_people_worklog
 python -m unittest -v tests.test_cloud_discussions tests.test_cloud_portal_stream tests.test_chat_corrections
@@ -79,9 +79,19 @@ Try an empty file, an unsupported type, a file larger than 24 MiB and a fifth at
 
 In a linked chat, repeat the failed photo check with doubled monospace text in both directions. The warning and its × should fit side by side. Let a preview fail while its Remove button has focus. Hold Enter as focus moves to the warning. It must take a fresh press to dismiss the failure. With a good photo staged, open **Preview access** beside the thumbnail and check who receives what. Rotate to a taller window while reading. Closing the explanation should return focus to the composer when the explanation is now visible inline.
 
+Repeat with Apps enabled and disabled. Choose a photo using **+**, remove it with Enter and verify that focus returns to the visible launcher. Hold Enter and check that no picker opens. Tab should reach the same caption. With one good and one damaged photo, check both removal controls and the caption at double text size. On a narrow screen the warning takes the place of **+** until the damaged photo is removed. Try a slow Apps load while focused on Attach, then while editing the caption. A delayed failure should let you finish using a menu already open and return to the visible control.
+
 Stage three real photos with Profile open at 320 × 180 and 320 × 240. Double the text size after decoding. The audience label should give way to a centered icon before the words clip. Check the accessible name and the explanation in both directions. Keep that explanation open while the last photo fails or a history read returns 404 or 409. Focus should go to the failed file's removal control or **Retry**. If recovery already moved focus, it should stay there.
 
+With a channel and a thread side by side, keep a draft in each and a photo in the channel. Open **Preview access**, then refuse the channel read. Repeat while rotating to a phone window. When the empty thread offers the only **Check latest**, verify focus and press Enter. The two drafts and the original photo should be there after recovery, including if you cancel closing the thread.
+
 Open a linked post, close its thread and type in the channel above older history. Shrink the window with the keyboard open. Before pressing another key, check that the draft, selection and entire send control are in reach. Repeat with a photo and after the next refresh. A deliberate scroll into history should stay put until the next edit. On a touch screen, sample the full 44 px through the center of Attach, Emoji and Send on both axes. A tap along the right edge of Emoji should only open the picker.
+
+At 320 × 650, add a long caption to a photo. Double the text size, switch to monospace, shrink to 180 px tall and type again. Grow back to 650 px, then repeat with Profile open and grow to 541 px. Check the address, active line and Send before another tap. Keep Profile and the older history at 320 × 240 through a successful refresh of both the team and the conversation.
+
+At 320 × 180, place the cursor in the middle of a multiline draft, double the type size and restore it. The active line should stay in view without another keystroke. Repeat in a thread. After deliberately scrolling inside the draft, open and close the Chats list and confirm the reading position stays put.
+
+Change the channel members while a draft has focus. **Review members** should stay with the draft where both fit. Cancel, then approve with the keyboard. Focus should return to the draft. Hold Enter through approval and repeat with just a photo. Check that nothing was sent. With an unconfirmed delivery, **Check delivery** should still check that original request before asking about the new recipients.
 
 Start a call from **Chat tools** with the keyboard. Cancel before the microphone is ready, then repeat with permission denied and with a completed call. Focus should follow the visible launch control after rotation, and stay in the draft if you have resumed typing.
 

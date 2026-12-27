@@ -1,4 +1,4 @@
-import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, ownedReader, displayMark } from "./ui.js";
+import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, ownedReader, displayMark, focusChatReader } from "./ui.js";
 import { appSource, createApps } from "./apps.js";
 
 // Loaded only for an authenticated session with Apps. The generic panel
@@ -121,15 +121,29 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     if(prior&&sources.has(prior))return;
     prior?.remove();
     const plus=button("+",()=>choose(plus,attach),"apps-add apps-source");
-    plus.ariaLabel=plus.title="Use an app";
+    plus.ariaLabel=plus.title=attach&&!attach.hidden?"Attachments and apps":"Use an app";
     plus.setAttribute("aria-haspopup","dialog");plus.setAttribute("aria-expanded","false");
     sources.set(plus,source);
+    const replace=attach&&document.activeElement===attach;
     box.prepend(plus);
+    if(replace)plus.focus({preventScroll:true});
+    if(attach)plus.onblur=e=>{
+      if(!e.relatedTarget)queueMicrotask(()=>recoverLauncher(plus));
+    };
+  }
+  // A late failure or a narrower layout can replace the focused plus
+  // while the chooser is open. Leave newer focus and other composers alone.
+  function recoverLauncher(plus){
+    if(leaving||!alive()||document.activeElement!==document.body||plus.form!==$("send")||plus.clientWidth)return;
+    if($("remove-failed").clientWidth)$("remove-failed").focus();
+    else if(!$("send").clientWidth)focusChatReader();
   }
   function dismiss(){
     if(!picker)return;
-    clearTimeout(picker.timer);picker.stopReading?.();picker.plus.setAttribute("aria-expanded","false");
+    const {plus}=picker;
+    clearTimeout(picker.timer);picker.stopReading?.();plus.setAttribute("aria-expanded","false");
     picker=null;menu.close();menu.replaceChildren();
+    recoverLauncher(plus);
   }
   function choose(plus,attach){
     const scope=origin(plus);
@@ -330,7 +344,9 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     preserve(()=>{root.close();document.body.append(root);});
     if(restore&&!leaving&&alive()){
       const fallback=guest?guest.space.querySelector(".apps-add"):chat.open?$("draft"):directory;
-      (focus?.getClientRects().length?focus:fallback)?.focus({preventScroll:true});
+      const target=focus?.getClientRects().length?focus:fallback;
+      if(owner&&chat.open&&!target?.clientWidth)focusChatReader();
+      else target?.focus({preventScroll:true});
     }
   }
   function leave(){

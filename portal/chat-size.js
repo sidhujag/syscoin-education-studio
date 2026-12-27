@@ -1,4 +1,4 @@
-import {$,node,elementPlacement} from "./ui.js";
+import {$,node,elementPlacement,focusChatReader} from "./ui.js";
 
 // Keep both reading positions, including "at latest", across viewport and
 // pane reflows. Don't carry a saved position into a different conversation.
@@ -108,6 +108,13 @@ function compactTools(modal){
 export function sizeChat({resize}){
   const modal=$("detail"),side=$("chat-side"),body=$("chat-body");
   compactTools(modal);
+  const main=$("chat-main");
+  main.addEventListener("focusout",e=>{
+    if(e.relatedTarget||modal.dataset.side!=="discussion")return;
+    queueMicrotask(()=>{
+      if(!main.clientWidth&&modal.dataset.side==="discussion"&&document.activeElement===document.body)focusChatReader();
+    });
+  });
   const expand=$("expand-chat"),desktop=matchMedia("(min-width:860px)"),compactHeader=matchMedia("(max-width:405px)");
   const corner=node("button","chat-size"),bar=node("div","side-size");
   corner.type="button";

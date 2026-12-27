@@ -1996,7 +1996,7 @@ function drawAudience(list){
   const uncertain=pendingPost?.uncertain;
   if(uncertain)text("receipt","Delivery unconfirmed. Check the original message before sending to the new members.");
   else if(!audienceReview.parentNode)$("receipt").replaceChildren(audienceReview);
-  text("audience",uncertain?"Check delivery":"Review channel members");
+  text("audience",uncertain?"Check delivery":"Review members");
   $("audience").onclick=()=>{
     if(busy||retired||!owner()||waitingRoster||selected!==list.thread||$("audience").hidden)return;
     const prior=pendingPost;
@@ -2023,8 +2023,10 @@ function drawAudience(list){
       return;
     }
     if(!confirm("Use this audience?\n"+recipients.join(", ")))return;
+    const resume=document.activeElement===$("audience");
     audience=rememberAudience(next,recipients);pendingPost=null;$("audience").hidden=true;$("post").disabled=next.status?.restore_required===true;
     audienceReview.replaceWith("Members reviewed.");
+    if(resume)$("draft").focus();
   };
 }
 function openDecision(source){

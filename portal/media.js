@@ -1,4 +1,4 @@
-import { $, node, showProgress, elementPlacement } from "./ui.js";
+import { $, node, showProgress, elementPlacement, focusChatReader } from "./ui.js";
 
 const chunk=256*1024, maxBytes=24*1024*1024;
 const formats=new Set(["image/jpeg","image/png","image/webp","image/gif","video/mp4","video/webm","video/quicktime",
@@ -79,8 +79,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     if(details.open||!$("detail").open||access.clientWidth)return;
     const active=document.activeElement;
     if(active!==document.body&&active!==access&&!details.contains(active))return;
-    if($("send").hidden)$("messages").querySelector(".read-retry button")?.focus();
-    else focusAttachment();
+    focusAttachment();
   };
   details.onclose=returnFromNotice;
   access.onblur=event=>{
@@ -231,14 +230,18 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     const form=elementPlacement($("send"));
     if(form&&form.rect.bottom>form.clip.bottom)$("chat").scrollTop+=Math.ceil(form.rect.bottom-form.clip.bottom);
   }
+  // Apps replaces the single Attach button with a shared launcher. Resolve
+  // the current control when focus returns, including after a slow load.
+  const launcher=()=>attach.form.querySelector(".apps-add")||attach;
   function focusAttachment(){
-    const next=!failed.hidden?removeFailed:available()?attach:$("draft");
-    next.focus();
+    if(!$("send").clientWidth)return focusChatReader();
+    const next=failed.hidden?available()&&launcher():removeFailed;
+    (next?.clientWidth&&!next.disabled?next:$("draft")).focus();
   }
   // Enter may move focus here from the blocked draft. A held key must
   // not remove a file or open the chooser at its new focus.
   $("send").addEventListener("keydown",e=>{
-    if(e.key==="Enter"&&e.repeat&&(e.target===removeFailed||e.target===attach||strip.contains(e.target)))e.preventDefault();
+    if(e.key==="Enter"&&e.repeat&&(e.target===removeFailed||e.target===launcher()||strip.contains(e.target)))e.preventDefault();
   });
   removeFailed.onclick=()=>{
     discard(entries.filter(f=>f.failed));

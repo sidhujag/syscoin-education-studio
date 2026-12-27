@@ -148,6 +148,138 @@ test("No Apps setting leaves chat, media and network alone",async t=>{
   assert.equal(assets.some(path=>path.includes("apps")),false);assert.deepEqual(requests,[]);
 });
 
+async function choosePhoto(p,apps,bad=false){
+  const launch=apps?"#send .apps-add":"#attach";
+  const picker=p.waitForEvent("filechooser");
+  await p.locator(launch).press("Enter");
+  if(apps)await p.locator(".apps-file").press("Enter");
+  const png=await p.evaluate(()=>document.createElement("canvas").toDataURL().split(",")[1]);
+  await (await picker).setFiles({name:"sample.png",mimeType:"image/png",
+    buffer:bad?Buffer.from("broken image"):Buffer.from(png,"base64")});
+  await p.waitForSelector(bad?"#remove-failed":"#attachments img[src]");
+}
+for(const apps of [false,true])for(const kind of ["rotate","remove","failure","partial"])
+test("Attachment keyboard · "+kind+" with Apps "+(apps?"on":"off"),async t=>{
+  const {p,dm,writes}=await mount(t,{apps,width:320,height:180});await dm();
+  const launch=apps?"#send .apps-add":"#attach";
+  const draft="Send after review";await p.fill("#draft",draft);
+  await choosePhoto(p,apps,kind==="failure");
+  if(kind==="rotate"){
+    await p.locator("#preview-access").press("Enter");await p.waitForSelector("#preview-details");
+    await p.setViewportSize({width:390,height:670});await p.waitForSelector("#preview-scope");
+    await p.keyboard.press("Escape");await p.locator("#preview-details").waitFor({state:"hidden"});
+  }else{
+    if(kind==="partial"){
+      await choosePhoto(p,apps);
+      await p.locator("#attachments img[src]").nth(1).waitFor();
+    }
+    await p.locator(kind==="failure"?"#remove-failed":".thumb .remove").first().focus();
+    await p.keyboard.down("Enter");
+    await p.waitForFunction(n=>document.querySelectorAll(".thumb").length===n&&document.querySelector("#failed-file").hidden,kind==="partial"?1:0);
+  }
+  await p.waitForSelector(launch+":focus");
+  if(kind!=="rotate"){
+    await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+    assert.equal(await p.isVisible(".apps-chooser"),false);
+  }
+  await p.keyboard.press("Tab");await p.waitForSelector("#draft:focus");
+  assert.equal(await p.inputValue("#draft"),draft);assert.deepEqual(writes,[]);
+});
+for(const prior of ["attach","draft"])
+test("Attachment keyboard · slow Apps load while focused on "+prior,async t=>{
+  const ready=Promise.withResolvers();t.after(()=>ready.resolve());
+  const {p,writes}=await mount(t,{width:320,height:480,styleGate:ready.promise});
+  await p.locator('#branches [data-member="eng"]').click();
+  await p.waitForSelector("#attach");await p.fill("#draft","Keep the caption");await p.focus("#"+prior);
+  assert.equal(await p.evaluate(()=>document.activeElement.id),prior);
+  ready.resolve();await p.waitForSelector("#send .apps-add");
+  await p.waitForSelector(prior==="attach"?"#send .apps-add:focus":"#draft:focus");
+  assert.equal(await p.inputValue("#draft"),"Keep the caption");assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,568])for(const target of ["launcher","menu","draft"])
+test("Attachment keyboard · failure after moving to "+target+" at "+width,async t=>{
+  const {p,dm,writes}=await mount(t,{width,height:240});await dm();
+  const launch=p.locator("#send .apps-add"),menu=p.locator(".apps-chooser");
+  await p.fill("#draft","Keep the caption");
+  // Transfer focus after staging, before the browser reports the decode failure.
+  await p.locator("#files").evaluate((input,target)=>{
+    input.addEventListener("change",()=>{
+      if(target==="draft")return;
+      const plus=input.form.querySelector(".apps-add");
+      plus.focus();
+      if(target==="menu")plus.click();
+    },{once:true});
+  },target);
+  await p.setInputFiles("#files",{name:"late.png",mimeType:"image/png",buffer:Buffer.from("invalid")});
+  await p.waitForSelector("#remove-failed");
+  if(width===568){
+    assert.ok(await launch.isVisible());
+    await p.setViewportSize({width:320,height:240});
+  }
+  await launch.waitFor({state:"hidden"});
+  if(target==="menu"){
+    assert.ok(await menu.isVisible());await p.keyboard.press("Escape");
+    await menu.waitFor({state:"hidden"});
+  }
+  await p.waitForSelector(target==="draft"?"#draft:focus":"#remove-failed:focus");
+  assert.ok(await p.locator("#draft").evaluate(el=>el.clientWidth>=44),"Room for a caption");
+  await p.locator("#remove-failed").press("Enter");await p.waitForSelector("#send .apps-add:focus");
+  assert.equal(await p.inputValue("#draft"),"Keep the caption");assert.deepEqual(writes,[]);
+});
+
+for(const apps of [false,true])
+test("Attachment keyboard · doubled text and mixed photos with Apps "+(apps?"on":"off"),async t=>{
+  const {p,dm,writes}=await mount(t,{apps,width:320,height:670});await dm();
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  await p.fill("#draft","Check photo");
+  await choosePhoto(p,apps);await choosePhoto(p,apps,true);
+  await p.locator("#detail,#detail *").evaluateAll(els=>{
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    els.forEach((el,i)=>{el.style.fontSize=2*sizes[i]+"px";el.style.fontFamily="monospace";});
+  });
+  const check=selector=>p.locator(selector).evaluate(async el=>{
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    const b=el.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2;
+    const touch=(x,y)=>el.contains(document.elementFromPoint(x,y));
+    return b.width>=44&&b.height>=44&&Array.from({length:44},(_,i)=>i-21.5).every(d=>touch(x,y+d)&&touch(x+d,y));
+  });
+  for(const height of [670,541,240,180]){
+    await p.setViewportSize({width:320,height});await p.keyboard.insertText(".");
+    for(const selector of [".thumb .remove","#remove-failed","#post","#draft"])
+      assert.ok(await check(selector),selector+" at "+height);
+  }
+  await p.locator("#remove-failed").tap();await p.waitForSelector("#failed-file",{state:"hidden"});
+  assert.ok(await check(apps?"#send .apps-add":"#attach"));
+  assert.equal(await p.inputValue("#draft"),"Check photo....");assert.deepEqual(writes,[]);
+});
+
+for(const route of ["menu","launcher","draft","panel"])
+test("Attachment keyboard · rotation into thread from "+route,async t=>{
+  const {p,dm,writes}=await mount(t,{width:1180,height:410});
+  await dm();await p.locator('#chat-rail [data-thread="group:8"]').click();
+  const row=p.locator('#messages [data-message="38"]');
+  await row.waitFor();await p.fill("#draft","Channel text");
+  await chooseMessageAction(row,"Reply in thread");
+  await p.waitForSelector(".discussion-list .discussion-root");await p.fill("#discussion-draft","Thread text");
+  const trigger=p.locator("#send .apps-add");
+  if(route==="launcher")await trigger.focus();
+  else if(route==="draft")await p.focus("#draft");
+  else{
+    await trigger.press("Enter");await p.waitForSelector(".apps-chooser");
+    if(route==="panel"){
+      await p.locator(".apps-result").first().click();await p.waitForSelector(".apps-host .ap-form");
+    }
+  }
+  await p.setViewportSize({width:320,height:240});await p.waitForSelector("#send",{state:"hidden"});
+  if(route==="panel"||route==="menu"){
+    await p.keyboard.press("Escape");await p.waitForSelector(route==="panel"?".apps-host":".apps-chooser",{state:"hidden"});
+  }
+  await p.waitForSelector(".discussion-list:focus");
+  assert.equal(await p.inputValue("#discussion-draft"),"Thread text");
+  assert.equal(await p.inputValue("#draft"),"Channel text");assert.deepEqual(writes,[]);
+});
+
 // Test real JSON on both sides of the browser boundary. Parsing either body
 // as a JS number in the harness would hide a request for the wrong build.
 for(const [first,second] of [["9007199254740992","9007199254740993"],

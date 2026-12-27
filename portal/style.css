@@ -298,18 +298,11 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 #project-accounts>summary{padding-block:12px}
 #project-accounts[open]>summary{padding-bottom:0}
 #project-accounts details>summary{padding-block:8px}
-#project-accounts :is(summary,button){min-height:44px}
+#project-accounts summary{min-height:44px}
 #project-accounts p{margin:8px 0}
 #project-accounts p:empty{display:none}
-#project-connect{max-width:42rem}
 #project-accounts details{margin-top:16px}
-#project-enable label:not(.consent){display:block;margin:14px 0 5px}
-#project-enable label.consent{display:flex;gap:9px;margin:14px 0}
-#project-accounts #project-current,#project-accounts #project-result{color:var(--mint)}
 #project-receipts details{border-top:1px solid var(--hair);padding-top:10px}
-#project-receipts button{margin:10px 8px 0 0}
-#project-receipts a{display:block}
-#project-receipts .project-copy{white-space:pre-wrap;color:var(--fg)}
 #compute #resource-status:not(:empty){display:block;margin-top:12px;overflow-wrap:anywhere}
 #rent{margin-top:24px;border-top:1px solid var(--hair);padding-top:18px}
 #rent-enable label{margin-top:14px}

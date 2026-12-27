@@ -345,3 +345,79 @@ the old hosted revisit delay/schema, reminder create/move/clear/complete
 and recurrence/overdue scheduling, hosted stale response and reader passing,
 not a current SDK or HTTP operation. The scoped historical packet case and
 withdrawal/source check are retained.
+
+## Retired central publication portal browser inventory
+
+Source base: public/index/resource/test blobs exactly from f8a5e; backend
+`studio.org_public.view` always emits empty accounts/posts/questions plus
+current read-only `org_distribution.view`, and `cloud_public.edit`
+rejects old central actions. No provider credentials, actual publication,
+or archive ledger deletion is part of this patch.
+
+Native browser registration inventory, with hooks and bodies inert:
+4,668 before, 4,581 after; 121 old title strings disappear and 34 renamed
+current equivalents appear, a net 87 exclusively retired cases. These are registration counts, not executed passes or skips.
+
+### Retired-only browser cases (87)
+
+- 1 old Public answer citation prompt: action `draft_answer` unavailable.
+  Current Community human questions/citation validation remain independently
+  tested by surrounding Community source/citation tests.
+- 4 Pass21 archived public account totals controls: old central
+  account outcomes absent. Current receipt counters, passive textual
+  selection and changed/missing receipt are retained in Public receipts,
+  Pass166 and Pass26, and Owner surface · separate project channel receipts.
+- 2 Owner surface · uncertain account disconnect: old provider mutation
+  `remove` no longer reachable.
+- 14 old post/answer cases: 2 unconfirmed Reddit post, 2 historical X
+  observations, 1 old account receipt, 1 background poll vs unconfirmed
+  central reply, 1 held public question, 1 public answer comparison, 6
+  Resources cannot replace checked reply with draft. All test impossible
+  central post/question payload or old public operation. Current exact
+  distribution uncertainty, hold, source ID, and no-POST behavior retained.
+- 3 central Custodian handoff cases: 2 exact captions/animation/reported
+  ID and 1 changed permission during old handoff. Actual current Storyboard
+  has separate existing `Storyboard captions, review, revising and stale
+  approvals`, `Storyboard export expires on navigation even if Work is
+  reopened`, `Storyboard hold clearance and reassigned correction`, and
+  `tests/storyboard_caption_static.cjs` / `tests/storyboard_video.cjs`.
+  Current owner receipt observer stays read-only; no retired handoff
+  imitation or browser-generated provider proof.
+- 60 old central public-question pagination cases: 2 older original reply,
+  2 shifted pagination restart, 16 keyboard pager ownership, 12 deliberate
+  status focus, 28 reader context. Removed action `questions` and never
+  returned old payload mean no current pagination surface. Existing current
+  Work/Chats/Knowledge/Resources pager and native reader tests remain.
+- 1 independent grant label test actually only central Reddit disconnection;
+  actual current generic grant revoke is retained (below).
+- 2 delayed central disconnect/reopen cases, old `public/remove` only.
+
+### Retained current mixed/ported controls
+
+- Existing 2 Pass166 same-label exact revision receipt expansion and text
+  selection, 2 Pass26 unrelated update selection now vary actual shared
+  server report, instead of impossible central account totals.
+- Existing 2 Public receipts changed source/labels/revision tests now use
+  exact current held distribution receipt as final state, then empty view.
+- 2 old Prior public account fixture cases retained as Independent
+  distribution receipts appear without account setup: empty -> exact
+  current Mastodon held receipt, no provider controls, no POST.
+- 2 Owner surface prior social permission review/revoke preserved via
+  direct current Agent permissions section, exact grant id/revision
+  and no publication.
+- 3 Settings ordering modes preserve inventory-first/read count, actual
+  current receipt presence/absence and native 44px disclosure controls.
+- 2 Owner surface separate project channel receipts retain all four
+  existing rows' provider/ID/state/custodian/counters and no POST, add
+  current heading, no old selector/action/form.
+- 48 Pass22 exact identity/focus and actual reader motion cases retained
+  1:1, old X post/Reddit question synthetic fixture replaced by current
+  folder/Mastodon exact account+revision+job receipt identities. Existing
+  movement, focus/hit, no automatic reveal, before/after and exact reads/
+  no writes preserved. Unchanged payload now explicitly proves intact
+  existing DOM (rather than forced rebuild of old action-bearing rows).
+
+No actor-local application, media, SDK, provider, current Storyboard,
+Team/Work, or current Community source/auth semantics changed. Current
+receipt tests run in synthetic offline Chromium; backend native
+`tests/test_project_distribution.py` remains untouched.

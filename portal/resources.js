@@ -9,10 +9,7 @@ export function resourcePanel({api,visible,expires,members}){
   const tokenFile=()=>$("inbox-token").files[0];
   const keyEditing=()=>!!$("compute-key").value||!!tokenFile();
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
-  const projects=projectAccounts({api,members,fresh,visible:resourceVisible,
-    // Resources includes public receipts. Serialize edits with reads so an older draft cannot replace a checked reply.
-    saving:value=>{requesting=value;resourceControls();},
-    saved:result=>{if(inventory)inventory.public=result;}});
+  const projects=projectAccounts({members,visible:resourceVisible});
   const serviceSlot=()=>$("provider").value;
   function placeStatus(inForm=false){
     if(inForm)$("compute").append(status);
@@ -325,7 +322,6 @@ export function resourcePanel({api,visible,expires,members}){
     for(const id of ["server-state","provider-state","resource-status"])text(id,"");
   }
   function resourceControls(){
-    projects.lock(requesting || !inventory);
     if(!fresh()&&!$("ssh").hidden)closeLogin();
     const editing=!$("ssh").hidden;
     const wait=requesting||!fresh()||!inventory||editing;
@@ -436,8 +432,8 @@ export function resourcePanel({api,visible,expires,members}){
     $("revoke").hidden=!s.configured;
     text("reporter","python3 scripts/studio_reporter.py --slot "+target+" --origin "+location.origin);
   }
-  function drawResources(refreshed=false,projectMotion){
-    projects.draw(inventory?.public,refreshed,projectMotion);
+  function drawResources(projectMotion){
+    projects.draw(inventory?.public,projectMotion);
     drawReceipts(inventory?.compute?.jobs||[]);
     $("resource-body").hidden=!inventory;
     if(!inventory){resourceControls();return;}
@@ -455,7 +451,7 @@ export function resourcePanel({api,visible,expires,members}){
     if(resourceVisible()&&inventory?.servers[$("server").value]?.configured){
       resourceTimer=setTimeout(()=>{
         if(!resourceVisible())return;
-        if(requesting||projects.editing()||!$("ssh").hidden||keyEditing()||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
+        if(requesting||!$("ssh").hidden||keyEditing()||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
         else resourcesRequest("",true);
       },30000);
     }
@@ -560,7 +556,7 @@ export function resourcePanel({api,visible,expires,members}){
     }finally{
       captureProjectMotion();
       if(epoch===resourceEpoch){
-        requesting=false;drawResources(!action&&!poll,projectMotion);
+        requesting=false;drawResources(projectMotion);
         if(parked&&readingSelector===parked){
           const same=parked.control.isConnected&&!parked.control.disabled&&parked.control.value===parked.value&&parked.control.getClientRects().length;
           // A removed server or failed read must never move focus to an

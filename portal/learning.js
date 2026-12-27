@@ -1239,12 +1239,6 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   return {
     editing,sharingControls,
     hasDraft:()=>dirty||!!pending,
-    review(){
-      if(box.hidden||!owner())return;
-      if(!box.open)box.open=true;
-      else if(!pending&&!dirty)read();
-      box.querySelector("summary").focus();box.scrollIntoView({block:"start"});
-    },
     update(visible,sharedWork){
       box.hidden=!visible;
       if(!visible)return;
@@ -1262,7 +1256,6 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
 }
 export function learningPanel(access){
   const work=section($("experiments"),studies,access),settings=section($("permissions"),permissions,access);
-  $("project-permissions").onclick=settings.review;
   return {
     editing:()=>work.editing()||settings.editing(),
     sharingChanged:settings.sharingControls,

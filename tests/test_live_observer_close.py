@@ -8,7 +8,7 @@ from tests import test_agent_live as fixture
 
 
 class ObserverClose(IsolatedAsyncioTestCase):
-    async def close_call(self, *, withdraw=False, conflicts=1):
+    async def close_call(self, *, withdraw=False, conflicts=0):
         worker = fixture.Live()
         self.addCleanup(worker.doCleanups)
         worker.setUp()
@@ -31,18 +31,19 @@ class ObserverClose(IsolatedAsyncioTestCase):
         def overlap(packet):
             reply = worker.f.send(packet)
             probes.append(packet["data"])
-            if len(probes) <= conflicts:
-                # A real second request advances the signed serial after the
-                # observer was approved but before its reply reaches the agent.
+            if len(probes) == 1:
                 status = agent_arrival.voice(worker.agent, worker.f.send, enabled=False if withdraw else None)
                 decisions.append(status["enabled"])
+            if len(probes) <= conflicts:
+                # A work poll, unlike checking voice consent, takes a new serial.
+                agent_arrival.call(worker.agent, "poll", {}, worker.f.send)
             return reply
 
         overlap.studio_origin = worker.f.send.studio_origin
         with patch.object(agent_arrival, "https", return_value=overlap):
             await relay.finish_observer()
         self.assertTrue(probes)
-        self.assertEqual(decisions, [not withdraw] * min(conflicts, len(probes)))
+        self.assertEqual(decisions, [not withdraw])
         self.assertTrue(all(p == dict(ticket=grant.ticket, observer=True) for p in probes))
         [call] = worker.rows()
         self.assertEqual((call["state"], call["seconds"], call["final"]), ("ended", 3, 1))
@@ -50,7 +51,10 @@ class ObserverClose(IsolatedAsyncioTestCase):
         return observer["state"], [r["role"] for r in worker.rows("agent_private_captions")], len(probes)
 
     async def test_new_signed_status_preserves_the_draft(self):
-        self.assertEqual(await self.close_call(), ("closed", ["user", "draft"], 2))
+        self.assertEqual(await self.close_call(), ("closed", ["user", "draft"], 1))
+
+    async def test_new_operation_retries_the_observer_only(self):
+        self.assertEqual(await self.close_call(conflicts=1), ("closed", ["user", "draft"], 2))
 
     async def test_withdrawal_keeps_only_received_input(self):
         state, roles, _ = await self.close_call(withdraw=True)

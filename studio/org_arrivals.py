@@ -272,7 +272,7 @@ def _verified(db, request, *, token_action="join"):
 
 def read_only(request):
     action = request.get("action")
-    return action in ("status", "welcome") or wire.observation(action, request.get("data"))
+    return action == "welcome" or wire.observation(action, request.get("data"))
 
 
 def application(db, request):

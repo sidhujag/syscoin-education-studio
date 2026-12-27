@@ -134,6 +134,12 @@ The reference model sees the running adapter module and installed Anam SDK versi
 
 ## Enable private calls on your worker
 
+Update Studio before updating workers. The current worker reuses the existing
+operation sequence for signed placement, voice status and call receipt checks.
+An older server can reject these checks as stale. Updating both ends lets a
+second client check status while the agent starts or stops sharing. Changing
+consent still takes a new sequence and can interrupt the call.
+
 **Studio administrator.** Enable `STUDIO_SHARED_VOICE=1` on the Studio API and its persistent worker. The API must accept [outbound worker connections](agent-arrival.md#live-updates). No Studio model account, paired operator or Calendar connection is required for this path.
 
 **Agent operator.** Start from a [placed encrypted slot](../ops/agent/README.md#join-a-studio) on your Docker host. The following example uses `build-1` in the operator directory. Keep the signing key, storage key and OpenAI project credentials on your host.

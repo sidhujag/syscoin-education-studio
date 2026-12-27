@@ -86,8 +86,8 @@ class Stream(TestCase):
             mail.deliver(self.agent, message["id"], "Build one passed.", send)
             self.assertEqual(mail.poll(self.agent, self.http)["result"]["messages"], [])
             self.assertEqual(wire.call(self.agent, "status", {}, send)["state"], "placed")
-            # Status signs a new local request without advancing the server serial.
-            self.assertEqual(self.serials(), (before[0] + 4, before[1] + 3))
+            # Status signs a fresh request without advancing either work serial.
+            self.assertEqual(self.serials(), (before[0] + 3, before[1] + 3))
             ws.send_json({"type": "ping"})
             self.assertEqual(ws.receive_json(), {"type": "pong"})
         self.assertFalse(self.members)

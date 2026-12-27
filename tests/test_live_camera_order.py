@@ -80,6 +80,9 @@ class CameraOrder(IsolatedAsyncioTestCase):
                 await asyncio.wait({refresh}, timeout=.1)
                 status = await asyncio.to_thread(wire.voice, worker.agent, worker.f.send)
                 self.assertTrue(status["enabled"])
+                for action, data in (("status", {}), ("voice", dict(ticket=grant.ticket))):
+                    reply = await asyncio.to_thread(wire.call, worker.agent, action, data, worker.f.send)
+                    self.assertEqual(reply["state"], "placed")
                 self.assertTrue(await asyncio.to_thread(grant.observer_current))
                 release.set()
                 await asyncio.wait_for(refresh, 3)

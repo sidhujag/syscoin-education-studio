@@ -148,9 +148,19 @@ def voice_status(data):
         set(data) == {"worker", "meet"} and data["worker"] is True and type(data["meet"]) is bool))
 
 
+def _ticket(data):
+    return isinstance(data.get("ticket"), str) and bool(re.fullmatch(r"[a-zA-Z0-9_-]{20,96}", data["ticket"]))
+
+
 def observation(action, data):
     """Client and Studio must agree which reads leave outstanding operations intact."""
-    return host_probe(action, data) or (action == "voice" and voice_status(data))
+    if not isinstance(data, dict):
+        return False
+    if action == "status":
+        return not data
+    if action == "voice" and (voice_status(data) or set(data) == {"ticket"} and _ticket(data)):
+        return True
+    return host_probe(action, data)
 
 
 def host_probe(action, data):
@@ -160,8 +170,7 @@ def host_probe(action, data):
     # The call watchdog only reads current exact authority. Consuming a
     # serial here can supersede a concurrently committed worker tool reply.
     if action=="voice" and set(data) in ({"ticket","observer"},{"ticket","observer","sources"}):
-        return (data["observer"] is True and isinstance(data["ticket"],str)
-                and bool(re.fullmatch(r"[a-zA-Z0-9_-]{20,96}",data["ticket"])))
+        return data["observer"] is True and _ticket(data)
     if action=="appearance" and data.get("observe") is True:
         return (set(data)=={"action","observe"} and data["action"]=="status"
                 or set(data)=={"action","observe","revision","part"} and data["action"]=="read"
@@ -262,7 +271,7 @@ def _send(agent, action, data, transport, invitation="", *, observe=False, intro
                 or (row["state"]=="placed" and reply["state"]=="submitted")):
             # A delayed action still has its own signed receipt. It cannot
             # reverse a placement or restore access after a confirmed exit.
-            if action=="status" or observation(action, message["data"]) or received is not None:
+            if observation(action, message["data"]) or received is not None:
                 raise Superseded("Application status changed. Check status again.")
         else:
             db.execute("UPDATE arrival_link SET id=?,state=?,member=? WHERE singleton=1",

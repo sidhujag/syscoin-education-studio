@@ -10,7 +10,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from scripts.bench_native_signed import Fleet
-from studio import org_agent_history, org_agent_library, org_arrival_mail, org_peer_tasks, org_store, pg_org, sdk
+from studio import agent_arrival, org_agent_history, org_agent_library, org_arrival_mail, org_peer_tasks, org_store, pg_org, sdk
 from studio.agent_store import digest
 from tests.test_peer_records import recipe
 from tests.native_pg_fixture import native_workspace
@@ -23,16 +23,145 @@ class ScopedOverlap(TestCase):
         self.fleet=Fleet(workspace,root,4)
         self.fleet.seed()
 
+    def test_fresh_dm_reuses_only_exact_pair_admission_for_observation(self):
+        from tests.native_signed_checks import measured
+        a,b,c,d=self.fleet.actors
+        original=org_agent_history.own_post
+        projections=[]
+        def observe(db,now,applicant,event,kind,*,admission=None):
+            def read(proof):
+                queries=[]
+                with measured(db,sql=queries), patch.object(org_agent_history,"_placement",wraps=org_agent_history._placement) as placement:
+                    result=original(db,now,applicant,event,kind,admission=proof)
+                return result,len(queries),placement.call_count
+            actual,calls,revalidated=read(admission)
+            expected,old_calls,old_revalidated=read(None)
+            self.assertEqual(actual,expected)
+            if admission is not None:
+                self.assertTrue(db.scoped and db.in_transaction)
+                self.assertEqual(revalidated,0)
+                self.assertEqual(old_revalidated,1)
+                self.assertLess(calls,old_calls)
+                scope,sender,target=admission
+                for invalid in ((scope,dict(sender,id=sender["id"]+1),target),
+                                (scope,sender,dict(target,member=c.member))):
+                    wrong,_,checks=read(invalid)
+                    self.assertEqual(wrong,expected)
+                    self.assertEqual(checks,1)
+            else:
+                self.assertEqual(revalidated,1)
+            projections.append((admission is not None,calls,old_calls))
+            return actual
+        def post(actor,target,body,operation,**extra):
+            fields=dict(to=target.member,subject="Exact current report",body=body,needs_reply=False,operation=operation)
+            fields.update(extra)
+            return agent_arrival.call(actor.client,"post",fields,actor.client.transport)["result"]
+        operation=a.next()
+        with patch.object(org_agent_history,"own_post",side_effect=observe):
+            sent=post(a,b,"A current report.",operation)
+            retry=post(a,b,"A current report.",operation)
+        self.assertEqual(sent,retry)
+        self.assertEqual(sent["observation"]["sender"],a.member)
+        self.assertEqual(sent["observation"]["text"],"A current report.")
+        self.assertEqual([row[0] for row in projections],[True,False])
+        with patch.object(org_agent_history,"own_post",side_effect=observe):
+            amended=post(a,b,"A corrected current report.",a.next(),needs_reply=True,supersedes=sent["event"])
+        self.assertEqual(amended["observation"]["supersedes"],sent["event"])
+        self.assertTrue(projections[-1][0])
+        contact=next(r for r in d.client.chat.contacts()["items"] if r["id"]==c.member)
+        d.client.chat.preference(contact,"muted",operation=d.next())
+        with patch.object(org_agent_history,"own_post",side_effect=observe):
+            report=post(c,d,"An explicit peer result.",c.next())
+        self.assertEqual(report["observation"]["sender"],c.member)
+        self.assertTrue(projections[-1][0])
+        item=next(row for row in d.client.events(after=0)["events"] if row["id"]==report["event"])
+        self.assertTrue(item["quiet"])
+        with org_store.database(self.fleet.workspace) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrival_mail WHERE event=%s",(sent["event"],)).fetchone()[0],1)
+
+    def test_late_signed_post_response_failure_rolls_back_pair_receipt_and_serial(self):
+        from studio import org_arrivals
+        a,b,_,_=self.fleet.actors
+        def state():
+            with self.fleet.workspace.org_database() as db:
+                return (db.execute("SELECT serial FROM org_arrivals WHERE member=%s AND state='placed'",(a.member,)).fetchone()[0],
+                        db.execute("SELECT count(*) FROM org_events WHERE member_id=%s AND peer_id=%s AND kind='handoff'",(a.member,b.member)).fetchone()[0],
+                        db.execute("SELECT count(*) FROM org_arrival_mail m JOIN org_arrivals a ON a.id=m.applicant WHERE a.member=%s",(a.member,)).fetchone()[0])
+        before=state()
+        operation=a.next()
+        send=lambda:a.client.post(b.member,"A signed response after receipt.",operation=operation)
+        original=org_arrivals.reply
+        reached=[]
+        def fail(row,state,request_id,signer,result):
+            if row["member"]==a.member and isinstance(result,dict) and result.get("observation",{}).get("text")=="A signed response after receipt.":
+                reached.append(result["observation"]["id"])
+                raise ValueError("Synthetic late response failure")
+            return original(row,state,request_id,signer,result)
+        with patch.object(org_arrivals,"reply",side_effect=fail):
+            with self.assertRaises(ValueError):send()
+        self.assertEqual(len(reached),1)
+        self.assertEqual(state(),before)
+        result=send()
+        self.assertEqual(send()["result"],result["result"])
+        serial,events,receipts=state()
+        self.assertGreater(serial,before[0])
+        self.assertEqual((events,receipts),(before[1]+1,before[2]+1))
+
+    def test_pair_admission_precedes_current_membership_writer_and_exact_observation(self):
+        from threading import get_ident
+        from studio import pg_workspace
+        a,b,_,_=self.fleet.actors
+        entered,release,attempted=Event(),Event(),Event()
+        writer_thread,pid=[],[]
+        pair,lock=org_arrival_mail._pair_scope,pg_workspace._lock
+        def held(db,now,actor,peer):
+            proof=pair(db,now,actor,peer)
+            if actor==a.member and peer==b.member:
+                entered.set()
+                self.assertTrue(release.wait(10))
+            return proof
+        def observed(pg,write):
+            if write and writer_thread and get_ident()==writer_thread[0]:
+                pid.append(pg.info.backend_pid);attempted.set()
+            return lock(pg,write)
+        def retire():
+            writer_thread.append(get_ident())
+            with self.fleet.workspace.org_database(write=True) as db:
+                return org_store.retire(db,1800000000,org_store.member(db,b.member),"Synthetic departure.",False,owner=True)
+        with patch.object(org_arrival_mail,"_pair_scope",held),patch.object(pg_workspace,"_lock",observed),ThreadPoolExecutor(2) as pool:
+            pending=pool.submit(a.client.post,b.member,"Held current pair admission.",operation=a.next())
+            try:
+                self.assertTrue(entered.wait(5))
+                change=pool.submit(retire)
+                self.assertTrue(attempted.wait(5))
+                until=monotonic()+5
+                while monotonic()<until:
+                    with self.fleet.workspace.pool.connection() as pg:
+                        waiting=pg.execute("""SELECT 1 FROM pg_locks WHERE pid=%s AND locktype='advisory'
+                            AND NOT granted AND classid=(hashtext(current_schema())::bigint & 4294967295)::oid
+                            AND objid=(hashtext('studio_workspace')::bigint & 4294967295)::oid AND objsubid=2""",(pid[0],)).fetchone()
+                    if waiting:break
+                    self.assertFalse(change.done())
+                    sleep(.01)
+                else:self.fail("No actual blocked current-authority writer")
+                self.assertFalse(change.done())
+            finally:release.set()
+            sent=pending.result(timeout=10)
+            self.assertTrue(sent["result"]["event"])
+            change.result(timeout=10)
+        with self.assertRaises(ValueError):
+            a.client.post(b.member,"New post after current seat left.",operation=a.next())
+
     def test_distinct_pairs_complete_before_first_event_identity_allocated(self):
         a,b,c,d=self.fleet.actors
         started, release=Event(),Event()
         original=org_arrival_mail._handoff
-        def held(db,now,actor,recipient,subject,body,reply=None):
+        def held(db,now,actor,recipient,subject,body,reply=None,**options):
             if body=="Held independent pair":
                 self.assertEqual(actor,a.member)
                 started.set()
                 self.assertTrue(release.wait(10))
-            return original(db,now,actor,recipient,subject,body,reply)
+            return original(db,now,actor,recipient,subject,body,reply,**options)
         with patch.object(org_arrival_mail,"_handoff",held):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 low=pool.submit(a.client.post,b.member,"Held independent pair",operation=a.next())

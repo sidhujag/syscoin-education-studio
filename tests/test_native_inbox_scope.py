@@ -66,11 +66,11 @@ class InboxScope(TestCase):
         prior=self.send(d,c,"Existing independent incoming message.")
         entered,release=Event(),Event()
         original=org_arrival_mail._handoff
-        def held(db,now,actor,recipient,subject,body,reply=None):
+        def held(db,now,actor,recipient,subject,body,reply=None,**options):
             if body=="Held unrelated publication.":
                 entered.set()
                 self.assertTrue(release.wait(10))
-            return original(db,now,actor,recipient,subject,body,reply)
+            return original(db,now,actor,recipient,subject,body,reply,**options)
         def read_and_ack():
             msg=self.offered(c,prior)
             return self.acknowledge(c,msg)
@@ -118,11 +118,11 @@ class InboxScope(TestCase):
         offered=self.offered(b,old)
         entered,release=Event(),Event()
         original=org_arrival_mail._handoff
-        def held(db,now,actor,recipient,subject,body,reply=None):
+        def held(db,now,actor,recipient,subject,body,reply=None,**options):
             if body=="Corrected wording.":
                 entered.set()
                 self.assertTrue(release.wait(10))
-            return original(db,now,actor,recipient,subject,body,reply)
+            return original(db,now,actor,recipient,subject,body,reply,**options)
         with patch.object(org_arrival_mail,"_handoff",held),ThreadPoolExecutor(2) as workers:
             pending=workers.submit(self.send,a,b,"Corrected wording.",supersedes=old)
             try:

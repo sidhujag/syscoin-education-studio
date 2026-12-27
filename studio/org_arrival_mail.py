@@ -621,7 +621,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     yield from groups
 
 
-def _pair_placements(db, now, actor, recipient):
+def _pair_scope(db, now, actor, recipient):
     from . import org_coord_events, org_peer_access
     if actor==recipient:
         raise store.Conflict("Choose a current contact.")
@@ -630,7 +630,11 @@ def _pair_placements(db, now, actor, recipient):
     if len(placed)!=2 or any(not row["identity"] or scope._arrivals.get(key)!=(row["identity"],row["reference"],"placed")
                              for key,row in placed.items()):
         raise store.Conflict("Choose a current contact.")
-    return placed[actor],placed[recipient]
+    return scope,placed[actor],placed[recipient]
+
+
+def _pair_placements(db,now,actor,recipient):
+    return _pair_scope(db,now,actor,recipient)[1:]
 
 
 def _mode_sql(recipient, sender):
@@ -737,7 +741,7 @@ def preference(db, applicant, target, mode):
     return dict(member=target["member"],preference=mode)
 
 
-def _handoff(db, now, actor, recipient, subject, body, reply=None):
+def _handoff(db, now, actor, recipient, subject, body, reply=None, *, return_admission=False):
     if db.execute("""SELECT count(*) FROM org_events WHERE member_id=%s AND peer_id=%s AND unread=1""",
                   (actor, recipient)).fetchone()[0] >= 2:
         raise store.Conflict("Two messages are already waiting with this person.")
@@ -752,11 +756,14 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None):
         raise store.Conflict("This person already received that message.")
     from . import org_founder
     mode="normal"
+    admission=None
     if org_founder.independent(db):
-        sender,target=_pair_placements(db,now,actor,recipient)
+        scope,sender,target=_pair_scope(db,now,actor,recipient)
         mode=_mode(db,target["identity"],sender["identity"])
         if mode=="blocked":
             raise store.Conflict("This contact is unavailable for direct messages.")
+        if return_admission and reply is None and db.scoped and db.in_transaction:
+            admission=scope,sender,target
     if not indexed:
         # Only an admitted new handoff repairs the optional exact seek. Take
         # the current event fence before DDL and before the first event row
@@ -769,7 +776,7 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None):
         # Delivery stays unread and manually replyable. The normal write
         # does not wake the recipient or schedule central inference.
         db.execute("UPDATE org_events SET unread=1 WHERE id=%s",(sent,))
-    return sent
+    return (sent,admission) if return_admission else sent
 
 
 def _deliver(db, now, actor, msg, body, *, mirror=False):
@@ -959,7 +966,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 (private := _private_text(db, now, actor, view["messages"]))):
             view["private_text"] = private
         return view
-    event = None
+    event = admission = None
     if action == "post" and set(data)-{"supersedes"} == {"to", "subject", "body", "needs_reply", "operation"}:
         key = "post:" + identifier(data["operation"])
         recipient = identifier(data["to"])
@@ -1052,7 +1059,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 org_arrival_media.mark(db, sent)
                 org_personal.isolate(db, sent, {})
         else:
-            sent = _handoff(db, now, actor, recipient, subject, body)
+            sent,admission = _handoff(db,now,actor,recipient,subject,body,return_admission=True)
             if data["needs_reply"]:
                 org_replies._save(db, sent, recipient, None, None)
         if "supersedes" in data:
@@ -1069,6 +1076,6 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             result.update(own)
     elif action=="post" and communication and not busy and not applicant["sponsor"]:
         from . import org_agent_history
-        if observation:=org_agent_history.own_post(db,now,applicant,sent,"handoff"):
+        if observation:=org_agent_history.own_post(db,now,applicant,sent,"handoff",admission=admission):
             result["observation"]=observation
     return result

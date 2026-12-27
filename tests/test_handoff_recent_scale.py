@@ -60,6 +60,16 @@ class HandoffHistory(TestCase):
         def has_index(db):
             return index_exists(db,index)
 
+        def analyze_current_fixture(db):
+            # Match planner statistics on both sides of the growth test.
+            # A cold unanalyzed tiny roster and a mature analyzed one choose
+            # different point-lookup plans even with identical roster rows.
+            # Restrict ANALYZE to this test's workspace, not parallel schemas.
+            for name,kind in schema(db):
+                if kind=="r":
+                    db.execute('ANALYZE "'+name.replace('"','""')+'"')
+        with w.db(write=True) as db:
+            analyze_current_fixture(db)
         first,small,small_duplicate,_=measure("A genuine release note.","first")
         self.assertEqual(first["state"],"delivered")
         ack(b,first["event"])
@@ -77,7 +87,7 @@ class HandoffHistory(TestCase):
                 db.execute("INSERT INTO org_arrival_mail VALUES(%s,%s,%s,%s)",
                            (applicant,"post:"+operation,digest(data),key))
             w.now=when+300
-            db.execute("ANALYZE")
+            analyze_current_fixture(db)
             before_schema=schema(db)
         # Current poll/read is not a migration. A same-text duplicate with a
         # different subject is still refused at this time, and changes no row.

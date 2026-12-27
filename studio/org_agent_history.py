@@ -272,7 +272,7 @@ def _items(db, now, params, names, terms, *, annotate=True):
         yield from projected
 
 
-def own_post(db,now,applicant,event,kind):
+def own_post(db,now,applicant,event,kind,*,admission=None):
     """Project only an already proven own committed post, under current access."""
     if type(event) is not int or not 0<event<2**63 or kind not in ("group","handoff"):
         return
@@ -281,15 +281,34 @@ def own_post(db,now,applicant,event,kind):
         WHERE e.id=%s AND e.member_id=%s AND e.kind=%s AND l.inferred=0""",(event,actor,kind)).fetchone()
     if not row:
         return
-    try:
-        placed=_placement(db,now,actor,communication=True)
-    except (ValueError,PermissionError):
-        return
+    # New scoped DMs already admitted the exact pair before taking the
+    # event fence. Reuse only that transaction-local current seat proof;
+    # receipt replay, groups and any mismatch use the canonical fresh read.
+    names=None
+    if admission is not None and kind=="handoff" and db.scoped and db.in_transaction:
+        scope,sender,target=admission
+        peer=row["peer_id"]
+        if (scope.db is db and scope.now==now and scope.actor==actor and not scope.owner
+                and isinstance(peer,str) and peer!=actor
+                and sender["member"]==actor and target["member"]==peer and row[0]==org_chat.pair(actor,peer)
+                and sender["state"]==target["state"]=="placed" and not sender["sponsor"] and not target["sponsor"]
+                and all(sender[k]==applicant[k] for k in ("id","member","identity","reference","state","sponsor","batch","placed"))
+                and scope._arrivals.get(actor)==(sender["identity"],sender["reference"],"placed")
+                and scope._arrivals.get(peer)==(target["identity"],target["reference"],"placed")
+                and (own:=scope.seat(actor)) and not own.reader
+                and (other:=scope.seat(peer)) and not other.reader):
+            placed=sender["placed"]
+            names={"owner":"Owner",actor:own.name,peer:other.name}
+    if names is None:
+        try:
+            placed=_placement(db,now,actor,communication=True)
+        except (ValueError,PermissionError):
+            return
+        names={"owner":"Owner",**dict(db.execute("""SELECT id,name FROM org_members m WHERE id IN (%s,%s) AND active=1
+            AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""",(actor,row["peer_id"])))}
     params=dict(placed=placed,now=now,search=False,actor=actor,direct="dm:"+actor,
                 thread=row[0],direction="sent",author=actor,before=2**63-1,
                 exclude=0,after=0,wire=True,ids=store.compact([event]))
-    names={"owner":"Owner",**dict(db.execute("""SELECT id,name FROM org_members m WHERE id IN (%s,%s) AND active=1
-        AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""",(actor,row["peer_id"])))}
     item=next(_items(db,now,params,names,()),None)
     if not item or item["sender"]!=actor or item["kind"]!=kind:
         return

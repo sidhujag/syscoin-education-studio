@@ -34800,6 +34800,8 @@ test("Team Work · decision, blocker, ownership and task in the first view at "+
   assert.equal(await p.innerText("#chat-count"),"3");assert.equal(await p.innerText("#work-count"),"1");
   assert.equal(await p.innerText("#team-working>span:last-child"),width<=760?"3 reported working":"3 members reported working");
   assert.equal(await board.locator(".team-card").count(),cards.length);
+  assert.equal(await board.locator('[data-lane="working"] .lane-count').innerText(),"2 tasks");
+  assert.equal(await board.locator('[data-lane="attention"] .lane-count').innerText(),"1 task");
   assert.equal(await board.locator(".decision-prompt").innerText(),question.question);
   const issue=board.locator('[data-lane="attention"] .team-card');
   assert.match(await issue.innerText(),/Waiting for a fresh test device/);
@@ -34814,12 +34816,14 @@ test("Team Work · decision, blocker, ownership and task in the first view at "+
     return {overflow:document.documentElement.scrollWidth-innerWidth,collision:overlaps(brand,nav),
       request:rect(".decision-prompt").bottom,issue:rect('[data-lane="attention"] .team-owner').bottom,
       first:Math.min(...[...document.querySelectorAll(".team-card")].map(el=>el.getBoundingClientRect().top)),
-      active:rect('[data-lane="working"] .team-card').top};
+      active:rect('[data-lane="working"] .team-card').top,
+      owners:rect('[data-lane="working"] .team-owner').bottom};
   });
   assert.equal(geometry.overflow,0);assert.equal(geometry.collision,false);
   assert.ok(geometry.request<=height,JSON.stringify(geometry));
   assert.ok(geometry.issue<=height,JSON.stringify(geometry));
   if(height>=640)assert.ok(geometry.active<height,JSON.stringify(geometry));
+  if(width===320)assert.ok(geometry.owners<=height,JSON.stringify(geometry));
   assert.equal(reads.filter(op=>op==="team-board").length,1);
   assert.ok(!reads.some(op=>["worklog","messages","conversation","briefing"].includes(op)));
   await issue.press("Enter");await p.waitForSelector("#team-task .task-title:focus");
@@ -35628,13 +35632,15 @@ test("Team Work · decisions, two-digit counts and departments at "+width+"×"+h
       const prompt=find(".decision-prompt");
       return {overflow:document.documentElement.scrollWidth-innerWidth,
         counts:all(".lane-count").map(n=>[n.textContent,rects(n).length]),
+        starts:all("#board-lanes .lane-items").map(n=>n.getBoundingClientRect().top),
         places:all(".team-place").filter(n=>!visible(n)).map(n=>n.textContent),
         times:all(".team-card time").filter(n=>!visible(n)).map(n=>n.textContent),
         review:review.innerText.trim(),arrow:arrow.getBoundingClientRect().width,
         prompt:prompt.getBoundingClientRect().bottom,readable:visible(prompt)};
     });
     assert.equal(result.overflow,0,JSON.stringify(result));
-    assert.deepEqual(result.counts,Array.from({length:5},()=>["12",1]));
+    assert.deepEqual(result.counts,Array.from({length:5},()=>["12 tasks",1]));
+    if(width>=820&&scale===1)assert.ok(Math.max(...result.starts)-Math.min(...result.starts)<=1,JSON.stringify(result));
     assert.deepEqual(result.places,[]);assert.deepEqual(result.times,[]);
     assert.match(result.review,/^Review/);
     if(compact)assert.ok(result.arrow>0,JSON.stringify(result));
@@ -36385,6 +36391,51 @@ test("Channel thread reload · "+mode+" at "+width,async t=>{
   else if(!["hidden","expired"].includes(mode))expected.push(["group:4","4","10"]);
   if(mode==="cursor")expected.push(["group:4","4",null]);
   assert.deepEqual(threads,expected);
+  assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,which] of [[320,180,"thread"],[320,200,"profile"],[320,240,"thread"],[370,280,"channel"],[320,281,"profile"],[320,361,"profile"]])
+test("Compact mention · enlarged full names and selection in "+which+" at "+width+"×"+height,async t=>{
+  const {p,user,state,posts,handlers,open}=await channelFixture(t,320);
+  user.conversations=true;user.channel_previews=true;
+  state.group.title="Wallet beta";
+  state.group.people=["Mary Lynn","Mary Anne","Mary Alexandra Green","Mary Alexandra Reed"]
+    .map((name,i)=>({name,id:"human-"+String(i+1).repeat(32)}));
+  handlers.conversations=()=>({channels:[{id:4,title:state.group.title,updated_at:now-50}],recent:["eng"]});
+  await p.emulateMedia({forcedColors:"active",colorScheme:which==="thread"?"light":"dark"});
+  await p.setViewportSize({width,height});await open();await p.click("#show-chats");
+  await p.locator("#rail-channels [data-thread='group:4']").press("Enter");
+  await p.waitForSelector("#messages .thread-summary");
+  const thread=which==="thread";
+  if(thread)await p.locator("#messages .thread-summary").first().press("Enter");
+  if(which==="profile")await p.locator("#profile-toggle").press("Enter");
+  await enlargedChannelProfile(p,width,height,"monospace",true);
+  const input=p.locator(thread?"#discussion-draft":"#draft"),menu=p.locator(thread?"#discussion-mentions":"#mentions");
+  await input.evaluate(el=>el.style.fontSize="32px");
+  await input.fill("@Mary");await menu.waitFor();
+  const options=menu.getByRole("option");
+  await options.evaluateAll(nodes=>nodes.forEach(n=>n.style.fontSize="28px"));
+  for(const i of [0,1,2,3]){
+    if(i)await input.press("ArrowDown");
+    await p.waitForFunction(async i=>{
+      const {elementPlacement}=await import("/ui.js"),draft=document.activeElement;
+      const choice=document.getElementById(draft.getAttribute("aria-activedescendant"));
+      if(!choice||choice!==choice.parentElement.children[i])return false;
+      const {clip}=elementPlacement(choice),range=new Range();
+      range.selectNodeContents(choice);
+      return choice.getAttribute("aria-selected")==="true"&&[...range.getClientRects()].every(r=>
+        r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5&&r.left>=clip.left-.5&&r.right<=clip.right+.5&&
+        choice.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+    },i);
+    if(await p.evaluate(()=>matchMedia("(forced-colors: active)").matches)){
+      assert.equal(await options.nth(i).evaluate(el=>getComputedStyle(el).textDecorationLine),"underline");
+      assert.equal(await options.nth((i+1)%4).evaluate(el=>getComputedStyle(el).textDecorationLine),"none");
+    }
+  }
+  await input.press("Enter");
+  assert.equal(await input.inputValue(),"@Mary Alexandra Reed ");
+  assert.ok(await menu.isHidden());assert.ok(await input.evaluate(el=>el===document.activeElement));
+  if(which==="profile")assert.ok(await p.isVisible("#side-close"));
   assert.deepEqual(posts,[]);
 });
 
@@ -37376,7 +37427,56 @@ for(const width of [320,1180])test("Channel thread polling · a late reply from 
   assert.deepEqual(revisions,[2,3]);assert.deepEqual(posts,[]);
 });
 
-test("Chats profile · a short channel keeps emoji choices in reach",async t=>{
+for(const [width,height,dm,photo,tabs] of [
+  [320,240,true,false],[320,180,true,true],[320,281,false,true],[320,361,false,true],[568,240,false,true],[320,541,true,true],
+  [320,540,true,true,1],[320,400,true,false,5],[500,400,false,false,8]
+])
+test("Chats profile · opening emoji keeps the first row and Send visible at "+width+"×"+height,async t=>{
+  const {p,start,channel,aster,user,posts,handlers}=await chatDesk(t,320); // keep touch enabled in landscape
+  user.channel_previews=true;
+  if(dm&&photo){
+    handlers.snapshot().members.find(m=>m.id==="coordinator").independent=true;
+    const read=handlers.messages;
+    handlers.messages=member=>({...read(member),media_previews:true});
+  }
+  await p.setViewportSize({width,height});await start();await p.locator(dm?aster:channel).press("Enter");
+  await p.waitForSelector("#messages article");await p.fill("#draft","Keep this draft ");
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  if(photo){await pasteMedia(p);await p.waitForSelector("#attachments img[src]");}
+  await p.locator("#detail,#detail *").evaluateAll(nodes=>{
+    const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    nodes.forEach((el,i)=>el.style.fontSize=2*sizes[i]+"px");
+  });
+  await p.tap("#emoji");
+  const first=p.locator("#emoji-tray button").first();
+  for(const control of [first,p.locator("#post")])
+    assert.ok(await control.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  if(height>540)assert.ok(await p.evaluate(()=>
+    document.querySelector("#emoji-tray").getBoundingClientRect().top>=document.querySelector(".chat-head").getBoundingClientRect().bottom));
+  if(tabs){
+    // A keyboard or rotation can leave one visible row or reflow a row of eight.
+    const columns=()=>p.locator("#emoji-tray").evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(" ").length);
+    assert.equal(await columns(),width===500?8:4);
+    await p.locator("#emoji").focus();
+    for(let i=0;i<tabs;i++)await p.keyboard.press("Tab");
+    const pick=p.locator("#emoji-tray button").nth(tabs-1),symbol=await pick.innerText();
+    await p.setViewportSize({width:320,height:180});
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.equal(await columns(),4);
+    assert.ok(await pick.evaluate(el=>el===document.activeElement));
+    for(const control of [pick,p.locator("#post")])assert.ok(await control.evaluate(async el=>{
+      const r=el.getBoundingClientRect();
+      return (await import("/ui.js")).elementPlacement(el)?.full&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }));
+    await p.keyboard.press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft "+symbol);
+  }else{
+    await first.tap();assert.equal(await p.inputValue("#draft"),"Keep this draft 👍");
+  }
+  assert.equal(await p.isVisible("#attachments img[src]"),photo);
+  assert.ok(await p.isVisible("#side-close"));assert.deepEqual(posts,[]);
+});
+
+for(const palette of ["","light","dark"])test("Chats profile · a short channel keeps emoji choices in reach"+(palette?" with enlarged emoji in "+palette:""),async t=>{
   const {p,start,channel,posts}=await chatDesk(t,320);
   await p.setViewportSize({width:320,height:200});await start();await p.locator(channel).press("Enter");
   await p.waitForSelector("#messages article");await p.fill("#draft","Hello ");
@@ -37384,11 +37484,19 @@ test("Chats profile · a short channel keeps emoji choices in reach",async t=>{
   await enlargedChannelProfile(p,320,200,"monospace",true);
   await p.locator("#emoji").press("Enter");
   const choices=p.locator("#emoji-tray button");
+  assert.equal(await choices.count(),16);
+  if(palette){
+    await p.emulateMedia({forcedColors:"active",colorScheme:palette});
+    await choices.evaluateAll(nodes=>nodes.forEach(el=>el.style.fontSize=2*parseFloat(getComputedStyle(el).fontSize)+"px"));
+  }
   for(const button of await choices.all()){
     await p.keyboard.press("Tab");
     assert.ok(await button.evaluate(async el=>{
       const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
-      return el===document.activeElement&&r.height>=44&&elementPlacement(el)?.full&&
+      const line=new Range();line.selectNodeContents(el);
+      const g=line.getBoundingClientRect();
+      return el===document.activeElement&&el.matches(":focus-visible")&&r.width>=44&&r.height>=44&&elementPlacement(el)?.full&&
+        g.width>0&&g.height>0&&g.left>=r.left-.5&&g.right<=r.right+.5&&g.top>=r.top-.5&&g.bottom<=r.bottom+.5&&
         el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
     }));
   }
@@ -37646,6 +37754,77 @@ test("Team visibility · enlarged account, task and both clocks are readable at 
     return errors;
   },{email:user.email,role:user.role});
   assert.deepEqual(failures,[]);
+});
+
+for(const [status,early] of [[404,false],[409,false],[409,true]])
+test("Channel history · "+status+" during upload requires explicit send after "+(early?"early":"later")+" recovery",async t=>{
+  const {p,user,handlers,posts,enter}=await channelFixture(t,390);
+  user.channel_previews=true;
+  const uploading=Promise.withResolvers(),release=Promise.withResolvers(),fresh=Promise.withResolvers();
+  t.after(()=>{release.resolve();fresh.resolve();});
+  handlers.upload=async body=>{uploading.resolve(body);await release.promise;return {ok:true};};
+  await enter();await pauseAfterSetup(p);
+  const text="  Check this image.  ",read=handlers.conversation;
+  await p.fill("#draft",text);await pasteMedia(p);
+  if(early)await pasteMedia(p);
+  await p.waitForSelector(".thumb img[src]");await p.press("#draft","Enter");
+  const file=await uploading.promise;
+  if(early)await p.keyboard.type("Next draft");
+  let polls=0;
+  handlers.conversation=async(...args)=>{
+    if(++polls===1)return {status,error:"Channel unavailable"};
+    await fresh.promise;return read(...args);
+  };
+  await p.clock.fastForward(8100);await p.waitForSelector("#messages .read-retry");
+  assert.ok(await p.isHidden("#send")&&await p.isDisabled("#post"));
+  if(early){
+    // Even recovery before the first upload completes must not resume the old send.
+    fresh.resolve();await p.click("#messages .read-retry button");
+    await p.waitForSelector("#send");assert.ok(await p.isDisabled("#post"));
+  }
+  const checking=p.waitForRequest(r=>r.url().includes("op=conversation&"));
+  release.resolve();await checking;
+  assert.deepEqual(posts.map(r=>r.op),["upload"]);
+  fresh.resolve();await p.waitForSelector("#post:enabled");
+  assert.ok(polls>=2);assert.deepEqual(posts.map(r=>r.op),["upload"]);
+  if(early){
+    assert.equal(await p.inputValue("#draft"),"Next draft");
+    await p.fill("#draft","");await p.click(".unsent button:text-is('Restore draft')");
+  }
+  assert.equal(await p.inputValue("#draft"),text);
+  assert.equal(await p.locator(".thumb img[src]").count(),early?2:1);
+  await p.click("#post");await p.waitForSelector("#attachments",{state:"hidden"});
+  assert.deepEqual(posts.map(r=>r.op),early?["upload","upload","group-message"]:["upload","group-message"]);
+  const sent=posts.at(-1).body;
+  assert.equal(sent.body,text);assert.equal(sent.share_previews,true);
+  assert.deepEqual(sent.media,early?[file.id,posts[1].body.id]:[file.id]);
+});
+
+for(const lost of [false,true])
+test("Channel history · a refusal after dispatch preserves the "+(lost?"unconfirmed":"saved")+" photo receipt",async t=>{
+  const {p,user,handlers,posts,enter}=await channelFixture(t,390);
+  user.channel_previews=true;
+  const sent=Promise.withResolvers(),receipt=Promise.withResolvers();
+  t.after(()=>receipt.resolve());
+  handlers.upload=()=>({ok:true});
+  handlers["group-message"]=body=>{sent.resolve(body);return receipt.promise;};
+  await enter();await pauseAfterSetup(p);
+  await p.fill("#draft","Review");await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.click("#post");const body=await sent.promise;
+  const read=handlers.conversation;
+  handlers.conversation=()=>({status:404,error:"Channel unavailable"});
+  await p.clock.fastForward(8100);await p.waitForSelector("#messages .read-retry");
+  handlers.conversation=read;receipt.resolve(lost?"drop":{event_id:24});
+  await p.waitForSelector("#post:enabled");
+  assert.deepEqual(posts.map(r=>r.op),["upload","group-message"]);
+  if(lost){
+    assert.equal(await p.inputValue("#draft"),"Review");
+    handlers["group-message"]=()=>({event_id:24});
+    await p.click("#post");await p.waitForSelector("#attachments",{state:"hidden"});
+    assert.deepEqual(posts.map(r=>r.op),["upload","group-message","group-message"]);
+    assert.deepEqual(posts[2].body,body);
+  }
+  assert.equal(await p.inputValue("#draft"),"");assert.ok(await p.isHidden("#attachments"));
 });
 
 test("Channel history · a current refusal from a chat hint retires the page during reconnect",async t=>{

@@ -1698,6 +1698,12 @@ function refreshRestore(){
   $("group-status").querySelector("[data-restore]")?.sync();
   tools.historyChanged();
 }
+function setChannelPost(allowed){
+  $("post").disabled=busy||!allowed;
+  // A later read can reopen the composer, but only an explicit send may
+  // resume uploads. Keep the request intact for any receipt already due.
+  if(!allowed&&pendingPost)pendingPost.interrupted=true;
+}
 function retireChannelPage(){
   // A roster update can finish a deferred draw without reading the channel.
   // A refusal invalidates that page too, even with a restore still in flight.
@@ -1715,7 +1721,7 @@ function retireChannelPage(){
   text("sector","");
   text("reply-hold","");
   $("send").hidden=$("pages").hidden=$("audience").hidden=true;
-  $("post").disabled=true;
+  setChannelPost(false);
   // Preserve an existing pager's keyboard handoff to Retry.
   if(!loading){
     chat.page();log.replaceChildren(loadingMessages());
@@ -1933,7 +1939,7 @@ function drawAudience(list){
   if(next.members.some(id=>!roster.has(id))){
     audienceReview.remove();
     $("group-status").hidden=true;
-    $("post").disabled=true;
+    setChannelPost(false);
     $("audience").hidden=true;
     $("manage-group").hidden=true;
     text("description","Refreshing channel members…");
@@ -1959,7 +1965,7 @@ function drawAudience(list){
   if(returnChannel===list.thread&&owner()&&!busy){returnChannel=null;picker.open(next,"people");}
   $("send").hidden=!recipients.length&&!chat.hasDraft();
   $("audience").hidden=!review||!recipients.length;
-  $("post").disabled=busy||!recipients.length||!!review||next.status?.restore_required===true;
+  setChannelPost(recipients.length&&!review&&next.status?.restore_required!==true);
   if(!recipients.length){
     text("receipt","No active members. Add someone before sending.");
     if(!$("detail").dataset.side)tools.profile();
@@ -3362,7 +3368,9 @@ $("send").onsubmit=e=>{
   }
   const request=pendingPost;
   request.saved=draft.saved;
+  request.interrupted=false;
   const valid=()=>!retired&&selected===member&&request===pendingPost&&(thread||roster.has(member));
+  const canDispatch=()=>valid()&&!request.interrupted;
   // A later draft may already have been delivered. Restore the earlier
   // request ID only in its own chat, with the original recipient revision.
   const failed=()=>draft.failed(request.uncertain,()=>{
@@ -3381,11 +3389,13 @@ $("send").onsubmit=e=>{
     try{
       for(let attempt=0;;attempt++){
         try{
-          if(!await draft.upload(valid)||!valid()){
+          if(!await draft.upload(canDispatch)||!canDispatch()){
             if(valid()){
               failed();
               if(!request.uncertain)pendingPost=null;
-              text("receipt",roster.get(member)?.independent?
+              if(request.interrupted)text("receipt",request.uncertain?
+                "Delivery unconfirmed. Check the channel before retrying.":"Message not sent. Review the channel before trying again.");
+              else text("receipt",roster.get(member)?.independent?
                 "Attachment or access changed. Review your draft.":"Attachment removed. Review your draft.");
             }
             return;

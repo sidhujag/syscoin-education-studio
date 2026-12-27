@@ -283,7 +283,13 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
     // recipient and accept it on the same key or pointer action.
     if(!reveal)return lines.some(r=>visible(r)&&option.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
     const target=row.height<=height+.5?row:lines.find(visible)||lines.find(r=>r.bottom>port.top)||lines.at(-1);
-    if(!visible(target))menu.scrollTop+=target.top<port.top?target.top-port.top:target.bottom-port.bottom;
+    if(!visible(target)){
+      // On a snapping list a move of just a few pixels can settle back on
+      // the old name. Move to the new row's center, keeping long labels pageable.
+      const snap=target===row&&getComputedStyle(menu).scrollSnapType!=="none";
+      menu.scrollTop+=snap?row.top-port.top-(height-row.height)/2:
+        target.top<port.top?target.top-port.top:target.bottom-port.bottom;
+    }
     return true;
   }
   function fit(){
@@ -689,6 +695,18 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   function emojis(show){
     tray.hidden=!show;
     $("emoji").setAttribute("aria-expanded",String(show));
+    if(show)revealEmoji();
+  }
+  new ResizeObserver(revealEmoji).observe($("chat"));
+  function revealEmoji(){
+    if(tray.hidden)return;
+    // The chat can scroll with a photo staged. Rotation can also reflow
+    // the focused choice onto a different row inside the tray.
+    const controls=[$("post"),tray];
+    if(tray.contains(document.activeElement))controls.push(document.activeElement);
+    for(const control of controls){
+      if(!elementPlacement(control)?.full)control.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    }
   }
   $("emoji").onclick=()=>emojis(tray.hidden);
   for(const emoji of ["👍","❤️","😂","🙌","🔥","🎉","🚀","💯","👀","✅","🙏","👏","🤔","🙂","💡","👋"]){

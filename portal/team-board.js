@@ -267,8 +267,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     el.setAttribute("aria-label",heading);
     if(!questions){
       const bar=node("div","lane-title"),h=node("h2","lane-heading");
-      const count=node("span","lane-count",group.count);
-      count.ariaLabel=group.count+(group.count===1?" task":" tasks");
+      const count=node("span","lane-count",group.count+(group.count===1?" task":" tasks"));
       h.append(pathIcon(icon),node("span","",heading));
       if(!pending)h.append(count);
       bar.append(h);el.append(bar);
@@ -301,8 +300,10 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     }
     if(!group.count&&!questions)entries.append(node("p","empty-lane",pending?"Not updated yet":
       ({working:"No progress reported",attention:"Nothing blocked",ready:"Nothing queued",review:"Nothing to review",done:"Nothing completed yet"})[key]));
-    el.append(entries);
-    if(group.before||more||questions&&group.count>1)el.append(controls(key,group,more));
+    const content=node("div","lane-content");
+    content.append(entries);
+    if(group.before||more||questions&&group.count>1)content.append(controls(key,group,more));
+    el.append(content);
     return el;
   }
   // Match native controls by their stable identities, never their old index.

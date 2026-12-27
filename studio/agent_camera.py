@@ -196,8 +196,8 @@ class Peer:
                 if not isinstance(raw,str) or len(raw) > 262144 or self.inbox.full():
                     self.stopped.set()
                     return
-                # A sender can already be ready ahead of the inbox reader.
-                # Stop playback here. Leave control validation, ordering and
+                # Both media directions can run ahead of the inbox reader.
+                # Stop media here. Leave control validation, ordering and
                 # the final usage receipt to the existing reader.
                 with suppress(ValueError, RecursionError):
                     if json.loads(raw) == {"type": "session.close"}:
@@ -213,8 +213,7 @@ class Peer:
         # handoff on each of this peer's DTLS transports. Keep RTCP alive.
         for transport in {sender.transport for sender in self._senders}:
             async def send(data, deliver=transport._send_rtp):
-                if not is_rtcp(data) and (self.stopped.is_set() or
-                        any(track.blocked.is_set() for track in self._outputs)):
+                if not is_rtcp(data) and self.media_stopped:
                     return
                 await deliver(data)
             transport._send_rtp=send
@@ -231,6 +230,11 @@ class Peer:
         frame.pts,frame.time_base=pts,Fraction(1,24000)
         return frame
 
+    @property
+    def media_stopped(self):
+        """The peer can finish control traffic after media admission ends."""
+        return self.stopped.is_set() or any(track.blocked.is_set() for track in self._outputs)
+
     def block_output(self):
         """Fence handoff immediately, even from an authority check off the loop."""
         for track in self._outputs:
@@ -241,6 +245,8 @@ class Peer:
         if self._stopping is not None:
             return
         self.block_output()
+        self.sharing = False
+        self.frame = self.last = None
         for track in self._outputs:
             track.stop()
         # A sender may already be encoding or awaiting a transport write.
@@ -297,16 +303,16 @@ class Peer:
     async def _watch(self, track):
         while True:
             frame = await track.recv()
-            if self.sharing:
+            if self.sharing and not self.media_stopped:
                 self.frame, self.last = frame, time.monotonic()
 
     async def view(self):
         frame = self.frame
-        if frame is None or not self.sharing or time.monotonic() - self.last > 2:
+        if frame is None or not self.sharing or self.media_stopped or time.monotonic() - self.last > 2:
             return
         generation = self.sharing
         picture = await asyncio.to_thread(agent_anam.jpeg, frame)
-        if self.sharing is generation:
+        if self.sharing is generation and not self.media_stopped:
             return picture
 
     async def receive(self):
@@ -318,7 +324,7 @@ class Peer:
                 if (not self.video_expected or set(event)!={"type","active"} or type(event["active"]) is not bool):
                     raise ValueError("Unexpected browser screen event.")
                 self.frame = None
-                self.sharing = object() if event["active"] else False
+                self.sharing = object() if event["active"] and not self.media_stopped else False
                 continue
             if event.get("type")=="studio.display.ack":
                 ident=event.get("id")
@@ -366,6 +372,8 @@ class Peer:
         if self.stopped.is_set():
             return False  # A departed peer cannot acknowledge a local receipt.
         if event["type"]=="studio.display":
+            if self.media_stopped:
+                return False
             ident=event.get("presentation_id") or event.get("agent_camera_id")
             if len(self.display_pending)>=32 or ident in self.display_pending or ident in self.display_acked:
                 return False
@@ -396,12 +404,13 @@ class Peer:
                 if not self.qualified():
                     self.stopped.set()
                     return
-                if not getattr(relay,"draining",False):
+                if not self.media_stopped and not getattr(relay,"draining",False):
                     await live.input(data)
 
         async def session():
             await self.send(dict(type="session.started",session=dict(id=relay.session)))
-            live.answer()
+            if not self.media_stopped:
+                live.answer()
             await relay.pump(self.receive)
             # Allow the ordered channel to drain its terminal acknowledgement.
             with suppress(TimeoutError):

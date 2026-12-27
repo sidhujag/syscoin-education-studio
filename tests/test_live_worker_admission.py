@@ -151,6 +151,17 @@ class WorkerAdmission(IsolatedAsyncioTestCase):
         self.assertEqual(self.cooldowns, [60])
         self.assert_no_output()
 
+    async def test_local_media_stop_before_control_reader_receives_close(self):
+        peer = self.relay.worker = NS(media_stopped=False)
+        await self.begin(queued=True)
+        peer.media_stopped = True
+        self.release.set()
+        await self.loop.run_in_executor(None, lambda:None)
+        self.end()
+        await self.finish()
+        self.assertEqual(self.calls, [])
+        self.assert_no_output()
+
     async def test_fatal_error_during_camera_does_not_invent_final(self):
         self.with_final = False
         await self.begin()

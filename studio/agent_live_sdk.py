@@ -654,7 +654,7 @@ class _Relay:
             self._probing=None
 
     def _tool_current(self,call):
-        if self.draining or self.authority_lost:
+        if self.draining or self.authority_lost or getattr(self.worker,"media_stopped",False) is True:
             return False
         current=getattr(self.live,"tool_current",None)
         return call is None or current is None or current(call)

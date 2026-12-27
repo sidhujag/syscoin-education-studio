@@ -78,6 +78,8 @@ class CameraOrder(IsolatedAsyncioTestCase):
                 # Even while that read waits, the watchdog must be independent.
                 refresh = asyncio.create_task(relay.refresh_context())
                 await asyncio.wait({refresh}, timeout=.1)
+                status = await asyncio.to_thread(wire.voice, worker.agent, worker.f.send)
+                self.assertTrue(status["enabled"])
                 self.assertTrue(await asyncio.to_thread(grant.observer_current))
                 release.set()
                 await asyncio.wait_for(refresh, 3)

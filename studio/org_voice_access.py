@@ -1,7 +1,7 @@
 """Signed consent to the shared voice service, separate from work and worker keys."""
 import os
 
-from . import org_arrival_mail, org_attendance, org_peer_access, org_roster, org_store as store
+from . import agent_arrival as wire, org_arrival_mail, org_attendance, org_peer_access, org_roster, org_store as store
 from .agent_store import digest
 
 
@@ -47,8 +47,7 @@ def _seat(db, row, route, mode=""):
         path = org_roster._lineage(db, actor)
     except ValueError:
         return ""
-    changes = dict(db.execute("""SELECT actor,revision FROM org_peer_positions
-        WHERE actor IN (SELECT value FROM json_each(?))""", (store.compact([p["id"] for p in path]),)))
+    changes = org_peer_access.position_revisions(db, [p["id"] for p in path])
     chain = [(p["id"], p["rank"], p["role"], p["sector"], p["created_at"], changes.get(p["id"], 0))
              for p in path]
     fields = [row["batch"], row["reference"], row["identity"], row["public_key"], chain]
@@ -60,7 +59,7 @@ def _seat(db, row, route, mode=""):
 
 
 def _approved(db, row, data, operator):
-    from . import agent_arrival as wire, org_arrivals
+    from . import org_arrivals
     space = wire._public(org_arrivals._signer(db))
     expected = wire._voice_terms(space, row["identity"], row["public_key"], row["reference"],
                                  row["member"], data["scope"], data["revision"],
@@ -84,18 +83,21 @@ def exchange(db, now, row, data, state, *, deployment):
         if data.get("worker") is not True or type(data.get("meet")) is not bool:
             raise ValueError("Choose worker voice before adding Meet.")
         options = dict(worker=True, meet=data["meet"])
-    writing = set(data) != set(options)
+    writing = not wire.voice_status(data)
     if state != "placed":
         if writing:
             raise store.Conflict("Check your current placement before changing shared voice.")
         return dict(state="pending" if state == "submitted" else "left", enabled=False,
                     available=False, revision=0, scope="", **options)
-    org_peer_access.install(db)
-    db.execute("""CREATE TABLE IF NOT EXISTS org_voice_grants(
-        applicant INTEGER PRIMARY KEY REFERENCES org_arrivals(id),
-        revision INTEGER NOT NULL, seat TEXT NOT NULL)""")
-    previous = db.execute("SELECT revision,seat FROM org_voice_grants WHERE applicant=?",
-                          (row["id"],)).fetchone()
+    if writing:
+        org_peer_access.install(db)
+        db.execute("""CREATE TABLE IF NOT EXISTS org_voice_grants(
+            applicant INTEGER PRIMARY KEY REFERENCES org_arrivals(id),
+            revision INTEGER NOT NULL, seat TEXT NOT NULL)""")
+    previous = None
+    if org_peer_access.installed(db, "org_voice_grants"):
+        previous = db.execute("SELECT revision,seat FROM org_voice_grants WHERE applicant=?",
+                              (row["id"],)).fetchone()
     revision, saved = previous or (0, "")
     # A plain status read describes the existing grant. A different route
     # requires its own scope and a new explicit decision at this revision.

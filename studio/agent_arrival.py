@@ -142,8 +142,19 @@ def receipt(agent):
             return {k: row[k] for k in ("id", "state", "member")}
 
 
+def voice_status(data):
+    """Exactly the read forms of voice consent, including worker route previews."""
+    return isinstance(data, dict) and (not data or (
+        set(data) == {"worker", "meet"} and data["worker"] is True and type(data["meet"]) is bool))
+
+
+def observation(action, data):
+    """Client and Studio must agree which reads leave outstanding operations intact."""
+    return host_probe(action, data) or (action == "voice" and voice_status(data))
+
+
 def host_probe(action, data):
-    """Only an exact read-only observation can reuse the current serial."""
+    """A probe additionally requires an already confirmed, unchanged placement."""
     if not isinstance(data,dict):
         return False
     # The call watchdog only reads current exact authority. Consuming a
@@ -174,7 +185,7 @@ def _request(agent, action, data, invitation, origin="", *, observe=False, intro
         raise ValueError("Keep invitations out of messages.")
     data = json.loads(payload)
     agent_store._check(data)
-    observe = observe or host_probe(action, data) and not invitation
+    observe = observe or observation(action, data) and not invitation
     with agent.store(write=not observe) as db:
         if invitation:
             workspace, reference = _destination(invitation)
@@ -251,7 +262,7 @@ def _send(agent, action, data, transport, invitation="", *, observe=False, intro
                 or (row["state"]=="placed" and reply["state"]=="submitted")):
             # A delayed action still has its own signed receipt. It cannot
             # reverse a placement or restore access after a confirmed exit.
-            if action=="status" or received is not None:
+            if action=="status" or observation(action, message["data"]) or received is not None:
                 raise Superseded("Application status changed. Check status again.")
         else:
             db.execute("UPDATE arrival_link SET id=?,state=?,member=? WHERE singleton=1",

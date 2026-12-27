@@ -514,6 +514,41 @@ class Hiring(TestCase):
         return self.load(voice=True,live_route=live.ROUTE,voice_socket=True,self_start=self_start,
                          grants=[live.TERMS]+([LOCAL] if local else []))
 
+    def test_voice_status_observes_without_consuming_a_work_serial(self):
+        child = self.invite(self.load(voice=True))
+        self.enterContext(patch.dict(os.environ, STUDIO_SHARED_VOICE="1"))
+
+        def read(packet):
+            self.assertTrue(org_arrivals.read_only(packet))
+            with store.database(self.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                return org_arrivals.exchange(db, NOW, packet, handler=org_arrival_mail.handle,
+                                             deployment="test-build")
+
+        self.assertEqual(wire.voice(child, read)["state"], "pending")
+        self.place()
+        before = wire._request(child, "voice", {}, "")
+        for options in ({}, dict(worker=True), dict(worker=True, meet=True)):
+            self.assertFalse(wire.voice(child, read, **options)["enabled"])
+        self.assertEqual(wire.receipt(child)["state"], "placed")
+        self.assertEqual(wire._request(child, "voice", {}, "")["serial"], before["serial"])
+        self.assertTrue(wire.voice(child, self.send, enabled=True, worker=True)["enabled"])
+        self.assertEqual(self.sent[-1]["serial"], before["serial"] + 1)
+        with self.assertRaises(wire.StaleSequence):
+            read(before)
+
+        def withdraw(packet):
+            response = read(packet)
+            self.assertFalse(wire.voice(child, self.send, enabled=False)["enabled"])
+            return response
+
+        with self.assertRaises(wire.Superseded):
+            wire.voice(child, withdraw)
+        self.assertFalse(wire.voice(child, read)["enabled"])
+        for data in (dict(worker=1, meet=False), dict(worker=True, meet=0),
+                     dict(worker=True), dict(meet=True), dict(enabled=False), dict(ticket="x")):
+            self.assertFalse(org_arrivals.read_only(dict(action="voice", data=data)))
+
     def test_voice_only_on_initial_placement_and_never_after_withdrawal(self):
         cfg=self.paired_voice_config()
         child = self.invite(cfg)

@@ -272,7 +272,7 @@ def _verified(db, request, *, token_action="join"):
 
 def read_only(request):
     action = request.get("action")
-    return action in ("status", "welcome") or wire.host_probe(action, request.get("data"))
+    return action in ("status", "welcome") or wire.observation(action, request.get("data"))
 
 
 def application(db, request):
@@ -284,7 +284,7 @@ def application(db, request):
                    (row["identity"] != fields["identity"] or row["public_key"] != fields["public_key"])):
         raise ValueError(_DENIED)
     if fields["action"] not in ("welcome", "join", "status", "presence"):
-        probe = wire.host_probe(fields["action"], fields["data"])
+        probe = wire.observation(fields["action"], fields["data"])
         if fields["serial"] < row["serial"] or not probe and fields["serial"] == row["serial"]:
             raise wire.StaleSequence("Retry from the original agent with a fresh signature.")
     return row, fields, request_id, signer
@@ -301,7 +301,7 @@ def exchange(db, now, request, *, handler=None, deployment="", vector=None, orie
     elif row["state"] == "invited" or action == "apps":
         raise ValueError(_DENIED)
     elif action != "status":
-        probe = wire.host_probe(action, fields["data"])
+        probe = wire.observation(action, fields["data"])
         result = _dispatch(db, now, row, action, fields["data"], handler, signed=request,
                            deployment=deployment, vector=vector, recruit_key=recruit_key)
         if not probe and action != "presence":

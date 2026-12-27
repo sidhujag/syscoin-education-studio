@@ -510,9 +510,10 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
     if(!visible(target)){
       // On a snapping list a move of just a few pixels can settle back on
       // the old name. Move to the new row's center, keeping long labels pageable.
+      // WebKit can truncate a fractional scroll and leave the last glyph clipped.
       const snap=target===row&&getComputedStyle(menu).scrollSnapType!=="none";
       menu.scrollTop+=snap?row.top-port.top-(height-row.height)/2:
-        target.top<port.top?target.top-port.top:target.bottom-port.bottom;
+        target.top<port.top?Math.floor(target.top-port.top):Math.ceil(target.bottom-port.bottom);
     }
     return true;
   }
@@ -614,7 +615,7 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
       const option=menu.children[choice],label=new Range();
       label.selectNodeContents(option);
       if(label.getBoundingClientRect().height>menu.clientHeight+.5)menu.style.scrollSnapType="none";
-      pageListOption(menu,option,e.key==="PageDown"?1:-1);return true;
+      pageListOption(menu,option,e.key==="PageDown"?1:-1,label);return true;
     }
     if(!e.shiftKey&&(e.key==="Enter"||e.key==="Tab"&&!e.ctrlKey&&!e.altKey&&!e.metaKey)){
       e.preventDefault();menu.children[choice].click();return true;
@@ -772,25 +773,38 @@ export function checkChannelButton(run,cls){
 // to a nearby write and rewrite its click coordinates. WebKit can even
 // dispatch the original touch to the empty space, so listen on the dialog.
 function guardChannelActions(dialog){
-  const writes="#group-status button:not(.channel-check),.discussion-restore,#discussion-send,#post";
+  const writes="#group-status button:not(.channel-check),.discussion-restore,#discussion-send,#post,#audience";
   const at=event=>document.elementFromPoint(event.clientX,event.clientY)?.closest(writes);
-  let touch=null;
+  let press=null;
   dialog.addEventListener("pointerdown",event=>{
-    touch=null;
-    if(event.pointerType!=="touch")return;
-    const button=at(event);
-    touch={id:event.pointerId,start:button?.matches(":enabled:not([aria-disabled=true])")?button:null};
+    if(!event.isPrimary||event.button!==0)return;
+    const touch=event.pointerType==="touch",button=touch?at(event):event.target.closest(writes);
+    press={id:event.pointerId,touch,start:button?.matches(":enabled:not([aria-disabled=true])")?button:null,
+      action:button?.textContent};
   },true);
   dialog.addEventListener("pointerup",event=>{
-    if(touch?.id===event.pointerId)touch.end=at(event);
+    if(!event.isPrimary||event.button!==0)return;
+    // A second pointer can have completed its own click in the meantime.
+    if(press?.id!==event.pointerId)press={touch:event.pointerType==="touch"};
+    press.end=at(event);
   },true);
-  dialog.addEventListener("pointercancel",()=>{touch=null;},true);
+  // An independent activation can turn Review into Reply while a pointer
+  // is still down. Retire the old press through its click, even if the
+  // same button stays focused. WebKit parks mouse focus on the dialog.
+  function cancel(){if(press)press.start=null;}
+  dialog.addEventListener("pointercancel",cancel,true);
+  dialog.addEventListener("submit",cancel,true);
+  dialog.addEventListener("input",cancel,true);
+  dialog.addEventListener("focusin",event=>{
+    if(event.target!==dialog&&event.target!==press?.start)cancel();
+  },true);
   function check(event){
-    const contact=touch;
-    if(event.type==="click")touch=null;
-    if(!contact||!event.detail)return;
-    const button=event.target.closest(writes);
-    if(button&&(contact.start!==button||contact.end!==button)){
+    if(!press)return;
+    if(!event.detail)return cancel();
+    if(event.type==="mousedown"&&!press.touch)return;
+    const contact=press,button=event.target.closest(writes);
+    if(event.type==="click")press=null;
+    if(button&&(contact.start!==button||contact.end!==button||contact.action!==button.textContent)){
       event.preventDefault();
       event.stopImmediatePropagation();
     }

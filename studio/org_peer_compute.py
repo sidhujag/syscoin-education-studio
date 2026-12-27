@@ -349,7 +349,12 @@ def owner(db, now, *, deployment=""):
 
 def overview(db, actor, now, *, deployment=""):
     """Supervisor summaries carry no program, output, grant token or signing material."""
-    return _report(_View(db,now,deployment),identifier(actor))
+    actor = identifier(actor)
+    # No grant can be visible when there are no receipts to project. Avoid
+    # rebuilding the complete roster and host inventory just to return empty.
+    if not installed(db) or not db.execute("SELECT 1 FROM org_peer_cpu_grants LIMIT 1").fetchone():
+        return dict(grants=[],jobs=[])
+    return _report(_View(db,now,deployment),actor)
 
 
 def _revoke(view, actor, data, signed=None):

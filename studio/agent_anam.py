@@ -458,6 +458,8 @@ class Conversation:
         self.reply = self._task(self._reply(self.turn), turn=self.turn)
 
     async def _reply(self, turn):
+        if not self._reply_current(turn):
+            return
         plan = self.config["delegation"]["responses"]
         # Keep the stable identity prefix and recent complete exchanges. A
         # screen is a disposable input to this request, never call history.
@@ -496,7 +498,14 @@ class Conversation:
             # boundary. A later observer cannot invalidate an earlier read.
             query=" ".join(row.get("content","") for row in reversed(items)
                            if row.get("role")=="user" and isinstance(row.get("content"),str))[:2000]
-            context,current=await asyncio.to_thread(self.private_input_context,query,private)
+            try:
+                context,current=await asyncio.to_thread(self.private_input_context,query,private)
+            except Exception:
+                # A late context refusal must not win over the actual
+                # hang-up receipt with a synthetic connection loss.
+                if getattr(self.speaker, "media_stopped", False) is True:
+                    return
+                raise
             instructions += context
         if private:
             items=[dict(row,output="Original private tool result is no longer available.")
@@ -514,14 +523,14 @@ class Conversation:
                     return
                 if event.type in ("response.completed","response.incomplete","response.failed"):
                     usage = event.response.usage
-                    await self._event(turn, event.type, response=dict(id=event.response.id,
+                    await self._event(event.type, origin_turn=turn, response=dict(id=event.response.id,
                         usage=usage.model_dump(exclude_none=True) if usage else {}))
                     if talk and talk.is_active and self._reply_current(turn):
                         await talk.end()
                     if action and event.type == "response.completed" and self._reply_current(turn):
                         self.calls[action["call_id"]] = (turn, {k:action[k] for k in
                                                      ("type","name","arguments","call_id")})
-                        await self._event(turn, "response.output_item.done", item=action)
+                        await self._event("response.output_item.done", origin_turn=turn, item=action)
                     return
                 if not self._reply_current(turn):
                     continue
@@ -546,8 +555,8 @@ class Conversation:
                         action = item
         raise RuntimeError("The response ended without a completion event.")
 
-    async def _event(self, turn, kind, **data):
-        await self._enqueue(SimpleNamespace(type="response.event", origin_turn=turn, event=dict(type=kind, **data)))
+    async def _event(self, kind, *, origin_turn=None, **data):
+        await self._enqueue(SimpleNamespace(type="response.event", origin_turn=origin_turn, event=dict(type=kind, **data)))
 
     def tool_current(self,call,*,turn=None):
         pending=self.calls.get(call)
@@ -604,7 +613,7 @@ class Conversation:
         elif kind == "response.item.create":
             result = event["item"]
             turn, item = self.calls.pop(result["call_id"])
-            if turn != self.turn:
+            if not self._reply_current(turn):
                 return False
             if (enabled := _choice(item, result["output"])) is not None:
                 self.camera = enabled

@@ -207,7 +207,7 @@
 }
 @media(max-width:760px){
   .team-overview .mast{padding:4px 0}
-  .team-overview .mast-layout{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:0 8px}
+  .team-overview .mast-layout{display:grid;grid-template-columns:minmax(min-content,max-content) minmax(min-content,1fr);gap:0 8px}
   .team-overview .brand{font-size:15px;gap:4px}
   .team-overview .brand img{width:20px;height:20px;margin-inline-end:2px}
   .team-overview #nav{grid-area:1/2;justify-self:end;gap:2px;max-width:100%;justify-content:flex-end}
@@ -406,9 +406,10 @@
   #directory.team-operating #team-work[aria-pressed=true]{text-decoration:underline 2px ButtonText}
 }
 
-/* Let text size decide how many controls fit beside the wordmark. */
+/* Native mobile text sizing can enlarge the rendered line without
+   changing em in container queries. Use the masthead's 1.5 line height. */
 @media(min-width:480px){
-  @container mast (width < 29em){
+  @container mast (width < calc(29lh / 1.5)){
     .team-overview .brand{grid-area:1/1/2/-2;justify-self:start;line-height:normal}
     .team-overview #profile:not([hidden]){display:contents}
     .team-overview #logout{grid-area:1/-2;justify-self:end;margin-inline-start:auto}
@@ -417,7 +418,7 @@
     .team-overview #nav button{line-height:1.15;padding:4px;flex:none}
   }
 }
-@container mast (width < 16em){
+@container mast (width < calc(16lh / 1.5)){
   .team-overview .brand{gap:3px;line-height:normal;max-width:100%;flex-wrap:wrap}
   .team-overview #logout{grid-area:1/-2;padding-inline:2px}
   .team-overview #account{grid-area:2/1/3/-1}
@@ -425,7 +426,7 @@
 }
 /* When a word and Sign out cannot share a row, give the wordmark
    its own line. The account can wrap without narrowing either target. */
-@container mast (width < 9em){
+@container mast (width < 6lh){
   .team-overview .brand{grid-column:1/-1}
   .team-overview #profile:not([hidden]){grid-area:2/1/3/-1;display:flex;flex-wrap:wrap;gap:2px 8px}
   .team-overview #account{order:0;flex:1 0 auto;max-width:100%}

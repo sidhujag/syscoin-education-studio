@@ -547,6 +547,8 @@ class Review(TestCase):
         self.assertLessEqual(wrong[1],small[1]+30)
 
     def test_signed_manager_sees_its_branch_without_a_hosted_turn(self):
+        with self.p.db() as db, patch.object(cpu, "_View", side_effect=AssertionError("No grants to project")):
+            self.assertEqual(cpu.overview(db,self.lead,self.p.now,deployment="offline"),dict(grants=[],jobs=[]))
         self.grant()
         self.search("Check the public glossary.")
         result = self.notice()["page"]

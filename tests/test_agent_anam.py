@@ -478,7 +478,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         grant = NS(context="private", settle=lambda usage, final:settled.extend(usage["responses"]))
         relay = agent_live_sdk._Relay(grant, self.live, None, {"studio_native"}, "session", worker=object())
         for status in ("failed", "incomplete"):
-            await self.live._event(self.live.turn, "response."+status, response=dict(id=status, usage=dict(input_tokens=7)))
+            await self.live._event("response."+status, origin_turn=self.live.turn, response=dict(id=status, usage=dict(input_tokens=7)))
         self.live._cancel()
         relay._native_call = "current"
         native = relay._native_task = asyncio.create_task(asyncio.Event().wait())
@@ -492,7 +492,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(native.done())
             self.assertEqual([(r["id"], r["inputs"]) for r in settled],
                              [("failed", 7), ("incomplete", 7)])
-            await self.live._event(self.live.turn, "response.failed", response=dict(id="current"))
+            await self.live._event("response.failed", origin_turn=self.live.turn, response=dict(id="current"))
             await relay._read(queued(), None)
             self.assertTrue(native.cancelled())
         finally:

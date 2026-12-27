@@ -680,7 +680,8 @@ async def _first(*actions):
 
 
 async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,captions=None,boundary=None,
-                on_exit=None,screens=None,guidance=None,stage=None,permitted=None,handoff=None,observe=None):
+                on_exit=None,screens=None,guidance=None,stage=None,permitted=None,handoff=None,observe=None,
+                interrupted=None):
     """Check each direction at forwarding. Only non-speech receipts are persisted."""
     queue=asyncio.Queue(maxsize=32)
     forwarded=_ForwardedAudio()
@@ -692,6 +693,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     seen=set()
     draining=False
     clean_close=False
+    if interrupted is None:
+        interrupted=asyncio.Event()
     leaving=asyncio.Event()
     sentence=asyncio.Event()
     last_output=None
@@ -943,6 +946,11 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 if seconds is not None:
                     submit(seconds=seconds,terminal=final)
                 if final:
+                    # A valid final meter can accompany a fatal provider error.
+                    # Let the recorder finish before surfacing that failure.
+                    if getattr(event,"status",None)=="interrupted":
+                        interrupted.set()
+                        return
                     clean_close=getattr(event,"reason","close_requested") in (
                         "close_requested","remote_hangup","expired")
                     return
@@ -951,7 +959,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 if (getattr(detail,"type",None)=="invalid_request_error" or
                         getattr(detail,"code",None)=="responses_validation_failed"):
                     continue
-                raise RuntimeError("Live could not continue the conversation.")
+                interrupted.set()
+                return
         if not draining:
             settle(final=True)
 
@@ -1110,8 +1119,10 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         if stage:
             stage.stop()
         if on_exit:
-            on_exit(disruption)
+            on_exit(disruption and not interrupted.is_set())
         await _finish(drain())
+    if interrupted.is_set():
+        raise RuntimeError("Live could not continue the conversation.")
 
 
 async def _status(api,bot,joined):
@@ -1217,6 +1228,7 @@ async def visit(service, api, lobby, invite, floor, *, authorize=None):
     normal=False
     opened=False
     confirmed=asyncio.Event()
+    interrupted=asyncio.Event()
     organizer_left=asyncio.Event()
     # The connector must have a finite cleanup horizon if the watcher dies.
     # An active visit still needs the checked, shorter attendance lease each second.
@@ -1412,7 +1424,7 @@ async def visit(service, api, lobby, invite, floor, *, authorize=None):
                         floor.check_owner[invite.ticket]=check_owner
                     try:
                         await relay(socket,live,bot,invite.actor,floor,record,confirmed=confirmed,
-                                    name=name,captions=identify if track else None,
+                                    interrupted=interrupted,name=name,captions=identify if track else None,
                                     boundary=speakers.boundary if track else None,on_exit=leave,screens=screens,
                                     guidance=guidance,stage=stage,handoff=handoff,observe=observe,
                                     permitted=lambda:_access(service,invite.ticket)[0])
@@ -1448,7 +1460,8 @@ async def visit(service, api, lobby, invite, floor, *, authorize=None):
             finally:
                 try:
                     await asyncio.to_thread(cloud_voice.end,service,invite.ticket,failed=not normal,
-                                            disrupted=dropped,departed=departed)
+                                            # A participant drop can precede the operator's final receipt.
+                                            disrupted=dropped and not interrupted.is_set(),departed=departed)
                 finally:
                     floor.reserved.discard(invite.ticket)
         await _finish(settle())

@@ -9,13 +9,14 @@ from studio import agent_anam_account, agent_call_memory, agent_live, agent_live
 from studio import agent_observation_turn as attention, agent_recall
 from studio.agent_store import digest
 from tests.borrowed_fixture import setup_fixture
-from tests.test_agent_live import Live, fixture, ROUTE, TERMS
+from tests import test_agent_live
+from tests.test_agent_live import fixture, ROUTE, TERMS
 from tests.test_agent_anam_account import profile
 
 
 class CallMemory(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.f=setup_fixture(self,Live())
+        self.f=setup_fixture(self,test_agent_live.Live())
         self.agent=self.f.agent
         agent_anam_account.configure(self.agent,"renderer","test-org",
             value="synthetic-local-renderer-key",media=profile(0))

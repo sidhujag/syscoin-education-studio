@@ -2095,6 +2095,12 @@ function sameAudience(a,b){
 const audienceReview=document.createTextNode("Membership changed. Review the recipients before sending.");
 // Holding Check delivery must not activate the review that replaces it.
 $("audience").onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
+function audienceAction(check){
+  const button=$("audience"),subject=check?"delivery":"members";
+  if(button.lastElementChild?.textContent===subject)return;
+  button.replaceChildren(check?"Check ":"Review ",node("span","",subject));
+  button.ariaLabel=button.textContent;
+}
 function drawAudience(list){
   keepChannelActionVisible();
   if(!list.group?.id){
@@ -2157,7 +2163,7 @@ function drawAudience(list){
   const uncertain=pendingPost?.uncertain;
   if(uncertain)text("receipt","Delivery unconfirmed. Check the original message before sending to the new members.");
   else if(!audienceReview.parentNode)$("receipt").replaceChildren(audienceReview);
-  text("audience",uncertain?"Check delivery":"Review members");
+  audienceAction(uncertain);
   // Keep an active editor through pointer approval without opening a
   // keyboard when the owner has been reading somewhere else.
   $("audience").onmousedown=e=>{
@@ -2186,7 +2192,7 @@ function drawAudience(list){
           prior.uncertain=false;pendingPost=null;$("receipt").replaceChildren(audienceReview);
         }
         // The next read may stall. The action has already changed.
-        text("audience","Review members");
+        audienceAction(false);
       });
       return;
     }

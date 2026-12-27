@@ -5,12 +5,12 @@ from studio import agent_apps, org_apps, app_resources, cloud_apps
 
 from studio.agent_store import encode
 from tests.borrowed_fixture import setup_fixture
-from tests.test_peer_hosts import Host
+from tests import test_peer_hosts
 from tests.test_app_resources import tools
 
 class Page(TestCase):
     def test_signed_native_pages_remain_exact_and_live(self):
-        f = Host()
+        f = test_peer_hosts.Host()
         setup_fixture(self,f)
         self.addCleanup(f.tearDown)
         f.f.service.apps = org_apps.Hub(native=app_resources.APPS)

@@ -35,7 +35,7 @@ class Quota(TestCase):
             return actual(team,packet)
         origin.studio_origin = _ORIGIN
         self.enterContext(patch.object(PeerWorkspace,"transport",origin))
-        team = self.team = self.enterContext(peer_workspace())
+        team = self.team = self.enterContext(peer_workspace(signed_only=True))
         if self.personal_postgres:
             from studio.pg_store import Pool
             personal = team.pools[0]

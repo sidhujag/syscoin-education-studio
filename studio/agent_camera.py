@@ -196,8 +196,8 @@ class Peer:
                 if not isinstance(raw,str) or len(raw) > 262144 or self.inbox.full():
                     self.stopped.set()
                     return
-                # Both media directions can run ahead of the inbox reader.
-                # Stop media here. Leave control validation, ordering and
+                # A sender can already be ready ahead of the inbox reader.
+                # Stop playback here. Leave control validation, ordering and
                 # the final usage receipt to the existing reader.
                 with suppress(ValueError, RecursionError):
                     if json.loads(raw) == {"type": "session.close"}:
@@ -230,15 +230,15 @@ class Peer:
         frame.pts,frame.time_base=pts,Fraction(1,24000)
         return frame
 
-    @property
-    def media_stopped(self):
-        """The peer can finish control traffic after media admission ends."""
-        return self.stopped.is_set() or any(track.blocked.is_set() for track in self._outputs)
-
     def block_output(self):
         """Fence handoff immediately, even from an authority check off the loop."""
         for track in self._outputs:
             track.blocked.set()
+
+    @property
+    def media_stopped(self):
+        """A local hang-up can precede the ordered control reader."""
+        return self.stopped.is_set() or any(track.blocked.is_set() for track in self._outputs)
 
     def stop_output(self):
         """End only this peer's media. The control channel can still settle."""
@@ -352,6 +352,8 @@ class Peer:
                 if event.get("reason") not in ("close_requested","remote_hangup","expired","content","connection_lost"):
                     return None
                 data["reason"]=event["reason"]
+                if event.get("status")=="interrupted":
+                    data["status"]="interrupted"
             if isinstance(event.get("usage"),dict):
                 seconds=event["usage"].get("seconds")
                 if type(seconds) is int and 0<=seconds<=86400:
@@ -401,11 +403,26 @@ class Peer:
                 while True:
                     yield await track.recv()
             async for data,_ in agent_anam.pcm(frames()):
+                # Keep the listener alive until the ordered close settles.
+                # Returning here would make FIRST_COMPLETED cancel the pump.
+                if self.media_stopped:
+                    continue
                 if not self.qualified():
                     self.stopped.set()
                     return
-                if not self.media_stopped and not getattr(relay,"draining",False):
+                if not getattr(relay,"draining",False):
                     await live.input(data)
+
+        async def receive_media(reader, track):
+            try:
+                await reader(track)
+            except MediaStreamError:
+                if self._stopping is None:
+                    self.stopped.set()
+                else:
+                    # Hang-up can end a media track before the channel
+                    # acknowledges the final receipt. Keep the pump alive.
+                    await self.stopped.wait()
 
         async def session():
             await self.send(dict(type="session.started",session=dict(id=relay.session)))
@@ -421,9 +438,9 @@ class Peer:
         for receiver in self.pc.getReceivers():
             if track := receiver.track:
                 if track.kind=="audio":
-                    tasks.append(asyncio.create_task(listen(track)))
+                    tasks.append(asyncio.create_task(receive_media(listen, track)))
                 elif track.kind=="video" and self.video_expected:
-                    tasks.append(asyncio.create_task(self._watch(track)))
+                    tasks.append(asyncio.create_task(receive_media(self._watch, track)))
         completed=False
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -433,11 +450,7 @@ class Peer:
             completed=self.stopped.is_set() and self._terminal_sent
             if not self.stopped.is_set():
                 for task in done:
-                    try:
-                        task.result()
-                    except MediaStreamError:
-                        # The browser can close its microphone before DTLS.
-                        self.stopped.set()
+                    task.result()
         finally:
             self.stop_output()
             for task in tasks:

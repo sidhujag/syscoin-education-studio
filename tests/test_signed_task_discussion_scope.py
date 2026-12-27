@@ -6,12 +6,12 @@ from studio import agent_arrival, org_arrival_context, org_chat, org_peer_access
 from studio import org_peer_dialogue as dialogue, org_peer_resources as resources, org_projects
 from studio import org_store as store, org_worklog
 from tests.test_peer_records import need
-from tests.test_worklog import Worklog
+from tests import test_worklog
 
 
 class TaskDiscussion(TestCase):
     def test_exact_task_page_and_private_check(self):
-        f=Worklog()
+        f=test_worklog.Worklog()
         self.addCleanup(f.doCleanups)
         f.setUp()
         p=f.p

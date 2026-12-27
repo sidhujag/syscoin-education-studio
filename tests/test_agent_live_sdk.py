@@ -325,6 +325,40 @@ class Live(TestCase):
         self.assertEqual(len({c["event_id"] for c in self.commands if c["type"]=="session.thinking.append"}),2)
         self.assertEqual(self.out[0]["type"],"private")
 
+    def _before_private_context_ack(self,frame):
+        original=self.send
+        async def send(data):
+            command=json.loads(data)
+            if command["type"]=="session.thinking.append":
+                self.ws.put_nowait(frame)
+                if frame["type"]=="error":
+                    self.commands.append(command)
+                    return
+            await original(data)
+        with patch.object(self,"send",send):
+            self.exercise(self.packet())
+
+    def test_private_usage_before_context_ack_survives_unmetered_close(self):
+        self.terminal.pop("usage")
+        self._before_private_context_ack(event("session.usage.updated",usage=dict(seconds=3)))
+        self.assertEqual([msg["type"] for msg in self.out],["private"])
+        self.assertEqual(self.grant.receipts,[({"session_id":SESSION},False),({"seconds":3},False),
+                                             ({"closed":True},True)])
+
+    def test_private_rate_limit_before_context_ack_cools_and_drains_once(self):
+        self._before_private_context_ack(event("error",error=dict(
+            type="rate_limit_error",code="rate_limit_exceeded",message=KEY)))
+        self.assertEqual(self.out,[dict(type="error",status="unknown")])
+        self.assertEqual([item["type"] for item in self.commands],
+                         ["session.start","session.thinking.append","session.close"])
+        self.assertEqual(self.grant.receipts,[({"session_id":SESSION},False),({"seconds":9},True)])
+        self.assertEqual(self.grant.pauses,[60])
+
+    def test_private_invalid_usage_before_context_ack_never_opens_media(self):
+        self._before_private_context_ack(event("session.usage.updated",usage=dict(seconds="3")))
+        self.assertEqual(self.out,[dict(type="error",status="unknown")])
+        self.assertEqual(self.grant.receipts,[({"session_id":SESSION},False),({"seconds":9},True)])
+
     def test_lost_primary_paid_start_is_not_retried_or_released(self):
         self.fail_open=True
         self.exercise(self.packet())

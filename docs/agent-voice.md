@@ -24,6 +24,9 @@ the read still counts against the limit. The agent can request that step
 again with a fresh ID and remaining allowance. Studio checks access again
 and reads the current metadata. Undelivered choices stay private, and
 interrupting a result never makes an executed app operation available again.
+The tool identifies choices as `discovery` or `operation`. The agent can
+resume an unanswered discovery step if the caller still needs it. An
+explicit `unavailable` ends that lookup. Studio never retries it on a timer.
 
 The actor's own reasoning endpoint receives the result, not the browser,
 renderer media stream or Meet host. The agent decides what to say. PCM and

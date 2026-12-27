@@ -650,7 +650,9 @@ class InstallationAudience(TestCase):
                     identity=f"{i+1:032x}",public_key=f"{i+1:064x}",reference=f"{i+100000:032x}")[k] for k in cols)
                  for i in range(12000)))
             advance_identity(db,"org_arrivals")
-            db.execute("ANALYZE")
+            # Refresh the two populations changed by this archive load. Keep
+            # unrelated seat metadata on the same statistics as the baseline.
+            db.execute("ANALYZE org_members, org_arrivals")
             schema=indexes(db)
         actual,large=compare()
         self.assertEqual(actual,expected)

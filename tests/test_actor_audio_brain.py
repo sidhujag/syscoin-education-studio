@@ -959,8 +959,16 @@ class PostgresActorAudio(ActorAudio):
         relay.remember_recall("recall",page,raw)
         entered,writing=Event(),Event()
         original,open_scope=cloud_apps.current_native_sources,ws.org_database
-        writer_id=None
+        reader_id=writer_id=None
+        def read():
+            nonlocal reader_id
+            reader_id=get_ident()
+            return relay.current_tool_results({"recall","read"})
         def check(db,now,service,applicant,checks):
+            # The live context refresh also checks shared sources. Only the
+            # intended combined snapshot may release the queued withdrawal.
+            if get_ident()!=reader_id or not checks:
+                return original(db,now,service,applicant,checks)
             self.assertTrue(db.execute("SELECT 1 FROM org_calls WHERE ticket=%s AND status='live'",
                                        (self.grant.ticket,)).fetchone())
             entered.set()
@@ -983,7 +991,7 @@ class PostgresActorAudio(ActorAudio):
                     dict(action="message",version=revision,request_id=token_hex(16),member_id="coordinator",
                          body="Corrected original source.",supersedes=event),now=self.live_fixture.now)
         with patch.object(cloud_apps,"current_native_sources",side_effect=check),patch.object(ws,"org_database",side_effect=checkout):
-            reader=asyncio.create_task(asyncio.to_thread(relay.current_tool_results,{"recall","read"}))
+            reader=asyncio.create_task(asyncio.to_thread(read))
             writer=asyncio.create_task(asyncio.to_thread(withdraw))
             self.assertEqual(await asyncio.wait_for(reader,10),{"recall","read"})
             await asyncio.wait_for(writer,10)

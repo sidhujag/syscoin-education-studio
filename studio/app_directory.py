@@ -81,9 +81,12 @@ def _audience(db, now, hub, item):
     if keys and seats.installed(db, "org_arrivals"):
         # Only current members can receive a service grant. Seek configured
         # signing keys in that roster, not all retained placements.
-        targets = {r[0] for r in db.execute(f"""SELECT a.member FROM {org_roster.active_source(db,'m')}
-            JOIN org_arrivals a ON a.member=m.id WHERE m.active=1 AND a.state='placed' AND a.sponsor=''
-            AND a.public_key = ANY(%s)""", (keys,))}
+        # Admission needs only one matching placement per current member.
+        # Keep the lookup keyed by that member even on a fresh roster.
+        targets = {r[0] for r in db.execute(f"""SELECT m.id FROM {org_roster.active_source(db,'m')}
+            JOIN LATERAL (SELECT 1 FROM org_arrivals a WHERE a.member=m.id
+                AND a.state='placed' AND a.sponsor='' AND a.public_key = ANY(%s) LIMIT 1) hit ON TRUE
+            WHERE m.active=1""", (keys,))}
         actors.update(targets)
         if targets and db.in_transaction and seats.active(db):
             shared = seats.Scope(db, now, "owner", owner=True)

@@ -19,12 +19,13 @@ class Work:
 
     @property
     def blocks(self):
-        return sum(
-            plan.get(key,0)
-            for plan in self.plans
-            for key in ("Shared Hit Blocks","Shared Read Blocks","Local Hit Blocks","Local Read Blocks",
-                        "Temp Read Blocks","Temp Written Blocks")
-        )
+        return sum(plan_blocks(plan) for plan in self.plans)
+
+
+def plan_blocks(plan):
+    return sum(plan.get(key,0) for key in (
+        "Shared Hit Blocks","Shared Read Blocks","Local Hit Blocks","Local Read Blocks",
+        "Temp Read Blocks","Temp Written Blocks"))
 
 
 

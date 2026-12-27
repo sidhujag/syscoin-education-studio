@@ -9,6 +9,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
 from studio import cloud_calendar, cloud_invitation_reader, cloud_meet, cloud_meet_link as link
+from tests.borrowed_fixture import drain_fixture_executor
 from tests import test_org_invited as fixtures
 from tests.meet_fixtures import signed_workspace
 from studio import agent_arrival, org_store as store
@@ -239,6 +240,10 @@ class Linked(IsolatedAsyncioTestCase):
                                       side_effect=AssertionError("No model when not admitted")))
         self.enterContext(patch.object(cloud_meet,"watch",side_effect=self.watch))
         self.lobby=cloud_meet.Lobby(link._ORIGIN)
+        # A linked watcher may cancel an asyncio wrapper before its native
+        # database executor thread has returned. Worker cleanup is registered
+        # later and runs first; drain before restoring patches or dropping schemas.
+        self.addAsyncCleanup(drain_fixture_executor)
 
     def event(self):
         return fixtures.event(attendees=[fixtures.guest(self.member),fixtures.guest("guest")])

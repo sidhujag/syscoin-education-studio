@@ -18,7 +18,7 @@ from studio.app_native import ConfirmAccount, Context
 from tests import test_agent_host, test_peer_compute as sample, test_peer_resources, test_peer_services
 from tests.test_agent_arrival import PROFILE
 from tests.test_agent_hiring import NOW
-from tests.native_pg_metrics import measure_reads
+from tests.native_pg_metrics import measure_reads, plan_blocks
 
 
 def menu(ctx):
@@ -606,15 +606,40 @@ class CurrentResourceCohort(TestCase):
         deployment=w.service.config.deployment
         actor,reader=w.members
 
+        def nodes(plan):
+            yield plan
+            for child in plan.get("Plans",()):
+                yield from nodes(child)
+
         def snapshot():
             with w.db() as db:
                 scope=org_peer_access.Scope(db,w.now,"owner",owner=True)
-                with measure_reads() as work:
+                with measure_reads() as work, patch.object(db,"execute",wraps=db.execute) as lookup:
                     rows=org_coord_events.current_placements(db,scope._members)
+                self.assertEqual(lookup.call_count,1)
+                self.assertEqual(len(work.statements),1)
+                requested,=lookup.call_args.args[1]
+                self.assertCountEqual(requested,scope._members)
+                plan,=work.plans
+                self.assertEqual(plan["Actual Rows"]*plan["Actual Loops"],len(rows))
+                arrivals,=[n for n in nodes(plan) if n.get("Relation Name")=="org_arrivals"]
+                self.assertEqual(arrivals["Node Type"],"Index Scan",plan)
+                self.assertEqual(arrivals["Index Name"],"org_arrival_member_latest",plan)
+                self.assertEqual(arrivals["Scan Direction"],"Backward",plan)
+                self.assertRegex(arrivals["Index Cond"],r'\bmember\s*=\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)?member\b')
+                self.assertEqual(arrivals["Actual Loops"],len(requested),plan)
+                self.assertLessEqual(arrivals["Actual Rows"],1,plan)
+                self.assertFalse(arrivals.get("Filter"),plan)
+                self.assertFalse(any(arrivals.get(k,0) for k in (
+                    "Rows Removed by Filter","Rows Removed by Index Recheck","Lossy Heap Blocks")),plan)
+                limit,=[n for n in nodes(plan) if n["Node Type"]=="Limit" and
+                        any(child is arrivals for child in nodes(n))]
+                self.assertEqual(limit["Actual Loops"],len(requested),plan)
+                self.assertLessEqual(limit["Actual Rows"],1,plan)
                 approval=org_peer_services.approval(db,w.now,deployment)
                 compute=cpu._View(db,w.now,deployment).members
                 board=cloud_learning._scope(db,w.now,deployment=deployment)
-                return rows,approval,compute,board,work.blocks
+                return rows,approval,compute,board,(work.blocks,plan_blocks(arrivals),len(requested))
 
         baseline=snapshot()
         with w.db(write=True) as db:
@@ -627,7 +652,16 @@ class CurrentResourceCohort(TestCase):
                ((w.batch,f"archive-{i}",f"archive-ref-{i}","old") for i in range(10000)))
         again=snapshot()
         self.assertEqual(again[:4],baseline[:4])
-        self.assertLessEqual(again[4],baseline[4]+2)
+        small,small_seek,count=baseline[4]
+        large,large_seek,again_count=again[4]
+        self.assertEqual(again_count,count)
+        self.assertGreaterEqual(small,small_seek)
+        self.assertGreaterEqual(large,large_seek)
+        # One backward seek per exact current member can gain a B-tree
+        # level after 10,000 archived rows. Keep the original +2 allowance
+        # on all other work, and allow only one extra index page per seek.
+        self.assertLessEqual(large-large_seek,small-small_seek+2)
+        self.assertLessEqual(large_seek,small_seek+count)
         with w.db(write=True) as db:
             db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(reader,))
         current=snapshot()

@@ -19,11 +19,10 @@ def signed_workspace(case, *, child=False, worker=False):
     from types import SimpleNamespace
     from unittest.mock import Mock, patch
     from studio import agent_arrival, cloud_operator_live
+    from tests.borrowed_fixture import setup_fixture
     from tests.test_peer_placement import Placement
 
-    team = Placement()
-    case.addCleanup(team.doCleanups)
-    team.setUp()
+    team = setup_fixture(case,Placement())
     service = team.service
     service.config.model = ""
     service.swarm.org_index = SimpleNamespace(query=lambda _:None)

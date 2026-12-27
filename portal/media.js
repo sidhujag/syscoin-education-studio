@@ -73,13 +73,14 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     access.focus({preventScroll:true});
     details.showModal();
   };
-  // The full notice replaces the button when the keyboard goes away.
-  // Only recover a focus that the browser could not return itself.
+  // The launcher may vanish during rotation, a late preview failure or
+  // a refused channel read. Leave any newer focus alone.
   const returnFromNotice=()=>{
-    if(details.open||!$("detail").open||strip.hidden||access.clientWidth)return;
+    if(details.open||!$("detail").open||access.clientWidth)return;
     const active=document.activeElement;
-    if(active===document.body||active===access||details.contains(active))
-      (attach.clientWidth&&!attach.disabled?attach:$("draft")).focus({preventScroll:true});
+    if(active!==document.body&&active!==access&&!details.contains(active))return;
+    if($("send").hidden)$("messages").querySelector(".read-retry button")?.focus();
+    else focusAttachment();
   };
   details.onclose=returnFromNotice;
   access.onblur=event=>{

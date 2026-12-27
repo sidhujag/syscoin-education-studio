@@ -130,6 +130,7 @@ export function sizeChat({resize}){
     const full=autoFull()||modal.classList.contains("maximized");
     if(expand.getAttribute("aria-pressed")===String(full))return;
     expand.setAttribute("aria-pressed",String(full));
+    expand.dataset.tool=full?"Restore":"Maximize";
     expand.title=expand.ariaLabel=full?"Restore chat":"Maximize chat";
   }
   function setSize(w,h){

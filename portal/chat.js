@@ -177,6 +177,82 @@ function deliveryLabel(receipt) {
   return receipt?" · Task #"+receipt.task+" · "+(taskDelivery[receipt.status]||"Checking delivery"):"";
 }
 
+// Browsers keep a textarea's earlier scroll offset when its text rewraps.
+// Reveal the active line without changing the value, selection or undo buffer.
+function revealCaret(input){
+  const height=input.clientHeight;
+  if(!height||input.scrollHeight<=height+1)return;
+  const pos=input.selectionDirection==="backward"?input.selectionStart:input.selectionEnd;
+  if(!pos){input.scrollTop=0;return;}
+  if(pos===input.value.length){input.scrollTop=input.scrollHeight;return;}
+  // Only a middle edit needs a matching text layout. A DOM Range cannot
+  // address the native textarea's internal lines.
+  const style=getComputedStyle(input),lines=node("div");
+  Object.assign(lines.style,{position:"fixed",inset:"0 auto auto 0",visibility:"hidden",width:input.clientWidth+"px"});
+  for(const key of ["padding","fontFamily","fontWeight","fontSize","lineHeight","letterSpacing",
+    "whiteSpace","overflowWrap","wordBreak","tabSize","direction"])lines.style[key]=style[key];
+  lines.textContent=input.value;
+  document.body.append(lines);
+  try{
+    const range=document.createRange();
+    range.setStart(lines.firstChild,pos);range.setEnd(lines.firstChild,pos+1);
+    const r=range.getBoundingClientRect(),line=parseFloat(style.lineHeight),center=r.y+r.height/2;
+    if(center-line/2<input.scrollTop||center+line/2>input.scrollTop+height)
+      input.scrollTop=Math.round(center-height/2);
+  }finally{lines.remove();}
+}
+function watchComposer(port,focused){
+  return watchReaderScroll({events:port,focused,
+    position:()=>port.scrollTop,limit:()=>Math.max(0,port.scrollHeight-port.clientHeight)});
+}
+// A draft and its surrounding history scroll independently. Honor reading
+// in either one until the owner edits again or moves focus.
+export function trackDraft(input,pane,send){
+  let outer,inner,width,height,frame;
+  const focused=()=>document.activeElement===input?input:null;
+  function reveal(){
+    const post=elementPlacement(send);
+    if(post&&(post.rect.top<post.clip.top||post.rect.bottom>=post.clip.bottom)){
+      const {rect,clip}=post;
+      pane.scrollTop+=(rect.top+rect.bottom-clip.top-clip.bottom)/2;
+    }
+  }
+  function fit(){
+    frame=undefined;
+    if(!outer||!focused())return;
+    const w=input.clientWidth,h=input.clientHeight;
+    if((w!==width||h<height)&&!inner.focused())revealCaret(input);
+    width=w;height=h;
+    if(outer.focused())return;
+    const before=pane.scrollTop,reader=outer;
+    reveal();
+    // Rotation can restore the old position a frame after layout.
+    if(pane.scrollTop!==before)requestAnimationFrame(()=>{
+      if(reader===outer&&focused()&&pane.scrollTop===before&&!outer.focused())reveal();
+    });
+  }
+  const schedule=()=>{if(frame===undefined)frame=requestAnimationFrame(fit);};
+  const resize=new ResizeObserver(schedule);
+  function editing(){
+    if(!focused())return;
+    if(!outer){
+      outer=watchComposer(pane,focused);inner=watchComposer(input,focused);
+      width=input.clientWidth;height=input.clientHeight;
+      for(const el of [input,input.form,pane])resize.observe(el);
+    }else{outer.reset();inner.reset();}
+    schedule();
+  }
+  function stop(){
+    resize.disconnect();outer?.close();inner?.close();outer=inner=null;
+    if(frame!==undefined)cancelAnimationFrame(frame);
+    frame=undefined;
+  }
+  input.addEventListener("focus",()=>{if(input.value)editing();});
+  input.addEventListener("input",editing);
+  input.addEventListener("blur",stop);
+  return {stop,reveal};
+}
+
 // Match the server's Unicode character limit. Native maxlength clips pasted
 // text before the writer can review it and counts some characters twice.
 export function messageSize(value){
@@ -671,12 +747,13 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     else input.style.height=Math.min(138,input.scrollHeight)+"px";
     if(restoreScroll!==null){input.scrollTop=restoreScroll;restoreScroll=null;}
     box.scrollTop=pinned?box.scrollHeight:top;
-    // Rapid text resizing can return to the last observed box before the
-    // next notification. Recheck changed prompts once with current metrics.
-    if(input.placeholder!==priorPrompt)scheduleFit();
+    // Text zoom may return to the previously observed size between two
+    // frames. Sample the next layout even if the box ends up the same size.
+    if(input.placeholder!==priorPrompt){
+      space.unobserve(input);space.observe(input);
+    }
   }
-  // Shortening a placeholder can resize the field. Measure the picker in
-  // the same frame, after the browser settles its own scroll on resize.
+  // Fit the composer after the browser settles its own scroll on resize.
   let fitFrame;
   function scheduleFit(){
     if(fitFrame===undefined)fitFrame=requestAnimationFrame(()=>{fitFrame=undefined;fitDraft();fitEmoji();});
@@ -684,6 +761,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   const pane=$("chat"),space=new ResizeObserver(scheduleFit);
   for(const el of [input,pane,$("receipt"),$("draft-size")])space.observe(el);
   input.addEventListener("focus",fitDraft);
+  const editor=trackDraft(input,pane,$("post"));
   function resize(){
     const size=messageSize(input.value);
     $("draft-size").hidden=!size.hint;
@@ -709,8 +787,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     $("emoji").focus({preventScroll:true});
     tray.scrollTop=0;
     revealEmoji();
-    emojiReader=watchReaderScroll({events:pane,focused:pickerFocus,
-      position:()=>pane.scrollTop,limit:()=>Math.max(0,pane.scrollHeight-pane.clientHeight)});
+    emojiReader=watchComposer(pane,pickerFocus);
   }
   // An open tray can outlive its focus. Resizing shouldn't scroll the
   // reader back to Send after they moved away or scrolled the chat.
@@ -742,11 +819,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(inserted)resize();
     if(!owned)return;
     target.focus({preventScroll:!reveal});
-    const post=reveal&&elementPlacement($("post"));
-    if(post&&(post.rect.top<post.clip.top||post.rect.bottom>=post.clip.bottom)){
-      const {rect,clip}=post;
-      pane.scrollTop+=(rect.top+rect.bottom-clip.top-clip.bottom)/2;
-    }
+    if(reveal)editor.reveal();else editor.stop();
   }
   $("emoji").onclick=()=>tray.hidden?emojis(true):closePicker($("emoji"));
   for(const emoji of ["👍","❤️","😂","🙌","🔥","🎉","🚀","💯","👀","✅","🙏","👏","🤔","🙂","💡","👋"]){
@@ -848,11 +921,12 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   }
   function closePickers(){
     dismiss();emojis(false);
+    if($("preview-details").open)$("preview-details").close();
   }
   function reset(){
     sending=null;unsent.clear();cited.clear();
     offered=used=0;question.textContent="";question.hidden=true;
-    members=[];people.clear();humanPortraits.clear();closePickers();
+    members=[];people.clear();humanPortraits.clear();closePickers();editor.stop();
     edits.reset();
     active=speaking=target=null;signature="";draftVisit=undefined;
     viewer.reset();media.reset();

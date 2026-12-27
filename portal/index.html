@@ -477,19 +477,19 @@
 <div id="chat-actions">
 <button id="top-knowledge" class="icon side-trigger" type="button" aria-controls="knowledge" aria-label="Knowledge" aria-expanded="false" title="Search knowledge" hidden>
 <svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></svg><span>Knowledge</span></button>
-<button id="open-work" class="icon side-trigger" type="button" aria-controls="chat-side" aria-expanded="false" aria-label="All tasks" title="All tasks" hidden>
+<button id="open-work" class="icon side-trigger" type="button" data-tool="Tasks" aria-controls="chat-side" aria-expanded="false" aria-label="All tasks" title="All tasks" hidden>
 <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="16" rx="3"/><path d="M9 5V3h6v2M8 13l3 3 5-6"/></svg>
 <span>All tasks</span>
 </button>
-<button id="open-shared" class="icon side-trigger" type="button" aria-controls="chat-side" aria-expanded="false" aria-label="Media, files and links" title="Media, files and links" hidden>
+<button id="open-shared" class="icon side-trigger" type="button" data-tool="Shared" aria-controls="chat-side" aria-expanded="false" aria-label="Shared media, files and links" title="Shared media, files and links" hidden>
 <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 5"/></svg>
 </button>
 <button type="button" id="manage-group" title="Members" aria-label="Members" hidden>
 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 5a3.5 3.5 0 0 1 0 6.5M18 14a5 5 0 0 1 4 5v1"/></svg><span>Members</span></button>
-<button type="button" id="call" aria-label="Call" title="Private call · Hang up when you’re done." class="icon" hidden>
+<button type="button" id="call" data-tool="Call" aria-label="Call" title="Private call · Hang up when you’re done." class="icon" hidden>
 <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h3l2 5-2.5 2.5a16 16 0 0 0 6 6L16 14l5 2v3a2 2 0 0 1-2 2C11 21 3 13 3 5a2 2 0 0 1 2-2Z"/></svg>
 </button>
-<button id="expand-chat" class="icon side-trigger" type="button" aria-pressed="false" aria-label="Maximize chat" title="Maximize chat" hidden>
+<button id="expand-chat" class="icon side-trigger" type="button" data-tool="Maximize" aria-pressed="false" aria-label="Maximize chat" title="Maximize chat" hidden>
 <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/><path d="M10 4v6H4m16 0h-6V4m0 16v-6h6M4 14h6v6"/></svg>
 </button>
 </div>
@@ -612,7 +612,7 @@
 <div id="quote" class="quote" hidden></div>
 <div id="attachments" hidden>
 <small id="preview-scope"></small>
-<button id="preview-access" type="button" aria-haspopup="dialog" aria-controls="preview-details" aria-label="Preview access" aria-describedby="preview-scope" title="Preview access">
+<button id="preview-access" type="button" aria-haspopup="dialog" aria-controls="preview-details" aria-label="Previews only · Preview access" aria-describedby="preview-scope" title="Preview access">
 <svg width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg>
 <span>Previews only</span></button>
 </div>

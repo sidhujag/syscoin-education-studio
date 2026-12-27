@@ -31,8 +31,8 @@ evidence=$(mktemp -d)
 git rev-parse HEAD 'HEAD^{tree}'
 board='Team Work ·|Team visibility ·|Team return ·|Team masthead ·|Team activity ·|Team reader ·|Team projections ·|Team tasks ·|Owner decision reading|Chats landing ·'
 links='Linked channel retry ·|Channel history ·|Channel thread reload ·|Channel thread polling ·|Channel threads ·|Thread continuity ·|Archived thread ·|Linked archive ·|Linked plain draft ·|Plain draft sizing ·|Profile task shortcut ·|Profile assignment ·|Chats profile ·'
-media='Recording attachment and local playback|A group recording does not request|Channel composer · native|Chat media ·|Chat Send ·|Shared Media pager · native resize ownership'
-chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader|Chats exits ·|Chat controls ·|Message menu ·|Profile archive ·|Live chat · Edit message|Edit message ·|Correction qualification ·|Correction ACL ·|Short channel thread ·|Owner composer · (first input|blocked restore)|A late send receipt|Meet DM · one plain cue'
+media='Recording attachment and local playback|A group recording does not request|Channel composer · native|Chat media ·|Chat Send ·|Shared Media pager · native resize ownership|Independent previews ·|Owner composer · (checking an earlier delivery|a separate draft keeps)'
+chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader|Chats exits ·|Chat controls ·|Chats · (touch suggestion|a failed preview|a changed audience)|Plain draft sizing ·|Message menu ·|Profile archive ·|Live chat · Edit message|Live call keyboard · compact|Edit message ·|Correction qualification ·|Correction ACL ·|Short channel thread ·|Owner composer · (first input|blocked restore)|A late send receipt|Meet DM · one plain cue'
 compact='Actual enlarged short chat|Open mention placement|Offscreen mention anchor|Mention placement|Compact mention ·|Compact Chats shortcuts|Meet video keyboard ·'
 STUDIO_TEST_SHOTS="$evidence/portal" node --test \
   --test-name-pattern="^($board|$links|$media|$chat|$compact)" tests/cloud_portal.cjs
@@ -78,6 +78,12 @@ At 320 × 205 with Profile open, type a caption and use + to choose a damaged im
 Try an empty file, an unsupported type, a file larger than 24 MiB and a fifth attachment. Check that each reason is legible and that the previously accepted files and draft stay available.
 
 In a linked chat, repeat the failed photo check with doubled monospace text in both directions. The warning and its × should fit side by side. Let a preview fail while its Remove button has focus. Hold Enter as focus moves to the warning. It must take a fresh press to dismiss the failure. With a good photo staged, open **Preview access** beside the thumbnail and check who receives what. Rotate to a taller window while reading. Closing the explanation should return focus to the composer when the explanation is now visible inline.
+
+Stage three real photos with Profile open at 320 × 180 and 320 × 240. Double the text size after decoding. The audience label should give way to a centered icon before the words clip. Check the accessible name and the explanation in both directions. Keep that explanation open while the last photo fails or a history read returns 404 or 409. Focus should go to the failed file's removal control or **Retry**. If recovery already moved focus, it should stay there.
+
+Open a linked post, close its thread and type in the channel above older history. Shrink the window with the keyboard open. Before pressing another key, check that the draft, selection and entire send control are in reach. Repeat with a photo and after the next refresh. A deliberate scroll into history should stay put until the next edit. On a touch screen, sample the full 44 px through the center of Attach, Emoji and Send on both axes. A tap along the right edge of Emoji should only open the picker.
+
+Start a call from **Chat tools** with the keyboard. Cancel before the microphone is ready, then repeat with permission denied and with a completed call. Focus should follow the visible launch control after rotation, and stay in the draft if you have resumed typing.
 
 At 320 × 240, open Profile, attach a photo and select part of the caption backwards. Open Emoji and refuse the next channel read with 404 or 409. Profile’s × should be usable immediately. Let the next read succeed, then repeat with **Retry**. The photo, caption and selection should return for the same audience. The picker should stay closed. Repeat with a partial mention and its suggestions open. Check that neither recovery sent anything.
 

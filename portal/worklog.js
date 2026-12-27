@@ -1,6 +1,6 @@
 import { $, node, text, channelLabel, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
-import { messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
+import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
 import { mediaViewer } from "./media.js";
 import { sizeChat } from "./chat-size.js";
@@ -853,6 +853,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   if(!CSS.supports("field-sizing: content"))new ResizeObserver(fit).observe(input);
   // With a short window, native focus can leave part of Reply below the
   // outer thread pane. Keep the focused control and its ring in reach.
+  trackDraft(input,$("chat-side"),submit);
   const revealForm=()=>form.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   form.addEventListener("focusin",({target})=>{
     if(target===input||target===submit)revealForm();

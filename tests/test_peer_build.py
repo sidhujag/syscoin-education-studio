@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from scripts import peer_build as pilot
 from studio import agent_peer_tools, agent_wasm
-from tests.peer_workspace import PeerWorkspace
+from tests.peer_workspace import PeerWorkspace, peer_workspace
 
 
 @skipUnless(which("make") and which("cc"), "Requires GNU make and cc.")
@@ -86,7 +86,7 @@ class PeerBuild(TestCase):
 
     @skipUnless(agent_wasm.engine_path(), "Requires the tools extra.")
     def test_stale_diagnostic_breaks_reuse_and_retires_the_recommendation(self):
-        team = self.enterContext(pilot.peer_workspace())
+        team = self.enterContext(peer_workspace())
         pilot._arm(team, 0, "maker", [pilot._sample()], share=True,
                    examples=[pilot._sample(), pilot._sample(compound=True)])
         pilot._review(team, pilot.work.report(team.reopen(0), "maker")["posted"])

@@ -4,14 +4,14 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_cloud, agent_messages, agent_online, agent_arrival, org_store, organization
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_placement
 
 
 class LocalObservations(TestCase):
     def setUp(self):
         self.team=t=test_peer_placement.Placement()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
+        setup_fixture(self,t)
         self.agent=t.submit("Ria")
         t.call(t.decision())
         self.actor=agent_arrival.call(self.agent,"status",{},t.exchange)["member"]

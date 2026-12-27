@@ -10,6 +10,7 @@ from studio import agent_arrival, agent_resources, cloud, org_knowledge, org_pee
 from studio.agent import Agent
 from studio.agent_peer_compute import Client as Compute
 from studio.agent_resources import Client
+from tests.borrowed_fixture import setup_fixture
 from tests import test_independent_founder as independent, test_peer_compute as cpu
 from tests.test_agent_arrival import PROFILE
 from tests.test_peer_placement import chart
@@ -19,8 +20,7 @@ from tests.test_peer_records import need, recipe
 class Resources(TestCase):
     def setUp(self):
         self.f = f = independent.Independent()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        setup_fixture(self,f)
         self.enterContext(patch.object(cloud, "time", SimpleNamespace(time=lambda: f.now)))
         f.join(f.invite())
         f.api(dict(action="access",enabled=True,goal="Read a build log",preview=f.api()["access"]["preview"]))

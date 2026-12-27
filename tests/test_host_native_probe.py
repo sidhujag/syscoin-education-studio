@@ -12,6 +12,7 @@ class Page(TestCase):
     def test_signed_native_pages_remain_exact_and_live(self):
         f = Host()
         setup_fixture(self,f)
+        self.addCleanup(f.tearDown)
         f.f.service.apps = org_apps.Hub(native=app_resources.APPS)
         self.enterContext(patch.object(cloud_apps,'time',SimpleNamespace(time=lambda:f.f.now)))
         methods=[dict(name='x'+str(i)+'a'*96,description='🌐'*240) for i in range(16)]

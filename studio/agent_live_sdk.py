@@ -19,6 +19,7 @@ from . import agent_arrival, agent_model_pool, agent_store, client_dialogue, cli
 
 MAX_PACKET = 2**20
 _CONTEXT_INTERVAL = 5
+_NOT_STARTED = object()
 _CLIENT = ["response.item.create","response.create","session.close","session.input_audio.mute",
            "session.thinking.append"]
 _RESULTS = ("response.completed","response.incomplete","response.failed")
@@ -289,7 +290,9 @@ class _Relay:
         self.grant,self.live,self.send,self.names,self.session = grant,live,send,names,session
         self.pending = {}
         self.ready = set()
-        self.seen = set()
+        # A dispatched ID belongs to one turn for the lifetime of this socket.
+        # The renderer's pending entry can change while signed work is held.
+        self.seen = {}
         self.draining = False
         self._close_write = None
         self._read_deadline = None
@@ -444,9 +447,13 @@ class _Relay:
                 _result(item,self.pending.pop(call)=="view_screen")
                 self.ready.add(call)
                 _require(await asyncio.to_thread(self.grant.current))
+                if not self._keep_tool(call):
+                    continue
             elif kind=="response.create":
                 _require(set(event)=={"type"} and self.ready and await asyncio.to_thread(self.grant.current))
-                self.ready.clear()
+                ready,self.ready=self.ready,set()
+                if not any(self._can_deliver(call,consumed=True) for call in ready):
+                    continue
             else:
                 raise ValueError("Unsupported Live command.")
             if not self.draining:
@@ -486,6 +493,8 @@ class _Relay:
                      and item.get("caller") in (None,{"type":"direct"}) and not item.get("namespace")
                      and len(self.pending)+len(self.ready)<32)
             if call in self.seen:
+                if origin is not None and (origin!=self.seen[call] or call not in self.pending):
+                    self.live.discard_tool(call,turn=origin)
                 return
             _require(len(self.seen)<8192)
             if name == "present_steps":
@@ -518,7 +527,7 @@ class _Relay:
                 self.live.discard_tool(call,turn=origin)
                 return
             _require(current)
-            self.seen.add(call)
+            self.seen[call]=origin
             self.pending[call] = name
             return dict(type=kind,item=dict(type="function_call",name=name,call_id=call,arguments=args))
 
@@ -666,27 +675,35 @@ class _Relay:
             self._probes.wait_for(lambda:not self._probing)
             self._probing=None
 
-    def _can_deliver(self,call=None):
-        # A result consumes its call ID. Its continuation still needs a
-        # live peer, even while the close is waiting in the control queue.
+    def _can_deliver(self,call,*,consumed=False):
+        # A result consumes the renderer's pending ID. Its continuation
+        # still belongs to the same admitted turn and live peer.
         if self.draining or self.authority_lost or getattr(self.worker,"media_stopped",False) is True:
             return False
         current=getattr(self.live,"tool_current",None)
-        return call is None or current is None or current(call)
+        return call is None or (self._current_turn(self.seen.get(call))
+                                and (consumed or current is None or current(call)))
 
-    async def _send_tool(self,send,event,call=None):
+    async def _send_tool(self,send,event,call):
         # _while_open schedules delivery on another turn of the event loop.
-        if not self._can_deliver(call):
-            if call is not None:
+        consumed=event["type"]=="response.create"
+        if not self._can_deliver(call,consumed=consumed):
+            if not consumed:
                 getattr(self.live,"discard_tool",lambda _call:None)(call)
             return False
         return await send(event)
 
-    def _keep_tool(self,call,valid=True):
+    def _keep_tool(self,call,valid=True,*,started=True):
         if valid and self._can_deliver(call):
             return True
         self.pending.pop(call,None)
-        getattr(self.live,"discard_tool",lambda _call:None)(call)
+        # Only a definite pre-dispatch stop can free a reservation. An
+        # absent or uncertain result is never evidence that nothing ran.
+        if not started and (origin:=self.seen.get(call)) is not None:
+            del self.seen[call]
+            self.live.discard_tool(call,turn=origin)
+        else:
+            getattr(self.live,"discard_tool",lambda _call:None)(call)
         return False
 
     def _run_current(self,call,operation,*args):
@@ -694,6 +711,7 @@ class _Relay:
         # Recheck the originating turn on the thread that starts the work.
         if self._can_deliver(call):
             return operation(*args)
+        return _NOT_STARTED if call is not None else None
 
     async def _signed(self,operation,*args,tool=False,call=None):
         # An event sweep or native app read can advance the same signed
@@ -949,7 +967,10 @@ class _Relay:
                         await asyncio.gather(self._native_task,return_exceptions=True)
                     else:
                         await self._discard_native()
-                if self.draining and nested.get("type")=="response.output_item.done":
+                # Waiting for the previous native task can outlive this
+                # turn. Recheck before local work or forwarding to Meet.
+                if nested.get("type")=="response.output_item.done" and not self._keep_tool(
+                        nested["item"]["call_id"],started=False):
                     continue
                 if nested.get("type")=="response.output_item.done" and nested["item"]["name"]=="studio_native":
                     if self.native:
@@ -960,8 +981,6 @@ class _Relay:
                     if nested.get("type")=="response.output_item.done":
                         item=nested["item"]
                         call=item["call_id"]
-                        if not self._keep_tool(call):
-                            continue
                         if item["name"]=="view_screen":
                             import json
                             args=json.loads(item["arguments"])
@@ -979,7 +998,8 @@ class _Relay:
                             else:
                                 result=await self._while_open(self._signed(*action,tool=True,call=call))
                         self.pending.pop(call,None)
-                        if not self._keep_tool(call,result is not None):
+                        started=result is not _NOT_STARTED
+                        if not self._keep_tool(call,started and result is not None,started=started):
                             continue
                         current=await self._permission()
                         if not self._keep_tool(call):
@@ -995,7 +1015,7 @@ class _Relay:
                             _bounded(shown,_keys(self.grant),256*1024)
                             delivery=False
                             with contextlib.suppress(ConnectionError):
-                                delivery=await self._while_open(self.send(shown))
+                                delivery=await self._while_open(self._send_tool(self.send,shown,call))
                             if not self._keep_tool(call):
                                 continue
                             ident=display.get("presentation_id") or display.get("agent_camera_id")
@@ -1030,7 +1050,7 @@ class _Relay:
                             if await self._while_open(self._send_tool(self.live.send,event,call)) is False:
                                 continue
                         if not self.draining:
-                            await self._while_open(self._send_tool(self.live.send,dict(type="response.create")))
+                            await self._while_open(self._send_tool(self.live.send,dict(type="response.create"),call))
                     continue  # Tool args/results/response events stay worker-local.
                 data["event"] = nested
             elif kind in agent_call_memory.RENDERER_OUTPUTS or (
@@ -1156,7 +1176,7 @@ class _Relay:
             # app/source read. Even an unavailable result must not trigger
             # another model response after voice revocation.
             from .agent_studio_turn import read_current
-            if value is None or not self._can_deliver(call) or not await asyncio.to_thread(self._current):
+            if value is _NOT_STARTED or value is None or not self._can_deliver(call) or not await asyncio.to_thread(self._current):
                 return
             if value.get("state")=="read":
                 if call not in await asyncio.to_thread(self._probe,self.native.current_results,{call}):
@@ -1175,7 +1195,7 @@ class _Relay:
             send_current=getattr(self.live,"send_current_tool",self.live.send)
             sent=await send_current(dict(type="response.item.create",item=response))
             delivered=sent is not False
-            if delivered and await asyncio.to_thread(self._current) and self._can_deliver():
+            if delivered and await asyncio.to_thread(self._current) and self._can_deliver(call,consumed=True):
                 self._native_call=None  # The continuation is now being sent, not a pending read.
                 await self.live.send(dict(type="response.create"))
         except (ValueError,OSError,TypeError,KeyError,RuntimeError):

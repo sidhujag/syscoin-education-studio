@@ -624,6 +624,89 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
             refresh.cancel()
             await asyncio.gather(reader, refresh, return_exceptions=True)
 
+    async def test_reused_id_cannot_revive_a_queued_camera_request(self):
+        await self.camera_replacement(queued=True)
+
+    async def test_reused_id_cannot_reassign_an_admitted_camera_result(self):
+        await self.camera_replacement(queued=False)
+
+    async def camera_replacement(self, *, queued):
+        await self.start()
+        entered, release = Event(), Event()
+        actions = []
+
+        def apply(name, call, arguments):
+            actions.append((call, json.loads(json.loads(arguments)["deck"])["camera"]))
+            entered.set()
+            self.assertTrue(release.wait(3))
+            return dict(result=dict(visual="camera", visual_order=len(actions)), agent_camera_id=call)
+
+        grant = NS(api_key="synthetic", context="private", media=MEDIA, current=lambda:True,
+                   live_tool=apply, settle=Mock())
+        displays = asyncio.Queue()
+        relay = agent_live_sdk._Relay(grant, self.live, displays.put, {"present_steps"},
+                                      self.session.session_id, worker=object())
+        self.replies.extend([[tool(enabled=False)], [tool()]])
+        if not queued:
+            self.replies.append([tool("fresh")])
+        self.replies.append(["Done."])
+        if queued:
+            await relay._serial.acquire()
+        reader = asyncio.create_task(relay.outgoing())
+        try:
+            self.live.answer()
+            await until(lambda:"t0" in relay.pending)
+            if not queued:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+            await self.hear("Change the camera.")
+            await self.live.reply
+            self.assertTrue(self.live.tool_current("t0"))
+            release.set()
+            if queued:
+                relay._serial.release()
+            else:
+                await until(lambda:grant.settle.call_count == 2 and not self.live.calls and not relay.pending)
+                self.assertEqual(actions, [("t0", False)])
+                self.assertFalse(self.live.camera)
+                self.assertTrue(displays.empty())
+                self.assertEqual(len(self.requests), 2)
+                self.assertNotIn("function_call_output", str(self.live.history))
+                await self.hear("Please try again.", key="retry")
+            await until(lambda:grant.settle.call_count == (3 if queued else 4))
+            self.assertEqual(actions, [("t0", True)] if queued else [("t0", False), ("fresh", True)])
+            self.assertTrue(self.live.camera)
+            self.assertEqual(displays.qsize(), 1)
+            self.assertEqual(displays.get_nowait()["agent_camera_id"], "t0" if queued else "fresh")
+        finally:
+            release.set()
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+
+    async def test_meet_result_must_belong_to_the_turn_that_requested_it(self):
+        await self.start()
+        self.replies.extend([[tool(enabled=False)], [tool()], ["Unexpected continuation."]])
+        grant = NS(api_key="synthetic", context="meet", current=lambda:True)
+        relay = agent_live_sdk._Relay(grant, self.live, None, {"present_steps"}, self.session.session_id)
+        self.live.answer()
+        await self.live.reply
+        await relay.delegation(dict(type="response.output_item.done", item=tool(enabled=False)),
+                               origin=self.live.turn)
+        await self.hear()
+        await self.live.reply
+        self.assertTrue(self.live.tool_current("t0"))
+        # The result arrives before the new request has cleared the queue.
+        messages = asyncio.Queue()
+        messages.put_nowait(dict(type="response.item.create", item=dict(type="function_call_output",
+                            call_id="t0", output='{"visual":"camera","visual_order":1}')))
+        messages.put_nowait(dict(type="response.create"))
+        messages.put_nowait(dict(type="session.close"))
+        await asyncio.wait_for(relay.incoming(messages.get), 2)
+        await self.live.reply
+        self.assertFalse(self.live.camera)
+        self.assertEqual(len(self.requests), 2)
+        self.assertFalse(relay.pending or relay.ready)
+        self.assertNotIn("function_call_output", str(self.live.history))
+
     async def test_interruption_before_camera_receipt_cannot_enable_video(self):
         await self.start()
         self.replies.append([tool()])

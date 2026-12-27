@@ -35608,6 +35608,56 @@ test("Team reader · resize keeps a visible target in view without reclaiming fo
   assert.ok(after.bottom<=0&&after.visible.some(([key])=>away.visible.some(v=>v[0]===key)),JSON.stringify({away,after}));
 });
 
+for(const [width,height,scale] of [[568,568,2],[620,240,3]])for(const moved of [false,true])
+test("Team reader · rotate a tall decision at "+scale+"× after "+(moved?"scrolling away":"Tab"),async t=>{
+  const {p,ready,board,posts,cards}=await boardDesk(t,390);
+  await p.setViewportSize({width,height:240});await ready();
+  const button=board.locator(".board-decision").first();
+  // Use a stylesheet so the enlarged type survives a full redraw.
+  await button.evaluate((el,scale)=>{
+    const sheet=new CSSStyleSheet();
+    for(const selector of [".board-decision",".avatar",".decision-who",".decision-who b",".decision-name",
+        ".decision-who span",".decision-prompt",".decision-review"]){
+      const target=el.matches(selector)?el:el.querySelector(selector);
+      const size=scale*parseFloat(getComputedStyle(target).fontSize);
+      sheet.insertRule("#board-questions "+selector+"{font-size:"+size+"px !important}");
+    }
+    document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet];
+  },scale);
+  const frame=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+  const measure=()=>button.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return {focused:el===document.activeElement&&el.matches(":focus-visible"),height:r.height,
+      shown:Math.max(0,Math.min(innerHeight,r.bottom)-Math.max(0,r.top)),bottom:r.bottom};
+  });
+  for(let i=0;i<26&&!(await measure()).focused;i++)await p.keyboard.press("Tab");
+  await frame();
+  const start=await measure();
+  assert.ok(start.focused&&start.height>240&&start.shown>0,JSON.stringify(start));
+  if(moved){
+    await p.mouse.move(180,120);await p.mouse.wheel(0,Math.ceil(start.bottom)+240);
+    await p.waitForFunction(()=>document.activeElement.getBoundingClientRect().bottom<0);
+  }
+  const check=async()=>{
+    await frame();
+    const current=await measure();
+    assert.ok(current.focused,JSON.stringify(current));
+    if(moved)assert.equal(current.shown,0,JSON.stringify(current));
+    else assert.ok(current.shown>=Math.min(height,current.height)-1,JSON.stringify(current));
+  };
+  await p.setViewportSize({width:320,height});await check();
+  cards[0].update="Another device checked.";
+  await p.clock.fastForward(5200);await board.getByText(cards[0].update).waitFor();
+  await check();
+  if(!moved){
+    await p.keyboard.press("Enter");
+    const dialog=p.getByRole("dialog",{name:"Owner decision"});
+    await dialog.getByRole("textbox").waitFor();await p.keyboard.press("Escape");
+    await dialog.waitFor({state:"hidden"});await check();
+  }
+  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
 test("Team reader · resize just after Tab before a deferred scroll event",async t=>{
   const {p,board,screen}=await teamReaderDesk(t,1180,340);
   const target=board.locator('[data-task-key="peer:32"]');
@@ -38479,6 +38529,39 @@ test("Team Work · ready task shortcut at "+width+" for "+total,async t=>{
   await jump.press("Enter");await board.locator('[data-lane="ready"] .team-card:focus').waitFor();
 });
 
+for(const width of [320,501,568,760])for(const forced of [false,true])
+test("Team Work · enlarge a decision without resizing at "+width+" forced="+forced,async t=>{
+  const {p,ready,board,members}=await boardDesk(t,390);
+  Object.assign(members[4],{sector:"engineering",name:"Wendy Wells",portrait:null});
+  if(forced)await p.emulateMedia({forcedColors:"active"});
+  await p.setViewportSize({width,height:340});await ready();
+  const button=board.locator(".board-decision").first();
+  const samples=await button.evaluate(el=>{
+    const all=[el,...el.querySelectorAll("*")],sizes=all.map(x=>parseFloat(getComputedStyle(x).fontSize));
+    const meta=el.querySelector(".decision-who span"),who=el.querySelector(".decision-who b");
+    const wordLines=node=>{
+      const range=new Range(),text=node.lastChild;
+      return [...text.textContent.matchAll(/[a-z]+/gi)].map(m=>{
+        range.setStart(text,m.index);range.setEnd(text,m.index+m[0].length);
+        return range.getClientRects().length;
+      });
+    };
+    // Force an initial layout. Changing the font alone must reflow the
+    // existing card, including when returning from an even larger size.
+    return [1,2,3,2,1].map(scale=>{
+      all.forEach((x,i)=>x.style.fontSize=scale*sizes[i]+"px");
+      const r=el.getBoundingClientRect(),next=document.querySelector(".team-card").getBoundingClientRect();
+      return {scale,lines:[...wordLines(who),...wordLines(meta)],
+        clipped:el.scrollWidth>el.clientWidth+1||document.documentElement.scrollWidth>innerWidth,
+        collision:r.left<next.right&&r.right>next.left&&r.top<next.bottom&&r.bottom>next.top};
+    });
+  });
+  for(const result of samples){
+    assert.ok(result.lines.length&&result.lines.every(n=>n===1),JSON.stringify(result));
+    assert.ok(!result.clipped&&!result.collision,JSON.stringify(result));
+  }
+});
+
 for(const width of [320,501,619,620,760])
 test("Team Work · a decision at triple text size at "+width,async t=>{
   const {p,ready,board}=await boardDesk(t,390);
@@ -39533,7 +39616,65 @@ test("Archived thread · earlier messages during Restore · "+mode,async t=>{
   assert.deepEqual(posts.slice(1).map(({op,body})=>[op,body.body,body.reply_to]),[["group-message",reply,4]]);
 });
 
-for(const response of ["open","refused","incomplete"])
+for(const earlier of [false,true])for(const late of [false,true])
+test("Archived thread · a new archive in the thread stops both drafts, earlier="+earlier+" late="+late,async t=>{
+  const {p,state,input,submit,restore,handlers,posts,set}=await archivedThread(t,1180);
+  if(earlier){state.start=6;await pollOpenThread(p);await p.locator("#older").waitFor();}
+  const main=p.locator("#draft"),send=p.locator("#post");
+  await main.fill("Check the schedule.");await input.fill("Keep the first result.");
+  const ack=Promise.withResolvers(),commit=Promise.withResolvers(),root=Promise.withResolvers(),
+    second=Promise.withResolvers(),held=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>{ack.resolve();second.resolve();release.resolve();});
+  let restored=false,checked=false,hold=false;
+  const read=handlers.conversation,save=handlers.group;
+  handlers.group=async body=>{
+    const result=save(body);commit.resolve();await ack.promise;restored=true;
+    return earlier?"drop":result;
+  };
+  handlers.conversation=async(...args)=>{
+    if(restored&&!checked&&args[3].has("root")){
+      checked=true;root.resolve();await second.promise;
+      set(true);state.group.status.checkpoint="archived-again";
+    }
+    const result=structuredClone(read(...args));
+    if(hold&&!args[3].has("root")){
+      hold=false;held.resolve();await release.promise;
+    }
+    return result;
+  };
+  await restore.press("Enter");await commit.promise;
+  if(earlier){await p.locator("#older").click();await p.locator("#latest").waitFor();}
+  ack.resolve();await root.promise;
+  await p.waitForSelector("#post:enabled");
+  if(late){
+    hold=true;await p.clock.fastForward(8400);await held.promise;
+  }
+  second.resolve();
+  await p.waitForSelector("#post:disabled");assert.ok(await submit.isDisabled());
+  if(late){
+    const response=p.waitForResponse(r=>{
+      const q=new URL(r.url()).searchParams;
+      return q.get("op")==="conversation"&&!q.has("root");
+    });
+    release.resolve();await (await response).finished();await p.clock.runFor(64);
+  }
+  assert.ok(await send.isDisabled());assert.ok(await submit.isDisabled());
+  const point=await send.boundingBox();
+  await p.mouse.click(point.x+point.width/2,point.y+point.height/2);
+  // A queued submit can outlive the button's enabled state.
+  await send.evaluate(el=>el.form.requestSubmit(el));
+  await main.press("Enter");await input.press("Enter");await p.clock.runFor(64);
+  assert.equal(await main.inputValue(),"Check the schedule.");assert.equal(await input.inputValue(),"Keep the first result.");
+  assert.deepEqual(posts.map(row=>row.op),["group"]);
+  set(false);await p.clock.fastForward(8400);
+  await p.waitForSelector("#post:enabled");await p.waitForSelector("#discussion-send:enabled");
+  assert.equal(posts.length,1);assert.equal(await p.locator("#latest").isVisible(),earlier);
+  await send.press("Enter");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(posts.slice(1).map(r=>[r.body.body,r.body.reply_to]),[["Check the schedule.",undefined]]);
+  assert.equal(await input.inputValue(),"Keep the first result.");
+});
+
+for(const response of ["open","refused","incomplete","missing archive","conflicting archive"])
 test("Archived thread · a full earlier page needs a current thread read · "+response,async t=>{
   const {p,state,input,submit,restore,handlers,posts}=await archivedThread(t,1180);
   // Neither channel page contains a post from the open thread.
@@ -39553,6 +39694,8 @@ test("Archived thread · a full earlier page needs a current thread read · "+re
       started.resolve();await release.promise;
       if(response==="refused")return {status:409,error:"Check this thread again."};
       if(response==="incomplete")delete view.group.status.restore_required;
+      if(response==="missing archive")delete view.group.status.archived;
+      if(response==="conflicting archive")view.group.status.archived=true;
     }
     return view;
   };

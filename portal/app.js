@@ -69,6 +69,9 @@ function restorePlain(key){
 
 let chatSequence=0,shownSequence=0,watching=null,waitingRoster=null;
 const channelRestores=new Map();
+// Only a native channel can report restore_required. Keep that fact
+// after it reopens, so a missing or contradictory flag cannot lift a hold.
+const nativeChannels=new Map();
 let returnMember=null,returnChannel=null;
 let memberDetails=null;
 const owner=()=>session?.role==="owner";
@@ -272,7 +275,7 @@ const tools=conversationTools({api,name:memberName,recipientLabels:audienceLabel
   session:()=>owner()&&!retired?session:null,resize:chat.resize,changed:refresh,
   posted:()=>stream.live()?stream.posted():refresh(),settled:()=>rail.recheck(),
   version:()=>state.version,busy:()=>busy,ready:()=>!waitingRoster,
-  restoreChannel,
+  restoreChannel,acceptThreadStatus,
   renderPost:chat.renderPost,edits,seen:()=>inbox.seen(),validate:chat.validTags,
   // Center inside the thread log only. On a short screen the surrounding
   // panel scrolls independently to reach the composer and its warnings.
@@ -681,6 +684,7 @@ const stream=portalStream();
 function clean(){
   edits.reset();
   channelRestores.clear();
+  nativeChannels.clear();
   closeTeamTask(false);
   plainDrafts.clear();window.removeEventListener("beforeunload",draftWarning);
   workReturning=false;reviewContext=null;returnHistory=focusHistory=null;closeHistory(false);
@@ -1754,7 +1758,30 @@ function channelNotice(group,state){
   if(state.check)return "Check failed.";
   return attempt.uncertain?"Still archived.":state.message;
 }
+function consistentStatus(room,status){
+  if(!nativeChannels.has(room)&&status?.restore_required!==true)return true;
+  return typeof status?.archived==="boolean"&&status.restore_required===status.archived;
+}
+// A thread can learn about an archive before the channel poll. Apply
+// its restriction immediately, without adopting the thread's recipients.
+function acceptThreadStatus(group,status){
+  if(thread!=="group:"+group.id||selected!==thread||!consistentStatus(thread,status))return false;
+  if(status?.restore_required!==true||group.status?.restore_required===true)return true;
+  nativeChannels.set(thread,{after:chatSequence,revision:group.revision,status});
+  group.status=status;
+  if(!waitingRoster&&audience&&sameAudience(group,audience)&&$("audience").hidden)
+    drawAudience({thread,group});
+  setChannelPost(false);
+  apps?.check();
+  return true;
+}
 function acceptChannelRead(room,seq,group){
+  const archive=nativeChannels.get(room);
+  // A read already in flight can still carry the selected page, but
+  // it cannot reopen either composer or replace a newer checkpoint.
+  if(group&&archive&&seq<=archive.after)
+    group.status=group.revision===archive.revision?archive.status:{...group.status,restore_required:true};
+  else if(group&&(archive||group.status?.restore_required))nativeChannels.set(room,null);
   const attempt=channelRestores.get(room);
   if(!attempt)return true;
   // A poll can see a commit while its acknowledgement is still in flight.
@@ -3001,8 +3028,7 @@ async function readChat(user,signal){
       throw Error("Couldn’t confirm the conversation.");
     // Imported channels can be archived without a posting restriction.
     // A native restriction must be explicitly cleared by the new read.
-    if(attempt&&(typeof group.status?.archived!=="boolean"||
-       attempt.required&&group.status.restore_required!==group.status.archived))
+    if((attempt&&typeof group.status?.archived!=="boolean")||!consistentStatus(room,group?.status))
       throw Error("Couldn’t confirm the channel status.");
     return list;
   };

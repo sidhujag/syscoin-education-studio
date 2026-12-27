@@ -828,7 +828,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
 
 // Keep the channel's draft, inline quote, reading position and delivery
 // receipt independent from those in the open thread.
-function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,edits,focusMessage,seen,validate,decorate,removed,apps,restoreChannel}){
+function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,edits,focusMessage,seen,validate,decorate,removed,apps,restoreChannel,acceptThreadStatus}){
   const log=node("div","discussion-list"),form=node("form","discussion-compose composer-bar"),input=node("textarea");
   const submit=node("button","primary send-arrow"),status=node("p","discussion-status");
   const reply=node("span","sr","Reply");submit.append(reply);
@@ -1124,7 +1124,8 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       // A thread can see a Restore before the channel has confirmed it.
       // It can only lift the restriction on a read begun after confirmation.
       if(read.restricted)keepRestricted(next);
-      else if(group.status?.restore_required===false&&typeof next.group.status?.restore_required!=="boolean")
+      else if((group.status?.restore_required===false&&typeof next.group.status?.restore_required!=="boolean")||
+              !acceptThreadStatus(group,next.group.status))
         return unavailable(false);
       draw(next,end);
     }catch(error){
@@ -1319,7 +1320,7 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
 }
 
 export function conversationTools({api,name,recipientLabels,rememberAudience,thread,session,openChat,changed,posted=changed,settled,resize,clearInspection,
-  version,busy,ready,renderPost,edits,focusMessage,seen,validate,assignment,apps,workContact,restoreChannel}){
+  version,busy,ready,renderPost,edits,focusMessage,seen,validate,assignment,apps,workContact,restoreChannel,acceptThreadStatus}){
   const modal=$("detail"),side=$("chat-side"),directory=$("task-directory");
   const tabs={profile:$("profile-toggle"),work:$("open-work"),shared:$("open-shared")};
   const targets={profile:$("person-more"),work:$("side-work"),shared:$("side-shared"),discussion:$("side-discussion"),knowledge:$("side-knowledge")};
@@ -1419,7 +1420,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const board=taskBrowser({...service,root:$("rail-board"),current:()=>current()&&modal.open&&!thread()&&!$("rail-start").hidden});
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
   const discussion=discussionPanel({pane:targets.discussion,api,name,recipientLabels,rememberAudience,thread,ready,busy,version,changed,posted,settled,renderPost,edits,focusMessage,apps,
-    seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion"),restoreChannel});
+    seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion"),restoreChannel,acceptThreadStatus});
   const {syncSize,restoreDock}=sizeChat({resize});
   // On a narrow screen a sheet temporarily takes the log's place. A poll may
   // replace the article in the meantime, so retain its message ID and offset.

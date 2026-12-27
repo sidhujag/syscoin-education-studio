@@ -77,10 +77,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   function remember(){
     const el=focused();
     if(!el){reading=null;return;}
-    // Resize runs after CSS has changed the card heights. Keep the old lane's
-    // document positions so even a delayed scroll can identify the visible task.
-    const lane=el.closest("[data-lane]"),rows=[],y=scrollY;
-    for(const item of lane?.querySelectorAll(".team-card,.board-decision")||[]){
+    // Tasks in adjacent lanes can share a row after rotation. Only
+    // follow the same lane there. Above them, a decision can give way
+    // to any of the tasks the reader scrolled down to.
+    const lane=el.closest("#board-lanes [data-lane]")||root,rows=[],y=scrollY;
+    for(const item of lane.querySelectorAll(".team-card,.board-decision")){
       if(item===el)continue;
       const r=item.getBoundingClientRect();
       rows.push({item,top:r.top+y,bottom:r.bottom+y});
@@ -99,7 +100,9 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const el=focused();
     const moved=el===carried||motion.focused();
     if(moved)reading.position=scrollY;
-    reading.full=el&&!moved&&elementPlacement(el)?.full;
+    // A focused card can fill the whole screen at enlarged text sizes.
+    // Keep it in view across reflow until the reader scrolls elsewhere.
+    reading.visible=el&&!moved&&elementPlacement(el)?.visible;
   }
   window.addEventListener("scroll",rememberLayout,{passive:true});
   // A passive wheel can arrive after the compositor has moved the page.
@@ -117,12 +120,13 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const before=motion.focused()||carried?null:reading;
     if(!before&&reading&&reading.width!==innerWidth){
       const y=reading.position??scrollY;
-      const row=reading.rows.find(r=>r.top>=y&&r.bottom<=y+reading.height&&r.top<y+innerHeight);
+      const row=reading.rows.find(r=>r.top>=y&&r.bottom<=y+reading.height&&r.top<y+innerHeight)||
+        reading.rows.find(r=>r.top<=y&&r.bottom>y);
       if(row?.item.isConnected)align(row.item,row.top-y);
     }
     if(vertical!==stacked.matches){vertical=stacked.matches;draw();}
     const current=document.activeElement;
-    if(before?.full&&root.contains(current)&&marker(current)===before.id&&!elementPlacement(current)?.full)
+    if(before?.visible&&root.contains(current)&&marker(current)===before.id&&!elementPlacement(current)?.full)
       current.scrollIntoView({block:"nearest",behavior:"instant"});
     remember();
   }

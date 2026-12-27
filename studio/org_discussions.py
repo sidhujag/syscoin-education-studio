@@ -102,7 +102,7 @@ def upgrade(db):
     # must never expose stale ancestry. Read the affected room directly until
     # the next write can repair it. Body and source changes need no invalidation.
     changes = (
-        ("move","UPDATE OF thread,inferred ON org_chat_log","OLD.thread","NEW.thread"),
+        ("move","UPDATE OF event_id,thread,inferred ON org_chat_log","OLD.thread","NEW.thread"),
         ("remove","DELETE ON org_chat_log","OLD.thread"),
         ("edit","UPDATE OF reply_to,kind,member_id,created_at ON org_events",
          "(SELECT thread FROM org_chat_log WHERE event_id=OLD.id)"),

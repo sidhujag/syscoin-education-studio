@@ -548,9 +548,7 @@ class InstallationAudience(TestCase):
         from studio import app_directory, agent_peers, org_arrivals
         from tests.independent_fixtures import place
         from tests.test_agent_arrival import PROFILE
-        f=SharedApps()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f=setup_fixture(self,SharedApps())
         p=f.p
         def scalar(db,now,hub,item):
             actors=[key for key in item.access if not key.startswith("agent:")]
@@ -582,6 +580,33 @@ class InstallationAudience(TestCase):
             return new,work
 
         self.assertEqual(compare()[0]["affected"],3)
+        # A retained matching key cannot replace the identity that the final
+        # grant check actually uses. Exercise distinct later placement states
+        # in a rollback-only synthetic archive; no new provider or seat admission.
+        from uuid import uuid4
+        with p.db() as db:
+            hub=f.service.apps.read()
+            item=hub.items["resources"]
+            before=scalar(db,p.now,hub,item)
+            self.assertIn(f.t.key,{k for k,_ in before})
+            row=dict(db.execute("""SELECT * FROM org_arrivals WHERE public_key=%s
+                                      AND state='placed' AND sponsor='' ORDER BY id DESC LIMIT 1""",
+                                (f.t.key.removeprefix("agent:"),)).fetchone())
+            cols=[key for key in row if key!="id"]
+            for state,sponsor,matching in (("placed","",False),("placed","",True),
+                                           ("left","",True),("placed","synthetic-host",False)):
+                with self.subTest(state=state,sponsor=sponsor,matching=matching), db.transaction(force_rollback=True):
+                    current=dict(row,identity=uuid4().hex,reference=uuid4().hex,
+                                 public_key=row["public_key"] if matching else uuid4().hex+uuid4().hex,
+                                 state=state,sponsor=sponsor)
+                    db.execute(f"INSERT INTO org_arrivals({','.join(cols)}) VALUES({','.join('%s' for _ in cols)})",
+                               tuple(current[k] for k in cols))
+                    expected=scalar(db,p.now,hub,item)
+                    actual=app_directory._audience(db,p.now,hub,item)
+                    self.assertEqual(actual,expected)
+                    self.assertNotEqual(actual,before)
+                    self.assertEqual(f.t.key in {k for k,_ in actual},bool(sponsor) or state=="placed" and matching)
+            self.assertEqual(app_directory._audience(db,p.now,hub,item),before)
         # Place genuine independent signers in a wide reporting tree, with
         # the app configured for their own exact public keys.
         agents=[p.submit(f"Colleague {i:02d}") for i in range(94)]

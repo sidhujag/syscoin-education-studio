@@ -123,19 +123,54 @@ class AssemblyCount(TestCase):
             with w.db() as db:
                 view=org_peer_compute._View(db,w.now,w.service.config.deployment)
                 def work(read):
-                    rows=[]
-                    with measured(db,work=rows):
+                    rows, sql, relations, plans = [], [], {}, []
+                    with measured(db,work=rows,sql=sql,relation_work=relations,plans=plans):
                         value=read()
                     self.assertTrue(rows)
-                    return value,sum(rows)
-                expected,ordinary=work(lambda:[view.actor(a) for a in view.members])
-                actual,optimized=work(view.actors)
+                    assert_read_only(sql)
+                    self.assertEqual(len(plans),len(sql))
+                    return value, sum(rows), sql, relations, plans
+                expected,ordinary,scalar_sql,scalar_rel,scalar_plans=work(lambda:[view.actor(a) for a in view.members])
+                actual,optimized,batch_sql,batch_rel,batch_plans=work(view.actors)
                 self.assertEqual(actual,expected)
                 if indexed:
-                    self.assertLess(optimized,ordinary)
+                    # A known roster input is not a persisted ledger visit.
+                    # Retain the complete executor metric separately: batching
+                    # adds one unnest row per member even as persisted visits fall.
+                    def nodes(plan):
+                        yield plan
+                        for child in plan.get("Plans",()):
+                            yield from nodes(child)
+                    def per_loop(node):
+                        return sum(node.get(k,0) for k in ("Actual Rows","Rows Removed by Filter",
+                            "Rows Removed by Join Filter","Rows Removed by Index Recheck"))
+                    def visits(node):
+                        return node.get("Actual Loops",0)*per_loop(node)
+                    def scans(plans):
+                        return [n for p in plans for n in nodes(p) if "Scan" in n["Node Type"]]
+                    scalar, batch = scans(scalar_plans), scans(batch_plans)
+                    def persisted(relations, scans):
+                        return sum(relations.values())+sum(visits(n) for n in scans
+                            if n.get("Index Name") and not n.get("Relation Name"))
+                    n=len(view.members)
+                    self.assertEqual(len(scalar_sql),2*n)
+                    self.assertEqual(len(batch_sql),2)
+                    inputs=[p for p in batch if not p.get("Relation Name") and not p.get("Index Name")]
+                    [roster]=inputs
+                    self.assertEqual((roster["Node Type"],roster.get("Function Name"),roster["Actual Loops"],
+                                      roster["Actual Rows"],per_loop(roster)),("Function Scan","unnest",1,n,n))
+                    self.assertFalse([p for p in scalar if not p.get("Relation Name") and not p.get("Index Name")])
+                    self.assertLess(persisted(batch_rel,batch),persisted(scalar_rel,scalar),
+                                    (ordinary,optimized,scalar_rel,batch_rel))
+                    [ledger]=[p for p in batch if p.get("Relation Name")=="org_peer_cpu_grants"]
+                    self.assertIn(ledger["Node Type"],("Index Scan","Index Only Scan"))
+                    self.assertEqual((ledger.get("Index Name"),ledger["Actual Loops"]),("org_peer_cpu_actor",n))
+                    self.assertLessEqual(per_loop(ledger),1)
+                    self.assertLessEqual(batch_rel["org_peer_cpu_grants"],scalar_rel["org_peer_cpu_grants"])
+                    self.assertLessEqual(batch_rel["org_peer_cpu_grants"],n)
                 else:
-                    # An indexless restored ledger uses the exact scalar
-                    # route, not a correlated join scanning the same archive.
+                    # An indexless restored ledger still has exact output and
+                    # the original bounded aggregate executor comparison.
                     self.assertLessEqual(optimized,ordinary+20,(ordinary,optimized))
                 return actual
 

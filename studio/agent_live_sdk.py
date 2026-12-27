@@ -1251,6 +1251,9 @@ class _Relay:
             # second model/session. Never replay an uncertain send.
             self.native.close()
         finally:
+            if not delivered or value.get("state")!="read":
+                if withhold:=getattr(self.native,"withhold",None):
+                    withhold(call)
             if delivered:
                 self.pending.pop(call,None)
             else:

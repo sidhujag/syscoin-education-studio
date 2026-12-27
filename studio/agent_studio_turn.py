@@ -724,10 +724,16 @@ class NativeReader:
         self.snapshot=snapshot
         self.stopped=Event()
         self.records=[]
+        self._withheld=set()
         self.limit=(config["steps"]-1)//2
 
     def close(self):
         self.stopped.set()
+
+    def withhold(self,call_id):
+        """Count the read against the limit even if its result never reached the agent."""
+        if any(r["call_id"]==call_id for r in self.records):
+            self._withheld.add(call_id)
 
     def current(self,db=None):
         if self.stopped.is_set():
@@ -741,8 +747,11 @@ class NativeReader:
         with self.agent.store() as db:
             if not self.current(db) or len(self.records)>=self.limit:
                 return {}
-            plans=menu(db,None,self.config,self.records).values()
-            return {("catalog" if p["studio"]=="catalog" and not self.records else digest(p)):p for p in plans}
+            # Only received metadata advances discovery. A later explicit
+            # request must read it afresh. Executed operations stay spent.
+            records=[r for r in self.records if r["call_id"] not in self._withheld or r["kind"] not in _METADATA]
+            plans=menu(db,None,self.config,records).values()
+            return {("catalog" if p["studio"]=="catalog" and not records else digest(p)):p for p in plans}
 
     def choose(self,choice,call_id):
         from . import agent_apps
@@ -804,7 +813,8 @@ class NativeReader:
     def selected_results(self,ids):
         if not self.approved_results():
             return {}
-        return {record["call_id"]:record for record in self.records if record["call_id"] in ids}
+        return {record["call_id"]:record for record in self.records
+                if record["call_id"] in ids and record["call_id"] not in self._withheld}
 
     @staticmethod
     def source_checks(records):

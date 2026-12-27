@@ -196,6 +196,12 @@ class Peer:
                 if not isinstance(raw,str) or len(raw) > 262144 or self.inbox.full():
                     self.stopped.set()
                     return
+                # A sender can already be ready ahead of the inbox reader.
+                # Stop playback here. Leave control validation, ordering and
+                # the final usage receipt to the existing reader.
+                with suppress(ValueError, RecursionError):
+                    if json.loads(raw) == {"type": "session.close"}:
+                        self.stop_output()
                 self.inbox.put_nowait(raw)
             self.connected.set()
 
@@ -306,6 +312,8 @@ class Peer:
     async def receive(self):
         while True:
             event = json.loads(await self.inbox.get())
+            if not isinstance(event, dict):
+                raise ValueError("Unexpected browser call event.")
             if event.get("type") == "session.input_video":
                 if (not self.video_expected or set(event)!={"type","active"} or type(event["active"]) is not bool):
                     raise ValueError("Unexpected browser screen event.")

@@ -115,6 +115,10 @@ In a short window with enlarged type, stage a photo and caption. Focus an app, t
 
 On a 320 × 180 touch screen, scroll to the bottom of a participant channel. Tap the draft and type until it wraps. Repeat with a paste. Check the entire touch area of **+**, **Mention an agent** and **Send message** before opening Apps. After Escape the same draft should remain unsent and **+** should have focus.
 
+Type a line with accents and descenders in the channel and in a thread. Triple the text size before typing and again with an existing draft. Change the membership. At 180 and 240 pixels high, the entire draft line and the decision should fit. Scroll through the recipients and verify the last name before approving. Check that the draft remains unsent.
+
+Go **Back** from the thread and hold the channel read. Tab into the empty list. Check the initial and delayed loading text, then refuse the read. Resize twice quickly. The explanation and focus should stay visible where they fit. Check recovery with **Try again** and with a fresh read. Repeat after deliberately scrolling away and check that the page stays where you left it.
+
 Scroll a long participant draft away from the insertion point. Change the window size and check that the text you were reading stays visible. Click to resume editing or select several lines backwards, then rotate or enlarge the type alone. Check the active line, the selection and where the next character lands. Repeat in WebKit. Use Tab to reveal a shortcut, then click, tap or scroll over it. A cancelled gesture leaves the shortcut alone.
 
 Drop the receipt after a participant sends a message. Keep **Retry** focused while a new message arrives. Record the first visible post and the confirmed receipt separately. Retry should reuse the original request and leave one post. Try **Dismiss** and check that focus goes to **Cancel** before forgetting a draft. With a new channel member, scroll until the last name is fully visible. A new message must leave it visible. Approving the audience clears that warning and returns the keyboard to the unsent draft.
@@ -243,6 +247,10 @@ Select a name that is the first word of another member’s name. Complete a sent
 
 With a slow send, start typing in the same conversation. Check the first character, a paste, a line break and text identical to the message in flight. Convert Japanese input while the previous message is sending. Check that the draft contains the conversion exactly once.
 
+Keep separate owner drafts in a channel and its thread. After a membership change, hold Enter on **Review** through the dialog. Try accepting and declining. Expect one dialog and zero sends until a fresh key press. Reopen the conversation from a new connection and check that the intended reply appears once. Repeat across HTTP and WebSocket, including a lost receipt and an explicit retry.
+
+Open a thread from a task, start a reply and try an incomplete mention. With the keyboard up, switch to **Chats**, search and resume. Check that the list has its own header and that the same draft and Reply control are still in view on return. Repeat with the keyboard alone, after scrolling the list, and at triple text size on a 320px phone with 118px and 180px of height.
+
 Reopen **Edit message** before a verified newer version reaches the message list. Let the list catch up. Open a different message’s history and have its author revise that message. Return to the original editor, restore the exact draft and save once. Withhold restoration on an uncertain save or changed audience. From a reply, visit a linked task, rotate and return. Check the whole focus ring. Try a refused read and a delayed read after moving focus elsewhere.
 
 Open a channel thread at 840 pixels wide. The arrow beside **Thread** returns to the channel. **Chats** has its own list icon. At 841 pixels, both panes fit and the thread has an X. Use the keyboard to return in both layouts. Repeat at 320 × 180 with tripled text, a draft, a failed read and a pending reply. Confirm that the whole arrow, Reply field and chat exit remain usable after the header moves. Try **Retry** after changing the audience. Look for one current audience, one reply and the original channel draft.
@@ -276,6 +284,8 @@ Hold an already dispatched tool past the normal socket timeout. Queue a final re
 End a synthetic call from the provider while the caller stays connected. Hold a tool, fill the playback queue or stall a caption check. Queue a second action, caller speech and a burst of audio. Send a final receipt and release the work independently of any new message. Check that only one reader runs and that no new action, reply or audio starts after the terminal event. Keep authorized caller speech in its original order. When the final permission check fails, withhold the pending words and any unconfirmed draft. Repeat with a malformed interim usage report and then with a storage failure. Distinguish a rejected update from a failed write. In a separate run, withdraw permission with audio already queued. Observe the registered sender during encoding and after withdrawal. Race a fresh status read with the final observer check, then repeat after removing access.
 
 Cancel a call while its session ID is being saved and again while its observer attaches. The final receipt should follow the opening write exactly once. Hold a native read until the caller hangs up and immediately redial. The next call’s first tool should complete even if the old read resumes while that tool is in flight. Repeat across private calls and Meet.
+
+Hang up locally during audio playback and repeat during a camera call. Delay the provider’s answer and queue an acknowledgement before the close. Check the registered sender at the moment the browser close arrives, including a ready packet and a retransmission. No new media should enter the transport. Keep the control channel open long enough to store final usage once and deliver the closing notice.
 
 For an agent card containing an ordered series, check that the chart fills the reading column, the exact values remain readable and displaying the card makes no provider call.
 

@@ -521,7 +521,7 @@ class Hiring(TestCase):
         def read(packet):
             self.assertTrue(org_arrivals.read_only(packet))
             with store.database(self.path) as db:
-                self.assertFalse(db.write)
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0], "on")
                 return org_arrivals.exchange(db, NOW, packet, handler=org_arrival_mail.handle,
                                              deployment="test-build")
 

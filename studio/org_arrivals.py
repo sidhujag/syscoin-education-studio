@@ -33,7 +33,7 @@ def index_placements(db):
             ON org_arrivals(member,batch) WHERE state='placed' AND sponsor=''""")
         db.execute("CREATE INDEX IF NOT EXISTS org_arrival_member_latest ON org_arrivals(member,id)")
         db.execute("""CREATE INDEX IF NOT EXISTS org_arrival_placed_key
-            ON org_arrivals(public_key) WHERE state='placed' AND sponsor='' AND public_key!=''""")
+            ON org_arrivals(public_key) INCLUDE(member,id) WHERE state='placed' AND sponsor='' AND public_key!=''""")
 
 
 def install(db):

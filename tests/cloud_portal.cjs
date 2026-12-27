@@ -20298,6 +20298,86 @@ test("Channel threads · membership review with "+mode+" at "+width,async t=>{
   assert.ok(await p.isDisabled("#post"));assert.deepEqual(posts,[]);
 });
 
+// Observe native form submission synchronously. A second keydown can
+// submit before a test intercepts the resulting HTTP or socket request.
+async function chatSubmitCount(button){
+  const count=await button.evaluateHandle(el=>{
+    let total=0;
+    el.form.addEventListener("submit",()=>total++);
+    return ()=>total;
+  });
+  return ()=>count.evaluate(read=>read());
+}
+
+for(const [width,height,live] of [[320,180,false],[1180,560,true]])
+test("Channel threads · holding Enter on Review requires a fresh Reply over "+(live?"socket":"HTTP"),async t=>{
+  const {p,enter,state,posts,requests}=await channelFixture(t,width,live);
+  await p.setViewportSize({width,height});
+  const link=await enter();
+  await p.fill("#draft","Keep the channel notes");
+  await p.locator("#messages .thread-summary").press("Enter");
+  await p.waitForSelector(".discussion-list [data-message='12']");
+  const draft=p.locator("#discussion-draft"),send=p.locator("#discussion-send");
+  await draft.fill("Check the signed build");
+  state.group.members.push("coordinator");state.group.revision++;
+  if(live)link.changed("chat");
+  await p.clock.fastForward(8100);
+  await p.waitForSelector("#discussion-send:enabled:has-text('Review')");
+  await draft.focus();await p.keyboard.press("Tab");
+  assert.ok(await send.evaluate(el=>el===document.activeElement));
+  const submitted=await chatSubmitCount(send);
+  let approve=false,dialogs=0;
+  p.on("dialog",d=>{dialogs++;return approve?d.accept():d.dismiss();});
+  const writes=()=>[...posts.filter(row=>row.op==="group-message"),...(live?requests("group-message"):[])];
+  for(const accept of [false,true]){
+    approve=accept;
+    await p.keyboard.down("Enter");
+    if(accept)await p.waitForSelector(".discussion-status:has-text('Send when ready')");
+    await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+    assert.equal(dialogs,accept?2:1);
+    assert.equal(await submitted(),dialogs);
+    assert.equal(await send.getAttribute("title"),accept?"Reply in thread":"Review");
+    assert.equal(await draft.inputValue(),"Check the signed build");
+    assert.deepEqual(writes(),[]);
+  }
+  await p.keyboard.press("Enter");
+  await p.waitForSelector(".discussion-list [data-message='13']");
+  assert.equal(writes().length,1);
+  const {reply_to,revision,body}=writes()[0].body;
+  assert.deepEqual([reply_to,revision,body],[4,3,"Check the signed build"]);
+  assert.equal(await draft.inputValue(),"");
+  assert.equal(await p.inputValue("#draft"),"Keep the channel notes");
+});
+
+for(const thread of [false,true])
+test("Chat Send · holding Enter cannot retry a "+(thread?"thread reply":"channel post"),async t=>{
+  const {p,enter,handlers,posts}=await channelFixture(t,390);
+  const started=Promise.withResolvers(),pending=Promise.withResolvers(),commit=handlers["group-message"];
+  t.after(()=>pending.resolve("drop"));
+  handlers["group-message"]=body=>{
+    if(posts.length>1)return commit(body);
+    started.resolve();return pending.promise;
+  };
+  await enter();
+  if(thread){
+    await p.locator("#messages .thread-summary").press("Enter");
+    await p.waitForSelector(".discussion-list [data-message='12']");
+  }
+  const draft=p.locator(thread?"#discussion-draft":"#draft"),send=p.locator(thread?"#discussion-send":"#post");
+  await draft.fill("Review this");await draft.press("Shift+Enter");await p.keyboard.type("tomorrow");
+  const submitted=await chatSubmitCount(send);
+  await send.focus();await p.keyboard.down("Enter");await within(started.promise,"Send did not start");
+  assert.ok(await send.isDisabled());await p.keyboard.down("Enter");
+  pending.resolve("drop");
+  await p.waitForSelector(thread?"#discussion-send:enabled:has-text('Retry')":"#receipt:has-text('No confirmation')");
+  await send.focus();await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  assert.equal(await submitted(),1);assert.equal(posts.length,1);
+  assert.equal(await draft.inputValue(),"Review this\ntomorrow");
+  await p.keyboard.press("Enter");
+  await p.waitForFunction(el=>!el.value,await draft.elementHandle());
+  assert.deepEqual(posts,[posts[0],posts[0]]);
+});
+
 test("Channel threads · recipient changes require review, closing cannot silently discard a draft",async t=>{
   const {p,enter,state,posts}=await channelFixture(t,390);
   await enter();await p.click("#messages .thread-summary");
@@ -36127,7 +36207,7 @@ for(const surface of ["channel","discussion"])for(const mode of ["initial","resi
  else assert.equal(posts[0].body.mentions,undefined);
 });
 
-for(const surface of ["discussion","channel"])for(const [width,height,scale] of [[320,100,2],[320,128,2],[320,128,3],[320,180,3],[568,150,2],[1180,128,2]])
+for(const surface of ["discussion","channel"])for(const [width,height,scale] of [[320,100,2],[320,118,3],[320,128,2],[320,128,3],[320,180,3],[568,150,2],[1180,128,2]])
 test("Compact mention · blocked Enter keeps the instruction with the draft "+surface+" "+width+"×"+height+" at "+scale+"× text",async t=>{
  const {p,enter,state,posts}=await channelFixture(t,width),thread=surface==="discussion";
  state.group.people=[1,2].map(i=>({id:"human-"+String(i).repeat(32),name:"Rover Example Person"}));
@@ -38419,6 +38499,36 @@ test("Channel threads · show one back arrow on a phone from "+source,async t=>{
   assert.deepEqual(posts,[]);
 });
 
+test("Short channel thread · the task draft stays editable through a blocked mention",async t=>{
+  const {p,posts}=await linkedTaskThread(t,320,650,true);
+  const draft=p.locator("#discussion-draft"),menu=p.locator("#discussion-mentions");
+  await draft.fill("@Sa");await menu.waitFor();
+  await p.locator("#detail,#detail *").evaluateAll(nodes=>{
+    const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    nodes.forEach((el,i)=>{el.style.fontSize=3*sizes[i]+"px";el.style.fontFamily="monospace";});
+  });
+  await pauseAfterSetup(p);
+  await p.setViewportSize({width:320,height:118});await menu.waitFor({state:"hidden"});
+  await draft.press("Enter");await p.clock.runFor(160);
+  await chatTargets(p,["#person","#discussion-draft",".mention-inline"]);
+  await composerTarget(p,"#discussion-send");
+  await draft.press("Escape");await p.clock.runFor(160);
+  assert.equal(await p.locator(".mention-warning").count(),0);
+  await composerTarget(p,"#discussion-send");await composerTarget(p,"#side-close");
+  assert.equal(await draft.inputValue(),"@Sa");assert.deepEqual(posts,[]);
+  await p.setViewportSize({width:320,height:180});await p.clock.runFor(160);
+  for(const dir of ["ltr","rtl"]){
+    await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+    await draft.focus();await p.keyboard.press("Tab");await p.waitForSelector("#discussion-send:focus");
+    await chatTargets(p,["#person","#thread-context"]);await composerTarget(p,"#discussion-send");
+    assert.ok(await p.locator("#close b").evaluate(el=>{
+      const text=new Range();text.selectNodeContents(el);
+      const r=text.getBoundingClientRect(),box=el.parentElement.getBoundingClientRect();
+      return r.width>0&&r.left>=box.left+2&&r.right<=box.right-2;
+    }),dir+" Task");
+  }
+});
+
 for(const task of [false,true])
 test("Short channel thread · enlarged Thread and Reply stay reachable from "+(task?"a task":"Chats"),async t=>{
   const desk=task?await linkedTaskThread(t,320,180,true):await channelFixture(t,320),{p,posts}=desk;
@@ -38451,6 +38561,33 @@ test("Short channel thread · enlarged Thread and Reply stay reachable from "+(t
   await p.waitForSelector("#chat-actions button:focus");await p.keyboard.press("Escape");
   await p.waitForSelector("#chat-tools:focus");
   assert.equal(await draft.inputValue(),"Keep the draft");assert.deepEqual(posts,[]);
+});
+
+test("Short channel thread · Chats replaces the task header and resumes the same draft",async t=>{
+  const {p,posts,handlers}=await linkedTaskThread(t,320,180,true);
+  handlers.conversations=()=>({channels:[{id:4,title:"Launch",updated_at:now}],recent:[],before:null});
+  const draft=p.locator("#discussion-draft"),resume=p.getByRole("button",{name:"Resume chat"});
+  await draft.fill("Keep this reply");
+  for(const zoom of [false,true]){
+    if(zoom)await p.locator("#detail,#detail *").evaluateAll(nodes=>{
+      const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+      nodes.forEach((el,i)=>{el.style.fontSize=3*sizes[i]+"px";el.style.fontFamily="monospace";});
+    });
+    if(zoom)await p.setViewportSize({width:320,height:118});
+    await draft.focus();await p.keyboard.press("Tab");await p.waitForSelector("#discussion-send:focus");
+    await p.locator("#rail-toggle").tap();await resume.waitFor();
+    assert.ok(await p.locator(".chat-head").isHidden());
+    await chatTargets(p,["#rail-home img","#rail-search"]);
+    await p.waitForSelector("#rail-channels button");
+    await p.locator("#rail-search").press("ArrowDown");
+    await p.waitForSelector("#rail-channels button:focus");
+    await p.keyboard.press("Escape");await p.waitForSelector(".chat-head #side-close");
+    await p.locator("#rail-toggle").tap();await resume.waitFor();
+    await composerTarget(p,"#rail-close");
+    await resume.tap();await p.waitForSelector(".chat-head #side-close");
+    await composerTarget(p,"#rail-toggle");await composerTarget(p,"#discussion-send");
+    assert.equal(await draft.inputValue(),"Keep this reply");assert.deepEqual(posts,[]);
+  }
 });
 
 for(const action of ["Enter","Escape","tap"])

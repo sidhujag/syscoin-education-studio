@@ -98,6 +98,20 @@ class Host(TestCase):
                 FROM generate_series(1,4096) i""",(self.batch,key,"b"*64))
             db.execute("ANALYZE org_arrivals")
             self.assertLessEqual(targets(["coordinator"]),baseline+50)
+            # An under-sampled key distribution must not turn the exact
+            # single-recipient lookup into a whole placed-key scan.
+            with db.transaction(force_rollback=True):
+                db.execute("SET LOCAL default_statistics_target=1")
+                db.execute("ANALYZE org_arrivals")
+                self.assertLessEqual(targets(["coordinator"]),baseline+50)
+            # Larger retained history still must not turn the same audience
+            # into a workspace-wide placed scan.
+            db.execute("""INSERT INTO org_arrivals(batch,member,state,public_key,reference,invite_hash,expires)
+                SELECT %s,'',CASE WHEN i<=10240 THEN 'left' ELSE 'placed' END,
+                    CASE WHEN i<=10240 THEN %s ELSE %s END,'queue-history-'||i,'',0
+                FROM generate_series(4097,16384) i""",(self.batch,key,"b"*64))
+            db.execute("ANALYZE org_arrivals")
+            self.assertLessEqual(targets(["coordinator"]),baseline+50)
             # Every newer arrival supersedes a matching old placement,
             # even when it cannot itself provide a current grant.
             for state,sponsor,new_key in (("submitted","",key),("placed","sponsor",key),

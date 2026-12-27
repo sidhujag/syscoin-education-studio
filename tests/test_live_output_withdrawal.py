@@ -25,6 +25,7 @@ class Peer(agent_camera.Peer):
 class Output(IsolatedAsyncioTestCase):
     async def _playing_peer(self, *, hold=False):
         from aiortc import RTCRtpSender
+        from pyee import EventEmitter
         from aiortc.rtp import RtpPacket, is_rtcp
         from aiortc.rtcrtpparameters import RTCRtpCodecParameters, RTCRtpSendParameters
 
@@ -59,7 +60,8 @@ class Output(IsolatedAsyncioTestCase):
 
         sink = Sink()
         peer = Peer(camera=False)
-        peer.pc = NS(on=lambda event:lambda fn:fn, setRemoteDescription=AsyncMock(),
+        pc = EventEmitter()
+        peer.pc = NS(on=pc.on, emit=pc.emit, setRemoteDescription=AsyncMock(),
                      addTrack=lambda track:RTCRtpSender(track, sink), createAnswer=AsyncMock(),
                      setLocalDescription=AsyncMock())
         with patch.object(peer, "_remote", side_effect=lambda offer:offer), \
@@ -106,6 +108,41 @@ class Output(IsolatedAsyncioTestCase):
             self.assertTrue(sink.control)
             self.assertTrue(peer.sound.frames.empty())
             self.assertTrue(live.packets[0].payload)
+
+    async def test_close_arrival_fences_ready_packets_before_consuming_prior_controls(self):
+        from pyee import EventEmitter
+        async with asyncio.timeout(3):
+            peer, sender, sink = await self._playing_peer()
+            channel = EventEmitter()
+            channel.label = "oai-events"
+            peer.pc.emit("datachannel", channel)
+            await peer.output_pcm(PCM * 6)
+            await sink.entered.wait()
+            count = len(sink.packets)
+            peer.display_pending.add("example")
+            channel.emit("message", json.dumps(dict(type="studio.display.ack", id="example")))
+            self.assertFalse(peer.sound.blocked.is_set())
+            channel.emit("message", r' { "type" : "session\u002eclose" } ')
+            await sender._retransmit(sink.packets[0].sequence_number)
+            self.assertEqual(len(sink.packets), count)
+            self.assertTrue(peer.sound.blocked.is_set())
+            self.assertFalse(peer.stopped.is_set())
+            self.assertIn("example", peer.display_pending)
+            self.assertEqual(await peer.receive(), dict(type="session.close"))
+            self.assertIn("example", peer.display_acked)
+
+    async def test_invalid_close_cannot_withdraw_output_ahead_of_the_reader(self):
+        from pyee import EventEmitter
+        peer, _, _ = await self._playing_peer()
+        channel = EventEmitter()
+        channel.label = "oai-events"
+        peer.pc.emit("datachannel", channel)
+        for raw in ('[{"type":"session.close"}]', '{"type":"session.close","extra":1}', 'not json'):
+            with self.subTest(raw=raw):
+                channel.emit("message", raw)
+                self.assertFalse(peer.sound.blocked.is_set())
+                with self.assertRaises(ValueError):
+                    await peer.receive()
 
     async def test_stop_cancels_a_transport_write_already_in_progress(self):
         async with asyncio.timeout(3):
@@ -174,6 +211,51 @@ class Output(IsolatedAsyncioTestCase):
         self.assertEqual(sent,["session.started","session.closed"])
         self.assertEqual(receipts,[({"seconds":7},True)])
         self.assertEqual(ended,[True])
+
+    async def test_local_hangup_stops_media_before_the_provider_answers(self):
+        for camera in (False,True):
+            with self.subTest(camera=camera):
+                peer=Peer(camera=camera)
+                peer.connected.set()
+                if camera:
+                    peer.audio(PCM,0)
+                    peer.video(object())
+                else:
+                    await peer.output_pcm(PCM)
+                self.assertTrue(all(track.frames.qsize() for track in peer._outputs))
+                writes,receipts,notices,ended=[],[],[],[]
+                closing,release=asyncio.Event(),asyncio.Event()
+                class Socket:
+                    async def __aiter__(self):
+                        await release.wait()
+                        yield NS(type="session.closed",session=NS(id="one"),
+                                 reason="close_requested",usage=NS(seconds=7))
+                    async def send(self,event):
+                        writes.append(event)
+                        closing.set()
+                async def notify(event):
+                    notices.append(event["type"])
+                grant=NS(context="private",api_key="unused",current=lambda:True,
+                         observer_current=lambda **kw:True,
+                         settle=lambda data,final:receipts.append((data,final)),
+                         end_observer=lambda sid,closed:ended.append(closed))
+                relay=agent_live_sdk._Relay(grant,Socket(),notify,set(),"one",worker=peer)
+                peer.inbox.put_nowait(json.dumps({"type":"session.close"}))
+                task=asyncio.create_task(relay.pump(peer.receive))
+                try:
+                    await asyncio.wait_for(closing.wait(),2)
+                    self.assertEqual(receipts,[])
+                    for track in peer._outputs:
+                        self.assertEqual(track.readyState,"ended")
+                        self.assertTrue(track.frames.empty())
+                finally:
+                    release.set()
+                    await asyncio.wait_for(task,3)
+                    await relay.finish_observer()
+                self.assertEqual(writes,[{"type":"session.close"}])
+                self.assertEqual(receipts,[({"seconds":7},True)])
+                self.assertEqual(notices,["session.closed"])
+                self.assertEqual(ended,[True])
 
     async def test_withdrawal_during_backpressure_keeps_the_exact_receipt(self):
         import threading

@@ -849,6 +849,39 @@ for(const thread of [false,true])test("Participant composer · a confirmed audie
   assert.equal(await p.evaluate(()=>fixture.saved.size),1);
 });
 
+for(const thread of [false,true])
+test("Participant composer · prompt actions leave a full enlarged line in the "+(thread?"thread":"channel"),async t=>{
+  const p=await mount(t,320,"UTC",{height:180});
+  if(thread)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const pane=p.locator(thread?".ph-side":".ph-main"),draft=pane.locator("textarea");
+  const enlarge=size=>draft.evaluate((el,size)=>{el.style.fontSize=size+"px";el.style.fontFamily="Arial";},size);
+  // Cover both a fresh edit and text zoom after the field has an inline height.
+  if(thread)await enlarge(48);
+  await draft.focus();await p.keyboard.type("ÁgJy");
+  await p.evaluate(async()=>{
+    fixture.people.push(...Array.from({length:24},(_,i)=>({...fixture.joined,id:"guest"+i,name:"Reviewer "+(i+1)})));
+    fixture.info.channels[0].revision++;await home.refresh("chat");
+  });
+  const approve=button(pane,"Use current audience");await approve.waitFor();
+  for(const [height,size] of [[180,48],[240,48],[241,48],[180,64]]){
+    await p.setViewportSize({width:320,height});await enlarge(size);
+    const state=await draft.evaluate(async el=>{
+      scrollTo(0,document.documentElement.scrollHeight);
+      await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+      const compose=el.closest(".ph-compose"),range=new Range();
+      range.selectNodeContents(compose.querySelector(".ph-prompt"));
+      const action=compose.querySelector(".ph-options button"),r=action.getBoundingClientRect();
+      return {line:parseFloat(getComputedStyle(el).lineHeight),client:el.clientHeight,scroll:el.scrollHeight,
+        first:range.getClientRects()[0].top,bottom:el.getBoundingClientRect().bottom,
+        action:r.height>=44&&action.contains(document.elementFromPoint(r.x+r.width/2,r.bottom-1))};
+    });
+    assert.ok(state.line<=state.client+.5&&state.scroll<=state.client+1,JSON.stringify(state));
+    assert.ok(state.first>=-.5&&state.bottom<=height&&state.action,JSON.stringify(state));
+  }
+  await approve.press("Enter");assert.equal(await draft.inputValue(),"ÁgJy");
+  assert.ok(await draft.evaluate(el=>document.activeElement===el));await noParticipantWrites(p);
+});
+
 test("Participant composer · a newly clipped audience stays accessible before approval",async t=>{
   const p=await mount(t,390),draft=typed(p,"Message #Release planning");
   await draft.fill("Review all recipients.");
@@ -3106,6 +3139,53 @@ for(const [width,height,mode] of [
   await noParticipantWrites(p);
 });
 
+for(const resize of [false,true])
+test("Participant navigation · Back keeps the "+(resize?"refusal visible after resizing":"loading status visible during Tab"),async t=>{
+  const p=await mount(t,resize?390:320,"UTC",{height:resize?640:180}),main=p.locator(".ph-main");
+  const feed=main.locator(".ph-feed"),note=main.locator(".ph-chat > .ph-notice");
+  const checkNotice=async text=>{
+    await main.getByText(text,{exact:true}).waitFor();
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)))));
+    assert.ok(await note.evaluate(async el=>{
+      const {elementPlacement}=await import("/ui.js");
+      return elementPlacement(el)?.full&&el.scrollHeight<=el.clientHeight;
+    }));
+    assert.ok(await feed.evaluate(async el=>el===document.activeElement&&(await import("/ui.js")).elementPlacement(el)?.visible));
+  };
+  await main.locator("textarea").fill("Arrival time?");
+  await main.locator('[data-message="40"] .ph-reply').press("Enter");
+  await p.locator(".ph-side textarea").waitFor();
+  await p.evaluate(async()=>{
+    fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;
+    await home.refresh();fixture.wait=true;
+  });
+  if(!resize)await p.clock.install();
+  await p.keyboard.press("Enter");await p.waitForFunction(()=>fixture.release);
+  if(resize)await note.evaluate(el=>{el.style.font="28px/1.5 monospace";});
+  await p.keyboard.down("Tab");
+  await checkNotice("Loading messages…");
+  if(!resize){
+    // The longer label can push the focused list below the screen
+    // even when the label itself still fits.
+    await p.setViewportSize({width:390,height:640});
+    await note.evaluate(el=>{el.style.font="28px/1.5 monospace";});
+    await p.setViewportSize({width:320,height:170});
+    await p.clock.fastForward(2100);
+    await checkNotice("Still loading messages…");
+  }
+  await p.keyboard.up("Tab");
+  await p.evaluate(()=>{fixture.channelError=409;fixture.release();});
+  await checkNotice("This conversation is no longer available.");
+  if(resize){
+    await p.setViewportSize({width:320,height:180});
+    await checkNotice("This conversation is no longer available.");
+  }
+  await p.evaluate(()=>{fixture.channelError=null;return home.refresh();});
+  await checkNavigationFocus(feed);
+  assert.equal(await main.locator("textarea").inputValue(),"Arrival time?");
+  assert.ok(await button(main,"Send message").isDisabled());await noParticipantWrites(p);
+});
+
 for(const [code,scroll,large] of [[503,false],[403,false],[409,true],[404,false,true]])
 test("Participant navigation · Back shows a failed read while Tab is held, "+code,async t=>{
   const p=await mount(t,320,"UTC",{height:180}),main=p.locator(".ph-main"),side=p.locator(".ph-side");
@@ -3122,8 +3202,8 @@ test("Participant navigation · Back shows a failed read while Tab is held, "+co
   await p.keyboard.down("Tab");
   const active=el=>el===document.activeElement;
   assert.ok(await feed.evaluate(active));
-  const top=await p.evaluate(()=>scrollY);
-  if(scroll)await p.evaluate(()=>scrollBy(0,-24));
+  // Measure and scroll together. The first paint can move the page between browser calls.
+  const top=scroll?await p.evaluate(()=>{const y=scrollY;scrollBy(0,-24);return y;}):null;
   if(large)await main.locator(".ph-chat > .ph-notice").evaluate(el=>{
     el.style.fontSize=2*parseFloat(getComputedStyle(el).fontSize)+"px";el.style.fontFamily="monospace";
   });

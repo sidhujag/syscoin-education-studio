@@ -5,7 +5,7 @@ from unittest import TestCase, skipUnless
 from studio import org_chat, org_chat_cleanup, org_peer_dialogue as dialogue, org_store as store
 from tests import test_agent_chat as channels
 from tests.borrowed_fixture import setup_fixture
-from tests.native_pg_metrics import measure_reads,trace_statements,index_exists,advance_fixture_identity
+from tests.native_pg_metrics import measure_reads,trace_statements,index_exists,advance_fixture_identity,is_pure_read
 
 
 class Scale(TestCase):
@@ -21,6 +21,7 @@ class Scale(TestCase):
             dialogue.read(db,"coordinator",f.team.now,request)
             with measure_reads() as work:
                 page=dialogue.read(db,"coordinator",f.team.now,request)
+            self.read_plans = tuple(zip((q for q in work.statements if is_pure_read(q)),work.plans))
             return page,work.blocks
 
     def retained(self, sender, peer, kind, thread):
@@ -160,6 +161,22 @@ class Scale(TestCase):
         small,small_work = self.read()
         self.assertEqual({item["thread"] for item in small["items"]},{pair,quiet,ref})
 
+        # Archive growth and additional current rejected heads are independent
+        # costs. Match both situations before and after growing retained history.
+        def invalid_heads():
+            with f.team.db() as db:
+                store.event(db,f.team.now+1,b,"handoff","Future","Packaging next day.",peer=a)
+                inferred = store.event(db,f.team.now,b,"handoff","Old inference","Packaging unconfirmed.",peer=a)
+                db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",(inferred,))
+                hidden = store.event(db,f.team.now,a,"group","Release discussion","Packaging prejoin branch.",
+                                     reply_to=prejoin)
+                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",(hidden,ref))
+            return hidden
+
+        invalid_heads()
+        small_adversarial,small_adversarial_work = self.read()
+        self.assertEqual(small_adversarial,small)
+
         self.retained(d,c,"handoff",quiet)
         quiet_id = f.dan.post(c,"Packaging quiet team's last report.",operation="quiet-last")["result"]["event"]
         self.retained(a,None,"group",ref)
@@ -167,18 +184,37 @@ class Scale(TestCase):
         self.retained(b,a,"handoff",pair)
         latest = f.bob.post(a,"Packaging pair result.",operation="pair-last")["result"]["event"]
         self.retained("owner",a,"message","dm:"+a)
-        with f.team.db() as db:
-            store.event(db,f.team.now+1,b,"handoff","Future","Packaging next day.",peer=a)
-            inferred = store.event(db,f.team.now,b,"handoff","Old inference","Packaging unconfirmed.",peer=a)
-            db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",(inferred,))
-            hidden = store.event(db,f.team.now,a,"group","Release discussion","Packaging prejoin branch.",
-                                 reply_to=prejoin)
-            db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",(hidden,ref))
+        def bounded_heads():
+            visits={"org_chat_log":0,"org_events":0}
+            def visit(node):
+                if node.get("Relation Name") in visits and "Scan" in node["Node Type"]:
+                    visits[node["Relation Name"]]+=node.get("Actual Loops",0)*sum(
+                        node.get(k,0) for k in ("Actual Rows","Rows Removed by Filter","Rows Removed by Index Recheck"))
+                for child in node.get("Plans",()):
+                    visit(child)
+            for query,plan in self.read_plans:
+                if query.startswith("WITH RECURSIVE threads") or query.startswith("SELECT l.event_id,e.id,e.member_id"):
+                    visit(plan)
+            # Four candidate threads, two raw keys per eligible thread and
+            # at most two extra exact event projections. No retained scan.
+            self.assertGreater(visits["org_chat_log"],0)
+            self.assertGreater(visits["org_events"],0)
+            self.assertLessEqual(visits["org_chat_log"],12,visits)
+            self.assertLessEqual(visits["org_events"],5,visits)
+        dense_clean,clean_work = self.read()
+        bounded_heads()
+        self.assertEqual([i["id"] for i in dense_clean["items"]],[latest,visible,quiet_id])
+        self.assertEqual(dense_clean["before"],0)
+        self.assertLess(clean_work,small_work+30)
 
+        hidden = invalid_heads()
         page,work = self.read()
+        bounded_heads()
+        self.assertEqual(page,dense_clean)
         self.assertEqual([i["id"] for i in page["items"]],[latest,visible,quiet_id])
         self.assertEqual(page["before"],0)
-        self.assertLess(work,small_work+30)
+        print("MATCHED_DIALOGUE_WORK",small_work,clean_work,small_adversarial_work,work,flush=True)
+        self.assertLess(work,small_adversarial_work+30)
         self.assertEqual([i["id"] for i in self.read(before=latest)[0]["items"]],[visible,quiet_id])
         self.assertEqual(self.read(query="PACKAGING")[0],page)
         self.assertEqual(self.read(query="not in any observation")[0]["items"],[])

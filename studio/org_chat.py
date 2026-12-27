@@ -343,25 +343,32 @@ def reply_target(db, now, thread, data):
     return target
 
 
-def replay_filter(db):
+def empty_or(table, predicate):
+    """Avoid repeated correlated lookups when a trusted relation is empty."""
+    return f"(CASE WHEN EXISTS (SELECT 1 FROM {table}) THEN ({predicate}) ELSE TRUE END)"
+
+
+def replay_filter(db, *, guard_empty=False):
     """SQL for model-facing events e. Owner DM history keeps the original service answer.
 
     A result may only return to a model through the checked service receipt path.
     Match the recorded event, never a message's wording or title.
     """
     tables={name for name in ("org_service_requests","org_private_exchanges","org_voice_followups") if db.table_exists(name)}
+    def allowed(table, condition):
+        return " AND "+(empty_or(table,condition) if guard_empty else condition)
     extra=""
     if "org_service_requests" in tables:
-        extra+=" AND e.id NOT IN (SELECT report FROM org_service_requests WHERE report IS NOT NULL)"
+        extra+=allowed("org_service_requests","e.id NOT IN (SELECT report FROM org_service_requests WHERE report IS NOT NULL)")
     if "org_private_exchanges" in tables:
-        extra+=" AND e.id NOT IN (SELECT event FROM org_private_exchanges)"
+        extra+=allowed("org_private_exchanges","e.id NOT IN (SELECT event FROM org_private_exchanges)")
     if "org_voice_followups" in tables:
         # A voice request can span several fragments. Losing any one of
         # them retires both the copied question and its actual answers.
-        extra+=""" AND NOT EXISTS (SELECT 1 FROM org_voice_followups f
+        extra+=allowed("org_voice_followups","""NOT EXISTS (SELECT 1 FROM org_voice_followups f
             JOIN org_notes n ON n.id=f.note WHERE f.message IN (
                 SELECT e.id UNION ALL SELECT message FROM org_chat_answers WHERE report=e.id)
-            AND (n.withdrawn_at IS NOT NULL OR n.superseded_by IS NOT NULL))"""
+            AND (n.withdrawn_at IS NOT NULL OR n.superseded_by IS NOT NULL))""")
     return extra
 
 

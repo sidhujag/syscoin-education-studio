@@ -62,13 +62,12 @@ def _index_threads(db):
     # Seek distinct keys in org_chat_history, not every older post or owner
     # DM. These are only candidates; the message checks below still decide
     # eligibility. A larger index keeps the ordinary event-order scan.
-    keys = [r[0] for r in db.execute("""WITH RECURSIVE threads(thread,ceiling) AS (
-        (SELECT min(thread),'group;' COLLATE "C" FROM org_chat_log WHERE thread>'group:' AND thread<'group;'
+    keys = [r[0] for r in db.execute("""WITH RECURSIVE threads(thread) AS (
+        SELECT min(thread) FROM org_chat_log
+        WHERE (thread>'group:' AND thread<'group;') OR (thread>'pair:' AND thread<'pair;')
         UNION ALL
-        SELECT min(thread),'pair;' COLLATE "C" FROM org_chat_log WHERE thread>'pair:' AND thread<'pair;')
-        UNION ALL
-        SELECT (SELECT min(l.thread) FROM org_chat_log l WHERE l.thread>t.thread AND l.thread<t.ceiling
-            AND ((l.thread>'group:' AND l.thread<'group;') OR (l.thread>'pair:' AND l.thread<'pair;'))),t.ceiling
+        SELECT (SELECT min(l.thread) FROM org_chat_log l WHERE l.thread>t.thread
+            AND ((l.thread>'group:' AND l.thread<'group;') OR (l.thread>'pair:' AND l.thread<'pair;')))
         FROM threads t WHERE t.thread IS NOT NULL
     ) SELECT thread FROM threads WHERE thread IS NOT NULL LIMIT %s""",(PAGE+1,))]
     return keys if len(keys)<=PAGE else None
@@ -77,11 +76,17 @@ def _index_threads(db):
 def _messages(db, now, thread, before, query):
     # Match the private history exclusions. Checked project work belongs
     # to its own delivery flow. Use the actual group title or its held mask.
-    restrictions = " AND NOT "+org_review_links.unavailable(db)+org_chat.replay_filter(db)
+    restrictions = " AND "+org_chat.empty_or("org_simulated_events",
+        "e.id NOT IN (SELECT id FROM org_simulated_events)")
+    if org_review_links.installed(db):
+        restrictions += " AND "+org_chat.empty_or("org_review_events",
+            "NOT "+org_review_links.unavailable(db,installed_here=True))
+    restrictions += org_chat.replay_filter(db,guard_empty=True)
     if org_coordination.integrated(db):
-        restrictions += """ AND NOT EXISTS (SELECT 1 FROM org_brief_links b
-                                 WHERE b.family='event' AND b.ref=e.id)
-                            AND NOT EXISTS (SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)"""
+        restrictions += " AND "+org_chat.empty_or("org_brief_links",
+            "NOT EXISTS (SELECT 1 FROM org_brief_links b WHERE b.family='event' AND b.ref=e.id)")
+        restrictions += " AND "+org_chat.empty_or("org_held_events",
+            "NOT EXISTS (SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)")
     args = dict(now=now)
     # The role confers oversight from succession onward, never the former
     # member's private history. Event IDs also fence a same-second cutover.
@@ -148,8 +153,7 @@ def _messages(db, now, thread, before, query):
     event = """) l LEFT JOIN LATERAL (
         SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at
         FROM org_events e WHERE e.id=l.event_id AND e.work_id IS NULL
-        AND e.created_at BETWEEN 1 AND %(now)s AND length(e.body) BETWEEN 1 AND 1400
-        AND e.id NOT IN (SELECT id FROM org_simulated_events)"""+restrictions+" OFFSET 0) e ON TRUE"
+        AND e.created_at BETWEEN 1 AND %(now)s AND length(e.body) BETWEEN 1 AND 1400"""+restrictions+" OFFSET 0) e ON TRUE"
     keys = None if thread else _index_threads(db)
 
     def selected_rows(ref, values, *, head=False):
@@ -201,12 +205,15 @@ def _messages(db, now, thread, before, query):
                 next_id = first[-1]
                 if next_id is None:
                     return
-                # Revalidate the original exact log binding before exposing
-                # the captured next event. If it disappeared, do not skip
-                # the remainder of the original raw range.
-                second = db.execute(sql+" AND l.event_id=%(next_id)s"
-                    ' AND l.thread=%(ref)s::text COLLATE "C"'+event,
-                    dict(params,next_id=next_id)).fetchone()
+                # A normal private read uses a repeatable-read snapshot;
+                # its signed recheck holds exclusive workspace admission.
+                # The captured raw binding is already exact there. Keep
+                # a current log recheck if a future caller uses scoped writes.
+                source = (sql+" AND l.event_id=%(next_id)s"
+                    ' AND l.thread=%(ref)s::text COLLATE "C"' if db.scoped else
+                    projection+" FROM (SELECT %(next_id)s::bigint AS event_id,"
+                    "%(ref)s::text AS thread")
+                second = db.execute(source+event,dict(params,next_id=next_id)).fetchone()
                 if second is not None and second[1] is not None:
                     yield second[1:]
                     if ref in seen:

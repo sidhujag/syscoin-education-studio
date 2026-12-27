@@ -552,26 +552,44 @@ class Refresh:
                     example = db.execute("""SELECT max(event) FROM org_app_cards
                         WHERE thread=%s AND source=%s""", (destination(rooms[0])["thread"],REQ)).fetchone()[0]
                 before_repeat, small_repeat = publication()
-                retain(rooms[0],example,12000)
+                # Keep a genuine older snapshot while publications update
+                # the same room projection. The exact receipt and original
+                # work bounds must hold even while old versions cannot prune.
+                import psycopg
+                from psycopg.conninfo import make_conninfo
                 with w.db() as db:
-                    last, earlier = [r[0] for r in db.execute("""SELECT event FROM org_app_cards
-                        WHERE thread=%s AND source=%s ORDER BY event DESC LIMIT 2""",
-                        (destination(rooms[0])["thread"],REQ))]
-                repeat, repeated_work = publication()
-                self.assertNotEqual(repeat["post_id"],before_repeat["post_id"])
-                self.assertEqual(repeat["post_id"],digest(["publication",repeat["stamp"],last]))
-                self.assertLess(repeated_work,small_repeat+100)
-                with w.db(write=True) as db:
-                    db.execute("ANALYZE org_app_cards")
-                self.assertEqual(publication()[0],repeat)
-                self.assertLess(publication()[1],small_repeat+100)
-                # An invalid more recent source never hides its valid
-                # predecessor, even if the index can stop at the first key.
-                with w.db(write=True) as db:
-                    db.execute("UPDATE org_events SET body=%s WHERE id=%s",("Changed source.",last))
-                recovered, rejected_work = publication()
-                self.assertEqual(recovered["post_id"],digest(["publication",recovered["stamp"],earlier]))
-                self.assertLess(rejected_work,small_repeat+100)
+                    schema = db.execute("SELECT current_schema()").fetchone()[0]
+                dsn = make_conninfo(w.workspace.pool.fixture_dsn,options="-csearch_path="+schema)
+                with psycopg.connect(dsn) as held:
+                    held.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                    held_count = held.execute("SELECT n FROM org_discussion_rooms WHERE thread=%s",
+                        (destination(rooms[0])["thread"],)).fetchone()
+                    self.assertIsNotNone(held_count)
+                    retain(rooms[0],example,12000)
+                    with w.db() as db:
+                        last, earlier = [r[0] for r in db.execute("""SELECT event FROM org_app_cards
+                            WHERE thread=%s AND source=%s ORDER BY event DESC LIMIT 2""",
+                            (destination(rooms[0])["thread"],REQ))]
+                    repeat, repeated_work = publication()
+                    self.assertNotEqual(repeat["post_id"],before_repeat["post_id"])
+                    self.assertEqual(repeat["post_id"],digest(["publication",repeat["stamp"],last]))
+                    self.assertLess(repeated_work,small_repeat+100)
+                    with w.db(write=True) as db:
+                        db.execute("ANALYZE org_app_cards")
+                    self.assertEqual(publication()[0],repeat)
+                    self.assertLess(publication()[1],small_repeat+100)
+                    # An invalid more recent source never hides its valid
+                    # predecessor, even if the index can stop at the first key.
+                    with w.db(write=True) as db:
+                        db.execute("UPDATE org_events SET body=%s WHERE id=%s",("Changed source.",last))
+                    recovered, rejected_work = publication()
+                    self.assertEqual(recovered["post_id"],digest(["publication",recovered["stamp"],earlier]))
+                    self.assertLess(rejected_work,small_repeat+100)
+                    self.assertEqual(held.execute("SELECT n FROM org_discussion_rooms WHERE thread=%s",
+                        (destination(rooms[0])["thread"],)).fetchone(),held_count)
+                after_release, released_work = publication()
+                self.assertEqual(after_release,recovered)
+                self.assertLess(released_work,small_repeat+100)
                 self.assertEqual(len(calls),1)
             service.swarm.org_api_request.assert_not_called()
 

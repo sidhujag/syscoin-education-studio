@@ -7,7 +7,7 @@ from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock, Mock, patch
 from importlib.util import find_spec
 
-from studio import agent_anam
+from studio import agent_anam, agent_live_sdk
 from tests import test_live_output_withdrawal as fixture
 
 
@@ -25,6 +25,59 @@ class MediaCutoff(IsolatedAsyncioTestCase):
     def hang_up(self):
         self.channel.emit("message", '{"type":"session.close"}')
         self.assertFalse(self.peer.stopped.is_set())  # Ordered controls still need to drain.
+
+    async def native_turn(self, *, during_read=False, hang_up=True):
+        paused, release, consumed = Event(), Event(), Event()
+        sent = []
+
+        def pause():
+            paused.set()
+            self.assertTrue(release.wait(4))
+
+        def choose(choice, call):
+            if during_read:
+                pause()
+            return {"state":"read"}
+
+        def current():
+            if consumed.is_set():
+                pause()
+            return True
+
+        async def send(event):
+            if event["type"] == "response.item.create":
+                self.assertEqual(event["item"]["call_id"], "lookup")
+                consumed.set()  # The result retires its ID before the continuation.
+            sent.append(event["type"])
+
+        live = NS(send=send, send_current_tool=send, tool_current=lambda call:not consumed.is_set())
+        native = NS(choose=Mock(side_effect=choose), current_results=lambda calls:calls, close=Mock())
+        grant = NS(context="private", api_key="offline", current=current)
+        relay = agent_live_sdk._Relay(grant, live, self.peer.send, {"studio_native"}, "call",
+                                      worker=self.peer, native=native)
+        relay.pending["lookup"] = "studio_native"
+        relay._native_call = "lookup"
+        task = asyncio.create_task(relay._native_read(dict(call_id="lookup", arguments='{"choice":"catalog"}')))
+        try:
+            self.assertTrue(await asyncio.to_thread(paused.wait, 2))
+            self.assertEqual(consumed.is_set(), not during_read)
+            if hang_up:
+                self.hang_up()
+        finally:
+            release.set()
+            await asyncio.wait_for(task, 2)
+        native.choose.assert_called_once_with("catalog", "lookup")
+        self.assertFalse(relay.pending)
+        return sent
+
+    async def test_close_during_native_read_withholds_result(self):
+        self.assertEqual(await self.native_turn(during_read=True), [])
+
+    async def test_close_after_native_result_suppresses_continuation(self):
+        self.assertEqual(await self.native_turn(), ["response.item.create"])
+
+    async def test_current_native_result_continues_once_after_id_consumption(self):
+        self.assertEqual(await self.native_turn(hang_up=False), ["response.item.create", "response.create"])
 
     async def test_hangup_during_start_skips_greeting_but_delivers_control(self):
         self.peer.pc.getReceivers = lambda:[]

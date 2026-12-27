@@ -653,14 +653,24 @@ class _Relay:
             self._probes.wait_for(lambda:not self._probing)
             self._probing=None
 
-    def _tool_current(self,call):
+    def _can_deliver(self,call=None):
+        # A result consumes its call ID. Its continuation still needs a
+        # live peer, even while the close is waiting in the control queue.
         if self.draining or self.authority_lost or getattr(self.worker,"media_stopped",False) is True:
             return False
         current=getattr(self.live,"tool_current",None)
         return call is None or current is None or current(call)
 
+    async def _send_tool(self,send,event,call=None):
+        # _while_open schedules delivery on another turn of the event loop.
+        if not self._can_deliver(call):
+            if call is not None:
+                getattr(self.live,"discard_tool",lambda _call:None)(call)
+            return False
+        return await send(event)
+
     def _keep_tool(self,call,valid=True):
-        if valid and self._tool_current(call):
+        if valid and self._can_deliver(call):
             return True
         self.pending.pop(call,None)
         getattr(self.live,"discard_tool",lambda _call:None)(call)
@@ -669,7 +679,7 @@ class _Relay:
     def _run_current(self,call,operation,*args):
         # The executor can be busy long after admission on the event loop.
         # Recheck the originating turn on the thread that starts the work.
-        if self._tool_current(call):
+        if self._can_deliver(call):
             return operation(*args)
 
     async def _signed(self,operation,*args,tool=False,call=None):
@@ -994,14 +1004,14 @@ class _Relay:
                                 and (send_current:=getattr(self.live,"send_current_tool",None))):
                             # Anam sends fresh Responses requests. Retain only the exact
                             # admitted source pins, so its raw prior result can be qualified.
-                            if await self._while_open(send_current(event)) is False or self.draining:
+                            if await self._while_open(self._send_tool(send_current,event,call)) is False or self.draining:
                                 continue
                             self.remember_recall(call,value,result)
                         else:
-                            if await self._while_open(self.live.send(event)) is False:
+                            if await self._while_open(self._send_tool(self.live.send,event,call)) is False:
                                 continue
                         if not self.draining:
-                            await self._while_open(self.live.send(dict(type="response.create")))
+                            await self._while_open(self._send_tool(self.live.send,dict(type="response.create")))
                     continue  # Tool args/results/response events stay worker-local.
                 data["event"] = nested
             elif kind in agent_call_memory.RENDERER_OUTPUTS or (
@@ -1127,14 +1137,14 @@ class _Relay:
             # app/source read. Even an unavailable result must not trigger
             # another model response after voice revocation.
             from .agent_studio_turn import read_current
-            if value is None or self.draining or not await asyncio.to_thread(self._current):
+            if value is None or not self._can_deliver(call) or not await asyncio.to_thread(self._current):
                 return
             if value.get("state")=="read":
                 if call not in await asyncio.to_thread(self._probe,self.native.current_results,{call}):
                     value=dict(state="unavailable")
             elif not await asyncio.to_thread(self._probe,read_current,lambda:self._current(self.grant.observer_current),self._current):
                 return
-            if not await asyncio.to_thread(self._current) or not getattr(self.live,"tool_current",lambda _call:True)(call):
+            if not await asyncio.to_thread(self._current) or not self._can_deliver(call):
                 return
             response=dict(type="function_call_output",call_id=call,output=agent_store.encode(value))
             try:
@@ -1143,12 +1153,10 @@ class _Relay:
             except ValueError:
                 self.native.close()
                 response=dict(type="function_call_output",call_id=call,output='{"state":"unavailable"}')
-            if self.draining:
-                return
             send_current=getattr(self.live,"send_current_tool",self.live.send)
             sent=await send_current(dict(type="response.item.create",item=response))
             delivered=sent is not False
-            if delivered and await asyncio.to_thread(self._current) and not self.draining:
+            if delivered and await asyncio.to_thread(self._current) and self._can_deliver():
                 self._native_call=None  # The continuation is now being sent, not a pending read.
                 await self.live.send(dict(type="response.create"))
         except (ValueError,OSError,TypeError,KeyError,RuntimeError):

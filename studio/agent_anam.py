@@ -140,6 +140,7 @@ class Conversation:
         self.continue_turn = self.image = self.ended = None
         self.turn = 0
         self.preparing = None
+        self.retiring = None
         self.private_input_context = None
         self.private_tools = set()
         self.near, self.far = _Speech(), _Speech()
@@ -158,6 +159,8 @@ class Conversation:
     def _task(self, job):
         def done(task):
             self.tasks.discard(task)
+            if task is self.retiring:
+                self.retiring = None
             if not task.cancelled() and task.exception() and not self.closing:
                 self._finish("connection_lost")
         task = asyncio.create_task(job)
@@ -231,7 +234,14 @@ class Conversation:
             final=_caption(output,key,value,start,end)
         self.turn += 1
         if self.reply and not self.reply.done() and self.reply is not asyncio.current_task():
-            self.reply.cancel()
+            if output == agent_call_memory.OUTPUT_INTERRUPTED and self.preparing is None and not self.playback:
+                # Keep at most one unspoken request for its usage receipt.
+                # The new turn need not wait for it and owns all output.
+                if self.retiring and self.retiring is not self.reply:
+                    self.retiring.cancel()
+                self.retiring = self.reply
+            else:
+                self.reply.cancel()
         self.stream = self.playback = self.image = None
         self.said = self.caption = None
         self.output_chunks.clear()
@@ -432,10 +442,14 @@ class Conversation:
             await self._enqueue(_caption(agent_call_memory.OUTPUT_PROVIDER,msg.id,value,start,end))
             await self._settle()
 
+    def _reply_current(self, turn):
+        return (turn == self.turn and not self.closing
+                and getattr(self.speaker, "media_stopped", False) is not True)
+
     def answer(self):
-        if self.onset is not None or self.heard is not None:
+        if self.onset is not None or self.heard is not None or not self._reply_current(self.turn):
             return
-        if self.reply and not self.reply.done():
+        if self.reply and self.reply is not self.retiring and not self.reply.done():
             self.reply.cancel()
         self.preparing = self.turn
         self.reply = self._task(self._reply(self.turn))
@@ -462,7 +476,7 @@ class Conversation:
         if self.speaker and (picture := await self.speaker.view()):
             items.append(dict(role="user", content=[dict(type="input_text", text="Current shared view."),
                 dict(type="input_image", image_url="data:image/jpeg;base64," + picture, detail="high")]))
-        if turn != self.turn or self.closing:
+        if not self._reply_current(turn):
             return
         if not self.history and self.speaker:
             items.append(dict(role="developer", content="The private call has connected."))
@@ -485,7 +499,7 @@ class Conversation:
             items=[dict(row,output="Original private tool result is no longer available.")
                    if row.get("type")=="function_call_output" and row.get("call_id") in private-current else row
                    for row in items]
-        if turn != self.turn or self.closing:
+        if not self._reply_current(turn):
             return
         self.preparing = None
         events = await self.client.responses.create(**dict(plan, instructions=instructions), input=items,
@@ -493,8 +507,21 @@ class Conversation:
         talk = action = None
         async with events:
             async for event in events:
-                if self.closing or turn != self.turn:
+                if self.closing:
                     return
+                if event.type in ("response.completed","response.incomplete","response.failed"):
+                    usage = event.response.usage
+                    await self._event(event.type, response=dict(id=event.response.id,
+                        usage=usage.model_dump(exclude_none=True) if usage else {}))
+                    if talk and talk.is_active and self._reply_current(turn):
+                        await talk.end()
+                    if action and event.type == "response.completed" and self._reply_current(turn):
+                        self.calls[action["call_id"]] = (turn, {k:action[k] for k in
+                                                     ("type","name","arguments","call_id")})
+                        await self._event("response.output_item.done", item=action)
+                    return
+                if not self._reply_current(turn):
+                    continue
                 if event.type == "response.output_text.delta" and event.delta:
                     if not talk:
                         self.stream = talk = self.session.create_talk_stream(correlation_id=str(uuid.uuid4()))
@@ -514,17 +541,6 @@ class Conversation:
                         if action is not None:
                             raise ValueError("This call supports sequential actions only.")
                         action = item
-                elif event.type in ("response.completed","response.incomplete","response.failed"):
-                    usage = event.response.usage
-                    await self._event(event.type, response=dict(id=event.response.id,
-                        usage=usage.model_dump(exclude_none=True) if usage else {}))
-                    if talk and talk.is_active and self.turn == turn:
-                        await talk.end()
-                    if action and event.type == "response.completed" and turn == self.turn and not self.closing:
-                        self.calls[action["call_id"]] = (turn, {k:action[k] for k in
-                                                     ("type","name","arguments","call_id")})
-                        await self._event("response.output_item.done", item=action)
-                    return
         raise RuntimeError("The response ended without a completion event.")
 
     async def _event(self, kind, **data):
@@ -532,7 +548,7 @@ class Conversation:
 
     def tool_current(self,call):
         pending=self.calls.get(call)
-        return not self.closing and pending is not None and pending[0]==self.turn
+        return pending is not None and self._reply_current(pending[0])
 
     def discard_tool(self,call):
         self.calls.pop(call,None)
@@ -633,9 +649,9 @@ class Conversation:
                 if speaking:
                     return  # Recognition already answered this same utterance.
                 self.onset = max(0, self._ms() - len(data) // 48 - 20)
-                # Local speech can precede recognition while the reply is
-                # waiting for a view or context. Retire only unstarted work.
-                if self.preparing == self.turn and not self.playback:
+                # Local speech can precede recognition during preparation,
+                # generation, or a pending tool. None owns the next turn.
+                if not self.playback:
                     await self._end_reply()
             if self.playback and not self.cut:
                 if not self.far.rise and (not self.stream or self.caption and self.said):

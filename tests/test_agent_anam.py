@@ -344,6 +344,54 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
     async def test_local_speech_retires_reply_waiting_for_context(self):
         await self.caller_first(view=False)
 
+    async def test_local_speech_retires_admitted_reply_but_keeps_its_usage(self):
+        await self.interrupt_generation(recognized=False)
+
+    async def test_replacement_can_finish_before_superseded_usage_arrives(self):
+        await self.interrupt_generation(recognized=True)
+
+    async def interrupt_generation(self, *, recognized):
+        await self.start()
+        self.replies.extend([["Opening.", tool()], ["Next answer."]])
+        admitted, release = asyncio.Event(), asyncio.Event()
+        create = self.text.responses.create
+
+        async def delayed(**options):
+            stream = await create(**options)
+            if not admitted.is_set():
+                admitted.set()
+                await release.wait()
+            return stream
+
+        with patch.object(self.text.responses, "create", delayed):
+            self.live.answer()
+            opening = self.live.reply
+            try:
+                await asyncio.wait_for(admitted.wait(), 2)
+                with patch.object(self.live.near.detector, "is_speech", return_value=True):
+                    for _ in range(2):
+                        await self.live.input(b"\x00\x23" * 480)
+                self.assertIsNotNone(self.live.onset)
+                self.assertIsNone(self.live.heard)
+                if recognized:
+                    await self.hear("My question.")
+                    await asyncio.wait_for(self.live.reply, 2)
+            finally:
+                release.set()
+            await asyncio.wait_for(opening, 2)
+
+        if not recognized:
+            self.assertFalse(self.session.speech)
+            await self.hear("My question.")
+            await asyncio.wait_for(self.live.reply, 2)
+        self.assertFalse(self.live.calls)
+        receipts = [(await self.wait_for("response.event")).event["response"] for _ in range(2)]
+        self.assertEqual({row["id"]:row["usage"]["input_tokens"] for row in receipts},
+                         {"response-1":84, "response-2":84})
+        self.assertEqual([stream.sent for stream in self.session.speech], [["Next answer."]])
+        self.assertEqual(len(self.requests), 2)
+        self.assertNotIn("Opening.", str(self.live.history))
+
     async def caller_first(self, *, view):
         import numpy
         started, release = Event(), Event()

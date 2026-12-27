@@ -158,8 +158,8 @@ def _queue_targets(db, provider, host):
                 SELECT jsonb_array_elements_text(h.audience::jsonb) FROM org_peer_hosts h
                 WHERE h.provider=%s AND h.host=%s)))
         SELECT m.id FROM candidates a JOIN org_members m ON m.id=a.member AND m.active=1
-        WHERE NOT EXISTS (SELECT 1 FROM org_arrivals newer
-            WHERE newer.member=a.member AND newer.id>a.id)""",(provider,host))]
+        WHERE a.id=(SELECT newer.id FROM org_arrivals newer
+            WHERE newer.member=a.member ORDER BY newer.id DESC LIMIT 1)""",(provider,host))]
 
 
 def _jobs(scope, offer, targets):

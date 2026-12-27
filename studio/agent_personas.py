@@ -9,6 +9,8 @@ import json
 
 from . import client_live
 
+DEFAULT_VOICE_MODEL = "eleven_v4_turbo"
+
 
 def _read(path, *, key, before_send=None, **params):
     from openai import DefaultHttpxClient
@@ -45,7 +47,7 @@ def available(*, key):
     raise ValueError("Could not load the entire persona inventory.")
 
 
-def assign(members, inventory, *, saved=None, allowed=None):
+def assign(members, inventory, *, saved=None, allowed=None, preferred_model=DEFAULT_VOICE_MODEL):
     """Keep existing selections. Pair new members deterministically from approved identities."""
     slots = dict(saved or {})
     pending = sorted(set(members) - slots.keys())
@@ -64,7 +66,7 @@ def assign(members, inventory, *, saved=None, allowed=None):
     if len(used_faces) != len(slots) or len(used_voices) != len(slots):
         raise ValueError("Some saved members share a face or voice. Review their choices.")
     # Different outfits and voice models can refer to the same individual.
-    choices = {}
+    preferred, fallback = {}, {}
     for row in rows:
         if allowed is not None and row["id"] not in allowed:
             continue
@@ -75,11 +77,12 @@ def assign(members, inventory, *, saved=None, allowed=None):
             options = dict(avatar_id=avatar, voice_id=voice)
             if model := row["avatar"].get("activeVersion"):
                 options["avatar_model"] = model
-            choices.setdefault(faces[avatar], {})[voices[voice]] = options
+            pool = preferred if row["voice"].get("providerModelId") == preferred_model else fallback
+            pool.setdefault(faces[avatar], {})[voices[voice]] = options
 
     # Pair by identity rather than taking the first option and needlessly
     # exhausting a voice another member could have used.
-    pairs = {}
+    pairs, choices = {}, {}
     def take(face, seen):
         for voice, pair in choices[face].items():
             if voice in seen:
@@ -90,10 +93,21 @@ def assign(members, inventory, *, saved=None, allowed=None):
                 return True
         return False
 
-    for face in choices:
+    # Exhaust preferred matches before admitting alternatives. A fallback
+    # can free a voice for another face, but cannot replace its preferred ID.
+    for pool in (preferred, fallback):
         if len(pairs) == len(pending):
             break
-        take(face, set())
+        for face, options in pool.items():
+            candidates = choices.setdefault(face, {})
+            for voice, pair in options.items():
+                candidates.setdefault(voice, pair)
+        matched = {face for face, _ in pairs.values()}
+        for face in choices:
+            if face not in matched:
+                take(face, set())
+            if len(pairs) == len(pending):
+                break
     if len(pairs) < len(pending):
         raise ValueError("Not enough distinct approved faces and voices. No assignments changed.")
     slots.update((name, pair) for name, (_, pair) in zip(pending, pairs.values()))
@@ -103,6 +117,8 @@ def assign(members, inventory, *, saved=None, allowed=None):
 def main():
     parser = argparse.ArgumentParser(description="Prepare call identities without starting a session.")
     parser.add_argument("--cloud", required=True, help="Encrypted personal slot owning the renderer")
+    parser.add_argument("--prefer-voice-model", default=DEFAULT_VOICE_MODEL, metavar="MODEL",
+                        help="Prefer this Anam voice model for new pairs (default: %(default)s).")
     parser.add_argument("members", nargs="*", help="This slot’s Studio member ID")
     scope = parser.add_mutually_exclusive_group(required=True)
     scope.add_argument("--check-voice", metavar="ID", help="Show the provider and model of one Anam voice.")
@@ -138,7 +154,8 @@ def main():
         if len(approved)>1:
             parser.error("Review this slot's already approved public identities before proposing a new pair.")
         previous={args.members[0]:approved[0]} if approved else {}
-        result = assign(args.members, available(key=account.key), saved=previous, allowed=args.allow)
+        result = assign(args.members, available(key=account.key), saved=previous, allowed=args.allow,
+                        preferred_model=args.prefer_voice_model)
     except ValueError as error:
         parser.error(str(error))
     except Exception:

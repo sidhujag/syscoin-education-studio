@@ -254,6 +254,9 @@ class _Relay:
         self._native_call=None
         self.context_seen={}
         self._context_read=None
+        # Context catch-up and worker tools advance the same signed sequence.
+        # Keep them ordered without locking media or permission watchdogs.
+        self._operations=asyncio.Lock()
         self.renderer_context=None
         self.recall_sources=set()
         self.recalled=False
@@ -462,9 +465,15 @@ class _Relay:
                                   dict(type="input_image",image_url="data:image/jpeg;base64,"+picture,detail="high")]
                                   if picture else "No current shared view."}
                         else:
-                            result=await asyncio.to_thread(self.grant.live_tool,item["name"],call,item["arguments"])
+                            async with self._operations:
+                                if self.draining:
+                                    self.pending.pop(call,None)
+                                    continue
+                                result=await asyncio.to_thread(self.grant.live_tool,item["name"],call,item["arguments"])
                         _require(await asyncio.to_thread(self.grant.current))
                         self.pending.pop(call,None)
+                        if self.draining:
+                            continue
                         if isinstance(result.get("result"),dict) and result["result"].get("leaving") is True:
                             self.draining=True
                             await self.live.send(dict(type="session.close"))
@@ -711,8 +720,12 @@ class _Relay:
         finally:
             qualified=False
             if self.closed and not self.authority_lost:
+                from .agent_studio_turn import read_current
+                # A concurrent signed request can supersede the last probe.
+                # Each fresh read checks consent against the ended ticket.
                 with contextlib.suppress(Exception):
-                    qualified=await asyncio.to_thread(self.grant.observer_current,ended=True)
+                    qualified=await asyncio.to_thread(read_current,
+                        lambda: self.grant.observer_current(ended=True), lambda: not self.authority_lost)
             await asyncio.to_thread(self.grant.end_observer,self.session,closed=qualified)
 
     async def _local_current(self):
@@ -795,6 +808,12 @@ class _Relay:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(wake.wait(),1)
 
+    async def _read_context(self,seen):
+        async with self._operations:
+            if self.draining:
+                return ""
+            return await asyncio.to_thread(self.grant.live_context,"",seen)
+
     async def refresh_context(self):
         if self.draining or not hasattr(self.grant,"live_context"):
             return
@@ -805,8 +824,7 @@ class _Relay:
         reused=self._context_read is not None
         if not reused:
             seen={} if renderer else dict(self.context_seen)
-            self._context_read=(asyncio.create_task(asyncio.to_thread(
-                self.grant.live_context,"",seen)),seen)
+            self._context_read=(asyncio.create_task(self._read_context(seen)),seen)
         task,seen=self._context_read
         try:
             context=await asyncio.shield(task)
@@ -893,6 +911,9 @@ class _Relay:
             self.draining = True
             writer.cancel()
             async with asyncio.timeout(2):
+                # Release any tool waiting behind an optional context page.
+                # The reader must still consume the provider's terminal receipt.
+                await self._discard_context()
                 await self.live.send(dict(type="session.close"))
                 await reader
         except asyncio.CancelledError:

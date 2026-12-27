@@ -1,0 +1,130 @@
+"""Ordering of signed private tool receipts, optional context and teardown."""
+import asyncio
+from functools import partial
+import json
+from threading import Event
+from types import SimpleNamespace as NS
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, Mock, patch
+
+from studio import agent_arrival as wire, agent_live_sdk, org_arrival_mail, org_arrivals, org_portraits, org_store
+from tests import test_agent_live as fixture
+
+
+class Socket:
+    def __init__(self):
+        self.inbox = asyncio.Queue()
+        self.sent = []
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        return await self.inbox.get()
+
+    async def send(self, packet):
+        self.sent.append(packet)
+
+    def tool(self, name, ident, arguments):
+        item = dict(type="function_call", name=name, call_id=ident, arguments=json.dumps(arguments))
+        self.inbox.put_nowait(NS(type="response.event", event=dict(type="response.output_item.done", item=item)))
+
+    def close(self):
+        self.inbox.put_nowait(NS(type="session.closed", session=NS(id="s1"), reason="remote_hangup",
+                                 usage=NS(seconds=7)))
+
+
+class CameraOrder(IsolatedAsyncioTestCase):
+    async def test_context_cannot_overtake_a_committed_display(self):
+        worker = fixture.Live()
+        self.addCleanup(worker.doCleanups)
+        worker.setUp()
+        self.enterContext(patch.object(org_portraits, "current", return_value="p01"))
+        worker.agent.memory(enabled=True)
+        wire.voice(worker.agent, worker.f.send, enabled=True, worker=True)
+        grant = worker.open()
+        worker.outside(grant.ticket, state="live", seconds=0)
+        with worker.f.db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS org_private_voice_calls(call INTEGER PRIMARY KEY REFERENCES org_calls(id))")
+            db.execute("INSERT INTO org_private_voice_calls SELECT id FROM org_calls WHERE ticket=?", (grant.ticket,))
+            db.execute("UPDATE org_calls SET sector=? WHERE ticket=?",
+                       (org_store.member(db, grant._record["member"])["sector"], grant.ticket))
+        service = NS(config=NS(deployment="test-build"), vault=NS(metadata=lambda:dict(revision=1)))
+        committed, release = Event(), Event()
+        tools, pages = [], []
+
+        def exchange(packet):
+            if packet["action"] == "events":
+                pages.append(packet["serial"])
+            if "tool" not in packet["data"]:
+                return worker.f.send(packet)
+            tools.append(packet["data"]["tool"]["call_id"])
+            with worker.f.db() as db:
+                reply = org_arrivals.exchange(db, worker.now, packet, deployment="test-build",
+                    handler=partial(org_arrival_mail.handle, service=service))
+            committed.set()
+            self.assertTrue(release.wait(5))
+            return reply
+
+        exchange.studio_origin = worker.f.send.studio_origin
+        socket, browser = Socket(), AsyncMock(return_value=True)
+        relay = agent_live_sdk._Relay(grant, socket, browser, {"present_steps"}, "s1", worker=object())
+        with patch.object(wire, "https", return_value=exchange):
+            socket.tool("present_steps", "camera-1", {"deck": '{"camera":true}'})
+            reader = asyncio.create_task(relay.outgoing())
+            try:
+                self.assertTrue(await asyncio.to_thread(committed.wait, 3))
+                # Give a signed context page a chance to overtake the tool.
+                # Even while that read waits, the watchdog must be independent.
+                refresh = asyncio.create_task(relay.refresh_context())
+                await asyncio.wait({refresh}, timeout=.1)
+                self.assertTrue(await asyncio.to_thread(grant.observer_current))
+                release.set()
+                await asyncio.wait_for(refresh, 3)
+                self.assertTrue(pages)
+                socket.tool("present_steps", "camera-1", {"deck": '{"camera":true}'})
+                socket.tool("present_steps", "camera-2", {"deck": '{"camera":false}'})
+                socket.close()
+                await asyncio.wait_for(reader, 3)
+            finally:
+                release.set()
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
+        self.assertEqual(tools, ["camera-1", "camera-2"])
+        self.assertEqual([(event["agent_camera_id"], event["agent_camera"]) for (event,), _ in
+                          browser.await_args_list if event["type"] == "studio.display"],
+                         [("camera-1", True), ("camera-2", False)])
+        with worker.f.db() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT request FROM org_voice_tools ORDER BY request")], tools)
+
+    async def test_close_during_context_releases_waiting_tool_and_settles_terminal(self):
+        started, release = Event(), Event()
+
+        def stalled(query, seen):
+            started.set()
+            release.wait(5)
+            return "Discard this late context."
+
+        grant = NS(context="private", api_key="test-api-key", current=lambda:True, observer_current=lambda:True,
+                   live_context=stalled, live_tool=Mock(), settle=Mock())
+        socket, commands = Socket(), asyncio.Queue()
+        relay = agent_live_sdk._Relay(grant, socket, AsyncMock(), {"studio_status"}, "s1", worker=object())
+        pump = asyncio.create_task(relay.pump(commands.get))
+        try:
+            self.assertTrue(await asyncio.to_thread(started.wait, 3))
+            socket.tool("studio_status", "status-1", {"refresh_servers": False})
+            async with asyncio.timeout(2):
+                while "status-1" not in relay.pending:
+                    await asyncio.sleep(.005)
+            socket.close()
+            await commands.put(dict(type="session.close"))
+            await asyncio.wait_for(pump, 3)
+            self.assertTrue(relay.closed)
+            self.assertFalse(relay.pending)
+            grant.live_tool.assert_not_called()
+            grant.settle.assert_called_once_with({"seconds":7}, final=True)
+            self.assertEqual(socket.sent, [dict(type="session.close")])
+        finally:
+            release.set()
+            pump.cancel()
+            await asyncio.gather(pump, return_exceptions=True)

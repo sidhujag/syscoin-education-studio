@@ -216,6 +216,21 @@ class Scope:
         self._seats[actor] = value
         return value
 
+    def refresh_unattributed_operators(self):
+        """Only first immutable host bindings can change during scoped admission."""
+        pending = {actor: arrival[0] for actor, arrival in self._arrivals.items()
+                   if self._ops.get(actor) == "unattributed" and arrival[0]}
+        if not pending:
+            return
+        operators = dict(self.db.execute(
+            "SELECT identity,operator FROM org_peer_operators WHERE identity=ANY(%s::text[])",
+            (sorted(set(pending.values())),)))
+        for actor, identity in pending.items():
+            tag = operators.get(identity)
+            if tag and tag != "0"*64:
+                self._ops[actor] = tag
+                self._seats.pop(actor, None)
+
     def eligible_seat(self, actor):
         """An owner view can inspect a past receipt even if the seat can no longer work."""
         seat = self.seat(actor) if self.enabled else None

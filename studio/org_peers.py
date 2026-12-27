@@ -720,13 +720,14 @@ def exchange(db, now, row, request, state, *, signed=None):
     if state!="placed":
         raise store.Conflict("Check your current Studio placement.")
     access.register(db,row,tag)
-    if action=="sync":
-        # First operator attribution must finish its exclusive publication
-        # admission before a shared projection. The Board facts are then
-        # stable; the selected task histories share one native statement.
-        db.lock_scope("board-publication", shared=True)
+    # Current shared workspace admission already excludes changes to the
+    # roster, permissions and goal. Build the scope before the publication
+    # fence; only an immutable first operator binding can change meanwhile.
     scope = _current(db,row["member"],now)
     if action=="sync":
+        db.lock_scope("board-publication", shared=True)
+        if db.scoped:
+            scope.refresh_unattributed_operators()
         _only(data,("action",),("before",))
         packet=Board(scope, defer_tasks=True).page(data.get("before",0))
         records=packet["records"]

@@ -502,7 +502,7 @@ def history(db, now, actor, query, *, limit, vector, intent, checking):
     # Notes, their audience and their grants cannot change under shared
     # workspace admission. Rank them before taking the more selective
     # publication fence, which protects the board and operator attribution.
-    note_page = None
+    note_page = admission = None
     if db.scoped:
         limit = store.integer(limit, 1, 20, "reference count")
         query = store.clean(query, knowledge.MAX_QUERY, "search", optional=True)
@@ -516,7 +516,7 @@ def history(db, now, actor, query, *, limit, vector, intent, checking):
     # Rebuild the current scope after the fence. The signed page and its
     # verified selector receipt still belong to this same transaction.
     scope, grants = _access(db, now, actor)
-    if note_page is not None and grants["knowledge"] != admission["knowledge"]:
+    if admission is not None and grants != admission:
         raise store.Conflict(resources._CHANGED)
     result = _page(db, now, actor, query, scope, grants, limit=limit, vector=vector, note_page=note_page)
     binding = _binding(scope, grants)

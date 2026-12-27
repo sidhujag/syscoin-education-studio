@@ -10,7 +10,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from scripts.bench_native_signed import Fleet
-from studio import agent_arrival, org_agent_history, org_agent_library, org_arrival_mail, org_peer_tasks, org_store, pg_org, sdk
+from studio import agent_arrival, org_agent_history, org_agent_library, org_arrival_mail, org_peers, org_peer_tasks, org_store, pg_org, sdk
 from studio.agent_store import digest
 from tests.test_peer_records import recipe
 from tests.native_pg_fixture import native_workspace
@@ -296,6 +296,40 @@ class ScopedOverlap(TestCase):
         self.assertEqual([row["result_digest"] for row in receipts if row["resource"]=="tools"],[digest(actual["tools"])])
         knowledge={key:actual[key] for key in ("notes","contributions","guides","lessons") if key in ("notes","contributions") or actual.get(key)}
         self.assertEqual([row["result_digest"] for row in receipts if row["resource"]=="knowledge"][-1],digest(knowledge))
+
+    def test_board_sync_refreshes_operator_bound_after_roster_read(self):
+        a,_,_,_=self.fleet.actors
+        founder=self.fleet.founder
+        tag="b"*64
+        entered,release=Event(),Event()
+        current=org_peers._current
+        page=org_peers.Board.page
+        observed=[]
+        def hold(db,member,now):
+            scope=current(db,member,now)
+            if member==a.member and db.scoped and not entered.is_set():
+                self.assertEqual(scope.seat("coordinator").operator,"unattributed")
+                entered.set()
+                self.assertTrue(release.wait(30))
+            return scope
+        def inspect(board,*args,**kwargs):
+            if board.scope.actor==a.member:
+                observed.append(board.scope.seat("coordinator").operator)
+            return page(board,*args,**kwargs)
+        with patch.object(org_peers,"_current",hold), patch.object(org_peers.Board,"page",inspect), ThreadPoolExecutor(2) as pool:
+            pending=pool.submit(a.client.work.sync)
+            try:
+                self.assertTrue(entered.wait(5))
+                reply=pool.submit(founder.exchange,"board",dict(action="sync",operator=tag)).result(timeout=5)
+                self.assertTrue(reply["grant"])
+                self.assertFalse(pending.done())
+            finally:
+                release.set()
+            captured=pending.result(timeout=10)
+            fresh=a.client.work.sync()
+        self.assertEqual(observed,[tag,tag])
+        for key in ("records","counts","goal","grant","before"):
+            self.assertEqual(captured[key],fresh[key])
 
     def test_public_history_overlaps_reads_and_tasks_but_not_publication(self):
         a,b,c,d=self.fleet.actors

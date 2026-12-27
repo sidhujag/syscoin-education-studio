@@ -614,6 +614,26 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  padding-left:7px;font-size:12px;line-height:1;flex:none}
 @container conversation (max-width:370px){
  #file-warning{min-width:min-content;max-width:max(56px,2.55em);overflow-wrap:normal}
+ /* Share a row with the failed file when a single thumbnail leaves room.
+    If another file is rejected, keep Remove in the row beside Send so the
+    explanation below it and both recovery controls stay in view together. */
+ @container chat (max-height:540px){
+  #detail #send:has(#attachments>.thumb:only-of-type):has(#failed-file:not([hidden])):not(:has(~ #receipt .file-rejection)){
+   display:grid;grid-template:auto auto auto / minmax(0,1fr) auto 44px 44px;align-items:center;column-gap:3px;
+   & .composer-bar{display:contents}
+   & #quote{grid-column:1/-1}
+   & #attachments{grid-area:2/1;padding-block:4px}
+   & #failed-file{grid-area:2/2/3/-1;margin-block:0}
+   & #remove-failed{z-index:1}
+   /* Two 22px lines or one 44px line at double size. */
+   & #draft{grid-area:3/1/4/3;margin-block:0;line-height:1.375}
+   & :is(#emoji,#post){grid-row:3}
+   /* Picking an emoji temporarily uses the thumbnail's space. */
+   &:has(#emoji-tray:not([hidden])) #attachments{visibility:hidden}
+   & #emoji-tray{grid-area:2/1;position:static;width:100%;padding-inline:0;
+    grid-template-columns:repeat(auto-fit,minmax(44px,1fr))}
+  }
+ }
  @container chat (height > 540px){
   #detail .composer-bar:has(#failed-file:not([hidden])){flex-wrap:wrap;row-gap:6px}
   #failed-file{flex-basis:100%;justify-content:space-between}
@@ -624,7 +644,11 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #detail #send #post[aria-disabled=true]{color:#b1c1bb;background-color:#36463f;cursor:not-allowed;transition:none}
 @container chat (max-height:540px){
  #failed-file{margin-block:-4px}
- #receipt:has(.file-rejection){line-height:1.1}
+ /* Put the current refusal next to Send. Older delivery information and
+    the character count remain available below it in the same scroll pane. */
+ #receipt:has(.file-rejection){display:flex;flex-direction:column;line-height:1.1}
+ #receipt .file-rejection{order:-1;color:#eccb85}
+ #draft-size:has(+ #receipt .file-rejection){order:1}
  #detail #receipt .preview-error{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
 }
 #remove-failed{flex:none;width:44px;height:44px;padding:0;border:0;background:transparent;font-size:18px;line-height:1;outline-offset:-2px}

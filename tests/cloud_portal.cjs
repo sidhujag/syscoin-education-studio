@@ -38404,10 +38404,86 @@ test("Chats profile · rejected files explain the limit without blocking the exi
   for(let i=0;i<4;i++)await pasteMedia(p);
   await p.waitForFunction(()=>document.querySelectorAll(".thumb img[src]").length===4);
   await pasteMedia(p);await visible(/four/i);
+  // The editor may reposition after the attachment strip finishes laying out.
+  await p.clock.runFor(160);await visible(/four/i);
+  assert.equal(await p.locator(".thumb").count(),4);
   await p.press("#draft","Enter");await p.waitForFunction(()=>!document.querySelector("#draft").value);
   assert.deepEqual(posts.map(r=>r.op),["upload","upload","upload","upload","group-message"]);
   assert.equal(posts[4].body.body,"Keep this draft ");
   assert.deepEqual(posts[4].body.media,posts.slice(0,4).map(r=>r.body.id));
+});
+
+for(const rotate of [false,true])
+test("Chats profile · file errors remain readable after "+(rotate?"rotation":"text enlargement"),async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,rotate?655:180,rotate,true);
+  await p.setInputFiles("#files",{name:"damaged.png",mimeType:"image/png",buffer:Buffer.from("bad")});
+  await p.waitForSelector("#remove-failed");await p.focus("#draft");
+  if(rotate)await enlarge();
+  await p.setInputFiles("#files",silence());await p.waitForSelector(".file-rejection");
+  if(rotate)await p.setViewportSize({width:320,height:180});else await enlarge();
+  await p.locator("#detail,#detail *").evaluateAll(els=>els.forEach(el=>el.style.fontFamily="monospace"));
+  await p.clock.runFor(300);
+  await chatTargets(p,["#draft:focus","#post","#file-warning","#remove-failed",".file-rejection"]);
+  assert.match(await p.textContent(".file-rejection"),/photo.*video/i);
+  assert.equal(await p.getAttribute("#post","aria-disabled"),"true");
+  await p.press("#draft","Enter");await p.waitForSelector("#remove-failed:focus");
+  await p.keyboard.press("Enter");await p.waitForSelector("#attach:focus");
+  assert.equal(await p.locator(".thumb img[src]").count(),1);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft ");
+  assert.match(await p.textContent(".file-rejection"),/photo.*video/i);
+  assert.equal(await p.getAttribute("#post","aria-disabled"),null);assert.deepEqual(posts,[]);
+});
+
+test("Chats profile · file errors stay beside the caption with a pending reply and a character count",async t=>{
+  const {p,posts,receipt}=await waitingChannel(t);
+  await p.setViewportSize({width:320,height:180});
+  const caption="A long caption. ".repeat(70);
+  await p.fill("#draft",caption);
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  await p.locator("#detail,#detail *").evaluateAll(els=>{
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    els.forEach((el,i)=>{el.style.fontSize=2*sizes[i]+"px";el.style.fontFamily="monospace";});
+  });
+  const file=p.waitForEvent("filechooser");await p.locator("#attach").press("Enter");
+  await (await file).setFiles({name:"notes.pdf",mimeType:"application/pdf",buffer:Buffer.from("notes")});
+  await p.waitForSelector("#receipt .file-rejection");await p.clock.runFor(240);
+  await chatTargets(p,["#attach:focus","#post","#draft","#receipt .file-rejection"]);
+  assert.match(await receipt(),/Waiting for Sam.*photo.*video/i);
+  assert.match(await p.textContent("#draft-size"),/characters left/);
+  assert.equal(await p.inputValue("#draft"),caption);
+  assert.equal(await p.locator(".thumb").count(),0);assert.equal(posts.length,1);
+});
+
+test("Chats · approving members from Apps keeps a photo without a caption ready to send",async t=>{
+  const {p,user,handlers,posts,start,channel}=await chatDesk(t,320);
+  user.channel_previews=true;user.apps=true;
+  handlers.apps=()=>({items:[],pins:[],next:null});
+  handlers.upload=()=>({ok:true});handlers["group-message"]=()=>({event_id:45});
+  const room=handlers.conversation("group:7").group;
+  await p.setViewportSize({width:568,height:180});await start();await p.locator(channel).press("Enter");
+  await p.waitForSelector("#messages article");
+  await p.getByRole("button",{name:"Attachments and apps"}).tap();
+  const picker=p.waitForEvent("filechooser");await p.locator(".apps-file").tap();
+  const data=await p.evaluate(()=>document.createElement("canvas").toDataURL().split(",")[1]);
+  await (await picker).setFiles({name:"photo.png",mimeType:"image/png",buffer:Buffer.from(data,"base64")});
+  await p.waitForSelector("#attachments img[src]");
+  room.revision++;room.members=["eng","coordinator"];await p.clock.fastForward(5300);
+  await p.waitForSelector("#audience");
+  for(let i=0;i<8&&!await p.isVisible("#audience:focus");i++)await p.keyboard.press("Shift+Tab");
+  assert.ok(await p.isVisible("#audience:focus"));await p.clock.runFor(100);
+  await chatTargets(p,["#audience"]);
+  const confirm=p.waitForEvent("dialog").then(async d=>{await d.accept();return d.message();});
+  await p.keyboard.press("Enter");assert.equal(await confirm,"Use this audience?\nSam, Aster");
+  await p.waitForSelector("#draft:focus");
+  for(const elapsed of [100,5300]){
+    await p.clock.runFor(elapsed);await chatTargets(p,["#draft","#post"]);
+    assert.equal(await p.inputValue("#draft"),"");
+    assert.deepEqual(posts.filter(r=>r.op!=="apps"),[]);
+  }
+  await p.locator("#post").tap();await p.waitForSelector("#receipt:has-text('Message saved')");
+  const sent=posts.filter(r=>r.op!=="apps");
+  assert.deepEqual(sent.map(r=>r.op),["upload","group-message"]);
+  assert.equal(sent[1].body.revision,room.revision);assert.deepEqual(sent[1].body.media,[sent[0].body.id]);
 });
 
 for(const palette of ["","light","dark"])test("Chats profile · a short channel keeps emoji choices in reach"+(palette?" with enlarged emoji in "+palette:""),async t=>{
@@ -38741,6 +38817,21 @@ test("Channel history · "+status+" during Preview access with an open thread "+
   // Hiding the native dialog precedes its close event and focus handoff.
   await p.locator(".discussion-status .channel-check:focus").waitFor({timeout:1000});
   await chatTargets(p,[".discussion-status .channel-check"]);
+  if(!phone){
+    // Rotate after recovery takes focus, when it is the sole way back.
+    if(status===409)await p.locator("#detail,#detail *").evaluateAll(els=>{
+      const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
+      els.forEach((el,i)=>{el.style.fontSize=2*sizes[i]+"px";el.style.fontFamily="monospace";});
+    });
+    await p.clock.runFor(100);await p.setViewportSize({width:320,height:180});
+    // Wait for native layout before advancing the paused animation clock.
+    await check.evaluate(el=>new Promise(resolve=>{
+      const observer=new ResizeObserver(()=>{observer.disconnect();resolve();});observer.observe(el);
+    }));
+    await p.clock.runFor(160);
+    assert.ok(await p.isHidden("#send"));
+    await chatTargets(p,[".discussion-status .channel-check:focus"]);
+  }
   await p.keyboard.press("Enter");await p.waitForSelector('.discussion-list [data-message="12"]');
   assert.equal(await reply.inputValue(),"Check the response");
   assert.equal(await draft.inputValue(),"Hold the caption");

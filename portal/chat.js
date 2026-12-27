@@ -208,30 +208,49 @@ function watchComposer(port,focused){
 // A draft and its surrounding history scroll independently. Honor reading
 // in either one until the owner edits again or moves focus.
 export function trackDraft(input,pane,send,review){
-  let outer,inner,width,height,fontSize,frame;
-  const focused=()=>document.activeElement===input?input:null;
+  const section=input.form.parentElement;
+  let target,outer,inner,width,height,fontSize,frame;
+  const focused=()=>document.activeElement===target?target:null;
   function reveal(){
-    const post=elementPlacement(send);
-    if(!post)return;
-    const {rect,clip}=post;
-    // Include the draft, its attachments and any required review as room
-    // permits. Leave as much space as possible for the receipt below.
-    let top=rect.top;
-    for(const el of [input,input.form,review]){
-      if(!el||el.hidden)continue;
-      const start=el.getBoundingClientRect().top;
-      if(start<top&&rect.bottom-start<=clip.bottom-clip.top)top=start;
+    // Dialogs may return focus without scrolling. Measure the outer pane,
+    // since a thumbnail strip can be exactly as tall as its buttons.
+    const field=target||input,box=elementPlacement(field.form||field);
+    if(!box||!field.getClientRects().length)return;
+    const {clip}=box,room=clip.bottom-clip.top;
+    let {top,bottom}=field.getBoundingClientRect();
+    function include(el){
+      if(!el||!el.getClientRects().length)return;
+      const r=el.getBoundingClientRect();
+      const start=Math.min(top,r.top),end=Math.max(bottom,r.bottom);
+      if(end-start<=room){top=start;bottom=end;}
     }
-    if(top<clip.top&&rect.bottom<=clip.bottom)pane.scrollTop-=Math.ceil(clip.top-top);
-    else if(rect.bottom>=clip.bottom)
-      pane.scrollTop+=(top+rect.bottom-clip.top-clip.bottom)/2;
+    // Keep the edit, Send and an active file error together before making
+    // room for thumbnails. A file chooser can return to + or to the draft.
+    if(field===input||field.closest(".composer-bar")){
+      include(send);
+      include(input);
+      include(section.querySelector(".file-rejection"));
+    }
+    if(field===input){
+      include(input.form);
+      include(review);
+    }
+    // Leave room for the focus outline where it fits. A warning that
+    // already fills the remaining space takes priority over the gap.
+    const gap=field===input?0:Math.max(0,Math.min(5,Math.floor((room-(bottom-top))/2)));
+    if(bottom-top>room||field===input&&bottom>=clip.bottom)
+      pane.scrollTop+=(top+bottom-clip.top-clip.bottom)/2;
+    else if(top-gap<clip.top)pane.scrollTop-=Math.ceil(clip.top-top+gap);
+    else if(bottom+gap>clip.bottom)pane.scrollTop+=Math.ceil(bottom+gap-clip.bottom);
   }
   function fit(){
     frame=undefined;
-    if(!outer||!focused())return;
-    const w=input.clientWidth,h=input.clientHeight,size=getComputedStyle(input).fontSize;
-    if((w!==width||h<height||size!==fontSize)&&!inner.focused())revealCaret(input);
-    width=w;height=h;fontSize=size;
+    if(!focused())return stop();
+    if(target===input){
+      const w=input.clientWidth,h=input.clientHeight,size=getComputedStyle(input).fontSize;
+      if((w!==width||h<height||size!==fontSize)&&!inner.focused())revealCaret(input);
+      width=w;height=h;fontSize=size;
+    }
     if(outer.focused())return;
     const before=pane.scrollTop,reader=outer;
     reveal();
@@ -242,31 +261,41 @@ export function trackDraft(input,pane,send,review){
   }
   const schedule=()=>{if(outer&&frame===undefined)frame=requestAnimationFrame(fit);};
   const resize=new ResizeObserver(schedule);
-  function editing(){
-    if(!focused())return;
+  function watch(el){
+    if(document.activeElement!==el)return;
+    if(target!==el)stop();
+    target=el;
     if(!outer){
-      outer=watchComposer(pane,focused);inner=watchComposer(input,focused);
+      outer=watchComposer(pane,focused);
+      if(el===input)inner=watchComposer(input,focused);
       // Text zoom can enlarge the history or a notice above a fixed-height
       // composer, moving the buttons without resizing the input or pane.
-      for(const el of [input,pane,...input.form.parentElement.children])resize.observe(el);
+      for(const part of [el,pane,...section.children])resize.observe(part);
       // A keyboard can open and close between two ResizeObserver samples.
       // The pane can return to its original size with its scroll reset.
       window.addEventListener("resize",schedule);
-    }else{outer.reset();inner.reset();}
+    }else{outer.reset();inner?.reset();}
     // Native editing reveals the insertion point in the current layout.
     // A resize queued before this edit must not undo a later scroll.
-    width=input.clientWidth;height=input.clientHeight;fontSize=getComputedStyle(input).fontSize;
+    if(el===input){
+      width=input.clientWidth;height=input.clientHeight;fontSize=getComputedStyle(input).fontSize;
+    }
     schedule();
   }
   function stop(){
     window.removeEventListener("resize",schedule);
-    resize.disconnect();outer?.close();inner?.close();outer=inner=null;
+    resize.disconnect();outer?.close();inner?.close();outer=inner=target=null;
     if(frame!==undefined)cancelAnimationFrame(frame);
     frame=undefined;
   }
-  input.addEventListener("focus",()=>{if(input.value)editing();});
-  input.addEventListener("input",editing);
-  input.addEventListener("blur",stop);
+  section.addEventListener("focusin",({target:el})=>{
+    // A quote or photo can move even an empty field off screen. Follow
+    // focus across the whole composer, including a restored preview button.
+    if(el===input||el===review||el.matches(".discussion-status button")||
+       el.form===input.form&&el.matches("button")&&!el.closest("#emoji-tray"))watch(el);
+  });
+  input.addEventListener("input",()=>watch(input));
+  section.addEventListener("focusout",e=>{if(e.target===target)stop();});
   return {stop,reveal,schedule};
 }
 
@@ -773,7 +802,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   // Fit the composer after the browser settles its own scroll on resize.
   let fitFrame;
   function scheduleFit(){
-    if(fitFrame===undefined)fitFrame=requestAnimationFrame(()=>{fitFrame=undefined;fitDraft();fitEmoji();});
+    if(fitFrame===undefined)fitFrame=requestAnimationFrame(()=>{fitFrame=undefined;fitDraft();media.fitRejection();fitEmoji();});
   }
   const pane=$("chat"),space=new ResizeObserver(scheduleFit);
   for(const el of [input,pane,$("receipt"),$("draft-size")])space.observe(el);
@@ -899,8 +928,12 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   }
   function focusComposer(){
     if(!active?.owner||input.readOnly)return;
-    if(!$("send").hidden)input.focus({preventScroll:true});
-    else if(active.group){
+    if(!$("send").hidden){
+      // A keyboard return can remove the review button and resize the
+      // pane in the same event. Show the new focus before the next key.
+      input.focus({preventScroll:true});
+      if(document.activeElement===input)editor.reveal();
+    }else if(active.group){
       // Wait for the first channel membership read. Moving focus elsewhere
       // while it loads cancels the jump to the composer.
       active.anchor=$("profile-toggle");

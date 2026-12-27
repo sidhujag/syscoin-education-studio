@@ -228,30 +228,80 @@ test("Attachment keyboard · failure after moving to "+target+" at "+width,async
   assert.equal(await p.inputValue("#draft"),"Keep the caption");assert.deepEqual(writes,[]);
 });
 
+async function doubleComposerText(p){
+  await p.locator("#detail,#detail *").evaluateAll(els=>{
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    els.forEach((el,i)=>{el.style.fontSize=2*sizes[i]+"px";el.style.fontFamily="monospace";});
+  });
+}
+async function touchTarget(p,selector){
+  return p.locator(selector).evaluate(async el=>{
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    const b=el.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2;
+    const touch=(x,y)=>el.contains(document.elementFromPoint(x,y));
+    return b.width>=44&&b.height>=44&&Array.from({length:44},(_,i)=>i-21.5).every(d=>touch(x,y+d)&&touch(x+d,y));
+  });
+}
+
 for(const apps of [false,true])
 test("Attachment keyboard · doubled text and mixed photos with Apps "+(apps?"on":"off"),async t=>{
   const {p,dm,writes}=await mount(t,{apps,width:320,height:670});await dm();
   await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
   await p.fill("#draft","Check photo");
   await choosePhoto(p,apps);await choosePhoto(p,apps,true);
-  await p.locator("#detail,#detail *").evaluateAll(els=>{
-    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
-    els.forEach((el,i)=>{el.style.fontSize=2*sizes[i]+"px";el.style.fontFamily="monospace";});
-  });
-  const check=selector=>p.locator(selector).evaluate(async el=>{
-    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
-    const b=el.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2;
-    const touch=(x,y)=>el.contains(document.elementFromPoint(x,y));
-    return b.width>=44&&b.height>=44&&Array.from({length:44},(_,i)=>i-21.5).every(d=>touch(x,y+d)&&touch(x+d,y));
-  });
+  await doubleComposerText(p);
   for(const height of [670,541,240,180]){
     await p.setViewportSize({width:320,height});await p.keyboard.insertText(".");
-    for(const selector of [".thumb .remove","#remove-failed","#post","#draft"])
-      assert.ok(await check(selector),selector+" at "+height);
+    for(const selector of [".thumb .remove","#remove-failed","#post","#draft","#preview-access"])
+      assert.ok(await touchTarget(p,selector),selector+" at "+height);
+    assert.ok(await p.locator("#draft").evaluate(el=>el.clientWidth>=4*parseFloat(getComputedStyle(el).fontSize)),
+      "Keep at least four em for the caption at "+height);
   }
   await p.locator("#remove-failed").tap();await p.waitForSelector("#failed-file",{state:"hidden"});
-  assert.ok(await check(apps?"#send .apps-add":"#attach"));
+  assert.ok(await touchTarget(p,apps?"#send .apps-add":"#attach"));
   assert.equal(await p.inputValue("#draft"),"Check photo....");assert.deepEqual(writes,[]);
+});
+
+for(const route of ["draft","quote","photo","preview"])
+test("Attachment keyboard · a quoted reply keeps the focused "+route+" reachable on resize",async t=>{
+  const {p,dm,writes}=await mount(t,{width:390,height:696});await dm();
+  await chooseMessageAction(p.locator('#messages [data-message="38"]'),"Quote in chat");
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  const photo=route==="photo"||route==="preview",caption=photo?"Check these photos.":"";
+  if(photo){await p.fill("#draft",caption);await choosePhoto(p,true);}
+  await p.setViewportSize({width:390,height:355});
+  const target={draft:"#draft",quote:"#quote button",photo:".thumb .remove",preview:"#preview-access"}[route];
+  if(route==="preview"){
+    await p.locator(target).tap();await p.waitForSelector("#preview-details");
+  }else await p.locator(target).focus();
+  await p.setViewportSize({width:320,height:180});
+  if(route==="preview")await p.keyboard.press("Escape");
+  await p.waitForSelector(target+":focus");assert.ok(await touchTarget(p,target));
+  assert.ok(await p.isVisible("#quote"));assert.equal(await p.inputValue("#draft"),caption);
+  assert.equal(await p.locator(".thumb img[src]").count(),Number(photo));assert.deepEqual(writes,[]);
+});
+
+for(const close of ["Escape","outside","panel","file picker"])
+test("Attachment keyboard · shrinking an open Apps chooser returns to a reachable launcher via "+close,async t=>{
+  const {p,dm,writes}=await mount(t,{width:320,height:240});await dm();
+  await p.fill("#draft","Keep this private.");await choosePhoto(p,true);
+  if(close==="Escape")await doubleComposerText(p);
+  const launch="#send .apps-add";
+  await p.locator(launch).tap();await p.waitForSelector(".apps-chooser[open]");
+  if(close==="panel"){
+    await p.locator(".apps-result").first().click();await p.waitForSelector(".apps-host .ap-form");
+  }
+  await p.setViewportSize({width:320,height:180});
+  if(close==="file picker"){
+    const file=p.waitForEvent("filechooser");
+    await p.locator(".apps-file").tap();await (await file).setFiles([]);
+  }else if(close==="outside")await p.touchscreen.tap(2,4);
+  else await p.keyboard.press("Escape");
+  await p.waitForSelector(launch+":focus");assert.ok(await touchTarget(p,launch));
+  await p.keyboard.press("Tab");await p.waitForSelector("#draft:focus");
+  assert.ok(await touchTarget(p,"#draft"));
+  assert.equal(await p.inputValue("#draft"),"Keep this private.");
+  assert.equal(await p.locator(".thumb img[src]").count(),1);assert.deepEqual(writes,[]);
 });
 
 for(const route of ["menu","launcher","draft","panel"])
@@ -278,6 +328,28 @@ test("Attachment keyboard · rotation into thread from "+route,async t=>{
   await p.waitForSelector(".discussion-list:focus");
   assert.equal(await p.inputValue("#discussion-draft"),"Thread text");
   assert.equal(await p.inputValue("#draft"),"Channel text");assert.deepEqual(writes,[]);
+});
+
+for(const doubled of [false,true])
+test("Apps chooser · the selected result stays usable after rotation"+(doubled?" at twice the text size":""),async t=>{
+  const {p,dm,state,app,writes,requests}=await mount(t,{width:385,height:571});await dm();
+  const items=Array.from({length:9},(_,i)=>({...app,id:"row"+i,name:"Build status "+i}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  await p.locator("#send .apps-add").tap();await p.locator(".apps-result").first().waitFor();
+  if(doubled)await p.locator(".apps-chooser,.apps-chooser *").evaluateAll(els=>{
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    els.forEach((el,i)=>{el.style.fontSize=2*sizes[i]+"px";el.style.fontFamily="monospace";});
+  });
+  await p.keyboard.press("Tab");await p.waitForSelector(".apps-chooser input:focus");await p.keyboard.press("ArrowDown");
+  await p.keyboard.press("Tab");await p.keyboard.press("Tab");
+  const selector='.apps-result[data-app="row2"]:focus';
+  await p.waitForSelector(selector);await p.setViewportSize({width:320,height:180});
+  assert.ok(await touchTarget(p,selector));
+  const row=p.locator(selector);
+  await p.waitForFunction(async s=>(await import("/ui.js")).elementPlacement(document.querySelector(s))?.full,selector);
+  const {x,y,width,height}=await row.boundingBox();
+  await p.touchscreen.tap(x+width/2,y+height/2);await p.waitForSelector(".apps-host .ap-form");
+  assert.equal(requests.find(d=>d.action==="tools").app,"row2");assert.deepEqual(writes,[]);
 });
 
 // Test real JSON on both sides of the browser boundary. Parsing either body

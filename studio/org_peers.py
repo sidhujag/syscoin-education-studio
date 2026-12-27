@@ -139,7 +139,8 @@ def draft_review(db, goal, item, author, seat, target, details, state):
 
 class Board:
     """Per-transaction scoped index. Tool bodies stay off all list/read paths."""
-    def __init__(self, scope, *, opportunities=None, references=False, reference=None, author=None, formats=None, task_order=False, defer_tasks=False):
+    def __init__(self, scope, *, opportunities=None, descendants=None, references=False, reference=None,
+                 author=None, formats=None, task_order=False, defer_tasks=False):
         self.scope = scope
         self._defer_tasks = defer_tasks
         # Owner headlines and Work labels need exact current receipt order.
@@ -155,7 +156,11 @@ class Board:
         # parents and all evidence, including negative or withdrawn checks.
         params = dict(goal=scope.goal)
         branch = ""
-        if opportunities is not None:
+        if opportunities is not None and descendants is not None:
+            # Owner headlines already resolved both generations in this snapshot.
+            params["entries"] = [*opportunities, *descendants]
+            branch = "AND e.id = ANY(%(entries)s::bigint[])"
+        elif opportunities is not None:
             params["roots"] = list(opportunities)
             branch = """AND e.id IN (
                 WITH roots(id) AS (SELECT unnest(%(roots)s::bigint[])), outputs(id) AS (

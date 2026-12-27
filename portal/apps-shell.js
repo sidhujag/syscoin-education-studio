@@ -1,4 +1,4 @@
-import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, ownedReader, displayMark, focusChatReader } from "./ui.js";
+import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, watchReaderScroll, ownedReader, displayMark, focusChatReader } from "./ui.js";
 import { appSource, createApps } from "./apps.js";
 
 // Loaded only for an authenticated session with Apps. The generic panel
@@ -141,7 +141,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   function dismiss(){
     if(!picker)return;
     const {plus}=picker;
-    clearTimeout(picker.timer);picker.stopReading?.();plus.setAttribute("aria-expanded","false");
+    clearTimeout(picker.timer);picker.stopReading?.();picker.motion?.close();plus.setAttribute("aria-expanded","false");
     picker=null;menu.close();menu.replaceChildren();
     recoverLauncher(plus);
   }
@@ -168,7 +168,14 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     browse.prepend(glyph());shared.prepend(glyph("shared"));
     menu.append(search,list,browse,shared);
     plus.setAttribute("aria-expanded","true");
+    // A tap in WebKit can leave focus on the surrounding dialog. Give
+    // the native chooser the same return target as keyboard activation.
+    plus.focus({preventScroll:true});
     menu.showModal();position();
+    view.motion=watchReaderScroll({events:menu,
+      focused:()=>list.contains(document.activeElement)?document.activeElement:null,
+      position:()=>menu.scrollTop+list.scrollTop,
+      limit:()=>menu.scrollHeight-menu.clientHeight+list.scrollHeight-list.clientHeight});
     let reading;
     view.pendingStatus=field=>reading?.status===field;
     const stopReading=view.stopReading=()=>{reading?.reader.close();reading=null;};
@@ -290,8 +297,21 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     // A parked catalog read already owns its focus and viewport lifetime.
     // Its reader, not this generic resize reveal, decides whether to scroll.
     if(menu.open&&field!==menu&&menu.contains(field)&&field.getClientRects().length&&!picker.pendingStatus?.(field)){
+      if(field.matches(".apps-found button")){
+        if(picker.motion?.focused())return;
+        const reveal=()=>{
+          if(field===document.activeElement&&picker&&!picker.motion?.focused()&&!elementPlacement(field)?.full)
+            field.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+        };
+        reveal();
+        requestAnimationFrame(reveal);
+        return;
+      }
       const r=field.getBoundingClientRect(),bounds=menu.getBoundingClientRect();
-      const top=bounds.top+menu.clientTop,bottom=top+menu.clientHeight;
+      // Keep the focus ring clear of the rounded edge, including when
+      // scaled rows land on fractional pixels.
+      const gap=Math.max(0,Math.min(5,Math.floor((menu.clientHeight-r.height)/2)));
+      const top=bounds.top+menu.clientTop+gap,bottom=top+menu.clientHeight-2*gap;
       if(r.top<top&&r.bottom<=bottom)menu.scrollTop+=Math.floor(r.top-top);
       else if(r.bottom>bottom&&r.top>=top)menu.scrollTop+=Math.ceil(r.bottom-bottom);
     }

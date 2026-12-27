@@ -27,12 +27,13 @@
 .apps-chooser{width:min(332px,100vw - 16px);margin:0;padding:8px;max-width:none;top:auto;right:auto;
  background:#16241f;box-shadow:0 12px 32px #0007;border:1px solid #3d564b;border-radius:14px;overflow:auto;overscroll-behavior:contain}
 .apps-chooser::backdrop{background:#06100c42;backdrop-filter:none}
-.apps-chooser button{width:100%;display:flex;align-items:center;gap:10px;text-align:left;min-height:44px;padding:8px 12px;
+.apps-chooser button{width:100%;display:flex;align-items:center;gap:10px;text-align:left;min-height:46px;padding:8px 12px;
  background:transparent;border-color:transparent;color:#dce8e2;font-weight:550}
 .apps-chooser button:hover:enabled{background:#233e32;border-color:#39584a}
 .apps-chooser :focus-visible{outline-offset:-2px}
 .apps-chooser input[type=search]{min-height:44px;margin-block:3px;background:#0e1915}
-.apps-chooser .apps-found{overflow:auto;max-height:min(232px,34dvh);scrollbar-width:thin;overscroll-behavior:contain}
+/* Leave room for a wrapped app name and provider as text grows. */
+.apps-chooser .apps-found{overflow:auto;max-height:min(232px,max(34dvh,4lh));scrollbar-width:thin;overscroll-behavior:contain}
 .apps-chooser .apps-found>small{display:block;padding:11px}
 .apps-chooser .apps-result{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 10px}
 .apps-chooser .apps-result .apps-letter{grid-row:span 2;display:grid;place-items:center;width:34px;height:34px;
@@ -46,6 +47,11 @@
  .apps-chooser{padding-block:4px}
  .apps-chooser .apps-result{padding-block:4px}
  .apps-chooser input[type=search]{margin-block:1px}
+}
+/* In a short viewport, use the chooser itself as the one scroll surface.
+   Nested scroll areas can each clip the same selected result. */
+@media(max-height:320px){
+ .apps-chooser .apps-found{max-height:none;overflow:visible}
 }
 .apps-host{padding:0;overflow:hidden;max-width:none;max-height:none;background:#101b17;border-color:#344b40}
 .apps-host :is(input,textarea,select){scroll-margin-block:7px}

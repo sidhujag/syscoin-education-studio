@@ -2026,7 +2026,7 @@ function drawAudience(list){
     const resume=document.activeElement===$("audience");
     audience=rememberAudience(next,recipients);pendingPost=null;$("audience").hidden=true;$("post").disabled=next.status?.restore_required===true;
     audienceReview.replaceWith("Members reviewed.");
-    if(resume)$("draft").focus();
+    if(resume)chat.focusComposer();
   };
 }
 function openDecision(source){

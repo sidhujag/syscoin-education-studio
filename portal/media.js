@@ -179,23 +179,41 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     }
     entries=entries.filter(f=>!files.includes(f));draw();
   }
+  // A rejection can outlive the layout it first appeared in. Use the
+  // concise explanation if the full one no longer fits beside Send. A
+  // later resize must never start scrolling a reader back to the draft.
+  let rejection;
+  function fitRejection(){
+    if(!rejection?.label.isConnected)return;
+    const {label,short}=rejection;
+    const where=elementPlacement(label);
+    if(!where)return;
+    const top=$("post").getBoundingClientRect().top;
+    if(where.rect.bottom-top>where.clip.bottom-where.clip.top){
+      label.textContent=" "+short;
+      rejection=null;
+    }
+  }
   function reject(reason,short=reason){
     // A direct paste, drop or selection failed before staging. Reveal just
     // this feedback now, without following later reads or stealing focus.
     const label=feedback(reason);
     label.className="file-rejection";
+    rejection=short===reason?null:{label,short};
+    fitRejection();
     const where=elementPlacement(label);
     if(!where||where.full&&elementPlacement($("post"))?.full)return;
     const {rect,clip}=where;
-    const post=$("post").getBoundingClientRect();
-    if(rect.bottom-post.top>clip.bottom-clip.top)label.textContent=" "+short;
-    const bottom=label.getBoundingClientRect().bottom,top=$("post").getBoundingClientRect().top;
-    if(bottom>clip.bottom)$("chat").scrollTop+=Math.ceil(bottom-clip.bottom);
+    const top=$("post").getBoundingClientRect().top;
+    if(rect.bottom>clip.bottom)$("chat").scrollTop+=Math.ceil(rect.bottom-clip.bottom);
     else if(top<clip.top)$("chat").scrollTop+=Math.floor(top-clip.top);
   }
   function add(list){
     if(locked()||!available())return;
     const files=Array.from(list);
+    // An empty chooser return is a cancellation. Preserve the prior
+    // rejection, the draft and the control that opened the chooser.
+    if(!files.length)return;
     if(files.some(f=>!f.size))return reject("Empty file.");
     if(files.some(f=>!formats.has(normalize(f.type))||f.type.startsWith("audio/")))
       return reject(mode==="channel"?"Choose a photo or video. Channels share visual previews only.":
@@ -203,7 +221,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     const tooMany=entries.length+files.length>4;
     if(tooMany||[...entries.map(f=>f.file),...files].reduce((n,f)=>n+f.size,0)>maxBytes)
       return reject("Use up to four attachments, 24 MiB total.",tooMany?"Max four files.":"24 MiB maximum.");
-    feedback();
+    rejection=null;feedback();
     for(const file of files){
       const f={id:crypto.randomUUID(),file,mime:normalize(file.type),url:URL.createObjectURL(file),next:0};
       entries.push(f);
@@ -273,7 +291,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     }
     return valid()&&available()&&revision===current&&files.every(kept);
   }
-  return {list:()=>entries.slice(),reset:()=>discard([...entries,...parked]),upload,lockRemoval,park,restore,discard,setMode,available};
+  return {list:()=>entries.slice(),reset:()=>discard([...entries,...parked]),upload,lockRemoval,park,restore,discard,setMode,available,fitRejection};
 }
 
 export function validMedia(file){

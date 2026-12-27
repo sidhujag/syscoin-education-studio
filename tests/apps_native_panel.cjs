@@ -1434,6 +1434,22 @@ for(const [width,height] of [[320,340],[1180,340]])for(const kind of ["first ret
  assert.deepEqual((await calls(p,"updates")).map(d=>d.after??0),[0,kind==="more"?2:0,...(mode==="failure then recovery"?[kind==="more"?2:0]:[])]);
  assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"changes"),[]);assert.deepEqual(await calls(p,"acknowledge"),[]);
 });
+// An outward wheel at the end can keep moving for several frames after
+// the results arrive, even if the first frame had perfect focus placement.
+async function settledUpdateVisible(current){
+ const bad=await current.evaluate(async target=>{
+   const pane=target.closest(".ap-scroll");
+   for(let i=0;i<16;i++){
+     await new Promise(requestAnimationFrame);
+     const r=target.getBoundingClientRect(),b=pane.getBoundingClientRect();
+     if(target!==document.activeElement||r.top<b.top||r.bottom>b.bottom)
+       return {frame:i,top:r.top,bottom:r.bottom,viewport:[b.top,b.bottom],focused:target===document.activeElement};
+   }
+   return null;
+ });
+ assert.equal(bad,null,JSON.stringify(bad));
+}
+
 for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["clipped","wheel","native return keys","boundary wheel"])test("Pass28 Updates keyboard reader motion "+mode+" at "+width,async t=>{
  const p=await mount(t,width,height);await p.evaluate(()=>{
    const card=(event,summary)=>({event,summary,name:"Planning",mode:"snapshot",author:"Finn",audience:"Studio"});
@@ -1479,6 +1495,7 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["clipped",
  if(mode==="boundary wheel"){
    assert.ok(after.hit&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify(after));
    assert.equal(motion.reveals.length,1);
+   await settledUpdateVisible(current);
  }else{
    assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));
    assert.deepEqual(motion.reveals,[]);assert.deepEqual(motion.writes,[]);
@@ -1533,6 +1550,7 @@ test("Pass28 Updates keyboard rotation "+mode+" at "+width+"x"+height+"→"+next
    assert.ok(await current.evaluate(el=>el===document.activeElement));
    if(["stationary","resize return","boundary after"].includes(mode)){
      assert.ok(after.hit&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify(after));
+     if(mode==="boundary after")await settledUpdateVisible(current);
    }else{
      assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));assert.deepEqual(reveals,[]);
    }

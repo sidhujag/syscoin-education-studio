@@ -52,7 +52,9 @@
     white-space:normal;overflow-wrap:anywhere;
   }
 }
-.ap-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scroll-padding-block:12px}
+/* A wheel gesture at the end of the loading list can carry past a newly
+   focused result when the next page increases the scroll range. */
+.ap-scroll{min-height:0;overflow:auto;overscroll-behavior:none;scrollbar-width:thin;scroll-padding-block:12px}
 .ap-tabs:not(:empty){padding:13px 13px 0;margin:auto;width:min(100%,580px)}
 .ap-bar:not(:empty){
   display:grid;gap:6px;align-content:start;width:min(100%,580px);margin-inline:auto;

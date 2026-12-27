@@ -141,7 +141,7 @@ function syncApps(){
         if(thread&&(!thread.startsWith("group:")||!audience||waitingRoster))return null;
         return {destination:{thread:thread||"owner:"+selected,root:0},revision:audience?.revision,
           label:(thread?"#":"")+$("person").textContent,
-          readOnly:$("send").hidden||!$("audience").hidden||!!audience?.status?.restore_required};
+          readOnly:$("send").hidden||!$("audience").hidden||channelRestricted(audience)};
       }
     });
     if(channelsOnly())participant?.bindApps();
@@ -206,7 +206,7 @@ const edits=messageEdits({api,refresh,sameAudience,confirmed:editedReply,size:me
     return {key:conversation(),group:thread?audience:null,version:state.version,
       destination:conversationLabel(thread?audience:null),
       writable:!document.hidden&&!busy&&!waitingRoster&&!tools.busy()&&!$("send").hidden&&$("audience").hidden&&
-        (!thread||!audience.status?.restore_required&&!checkingDelivery(audience)&&!!(audience.members.length||audience.people?.length))};
+        (!thread||!channelRestricted(audience)&&!checkingDelivery(audience)&&!!(audience.members.length||audience.people?.length))};
   }
 });
 // Warn before changing an unconfirmed photo message. A separate draft
@@ -1062,7 +1062,7 @@ function departmentControls(){
   aliases.add("Everyone");
   const menu=teamEnabled&&(narrowRoster.matches||groups.length>5||groups.some(name=>name?.length>15));
   if(teamEnabled)aliases.add("All departments");
-  const hint=teamEnabled&&narrowRoster.matches?"Find people":fullSearchHint;
+  const hint=teamEnabled&&narrowRoster.matches?"Search":fullSearchHint;
   if($("find").placeholder!==hint)$("find").placeholder=hint;
   const filters=$("filters");
   filters.hidden=teamEnabled&&groups.length===1;
@@ -1689,19 +1689,23 @@ const groupReceipts={restore:"Back in Channels.",archive:"Archived. Restore it a
 // Profile and thread share a single restore attempt. Only a latest-channel
 // read started after the POST settled can resolve it, even after a tab switch.
 function restoreChannel(group){
-  const attempt=channelRestores.get("group:"+group.id);
+  const room="group:"+group.id,attempt=channelRestores.get(room);
   const unconfirmed=attempt&&attempt.phase!=="ready";
-  if(!unconfirmed&&(!group.status?.archived||!group.status.checkpoint))return null;
+  // A thread can invalidate the channel's checkpoint, never authorize a
+  // replacement. Check the channel before offering a new Restore or retry.
+  const changed=!unconfirmed&&nativeChannels.get(room);
+  if(!unconfirmed&&!changed&&(!group.status?.archived||!group.status.checkpoint))return null;
   // A thread and its parent can be on different pages. openPage clears the
   // parent cursor before the server has confirmed the new page.
   const loading=$("messages").querySelector(".chat-loading");
   const failed=loading?!!loading.querySelector(".read-retry"):attempt?.phase==="offline";
   const checking=!!loading||attempt?.phase==="rechecking"||
     !!messageCursor&&(attempt?.phase==="posting"||attempt?.phase==="checking");
-  if(messageCursor||checking||failed)return {check:true,disabled:checking&&!failed,
-    message:failed?"Couldn’t load channel messages.":checking?"Checking channel…":"Channel archived.",
+  if(changed||messageCursor||checking||failed)return {check:true,disabled:checking&&!failed,
+    message:failed?"Couldn’t load channel messages.":checking?"Checking channel…":
+      changed?.uncertain?"Channel changed.":"Channel archived.",
     run:()=>{
-      if(loading||messageCursor&&!unconfirmed)return openPage(null);
+      if(changed||loading||messageCursor&&!unconfirmed)return openPage(null);
       // Check an outstanding restore in place. The reader may have
       // paged back while the request was underway.
       attempt.after=chatSequence;attempt.phase="rechecking";
@@ -1762,15 +1766,34 @@ function consistentStatus(room,status){
   if(!nativeChannels.has(room)&&status?.restore_required!==true)return true;
   return typeof status?.archived==="boolean"&&status.restore_required===status.archived;
 }
+function channelRestricted(group){
+  return group?.status?.restore_required===true||!!nativeChannels.get(thread);
+}
 // A thread can learn about an archive before the channel poll. Apply
 // its restriction immediately, without adopting the thread's recipients.
 function acceptThreadStatus(group,status){
-  if(thread!=="group:"+group.id||selected!==thread||!consistentStatus(thread,status))return false;
-  if(status?.restore_required!==true||group.status?.restore_required===true)return true;
+  if(thread!=="group:"+group.id||selected!==thread)return false;
+  const valid=consistentStatus(thread,status)&&
+    (group.status?.restore_required!==false||typeof status?.restore_required==="boolean");
+  if(group.status?.restore_required===true){
+    const uncertain=!valid||!status?.restore_required;
+    if(group.status.archived&&(uncertain||status.checkpoint!==group.status.checkpoint)){
+      nativeChannels.set(thread,{after:chatSequence,revision:group.revision,status:group.status,uncertain});
+      refreshRestore();
+    }
+    return valid;
+  }
+  if(!valid)return false;
+  if(status?.restore_required!==true)return true;
   nativeChannels.set(thread,{after:chatSequence,revision:group.revision,status});
   group.status=status;
-  if(!waitingRoster&&audience&&sameAudience(group,audience)&&$("audience").hidden)
-    drawAudience({thread,group});
+  // The channel header and Profile must agree with the thread even when
+  // a draft is awaiting member review. Leave that review and its focus alone.
+  if(!waitingRoster){
+    keepChannelActionVisible();
+    groupStatus(group,[]);
+  }
+  refreshRestore();
   setChannelPost(false);
   apps?.check();
   return true;
@@ -1874,6 +1897,9 @@ function focusChannelDetails(){
 }
 function groupStatus(group,paused){
   const box=$("group-status"),s=group.status;
+  // The owner is part of the audience, but never an additional recipient.
+  const total=1+group.members.length+(group.people?.length||0);
+  text("sector",total+(total===1?" member":" members"));
   box.hidden=!s;
   if(!s)return;
   const receipt=$("receipt").textContent;
@@ -2012,9 +2038,6 @@ function drawAudience(list){
   const changed=audience&&!sameAudience(audience,next);
   const review=checkingDelivery(next)||changed&&!!(chat.hasDraft()||pendingPost);
   const recipients=audienceLabels(next);
-  // The owner is part of the audience, but never an additional recipient.
-  const total=1+recipients.length;
-  text("sector",total+(total===1?" member":" members"));
   groupStatus(next,list.reply_holds||[]);
   $("manage-group").hidden=false;
   $("manage-group").onclick=()=>picker.open(next);
@@ -2022,7 +2045,7 @@ function drawAudience(list){
   if(returnChannel===list.thread&&owner()&&!busy){returnChannel=null;picker.open(next,"people");}
   $("send").hidden=!recipients.length&&!chat.hasDraft();
   $("audience").hidden=!review||!recipients.length;
-  setChannelPost(recipients.length&&!review&&next.status?.restore_required!==true);
+  setChannelPost(recipients.length&&!review&&!channelRestricted(next));
   if(!recipients.length){
     text("receipt","No active members. Add someone before sending.");
     if(!$("detail").dataset.side)tools.profile();
@@ -2068,7 +2091,8 @@ function drawAudience(list){
     }
     if(!confirm("Use this audience?\n"+recipients.join(", ")))return;
     const resume=document.activeElement===$("audience");
-    audience=rememberAudience(next,recipients);pendingPost=null;$("audience").hidden=true;$("post").disabled=next.status?.restore_required===true;
+    audience=rememberAudience(next,recipients);pendingPost=null;$("audience").hidden=true;
+    setChannelPost(!channelRestricted(next));
     audienceReview.replaceWith("Members reviewed.");
     if(resume)chat.focusComposer();
   };
@@ -2077,7 +2101,9 @@ function openDecision(source){
   return decisions.open(source,state.inbox,view==="activity"?briefing?.items:null);
 }
 function showWorkspace(user){
-  text("account",user.email+" · "+user.role);
+  // Let an address wrap at its separators without changing the copied text.
+  const address=String(user.email).split(/(?<=[@.])/);
+  $("account").replaceChildren(...address.flatMap((part,i)=>i?[node("wbr"),part]:[part])," · "+user.role);
   $("human-channels").hidden=user.role!=="viewer"||!user.channels;
   $("prefs").hidden=$("engineering-tab").hidden=!owner();
   $("profile").hidden=$("workspace").hidden=$("nav").hidden=false;
@@ -3441,7 +3467,7 @@ $("send").onsubmit=e=>{
   if(!selected||busy||!owner()||$("send").hidden||!thread&&!roster.has(selected))return;
   const member=selected,draft=chat.capture();
   if(!draft||e.submitter!==$("post"))return;
-  if(thread&&(waitingRoster||!audience||audience.status?.restore_required===true||checkingDelivery(audience)||!$("audience").hidden||(!audience.members.length&&!audience.people?.length)))return;
+  if(thread&&(waitingRoster||!audience||channelRestricted(audience)||checkingDelivery(audience)||!$("audience").hidden||(!audience.members.length&&!audience.people?.length)))return;
   keepNewDraft();
   const op=thread?"group-message":"message";
   const recipients=thread?[...audience.members]:[member];

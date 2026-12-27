@@ -51,7 +51,7 @@ Compare a team with three working members sharing two tasks. Count people from t
 
 On the phone, **2 ready tasks** should identify what the number counts. Test the full height of the shortcut between the decision and the first task. Try a single task, two digits and doubled text. Selecting the shortcut should focus the first ready task.
 
-At 568 × 300, show a question and a blocker assigned to someone whose name takes two lines. Before scrolling, check the entire name, the blocking reason and all 44 pixels down the center of the ready task shortcut. Repeat at 501 × 300 with separate report and update times. Keep the first-screen assertion in the signed owner test enabled.
+At 568 × 300, show a question and a blocker assigned to someone whose name takes two lines. Before scrolling, check the entire name, the blocking reason and all 44 pixels down the center of the ready task shortcut. Repeat at 500 and 501 × 300 with separate report and update times. At 480 × 300, check the same details with a short name. Enlarge the text and use Tab to reach the shortcut after the cards wrap. Keep the first-screen assertion in the signed owner test enabled.
 
 At 320, 501, 619, 620 and 760 pixels wide, triple the text size. The department and time should use a full line when space is tight. Check that neither the portrait nor Review covers the text.
 
@@ -93,6 +93,8 @@ Repeat with Apps enabled and disabled. Choose a photo using **+**, remove it wit
 
 Open **+** over a draft with a photo at 320 × 240. Shrink to 180 px tall and use Escape. Repeat by tapping outside the menu, cancelling the file chooser and opening and closing an app. The complete **+** button should have focus. Tab should take you to the unchanged caption. Repeat at double text size. With one healthy photo and one failed preview, check the caption width. Pick an emoji while the failed file is still present. The message and removal button should stay visible.
 
+In **Find & apps → Updates**, let **Show more** fail. Retry with the keyboard. While the request is pending, scroll down at the end of the list, then let the page arrive. The focused first result should remain in view after scrolling settles. Repeat through rotation, then deliberately scroll back up during the request. Your reading position should stay where you left it.
+
 In **Find an app**, focus the third result at 385 × 571. Scroll a few pixels while the row is still visible, then shrink to 320 × 180. Confirm the same result is visible before pressing Enter. Check that the panel names that app. Also scroll far enough to read another result and rotate in both directions. Keep that reading position. Tab should move to the next result. Enter or Space on an offscreen selection should first reveal it. Only a fresh press should open it.
 
 At 320 × 180 focus the fifth of 31 results. Scroll down to read a different set of results without moving keyboard focus. Hold a catalog refresh. Only the loading status should remain in the results. Press Enter, rotate, then let the catalog return. Check that the app being read stays visible and the selection still belongs to the fifth app. Repeat without rotating, with a reordered list, with no scrolling and with a second refresh. Verify the caption and photo, and check that the chosen app opens only once.
@@ -125,6 +127,8 @@ Pause a photo upload after pressing Send. Refuse a channel refresh with 404 or 4
 
 Lose the receipt for a message with two photos. An unchanged retry should find the original message. Try editing its caption instead, decline the confirmation and check that nothing left the browser. Confirm a new send and check for new attachment IDs. Repeat with a changed channel roster. Checking the earlier delivery should leave any revised draft intact. Check the new recipients before sending again. A new participant should see only the new delivery.
 
+At 320 px, open **People** and **Hierarchy** with Noto Sans. Check both ends of the search hint beside the department picker. Search for a member by name, then clear the search. Confirm you return to the original view.
+
 Switch between **Work** and **People** in both directions and orientations. Tap half a pixel inside all four edges and one pixel below the top at 820 × 360 with normal and doubled type. Verify the selected view after each real tap. A tap on the goal itself should still reach Settings. Check for 44 contiguous pixels of hit area at fractional positions, including when enlarged type wraps the tabs. Check the account, initials or portrait, owners and both timestamps for clipping and overlap. Keep first-view checks at normal size as well.
 
 On a 320 × 640 phone, check that the full first working owner still fits with a wide monospace font. Keep the ready shortcut tappable. At widths of 320, 501 and 568 pixels, double and then triple the text size without resizing. Check the department, clock and question in normal and high contrast modes. Return to normal text size in place.
@@ -146,6 +150,10 @@ Hold the Restore response after it commits. Let a background poll see the restor
 Repeat with over 40 earlier messages and a different draft in the channel and thread. Choose **Earlier messages** during Restore. Try sending in both composers before the acknowledgement and during the next read. Check that neither writes a message. Fail the latest read, then use **Check latest**. Keep the earlier page and both drafts. After the channel and thread confirm the restore, send one deliberate reply. Verify the saved message and its parent from a fresh database connection.
 
 Repeat with a successful channel read while holding the thread response. Press Enter in the thread before releasing it. Check that nothing is saved, even if an older thread read already showed the channel open. Try an unavailable or incomplete answer. Reload the thread, verify both drafts and send once. After an unsuccessful Restore, try a missing or conflicting posting restriction and different archived checkpoints on the two pages. Keep the channel locked until the reads agree. A deliberate retry of an uncertain Restore must reuse the original request.
+
+Open a thread in an archived channel. Between the two reads, have another session restore the channel, then archive it again. Repeat with the channel left open. In each case **Check latest** should read the channel before another Restore becomes available. Check both the thread and Profile, including a failed read and a previous lost receipt. Verify that neither draft is sent and the old Restore cannot submit. When the channel is still archived, restore it deliberately and send a single reply.
+
+While **Review members** is pending on a channel draft, let its thread report a new archive. The channel header, Profile and thread should agree. Reviewing the new recipients should leave the draft unsent and both Send buttons disabled until the channel reopens.
 
 Archive the channel again after a successful channel read but before the thread check. The new restriction must stop both Send and Reply, including a click or Enter before the next poll. Release any older channel read. Neither draft should leave the browser. Reopen the channel, verify both drafts and send just one deliberately. Check that the other draft remains.
 

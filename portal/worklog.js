@@ -1123,10 +1123,11 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
          next.group.revision!==group.revision)return unavailable(false);
       // A thread can see a Restore before the channel has confirmed it.
       // It can only lift the restriction on a read begun after confirmation.
-      if(read.restricted)keepRestricted(next);
-      else if((group.status?.restore_required===false&&typeof next.group.status?.restore_required!=="boolean")||
-              !acceptThreadStatus(group,next.group.status))
+      // A late read from before Restore cannot undo a newer open channel.
+      // While the channel is still archived, a different checkpoint matters.
+      if((!read.restricted||restricted(group))&&!acceptThreadStatus(group,next.group.status))
         return unavailable(false);
+      if(read.restricted)keepRestricted(next);
       draw(next,end);
     }catch(error){
       if(request!==read||!current())return;

@@ -39,6 +39,8 @@
 /* A touch near a fractional row edge can round into its neighbour. */
 .apps-chooser button+button{margin-top:3px}
 .apps-chooser input[type=search]{min-height:44px;margin-block:3px;background:#0e1915}
+/* Keep the query in place when loading and results move the footer. */
+.apps-chooser:has(input:focus){overflow-anchor:none}
 /* Leave room for a wrapped app name and provider as text grows. */
 .apps-chooser .apps-found{overflow:auto;max-height:min(232px,max(34dvh,4lh));scrollbar-width:thin;overscroll-behavior:contain}
 .apps-chooser .apps-found>small{display:block;padding:11px}

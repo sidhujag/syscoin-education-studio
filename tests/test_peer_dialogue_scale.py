@@ -24,17 +24,17 @@ class Scale(TestCase):
             self.read_plans = tuple(zip((q for q in work.statements if is_pure_read(q)),work.plans))
             return page,work.blocks
 
-    def retained(self, sender, peer, kind, thread):
+    def retained(self, sender, peer, kind, thread, count=4000):
         # Bulk insert ordinary retained events using the same indexed thread
         # mapping as live messages; avoid thousands of signed transport calls.
         with self.f.team.db() as db:
             base = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
-            db.execute("""WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4000)
+            db.execute("""WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<%s)
                 INSERT INTO org_events(id,member_id,peer_id,kind,title,body,created_at)
                 SELECT %s+i,%s,%s,%s,'Build notes','Packaging history '||i,%s FROM n""",
-                (base,sender,peer,kind,self.f.team.now))
+                (count,base,sender,peer,kind,self.f.team.now))
             db.execute("""INSERT INTO org_chat_log(event_id,thread,inferred)
-                SELECT id,%s,0 FROM org_events WHERE id>%s AND id<=%s""",(thread,base,base+4000))
+                SELECT id,%s,0 FROM org_events WHERE id>%s AND id<=%s""",(thread,base,base+count))
             advance_fixture_identity(db,"org_events")
             db.execute("ANALYZE org_events,org_chat_log")
 
@@ -155,6 +155,12 @@ class Scale(TestCase):
         hidden_room = f.create(f.cam)
         f.join(hidden_room,f.cam,f.dan,"hidden-invite")
         f.cam.chat.post(f.cam.chat.get(hidden_room),"Packaging in another closed audience.",operation="hidden")
+        # Compare retained history at two indexed sizes; adding the first
+        # tree level to an almost empty log is unrelated to head scanning.
+        self.retained(d,c,"handoff",quiet,count=1024)
+        self.retained(a,None,"group",ref,count=1024)
+        self.retained(b,a,"handoff",pair,count=1024)
+        self.retained("owner",a,"message","dm:"+a,count=1024)
         f.dan.post(c,"Packaging quiet team report.",operation="quiet-first")
         f.ada.chat.post(f.ada.chat.get(room),"Packaging visible group report.",operation="visible-first")
         pair_first = f.bob.post(a,"Packaging current pair report.",operation="pair-first")["result"]["event"]
@@ -253,9 +259,12 @@ class Scale(TestCase):
         full,_ = self.read()
         self.assertEqual([i["id"] for i in full["items"]],[*reversed(extra),visible,latest])
         self.assertEqual(full["before"],latest)
-        older,_ = self.read(before=full["before"])
+        older,older_work = self.read(before=full["before"])
         self.assertEqual([i["id"] for i in older["items"]],[quiet_id])
         self.assertEqual(older["before"],0)
+        # Nine thread heads need roughly three times the three-thread read,
+        # not every retained post in those threads on the final page.
+        self.assertLess(older_work,clean_work*4)
 
 
     def test_native_stay_cutoff_bounds_exact_room_and_short_thread_views(self):

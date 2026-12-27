@@ -18074,27 +18074,73 @@ async function focusedShelfControl(p){return p.evaluate(()=>{
   const a=document.activeElement,r=a.getBoundingClientRect();
   return {tag:a.tagName,cls:a.className,category:a.dataset.category||"",visible:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight};
 });}
-for(const [width,height] of [[320,300],[1180,280]])
-test("Shared Links · returning after pointer paging at "+width,async t=>{
-  const {p,reads,posts,kept}=await passiveLinkIndex(t,width,"pager",{height,long:true});
+for(const [width,height] of [[320,300],[1180,280]])for(const mode of ["focused","from a different control","one pixel clipped","after Retry","after moving focus"])
+test("Shared Links · returning after pointer paging at "+width+(mode==="focused"?"":" "+mode),async t=>{
+  const {p,tab,state,reads,posts,kept,item,page}=await passiveLinkIndex(t,width,"pager",{height,long:true});
   const count=()=>reads.filter(op=>op==="thread_files").length,initial=count();
-  const press=async selector=>{
-    const box=await p.locator(selector).boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;
-    if(width===320)await p.touchscreen.tap(x,y);else await p.mouse.click(x,y);
+  const press=async(selector,clipped=false)=>{
+    const point=await p.locator(selector).evaluate(el=>{
+      const pane=el.closest("#side-shared"),r=el.getBoundingClientRect(),x=r.x+r.width/2;
+      const bottom=pane.getBoundingClientRect().top+pane.clientTop+pane.clientHeight;
+      const y=(r.top+Math.min(r.bottom,bottom))/2;
+      return {x,y,overhang:r.bottom-bottom,hit:el.contains(document.elementFromPoint(x,y))};
+    });
+    assert.ok(point.hit,JSON.stringify(point));
+    assert.equal(point.overhang>0,clipped,JSON.stringify(point));
+    if(clipped&&mode==="one pixel clipped")assert.ok(point.overhang<=1,JSON.stringify(point));
+    if(width===320)await p.touchscreen.tap(point.x,point.y);else await p.mouse.click(point.x,point.y);
   };
   const visible=async selector=>{
     const r=await shelfGeometry(p,selector);
-    assert.ok(r.focused&&r.top>=r.paneTop&&r.bottom<=r.paneBottom,JSON.stringify(r));
+    const full=await p.locator(selector).evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full);
+    assert.ok(r.focused&&r.top>=r.paneTop&&r.bottom<=r.paneBottom&&full,JSON.stringify(r));
   };
-  await p.locator(".shelf-older").focus();
-  await visible(".shelf-older");await press(".shelf-older");
-  await p.locator('.shelf-entry[data-event="50"]').waitFor();await visible(".shelf-newer");
-  assert.equal(count(),initial+1);
-  await press(".shelf-newer");
+  const earlier=p.locator(".shelf-older"),partial=mode.startsWith("after");
+  if(mode==="focused"){
+    await earlier.focus();await visible(".shelf-older");
+  }else{
+    await earlier.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+    await tab.evaluate(el=>el.focus({preventScroll:true}));
+    assert.ok(await tab.evaluate(el=>el===document.activeElement));
+  }
+  const hold=()=>state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+  const finish=async result=>{
+    const request=state.held;state.held=null;request.response.resolve(result);
+    await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  };
+  if(partial)hold();
+  await press(".shelf-older");
+  if(partial){
+    await state.held.started.promise;
+    const close=p.locator("#side-close");
+    if(mode==="after Retry"){
+      await finish({status:503,error:"Waiting on the previous page."});await visible(".shelf-retry");
+      hold();await press(".shelf-retry");await state.held.started.promise;
+    }else await close.focus();
+    await finish(page("dm:eng",[item(49,"https://guide.example.invalid/review/batch-49")]));
+    assert.ok(await (mode==="after Retry"?tab:close).evaluate(el=>el===document.activeElement));
+  }else{
+    await p.locator('.shelf-entry[data-event="50"]').waitFor();await visible(".shelf-newer");
+    if(mode==="from a different control"){
+      await tab.evaluate(el=>el.focus({preventScroll:true}));
+      assert.ok(await tab.evaluate(el=>el===document.activeElement));
+    }
+    if(mode==="one pixel clipped"){
+      await p.locator(".shelf-newer").evaluate(el=>{
+        const pane=el.closest("#side-shared"),bottom=pane.getBoundingClientRect().top+pane.clientTop+pane.clientHeight;
+        pane.scrollTop-=Math.floor(bottom-el.getBoundingClientRect().bottom)+1;
+      });
+      await p.clock.runFor(250);
+    }
+  }
+  const before=initial+(mode==="after Retry"?2:1);
+  assert.equal(count(),before);
+  await press(".shelf-newer",partial||mode==="one pixel clipped");
   await p.locator('.shelf-entry[data-event="81"]').waitFor();await visible(".shelf-older");
-  assert.equal(count(),initial+2);assert.deepEqual(posts,[]);await kept();
-});
-for(const width of [320,1180])test("Shared Links · keyboard next page preserves a safe focus at "+width,async t=>{
+  await p.clock.runFor(500);await visible(".shelf-older");
+  assert.equal(count(),before+1);assert.deepEqual(posts,[]);
+  assert.deepEqual(reads.filter(op=>op==="media"||op==="briefing"),[]);await kept();
+});for(const width of [320,1180])test("Shared Links · keyboard next page preserves a safe focus at "+width,async t=>{
   const {p,tab,state,page,item,posts,kept}=await passiveLinkIndex(t,width,"pager");
   const earlier=p.locator(".shelf-older"),newer=p.locator(".shelf-newer");
   await earlier.waitFor();await earlier.focus();assert.ok(await earlier.evaluate(el=>el===document.activeElement));

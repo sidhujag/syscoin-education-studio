@@ -134,11 +134,11 @@ export function threadFiles({root,api,name,jump}){
   const pagerControl=control=>[older,newer,retry].includes(control);
   const paneLimit=()=>Math.max(0,root.scrollHeight-root.clientHeight);
   const panePosition=()=>({scroll:root.scrollTop,limit:paneLimit(),viewport:[innerWidth,innerHeight,root.clientWidth,root.clientHeight].join(":")});
-  function parkReaderFocus(control){
+  function parkReaderFocus(control,fromPointer=false){
     if(document.activeElement!==control||
        !pagerControl(control)&&category!=="links"&&!fileDetailControl(control))return;
     clearReaderFocus();
-    const parked={control,category,reveal:fullyVisible(control),...panePosition(),clampEnd:null,
+    const parked={control,category,reveal:fromPointer||fullyVisible(control),...panePosition(),clampEnd:null,
       moved:()=>{if(readerFocus===parked)clearReaderFocus();},
       resized:()=>{
         if(readerFocus!==parked)return;
@@ -229,14 +229,17 @@ export function threadFiles({root,api,name,jump}){
       tabs.querySelector('[data-category="'+parked.category+'"]');
     target.focus({preventScroll:true});
     if(document.activeElement!==target)return;
-    if(parked.reveal&&!fullyVisible(target)){
+    // The shelf records reader movement. The landing button must also
+    // fit the visible viewport and any ancestors that clip the shelf.
+    if(parked.reveal&&(!fullyVisible(target)||pagerControl(target)&&!elementPlacement(target)?.full)){
       target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-      const r=target.getBoundingClientRect(),b=root.getBoundingClientRect();
-      const top=Math.max(0,b.top+root.clientTop),bottom=Math.min(innerHeight,b.top+root.clientTop+root.clientHeight);
-      // Nearest can round a fitting target fractionally beyond the pane.
+      if(!pagerControl(control)||!pagerControl(target)||document.activeElement!==target)return;
+      // Nearest can round a fitting button past the pane or a clipping ancestor.
+      const placement=elementPlacement(target);
+      if(!placement)return;
+      const {rect:r,clip:{top,bottom}}=placement;
       const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
-      if(pagerControl(control)&&pagerControl(target)&&document.activeElement===target&&
-         r.height<=bottom-top&&delta&&Math.abs(delta)<=1)root.scrollTop+=delta;
+      if(r.height<=bottom-top&&delta&&Math.abs(delta)<=1)root.scrollTop+=delta;
     }else if(!parked.reveal&&!parked.readerMoved&&!parked.anchored&&root.scrollTop!==parked.scroll)root.scrollTop=parked.scroll;
   }
   function dispose(){
@@ -332,12 +335,14 @@ export function threadFiles({root,api,name,jump}){
       if(Math.abs(shift)>1)root.scrollBy({top:shift,behavior:"instant"});
     }
   }
-  async function load(path,keep=false){
+  async function load(path,keep=false,pointerTarget=null){
     if(!thread)return;
     const active=document.activeElement;
     const pager=pagerControl(active);
     const link=category==="links"&&!keep&&list.contains(active)&&active.matches(".shelf-link,.shelf-entry .shelf-jump");
-    const parked=pager||link?parkReaderFocus(active):null;
+    // A tap can land on just part of a button. Keyboard focus can remain
+    // on a button the reader has deliberately scrolled out of view.
+    const parked=pager||link?parkReaderFocus(active,active===pointerTarget):null;
     if(!keep){
       dispose();scope=new AbortController();
       pages=path;next=0;older.hidden=newer.hidden=true;
@@ -386,8 +391,9 @@ export function threadFiles({root,api,name,jump}){
   function turnPage(event,path){
     // WebKit doesn't focus buttons on click. Give explicit page actions
     // the same focus handoff for touch, mouse and keyboard.
-    if(event?.isTrusted)event.currentTarget.focus({preventScroll:true});
-    return load(path);
+    const trigger=event?.isTrusted?event.currentTarget:null;
+    trigger?.focus({preventScroll:true});
+    return load(path,false,event?.detail>0?trigger:null);
   }
   newer.onclick=event=>turnPage(event,pages.slice(0,-1));
   older.onclick=event=>turnPage(event,[...pages,next]);

@@ -58,10 +58,10 @@ def oversight_after(db):
     return 0
 
 
-def _index_threads(db):
-    # Seek distinct keys in org_chat_history, not every older post or owner
-    # DM. These are only candidates; the message checks below still decide
-    # eligibility. A larger index keeps the ordinary event-order scan.
+def _index_threads(db, *, complete=False):
+    # Seek distinct keys, not every retained post. Older overview pages need
+    # the latest eligible head of each thread before applying their cursor.
+    # First pages and keyword searches still use the short probe/fallback.
     keys = [r[0] for r in db.execute("""WITH RECURSIVE threads(thread) AS (
         SELECT min(thread) FROM org_chat_log
         WHERE (thread>'group:' AND thread<'group;') OR (thread>'pair:' AND thread<'pair;')
@@ -69,8 +69,9 @@ def _index_threads(db):
         SELECT (SELECT min(l.thread) FROM org_chat_log l WHERE l.thread>t.thread
             AND ((l.thread>'group:' AND l.thread<'group;') OR (l.thread>'pair:' AND l.thread<'pair;')))
         FROM threads t WHERE t.thread IS NOT NULL
-    ) SELECT thread FROM threads WHERE thread IS NOT NULL LIMIT %s""",(PAGE+1,))]
-    return keys if len(keys)<=PAGE else None
+    ) SELECT thread FROM threads WHERE thread IS NOT NULL""" +
+        ("" if complete else " LIMIT %s"),() if complete else (PAGE+1,))]
+    return keys if complete or len(keys)<=PAGE else None
 
 
 def _messages(db, now, thread, before, query):
@@ -154,7 +155,7 @@ def _messages(db, now, thread, before, query):
         SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at
         FROM org_events e WHERE e.id=l.event_id AND e.work_id IS NULL
         AND e.created_at BETWEEN 1 AND %(now)s AND length(e.body) BETWEEN 1 AND 1400"""+restrictions+" OFFSET 0) e ON TRUE"
-    keys = None if thread else _index_threads(db)
+    keys = None if thread else _index_threads(db,complete=bool(before and not query))
 
     def selected_rows(ref, values, *, head=False):
         # A selected thread is one exact interval of the existing

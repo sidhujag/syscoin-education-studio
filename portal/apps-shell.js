@@ -312,7 +312,9 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       // A deliberately re-focused loading status also retires, but does
       // not inherit the old result's focus ownership or reading offset.
       if(focused&&document.activeElement===document.body&&current(scope))search.focus({preventScroll:true});
-      stopReading();alignFooter();
+      stopReading();
+      if(focused&&document.activeElement===search)position();
+      else alignFooter();
     }
     async function find(){
       const query=search.value.trim(),turn=++serial;
@@ -352,7 +354,11 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       }
     }
     let serial=0;
-    search.oninput=()=>{++serial;clearTimeout(view.timer);stopReading();list.replaceChildren();view.timer=setTimeout(find,120);};
+    search.oninput=()=>{
+      ++serial;clearTimeout(view.timer);stopReading();list.replaceChildren();
+      position();
+      view.timer=setTimeout(find,120);
+    };
     search.onkeydown=e=>{
       if(e.key!=="ArrowDown"||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
       const first=list.querySelector("button");

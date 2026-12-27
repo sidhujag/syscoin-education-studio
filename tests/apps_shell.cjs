@@ -541,6 +541,63 @@ for(const height of [180,240])test("Apps chooser · open a participant catalog a
   assert.deepEqual(writes,[]);
 });
 
+for(const role of ["owner","participant"])for(const retry of [true,false])
+test("Apps chooser · Search while results change for "+role+(retry?" after a failed refresh":""),async t=>{
+  const {p,dm,app,state,requests,channel,writes}=await mount(t,{role,width:320,height:180});
+  const owner=role==="owner";if(owner)await dm();
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),menu=p.locator(".apps-chooser");
+  const search=menu.getByRole("searchbox"),rows=menu.locator(".apps-result");
+  await draft.fill("Keep this for review.");
+  if(owner)await choosePhoto(p,true);
+  const image=owner&&await p.getAttribute("#attachments img","src");
+  const items=Array.from({length:24},(_,i)=>({...app,id:"note"+i,name:"Notes "+(i+1)}));
+  state.hook=d=>d.action==="catalog"?{items:items.filter(a=>a.name.startsWith(d.query||"")),pins:[],next:null}:null;
+  await p.locator((owner?"#send":".ph-main")+" .apps-add").tap();await rows.last().waitFor();
+  const samples=[];
+  const check=async value=>{
+    const point=await search.evaluate(async el=>{
+      const {elementPlacement}=await import("/ui.js");
+      const r=el.getBoundingClientRect(),hit=el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      return {full:elementPlacement(el)?.full,hit,active:el===document.activeElement,value:el.value};
+    });
+    assert.equal(point.value,value);assert.ok(point.active);samples.push(point);
+  };
+  if(retry){
+    await search.press("ArrowDown");for(let i=0;i<4;i++)await p.keyboard.press("Tab");
+    const row=rows.nth(4);assert.ok(await row.evaluate(e=>e===document.activeElement));
+    const b=await row.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,470);
+    await p.waitForFunction(()=>document.querySelector(".apps-chooser").scrollTop>400);
+    const gate=Promise.withResolvers();t.after(()=>gate.resolve());
+    let failOnce=true;
+    await p.route("**/api/studio?op=apps",async route=>{
+      if(!failOnce||route.request().postDataJSON().action!=="catalog")return route.fallback();
+      failOnce=false;
+      await gate.promise;await route.fulfill({status:503,json:{error:"Unavailable."}});
+    });
+    channel.app_revision++;await p.clock.fastForward(6500);
+    await menu.locator(".apps-found>small:focus").waitFor();
+    gate.resolve();await menu.getByRole("button",{name:/Try again/}).waitFor();await check("");
+  }else{
+    await search.focus();
+  }
+  const start=requests.length;
+  for(const [text,query] of [["Notes","Notes"],[" 1","Notes 1"]]){
+    await p.keyboard.type(text);await check(query);await p.clock.fastForward(160);
+    await menu.locator('[data-app="note10"]').waitFor();
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    await check(query);
+  }
+  assert.ok(samples.every(p=>p.full&&p.hit),JSON.stringify(samples));
+  assert.deepEqual(requests.slice(start).filter(d=>d.action==="catalog").map(d=>d.query),["Notes","Notes 1"]);
+  await p.keyboard.press("ArrowDown");
+  await menu.locator('[data-app="note0"]:focus').waitFor();
+  await p.keyboard.press("Enter");await p.locator(".ap-form").waitFor();
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),["note0"]);
+  assert.equal(await draft.inputValue(),"Keep this for review.");
+  if(owner)assert.equal(await p.getAttribute("#attachments img","src"),image);
+  assert.deepEqual(writes,[]);
+});
+
 test("Apps chooser · ArrowDown from search leaves the first result in view",async t=>{
   const {p,dm,state,app,writes,requests}=await mount(t,{width:390,height:650});await dm();
   const items=Array.from({length:12},(_,i)=>({...app,id:"entry"+i,name:"Report "+i,provider:"Team"}));

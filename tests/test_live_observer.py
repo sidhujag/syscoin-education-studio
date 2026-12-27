@@ -76,6 +76,9 @@ class EndedObserver(IsolatedAsyncioTestCase):
         relay=agent_live_sdk._Relay(self.grant,None,None,set(),"s1",worker=object())
         await relay.terminal(terminal(7))
         await relay.finish_observer()
+        self.assert_finished(serials,closed=closed)
+
+    def assert_finished(self,serials,*,closed):
         # Assert outside the optional read, whose failures are deliberately suppressed.
         self.assertEqual([p["serial"] for p in self.requests],serials)
         self.assertEqual(len({p["nonce"] for p in self.requests}),len(serials))
@@ -95,6 +98,38 @@ class EndedObserver(IsolatedAsyncioTestCase):
 
     async def test_ordinary(self):
         await self.finish(lambda reply:None,[10],closed=True)
+
+    async def cancel_ended_check(self,*,withdraw):
+        entered,release=Event(),Event()
+        def hold(reply):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("Signed response not released")
+        self.interleave=hold
+        relay=agent_live_sdk._Relay(self.grant,None,None,set(),"s1",worker=object())
+        await relay.terminal(terminal(7))
+        task=asyncio.create_task(relay.finish_observer())
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait,3))
+            task.cancel()  # Hangup followed by a second stream shutdown.
+            await asyncio.sleep(0)
+            task.cancel()
+            if withdraw:
+                self.agent.pause()
+                self.agent.resume()
+            await asyncio.wait([task],timeout=.1)
+            self.assertFalse(task.done())
+        finally:
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(task,3)
+        self.assert_finished([10],closed=not withdraw)
+
+    async def test_cancellation_joins_the_signed_ended_check(self):
+        await self.cancel_ended_check(withdraw=False)
+
+    async def test_cancelled_ended_check_still_honors_withdrawal(self):
+        await self.cancel_ended_check(withdraw=True)
 
     async def test_simultaneous_status_read(self):
         entered,release=Event(),Event()
@@ -160,3 +195,137 @@ class EndedObserver(IsolatedAsyncioTestCase):
         def corrupt(reply):
             reply["signature"]="0"*128
         await self.finish(corrupt,[10],closed=False)
+
+    async def test_expired_unsettled_call_cannot_acquire_another_serial(self):
+        cfg=self.grant._cfg
+        expires=self.grant._record["expires"]
+        actor=self.grant._agent
+        with patch.object(agent_live.time,"time",return_value=expires):
+            with self.assertRaises(ValueError):
+                wire._request(actor,"poll",{},"",cfg.origin)
+        now=expires+agent_live._GRACE+1
+        record=dict(self.grant._record,ticket="n"*32,nonce="b"*64,expires=now+300)
+        with patch.object(agent_live.time,"time",return_value=now):
+            with patch.object(agent_hiring,"_parent"):
+                second=agent_live.reserve(SimpleNamespace(slot=lambda name:self.agent.path),cfg,record,
+                                          binding=(cfg.parent,client_stream.snapshot(self.agent)))
+            second.dispatch()
+            second.settle({"session_id":"s2"},final=False)
+            with self.assertRaises(ValueError):
+                wire._request(actor,"poll",{},"",cfg.origin)
+            self.assertTrue(second.live_tool("studio_status","two",'{"refresh_servers":false}')["enabled"])
+            self.assertTrue(wire.voice(self.agent,self.send)["enabled"])
+        with self.agent.store() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT state FROM agent_live_calls ORDER BY rowid")],
+                             ["open","open"])
+            self.assertEqual(wire._link(db)["serial"],12)
+        self.assertEqual([p["serial"] for p in self.requests],[11,12])
+        self.assertEqual(self.requests[0]["data"]["ticket"],second.ticket)
+
+    async def test_catalog_cannot_supersede_the_next_call_after_hangup(self):
+        await self.catalog_hangup()
+
+    async def test_private_redial_while_a_stopped_catalog_is_still_signing(self):
+        await self.catalog_hangup("Studio call")
+
+    async def test_meet_redial_while_a_stopped_catalog_is_still_signing(self):
+        await self.catalog_hangup("Meet")
+
+    async def catalog_hangup(self,redial=None):
+        self.agent.continuation(dict(route=self.grant._cfg.live_route,effort="low",steps=9,
+                                     budget_micros=100000,studio_actions=["apps"]))
+        entered,release=Event(),Event()
+        notified=asyncio.Event()
+        allocations,notices,sent=[],[],[]
+        finished=Event()
+        request=wire._request
+        def hold(agent,action,data,*args,**kwargs):
+            if action=="apps":
+                entered.set()  # Admitted by the relay, before allocating a serial.
+                if not release.wait(5):
+                    raise TimeoutError("Catalog read not released")
+            try:
+                packet=request(agent,action,data,*args,**kwargs)
+                if action in ("apps","poll") or "tool" in data:
+                    allocations.append((action,packet["serial"]))
+                return packet
+            finally:
+                if action=="apps":
+                    finished.set()
+        self.enterContext(patch.object(wire,"_request",hold))
+        def exchange(packet):
+            self.requests.append(packet)
+            wire._verify(self.grant._record["public_key"],b"request",packet)
+            if packet["action"]=="poll":
+                result=dict(messages=[])
+            elif "tool" in packet["data"]:
+                self.assertEqual(packet["data"]["ticket"],second.ticket)
+                # The new tool has allocated its serial and awaits a reply.
+                release.set()
+                if not finished.wait(5):
+                    raise TimeoutError("Catalog allocation did not finish")
+                result=dict(result="Current status")
+            else:
+                self.assertEqual(packet["action"],"voice")
+                self.assertEqual(packet["data"],dict(ticket=self.grant.ticket,observer=True))
+                result=dict(state="ended" if notified.is_set() else "open",authorized=True)
+            return wire._signed(self.workspace,b"reply",dict(request=digest(packet),id=1,state="placed",
+                                                           member="coordinator",result=result))
+        exchange.studio_origin=self.grant._cfg.origin
+        self.enterContext(patch.object(wire,"https",return_value=exchange))
+        native=self.grant.native_reader()
+        self.assertIsNotNone(native)
+        class Socket:
+            async def __aiter__(inner):
+                yield SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",
+                    item=dict(type="function_call",name="studio_native",call_id="read",arguments='{"choice":"catalog"}')))
+                self.assertTrue(await asyncio.to_thread(entered.wait,2))
+                yield SimpleNamespace(type="session.usage.updated",usage=SimpleNamespace(seconds=3))
+                yield terminal(7)
+            async def send(inner,event):
+                sent.append(event)
+        async def notify(event):
+            notices.append(event)
+            if event["type"]=="session.closed":
+                notified.set()
+        relay=agent_live_sdk._Relay(self.grant,Socket(),notify,{"studio_native"},"s1",worker=object(),native=native)
+        async def owner():
+            try:
+                await relay.outgoing()
+            finally:
+                await relay.finish_observer()
+        task=asyncio.create_task(owner())
+        try:
+            await asyncio.wait_for(notified.wait(),3)
+            self.assertEqual(notices,[dict(type="session.usage.updated",usage=dict(seconds=3)),
+                                      dict(type="session.closed",reason="remote_hangup",usage=dict(seconds=7))])
+            self.assertTrue(native.stopped.is_set())
+            with self.agent.store() as db:
+                self.assertEqual(tuple(db.execute("SELECT state,seconds,final FROM agent_live_calls").fetchone()),("ended",7,1))
+            await asyncio.wait([task],timeout=.15)
+            self.assertFalse(task.done())
+            if redial:
+                cfg=self.grant._cfg
+                record=dict(self.grant._record,channel=redial,ticket="n"*32,nonce="b"*64)
+                binding=(cfg.parent,client_stream.snapshot(self.agent)) if redial=="Studio call" else None
+                with patch.object(agent_hiring,"_parent"):
+                    second=agent_live.reserve(SimpleNamespace(slot=lambda name:self.agent.path),cfg,record,binding=binding)
+                second.dispatch()
+                second.settle({"session_id":"s2"},final=False)
+                second.begin_observer("s2")
+                reply=await asyncio.to_thread(second.live_tool,"studio_status","two",'{"refresh_servers":false}')
+                self.assertEqual(reply,dict(result="Current status"))
+        finally:
+            release.set()
+            await asyncio.wait_for(task,3)
+        allocated=[("voice",11)] if redial else []
+        self.assertEqual(allocations,allocated)
+        with self.agent.store() as db:
+            self.assertEqual(wire._link(db)["serial"],10+len(allocated))
+        reply=await asyncio.to_thread(wire.call,self.agent,"poll",{},exchange)
+        self.assertEqual(reply["result"],dict(messages=[]))
+        serial=10+len(allocated)
+        self.assertEqual(allocations,[*allocated,("poll",serial+1)])
+        self.assertEqual([(r["action"],r["serial"]) for r in self.requests],
+                         [("voice",10),*allocated,("voice",serial),("poll",serial+1)])
+        self.assertEqual(sent,[])

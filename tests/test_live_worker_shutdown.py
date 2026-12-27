@@ -316,6 +316,39 @@ class Shutdown(IsolatedAsyncioTestCase):
         self.assertEqual(self.writes,[{"type":"session.close"}])
         self.assertEqual(self.ends,[("s1",True)])
 
+    async def test_hangup_publishes_usage_before_joining_the_open_watchdog(self):
+        self.final_ready.clear()
+        loop=asyncio.get_running_loop()
+        release=threading.Event()
+        notified=asyncio.Event()
+        checks,receipts,notices=[],[],[]
+        def observer(*,ended=False):
+            if not ended:
+                loop.call_soon_threadsafe(self.final_ready.set)
+                if not release.wait(5):
+                    raise TimeoutError("Open watchdog not released")
+            checks.append(ended)
+            return True
+        async def notify(event):
+            notices.append(event["type"])
+            if event["type"]=="session.closed":
+                notified.set()
+        self.grant.observer_current=observer
+        self.grant.settle=lambda usage,final:receipts.append((usage,final))
+        task=asyncio.create_task(self.run_relay(notify,asyncio.Queue().get))
+        try:
+            await asyncio.wait_for(notified.wait(),3)
+            self.assertEqual(receipts,[({"seconds":3},False),({"seconds":8},True)])
+            self.assertEqual(notices,["session.usage.updated","session.closed"])
+            await asyncio.wait([task],timeout=.1)
+            self.assertFalse(task.done())
+            self.assertEqual(checks,[])
+        finally:
+            release.set()
+            await asyncio.wait_for(task,3)
+        self.assertEqual(checks,[False,True])
+        self.assertEqual(self.ends,[("s1",True)])
+
     async def test_open_grant_watcher_hands_off_to_ended_grant_before_commit(self):
         for allowed in (True,False):
             with self.subTest(allowed=allowed):

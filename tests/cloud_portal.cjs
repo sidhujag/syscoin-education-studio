@@ -24218,6 +24218,36 @@ for(const width of [320,390,1180])test("Work intent · active counts and first d
   assert.deepEqual(await measure(),before);
 });
 
+test("Work shell · an enlarged Inbox stays in its row while loading and opening a thread",async t=>{
+ const {p,open,handlers,state,posts}=await channelFixture(t,800);
+ await p.setViewportSize({width:320,height:620});
+ const team=Promise.withResolvers(),snapshot=handlers.snapshot;
+ handlers.snapshot=()=>team.promise;
+ const name="Everett Manchester Williams Eversley Jones Taylor";
+ state.group.people=[{id:"human-"+"1".repeat(32),name}];
+ await open("/#activity");await p.waitForSelector("#activity[aria-busy=true]");
+ const inbox=p.locator("#open-inbox"),measure=()=>inbox.evaluate(el=>{
+  const rect=el.getBoundingClientRect(),row=el.parentElement.getBoundingClientRect();
+  return {width:rect.width,row:row.width,overflow:document.documentElement.scrollWidth-document.documentElement.clientWidth};
+ });
+ assert.equal(await inbox.isVisible(),false);
+ assert.equal((await measure()).width,7*await p.evaluate(()=>parseFloat(getComputedStyle(document.documentElement).fontSize)));
+ await p.evaluate(()=>document.documentElement.style.fontSize="60px");
+ const pending=await measure();team.resolve({...snapshot(),inbox:{unread:0,latest:[]}});
+ await inbox.waitFor();
+ assert.deepEqual(await measure(),pending);
+ assert.equal(pending.width,pending.row);assert.equal(pending.overflow,0);
+ // Horizontal overflow can shift the page under a fixed thread dialog,
+ // leaving a valid name outside the calculated picker bounds.
+ await p.mouse.move(200,350);await p.mouse.wheel(480,450);await p.waitForFunction(()=>scrollY>0);
+ await enterHistory(p);await p.click("#conversations button");await p.click("#messages .thread-summary");
+ await p.waitForSelector('.discussion-list [data-message="12"]');
+ const input=p.locator("#discussion-draft"),background=await p.evaluate(()=>[scrollX,scrollY]);
+ await input.fill("@Eve");await p.locator("#discussion-mentions").waitFor();
+ await input.press("Enter");assert.equal(await input.inputValue(),"@"+name+" ");
+ assert.deepEqual(await p.evaluate(()=>[scrollX,scrollY]),background);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,390,1180])for(const cold of [false,true])
   test("Work shell · slow "+(cold?"direct visit":"navigation")+" at "+width,async t=>{
     const {p,open,user,handlers,reads,posts}=await portal(t,{width}),base=handlers.snapshot;
@@ -31224,6 +31254,87 @@ for(const width of [320,1180])test("Photo pending reader · activation from earl
  assert.equal(reads,2);assert.ok(posts.every(r=>r.op==="media"));
 });
 
+for(const [width,shared] of [[1180,false],[320,true]])test("Photo pending reader · keyboard keeps a clipped photo in "+(shared?"Shared":"messages"),async t=>{
+ const {p,page,handlers,data,preview,photo,posts,draft}=await privatePhotoFixture(t,width,641,true);
+ await draft.fill("Saved caption");await draft.evaluate(el=>el.setSelectionRange(2,9,"backward"));
+ if(shared){
+  const image=page.items.at(-1);
+  handlers.thread_files=thread=>({thread,category:"media",before:0,items:Array.from({length:18},(_,i)=>
+   ({...image,id:image.id-i,media:[{...image.media[0],id:"photo-"+i}]}))});
+  await p.click("#open-shared");await p.waitForSelector("#side-shared .preview img[src]");
+ }
+ const selector=shared?"#side-shared":"#messages",reader=p.locator(selector);
+ const launch=shared?reader.locator(".preview").first():preview;
+ let reads=0;
+ handlers.media=body=>body.part===-1?{data:data.preview}:++reads===1?{status:503,error:"Unavailable"}:{data:data.original};
+ await launch.focus();await launch.evaluate(el=>el.scrollIntoView({block:"center"}));
+ // Leave only the edge of the focused photo in view while reading.
+ const delta=await launch.evaluate(async(el,shared)=>{
+  const {rect,clip}=(await import("/ui.js")).elementPlacement(el);
+  return shared?rect.bottom-clip.top-32:rect.top-clip.bottom+32;
+ },shared);
+ if(shared)await reader.evaluate((el,dy)=>el.scrollTop+=dy,delta);
+ else {await reader.hover();await p.mouse.wheel(0,delta);}
+ await p.waitForFunction(selector=>{
+  const port=document.querySelector(selector),el=port.querySelector(".preview"),r=el.getBoundingClientRect();
+  const top=port.getBoundingClientRect().top+port.clientTop;
+  const exposed=Math.min(r.bottom,top+port.clientHeight)-Math.max(r.top,top);
+  return el===document.activeElement&&Math.abs(exposed-32)<2;
+ },selector);
+ const position=()=>reader.evaluate(el=>el.scrollTop),at=await position();
+ await p.keyboard.press("Enter");await launch.getByText("Try again",{exact:true}).waitFor();
+ assert.equal(await position(),at);assert.ok(await launch.evaluate(el=>el===document.activeElement));
+ for(const key of ["Space","Enter"]){
+  await p.keyboard.press(key);await photo.waitFor();
+  await p.keyboard.press("Escape");await photo.waitFor({state:"hidden"});
+  assert.equal(await position(),at);assert.ok(await launch.evaluate(el=>el===document.activeElement));
+ }
+ // A direct choice of that exposed edge should still reveal the photo.
+ const [x,y]=await launch.evaluate(async el=>{
+  const {rect:r,clip:c}=(await import("/ui.js")).elementPlacement(el);
+  return [r.x+r.width/2,(Math.max(r.top,c.top)+Math.min(r.bottom,c.bottom))/2];
+ });
+ if(shared)await p.touchscreen.tap(x,y);else await p.mouse.click(x,y);
+ await photo.waitFor();await p.keyboard.press("Escape");await photo.waitFor({state:"hidden"});
+ assert.ok(await launch.evaluate(async el=>el===document.activeElement&&(await import("/ui.js")).elementPlacement(el).full));
+ assert.equal(reads,2);assert.ok(posts.every(r=>r.op==="media"));
+ assert.deepEqual(await draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),["Saved caption",2,9,"backward"]);
+});
+
+test("Photo pending reader · a fresh keyboard choice centers Retry in a short Shared pane",async t=>{
+ const {p,page,handlers,data,photo,posts}=await privatePhotoFixture(t,320,641);
+ handlers.thread_files=thread=>({thread,category:"media",items:page.items,before:0});
+ handlers.media=body=>body.part===-1?{data:data.preview}:{status:503,error:"Unavailable"};
+ await p.click("#open-shared");const launch=p.locator("#side-shared .preview");
+ await launch.locator("img[src]").waitFor();await p.setViewportSize({width:320,height:180});
+ await launch.focus();
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+ await p.keyboard.press("Enter");await launch.getByText("Try again",{exact:true}).waitFor();
+ assert.ok(await launch.evaluate(async el=>{
+  const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+  return el===document.activeElement&&(await import("/ui.js")).elementPlacement(el.querySelector("span")).full&&
+   [-21.5,0,21.5].every(d=>el.contains(document.elementFromPoint(x,y+d)));
+ }));
+ // A scroll inside the tall photo can leave the entire pane filled.
+ // Retrying and opening again from cache must preserve that choice.
+ const reader=p.locator("#side-shared");
+ const at=await launch.evaluate(async el=>{
+  const {rect,clip}=(await import("/ui.js")).elementPlacement(el);
+  const port=el.closest("#side-shared"),start=port.scrollTop;
+  port.scrollTop+=(rect.height-(clip.bottom-clip.top))/4;
+  if(port.scrollTop<=start)throw Error("Expected a taller photo than the Shared pane");
+  return port.scrollTop;
+ });
+ handlers.media=body=>({data:body.part===-1?data.preview:data.original});
+ for(const key of ["Space","Enter"]){
+  await p.keyboard.press(key);await photo.waitFor();
+  await p.keyboard.press("Escape");await photo.waitFor({state:"hidden"});
+  assert.equal(await reader.evaluate(el=>el.scrollTop),at);
+  assert.ok(await launch.evaluate(el=>el===document.activeElement));
+ }
+ assert.equal(posts.filter(r=>r.op==="media"&&r.body.part===0).length,2);
+});
+
 for(const width of [320,1180])test("Photo pending reader · boundary key after unrelated scroll at "+width,async t=>{
  const {p,preview,photo,handlers,data,posts}=await privatePhotoFixture(t,width,340,true);
  const started=Promise.withResolvers(),hold=Promise.withResolvers();t.after(()=>hold.resolve({data:data.original}));
@@ -36062,6 +36173,49 @@ test("Compact mention · blocked Enter keeps the instruction with the draft "+su
  assert.equal(await input.inputValue(),"@Rover Example Person ");assert.deepEqual(posts,[]);
 });
 
+for(const [height,scale,dir,spaced] of [[147,2,"rtl"],[177,3,"ltr"],[147,3,"ltr",true],[240,4,"ltr"]])
+test("Compact mention · enlarged page type leaves room to edit at "+height+" and "+scale+"×",async t=>{
+ const width=320,{p,user,enter,state,posts}=await channelFixture(t,width);
+ user.channel_previews=true;
+ state.group.people=[1,2].map(i=>({id:"human-"+String(i).repeat(32),name:"Rover Example Person"}));
+ await p.setViewportSize({width,height:600});await enter();
+ const input=p.locator("#draft"),menu=p.locator("#mentions");
+ await p.locator("#attach").waitFor();
+ await p.evaluate(({dir,scale,spaced})=>{
+  document.documentElement.dir=dir;
+  document.documentElement.style.fontSize=15*scale+"px";
+  const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));
+  sheet.insertRule("#detail *{font-family:monospace!important}",sheet.cssRules.length);
+  if(spaced)sheet.insertRule("#detail *{letter-spacing:.12em;word-spacing:.16em}",sheet.cssRules.length);
+ },{dir,scale,spaced});
+ await input.fill("@Rover");await menu.waitFor();
+ await pauseAfterSetup(p);
+ // Let a keyboard retire the choice. Changing height again must keep
+ // the draft, the instruction and all three controls usable together.
+ await p.setViewportSize({width,height:100});await p.clock.runFor(160);await menu.waitFor({state:"hidden"});
+ const initial=await input.evaluate(e=>e.clientWidth);
+ await input.press("Enter");
+ for(const h of [100,height,480]){
+  await p.setViewportSize({width,height:h});
+  if(h===480)await p.locator("#receipt").evaluate((status,scale)=>{
+   status.style.fontSize=parseFloat(getComputedStyle(status).fontSize)*scale+"px";
+  },scale);
+  await input.evaluate(e=>new Promise(done=>{
+   const observer=new ResizeObserver(()=>{observer.disconnect();done();});observer.observe(e);
+  }));
+  await p.clock.runFor(160);
+  const size=await input.evaluate(e=>[e.clientWidth,e.scrollWidth,e.scrollHeight,e.clientHeight]);
+  assert.equal(size[0],size[1]);assert.equal(size[2],size[3]);
+  if(h===height)assert.equal(size[0],initial);
+  await chatTargets(p,["#send","#attach","#draft","#emoji","#post",h===100?".mention-inline":".mention-warning"]);
+  if(h!==100)assert.ok(await p.locator(".mention-warning").evaluate(e=>
+   getComputedStyle(e).fontSize===getComputedStyle(e.parentElement).fontSize));
+  assert.equal(await input.inputValue(),"@Rover");
+ }
+ await input.press("Escape");await p.keyboard.type("s");
+ assert.equal(await input.inputValue(),"@Rovers");assert.deepEqual(posts,[]);
+});
+
 test("Mention placement rejects a sub-line interior but retains readable compact controls",async t=>{
  const {p,enter,state,posts,reads}=await channelFixture(t,320);
  state.group.people=Array.from({length:8},(_,i)=>({id:"human-"+String(i+1).repeat(32),name:"Example E\u0301cole Person "+(i+1)}));
@@ -38238,8 +38392,11 @@ test("Channel threads · show one back arrow on a phone from "+source,async t=>{
     const phone=width<=840,short=height===180;
     await p.waitForSelector((short?".chat-head":".side-head")+" #side-close:focus");
     // A desktop and portrait thread share the same button parent.
-    // Let the rail and header finish their resize before sampling its edge.
-    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    // Wait for a native layout pass. Fixture animation frames can run
+    // before the phone breakpoint has reached the rail.
+    await p.locator("#detail").evaluate(el=>new Promise(done=>{
+      const observer=new ResizeObserver(()=>{observer.disconnect();done();});observer.observe(el);
+    }));
     await composerTarget(p,"#side-close");
     assert.equal(await back.locator(".thread-back").isVisible(),phone);
     assert.equal(await back.locator("path:first-child").isVisible(),!phone);
@@ -38260,6 +38417,40 @@ test("Channel threads · show one back arrow on a phone from "+source,async t=>{
   await back.tap();await p.waitForSelector("#messages .thread-summary:focus");
   if(source!=="Work")assert.ok(await p.isVisible("#rail-toggle .chats-back"));
   assert.deepEqual(posts,[]);
+});
+
+for(const task of [false,true])
+test("Short channel thread · enlarged Thread and Reply stay reachable from "+(task?"a task":"Chats"),async t=>{
+  const desk=task?await linkedTaskThread(t,320,180,true):await channelFixture(t,320),{p,posts}=desk;
+  if(!task){
+    desk.user.conversations=true;
+    await p.setViewportSize({width:320,height:180});await desk.enter();
+    await p.locator("#messages .thread-summary").press("Enter");
+  }
+  const draft=p.locator("#discussion-draft");
+  await draft.fill("Keep the draft");
+  // Enlarge the labels independently of the header. The linked exit
+  // also needs room when Task and the surrounding text grow together.
+  await p.locator(task?"#detail,#detail *":"#profile-toggle,#thread-context").evaluateAll(nodes=>{
+    const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    nodes.forEach((el,i)=>{el.style.fontSize=3*sizes[i]+"px";el.style.fontFamily="monospace";});
+  });
+  for(const [width,height] of task?[[320,180],[320,240],[390,180],[1180,180]]:[[320,180]]){
+    await p.setViewportSize({width,height});
+    await draft.focus();await p.keyboard.press("Tab");await p.waitForSelector("#discussion-send:focus");
+    for(const id of ["discussion-send","side-close","profile-toggle","rail-toggle","chat-tools","close"])
+      await composerTarget(p,"#"+id);
+    await chatTargets(p,["#person","#thread-context"]);
+    assert.ok(await p.locator("#thread-context").evaluate(el=>{
+      const text=new Range();text.selectNodeContents(el);
+      const r=text.getBoundingClientRect(),box=el.parentElement.getBoundingClientRect();
+      return text.getClientRects().length===1&&r.left>=box.left-1&&r.right<=box.right+1;
+    }));
+  }
+  await p.locator("#chat-tools").press("Enter");await p.keyboard.press("Tab");
+  await p.waitForSelector("#chat-actions button:focus");await p.keyboard.press("Escape");
+  await p.waitForSelector("#chat-tools:focus");
+  assert.equal(await draft.inputValue(),"Keep the draft");assert.deepEqual(posts,[]);
 });
 
 for(const action of ["Enter","Escape","tap"])

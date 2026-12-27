@@ -668,11 +668,14 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #post{font-size:0}
 .send-arrow::before{content:"";height:17px;width:17px;background:currentColor;clip-path:polygon(50% 1%,95% 46%,85% 56%,57% 28%,57% 97%,43% 97%,43% 28%,15% 56%,5% 46%)}
 #receipt{font-size:12px;margin:0 10px}
-.mention-warning{display:block;color:#eccb85;line-height:1.2;font-size:min(1em,max(1rem,var(--warning-room,1.2em)/1.2))}
+/* Use the local status type. Budget two lines at 1.2 and another
+   0.2em to keep the edge of the focused composer in view. */
+.mention-warning{display:block;color:#eccb85;line-height:1.2;font-size:min(1em,max(15px,var(--warning-room,2.6em)/2.6))}
 .mention-inline{display:none}
-/* Below two touch rows plus a line, put the cue next to the draft. */
-@container chat (height < calc(88px + 2rem)){
- .mention-inline{display:block;flex:none;align-self:center;color:#eccb85;font-size:1rem}
+/* Match the chat's 15px type and two 44px controls. The page's root
+   font can grow independently of the draft and its touch targets. */
+@container chat (height < calc(88px + 2 * 15px)){
+ .mention-inline{display:block;flex:none;align-self:center;color:#eccb85;font-size:clamp(15px,1em,min(5cqi,36px));line-height:1.2}
  .mention-warning{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
 }
 /* On a short keyboard viewport, keep the exits and the name in one row
@@ -680,7 +683,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 @container chat (height < 6em){
  #detail #chat:has(.mention-warning){gap:1px}
  #detail[open].channel-chat:has(.mention-warning) .chat-head{
-  & #profile-toggle{display:flex;gap:4px;line-height:1;margin-block-end:0}
+  & #profile-toggle{display:flex;flex-wrap:nowrap;gap:4px;line-height:1;margin-block-end:0}
   & #thread-context{white-space:nowrap;flex:none;line-height:inherit}
   & #person::before{display:none}
   & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;min-block-size:0;overflow:hidden}
@@ -1524,12 +1527,12 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[open] .chat-head #close{grid-column:-2}
  /* Give the return destination room to wrap as a phrase at large text sizes. */
  #detail[open] .chat-head:has(#rail-toggle:not([hidden])){grid-template-columns:repeat(4,minmax(44px,1fr)) auto minmax(0,3fr)}
- #detail[open] #rail-toggle:not([hidden])~#chat-actions #expand-chat{grid-column:5}
- #detail[open] .chat-head #rail-toggle:not([hidden])~#close{
+ #detail[open] .chat-head:has(#rail-toggle:not([hidden])) #chat-actions #expand-chat{grid-column:5}
+ #detail[open] .chat-head:has(#rail-toggle:not([hidden])) #close{
   display:flex;align-items:center;justify-content:center;width:auto;height:auto;max-width:100%;min-height:44px;
   line-height:1.15;padding:2px;color:var(--mint);overflow-wrap:anywhere}
- #detail[open] #rail-toggle:not([hidden])~#close span{display:block}
- #detail[open] #rail-toggle:not([hidden])~#close svg{display:none}
+ #detail[open] .chat-head:has(#rail-toggle:not([hidden])) #close span{display:block}
+ #detail[open] .chat-head:has(#rail-toggle:not([hidden])) #close svg{display:none}
  #chat-member-key{grid-column:1/-1;justify-self:stretch}
 }
 /* A conversation opened from a task returns to its reader. */
@@ -1566,13 +1569,13 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail.channel-chat[open][data-side=profile]:not([data-team-task]) .chat-head:has(#rail-toggle[hidden]){
   display:grid;grid-template-columns:minmax(0,1fr) repeat(3,44px);padding-block:0}
  #detail.channel-chat[data-side=profile]:not([data-team-task]) .chat-head #rail-toggle[hidden]~.identity{grid-row:1/3}
- #detail.channel-chat[data-side=profile]:not([data-team-task]) .chat-head #rail-toggle[hidden]~#close{grid-column:-2;grid-row:2}
+ #detail.channel-chat[data-side=profile]:not([data-team-task]) .chat-head:has(#rail-toggle[hidden]) #close{grid-column:-2;grid-row:2}
  #chat-member-key{grid-column:1/-1}
  #detail[open]:not(.rail-only,.board-only,[data-team-task]) .chat-head:has(#rail-toggle:not([hidden])){
   display:grid;grid-template-columns:44px minmax(0,1fr) repeat(var(--chat-tool-columns,3),44px);padding-block:0}
  #detail:not([data-team-task]) .chat-head #rail-toggle:not([hidden]),
  #detail:not([data-team-task]) .chat-head #rail-toggle:not([hidden])~.identity{grid-row:1/3}
- #detail:not([data-team-task]) .chat-head #rail-toggle:not([hidden])~#close{grid-column:-2;grid-row:2}
+ #detail:not([data-team-task]) .chat-head:has(#rail-toggle:not([hidden])) #close{grid-column:-2;grid-row:2}
 }
 @container chat (max-width:370px) and (max-height:280px){
  #detail[open]:not(.channel-chat,.rail-only,.board-only,[data-team-task]) .chat-head:has(#rail-toggle:not([hidden])){display:flex}
@@ -1847,7 +1850,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 /* With the keyboard up, keep the conversation and return path together.
    The usual tools open on demand without moving the draft. */
 #thread-context,#side-close .thread-back{display:none}
-#chat-actions{display:contents}
+.chat-options,#chat-actions{display:contents}
 #detail .chat-head #chat-tools{display:none}
 /* A second header would crowd out the reader beside a reply and its status. */
 #detail[data-side=discussion]{--thread-open:1}
@@ -1858,6 +1861,19 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
       [data-side=profile] .chat-head,[data-team-task] .chat-head,.chat-head:has(#side-close)):has(#open-work:not([hidden])){
   display:flex;align-items:center;gap:0;padding:0;position:relative;z-index:6;
   &:has(#side-close){gap:2px;padding-inline:2px}
+  /* Keep the task exit and tools together. They can stack if the
+     enlarged Task label would squeeze out Thread. */
+  @container heading (width < 21em) or (max-width:400px){
+   [data-team-task] &:has(#side-close){
+    & .identity{min-width:min-content;grid-template-columns:minmax(min-content,1fr)}
+    & #profile-toggle{width:100%}
+    & #person{width:0}
+    & .chat-options{display:flex;flex-wrap:wrap;justify-content:end;gap:2px}
+    & #close{padding-inline:2px 0;max-width:100%}
+    & #close b{gap:2px;letter-spacing:-.03em;pointer-events:none}
+    & #close b::before{flex:none;width:5px;height:5px}
+   }
+  }
   & .identity{min-width:0;display:grid;gap:0;flex:1;margin:0 0 0 8px}
   & #rail-toggle:not([hidden])~.identity{margin:0}
   & .identity h2{max-width:100%;min-width:0}
@@ -1895,17 +1911,24 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   & .chat-head #side-close{order:-2;min-width:44px;min-height:44px}
   & .chat-head #side-close path:first-child,& #rail-toggle .chats-back{display:none}
   & .chat-head #side-close .thread-back,& #rail-toggle g{display:block}
-  & #thread-context{display:block;grid-column:1/-1;font-size:12px;line-height:1.45;color:var(--mint)}
+  & #thread-context{display:block;flex:none;white-space:nowrap;font-size:12px;line-height:1.45;color:var(--mint)}
   & .chat-head #sector{display:none}
-  & .chat-head .identity{order:-1}
-  @container heading (width < 21em){
+  & .chat-head .identity{order:-1;grid-template-columns:minmax(0,1fr)}
+  & .chat-head .identity h2{display:block}
+  /* An enlarged rail must scroll on its own. Otherwise focusing Reply
+     can scroll the whole dialog and clip the shared header. */
+  &.with-rail #chat-rail{overflow:auto}
+  &.with-rail .rail-scroll{min-height:min(100%,2lh)}
+  /* Let the whole word move below the name when the buttons leave too
+     little room. Keep the chevron on the same line as its name. */
+  & .chat-head #profile-toggle{display:flex;flex-wrap:wrap;align-content:center;min-height:44px;row-gap:0;line-height:1.15}
+  & #person{flex:1 1 min(4em,100% - 18px);max-width:max-content}
+  @container heading (width < 21em) or (max-width:400px){
    & #person::before{display:none}
   }
-  & .chat-head #profile-toggle{display:grid;grid-template-rows:auto auto;align-content:center;
-   grid-template-columns:minmax(0,max-content) auto;min-height:44px;row-gap:0;line-height:1.15}
-  @container heading (width >= 21em){
-   & .chat-head #profile-toggle{grid-template-columns:minmax(0,max-content) auto auto;grid-template-rows:auto}
-   & #thread-context{grid-column:3}
+  /* Prefer two lines in a narrow chat if the keyboard leaves room. */
+  @container chat (width < 21em) and (height >= 4em){
+   & #thread-context{flex-basis:100%}
   }
   & #chat-side .side-head:not(:has(#side-close)){padding:0;gap:0;border:0}
   & #side-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
@@ -2032,7 +2055,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #chat-rail :is(.rail-link,#rail-shortcuts button,#rail-expand,#rail-contacts,#rail-pages button,#rail-retry,#rail-home,#rail-search,.rail-label button){min-height:44px}
 }
 
-#work-tools #open-inbox{min-width:7rem}
+#work-tools #open-inbox{min-width:min(7rem,100%)}
 #work-tools #open-inbox[hidden]{display:inline-flex!important;visibility:hidden}
 
 /* Owner Team projections share the same identity, activity and assignment.

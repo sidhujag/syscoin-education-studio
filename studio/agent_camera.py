@@ -164,6 +164,7 @@ class Peer:
 
     async def prepare(self, offer):
         from aiortc import RTCSessionDescription
+        from aiortc.rtp import is_rtcp
         if not any(client_live._offer(offer, screen, camera=self.camera) for screen in (False, True)):
             raise ValueError("Invalid private media offer.")
         self.video_expected=any(line.startswith("m=video ") for line in offer.splitlines())
@@ -201,6 +202,16 @@ class Peer:
         remote=self._remote(offer)
         await self.pc.setRemoteDescription(RTCSessionDescription(type="offer",sdp=remote))
         self._senders=[self.pc.addTrack(track) for track in self._outputs]
+        # aiortc 1.18 can finish an encode after sender.stop() unregisters
+        # it. Check every packet, including retransmissions, at the last
+        # handoff on each of this peer's DTLS transports. Keep RTCP alive.
+        for transport in {sender.transport for sender in self._senders}:
+            async def send(data, deliver=transport._send_rtp):
+                if not is_rtcp(data) and (self.stopped.is_set() or
+                        any(track.blocked.is_set() for track in self._outputs)):
+                    return
+                await deliver(data)
+            transport._send_rtp=send
         self._guard()
         await self.pc.setLocalDescription(await self.pc.createAnswer())
         return self._answer()
@@ -223,6 +234,7 @@ class Peer:
         """End only this peer's media. The control channel can still settle."""
         if self._stopping is not None:
             return
+        self.block_output()
         for track in self._outputs:
             track.stop()
         # A sender may already be encoding or awaiting a transport write.

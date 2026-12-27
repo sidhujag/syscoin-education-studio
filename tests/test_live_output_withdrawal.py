@@ -5,7 +5,7 @@ from base64 import b64encode
 from importlib.util import find_spec
 from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase, skipUnless
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from studio import agent_camera, agent_live_sdk, client_live
 
@@ -23,6 +23,104 @@ class Peer(agent_camera.Peer):
 
 @skipUnless(find_spec("aiortc") and find_spec("av"), "Install the optional media dependencies")
 class Output(IsolatedAsyncioTestCase):
+    async def _playing_peer(self, *, hold=False):
+        from aiortc import RTCRtpSender
+        from aiortc.rtp import RtpPacket, is_rtcp
+        from aiortc.rtcrtpparameters import RTCRtpCodecParameters, RTCRtpSendParameters
+
+        class Sink:
+            state = "connected"
+            _max_rtp_length = 1200
+
+            def __init__(self):
+                self.packets = []
+                self.control = []
+                self.entered = asyncio.Event()
+                self.cancelled = False
+
+            def _register_rtp_sender(self, sender, parameters):
+                self.sender = sender
+
+            def _unregister_rtp_sender(self, sender):
+                self.sender = None
+
+            async def _send_rtp(self, data):
+                if is_rtcp(data):
+                    self.control.append(data)
+                    return
+                self.packets.append(RtpPacket.parse(data))
+                self.entered.set()
+                if hold and len(self.packets) == 1:
+                    try:
+                        await asyncio.Future()
+                    except asyncio.CancelledError:
+                        self.cancelled = True
+                        raise
+
+        sink = Sink()
+        peer = Peer(camera=False)
+        peer.pc = NS(on=lambda event:lambda fn:fn, setRemoteDescription=AsyncMock(),
+                     addTrack=lambda track:RTCRtpSender(track, sink), createAnswer=AsyncMock(),
+                     setLocalDescription=AsyncMock())
+        with patch.object(peer, "_remote", side_effect=lambda offer:offer), \
+                patch.object(peer, "_guard"), patch.object(peer, "_answer"):
+            await peer.prepare("v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv\r\n")
+        peer.connected.set()
+        sender, = peer._senders
+        codec = RTCRtpCodecParameters(mimeType="audio/opus", clockRate=48000, channels=2, payloadType=111)
+        await sender.send(RTCRtpSendParameters(codecs=[codec]))
+        self.assertIs(sink.sender, sender)
+
+        async def close():
+            peer.stop_output()
+            await asyncio.wait_for(peer._stopping, 2)
+        self.addAsyncCleanup(close)
+        return peer, sender, sink
+
+    async def test_withdrawal_after_encoding_stops_packet_and_retry_only_for_that_peer(self):
+        async with asyncio.timeout(3):
+            other, _, live = await self._playing_peer()
+            peer, sender, sink = await self._playing_peer()
+            encoded = sender._next_encoded_frame
+            withdrawn = asyncio.Event()
+
+            async def withdraw(*args):
+                frame = await encoded(*args)
+                if frame and sink.packets:
+                    # A failed check off the loop blocks before shutdown is scheduled.
+                    await asyncio.to_thread(peer.block_output)
+                    withdrawn.set()
+                return frame
+
+            with patch.object(sender, "_next_encoded_frame", withdraw):
+                await peer.output_pcm(PCM * 6)
+                await withdrawn.wait()
+                self.assertEqual(len(sink.packets), 1)
+                await sender._retransmit(sink.packets[0].sequence_number)
+                await other.output_pcm(PCM * 3)
+                await live.entered.wait()
+            peer.stop_output()
+            await peer._stopping
+            self.assertEqual(len(sink.packets), 1)
+            self.assertTrue(sink.packets[0].payload)
+            self.assertTrue(sink.control)
+            self.assertTrue(peer.sound.frames.empty())
+            self.assertTrue(live.packets[0].payload)
+
+    async def test_stop_cancels_a_transport_write_already_in_progress(self):
+        async with asyncio.timeout(3):
+            peer, sender, sink = await self._playing_peer(hold=True)
+            await peer.output_pcm(PCM * 6)
+            await sink.entered.wait()
+            self.assertFalse(peer.sound.frames.empty())
+            peer.stop_output()
+            await sender._retransmit(sink.packets[0].sequence_number)
+            await peer._stopping
+            self.assertTrue(sink.cancelled)
+            self.assertEqual(len(sink.packets), 1)
+            self.assertIsNone(sink.sender)
+            self.assertTrue(peer.sound.frames.empty())
+
     async def test_stopping_a_full_track_discards_the_waiter_without_advancing_the_clock(self):
         peer = Peer(camera=False)
         peer.connected.set()

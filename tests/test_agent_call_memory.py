@@ -205,15 +205,22 @@ class CallMemory(IsolatedAsyncioTestCase):
                          start_ms=400,end_ms=900,delta="The private answer remains a draft.")
         terminal=SimpleNamespace(type="session.closed",session=SimpleNamespace(id="actual-private-session"),
                                  reason="close_requested",usage=SimpleNamespace(seconds=3))
+        draft_received=asyncio.Event()
         class Stream:
             async def __aiter__(self):
-                for event in (first,first,draft,terminal):
+                for event in (first,first,draft):
                     yield event
+                # Keep the call open through the last observation. A queued
+                # terminal can interrupt delivery during an authority check.
+                await asyncio.wait_for(draft_received.wait(),3)
+                yield terminal
             async def send(self,packet):
                 return None
         delivered=[]
         async def send(data):
             delivered.append(data)
+            if data["type"]==client_live.OUTPUT_DRAFT:
+                draft_received.set()
         receive=asyncio.Queue()
         relay=agent_live_sdk._Relay(grant,Stream(),send,set(),"actual-private-session")
         with patch.object(agent_live.Grant,"observer_current",return_value=True):
@@ -566,11 +573,16 @@ class CallMemory(IsolatedAsyncioTestCase):
                                 content="Ephemeral floor invitation")
                 sent=[]
                 ready=asyncio.Event()
+                draft_received=asyncio.Event()
                 class Stream:
                     async def __aiter__(self):
                         await ready.wait()
-                        for event in (speech,speech,draft,terminal):
+                        for event in (speech,speech,draft):
                             yield event
+                        # Keep the call open through the last observation. A queued
+                        # terminal can interrupt delivery during an authority check.
+                        await asyncio.wait_for(draft_received.wait(),3)
+                        yield terminal
                     async def send(self,packet):
                         sent.append(packet)
                         if len(sent)==5:
@@ -578,6 +590,8 @@ class CallMemory(IsolatedAsyncioTestCase):
                 delivered=[]
                 async def send(data):
                     delivered.append(data)
+                    if data["type"]==client_live.OUTPUT_DRAFT:
+                        draft_received.set()
                 incoming=asyncio.Queue()
                 for event in (keyed,keyed,unkeyed,unkeyed,invitation):
                     incoming.put_nowait(event)

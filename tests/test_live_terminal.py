@@ -23,6 +23,77 @@ except ImportError:
 
 
 class BufferedTerminal(IsolatedAsyncioTestCase):
+    async def test_pending_tool_cannot_hide_a_remote_end_behind_media(self):
+        # The ordinary burst fits the relay. The larger one exceeds its
+        # budget. Neither may stall receipt handling or replay queued work.
+        for size in (960,48000):
+            with self.subTest(bytes_per_chunk=size):
+                await self.media_backlog(size)
+
+    async def media_backlog(self,size):
+        from base64 import b64encode
+        started,release=Event(),Event()
+        acknowledged=asyncio.Event()
+        calls=[]; receipts=[]; notices=[]; sent=[]; readers=set()
+        def tool(name,call,arguments):
+            calls.append(call)
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError("Receipt blocked by the first action")
+            return {"result":"ok"}
+        def request(call):
+            item=dict(type="function_call",name="studio_status",call_id=call,arguments="{}")
+            return dict(type="response.event",event_id=call,event=dict(type="response.output_item.done",item=item))
+        async def remote(ws):
+            await ws.send(json.dumps(request("first")))
+            if not await asyncio.to_thread(started.wait,3):
+                return
+            await ws.send(json.dumps(dict(type="session.usage.updated",event_id="u",usage={"seconds":3})))
+            await ws.send(json.dumps(request("next")))
+            audio=b64encode(bytes(size)).decode()
+            for i in range(64):
+                await ws.send(json.dumps(dict(type="session.output_audio.delta",event_id=f"a{i}",delta=audio)))
+            await ws.send(json.dumps(dict(type="session.closed",event_id="end",session={"id":"s1"},
+                                          reason="remote_hangup",usage={"seconds":7})))
+            await acknowledged.wait()
+
+        class Connection(AsyncLiveConnection):
+            async def recv_bytes(self):
+                readers.add(asyncio.current_task())
+                return await super().recv_bytes()
+            async def send(self,event):
+                sent.append(event)
+                await super().send(event)
+        async def notify(event):
+            notices.append(event["type"])
+            if event["type"]=="session.closed":
+                acknowledged.set()
+        grant=SimpleNamespace(context="private",api_key="offline",current=lambda:True,live_tool=tool,
+                              settle=lambda data,final:receipts.append((data,final)))
+        async with serve(remote,"127.0.0.1",0) as server:
+            port=server.sockets[0].getsockname()[1]
+            async with connect(f"ws://127.0.0.1:{port}",proxy=None) as ws:
+                relay=_Relay(grant,_PCM(Connection(ws,max_retries=0)),notify,{"studio_status"},"s1",worker=object())
+                running=asyncio.create_task(relay.outgoing())
+                try:
+                    await asyncio.wait_for(acknowledged.wait(),3)
+                    self.assertFalse(running.done())
+                    self.assertEqual(receipts,[({"seconds":3},False),({"seconds":7},True)])
+                finally:
+                    release.set()
+                    acknowledged.set()
+                    await asyncio.wait_for(asyncio.gather(running,return_exceptions=True),3)
+                if size==960:
+                    running.result()
+                    self.assertEqual(sent,[])
+                else:
+                    with self.assertRaises(BufferError):
+                        running.result()
+                    self.assertEqual(sent,[{"type":"session.close"}])
+        self.assertEqual(len(readers),1)
+        self.assertEqual(calls,["first"])
+        self.assertEqual(notices,["session.usage.updated","session.closed"])
+
     async def exchange(self, terminal, error=None):
         # Keep the reader in the first local write until the remote has closed
         # and the local close write has failed. Only the original reader may

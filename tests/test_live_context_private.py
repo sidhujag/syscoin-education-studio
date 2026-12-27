@@ -698,22 +698,38 @@ class WorkerLocalTool(IsolatedAsyncioTestCase):
                 self.assertEqual(notifications,[dict(type="session.closed",reason=reason,usage=dict(seconds=7))] if reason else [])
                 self.assertEqual(observers,[("s1",reason=="remote_hangup")])
 
+    @staticmethod
+    def _tool_socket(name,call,arguments,seconds,*,after=None):
+        import asyncio
+        received=asyncio.Event()
+        class Socket:
+            def __init__(self):
+                self.sent=[]
+
+            async def __aiter__(self):
+                yield SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",item=dict(
+                    type="function_call",name=name,call_id=call,arguments=arguments)))
+                # A preloaded end can interrupt the tool. In an open call,
+                # the remote side closes only after it receives the reply.
+                if after is not None:
+                    await asyncio.wait_for(received.wait(),2)
+                yield SimpleNamespace(type="session.closed",session=SimpleNamespace(id="s1"),reason="close_requested",
+                                      usage=SimpleNamespace(seconds=seconds))
+
+            async def send(self,event):
+                self.sent.append(event)
+                if event["type"]==after:
+                    received.set()
+        return Socket()
+
     async def test_leave_receipt_does_not_respeak_or_forward_tool(self):
         from studio import agent_live_sdk
-        events=[SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",item=dict(
-                         type="function_call",name="leave_call",call_id="tool-leave",arguments="{}"))),
-                SimpleNamespace(type="session.closed",session=SimpleNamespace(id="s1"),reason="close_requested",
-                                usage=SimpleNamespace(seconds=4))]
-        sent=[]; browser=[]; settled=[]
-        class Socket:
-            async def __aiter__(self):
-                for event in events:
-                    yield event
-            async def send(self,event): sent.append(event)
+        socket=self._tool_socket("leave_call","tool-leave","{}",4,after="session.close")
+        sent=socket.sent; browser=[]; settled=[]
         async def control(event): browser.append(event)
         grant=SimpleNamespace(context="private",api_key="local-test-key",current=lambda:True,
              live_tool=lambda *args:dict(result=dict(leaving=True)),settle=lambda usage,final:settled.append((usage,final)))
-        relay=agent_live_sdk._Relay(grant,Socket(),control,{"leave_call"},"s1",worker=object())
+        relay=agent_live_sdk._Relay(grant,socket,control,{"leave_call"},"s1",worker=object())
         await relay.outgoing()
         self.assertEqual(sent,[dict(type="session.close")])
         self.assertEqual([e["type"] for e in browser],["session.closed"])
@@ -733,25 +749,35 @@ class WorkerLocalTool(IsolatedAsyncioTestCase):
         import json
         from studio import agent_live_sdk
         for delivery,accepted,expected in ((False,False,"unavailable"),(True,False,"unconfirmed"),(True,True,"ui_accepted")):
-            events=[SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",item=dict(
-                         type="function_call",name="present_steps",call_id="display-one",arguments='{"deck":""}'))),
-                    SimpleNamespace(type="session.closed",session=SimpleNamespace(id="s1"),reason="close_requested",
-                                    usage=SimpleNamespace(seconds=1))]
-            sent=[]
-            class Socket:
-                async def __aiter__(self):
-                    for event in events: yield event
-                async def send(self,event): sent.append(event)
+            socket=self._tool_socket("present_steps","display-one",'{"deck":""}',1,after="response.create")
+            sent=socket.sent
             async def control(event): return delivery
             grant=SimpleNamespace(context="private",api_key="local-test-key",current=lambda:True,
                 live_tool=lambda *args:dict(result=dict(status="Requested screen sharing."),
                     presentation_id="display-one",presentation=None),settle=lambda *args,**kw:None)
             worker=SimpleNamespace(display_accepted=lambda ident:accepted and ident=="display-one")
-            await agent_live_sdk._Relay(grant,Socket(),control,{"present_steps"},"s1",worker=worker).outgoing()
+            await agent_live_sdk._Relay(grant,socket,control,{"present_steps"},"s1",worker=worker).outgoing()
             result=json.loads(sent[0]["item"]["output"])
             self.assertEqual(result["status"],"Requested screen sharing.")
             self.assertEqual(result["ui_delivery"],expected)
             self.assertEqual(sent[1],dict(type="response.create"))
+
+    async def test_preloaded_terminal_suppresses_leave_and_display(self):
+        from unittest.mock import Mock
+        from studio import agent_live_sdk
+        for name,call,arguments,seconds in (("leave_call","tool-leave","{}",4),
+                                            ("present_steps","display-one",'{"deck":""}',1)):
+            with self.subTest(name=name):
+                socket=self._tool_socket(name,call,arguments,seconds)
+                browser=[]; settled=[]
+                async def control(event): browser.append(event)
+                grant=SimpleNamespace(context="private",api_key="local-test-key",current=lambda:True,
+                    live_tool=Mock(),settle=lambda usage,final:settled.append((usage,final)))
+                await agent_live_sdk._Relay(grant,socket,control,{name},"s1",worker=object()).outgoing()
+                grant.live_tool.assert_not_called()
+                self.assertEqual(socket.sent,[])
+                self.assertEqual(browser,[dict(type="session.closed",reason="close_requested",usage={"seconds":seconds})])
+                self.assertEqual(settled,[({"seconds":seconds},True)])
 
     async def test_context_refresh_timeout_cannot_ack_unsent_observations(self):
         import asyncio

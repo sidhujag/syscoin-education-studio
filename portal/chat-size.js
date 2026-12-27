@@ -70,19 +70,24 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
   function revealPhoto(target,placement=elementPlacement(target)){
     if(placement&&!placement.full)box.scrollTop+=controlOffset(target,placement);
   }
-  // A tap on the exposed edge of a tall photo is a new choice, even
-  // when the same button still had focus after a deliberate scroll.
+  // Capture a direct tap on the photo edge before a cached original
+  // can open the viewer and take focus.
   box.addEventListener("click",event=>{
-    const active=focusedControl();
-    if(!active?.matches(".photo-preview")||!event.composedPath().includes(active))return;
-    // Enter can activate a launcher left behind while reading history.
-    // Preserve that position through both the read and the return.
+    const active=event.target.closest(".photo-preview");
+    if(!active)return;
     const placement=elementPlacement(active);
     if(!placement?.visible)return;
+    if(!event.detail&&!placement.full){
+      // Native focus can align a tall photo to either pane edge. Center
+      // that fresh choice, but leave a scrolled reader where it is.
+      const {rect,clip}=placement;
+      const aligned=Math.abs(rect.top-clip.top)<=.5||Math.abs(rect.bottom-clip.bottom)<=.5;
+      if(motion.focused()||!aligned)return;
+    }
     motion.reset();
     revealPhoto(active,placement);
     save();
-  });
+  },true);
   // Tab can reach a button in the new layout before the resize observer
   // runs. Its visible position supersedes the previous reading anchor.
   box.addEventListener("focusin",({target,relatedTarget})=>{
@@ -106,8 +111,8 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     if(e.key==="Tab"&&e.target===focusedControl()){tabbed=e.target;save();}
   });
   box.addEventListener("focusout",({target})=>{
-    // A cached image can open before the click bubbles to the reader.
-    photoWasVisible=target.matches(".photo-preview")&&elementPlacement(target)?.visible;
+    // Retain the same visibility rule through a cached open and Close.
+    photoWasVisible=target.matches(".photo-preview")&&inView(target);
     if(article)resize.unobserve(article);
     article=articleHeight=tabbed=undefined;
   });

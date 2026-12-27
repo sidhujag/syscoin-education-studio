@@ -200,6 +200,21 @@ def _row(db, ticket):
     return row
 
 
+class _CallAgent(Agent):
+    def __init__(self,path,record):
+        super().__init__(path)
+        self._ticket,self._binding=record["ticket"],digest(record)
+
+    def _requested(self,db,message):
+        # A second call can open after terminal settlement while this
+        # worker drains. Check inside the serial allocation transaction.
+        # Read-only voice probes reuse the serial and skip this hook.
+        call=_row(db,self._ticket)
+        _require(call["binding"]==self._binding and call["state"]=="open"
+                 and int(time.time())<call["expires"] and not _revoked(db,call))
+        super()._requested(db,message)
+
+
 @dataclass(frozen=True, repr=False)
 class Grant:
     api_key: str
@@ -620,11 +635,11 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
         _require(cfg.voice_socket is True and record["channel"] == "Studio call"
                  and isinstance(connection, client_stream.Snapshot)
                  and all(record[k] == getattr(connection, k) for k in _SEAT))
-    parent = agent = Agent(fleet.slot(slot))
+    parent = agent = _CallAgent(fleet.slot(slot),record)
     hiring._parent(parent, cfg)
     if record["identity"] != parent.identity:
         slot, actor = _child_slot(parent, cfg, record, socket=connection is not None)
-        agent = Agent(fleet.slot(slot))
+        agent = _CallAgent(fleet.slot(slot),record)
         _require(actor == agent.actor)
     ticket, channel = record["ticket"], record["channel"]
     request = "live:" + digest([agent.identity, ticket])

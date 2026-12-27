@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import time
+from threading import Condition
 from types import SimpleNamespace
 
 from . import agent_arrival, agent_model_pool, agent_store, client_dialogue, client_live, client_media, agent_call_memory
@@ -20,6 +21,7 @@ MAX_PACKET = 2**20
 _CLIENT = ["response.item.create","response.create","session.close","session.input_audio.mute",
            "session.thinking.append"]
 _RESULTS = ("response.completed","response.incomplete","response.failed")
+_CALLER = ("session.input_transcript.delta",agent_call_memory.INPUT_COMPLETE,agent_call_memory.INPUT_PARTIAL)
 # The operator needs no hosted tool executor. Accept only the Studio voice functions
 # with their fixed argument types. No remote connectors, headers or custom endpoints.
 _FUNCTIONS = {"present_steps":{"deck":"string"}, "search_studio":{"query":"string"}, "studio_status":{"refresh_servers":"boolean"},
@@ -204,7 +206,10 @@ async def _context(grant,receive,send):
 async def _receive(live):
     if not hasattr(live,"recv_bytes"):
         return await live.recv()
-    raw=await live.recv_bytes()
+    return _parse(live,await live.recv_bytes())
+
+
+def _parse(live,raw):
     event=live.parse_event(raw)
     if event.type in ("session.usage.updated","session.closed"):
         # The SDK can coerce booleans and strings to floats. Keep the
@@ -221,18 +226,21 @@ async def _receive(live):
     return event
 
 
-def _events(live):
+async def _events(live):
+    """Read each Live frame once, retaining its size for backpressure."""
+    if isinstance(live,_PCM):
+        live=live.live
     if not hasattr(live,"recv_bytes"):
-        return aiter(live)
-
-    async def native():
-        from websockets.exceptions import ConnectionClosedOK
-        # The worker opens a single SDK socket without a reconnect callback.
-        # Clean EOF still needs a terminal receipt. Propagate transport errors.
-        with contextlib.suppress(ConnectionClosedOK):
-            while True:
-                yield await _receive(live)
-    return native()
+        # Local renderer observations have already crossed a bounded queue.
+        async for event in live:
+            yield event,len(getattr(event,"delta","") or "")
+        return
+    from websockets.exceptions import ConnectionClosedOK
+    # Clean EOF still needs a terminal receipt. Propagate transport errors.
+    with contextlib.suppress(ConnectionClosedOK):
+        while True:
+            raw=await live.recv_bytes()
+            yield _parse(live,raw),len(raw)
 
 
 def _seconds(event):
@@ -288,6 +296,8 @@ class _Relay:
         self._demand = asyncio.Event()
         self._admitted = None
         self._serial = asyncio.Lock()
+        self._probes = Condition()
+        self._probing = 0
         self._authority = None
         self.worker=worker
         self.native=native
@@ -305,10 +315,25 @@ class _Relay:
         self.authority_lost = False
         self.caption_writer=False
         self._closing_captions=[]
-        self._renderer_tail=[]
+        self._caption_tail=[]
+        self._input_check=None
+        self._remote_end=False
+        self._overrun=False
         self.captions=(asyncio.Queue(maxsize=64) if hasattr(grant,"remember_captions") and (
                        worker is not None or grant.context=="meet" or grant.context=="private"
                        and getattr(grant,"anam_account",None)) else None)
+
+    def _transcript(self,event):
+        _require(type(event.start_ms) is type(event.end_ms) is int
+                 and 0<=event.start_ms<=event.end_ms<=86400000)
+        data=dict(type=event.type,event_id=_id(event.event_id),start_ms=event.start_ms,end_ms=event.end_ms,
+                  delta=agent_store.text(event.delta,8192,empty=True))
+        _bounded(data,_keys(self.grant))
+        if event.type in (agent_call_memory.INPUT_COMPLETE,agent_call_memory.INPUT_PARTIAL):
+            _require(bool(getattr(self.grant,"media",None)))
+        if event.type=="session.input_transcript.delta" and event.start_ms==event.end_ms:
+            return None  # Context echoes are not received speech.
+        return data
 
     async def _caption(self,data,*,incoming=False):
         if self.captions is None or self.draining or self.authority_lost:
@@ -317,6 +342,17 @@ class _Relay:
         # The incoming writer has its own lifetime. Only a provider read
         # can own the reader's interruptible wait.
         current=await asyncio.to_thread(self._current) if incoming else await self._permission()
+        if (not incoming and self._remote_end and self.caption_writer and not self.authority_lost
+                and data["type"] in _CALLER):
+            # A remote end can interrupt the wait, not the check itself.
+            # A later grant cannot substitute for the original decision.
+            if current is None and self._admitted:
+                self._input_check=self._admitted[0]
+            elif not current:
+                self._lose_authority()
+                return False
+            self._caption_tail.append((observed,data.copy()))
+            return False
         if not current or self.authority_lost:
             return False
         record=(observed,data.copy())
@@ -348,7 +384,7 @@ class _Relay:
             # event queue. Qualify these together with its last observation
             # before settlement, never one storage read per buffered word.
             if self.caption_writer and not self.authority_lost:
-                self._renderer_tail.append((int(time.time()),data))
+                self._caption_tail.append((int(time.time()),data))
         else:
             await self._caption(data)
 
@@ -489,7 +525,7 @@ class _Relay:
             if deadline and self.draining and not self._terminal_received:
                 deadline.reschedule(loop.time()+remaining)
 
-    async def terminal(self,event):
+    async def terminal(self,event,*,notify=None):
         self._terminal_received = True
         self.draining = True
         _require(getattr(getattr(event,"session",None),"id",None)==self.session)
@@ -509,13 +545,16 @@ class _Relay:
                 if not self.authority_lost and (output:=getattr(event,"local_output",None)) is not None:
                     _require(output.type in (agent_call_memory.OUTPUT_PARTIAL,agent_call_memory.OUTPUT_PROVIDER))
                     await self._renderer_caption(output)
-                if self._renderer_tail and not self.authority_lost:
-                    if not await asyncio.to_thread(self.grant.current):
+                if self._caption_tail and not self.authority_lost:
+                    # Input already on the wire before a remote hang-up and
+                    # final renderer observations share one bounded check.
+                    if ((self._input_check and not await asyncio.shield(self._input_check))
+                            or not await self._local_current()):
                         self._lose_authority()
                     # A withdrawal or cancellation can arrive during the
                     # storage check. It takes precedence over a late success.
                     if not self.authority_lost:
-                        self._closing_captions.extend(self._renderer_tail)
+                        self._closing_captions.extend(self._caption_tail)
         except TimeoutError:
             self._lose_authority()
             if not admission.expired():
@@ -524,13 +563,21 @@ class _Relay:
             self._lose_authority()
             raise
         finally:
-            self._renderer_tail.clear()
+            self._caption_tail.clear()
             # An open-session watchdog would misread our own commit as a
             # withdrawal. finish_observer rechecks the exact ended grant.
             if self._authority:
                 self._authority.cancel()
             await self._settle({"seconds":seconds} if seconds is not None else {"closed":True},final=True)
             self.closed = True
+            # A failed optional capture cannot hide a verified end from
+            # the caller. Only acknowledge after the final write succeeds.
+            if notify:
+                data=dict(type=event.type,reason=event.reason)
+                if seconds is not None:
+                    data["usage"]=dict(seconds=seconds)
+                _bounded(data,_keys(self.grant))
+                await notify(data)
         return seconds
 
     def _request_close(self):
@@ -578,6 +625,25 @@ class _Relay:
             self._payload=None
             self._demand.clear()
 
+    def _probe(self,check,*args):
+        # Read-only voice probes do not advance the serial. Keep them
+        # concurrent, but own the worker even if its waiter is cancelled.
+        with self._probes:
+            if self._probing is None or self._terminal_received:
+                raise ValueError("Check the current call authority.")
+            self._probing+=1
+        try:
+            return check(*args)
+        finally:
+            with self._probes:
+                self._probing-=1
+                self._probes.notify_all()
+
+    def _join_probes(self):
+        with self._probes:
+            self._probes.wait_for(lambda:not self._probing)
+            self._probing=None
+
     async def _signed(self,operation,*args,tool=False):
         # An event sweep or native app read can advance the same signed
         # placement serial as a tool. Queue fairly before dispatch. A
@@ -601,9 +667,15 @@ class _Relay:
 
     async def _frames(self):
         """One socket reader. Look ahead only while delivery can block."""
-        frames=asyncio.Queue(maxsize=32)
+        # One protocol envelope of read-ahead, including a minimum charge
+        # for small events. A full media buffer must never hide a terminal.
+        remaining=client_live.MAX_FRAME
+        minimum=1024
+        # Allow one additional frame to signal the end or exhaustion.
+        frames=asyncio.Queue(maxsize=remaining//minimum+1)
         stopping=False
         async def receive():
+            nonlocal remaining
             try:
                 source=_events(self.live)
                 while True:
@@ -611,21 +683,33 @@ class _Relay:
                     if self._payload is not None and self._payload.done():
                         self._demand.clear()
                         continue
-                    event=await anext(source,None)
-                    if event is None:
+                    item=await anext(source,None)
+                    if item is None:
+                        event=None
                         break
-                    if self._payload is None or self._payload.done():
+                    event,size=item
+                    if self.draining or self._payload is None or self._payload.done():
                         self._demand.clear()
                     if event.type=="session.closed":
                         # Interrupt the waiter now. Validate and persist the
                         # receipt in wire order after preceding usage writes.
+                        self._remote_end=not self.draining
                         self._terminal_received=True
                         self._request_close()
-                        await frames.put(event)
+                        if stop:=getattr(self.worker,"stop_output",None):
+                            stop()
+                        frames.put_nowait((event,0))
                         return
-                    # A burst is not a hang-up. Backpressure a live producer
-                    # until the application can consume the oldest event.
-                    await frames.put(event)
+                    cost=max(minimum,size)
+                    if cost>remaining and not self.draining:
+                        # Sustained overload cannot replay stale effects or
+                        # grow memory indefinitely. Interrupt delivery and
+                        # drain usage in order through this same reader.
+                        self._overrun=True
+                        self._request_close()
+                        self._demand.clear()
+                    remaining-=cost
+                    frames.put_nowait((event,cost))
                     # Buffered iterators and put() need not yield. Give a
                     # ready consumer its turn before reading further ahead.
                     if self._payload is not None and frames.qsize()==1:
@@ -640,14 +724,15 @@ class _Relay:
                 event=exc
             if self._payload:
                 self._request_close()
-            await frames.put(event)
+            frames.put_nowait((event,0))
 
         reader=asyncio.create_task(receive())
         try:
             while True:
                 if frames.empty():
                     self._demand.set()
-                event=await frames.get()
+                event,cost=await frames.get()
+                remaining+=cost
                 if event is None:
                     return
                 if isinstance(event,Exception):
@@ -759,19 +844,18 @@ class _Relay:
                 # the grant ends. Keep the receipt and discard only that read.
                 if not self.closed or not replayable_read:
                     raise
+        if self._overrun:
+            raise BufferError("Live delivery stalled.")
 
     async def _read(self,events,notify):
         rejected_update=None
         async for event in events:
             kind = event.type
-            final = kind=="session.closed"
             data = dict(type=kind)
-            if final:
+            if kind=="session.closed":
                 self._read_deadline.reschedule(None)
-                seconds=await self.terminal(event)
-                data["reason"]=event.reason
-                if seconds is not None:
-                    data["usage"]=dict(seconds=seconds)
+                await self.terminal(event,notify=notify)
+                break
             elif kind=="session.usage.updated":
                 try:
                     data["usage"]=dict(seconds=_seconds(event))
@@ -882,6 +966,12 @@ class _Relay:
                 await self._renderer_caption(event)
                 continue
             elif self.draining:
+                if self._remote_end and self.caption_writer and not self.authority_lost and kind in _CALLER:
+                    # Already buffered input is optional evidence. A malformed
+                    # caption cannot prevent processing the terminal behind it.
+                    with contextlib.suppress(ValueError,TypeError,AttributeError):
+                        if data:=self._transcript(event):
+                            self._caption_tail.append((int(time.time()),data))
                 continue
             elif kind=="session.output_video.delta":
                 _require(self.grant.context=="meet" and self.grant.media
@@ -897,16 +987,9 @@ class _Relay:
                     await self._while_open(self.worker.output_pcm(
                         b64decode(data["delta"],validate=True),start_ms=data.get("start_ms")))
                     continue
-            elif kind in ("session.input_transcript.delta","session.output_transcript.delta",client_live.OUTPUT_DRAFT,"local.input_transcript.complete","local.input_transcript.partial"):
-                _require(type(event.start_ms) is type(event.end_ms) is int
-                         and 0<=event.start_ms<=event.end_ms<=86400000)
-                data.update(event_id=_id(event.event_id),start_ms=event.start_ms,end_ms=event.end_ms,
-                            delta=agent_store.text(event.delta,8192,empty=True))
-                _bounded(data,_keys(self.grant))
-                if kind in (agent_call_memory.INPUT_COMPLETE,agent_call_memory.INPUT_PARTIAL):
-                    _require(bool(getattr(self.grant,"media",None)))
-                if kind=="session.input_transcript.delta" and event.start_ms==event.end_ms:
-                    continue  # Context echoes are not received speech.
+            elif kind in (*_CALLER,"session.output_transcript.delta",client_live.OUTPUT_DRAFT):
+                if not (data:=self._transcript(event)):
+                    continue
                 capture=dict(data)
                 if kind=="session.output_transcript.delta":
                     capture["type"]=client_live.OUTPUT_DRAFT  # No local playback proof.
@@ -932,13 +1015,11 @@ class _Relay:
                 raise RuntimeError("Live interrupted.")
             else:
                 continue
-            if self.worker is not None and kind not in ("session.started","session.resumed","session.closed","session.usage.updated"):
+            if self.worker is not None and kind not in ("session.started","session.resumed","session.usage.updated"):
                 continue
-            if notify and (not self.draining or final or "usage" in data):
+            if notify and (not self.draining or "usage" in data):
                 _bounded(data,_keys(self.grant))
                 await notify(data)
-            if final:
-                break
         if rejected_update is not None:
             raise rejected_update
 
@@ -957,6 +1038,9 @@ class _Relay:
 
     def current_renderer_context(self,_query,ids):
         """One exact fresh input boundary for ambient and private tool data."""
+        return self._probe(self._renderer_context,_query,ids)
+
+    def _renderer_context(self,_query,ids):
         from .agent_studio_turn import read_current
         context,sources,ambient,shared=self.renderer_context or ("",set(),{}, {})
         # Even a new response with no private lookup/context is an actual
@@ -1013,9 +1097,9 @@ class _Relay:
             if value is None or self.draining or not await asyncio.to_thread(self._current):
                 return
             if value.get("state")=="read":
-                if call not in await asyncio.to_thread(self.native.current_results,{call}):
+                if call not in await asyncio.to_thread(self._probe,self.native.current_results,{call}):
                     value=dict(state="unavailable")
-            elif not await asyncio.to_thread(read_current,lambda:self._current(self.grant.observer_current),self._current):
+            elif not await asyncio.to_thread(self._probe,read_current,lambda:self._current(self.grant.observer_current),self._current):
                 return
             if not await asyncio.to_thread(self._current) or not getattr(self.live,"tool_current",lambda _call:True)(call):
                 return
@@ -1072,23 +1156,38 @@ class _Relay:
             task.cancel()
             await asyncio.gather(task,return_exceptions=True)
 
-    async def abort(self):
+    async def abort(self,*,attached=False):
         # A late withdrawal or lost Studio connection can race the paid start.
         # Settle against this socket only. No further audio, tools or requests.
         already_draining=self.draining
         self.draining=True
+        from .agent_live_command import _finish
+        # Keep the signed terminal check and its local decision under
+        # the same owner, even if a second stop interrupts teardown.
+        close=self._finish_observer if attached else self._abort
+        await _finish(close(already_draining))
+
+    async def _abort(self,already_draining):
         await self._discard_native()
         await self._discard_context()
         if not already_draining:
-            from .agent_live_command import _finish
             with contextlib.suppress(Exception):
                 self._request_close()
-                await _finish(self.outgoing(notify=False))
+                await self.outgoing(notify=False)
+        # Cancelling a signed waiter cannot stop its thread. Drain the
+        # socket first, then wait for the physical signer to release the
+        # serial before the ended observer or the next call can use it.
+        async with self._serial:
+            pass
+        await asyncio.to_thread(self._join_probes)
 
     async def finish_observer(self):
         """Qualify the exact local terminal on either private media route."""
+        await self.abort(attached=True)
+
+    async def _finish_observer(self,already_draining):
         try:
-            await self.abort()
+            await self._abort(already_draining)
         finally:
             qualified=False
             if self.closed and not self.authority_lost:
@@ -1215,7 +1314,7 @@ class _Relay:
             if now>=next_check or hinted:
                 next_check=now+5
                 try:
-                    if not await asyncio.to_thread(self._current,self.grant.observer_current):
+                    if not await asyncio.to_thread(self._probe,self._current,self.grant.observer_current):
                         return
                 except Exception:
                     failures+=1
@@ -1291,7 +1390,7 @@ class _Relay:
             # Reopen the exact signed source at each dispatch boundary,
             # including the unattempted tail of an admitted opening append.
             if shared:
-                if not await asyncio.to_thread(self.grant.context_fresh,shared) or self.draining:
+                if not await asyncio.to_thread(self._probe,self.grant.context_fresh,shared) or self.draining:
                     self._context_read=None
                     return
                 # Local observations can also change during the signed read.
@@ -1377,6 +1476,37 @@ class _Relay:
                     notes.result()
 
 
+@contextlib.asynccontextmanager
+async def _opened(relay):
+    """Own the provider receipt and any observer created for this session."""
+    from .agent_live_command import _finish
+    attached=False
+    async def start():
+        nonlocal attached
+        await asyncio.to_thread(relay.grant.settle,{"session_id":relay.session},final=False)
+        if not relay.authority_lost:
+            await asyncio.to_thread(relay.grant.begin_observer,relay.session)
+            attached=True
+
+    pending=asyncio.create_task(start())
+    try:
+        await asyncio.shield(pending)
+        yield
+    except asyncio.CancelledError:
+        relay._lose_authority()
+        # A thread can still commit. Join it before draining usage or
+        # choosing observer cleanup, even if a concurrent pause refused it.
+        async def join():
+            await asyncio.gather(pending,return_exceptions=True)
+        await _finish(join())
+        raise
+    finally:
+        if attached:
+            await relay.finish_observer()
+        else:
+            await relay.abort()
+
+
 async def _avatar(grant, config, packet, names, receive, send, dispatch, *, transport=None,native=None):
     """Keep the authorized worker alive for the media session on either transport."""
     from . import agent_anam, agent_camera
@@ -1410,11 +1540,7 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
         # Every renderer response, including a Meet without native tools,
         # uses the same current call boundary before its model request.
         live.private_input_context=relay.current_renderer_context
-        attached=False
-        try:
-            await asyncio.to_thread(grant.settle,{"session_id":sid},final=False)
-            await asyncio.to_thread(grant.begin_observer,sid)
-            attached=True
+        async with _opened(relay):
             if private:
                 grant = relay.grant = await _context(grant, receive, send)
                 # The ordinary signed event stream updates the private cache
@@ -1438,17 +1564,11 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
                 await speaker.run(live,relay)
             else:
                 await relay.pump(receive)
-        finally:
-            if attached:
-                await relay.finish_observer()
-            else:
-                await relay.abort()
 
 
 class _PCM:
     """Media adapter; the worker's native Live socket is its reasoning endpoint."""
     def __init__(self,live): self.live=live
-    def __aiter__(self): return _events(self.live)
     async def send(self,event): return await self.live.send(event)
     async def input(self,data):
         await self.send(dict(type="session.input_audio.append",audio=b64encode(data).decode()))
@@ -1482,11 +1602,7 @@ async def _worker_audio(grant,config,packet,names,receive,send,dispatch,*,transp
                 first=await live.recv()
             sid=await _native_started(grant,first)
             relay=_Relay(grant,_PCM(live),speaker.send,names,sid,worker=speaker,native=native)
-            attached=False
-            try:
-                await asyncio.to_thread(grant.settle,{"session_id":sid},final=False)
-                await asyncio.to_thread(grant.begin_observer,sid)
-                attached=True
+            async with _opened(relay):
                 selected=await _context(grant,receive,send)
                 relay.grant=selected
                 if selected.instructions:
@@ -1500,11 +1616,6 @@ async def _worker_audio(grant,config,packet,names,receive,send,dispatch,*,transp
                         result["sources"]=list(sources)
                 await send(result)
                 await speaker.run(relay.live,relay)
-            finally:
-                if attached:
-                    await relay.finish_observer()
-                else:
-                    await relay.abort()
 
 
 def _dispatch(grant, config):
@@ -1601,19 +1712,10 @@ async def run(grant,receive,send):
             sid=await _native_started(grant,first)
             _require(grant.api_key not in sid)
             relay = _Relay(grant,live,send,names,sid,native=native)
-            attached=False
-            try:
-                await asyncio.to_thread(grant.settle,{"session_id":sid},final=False)
-                await asyncio.to_thread(grant.begin_observer,sid)
-                attached=True
+            async with _opened(relay):
                 _require(await asyncio.to_thread(grant.current))
                 await send(dict(type="session.started",session=dict(id=sid)))
                 await relay.pump(receive)
-            finally:
-                if attached:
-                    await relay.finish_observer()
-                else:
-                    await relay.abort()
     except asyncio.CancelledError:
         if not dispatched:
             with contextlib.suppress(Exception):

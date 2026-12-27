@@ -3106,6 +3106,50 @@ for(const [width,height,mode] of [
   await noParticipantWrites(p);
 });
 
+for(const [code,scroll,large] of [[503,false],[403,false],[409,true],[404,false,true]])
+test("Participant navigation · Back shows a failed read while Tab is held, "+code,async t=>{
+  const p=await mount(t,320,"UTC",{height:180}),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  const draft=main.locator("textarea"),feed=main.locator(".ph-feed");
+  await draft.fill("What changed?");
+  await main.locator('[data-message="40"] .ph-reply').press("Enter");
+  await side.locator("textarea").waitFor();
+  await p.evaluate(async()=>{
+    fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;
+    await home.refresh();fixture.wait=true;
+  });
+  await checkNavigationFocus(button(side,"Back"));
+  await p.keyboard.press("Enter");await p.waitForFunction(()=>fixture.release);
+  await p.keyboard.down("Tab");
+  const active=el=>el===document.activeElement;
+  assert.ok(await feed.evaluate(active));
+  const top=await p.evaluate(()=>scrollY);
+  if(scroll)await p.evaluate(()=>scrollBy(0,-24));
+  if(large)await main.locator(".ph-chat > .ph-notice").evaluate(el=>{
+    el.style.fontSize=2*parseFloat(getComputedStyle(el).fontSize)+"px";el.style.fontFamily="monospace";
+  });
+  await p.evaluate(code=>{fixture.channelError=code;fixture.release();},code);
+  const notice=code===503?button(main,"Try again"):main.getByText("This conversation is no longer available.");
+  await notice.waitFor();
+  assert.ok(await feed.evaluate(active));
+  if(scroll)assert.equal(await p.evaluate(()=>scrollY),top-24);
+  else assert.ok(await notice.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+    return elementPlacement(el)?.full&&el.scrollHeight<=el.clientHeight&&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }));
+  await p.keyboard.up("Tab");
+  assert.ok(await draft.isHidden());assert.equal(await main.locator("[data-message],.ph-people").count(),0);
+  await p.evaluate(()=>fixture.channelError=null);
+  if(code===503){
+    await nextAction(p,true);await checkNavigationFocus(notice);await p.keyboard.press("Enter");
+  }else await p.evaluate(()=>home.refresh());
+  await draft.waitFor();assert.equal(await draft.inputValue(),"What changed?");
+  assert.ok(await button(main,"Use current audience").isVisible());assert.ok(await button(main,"Send message").isDisabled());
+  if(scroll)assert.equal(await p.evaluate(()=>scrollY),top-24);
+  else await checkNavigationFocus(feed);
+  await noParticipantWrites(p);
+});
+
 for(const mode of ["immediate","delayed","retry"])
 test("Participant navigation · visible Back from a short channel, "+mode,async t=>{
   const p=await mount(t,320,"UTC",{height:240});

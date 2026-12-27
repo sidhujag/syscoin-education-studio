@@ -942,10 +942,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       refreshHeading();
     }
     function readError(unavailable,...content){
-      const interrupted=position;
+      const interrupted=position,reveal=followPendingFeed(feed);
       if(unavailable)reset();
       note.replaceChildren(...content);
       interrupted?.reveal(note);
+      // The pending list is empty. Show its recovery notice without
+      // moving focus, and keep following the list through a later read.
+      if(reveal&&document.activeElement===feed&&!elementPlacement(note)?.full){
+        note.scrollIntoView({block:"nearest",behavior:"instant"});
+        pendingFeeds.set(feed,scrollY);
+      }
     }
     function update(){
       const current=channel(id);

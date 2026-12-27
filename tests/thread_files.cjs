@@ -8,7 +8,8 @@ const page=(items,category="media",before=0,thread="dm:ren")=>({items,category,t
 
 class Element extends EventTarget{
   constructor(tag){super();Object.assign(this,{tag,children:[],dataset:{},className:"",scrollTop:0,scrollLeft:0,classList:{
-    add:token=>{this.className+=" "+token;}
+    add:token=>{this.className+=" "+token;},
+    remove:(...tokens)=>{this.className=this.className.split(/\s+/).filter(c=>c&&!tokens.includes(c)).join(" ");}
   }});}
   get isConnected(){return !!(this.attached||this.parent?.isConnected);}
   get parentElement(){return this.parent??null;}
@@ -43,6 +44,10 @@ class Element extends EventTarget{
       }
       return true;
     });
+  }
+  closest(sel){
+    for(let el=this;el;el=el.parentElement)if(el.matches(sel))return el;
+    return null;
   }
   querySelectorAll(sel){
     return this.children.filter(n=>n instanceof Element).flatMap(n=>{
@@ -143,6 +148,25 @@ test("Lazy image preview, original reused for download, no remove or analysis",a
   assert.equal(f.saved[0][0],"attachment-9-1.jpg");assert.equal(await f.saved[0][1].text(),"abc");
   f.shelf.reset();assert.equal(f.blobs.size,0);assert(!f.get("photo-view").open);
   assert(!f.get("photo-full").src);assert.equal(f.root.children.length,0);
+});
+
+test("A successful Shared photo retry restores its label and accessible name",async t=>{
+  const f=await fixture(t);
+  f.read=()=>page([item(9,{media:[file("photo")]})]);
+  await f.open();
+  const preview=f.find(".preview"),name=preview.ariaLabel;
+  assert.match(name,/^Open photo · /);
+  const state=()=>{
+    const label=preview.querySelector("span");
+    return {name:preview.ariaLabel,text:label.textContent,retry:label.matches(".photo-retry")};
+  };
+  f.media=()=>{throw Error("Interrupted read");};
+  await preview.click();assert(!f.get("photo-view").open);
+  assert.deepEqual(state(),{name:"Try again · "+name,text:"Try again",retry:true});
+  f.media=()=>({data:"YWJj"});
+  await preview.click();assert(f.get("photo-view").open);
+  assert.deepEqual(state(),{name,text:"",retry:false});
+  assert.deepEqual(f.calls.filter(x=>x.op==="media").map(x=>x.body.part),[0,0]);
 });
 
 for(const type of ["video","audio"])test(type+" playback survives a refresh and stops on removal",async t=>{

@@ -226,6 +226,9 @@ class Transport(TestCase):
                     self.assertEqual(reply.json(),dict(code="thread_unavailable",
                         error="Start a new channel post to reach the tagged agents. "
                               "This thread is unavailable to one or more of them."))
+                elif person:
+                    self.assertEqual(reply.json(),dict(code="audience_changed",
+                        error="Membership changed. Check the recipients and try again."))
                 else:
                     self.assertEqual(reply.json(),dict(error="The workspace changed. Refresh before trying again."))
             body.pop("reply_to")

@@ -219,6 +219,8 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   padding:9px 12px;margin:6px 0;background:#29372c;color:#f2dbb2;border-radius:10px;font-size:14px;
   overflow:auto;max-height:22dvh;
 }
+/* While the message list is empty, let its status use the space. */
+#participant-home .ph-notice:has(+ .ph-feed:empty){max-height:none}
 #participant-home .ph-inline{padding:4px 6px;color:var(--mint);text-decoration:underline;text-underline-offset:3px}
 /* Let a long audience scroll separately from the decision. */
 #participant-home .ph-compose .ph-notice{

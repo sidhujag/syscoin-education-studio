@@ -145,8 +145,10 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
     // Only a verified newer version with the same audience can carry an
     // unsent correction into the next edit. Never carry a pending request.
     const v=revision(row),newer=v?.original===s.original&&v.current>s.id;
-    const value=s.draft??field.value;
-    interrupted=newer&&editable(row)&&s.modal===dialog&&!s.busy&&!s.parked&&!s.request&&
+    // A hidden tab clears the field. Only the authorized recheck can
+    // bring its unsent text back, even if the message changed meanwhile.
+    const value=s.draft??s.parked?.value??field.value;
+    interrupted=newer&&editable(row)&&s.modal===dialog&&!s.request&&!s.receipt&&
       !document.hidden&&same(s,scope())&&value.trim()&&value!==s.initial&&value.trim()!==v.body.trim()?
       {key:s.key,group:s.group,original:s.original,id:v.current,value}:null;
     close();

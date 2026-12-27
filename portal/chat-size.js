@@ -5,8 +5,13 @@ import {$,node,elementPlacement,focusChatReader} from "./ui.js";
 function follow(box){
   const id=row=>row.dataset.message||row.dataset.threadRoot;
   const atEnd=()=>box.scrollHeight-box.clientHeight-box.scrollTop<40;
-  let width,height,top,end,anchor,offset;
+  let width,height,top,end,anchor,offset,keepFocus;
+  function focusedControl(){
+    const target=document.activeElement;
+    return target!==box&&box.contains(target)?target:null;
+  }
   function save(){
+    keepFocus=elementPlacement(focusedControl())?.full;
     width=box.clientWidth;height=box.clientHeight;top=box.scrollTop;
     end=atEnd()&&!!box.querySelector("[data-message],[data-thread-root]");
     const previous=anchor;
@@ -34,11 +39,13 @@ function follow(box){
   // Tab can reach a button in the new layout before the resize observer
   // runs. Its visible position supersedes the previous reading anchor.
   box.addEventListener("focusin",({target})=>{
-    if(target!==box&&(width!==box.clientWidth||height!==box.clientHeight)&&elementPlacement(target)?.full)save();
+    keepFocus=target!==box&&elementPlacement(target)?.full;
+    if(keepFocus&&(width!==box.clientWidth||height!==box.clientHeight))save();
   });
   new ResizeObserver(()=>{
     if(!box.clientHeight||width===box.clientWidth&&height===box.clientHeight)return;
-    // Don't undo a scroll that arrived in the same frame as a keyboard resize.
+    // A new position belongs to the reader unless the prior one no longer fits.
+    const moved=box.scrollTop!==top&&top<=box.scrollHeight-box.clientHeight;
     if(end){
       // An incoming post can hide the intermediate scroll event. If the
       // saved position no longer fits the new width the browser clamped it.
@@ -52,6 +59,19 @@ function follow(box){
         // its last line visible if the old offset would hide it completely.
         const target=offset+r.height<=0?22-r.height:offset;
         box.scrollTop+=r.top-box.getBoundingClientRect().top-target;
+      }
+    }
+    // While reading history, its first row can stay put while a focused
+    // control moves past an edge. Preserve deliberate following of the
+    // newest message and never scroll an outer reader.
+    const control=anchor&&keepFocus&&!moved&&focusedControl();
+    if(control){
+      const rect=control.getBoundingClientRect(),bounds=box.getBoundingClientRect();
+      const first=bounds.top+box.clientTop,last=Math.min(bounds.bottom,first+box.clientHeight);
+      if(rect.height<=last-first){
+        // Round outwards so fractional line heights leave the full hit area.
+        if(rect.top<first)box.scrollTop+=Math.floor(rect.top-first);
+        else if(rect.bottom>last)box.scrollTop+=Math.ceil(rect.bottom-last);
       }
     }
     save();

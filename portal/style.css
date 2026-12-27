@@ -958,7 +958,13 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #chat-side .side-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 6px 2px 16px;
  border-bottom:1px solid var(--hair)}
 .side-head h3{font-size:16px}
-#thread-edit-status{flex:1;color:#ebc89c;font-size:13px;line-height:1.25;text-align:center;text-wrap:balance;overflow-wrap:anywhere}
+/* A long notice needs the width of the panel, even with enlarged type. */
+#detail:not([data-side=discussion]) #thread-edit-status{display:none}
+#thread-edit-status{flex:1;color:#ebc89c;font-size:13px;line-height:1.2;text-align:center;text-wrap:balance;overflow-wrap:anywhere}
+@container chat (height > 280px){
+ #detail[data-side=discussion] #chat-side .side-head:has(#thread-edit-status:not(:empty)){display:grid;grid-template-columns:1fr 44px;row-gap:2px}
+ #thread-edit-status:not(:empty){grid-column:1/-1;grid-row:2;padding-bottom:4px}
+}
 #thread-edit-status:empty{position:absolute}
 #detail #side-close{display:grid;place-items:center;flex:none;width:44px;height:44px;border-radius:10px;padding:0}
 /* Keep focus rings inside the edges of the panel and its scrolling reader. */
@@ -1657,15 +1663,21 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  /* Keep each thread log readable and let the whole short pane reach its
     warning. The outer scrollport keeps mention suggestions above the form. */
  #detail[data-side=discussion] #chat-side{overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
- #detail[data-side=discussion] #side-discussion{grid-template-rows:minmax(min(100%,max(44px,2em)),1fr) auto auto}
+ /* A wrapping heading can use all the free height. Let the panel scroll
+    before the log loses a complete message action. */
+ #detail[data-side=discussion] #side-discussion{min-height:max(46px,2em);grid-template-rows:minmax(max(46px,2em),1fr) auto auto}
+ #detail[data-side=discussion] .discussion-list .message-more{scroll-margin-block:1px;outline-offset:-2px}
  /* A short linked reply and the complete composer fit together at 240px. */
  #detail[data-team-task][data-side=discussion] #side-discussion{grid-template-rows:minmax(min(100%,max(84px,4em)),1fr) auto auto}
  /* After a refusal the empty log can yield its space to Close and Retry. */
- #detail[data-side=discussion] #side-discussion:has(.discussion-list:empty):has(.channel-check){grid-template-rows:minmax(0,1fr) auto auto}
+ #detail[data-side=discussion] #side-discussion:has(.discussion-list:empty):has(.channel-check){min-height:0;grid-template-rows:minmax(0,1fr) auto auto}
  #detail[data-side=discussion] .discussion-list{overscroll-behavior-y:auto}
  #detail[data-side=discussion] #chat-side .side-size{left:0}
  #detail .discussion-compose{scroll-margin-block:5px max(6px,env(safe-area-inset-bottom))}
  @media(any-pointer:coarse){
+  /* Match the log inset so the panel scrollbar cannot intercept a tap. */
+  #detail[data-side=discussion] .discussion-compose{margin-inline:16px}
+  #detail[data-side=discussion] #chat-side .side-head{padding-inline-end:16px}
   #detail :is(#draft,#discussion-draft){min-height:max(44px,1lh)}
   #detail #draft{margin-block:-3px;align-content:safe center}
   /* Keep the empty prompt one line high so text zoom still resizes its content box. */
@@ -1682,6 +1694,10 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 }
 @container chat (max-height:280px){
  #detail[open] .chat-head:has(#rail-toggle),#detail #chat-side .side-head{padding-block:0}
+ /* Give a thread interruption the title's space beside Close. */
+ #detail[data-side=discussion] #chat-side .side-head:has(#thread-edit-status:not(:empty)){padding-inline-start:4px;gap:4px}
+ #detail[data-side=discussion] #side-title:has(+#thread-edit-status:not(:empty)){position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ #detail[data-side=discussion] #thread-edit-status:not(:empty)+#side-close{align-self:flex-start}
  #detail #draft{max-height:1lh}
  #detail .discussion-status:has(button),#detail .discussion-status button{line-height:max(18px,1.1em)}
  #detail .discussion-compose:has(+.discussion-status:not(:empty)){scroll-margin-block-end:2lh}

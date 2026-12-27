@@ -347,6 +347,41 @@ test("Apps chooser · return to "+role+" after shrinking via "+close+" with pend
   if(owner)assert.equal(await p.getAttribute("#attachments img","src"),photo);
   assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["tools","call","vote","share"].includes(r.action)));
 });
+for(const mode of ["near end","backward","middle","reading"])test("Apps chooser · keep a participant's place through rewrapping · "+mode,async t=>{
+  const {p,writes}=await mount(t,{role:"participant",width:390,height:680});
+  const draft=p.locator(".ph-main textarea");
+  const settle=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await draft.tap();
+  const text="Take the footpath to the east entrance.\n".repeat(28)+"Meet at noon.";
+  await p.keyboard.insertText(text);
+  await p.keyboard.press("ArrowLeft");
+  if(mode==="middle")for(let i=0;i<20;i++)await p.keyboard.press("ArrowUp");
+  if(mode==="backward"||mode==="middle")await p.keyboard.press("Shift+ArrowLeft");
+  await settle();
+  const place=()=>draft.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection,document.activeElement===e]);
+  const before=await place();assert.ok(before[3]);assert.ok(before[1]<text.length);
+  if(mode==="middle")assert.ok(before[0]>0&&before[0]<text.length-100);
+  if(mode==="reading"){await draft.evaluate(e=>e.scrollTop=0);await settle();}
+  await p.setViewportSize({width:320,height:180});await settle();
+  assert.deepEqual(await place(),before);assert.equal(await draft.inputValue(),text);
+  if(mode==="reading")assert.equal(await draft.evaluate(e=>e.scrollTop),0);
+  else if(mode==="middle"){
+    // Measure the active line with a native control independent of the scroll helper.
+    const visible=await draft.evaluate(e=>{
+      const copy=e.cloneNode(),s=getComputedStyle(e);
+      Object.assign(copy.style,{position:"fixed",visibility:"hidden",height:"1px",minHeight:"0",width:e.offsetWidth+"px"});
+      e.after(copy);
+      try{
+        copy.value=e.value.slice(0,e.selectionStart)+"M";
+        const y=copy.scrollHeight-parseFloat(s.paddingBottom)-parseFloat(s.lineHeight)/2;
+        return y>=e.scrollTop&&y<=e.scrollTop+e.clientHeight;
+      }finally{copy.remove();}
+    });
+    assert.ok(visible);
+  }else assert.ok(await draft.evaluate(e=>e.scrollHeight-e.clientHeight-e.scrollTop<=1));
+  assert.deepEqual(writes,[]);
+});
+
 for(const [width,height] of [[320,240],[568,205]])test("Apps chooser · retain participant caret and actions after rotation from "+width,async t=>{
   const {p,writes,requests}=await mount(t,{role:"participant",width,height});
   const draft=p.locator(".ph-main textarea");

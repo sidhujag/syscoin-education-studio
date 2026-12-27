@@ -1,5 +1,5 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
-import {mentionDraft} from "./chat.js";
+import {caretPosition,mentionDraft} from "./chat.js";
 import {avatarHue,avatarInitials,node,channelDisambiguators,identitySuffixes,authoredDisplayName,rememberPosition,watchReaderScroll,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
 
 const paths={
@@ -142,6 +142,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       root.style.setProperty("--ph-top",Math.ceil(root.getBoundingClientRect().top+scrollY)+"px");
   };
   const mast=new ResizeObserver(fit);
+  // Only the mounted panes own resize callbacks. Back remounts the
+  // previous thread with its existing draft and selection.
+  const fields=new Map();
+  const fieldSize=new ResizeObserver(entries=>{
+    for(const {target} of entries)fields.get(target)?.();
+  });
+  function watchComposers(...panels){
+    fieldSize.disconnect();fields.clear();
+    for(const panel of panels)panel?.watch?.(fields);
+    for(const target of fields.keys())fieldSize.observe(target);
+  }
   // Preserve a visible composer through rotation. Scrolling back to read
   // the conversation while the draft has focus opts out.
   let activeBox,boxScroll;
@@ -296,7 +307,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     window.removeEventListener("scroll",trackBox);
     window.removeEventListener("resize",fitBox);
     activeBox=null;
-    mast.disconnect();directoryReader.close();
+    watchComposers();mast.disconnect();directoryReader.close();
   }
   function showMenu(open){
     menu=open;layout();
@@ -340,9 +351,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     sidebar.hidden=compact.matches&&!menu;
     base.hidden=compact.matches&&(menu||!!detail);
     side.hidden=!detail||menu;
-    if(main.el!==base.firstChild)base.replaceChildren(main.el);
-    if((detail?.el||null)!==side.firstChild){
+    const replaceMain=main.el!==base.firstChild,replaceDetail=(detail?.el||null)!==side.firstChild;
+    if(replaceMain)base.replaceChildren(main.el);
+    if(replaceDetail){
       side.replaceChildren(...(detail?[detail.el]:[]));detail?.sync?.();
+    }
+    if(replaceMain||replaceDetail){
+      watchComposers(main,detail);
+      if(activeBox&&!root.contains(activeBox))activeBox=null;
     }
     if(feed?.getClientRects().length)restore?.();
     checkPreview();
@@ -610,7 +626,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const el=node("section","ph-panel ph-chat"),feed=node("div","ph-feed"),note=status();
     const entry={el,id,thread,type:"chat",update,sync,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
-    let snapshot,appRevision,headerVersion,serial=0,items=[],before,loading,people={},drawn=new Map();
+    entry.watch=write.watch;
+    let snapshot,appRevision,headerVersion,position,serial=0,items=[],before,loading,people={},drawn=new Map();
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
     const subtitle=(sub="")=>thread?"# "+channel(id).title:[channelKey(id),sub].filter(Boolean).join(" · ");
     function identifyHeading(header){
@@ -682,7 +699,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       return row;
     }
     function render(page,older,version){
-      const save=rememberPosition(feed);
+      const save=position?.feed||rememberPosition(feed);
       entry.room=page.group;entry.root=page.root?.id;people={...people,...page.names};
       // New messages do not replace the current channel's identical header.
       // Keep its native keyboard/pointer state only within the same roster and access.
@@ -708,7 +725,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }else{
         items=page.items;before=page.before;
       }
-      const rows=[],next=new Map();
+      const rows=thread||items.length?[write.skip]:[],next=new Map();
       function keep(key,version,create){
         const prior=drawn.get(key);
         const cell=prior?.version===version?prior:{version,row:create()};
@@ -742,19 +759,30 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(open?.panel===entry&&checkPreview()&&
          (page.root?.id===open.event||page.items.some(item=>item.id===open.event)))open.verified=version;
       write.el.hidden=false;write.sync();save();
+      position?.draft();position=null;
       if(detail?.type==="people")detail.update();
     }
-    function reset(){
+    function reset(recheck=false){
       if(open?.panel===entry)closePreview();
+      // Retain only local reading and editing positions until a fresh page
+      // confirms this room. A refusal or mismatched page cancels the return.
+      if(!recheck)position=null;
+      else if(entry.room&&el.getClientRects().length)position=write.pause(feed);
       ++serial;loading=snapshot=entry.room=null;headerVersion=undefined;items=[];before=null;people={};
       drawn.clear();feed.replaceChildren();note.replaceChildren();write.reset();
       el.firstChild.replaceWith(title());
+    }
+    function readError(unavailable,...content){
+      const interrupted=position;
+      if(unavailable)reset();
+      note.replaceChildren(...content);
+      interrupted?.reveal(note);
     }
     function update(){
       const current=channel(id);
       apps()?.composer(write.box,appTarget);
       if((loading&&loading.revision!==current.revision)||
-         (entry.room&&(entry.room.revision!==current.revision||entry.room.members.some(m=>!member(m)))))reset();
+         (entry.room&&(entry.room.revision!==current.revision||entry.room.members.some(m=>!member(m)))))reset(true);
       if(!el.getClientRects().length)return;
       if(entry.room?.title===current.title){
         const sub=el.querySelector(".ph-heading small");
@@ -777,6 +805,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const visit=epoch,ticket=++serial,version=readNumber;
       const root=entry.root||thread;
       const pending=loading={cursor,stamp,revision:channel(id).revision,appRevision:channel(id).app_revision};
+      // A focused retry disappears as soon as the read starts.
+      if(note.contains(document.activeElement))feed.focus({preventScroll:true});
       if(entry.room)note.replaceChildren();
       else showProgress(note,"Loading messages…","Still loading messages…");
       const current=()=>isCurrent(visit)&&serial===ticket&&el.isConnected&&channel(id);
@@ -785,7 +815,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         if(readyCards&&session()?.apps&&!apps())await readyCards(page);
         if(!current())return;
         if(page.group?.id!==id||page.group.revision!==channel(id).revision||thread&&!page.root){
-          reset();note.append("This channel changed. ",button("ph-inline","Refresh",()=>refresh()));return;
+          readError(true,"This channel changed. ",button("ph-inline","Refresh",()=>refresh()));return;
         }
         if(!cursor&&appRevision!==pending.appRevision&&page.items.length){
           const first=page.items[0].id,index=items.findIndex(m=>m.id===first);
@@ -805,8 +835,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         if(!current())return;
         if([403,404,409].includes(error.status)){
           if(root&&error.status===409)forget(id+":"+root);
-          reset();note.textContent="This conversation is no longer available.";
-        }else note.replaceChildren("Messages couldn’t load. ",button("ph-inline","Try again",()=>read(cursor,stamp)));
+          readError(true,"This conversation is no longer available.");
+        }else readError(false,"Messages couldn’t load. ",button("ph-inline","Try again",()=>read(cursor,stamp)));
       }finally{
         if(serial===ticket){
           loading=null;
@@ -832,10 +862,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const agents=()=>panel.room.members.map(member).filter(Boolean);
     const mentions=mentionDraft(draft,()=>agents().map(a=>a.id),id=>member(id)?.name||"");
     const message=node("span","ph-prompt");
+    // Skip the message actions, never a pending decision. Resolve the
+    // current destination in this pane when the shortcut is activated.
+    const skip=button("ph-skip","",()=>{
+      const target=note.contains(message)?message:draft.disabled?note:draft;
+      restoreRowFocus(target,true);
+    });
+    note.tabIndex=-1;
     function fitPrompt(){
       message.tabIndex=message.scrollHeight>message.clientHeight?0:-1;
     }
-    new ResizeObserver(fitPrompt).observe(message);
     function action(label,click,description=label){
       const item=drafts.get(key),request=item?.request;
       const el=button("ph-inline",label,e=>{
@@ -857,7 +893,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // The latest draft and room checks still belong to the new handlers.
       const [previous,row]=note.children;
       if(previous?.textContent===text&&row?.childElementCount===actions.length&&
-         actions.every((el,i)=>el.isEqualNode(row.children[i]))){
+         actions.every((el,i)=>{
+           const prior=row.children[i];
+           return prior.textContent===el.textContent&&prior.ariaLabel===el.ariaLabel&&prior.disabled===el.disabled;
+         })){
         actions.forEach((el,i)=>row.children[i].onclick=el.onclick);
         return;
       }
@@ -868,19 +907,21 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       message.scrollTop=0;
       fitPrompt();
     }
-    // Rewrapping can move the last line below a stationary caret.
-    // Follow it only if the reader was already at the end.
-    let atEnd=false,width,height;
+    // Keep the active end of a selection visible through rewrapping.
+    // Leave a reader who scrolled away from the caret where they are.
+    let follow=true,width,height;
     draft.onscroll=()=>{
       // WebKit may scroll the caret as part of the reflow, before resize.
-      if(width===draft.clientWidth&&height===draft.clientHeight)
-        atEnd=draft.scrollHeight-draft.clientHeight-draft.scrollTop<=1;
+      if(draft===document.activeElement&&width===draft.clientWidth&&height===draft.clientHeight)
+        follow=caretPosition(draft).visible;
     };
-    new ResizeObserver(()=>{
+    function fitCaret(){
       width=draft.clientWidth;height=draft.clientHeight;
-      if(atEnd&&draft===document.activeElement&&draft.selectionEnd===draft.value.length)
-        draft.scrollTop=draft.scrollHeight;
-    }).observe(draft);
+      if(follow&&draft===document.activeElement)draft.scrollTop=caretPosition(draft).scrollTop;
+    }
+    function watch(fields){
+      fields.set(message,fitPrompt);fields.set(draft,fitCaret);
+    }
     function resize(){
       const top=draft.scrollTop;
       draft.style.height="auto";
@@ -898,6 +939,32 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       sync();
     }
     function dismiss(){choices.hidden=true;choices.replaceChildren();option=0;implicit=null;}
+    function pause(feed){
+      const destination=key,item=drafts.get(key),top=draft.scrollTop;
+      const selection=[draft.selectionStart,draft.selectionEnd,draft.selectionDirection];
+      // The message list stays mounted while access is checked. Leaving it,
+      // even briefly, ends the keyboard handoff.
+      let editing=draft===document.activeElement&&fullyVisible(draft),page=scrollY;
+      const following=()=>editing&&document.activeElement===feed&&scrollY===page&&!document.hidden;
+      if(editing){
+        feed.focus({preventScroll:true});
+        feed.addEventListener("blur",()=>editing=false,{once:true});
+      }
+      return {
+        feed:rememberPosition(feed),
+        reveal(status){
+          if(!following()||fullyVisible(status))return;
+          status.scrollIntoView({block:"nearest",behavior:"instant"});
+          page=scrollY;
+        },
+        draft(){
+          if(key!==destination||drafts.get(key)!==item||draft.disabled)return;
+          draft.setSelectionRange(...selection);
+          if(following())restoreRowFocus(draft,true);
+          draft.scrollTop=top;
+        }
+      };
+    }
     function reset(){
       dismiss();discarding=undefined;draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();el.hidden=true;
     }
@@ -947,8 +1014,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     draft.oninput=()=>{
       mentions.update();save();offer();
       // The counter can narrow the field after the browser reveals the caret.
-      atEnd=draft.selectionStart===draft.value.length;
-      if(atEnd)draft.scrollTop=draft.scrollHeight;
+      follow=true;
+      fitCaret();
     };
     draft.onblur=e=>{if(!choices.contains(e.relatedTarget))dismiss();};
     // A held Enter can follow focus from a decision or a mention into the
@@ -986,7 +1053,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(prior!==key||draft.value!==body){dismiss();draft.value=body;mentions.restore(item?.mentions||[]);}
       const size=[...body.trim()].length;
       const pending=item?.request,changed=item&&(item.revision!==group.revision||item.review);
+      const stale=item?.staleAudience&&item.revision===group.revision;
       const label=panel.thread?"Reply in thread":"Message #"+group.title;
+      const destination=pending?"Skip to delivery status":changed?"Review recipients":
+        item?.standalone?"Review draft":panel.thread?"Skip to reply":"Skip to message box";
+      if(skip.textContent!==destination)skip.textContent=destination;
       draft.placeholder=label;
       draft.setAttribute("aria-label",label);
       draft.disabled=!!pending;
@@ -1003,13 +1074,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         else promptAction("Delivery unknown",
           action("Retry",()=>submit(pending),"Retry same message"),
           action("Dismiss",()=>confirmDiscard(pending)));
+      }else if(stale){
+        dismiss();
+        promptAction("Members changed. Refresh to see who will receive this message.",
+          action("Refresh",()=>refresh()));
       }else if(changed){
         dismiss();
         const names=[owner,...group.people,...agents()].map(p=>p.name);
         promptAction("Members changed. Review before sending to "+names.join(", ")+".",
           action("Use current audience",e=>{
             if(item!==drafts.get(key)||panel.room!==group)return;
-            item.review=false;item.revision=group.revision;sync();
+            item.review=item.staleAudience=false;item.revision=group.revision;sync();
             if(!e.detail)restoreRowFocus(draft,true);
           }));
       }else if(item?.standalone){
@@ -1030,7 +1105,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       resize();
     }
     async function submit(retry){
-      const item=drafts.get(key);
+      // A membership refresh detaches the editor while checking access.
+      // Settle only the exact draft that started this request.
+      const destination=key,item=drafts.get(destination);
       if(!item||item.sending||!panel.room||!session())return;
       if(retry?item.request!==retry:item.request||send.disabled)return;
       const visit=epoch;
@@ -1042,15 +1119,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       try{
         const receipt=await api("channel-post",request);
         if(!receipt.event_id)throw Error("Missing receipt");
-        if(!isCurrent(visit)||item!==drafts.get(key))return;
-        forget(key);
+        if(!isCurrent(visit)||item!==drafts.get(destination))return;
+        forget(destination);
       }catch(error){
-        if(!isCurrent(visit)||item!==drafts.get(key))return;
+        if(!isCurrent(visit)||item!==drafts.get(destination))return;
         item.sending=false;
-        // The exact committed receipt is checked before this typed refusal.
-        // It establishes that the same threaded operation did not commit.
+        // Only a refusal issued after the server checks the original receipt
+        // can unlock an uncertain send. An untyped conflict proves nothing.
         const unavailable=!!request.reply_to&&error.status===409&&error.code==="thread_unavailable";
-        if(unavailable||!retry&&[400,403,404,409,422].includes(error.status)){
+        const staleAudience=error.status===409&&error.code==="audience_changed";
+        if(unavailable||staleAudience||!retry&&[400,403,404,409,422].includes(error.status)){
+          item.staleAudience=staleAudience;
           item.request=null;
           item.standalone=unavailable;
           item.review=error.status===409&&!item.standalone;
@@ -1060,7 +1139,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       main.sync?.();detail?.sync?.();
       await refresh();
     }
-    return {el,box,sync,reset};
+    return {el,box,skip,sync,reset,watch,pause};
   }
 
   async function refresh(){

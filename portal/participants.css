@@ -133,6 +133,13 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-task .ph-label{color:var(--mint)}
 #participant-home .ph-link{color:var(--mint);margin-top:16px;border-color:#3f624f}
 #participant-home .ph-empty{padding:32px 12px;text-align:center;font-size:14px}
+/* Keep the shortcut out of the message flow, even at the end of a long feed. */
+#participant-home .ph-chat{position:relative}
+#participant-home .ph-skip{
+  position:absolute;z-index:1;inset:auto 8px;margin-inline:auto;width:fit-content;max-width:calc(100% - 16px);
+  min-height:44px;background:var(--surface);color:var(--mint);
+}
+#participant-home .ph-skip:not(:focus){clip-path:inset(50%);pointer-events:none}
 #participant-home .ph-feed{
   padding:4px max(var(--ph-gutter),50% - 370px) 12px;overflow-anchor:none;
 }
@@ -245,6 +252,16 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-content{padding:12px}
 }
 @media (any-pointer:coarse){
+  /* Oversized channel details can scroll before they push the composer out. */
+  #participant-home .ph-chat>.ph-head{flex-shrink:1;align-items:safe center;overflow:auto}
+  /* Keep the message and its recovery action together, even with a draft open. */
+  #participant-home .ph-chat:has(>.ph-notice>button){overflow:auto}
+  #participant-home .ph-chat>.ph-notice:has(>button){
+    display:flex;align-items:center;gap:8px;flex:none;max-height:none;padding-block:4px;line-height:1.2;
+  }
+  #participant-home .ph-chat>.ph-notice>button{
+    flex:none;min-width:44px;min-height:44px;max-width:50%;scroll-margin-block:1lh;
+  }
   #participant-home .ph-box :is(.ph-control,textarea){min-width:44px;min-height:44px}
   #participant-home .ph-box textarea{padding-block:11px}
 }

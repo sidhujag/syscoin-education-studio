@@ -179,26 +179,37 @@ function deliveryLabel(receipt) {
 
 // Browsers keep a textarea's earlier scroll offset when its text rewraps.
 // Reveal the active line without changing the value, selection or undo buffer.
-function revealCaret(input){
-  const height=input.clientHeight;
-  if(!height||input.scrollHeight<=height+1)return;
+export function caretPosition(input){
+  const top=input.scrollTop,height=input.clientHeight,bottom=top+height,limit=input.scrollHeight-height;
+  if(!height||limit<=1)return {visible:true,scrollTop:top};
   const pos=input.selectionDirection==="backward"?input.selectionStart:input.selectionEnd;
-  if(!pos){input.scrollTop=0;return;}
-  if(pos===input.value.length){input.scrollTop=input.scrollHeight;return;}
-  // Only a middle edit needs a matching text layout. A DOM Range cannot
-  // address the native textarea's internal lines.
-  const style=getComputedStyle(input),lines=node("div");
+  const style=getComputedStyle(input),line=parseFloat(style.lineHeight);
+  const first=parseFloat(style.paddingTop)+line/2,last=input.scrollHeight-parseFloat(style.paddingBottom)-line/2;
+  // Native scrolling sometimes leaves part of the line padding offscreen.
+  // Treat a readable line as active, but fit the full line after reflow.
+  function position(center){
+    const visible=center>=top&&center<=bottom;
+    let scrollTop=top;
+    if(center<first+line/2)scrollTop=0;
+    else if(center>last-line/2)scrollTop=limit;
+    else if(center-line/2<top||center+line/2>bottom)
+      scrollTop=Math.max(0,Math.min(limit,Math.round(center-height/2)));
+    return {visible,scrollTop};
+  }
+  if(!pos)return position(first);
+  if(pos===input.value.length)return position(last);
+  // A DOM Range cannot address a textarea's internal lines.
+  const lines=node("div");
   Object.assign(lines.style,{position:"fixed",inset:"0 auto auto 0",visibility:"hidden",width:input.clientWidth+"px"});
-  for(const key of ["padding","fontFamily","fontWeight","fontSize","lineHeight","letterSpacing",
-    "whiteSpace","overflowWrap","wordBreak","tabSize","direction"])lines.style[key]=style[key];
+  for(const key of ["padding","fontFamily","fontWeight","fontSize","fontStyle","lineHeight","letterSpacing",
+    "wordSpacing","whiteSpace","overflowWrap","wordBreak","tabSize","direction"])lines.style[key]=style[key];
   lines.textContent=input.value;
   document.body.append(lines);
   try{
     const range=document.createRange();
     range.setStart(lines.firstChild,pos);range.setEnd(lines.firstChild,pos+1);
-    const r=range.getBoundingClientRect(),line=parseFloat(style.lineHeight),center=r.y+r.height/2;
-    if(center-line/2<input.scrollTop||center+line/2>input.scrollTop+height)
-      input.scrollTop=Math.round(center-height/2);
+    const rect=range.getBoundingClientRect();
+    return position(rect.y+rect.height/2);
   }finally{lines.remove();}
 }
 function watchComposer(port,focused){
@@ -251,7 +262,7 @@ export function trackDraft(input,pane,send,review){
     if(target.id==="emoji"&&target.ariaExpanded==="true")return;
     if(target===input){
       const w=input.clientWidth,h=input.clientHeight,size=getComputedStyle(input).fontSize;
-      if((w!==width||h<height||size!==fontSize)&&!inner.focused())revealCaret(input);
+      if((w!==width||h<height||size!==fontSize)&&!inner.focused())input.scrollTop=caretPosition(input).scrollTop;
       width=w;height=h;fontSize=size;
     }
     if(outer.focused())return;

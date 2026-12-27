@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import client_json, cloud_identity, cloud_media, cloud_vault, cloud_view
-from . import org_capacity, org_chat, org_replies, org_store, organization
+from . import org_capacity, org_chat, org_people_chat, org_replies, org_store, organization
 from .pg_store import Pool, controls
 from .pg_workspace import Workspace
 
@@ -844,6 +844,8 @@ def routes(service=None):
             return response({"error":"The temporary upload expired. Send again to restart it.","code":"expired"},400)
         except cloud_media.StorageFull:
             return error(400,"Chat storage is full. Remove an earlier attachment or wait up to a day for unfinished uploads to expire.")
+        except org_people_chat.AudienceChanged as exc:
+            return response({"error":str(exc),"code":"audience_changed"},409)
         except org_replies.ThreadUnavailable:
             return response({"error":org_replies.ThreadUnavailable.message,"code":"thread_unavailable"},409)
         except organization.CitationChanged:

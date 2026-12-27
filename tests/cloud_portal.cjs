@@ -26635,7 +26635,14 @@ test("Edit message · "+mode,async t=>{
   }else if(mode==="withdrawn"||mode==="newer version"){
     await p.waitForSelector("#message-edit",{state:"hidden"});
     assert.equal(await p.inputValue("#edit-body"),"");
-    if(mode==="newer version")await row.getByText("A different change.").waitFor();
+    if(mode==="newer version"){
+      await row.getByText("A different change.").waitFor();
+      await row.locator(".message-more").click();
+      await row.getByRole("menuitem",{name:"Edit message"}).click();
+      assert.equal(await p.inputValue("#edit-body"),"A different change.");
+      assert.equal(await p.locator("#edit-restore").isVisible(),false);
+      await p.click("#edit-cancel");
+    }
   }else await p.waitForSelector("#messages [data-current='11']");
   assert.equal(await p.inputValue("#draft"),"Unsent draft.");
   assert.equal(await p.locator("#messages article.mine").count(),1);
@@ -26677,13 +26684,13 @@ test("Edit message · restore a correction only onto the reviewed version",async
   assert.deepEqual(requests("message").map(({body})=>[body.supersedes,body.body]),[[11,mine]]);
 });
 
-for(const [height,changed] of [[180,false],[340,false],[340,true]])test("Edit message · another session replaces a thread reply at 320×"+height+" audience change "+changed,async t=>{
-  const {p,state,handlers,posts,enter}=await channelFixture(t,320);
+async function conflictingThreadEdit(t,width){
+  const {p,state,handlers,posts,enter}=await channelFixture(t,width);
   state.replies.push({id:13,member_id:"owner",body:"Review the map.",reply_to:4,created_at:now});
   const read=handlers.conversation;
   handlers.conversation=(...args)=>{
     const page=read(...args),info=page.items.find(item=>item.discussion?.root===4)?.discussion;
-    if(info&&state.replies.at(-1).edit)info.count--;
+    if(info)info.count-=state.replies.filter(r=>r.supersedes).length;
     return page;
   };
   await enter();await p.fill("#draft","Channel draft");
@@ -26698,6 +26705,32 @@ for(const [height,changed] of [[180,false],[340,false],[340,true]])test("Edit me
   await edit();await p.fill("#edit-body","My proposed change.");
   amendOwnerPost(state.replies,14,{supersedes:13,reply_to:13,body:"Review both maps."});
   state.replies.at(-1).reply_to=4;
+  return {p,state,handlers,posts,edit,row};
+}
+
+for(const refusal of [409,503])test("Edit message · concurrent thread change after a "+refusal+" response",async t=>{
+  const {p,handlers,posts,edit,row}=await conflictingThreadEdit(t,390);
+  handlers["group-message"]=()=>({status:refusal,error:"Check the latest version."});
+  await p.locator("#edit-save").press("Enter");
+  await p.waitForSelector("#message-edit",{state:"hidden"});
+  await row.getByText("Review both maps.").waitFor();
+  await edit();
+  assert.equal(await p.inputValue("#edit-body"),"Review both maps.");
+  const restore=p.locator("#edit-restore");
+  assert.equal(await restore.isVisible(),refusal===409);
+  if(refusal===409){
+    await restore.press("Enter");
+    assert.equal(await p.inputValue("#edit-body"),"My proposed change.");
+  }
+  await p.keyboard.press("Escape");
+  assert.equal(await p.inputValue("#discussion-draft"),"Reply draft");
+  assert.equal(await p.inputValue("#draft"),"Channel draft");
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].body.supersedes,13);
+});
+
+for(const [height,changed] of [[180,false],[340,false],[340,true]])test("Edit message · another session replaces a thread reply at 320×"+height+" audience change "+changed,async t=>{
+  const {p,state,posts,edit}=await conflictingThreadEdit(t,320);
   await p.setViewportSize({width:320,height});
   await p.clock.fastForward(13500);await p.waitForSelector("#message-edit",{state:"hidden"});
   const status=p.locator("#thread-edit-status");
@@ -26726,6 +26759,109 @@ for(const [height,changed] of [[180,false],[340,false],[340,true]])test("Edit me
   }
   await p.keyboard.press("Escape");assert.equal(await status.textContent(),"");
   assert.deepEqual(posts.filter(r=>r.op==="group-message"),[]);
+});
+
+for(const [width,height,scale,action] of [[320,180,2,"retry"],[320,240,3,"audience"],[320,360,3,"cancel"],[1100,700,3,"profile"]])
+test("Edit message · enlarged thread notice keeps actions reachable at "+width+"×"+height+" "+action,async t=>{
+  const {p,state,posts,handlers,row}=await conflictingThreadEdit(t,width);
+  const status=p.locator("#thread-edit-status"),more=row.locator(".message-more");
+  const touch=width<500;
+  await p.setViewportSize({width,height});
+  await p.locator("#side-title,#thread-edit-status,#side-discussion,.discussion-list,#discussion-draft").evaluateAll((els,scale)=>{
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    els.forEach((el,i)=>{
+      el.style.fontSize=sizes[i]*scale+"px";
+      if(scale===3)el.style.fontFamily="monospace";
+    });
+  },scale);
+  await p.clock.fastForward(13500);await p.waitForSelector("#message-edit",{state:"hidden"});
+  await row.locator(".edit-history").waitFor();
+  await p.clock.fastForward(13500);await p.clock.runFor(120);
+  assert.match(await status.innerText(),/New version.*restore your draft/);
+  assert.equal(await p.getByRole("button",{name:"Close thread",exact:true}).count(),1);
+  // A large warning can span more than one viewport. Every line must be
+  // readable in the panel, without covering Close or starving the reader.
+  const coverage=await status.evaluate(el=>{
+    const pane=el.closest("aside"),log=pane.querySelector(".discussion-list"),start=pane.scrollTop;
+    const range=new Range();range.selectNodeContents(el);
+    const seen=Array.from(range.getClientRects(),()=>false);
+    const box=pane.getBoundingClientRect();
+    for(let y=0;y<pane.scrollHeight;y+=8){
+      pane.scrollTop=y;
+      Array.from(range.getClientRects()).forEach((r,i)=>{
+        seen[i]||=r.top>=box.top-.5&&r.bottom<=box.bottom+.5&&
+          [r.left+1,r.left+r.width/2,r.right-1].every(x=>el.contains(document.elementFromPoint(x,r.top+r.height/2)));
+      });
+    }
+    pane.scrollTop=start;
+    return {seen,overflow:pane.scrollWidth-pane.clientWidth,reader:log.clientHeight,line:parseFloat(getComputedStyle(log).lineHeight)};
+  });
+  assert.ok(coverage.seen.length&&coverage.seen.every(Boolean)&&coverage.overflow<=1&&
+    coverage.reader>=Math.max(44,coverage.line),JSON.stringify(coverage));
+  await composerTarget(p,"#side-close");
+  assert.ok(await more.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");await focusedMessageAction(row,"Edit message");
+  await p.keyboard.press("Escape");await p.clock.runFor(80);
+  if(touch)await composerTarget(p,".discussion-list [data-message='13'] .message-more");
+  assert.deepEqual(posts,[]);
+  if(action==="retry"){
+    // A larger viewport can rewrap the message above the focused control.
+    // Follow that control while reading history, then respect a scroll away.
+    const log=p.locator(".discussion-list");
+    const resize=async height=>{
+      await p.setViewportSize({width,height});
+      // Advancing the fixture clock doesn't deliver native layout notifications.
+      await log.evaluate(el=>new Promise(resolve=>{
+        const observer=new ResizeObserver(()=>{observer.disconnect();resolve();});
+        observer.observe(el);
+      }));
+    };
+    await resize(460);
+    await composerTarget(p,".discussion-list [data-message='13'] .message-more");
+    assert.ok(await more.evaluate(el=>el===document.activeElement));
+    await log.evaluate(el=>el.scrollTop=0);
+    await resize(height);
+    assert.equal(await log.evaluate(el=>el.scrollTop),0);
+  }
+  if(action==="profile"){
+    p.once("dialog",dialog=>dialog.accept());
+    await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#person-more");
+    assert.equal(await status.textContent(),"");await composerTarget(p,"#side-close");
+    assert.equal(await p.inputValue("#draft"),"Channel draft");assert.deepEqual(posts,[]);return;
+  }
+  if(action==="audience"){
+    state.group.revision++;state.group.members=["eng"];
+    await p.clock.fastForward(13500);await p.waitForSelector("#discussion-send:enabled:has-text('Review')");
+    assert.equal(await status.textContent(),"");
+  }
+  await p.locator("#discussion-draft").focus();await p.clock.runFor(120);
+  await composerTarget(p,"#discussion-draft");await composerTarget(p,"#discussion-send");
+  await more.evaluate(el=>el.scrollIntoView({block:"center"}));await p.clock.runFor(120);
+  const point=await composerTarget(p,".discussion-list [data-message='13'] .message-more");
+  await p.touchscreen.tap(point.x,point.y);
+  await row.getByRole("menuitem",{name:"Edit message"}).tap();
+  assert.equal(await p.inputValue("#edit-body"),"Review both maps.");
+  assert.equal(await status.textContent(),"");assert.deepEqual(posts,[]);
+  assert.equal(await p.isVisible("#edit-restore"),action!=="audience");
+  if(action==="retry"){
+    handlers["group-message"]=request=>{
+      if(posts.length===1)return {status:503,error:"Save interrupted."};
+      const receipt=amendOwnerPost(state.replies,15,request);state.replies.at(-1).reply_to=4;
+      return receipt;
+    };
+    await p.locator("#edit-restore").press("Enter");assert.deepEqual(posts,[]);
+    assert.equal(await p.inputValue("#edit-body"),"My proposed change.");
+    await p.locator("#edit-save").press("Enter");
+    await p.waitForSelector("#edit-save:focus:has-text('Retry save')");
+    assert.equal(posts.length,1);await p.keyboard.press("Enter");await p.waitForSelector(".discussion-list [data-current='15']");
+    assert.deepEqual(posts,[posts[0],posts[0]]);
+    const {op,body}=posts[0];
+    assert.deepEqual([op,body.group_id,body.revision,body.supersedes,body.body],["group-message",4,2,14,"My proposed change."]);
+  }else{
+    await p.keyboard.press("Escape");assert.deepEqual(posts,[]);
+  }
+  assert.equal(await p.inputValue("#draft"),"Channel draft");
+  assert.equal(await p.inputValue("#discussion-draft"),"Reply draft");
 });
 
 for(const changed of [false,true])test("Edit message · thread keeps separate drafts through "+(changed?"audience change":"save"),async t=>{
@@ -26775,6 +26911,65 @@ for(const changed of [false,true])test("Edit message · thread keeps separate dr
     await p.keyboard.press("Escape");
   }
   assert.equal(await p.inputValue("#draft"),"Keep the channel draft.");
+});
+
+function hideEditTab(p,value){
+  return p.evaluate(value=>{
+    Object.defineProperty(document,"hidden",{value,configurable:true});
+    document.dispatchEvent(new Event("visibilitychange"));
+  },value);
+}
+
+for(const parked of [false,true])test("Edit message · preserve an interrupted edit on return to the tab "+parked,async t=>{
+  const {p,items,requests,link,row}=await editDesk(t,320);
+  await chooseMessageAction(p,9,"Edit message");
+  const mine="Review Friday and Saturday.";
+  await p.fill("#edit-body",mine);
+  if(parked){
+    await hideEditTab(p,true);
+    assert.equal(await p.inputValue("#edit-body"),"");
+  }
+  amendOwnerPost(items,11,{reply_to:9,supersedes:9,body:"Review both shifts."});
+  if(parked)await hideEditTab(p,false);
+  else link.changed();
+  await p.waitForSelector("#message-edit",{state:"hidden"});
+  await row.getByText("Review both shifts.",{exact:true}).waitFor();
+  await row.locator(".message-more").click();
+  await row.getByRole("menuitem",{name:"Edit message"}).click();
+  assert.equal(await p.inputValue("#edit-body"),"Review both shifts.");
+  assert.equal(requests("message").length,0);
+  assert.ok(await p.locator("#edit-restore").isVisible());
+  await p.click("#edit-restore");
+  assert.equal(await p.inputValue("#edit-body"),mine);
+  assert.equal(requests("message").length,0);
+});
+
+for(const changed of [false,true])test("Edit message · check audience before restoring a hidden edit "+changed,async t=>{
+  const {p,state,posts,enter}=await channelFixture(t,390);
+  await enter();
+  const row=p.locator("#messages article[data-message='5']");
+  async function open(){
+    await row.locator(".message-more").click();
+    await row.getByRole("menuitem",{name:"Edit message"}).click();
+    await p.waitForSelector("#edit-body");
+  }
+  await open();await p.fill("#edit-body","A draft for the original group.");
+  await hideEditTab(p,true);
+  assert.equal(await p.inputValue("#edit-body"),"");
+  amendOwnerPost(state.roots,13,{reply_to:5,supersedes:5,body:"Both days?"});
+  if(changed){state.group.revision++;state.group.members=["eng"];}
+  await hideEditTab(p,false);
+  await p.waitForSelector("#message-edit",{state:"hidden"});
+  await row.getByText("Both days?",{exact:true}).waitFor();
+  await open();
+  assert.equal(await p.inputValue("#edit-body"),"Both days?");
+  const restore=p.locator("#edit-restore");
+  assert.equal(await restore.isVisible(),!changed);
+  if(!changed){
+    await restore.click();
+    assert.equal(await p.inputValue("#edit-body"),"A draft for the original group.");
+  }
+  assert.deepEqual(posts.filter(r=>r.op==="group-message"),[]);
 });
 
 for(const retired of [false,true])test("Edit message · recheck after hiding the window with retired source "+retired,async t=>{

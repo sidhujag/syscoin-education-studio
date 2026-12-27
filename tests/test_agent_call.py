@@ -421,8 +421,21 @@ class WorkerSocket(TestCase):
         async def respond(receive, send):
             await self.receiver(hire.PARENT, self.link, receive, send)
 
-        async with ring.Router(forward) as server, ring.Router(back, respond) as worker:
-            return await gateway._private(identity, profile, sdp, channel=server.open(),worker_turn=worker_turn)
+        committed = asyncio.Event()
+        terminal = agent_live_sdk._Relay.terminal
+
+        async def settle_and_interrupt(relay, event):
+            # Observe the genuine provider terminal only after local settlement.
+            await terminal(relay, event)
+            committed.set()
+            # The synthetic broker then disconnects before observer qualification.
+            await asyncio.Future()
+
+        with patch.object(agent_live_sdk._Relay, "terminal", settle_and_interrupt):
+            async with ring.Router(forward) as server, ring.Router(back, respond) as worker:
+                answer = await gateway._private(identity, profile, sdp, channel=server.open(),worker_turn=worker_turn)
+                await asyncio.wait_for(committed.wait(), 8)
+                return answer
 
     def test_signed_chat_to_worker_call_and_back_without_paired_host(self):
         from tests import test_agent_cross_provider as workers

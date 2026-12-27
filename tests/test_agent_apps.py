@@ -240,6 +240,9 @@ class SignedApps(TestCase):
         self.enterContext(patch.object(app_mcp, "discovery", return_value=[self.tool]))
         self.enterContext(patch.object(app_mcp, "invoke", self.invoke))
         self.client = self.reopen()
+        from tests.activity_fixture import track_activity_reporters
+        self.activity = track_activity_reporters(self, owns=lambda agent:
+            (agent.identity, agent.actor) == (self.agent.identity, self.agent.actor))
 
     def install(self, *, revision="1"):
         grant = dict(invoke=["build_status"], present=["build_status"], subscribe=True)

@@ -74,3 +74,49 @@ class GroupStatusScale(TestCase):
 
     def test_group_index_reuses_current_shared_controls(self):
         self.check()
+
+
+    def test_exact_room_head_stays_bounded_through_mvcc_versions(self):
+        import psycopg
+        from psycopg.conninfo import make_conninfo
+        from tests.native_pg_metrics import is_pure_read, measure_reads, plan_blocks
+        from tests.peer_workspace import peer_workspace
+
+        with peer_workspace() as w:
+            with w.db(write=True) as db:
+                room = org_chat.change(db, w.now, dict(action="create_group",
+                    title="Room head versions", members=["coordinator", w.members[0]]))["group_id"]
+                version = db.execute("SELECT revision FROM org_chat_groups WHERE id=%s", (room,)).fetchone()[0]
+                org_chat.post(db,w.now,dict(group_id=room,revision=version,body="Current shared note"))
+            with w.db() as db:
+                schema = db.execute("SELECT current_schema()").fetchone()[0]
+                expected = org_groups.groups(db,w.now,[room])
+            self.assertGreater(expected[room]["count"], 0)
+
+            def read():
+                with w.db() as db:
+                    with measure_reads() as reads:
+                        self.assertEqual(org_groups.groups(db,w.now,[room]),expected)
+                    plans = [plan for sql,plan in zip(
+                        (q for q in reads.statements if is_pure_read(q)),reads.plans)
+                        if "FROM org_chat_groups g" in sql and "org_discussion_rooms" in sql]
+                    self.assertEqual(len(plans),1)
+                    return plan_blocks(plans[0])
+
+            baseline = read()
+            # A genuine old read snapshot prevents pruning away the room
+            # head versions. No logical room data or actor permissions change.
+            dsn = make_conninfo(w.workspace.pool.fixture_dsn,options="-csearch_path="+schema)
+            with psycopg.connect(dsn) as held:
+                held.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                self.assertIsNotNone(held.execute("SELECT n FROM org_discussion_rooms WHERE thread=%s",
+                    ("group:"+str(room),)).fetchone())
+                with w.db(write=True) as db:
+                    for _ in range(12000):
+                        db.execute("UPDATE org_discussion_rooms SET n=n WHERE thread=%s",("group:"+str(room),))
+                self.assertLessEqual(read(),baseline+16)
+                with w.db(write=True) as db:
+                    db.execute("ANALYZE org_discussion_rooms")
+                self.assertLessEqual(read(),baseline+16)
+                with w.db() as db:
+                    self.assertEqual(org_groups.groups(db,w.now)[room],expected[room])

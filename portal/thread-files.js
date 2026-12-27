@@ -139,9 +139,6 @@ export function threadFiles({root,api,name,jump}){
        !pagerControl(control)&&category!=="links"&&!fileDetailControl(control))return;
     clearReaderFocus();
     const parked={control,category,reveal:fullyVisible(control),...panePosition(),clampEnd:null,
-      // An expanded file can shrink the list above the reader; leave its
-      // native row anchor alone rather than restoring an obsolete offset.
-      nativeAnchor:fileDetailControl(control)&&!!control.closest(".shelf-work[open]"),
       moved:()=>{if(readerFocus===parked)clearReaderFocus();},
       resized:()=>{
         if(readerFocus!==parked)return;
@@ -240,7 +237,7 @@ export function threadFiles({root,api,name,jump}){
       const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
       if(pagerControl(control)&&pagerControl(target)&&document.activeElement===target&&
          r.height<=bottom-top&&delta&&Math.abs(delta)<=1)root.scrollTop+=delta;
-    }else if(!parked.reveal&&!parked.readerMoved&&!parked.nativeAnchor&&root.scrollTop!==parked.scroll)root.scrollTop=parked.scroll;
+    }else if(!parked.reveal&&!parked.readerMoved&&!parked.anchored&&root.scrollTop!==parked.scroll)root.scrollTop=parked.scroll;
   }
   function dispose(){
     scope?.abort();scope=null;busy=again=false;
@@ -250,6 +247,15 @@ export function threadFiles({root,api,name,jump}){
   function reset(){
     clearReaderFocus();dispose();thread=category="";pages=[];next=0;
     status.textContent="";shell.remove();
+  }
+  function readingAnchor(rows){
+    if(readerFocus?.reveal||root.scrollTop<=0)return;
+    for(const [id,row] of entries){
+      if(!elementPlacement(row)?.visible)continue;
+      if(rows.has(id))return row;
+      // If the clipped control's own row vanished, keep its old offset.
+      if(readerFocus&&row.contains(readerFocus.control))return;
+    }
   }
   function render(items){
     rememberReaderScroll();
@@ -307,12 +313,9 @@ export function threadFiles({root,api,name,jump}){
     const active=document.activeElement;
     if((category==="links"&&active.matches(".shelf-link,.shelf-entry .shelf-jump")||fileDetailControl(active))&&
        Array.from(entries).some(([id,row])=>!rows.has(id)&&row.contains(active)))parkReaderFocus(active);
-    // Keep the first surviving visible attachment in place during a passive refresh.
-    // A parked control can instead require a reveal or restoration of its old offset.
-    const start=root.scrollTop;
-    const keepPlace=!readerFocus||readerFocus.readerMoved||readerFocus.nativeAnchor&&!readerFocus.reveal;
-    const anchor=start>0&&keepPlace&&
-      [...entries].find(([id,row])=>rows.has(id)&&elementPlacement(row)?.visible)?.[1];
+    // Scrolling away from a focused control before or during a poll
+    // has the same meaning. Preserve the first visible row that survives.
+    const anchor=readingAnchor(rows);
     const top=anchor&&anchor.getBoundingClientRect().top;
     for(const [id,row] of entries)if(!rows.has(id)){row.release?.();row.remove();}
     entries=rows;
@@ -322,12 +325,11 @@ export function threadFiles({root,api,name,jump}){
       i++;
     }
     if(anchor){
+      if(readerFocus)readerFocus.anchored=true;
       const shift=anchor.getBoundingClientRect().top-top;
-      // Use a native anchor when available. Clamping to a shorter list can
-      // still carry the visible attachment up and out of the pane.
-      const at=root.scrollTop;
-      if(Math.abs(shift)>1&&(at===start||shift<0&&start>at&&at>=paneLimit()-1))
-        root.scrollBy({top:shift,behavior:"instant"});
+      // Native anchoring may move partway, or removing rows may briefly
+      // clamp the pane before insertions. Correct only the remaining drift.
+      if(Math.abs(shift)>1)root.scrollBy({top:shift,behavior:"instant"});
     }
   }
   async function load(path,keep=false){
@@ -381,9 +383,15 @@ export function threadFiles({root,api,name,jump}){
     }
     return load([]);
   }
-  newer.onclick=()=>load(pages.slice(0,-1));
-  older.onclick=()=>load([...pages,next]);
-  retry.onclick=()=>load(pages);
+  function turnPage(event,path){
+    // WebKit doesn't focus buttons on click. Give explicit page actions
+    // the same focus handoff for touch, mouse and keyboard.
+    if(event?.isTrusted)event.currentTarget.focus({preventScroll:true});
+    return load(path);
+  }
+  newer.onclick=event=>turnPage(event,pages.slice(0,-1));
+  older.onclick=event=>turnPage(event,[...pages,next]);
+  retry.onclick=event=>turnPage(event,pages);
   return {
     reset,
     removed(event,id){

@@ -18074,6 +18074,26 @@ async function focusedShelfControl(p){return p.evaluate(()=>{
   const a=document.activeElement,r=a.getBoundingClientRect();
   return {tag:a.tagName,cls:a.className,category:a.dataset.category||"",visible:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight};
 });}
+for(const [width,height] of [[320,300],[1180,280]])
+test("Shared Links · returning after pointer paging at "+width,async t=>{
+  const {p,reads,posts,kept}=await passiveLinkIndex(t,width,"pager",{height,long:true});
+  const count=()=>reads.filter(op=>op==="thread_files").length,initial=count();
+  const press=async selector=>{
+    const box=await p.locator(selector).boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;
+    if(width===320)await p.touchscreen.tap(x,y);else await p.mouse.click(x,y);
+  };
+  const visible=async selector=>{
+    const r=await shelfGeometry(p,selector);
+    assert.ok(r.focused&&r.top>=r.paneTop&&r.bottom<=r.paneBottom,JSON.stringify(r));
+  };
+  await p.locator(".shelf-older").focus();
+  await visible(".shelf-older");await press(".shelf-older");
+  await p.locator('.shelf-entry[data-event="50"]').waitFor();await visible(".shelf-newer");
+  assert.equal(count(),initial+1);
+  await press(".shelf-newer");
+  await p.locator('.shelf-entry[data-event="81"]').waitFor();await visible(".shelf-older");
+  assert.equal(count(),initial+2);assert.deepEqual(posts,[]);await kept();
+});
 for(const width of [320,1180])test("Shared Links · keyboard next page preserves a safe focus at "+width,async t=>{
   const {p,tab,state,page,item,posts,kept}=await passiveLinkIndex(t,width,"pager");
   const earlier=p.locator(".shelf-older"),newer=p.locator(".shelf-newer");
@@ -18308,10 +18328,11 @@ for(const [width,height] of [[320,340],[1180,340]])for(const control of ["summar
  assert.equal(await p.locator(".shelf-work[open]").count(),0);assert.deepEqual(files,[]);assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const control of ["summary","download"])for(const native of [true,false])
-test("Shared Files detail keyboard · "+control+" downstream anchor at "+width+(native?"":" without native anchoring"),async t=>{
- const {p,state,page,handlers,posts,reads}=await passiveHandoutIndex(t,width,"ready",{height:340,long:true});
- const row=p.locator('.shelf-entry[data-event="75"]'),summary=row.locator("summary"),save=row.locator(".shelf-save"),marker=p.locator('.shelf-entry[data-event="70"] summary');
+for(const width of [320,1180])for(const control of ["summary","download"])for(const native of [true,false])for(const replace of [false,true])
+test("Shared Files detail keyboard · "+control+" downstream anchor at "+width+(native?"":" without native anchoring")+(replace?" with arrivals":""),async t=>{
+ const {p,state,page,item,handlers,posts,reads}=await passiveHandoutIndex(t,width,"ready",{height:340,long:true});
+ const row=p.locator('.shelf-entry[data-event="75"]'),summary=row.locator("summary"),save=row.locator(".shelf-save");
+ const marker=p.locator('.shelf-entry[data-event="'+(replace?72:70)+'"] summary');
  const files=[];p.on("download",file=>files.push(file));
  handlers.briefing=()=>({message_id:75,work:{...state.rows.find(item=>item.id===75).work,body:"Synthetic handout. No external material."}});
  await summary.focus();await p.keyboard.press("Enter");await save.waitFor();
@@ -18329,7 +18350,9 @@ test("Shared Files detail keyboard · "+control+" downstream anchor at "+width+(
  const count=state.reads,readCount=reads.filter(op=>op==="briefing").length;
  const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
  const tick=p.clock.fastForward(16000);await held.started.promise;
- state.held=null;state.rows=state.rows.filter(item=>item.id!==75);held.response.resolve(page("dm:eng",state.rows));
+ state.held=null;state.rows=state.rows.filter(row=>row.id!==75);
+ if(replace)state.rows=[item(84),item(83),item(82),...state.rows.slice(0,-2)];
+ held.response.resolve(page("dm:eng",state.rows));
  await tick;await row.waitFor({state:"detached"});await p.waitForSelector('.shelf-panel[aria-busy="false"]');
  await p.clock.fastForward(100);
  const after=await handoutFocus(p),now=await geometry();
@@ -18464,21 +18487,71 @@ for(const width of [320,1180])test("Shared Links · repeated delayed failure res
 });
 for(const [width,height,update] of [[320,340],[1180,280],[1180,220,true],[320,240,true]])
 test("Shared Links · visible current pager stays focused and visible after read-only prepend at "+width+(update?" with a status update":""),async t=>{
-  const {p,handlers,state,page,item,current,posts,kept}=await passiveLinkIndex(t,width,"pager",{height,long:true});
+  const {p,handlers,state,page,item,current,posts,reads,kept}=await passiveLinkIndex(t,width,"pager",{height,long:true});
   const earlier=p.locator(".shelf-older");await earlier.waitFor();await earlier.focus();const prior=await earlier.elementHandle();
   const before=await shelfGeometry(p,".shelf-older");assert.ok(before.focused&&before.top>=before.paneTop&&before.bottom<=before.paneBottom,JSON.stringify(before));
   if(update)handlers.snapshot().members.find(m=>m.id==="eng").live=[{label:"Checking for an updated draft"}];
+  const requests=reads.filter(op=>op==="thread_files").length;
   state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};const read=state.held;
   const tick=p.clock.fastForward(16000);await read.started.promise;
   state.rows=[item(82,"https://guide.example.invalid/education/new-lesson"),...current()];
   state.held=null;read.response.resolve(page("dm:eng",current(),current().at(-1).id));await tick;
-  await p.waitForSelector('.shelf-panel[aria-busy="false"]');const after=await shelfGeometry(p,".shelf-older");
-  if(update)await p.waitForFunction(()=>document.getElementById("sector").textContent==="Checking for an updated draft");
-  assert.ok(await prior.evaluate(el=>el.isConnected&&el===document.activeElement));
-  assert.ok(after.focused&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify({before,after}));
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const check=async()=>{
+    const after=await shelfGeometry(p,".shelf-older");
+    assert.ok(await prior.evaluate(el=>el.isConnected&&el===document.activeElement));
+    assert.ok(after.focused&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify({before,after}));
+  };
+  await check();
+  if(update){
+    await p.waitForFunction(()=>document.getElementById("sector").textContent==="Checking for an updated draft");
+    await p.clock.resume();
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    await check();
+  }
+  assert.equal(reads.filter(op=>op==="thread_files").length,requests+1);
   assert.deepEqual(posts,[]);await kept();
 });
 
+
+for(const [width,height] of [[320,340],[1180,280]])for(const timing of ["before","during"])for(const change of ["insert","remove"])
+test("Shared Links · reading "+timing+" a refresh with "+change+" at "+width,async t=>{
+  const {p,state,page,item,current,reads,posts,kept}=await passiveLinkIndex(t,width,"pager",{height,long:true});
+  const pager=p.locator(".shelf-older"),pane=p.locator("#side-shared");
+  await pager.focus();
+  const start=await shelfGeometry(p,".shelf-older");
+  assert.ok(start.focused&&start.top>=start.paneTop&&start.bottom<=start.paneBottom&&start.scroll>300);
+  const scroll=async()=>{
+    const box=await pane.boundingBox();
+    await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
+    await p.mouse.wheel(0,-Math.round(start.scroll/2));
+    await p.waitForFunction(y=>Math.abs(document.getElementById("side-shared").scrollTop-y/2)<=1.5,start.scroll);
+  };
+  if(timing==="before")await scroll();
+  const from=reads.length;
+  state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};const read=state.held;
+  const tick=p.clock.fastForward(16000);await read.started.promise;
+  if(timing==="during")await scroll();
+  const marker=await pane.evaluateHandle(el=>{
+    const box=el.getBoundingClientRect();
+    return [...el.querySelectorAll(".shelf-link")].find(a=>{
+      const r=a.getBoundingClientRect();return r.top>=box.top&&r.bottom<=box.bottom;
+    });
+  });
+  const position=()=>marker.evaluate(a=>{
+    const r=a.getBoundingClientRect();
+    return {top:r.top,hit:a.isConnected&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  });
+  const before=await position();assert.ok(before.hit);
+  state.rows=change==="insert"?[item(82,"https://guide.example.invalid/education/next"),...current().slice(0,-1)]:current().slice(1);
+  state.held=null;read.response.resolve(page("dm:eng",current(),current().at(-1).id));await tick;
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await position();
+  assert.ok(after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+  assert.ok(await pager.evaluate(el=>el===document.activeElement));
+  assert.equal(reads.slice(from).filter(op=>op==="thread_files").length,1);
+  assert.deepEqual(posts,[]);await kept();
+});
 for(const width of [320,1180])for(const removal of ["empty","failure"])test("Shared Links · passive "+removal+" read retains safe focused message jump at "+width,async t=>{
   const {p,tab,state,posts,kept}=await passiveLinkIndex(t,width,"ready");
   const jump=p.locator(".shelf-entry .shelf-jump");await jump.focus();assert.ok(await jump.evaluate(el=>el===document.activeElement));

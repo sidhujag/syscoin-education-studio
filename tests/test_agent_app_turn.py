@@ -9,6 +9,7 @@ from unittest.mock import patch
 from studio import agent_app_turn, agent_apps, agent_arrival, agent_cloud, agent_inference, agent_models, agent_worker
 from studio import agent_local, app_mcp, app_native, client_dialogue, org_apps, org_store, organization
 from tests import strict_schema
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_apps, test_agent_mail_archive
 
 
@@ -32,9 +33,7 @@ def guided(team, app_id, question):
 
 class AppTurn(TestCase):
     def setUp(self):
-        f = self.f = test_agent_apps.SignedApps()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = self.f = setup_fixture(self, test_agent_apps.SignedApps())
         self.agent = f.agent
         self.hub()
         with self.agent.store(write=True) as db:

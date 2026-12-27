@@ -10,6 +10,7 @@ from studio.agent import Agent
 from studio.agent_peers import Client
 from studio.agent_store import encode
 from tests import peer_reviews
+from tests.borrowed_fixture import setup_fixture
 from tests.native_pg_metrics import measure_reads, trace_statements, index_exists, advance_fixture_identity
 from tests import test_peer_placement as placement
 from tests.test_agent_tools import copy_tool
@@ -28,9 +29,7 @@ def chart(packet):
 
 class Tasks(TestCase):
     def setUp(self):
-        p = self.p = placement.Placement()
-        self.addCleanup(p.doCleanups)
-        p.setUp()
+        p = self.p = setup_fixture(self,placement.Placement())
         agents = [p.agent]+[p.submit(name) for name in ("Ada","Bob","Cam","Dan")]
         self.assertEqual(p.call(p.decision(policy=chart))["placed"],4)
         self.aster,self.ada,self.bob,self.cam,self.dan = [Client(a,p.exchange) for a in agents]

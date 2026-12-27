@@ -13,6 +13,7 @@ from studio.agent_store import digest, encode
 from tests import test_peer_tasks as tasks
 from tests.test_peer_records import need, recipe
 from tests.native_pg_fixture import reopen_workspace
+from tests.borrowed_fixture import setup_fixture
 from tests.native_signed_checks import measured as native_measure, schema as native_schema, unvalidated_fks
 
 
@@ -23,9 +24,7 @@ ANSWER = "The build needs another check."
 
 class Context(TestCase):
     def setUp(self):
-        self.t = tasks.Tasks()
-        self.addCleanup(self.t.doCleanups)
-        self.t.setUp()
+        self.t = setup_fixture(self,tasks.Tasks())
         self.p = self.t.p
         self.p.service.swarm.model_provider = "local"
         self.aster, self.ada, self.bob, self.dan = [

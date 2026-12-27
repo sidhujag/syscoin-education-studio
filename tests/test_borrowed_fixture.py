@@ -49,6 +49,40 @@ class BorrowedFixture(TestCase):
         self.assertEqual(trace, ["open", "outer-new", "middle-new", "close",
                                  "failure", "inner-old", "middle-old", "outer-old"])
 
+    def test_current_context_tasks_placement_chain_propagates_cleanup(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from tests import test_arrival_context as context, test_peer_tasks as tasks, test_peer_placement as placement
+        trace=[]
+        def fail():
+            trace.append("failure")
+            raise RuntimeError("nested placement cleanup")
+        def placement_setup(fixture):
+            fixture.agent=object()
+            fixture.service=SimpleNamespace(swarm=SimpleNamespace())
+            fixture.addCleanup(trace.append,"placement-old")
+            fixture.addCleanup(fail)
+            fixture.addCleanup(trace.append,"placement-new")
+        def client(agent,exchange):
+            return SimpleNamespace(agent=agent,sync=lambda:{"actor":"fixture"})
+        class Owner(TestCase):
+            def runTest(self):
+                self.addCleanup(trace.append,"outer-old")
+                setup_fixture(self,context.Context())
+                self.addCleanup(trace.append,"outer-new")
+        with (patch.object(placement.Placement,"setUp",placement_setup),
+              patch.object(placement.Placement,"submit",return_value=object()),
+              patch.object(placement.Placement,"decision",return_value={}),
+              patch.object(placement.Placement,"call",return_value={"placed":4}),
+              patch.object(tasks.Tasks,"post",return_value=1),
+              patch.object(tasks,"Client",client),patch.object(context,"Client",client)):
+            result=Owner().run(TestResult())
+        self.assertEqual(result.testsRun,1)
+        self.assertEqual(len(result.errors),1)
+        self.assertIn("RuntimeError: nested placement cleanup",result.errors[0][1])
+        self.assertEqual(result.failures,[])
+        self.assertEqual(trace,["outer-new","placement-new","failure","placement-old","outer-old"])
+
     def test_setup_failure_still_releases_every_acquired_resource(self):
         trace = []
 

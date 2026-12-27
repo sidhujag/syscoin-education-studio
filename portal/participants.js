@@ -811,9 +811,35 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     choices.hidden=true;draft.rows=1;
     el.append(choices,note,box,node("small","ph-visibility","Visible to channel members"));
     box.append(mention,draft,counter,send);
-    let option=0,key,implicit;
+    let option=0,key,implicit,discarding;
     const agents=()=>panel.room.members.map(member).filter(Boolean);
     const mentions=mentionDraft(draft,()=>agents().map(a=>a.id),id=>member(id)?.name||"");
+    function action(label,click,description=label){
+      const el=button("ph-inline",label,click);
+      if(description!==label)el.setAttribute("aria-label",description);
+      return el;
+    }
+    function confirmDiscard(request){
+      discarding=request;
+      sync();
+      const back=note.querySelector(".ph-options button:last-child");
+      if(back)restoreRowFocus(back,true);
+    }
+    function promptAction(text,...actions){
+      // Keep focus and the reader's position through unrelated arrivals.
+      // The latest draft and room checks still belong to the new handlers.
+      const [previous,row]=note.children;
+      if(previous?.textContent===text&&row?.childElementCount===actions.length&&
+         actions.every((el,i)=>el.isEqualNode(row.children[i]))){
+        actions.forEach((el,i)=>row.children[i].onclick=el.onclick);
+        return;
+      }
+      const message=node("span","ph-prompt",text);
+      const buttons=node("div","ph-options");
+      buttons.append(...actions);
+      note.replaceChildren(message,buttons);
+      if(message.scrollHeight>message.clientHeight)message.tabIndex=0;
+    }
     function resize(){
       draft.style.height="auto";
       if(draft.value)draft.style.height=Math.min(124,draft.scrollHeight)+"px";
@@ -830,7 +856,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     function dismiss(){choices.hidden=true;choices.replaceChildren();option=0;implicit=null;}
     function reset(){
-      dismiss();draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();el.hidden=true;
+      dismiss();discarding=undefined;draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();el.hidden=true;
     }
     function target(){
       const end=draft.selectionStart;
@@ -914,30 +940,28 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       mention.hidden=!agents().length;mention.disabled=!!pending;
       send.disabled=!size||size>1200||!!pending||!!changed||!!item?.standalone;
       counter.textContent=size>1100?String(1200-size):"";
-      note.replaceChildren();
+      if(discarding!==pending||item?.sending)discarding=undefined;
       if(pending){
         dismiss();
         if(item.sending)note.textContent="Sending…";
-        else{
-          note.append("Delivery unconfirmed. ",button("ph-inline","Retry same message",()=>submit(true)));
-          const discard=button("ph-inline","Dismiss",()=>{
-            note.replaceChildren("This message may already be visible. ",
-              button("ph-inline","Forget this draft",()=>{draft.value="";save();}),
-              button("ph-inline","Cancel",sync));
-          });
-          note.append(discard);
-        }
+        else if(discarding)promptAction("Forget draft? It may already have been sent.",
+          action("Forget",()=>{draft.value="";save();},"Forget this draft"),
+          action("Cancel",()=>confirmDiscard()));
+        else promptAction("Delivery unknown",
+          action("Retry",()=>submit(true),"Retry same message"),
+          action("Dismiss",()=>confirmDiscard(pending)));
       }else if(changed){
         dismiss();
         const names=[owner,...group.people,...agents()].map(p=>p.name);
-        note.append("Channel members changed. Review this draft for ",names.join(", "),". ",
-          button("ph-inline","Use current audience",()=>{
+        promptAction("Members changed. Review before sending to "+names.join(", ")+".",
+          action("Use current audience",e=>{
             if(item!==drafts.get(key)||panel.room!==group)return;
             item.review=false;item.revision=group.revision;sync();
+            if(!e.detail)restoreRowFocus(draft,true);
           }));
       }else if(item?.standalone){
         const target=panel.id+":0";
-        note.append(item.error+" ",button("ph-inline","Review as channel post",e=>{
+        promptAction(item.error,action("Review as channel post",e=>{
           if(item!==drafts.get(key)||panel.room!==group||!session()||channel(panel.id)?.revision!==group.revision)return;
           if(drafts.has(target)){
             note.textContent=item.error+" Finish your existing channel draft first.";
@@ -949,7 +973,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           main.sync();
         }));
       }else if(size>1200)note.textContent="Shorten your message to 1,200 characters.";
-      else if(item?.error)note.textContent=item.error;
+      else note.textContent=item?.error||"";
       resize();
     }
     async function submit(retry=false){

@@ -237,6 +237,72 @@ for(const width of [320,390,1280]){
   });
 }
 
+for(const [width,height] of [[320,180],[390,720]])for(const path of ["retry","cancel","forget","audience","mention"])
+test("Participant composer · new post during "+path+" "+height,async t=>{
+  const p=await mount(t,width,"UTC",{height}),draft=typed(p,"Message #Release planning");
+  const text="Could you check both pictures and let me know which one to send?";
+  const reach=async label=>{
+    const b=button(p,label);await b.waitFor();
+    const full=await b.evaluate(async e=>{
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+      const hit=(x,y)=>e.contains(document.elementFromPoint(x,y));
+      return r.width>=44&&r.height>=44&&Array.from({length:44},(_,i)=>i-21.5).every(d=>hit(x+d,y)&&hit(x,y+d));
+    });
+    assert.ok(full,label);return b;
+  };
+  const refresh=async()=>{
+    await p.evaluate(async()=>{fixture.add(1,102,"kai","New message");await home.refresh("chat");});
+    await p.locator(".ph-body").filter({hasText:"New message"}).waitFor();
+  };
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+  await draft.fill(text);
+  if(path==="mention"){
+    await (await reach("Mention an agent")).tap();
+    const entry=await reach("@Ana Cruz");
+    const rect=await entry.boundingBox();await p.touchscreen.tap(rect.x+rect.width/2,rect.y+rect.height-1);
+    assert.equal((await draft.inputValue()).trim(),text+" @Ana Cruz");assert.deepEqual(await posts(),[]);return;
+  }
+  if(path==="audience"){
+    await p.evaluate(async()=>{
+      fixture.people.push(...Array.from({length:32},(_,i)=>({...fixture.joined,id:"guest"+i,name:"Reviewer "+(i+1)})));
+      fixture.info.channels[0].revision++;await home.refresh("chat");
+    });
+    const current=await reach("Use current audience");
+    assert.ok(await button(p,"Send message").isDisabled());
+    const list=p.locator(".ph-compose .ph-prompt");
+    await list.evaluate(el=>el.scrollTop=el.scrollHeight);const previous=await list.evaluate(el=>el.scrollTop);
+    assert.ok(previous>0);
+    await current.focus();await refresh();
+    assert.ok(await current.evaluate(el=>el===document.activeElement));
+    assert.equal(await list.evaluate(el=>el.scrollTop),previous);
+    await p.keyboard.press("Enter");assert.equal(await draft.inputValue(),text);
+    assert.ok(await draft.evaluate(el=>el===document.activeElement));
+    assert.deepEqual(await posts(),[]);assert.ok(await button(p,"Send message").isEnabled());
+    await (await reach("Send message")).tap();assert.deepEqual((await posts()).map(row=>row.revision),[3]);return;
+  }
+  await p.evaluate(()=>fixture.lost=true);await (await reach("Send message")).tap();
+  const retry=await reach("Retry same message"),dismiss=await reach("Dismiss");
+  assert.ok(await draft.isDisabled());
+  if(path==="retry"){
+    await retry.focus();await refresh();assert.ok(await retry.evaluate(e=>e===document.activeElement));
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(()=>document.querySelector(".ph-main textarea").value==="");
+    const sent=await posts();assert.equal(sent.length,2);assert.deepEqual(sent[0],sent[1]);
+    assert.equal(await p.evaluate(()=>fixture.saved.size),1);
+    assert.equal(await p.locator(".ph-body").filter({hasText:text}).count(),1);
+  }else{
+    await dismiss.press("Enter");const cancel=await reach("Cancel"),forget=await reach("Forget this draft");
+    assert.ok(await cancel.evaluate(e=>e===document.activeElement));
+    await refresh();assert.ok(await cancel.evaluate(e=>e===document.activeElement));
+    if(path==="forget"){await forget.tap();assert.equal(await draft.inputValue(),"");}
+    else{await cancel.press("Enter");await reach("Retry same message");assert.equal(await draft.inputValue(),text);assert.ok(await dismiss.evaluate(e=>e===document.activeElement));}
+    assert.equal((await posts()).length,1);
+    assert.equal(await p.evaluate(()=>fixture.saved.size),1);
+  }
+});
+
 for(const width of [320,390,1280]){
   test("Lost receipt, channel switch and membership change at "+width,async t=>{
     const p=await mount(t,width);

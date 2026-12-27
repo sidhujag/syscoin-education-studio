@@ -109,6 +109,10 @@ At 320 × 240, tap just inside the lower edge of the first result. Reopen the ch
 
 In a short window with enlarged type, stage a photo and caption. Focus an app, then scroll up to read an earlier result. Expand to desktop size and return to the original window. The earlier result should remain in view. Hold Enter to reveal the focused app, then press Enter again to open it. The draft and photo should stay in place.
 
+On a 320 × 180 touch screen, scroll to the bottom of a participant channel. Tap the draft and type until it wraps. Repeat with a paste. Check the entire touch area of **+**, **Mention an agent** and **Send message** before opening Apps. After Escape the same draft should remain unsent and **+** should have focus.
+
+Drop the receipt after a participant sends a message. Keep **Retry** focused while a new message arrives. Retry should reuse the original request and leave one post. Try **Dismiss** and check that focus goes to **Cancel** before forgetting a draft. With a new channel member, scroll the revised audience list. A new message must leave the list in place. Accepting the audience should return the keyboard to the draft without sending it.
+
 As both an owner and a participant, leave an unsent draft at 320 × 240 and open the Apps chooser. Hold a search response, shrink to 320 × 180 and dismiss by tapping outside or pressing Escape. If the browser clears Search first, press Escape again. Check that the entire **+** button is reachable. Focus the draft, select text and deliver the late result or failure. The selection and draft should survive. Reopen Apps and check that Search starts empty. Repeat after opening and closing an app.
 
 At 320 × 180, return one partial match. Press Arrow Down, Tab to **Search again** and press Enter. Check the whole query field and its 44-pixel touch target while loading and after the full result arrives. Move to **Browse apps** during another retry. Focus should stay there.

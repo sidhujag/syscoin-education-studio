@@ -17,6 +17,9 @@
 #participant-home .ph-box .apps-add,#detail .apps-add{
  display:inline-grid;place-items:center;flex:none;width:44px;height:44px;margin-block:-2px;
  border:0;background:transparent;padding:0;color:#a2b4ac;font:400 26px/1 system-ui}
+@media (any-pointer:coarse){
+ #participant-home .ph-box .apps-add{margin-block:0}
+}
 #participant-home .ph-box .apps-add:hover,#detail .apps-add:hover{background:#284137;color:#edf6f1}
 #detail .composer-bar:has(.apps-add) #attach,#detail #send.steering .apps-add{display:none}
 /* On a narrow chat the failed file takes the launcher's place. */

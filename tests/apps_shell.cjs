@@ -347,6 +347,27 @@ test("Apps chooser · return to "+role+" after shrinking via "+close+" with pend
   if(owner)assert.equal(await p.getAttribute("#attachments img","src"),photo);
   assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["tools","call","vote","share"].includes(r.action)));
 });
+for(const method of ["typing","pasting"])
+test("Apps chooser · participant actions stay in reach during "+method,async t=>{
+  const {p,writes,requests}=await mount(t,{role:"participant",width:320,height:180});
+  const target=".ph-main .apps-add",draft=p.locator(".ph-main textarea");
+  await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+  assert.ok(await touchTarget(p,target));
+  await draft.tap();
+  const text="Could you send me the two latest photos of the footbridge this week?";
+  if(method==="typing")await p.keyboard.type(text,{delay:12});
+  else await p.keyboard.insertText(text);
+  assert.ok(await touchTarget(p,target));
+  assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.scrollHeight>el.clientHeight));
+  for(const control of ["textarea",'[aria-label="Mention an agent"]','[aria-label="Send message"]'])
+    assert.ok(await touchTarget(p,".ph-main .ph-box "+control),control);
+  await p.locator(target).tap();await p.locator(".apps-chooser").waitFor();
+  await p.keyboard.press("Escape");await p.waitForSelector(target+":focus");
+  assert.ok(await touchTarget(p,target));
+  assert.equal(await draft.inputValue(),text);assert.deepEqual(writes,[]);
+  assert.deepEqual(requests.filter(r=>["call","share","vote","tools"].includes(r.action)),[]);
+});
+
 test("Apps chooser · return from the open app to a participant in a shorter window",async t=>{
   const {p,writes}=await mount(t,{role:"participant",width:320,height:240});
   const target=".ph-main .apps-add",draft=p.locator(".ph-main textarea");

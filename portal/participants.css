@@ -180,13 +180,14 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   border:0;border-left:2px solid #537c66;border-radius:0;font-size:13px;color:var(--muted);
 }
 #participant-home .ph-older{display:flex;margin:10px auto;font-size:13px;color:var(--mint);border-color:var(--hair)}
-#participant-home .ph-compose{flex:none;width:min(100%,788px);align-self:center;padding:8px 18px 14px;position:relative}
+/* Let a growing draft move up without pulling the page away from its actions. */
+#participant-home .ph-compose{flex:none;overflow-anchor:none;width:min(100%,788px);align-self:center;padding:8px 18px 14px;position:relative}
 #participant-home .ph-box{
   display:flex;align-items:end;padding:7px;gap:6px;border:1px solid #374942;border-radius:17px;background:#1b2723;
 }
 #participant-home .ph-box:focus-within{border-color:#6cc6a3}
 #participant-home .ph-box textarea{
-  flex:1;resize:none;line-height:22px;min-height:40px;max-height:124px;align-self:center;
+  flex:1;resize:none;line-height:max(22px,1.2em);min-height:40px;max-height:124px;align-self:center;
   padding:9px 2px;font-size:16px;background:none;border:0;border-radius:0;outline:none;text-overflow:ellipsis;
 }
 #participant-home .ph-box .ph-control{height:40px;font-size:18px}
@@ -203,12 +204,24 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   overflow:auto;max-height:22dvh;
 }
 #participant-home .ph-inline{padding:4px 6px;color:var(--mint);text-decoration:underline;text-underline-offset:3px}
+/* Let a long audience scroll separately from the decision. */
+#participant-home .ph-compose .ph-notice{
+  max-height:max(112px,26dvh);margin:0 0 4px;padding:4px 10px;line-height:1.3;
+}
+#participant-home .ph-notice:has(.ph-prompt){
+  display:flex;flex-direction:column;
+}
+#participant-home .ph-prompt{min-height:1.2em;overflow:auto;line-height:1.2;scrollbar-width:thin}
+#participant-home .ph-options{display:flex;flex:none;gap:4px;align-items:center}
+#participant-home .ph-options button{min-height:44px;padding:0 8px;line-height:1.15;text-decoration:none}
+#participant-home .ph-options button:first-child{background:#1b2723}
 #participant-home .ph-choices{
   position:absolute;bottom:100%;left:var(--ph-gutter);right:var(--ph-gutter);
-  max-height:28dvh;overflow:auto;padding:5px;border:1px solid #456956;border-radius:12px;
+  max-height:max(56px,1.4em + 26px,28dvh);overflow:auto;padding:5px;border:1px solid #456956;border-radius:12px;
   background:var(--surface);box-shadow:0 10px 24px #030c094d;
 }
-#participant-home .ph-pick{display:flex;width:100%;justify-content:start;min-height:40px}
+#participant-home .ph-pick{display:flex;width:100%;justify-content:start;min-height:44px}
+#participant-home .ph-pick+.ph-pick{margin-top:4px}
 #participant-home .ph-selected{color:var(--mint);background:#234135}
 #participant-home .ph-side{--ph-gutter:18px}
 @media (min-width:751px) and (max-width:1030px){
@@ -231,7 +244,16 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-message>.ph-reply{min-height:42px}
   #participant-home .ph-content{padding:12px}
 }
+@media (any-pointer:coarse){
+  #participant-home .ph-box :is(.ph-control,textarea){min-width:44px;min-height:44px}
+  #participant-home .ph-box textarea{padding-block:11px}
+}
 @media (max-height:520px){
   #participant-home .ph-visibility{display:none}
   #participant-home .ph-box textarea{max-height:64px}
+}
+@media (max-height:240px){
+  #participant-home .ph-compose:has(.ph-options){padding-block-start:0}
+  #participant-home .ph-notice:has(.ph-options)~.ph-box{padding-block:4px}
+  #participant-home .ph-notice:has(.ph-options)~.ph-box textarea{max-height:44px;padding-block:0}
 }

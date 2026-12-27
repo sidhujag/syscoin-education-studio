@@ -1683,8 +1683,16 @@ function restoreChannel(group){
     attempt?.error||"Channel archived.",run:()=>changeGroupStatus(group,"restore_group")};
 }
 function refreshRestore(){
+  keepChannelActionVisible();
   $("group-status").querySelector("[data-restore]")?.sync();
   tools.historyChanged();
+}
+function channelNotice(group,state){
+  const attempt=channelRestores.get("group:"+group.id);
+  if(!attempt||!state)return "";
+  if(state.disabled)return attempt.phase==="posting"?"Restoring…":"Checking…";
+  if(state.check)return "Check failed.";
+  return attempt.uncertain?"Still archived.":state.message;
 }
 function confirmRestore(room,seq,group){
   const attempt=channelRestores.get(room);
@@ -1739,16 +1747,29 @@ function revealChannelAction(target){
   if(target&&!elementPlacement(target)?.full)
     target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
 }
+const channelReader=$("person-more");
+const channelMotion=watchReaderScroll({
+  events:channelReader,
+  focused:()=>$("group-status").contains(document.activeElement)?document.activeElement:null,
+  position:()=>channelReader.scrollTop,
+  limit:()=>Math.max(0,channelReader.scrollHeight-channelReader.clientHeight)
+});
+function keepChannelActionVisible(){
+  // A wheel or touch scroll can leave focus on a button far below the
+  // names being read. Check its position before changing the note or list.
+  const box=$("group-status"),action=document.activeElement,room=selected;
+  if(!box.contains(action)||channelMotion.snapshot()||!elementPlacement(action)?.full)return;
+  queueMicrotask(()=>{
+    if(selected!==room||!box.getClientRects().length)return;
+    if(document.activeElement===action)return revealChannelAction(action);
+    if(document.activeElement!==$("chat-side"))return;
+    const buttons=[...box.querySelectorAll("button:not([hidden])")];
+    revealChannelAction(buttons.find(b=>b.dataset.channelAction===action.dataset.channelAction)||buttons.at(-1));
+  });
+}
 function focusChannelDetails(){
   const panel=$("chat-side");
   panel.tabIndex=-1;panel.focus({preventScroll:true});
-  // The refreshed member list can be taller. Reveal the new action
-  // without focusing it or following a user who already moved on.
-  queueMicrotask(()=>{
-    if(document.activeElement!==panel)return;
-    const buttons=$("group-status").querySelectorAll("button:not([hidden])");
-    revealChannelAction(buttons[buttons.length-1]);
-  });
 }
 function groupStatus(group,paused){
   const box=$("group-status"),s=group.status;
@@ -1789,6 +1810,7 @@ function groupStatus(group,paused){
   function option(action,label){
     const button=node("button","",label);
     button.type="button";
+    button.dataset.channelAction=action;
     const current=()=>box.contains(button)&&box.dataset.key===signature;
     if(action==="restore_group"){
       // Keep the read separate so an extra keypress cannot turn it into
@@ -1808,7 +1830,7 @@ function groupStatus(group,paused){
       button.sync=()=>{
         const state=restoreChannel(group);
         button.ariaDisabled=String(!state||state.disabled||state.check);
-        const message=channelRestores.has("group:"+group.id)?state?.message||"":"";
+        const message=channelNotice(group,state);
         if(note.textContent!==message)note.textContent=message;
         if(state?.check)actions.classList.remove("channel-end");
         if(!state?.check&&document.activeElement===check)focusChannelDetails();
@@ -1857,6 +1879,7 @@ function sameAudience(a,b){
 // just our instruction when the owner accepts or the review is no longer needed.
 const audienceReview=document.createTextNode("Membership changed. Review the recipients before sending.");
 function drawAudience(list){
+  keepChannelActionVisible();
   if(!list.group?.id){
     text("description","");
     if(list.thread.startsWith("pair:")){

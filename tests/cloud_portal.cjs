@@ -37995,9 +37995,93 @@ test("Archived thread · an interrupted profile restore has a separate read-only
   assert.deepEqual(posts.map(r=>r.body.action),["restore_group"]);assert.equal(reads,2);
 });
 
-async function enlargedChannelProfile(p,width,height,font){
+for(const [width,height] of [[320,340],[1180,760]])for(const reading of [true,false])
+test("Profile archive · passive update respects "+(reading?"a scrolled member list":"a visible action")+" at "+width,async t=>{
+  const {p,enter,state,requests,posts}=await channelFixture(t,width,true);
+  const {group}=state;
+  group.status={archived:false,checkpoint:"initial"};
+  group.people=Array.from({length:12},(_,i)=>({
+    id:"human-"+String(i+1).padStart(32,"0"),name:"Samira Fernandez Nakamura "+(i+1)}));
+  const link=await enter();
+  await p.fill("#draft","Keep this draft");
+  await p.locator("#draft").evaluate(el=>el.setSelectionRange(2,7,"backward"));
+  if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
+  await enlargedChannelProfile(p,width,height,null,true);
+  const action=p.getByRole("button",{name:"Archive channel",exact:true});
+  const full=()=>action.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full);
+  const position=()=>p.locator("#description").evaluate(el=>el.getBoundingClientRect().top);
+  await action.focus();
+  assert.ok(await full());
+  if(reading){
+    const r=await action.boundingBox();
+    await p.mouse.move(r.x+r.width/2,r.y+r.height/2);
+    await p.mouse.wheel(0,-4000);
+    await p.waitForFunction(()=>document.querySelector("#person-more").scrollTop===0);
+    assert.ok(!await full());
+  }
+  assert.ok(await action.evaluate(el=>document.activeElement===el));
+  const top=await position(),reads=requests("conversation").length;
+  state.roots.push({id:15,member_id:"eng",body:"Latest update",created_at:now});
+  group.status.checkpoint="updated";
+  if(!reading)group.status.reason="Review the new posts before archiving this channel.";
+  link.changed();
+  await p.waitForSelector("#messages [data-message='15']",{state:"attached"});
+  assert.ok(await p.isVisible("#chat-side:focus"));
+  if(reading)assert.equal(await position(),top);
+  else assert.ok(await full());
+  await p.keyboard.press("Enter");
+  assert.equal(requests("conversation").length,reads+1);
+  assert.deepEqual(posts,[]);
+  assert.deepEqual(await p.locator("#draft").evaluate(el=>
+    [el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),["Keep this draft",2,7,"backward"]);
+});
+
+for(const changed of [false,true])for(const motion of ["stationary","partly scrolled","slightly scrolled"])
+test("Profile archive · Check latest with "+(changed?"new":"same")+" checkpoint and "+motion+" reader",async t=>{
+  const {p,enter,state,posts,handlers}=await channelFixture(t,320);
+  state.group.status={archived:true,restore_required:true,checkpoint:"shown"};
+  state.group.people=Array.from({length:12},(_,i)=>({id:"human-"+String(i+1).padStart(32,"0"),name:"Samira Fernandez Nakamura "+i}));
+  await pauseBeforeOpen(p,2);await enter();
+  if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
+  const read=handlers.conversation,started=Promise.withResolvers(),held=Promise.withResolvers();
+  t.after(()=>held.resolve());let reads=0;
+  handlers.group=()=>"drop";
+  handlers.conversation=async(...args)=>{
+    if(++reads===1)return {status:503,error:"Unavailable"};
+    started.resolve();await held.promise;return read(...args);
+  };
+  const profile=p.locator("#group-status"),check=profile.getByRole("button",{name:"Check latest channel messages"});
+  await profile.getByRole("button",{name:"Restore channel",exact:true}).press("Enter");
+  await check.waitFor();await enlargedChannelProfile(p,320,340,null,true);
+  await check.press("Enter");await started.promise;
+  const r=await check.boundingBox(),position=()=>p.locator("#description").evaluate(el=>el.getBoundingClientRect().top);
+  if(motion!=="stationary"){
+    const before=await position();
+    await p.mouse.move(r.x+r.width/2,r.y+r.height/2);
+    await p.mouse.wheel(0,motion==="slightly scrolled"?-3:-Math.round(r.height/2));
+    await p.waitForFunction(y=>document.querySelector("#description").getBoundingClientRect().top>y,before);
+  }
+  assert.ok(await check.evaluate(async(el,full)=>{
+    const pos=(await import("/ui.js")).elementPlacement(el);
+    return el.matches(":focus")&&pos.visible&&pos.full===full;
+  },motion!=="partly scrolled"));
+  const top=await position();
+  if(changed)state.group.status.checkpoint="updated";
+  // Grow the list in every case so removing a stale notice cannot clamp the
+  // scroll position to the new end of a shorter reader.
+  for(const person of state.group.people)person.name+=" · Community Advisory Board";
+  held.resolve();await check.waitFor({state:"hidden"});
+  const next=profile.getByRole("button",{name:"Restore channel",exact:true});
+  if(motion==="stationary")assert.ok(await next.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  else assert.equal(await position(),top);
+  assert.ok(await p.isVisible("#chat-side:focus"));
+  await p.keyboard.press("Enter");assert.equal(reads,2);
+  assert.deepEqual(posts.map(row=>row.body.action),["restore_group"]);
+});
+
+async function enlargedChannelProfile(p,width,height,font,enlarge=height<300){
   await p.setViewportSize({width,height});
-  if(height<300)await p.locator(".chat-head,.chat-head *,.side-head,.side-head *,#person-more,#person-more *").evaluateAll((nodes,font)=>{
+  if(enlarge)await p.locator(".chat-head,.chat-head *,.side-head,.side-head *,#person-more,#person-more *").evaluateAll((nodes,font)=>{
     const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
     nodes.forEach((el,i)=>{
       el.style.fontSize=2*sizes[i]+"px";
@@ -38006,7 +38090,7 @@ async function enlargedChannelProfile(p,width,height,font){
   },font);
 }
 
-for(const [width,height,font] of [[320,760],[1180,760],[320,240],[501,240,"monospace"],[568,270]])for(const interrupted of [false,true]){
+for(const [width,height,font] of [[320,760],[1180,760],[320,240],[500,240,"monospace"],[501,240,"monospace"],[568,270]])for(const interrupted of [false,true]){
   const step=interrupted?"checking a thread restore":"Restore channel";
   test("Archived thread · Profile focus after "+step+" at "+width+"×"+height,async t=>{
     const {p,handlers,posts,restore,notice}=await archivedThread(t,width);
@@ -38031,6 +38115,15 @@ for(const [width,height,font] of [[320,760],[1180,760],[320,240],[501,240,"monos
         el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
     });
     await action.focus();assert.ok(await focused(action));
+    if(interrupted){
+      // A visible button can still leave the message above it clipped.
+      assert.ok(await profile.getByRole("status").evaluate(async note=>{
+        const {elementPlacement}=await import("/ui.js"),{clip}=elementPlacement(note);
+        const range=document.createRange();range.selectNodeContents(note);
+        return note.textContent&&[...range.getClientRects()].every(r=>r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5&&
+          r.left>=clip.left-.5&&r.right<=clip.right+.5);
+      }));
+    }
     await p.keyboard.press("Enter");
     await profile.getByRole("button",{name:"Archive channel",exact:true}).waitFor();
     const panel=p.locator("#chat-side");

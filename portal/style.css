@@ -405,12 +405,13 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #group-status p{margin:8px 0;font-size:14px}
 /* A touch browser may retarget taps just outside a button. Keep both
    columns stable across a read and the action that follows it. */
-#group-status .buttons{display:grid;grid-template-columns:1fr 1fr;gap:6px 24px}
+#group-status .buttons{display:grid;grid-template-columns:1fr 1fr;align-items:stretch;gap:6px 24px}
 #group-status button{grid-column:1;min-height:44px;scroll-margin-block:2px;padding:1px 4px;
  font-size:13px;line-height:1.15;overflow-wrap:anywhere}
 #group-status .channel-check,#group-status .channel-end button{grid-column:2}
 #group-status button[aria-disabled=true]{opacity:.52;cursor:default}
 #group-status small[role=status]:empty{display:none}
+#group-status small[role=status]:not(:empty){display:block;line-height:1.2}
 #quiet-list{max-height:35dvh;overflow:auto;margin-bottom:10px}
 #quiet-list small{display:block}
 .initiative .trace p{margin:4px 0 10px;white-space:pre-wrap}
@@ -899,6 +900,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #chat-side :is(#person-more,#side-work,#side-shared){max-height:none;overflow:auto;min-height:0;
  flex:1 1 auto;padding:14px 18px 22px;scrollbar-width:thin;overscroll-behavior:contain;overflow-wrap:anywhere}
 #chat-side #person-more{border-bottom:0}
+#person-more:has(#group-status:not([hidden])){overflow-anchor:none}
 #chat-side #side-shared{padding-top:0}
 #profile-assignment{margin-top:8px;white-space:pre-line;unicode-bidi:plaintext;color:var(--fg)}
 #profile-assignment:empty{display:none}
@@ -1555,7 +1557,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 }
 @container chat (max-height:540px) and (max-width:500px){
  /* Keep an enlarged two-line restore or check action in view. */
- #detail:not(.view-only)[data-side=profile] #chat-side:has(#group-status:not([hidden])){flex-basis:min(160px,44cqh)}
+ #detail:not(.view-only)[data-side=profile] #chat-side:has(#group-status:not([hidden])){flex-basis:min(160px,46cqh);max-height:62%}
  /* Let the transcript shrink before Earlier and Send have to scroll. */
  #detail[data-side=profile]:has(#profile-work:not([hidden])) #chat:has(#pages:not([hidden])) #messages{min-height:min(1lh,36px)}
 }
@@ -1569,7 +1571,10 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 }
 @container chat (max-height:540px){
  #detail[data-side=profile] #person-more:has(#group-status:not([hidden])){padding-inline:clamp(4px,50% - 158px,12px)}
- #group-status button{padding-inline:2px}
+ #group-status button{padding:0 2px;line-height:1.1}
+}
+@container chat (max-height:300px){
+ #detail[data-side=profile] .chat-head:has(#manage-group:not([hidden])) #sector{white-space:nowrap}
 }
 @container chat (max-height:540px) and ((width > 500px) or (height > 320px)){
  #detail[data-side=profile] #chat-side:has(#group-status:not([hidden])) .side-head{container:channel-heading / inline-size}

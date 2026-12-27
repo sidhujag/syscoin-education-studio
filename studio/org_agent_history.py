@@ -91,7 +91,7 @@ def _pair_threads(db, params, names, indexed):
         args.append(params["after"])
     return [row[0] for row in db.execute(f"""SELECT p.value FROM unnest(%s::text[]) p(value)
         CROSS JOIN LATERAL (SELECT 1 FROM org_chat_log l
-             WHERE l.thread=p.value AND l.event_id<%s{floor} LIMIT 1) candidate""", args)]
+             WHERE l.thread=p.value AND starts_with(l.thread,'pair:') AND l.event_id<%s{floor} LIMIT 1) candidate""", args)]
 
 
 def _group_key(thread):

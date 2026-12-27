@@ -452,7 +452,70 @@ class ReplayScaleCases:
 
 
 class ReplayScope(ReplayScaleCases,TestCase):
-    pass
+    def test_pair_prefilter_ignores_dense_nonpair_history_after_statistics(self):
+        from studio import org_chat, org_store
+        from tests.native_signed_checks import advance_identity, assert_read_only, measured
+        f=self.fixture()
+        f.dm("Initial ordinary question.")
+        now=f.team.now
+
+        def seek(expected,**bounds):
+            with org_store.database(f.team.path) as db:
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                names=org_agent_history._names(db)
+                self.assertEqual(set(names),{"owner","coordinator",f.member})
+                params=dict(actor=f.member,before=2**63-1)
+                params.update(bounds)
+                work,queries,relations=[],[],{}
+                with measured(db,work=work,sql=queries,relation_work=relations):
+                    found=org_agent_history._pair_threads(db,params,names,True)
+                self.assertEqual(found,expected)
+                self.assertEqual(len(queries),1)
+                self.assertEqual(len(work),1)
+                assert_read_only(queries)
+                if expected:
+                    self.assertIn("org_chat_log",relations)
+                # At most one matching row per candidate. An archive-wide
+                # scan must not pass merely because two large reads agree.
+                self.assertLessEqual(relations.get("org_chat_log",0),2)
+                self.assertLessEqual(sum(work),16)
+        seek([])
+        with f.team.db() as db:
+            base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            db.execute("""INSERT INTO org_events(id,member_id,peer_id,kind,title,body,created_at)
+                SELECT %s::bigint+i,'owner',CASE WHEN i<=11000 THEN %s ELSE 'coordinator' END,
+                       'message','Update','Retained non-pair conversation.',%s
+                FROM generate_series(1,61000) n(i)""",(base,f.member,now))
+            db.execute("""INSERT INTO org_chat_log(event_id,thread)
+                SELECT %s::bigint+i,CASE WHEN i<=11000 THEN %s ELSE 'dm:coordinator' END
+                FROM generate_series(1,61000) n(i)""",(base,"dm:"+f.member))
+            advance_identity(db,"org_events")
+            db.execute("ANALYZE org_chat_log")
+        seek([])
+        self.assertEqual(f.client.events(after=base+61000)["events"],[])
+        peer=f.lead.post(f.member,"Current peer report.",operation="pair-prefilter")["result"]["event"]
+        pair=org_chat.pair(f.member,"coordinator")
+        seek([pair])
+        seek([],before=peer)
+        seek([],after=peer)
+        self.assertEqual([r["id"] for r in f.client.events(after=base+61000)["events"]],[peer])
+        self.assertEqual([r["id"] for r in f.client.history(person="Quinn")["items"]],[peer])
+        # Add a dense eligible pair without changing the unrelated history.
+        with f.team.db() as db:
+            base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            db.execute("""INSERT INTO org_events(id,member_id,peer_id,kind,title,body,created_at)
+                SELECT %s::bigint+i,'coordinator',%s,'handoff','Update','Retained pair report.',%s
+                FROM generate_series(1,2499) n(i)""",(base,f.member,f.team.now))
+            db.execute("""INSERT INTO org_chat_log(event_id,thread)
+                SELECT %s::bigint+i,%s FROM generate_series(1,2499) n(i)""",(base,pair))
+            advance_identity(db,"org_events")
+            db.execute("ANALYZE org_chat_log")
+        seek([pair],after=peer)
+        seek([],after=base+2499)
+        self.assertEqual([r["id"] for r in f.client.events(after=peer,limit=20)["events"]],
+                         list(range(base+1,base+21)))
+        self.assertEqual([r["id"] for r in f.client.history(person="Quinn",limit=20)["items"]],
+                         list(range(base+2499,base+2479,-1)))
 
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")

@@ -1038,6 +1038,7 @@ class Departures(IsolatedAsyncioTestCase):
 
     async def simulate(self,exit_kind,*,seconds=13,reason="close_requested",provisional=8):
         path,service,invite,now=signed_meet(self,child=exit_kind=="retire")
+        meet_fixtures.preload_sdk()
         actor=invite.actor
         peer=Peer()
         loop=asyncio.get_running_loop()
@@ -1204,6 +1205,7 @@ class Departures(IsolatedAsyncioTestCase):
 
     async def test_stop_during_reservation_does_not_create_an_outage(self):
         path,service,invite,now=signed_meet(self)
+        meet_fixtures.preload_sdk()
         stop=asyncio.Event()
         release=threading.Event()
         loop=asyncio.get_running_loop()
@@ -1267,6 +1269,7 @@ class ReturnWatch(IsolatedAsyncioTestCase):
         # supported built-in static portraits, not a fabricated renderer.
         self.enterContext(patch.dict("os.environ",STUDIO_CANONICAL_APPEARANCE="0"))
         team,self.actor=meet_fixtures.signed_workspace(self,child=True)
+        meet_fixtures.preload_sdk()
         self.path,self.service=team.path,team.service
         self.now=int(time.time())
         email="member@example.invalid"

@@ -9,6 +9,12 @@ def event(actor, now):
                       actor+"@example.invalid")
 
 
+def preload_sdk():
+    """After the offline workspace guard, outside timed readiness checks."""
+    from importlib import import_module
+    import_module("studio.cloud_toolkit")
+
+
 def signed_workspace(case, *, child=False, worker=False):
     """One actor-owned operator and (optionally) a separately signed child.
 

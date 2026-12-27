@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from studio import cloud_calendar, cloud_invitation_reader, cloud_meet, cloud_meet_link as link
 from tests.borrowed_fixture import drain_fixture_executor
 from tests import test_org_invited as fixtures
-from tests.meet_fixtures import signed_workspace
+from tests.meet_fixtures import preload_sdk, signed_workspace
 from studio import agent_arrival, org_store as store
 
 INFO=dict(username="studio",host="8.8.8.8",private="test-private",host_key="pinned",
@@ -206,6 +206,7 @@ class Linked(IsolatedAsyncioTestCase):
 
     def setUp(self):
         team,self.member=signed_workspace(self,child=True)
+        preload_sdk()
         team.now=fixtures.NOW
         self.enterContext(patch("time.time",side_effect=lambda:team.now))
         third=team.submit("Romi Tejada")

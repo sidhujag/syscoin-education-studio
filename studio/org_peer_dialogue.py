@@ -170,7 +170,7 @@ def _messages(db, now, thread, before, query):
         # PostgreSQL executes the whole statement before client iteration.
         # Fetch bounded raw pages; the exact event check may reject any or
         # all of them. Advance by the raw key, not by an accepted result.
-        limit, probes = 1 if head else PAGE+1, 0
+        limit = 2 if head else PAGE+1
         while True:
             if ref:
                 where = (f" AND (l.thread,l.event_id){low_edge}(%(ref)s::text COLLATE \"C\",%(low)s::bigint)"
@@ -197,9 +197,7 @@ def _messages(db, now, thread, before, query):
             if len(page)<limit:
                 return
             high, high_edge = page[-1][0], "<"
-            probes += 1
-            if not head or probes>=2:
-                limit = 64
+            limit = 64
 
     def rows():
         if thread:

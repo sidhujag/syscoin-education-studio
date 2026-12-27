@@ -47,9 +47,9 @@ def _rooms(db, before):
         heads = """SELECT g.id,g.title,g.revision,
                 CASE WHEN d.dirty=1 THEN coalesce((SELECT max(event_id) FROM org_chat_log
                     WHERE thread='group:'||g.id),0) ELSE coalesce(d.last,0) END AS last,
-                CASE WHEN d.dirty=1 THEN coalesce((SELECT max(e.created_at)
-                    FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
-                    WHERE l.thread='group:'||g.id),g.created_at)
+                CASE WHEN d.dirty=1 THEN coalesce((SELECT max((SELECT e.created_at FROM org_events e
+                        WHERE e.id=l.event_id LIMIT 1))
+                    FROM org_chat_log l WHERE l.thread='group:'||g.id),g.created_at)
                     ELSE coalesce(d.stamp,g.created_at) END AS updated_at
             FROM org_chat_groups g LEFT JOIN org_discussion_rooms d ON d.thread='group:'||g.id"""
     else:

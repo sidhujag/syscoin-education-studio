@@ -384,6 +384,17 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         epoch=scope.seat(actor).grant
     else:
         epoch=ctl["epoch"]
+    # A resource/card offer requires a full executable scope, unlike an
+    # ordinary inbox or replay. Construct it only for an actual offer.
+    card_scope=scope if getattr(scope,"grant",None) else None
+    def offered_card(room):
+        nonlocal card_scope
+        if scope is not None and card_scope is None:
+            try:
+                card_scope=org_peer_access.Scope(db,now,actor)
+            except (ValueError,PermissionError):
+                return None
+        return _card_audience(db,now,applicant,room,scope=card_scope)
     extra = org_chat.replay_filter(db)
     if _installed(db, "org_portable_relay"):
         extra += " AND e.id NOT IN (SELECT event FROM org_portable_relay)"
@@ -500,7 +511,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
                         and not applicant["sponsor"] else ())
         # Reuse this inbox read's current full scope; every card still checks its
         # exact placement and audience. No scope is retained for a later write.
-        card_audience=_card_audience(db,now,applicant,None,scope=scope) if card_questions else None
+        card_audience=offered_card(None) if card_questions else None
         for item in direct:
             item["recipient_rank"] = who["rank"]
             if not ctl["enabled"] and ctl["explicit"]:
@@ -558,7 +569,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             archive_pins[key]=native["archive_serial"]
             if replay_after is None and ctl["enabled"] and not applicant["sponsor"]:
                 if room not in card_audiences:
-                    card_audiences[room]=_card_audience(db,now,applicant,room,scope=scope)
+                    card_audiences[room]=offered_card(room)
 
         try:
             body = _text(route["body"], 1200)
@@ -822,9 +833,20 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
     # paused. No executable work, reference or resource grant is created.
     communication=ctl["enabled"] or (ctl["explicit"] and not applicant["sponsor"])
     scope=None
+    # For the existing small full-directory response, contacts are independent
+    # of unread messages. Project those exact current targets with the actor
+    # once. Large responses still select sender labels from the actual inbox.
+    small_directory=directory_partial=None
+    if action=="poll" and candidates is None and (not data or set(data)=={"media_previews"}) and not applicant["sponsor"]:
+        from . import org_founder
+        if org_founder.independent(db):
+            directory_partial=bool(db.execute("SELECT 1 FROM org_members WHERE active=1 LIMIT 1 OFFSET 32").fetchone())
+            if not directory_partial:
+                small_directory=_contacts(db,who)
     if communication and not ctl["enabled"]:
         from . import org_peer_access
-        scope=org_peer_access.Scope(db,now,actor,read_only=True)
+        scope=(org_peer_access.Scope.current_actors(db,now,actor,small_directory or (),read_only=True)
+               if action in ("events","poll") else org_peer_access.Scope(db,now,actor,read_only=True))
     busy = db.execute("""SELECT 1 FROM org_turns WHERE member_id=%s AND deadline>%s
         AND status IN ('preparing','working')""", (actor, now)).fetchone()
     if action == "events":
@@ -898,7 +920,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         if communication and not busy:
             if ctl["explicit"] and scope is None:
                 from . import org_peer_access
-                scope=org_peer_access.Scope(db,now,actor)
+                scope=org_peer_access.Scope.current_actors(db,now,actor,small_directory or ())
             inbox = list(_incoming(db, now, who, applicant, ctl, groups_after=cursor, media=media,
                               candidates=candidates, scope=scope))
         contacts=[]
@@ -910,8 +932,8 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             # exceed the signed response bound. Keep exact sender/lead labels
             # and expose explicit paged contacts rather than auto-fetching the
             # complete directory. Small responses retain the original shape.
-            partial=bool(independent and db.execute("""SELECT 1 FROM org_members
-                WHERE active=1 LIMIT 1 OFFSET 32""").fetchone())
+            partial=(directory_partial if directory_partial is not None else bool(independent and db.execute("""SELECT 1 FROM org_members
+                WHERE active=1 LIMIT 1 OFFSET 32""").fetchone()))
             related=None
             if partial:
                 related={m["sender"] for m in inbox}
@@ -920,10 +942,11 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                     related.add(who["parent_id"])
                 related.discard(actor)
                 related.discard("owner")
-            directory=_contacts(db,who,ids=related) if partial else _contacts(db,who)
+            directory=small_directory if small_directory is not None else _contacts(db,who,ids=related)
             if directory and independent:
-                scope=scope or org_peer_access.Scope(db,now,actor,read_only=True)
-                items,_=_contact_items(db,directory,scope)
+                directory_scope=(scope if scope is not None and directory.keys()<=scope._members.keys()
+                                 else org_peer_access.Scope.current_actors(db,now,actor,directory,read_only=True))
+                items,_=_contact_items(db,directory,directory_scope)
                 eligible={item["id"]:{k:v for k,v in item.items() if k!="seat"} for item in items}
                 contacts=[eligible[key] for key in directory
                           if key in eligible and (related is None or key in related)]

@@ -655,10 +655,9 @@ def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
             or scope.enabled or getattr(scope,"grant",None)
             or scope._arrivals.get(actor)!=(applicant["identity"],applicant["reference"],"placed")):
         scope=None
+    placed = _placed_at(db,actor)
     if scope is None:
-        placed, scope = _placement_scope(db,now,actor,communication=True)
-    else:
-        placed = _placed_at(db,actor)
+        scope = org_peer_access.Scope.current_actors(db,now,actor,read_only=True)
     params = dict(placed=placed, now=now, search=False,
                   actor=actor, direct="dm:"+actor, thread="", direction="both",
                   author="", before=2**63-1, exclude=0, after=after, wire=True)

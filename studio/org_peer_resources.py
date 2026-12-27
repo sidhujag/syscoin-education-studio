@@ -93,7 +93,7 @@ def _token(db, scope, resource, *, actor=None):
 
 
 def token(db, now, actor, resource):
-    return _token(db,_scope(db,now,actor),resource)
+    return _token(db,_scope(db,now,actor,actor_only=True),resource)
 
 
 def allowed(db, now, actor, resource, *, grant=None):
@@ -102,7 +102,7 @@ def allowed(db, now, actor, resource, *, grant=None):
 
 
 def _managers(db, scope):
-    return {p["id"]:s.key for p in org_roster._lineage(db,scope.actor)[1:]
+    return {p["id"]:s.key for p in org_roster._lineage(db,scope.actor,members=scope._members)[1:]
             if (s:=scope.eligible_seat(p["id"]))}
 
 

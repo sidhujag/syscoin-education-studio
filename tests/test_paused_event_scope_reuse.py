@@ -29,13 +29,20 @@ class EventScope:
 
             def run(legacy):
                 queries,work=[],[]
+                # Compare the previous full-roster reconstruction with the
+                # actual narrow projection; observe real constructors rather
+                # than a class mock that misses classmethod-created scopes.
+                def full(d,n,a,actors=(),*,read_only=False):
+                    return access.Scope(d,n,a,read_only=read_only)
+                select=full if legacy else access.Scope.current_actors
                 with (measured(db,work=work,sql=queries),
                       patch.object(history,"events",previous if legacy else events),
-                      patch.object(access,"Scope",wraps=access.Scope) as scopes):
+                      patch.object(access.Scope,"current_actors",side_effect=select) as scopes,
+                      patch.object(access,"_full_roster",wraps=access._full_roster) as wide):
                     result=handle(db,*args,**kwargs)
                 assert_read_only(queries)
                 count=sum(c.kwargs.get("read_only") is True and c.args[2]==actor for c in scopes.call_args_list)
-                return result,(count,len(queries),sum(work))
+                return result,(count,len(queries),sum(work),wide.call_count)
             old,before=run(True)
             current,after=run(False)
             self.assertEqual(old,current)
@@ -56,7 +63,7 @@ class EventScope:
         f.team.share(False)
         paused=read()
         self.assertIn(dm,paused[1]);self.assertIn(group,paused[1])
-        self.assertTrue(all(a[0]==2 and b[0]==1 and b[1]<a[1] for a,b in metrics[-3:]))
+        self.assertTrue(all(a[0]==2 and b[0]==1 and b[1]<a[1] and a[3]==2 and b[3]==0 for a,b in metrics[-3:]))
 
         # A complete current synthetic roster remains under the supported
         # 100-person limit and current per-manager capacity. These extra
@@ -77,7 +84,7 @@ class EventScope:
             self.assertEqual(len(scope._members),65)
             self.assertTrue(all(scope.seat(key) for key in scope._members))
         self.assertEqual(read(),paused)
-        self.assertTrue(all(a[0]==2 and b[0]==1 and b[2]<a[2] for a,b in metrics[-3:]))
+        self.assertTrue(all(a[0]==2 and b[0]==1 and b[2]<a[2] and a[3]==2 and b[3]==0 for a,b in metrics[-3:]),metrics[-3:])
         self.assertGreater(metrics[-3][0][2]-metrics[-3][1][2],50)
 
         # A reopened active scope and changed visibility both still use the

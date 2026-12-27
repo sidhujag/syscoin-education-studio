@@ -298,6 +298,30 @@ class Scenarios:
                 FROM org_members WHERE active=1 ORDER BY ordinal"""))
             full=access.Scope(db,self.team.now,"coordinator",owner=True,read_only=True)
             prior=access.Scope(db,self.team.now,"coordinator",owner=True,read_only=True,_lineage=rows)
+            # Independent raw-table oracle: packed full and narrow now share
+            # dispatch, so comparing the two alone could hide a shared fault.
+            expected_members={r["id"]:dict(r) for r in rows}
+            latest={}
+            for r in db.execute("SELECT * FROM org_arrivals WHERE member=ANY(%s::text[]) ORDER BY id",
+                                (list(expected_members),)):
+                latest[r["member"]]=r
+            expected_arrivals={r["member"]:(r["identity"],r["reference"],r["state"])
+                               for r in sorted(latest.values(),key=lambda r:r["id"])}
+            tags=dict(db.execute("SELECT identity,operator FROM org_peer_operators"))
+            expected_ops={k:("hosted" if latest[k]["sponsor"] else tags[v[0]]
+                            if tags.get(v[0]) and tags[v[0]]!="0"*64 else "unattributed")
+                          for k,v in expected_arrivals.items()}
+            expected_changes=dict(db.execute("SELECT actor,revision FROM org_peer_positions WHERE actor=ANY(%s::text[])",
+                                             (list(expected_members),)))
+            expected_readers={r[0] for r in db.execute("SELECT member_id FROM org_reading WHERE member_id=ANY(%s::text[])",
+                                                      (list(expected_members),))}
+            for checked in (full,prior):
+                self.assertEqual({k:dict(v) for k,v in checked._members.items()},expected_members)
+                self.assertEqual(checked._arrivals,expected_arrivals)
+                self.assertEqual(checked._ops,expected_ops)
+                self.assertEqual(checked._changes,expected_changes)
+                self.assertEqual(checked._readers,expected_readers)
+            self.assertEqual(org_roster.active_lineages(db,["","absent-between-existing","zzzz-absent-seat"]),{})
             self.assertEqual(list(full._members),list(prior._members))
             self.assertEqual({k:dict(v) for k,v in full._members.items()},
                              {k:dict(v) for k,v in prior._members.items()})
@@ -511,11 +535,17 @@ class Scenarios:
             signed={r["id"]:r for r in actor.chat.contacts()["items"]}
             with self.team.db() as db:
                 directory=org_arrival_mail._contacts(db,store.member(db,self.ids["Bob"]))
-            with patch.object(org_peer_access,"Scope",wraps=org_peer_access.Scope) as scope:
+            with patch.object(org_peer_access.Scope,"current_actors",wraps=org_peer_access.Scope.current_actors) as scope, \
+                 patch.object(org_peer_access,"_full_roster",wraps=org_peer_access._full_roster) as wide, \
+                 patch.object(org_arrival_mail,"_incoming",wraps=org_arrival_mail._incoming) as incoming, \
+                 patch.object(org_arrival_mail,"_contact_items",wraps=org_arrival_mail._contact_items) as contacts:
                 rows=actor.inbox()["result"]["contacts"]
                 inbox={r["id"]:r for r in rows}
             self.assertEqual([r["id"] for r in rows],[key for key in directory if key in signed])
-            self.assertEqual(scope.call_count,1)  # Share the existing inbox view.
+            self.assertEqual(scope.call_count,1)  # Share one actual narrow inbox projection.
+            self.assertEqual(set(scope.call_args.args[3]),set(directory))
+            wide.assert_not_called()
+            self.assertIs(incoming.call_args.kwargs["scope"],contacts.call_args.args[2])
             self.assertEqual(inbox,{k:{field:v for field,v in row.items() if field not in ("seat","preference")}
                                     for k,row in signed.items()})
             return inbox
@@ -2147,10 +2177,15 @@ class Scenarios:
             with self.team.db() as db:
                 actor=self.ids["Bob"]
                 applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(actor,)).fetchone()
-                with patch.object(org_peer_access,"Scope",wraps=org_peer_access.Scope) as scopes:
+                with patch.object(org_peer_access.Scope,"current_actors",wraps=org_peer_access.Scope.current_actors) as narrow, \
+                     patch.object(org_peer_access,"_full_roster",wraps=org_peer_access._full_roster) as wide:
                     current=org_agent_history.events(db,self.team.now,applicant,dict(after=0,limit=20))
-                self.assertEqual(sum(c.kwargs.get("read_only") is True and c.args[2]==actor
-                                     for c in scopes.call_args_list),1)
+                narrow.assert_called_once_with(db,self.team.now,actor,read_only=True)
+                # A replay may have one lazy expansion for actual cross-member
+                # coordination; ordinary channel facts reuse the narrow scope.
+                self.assertLessEqual(wide.call_count,1)
+                if not org_peer_access.Scope.current_actors(db,self.team.now,actor,read_only=True).enabled:
+                    wide.assert_not_called()
             self.assertEqual(current,self.bob.events(after=0))
             return current["events"]
         for enabled in (True,False,True):

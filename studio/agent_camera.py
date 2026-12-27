@@ -280,6 +280,8 @@ class Peer:
     async def send(self, event):
         if (event:=self._control(event)) is None:
             return False
+        if self.stopped.is_set():
+            return False  # A departed peer cannot acknowledge a local receipt.
         if event["type"]=="studio.display":
             ident=event.get("presentation_id") or event.get("agent_camera_id")
             if len(self.display_pending)>=32 or ident in self.display_pending or ident in self.display_acked:
@@ -309,7 +311,8 @@ class Peer:
                 if not self.qualified():
                     self.stopped.set()
                     return
-                await live.input(data)
+                if not getattr(relay,"draining",False):
+                    await live.input(data)
 
         async def session():
             await self.send(dict(type="session.started",session=dict(id=relay.session)))
@@ -319,7 +322,8 @@ class Peer:
             with suppress(TimeoutError):
                 await asyncio.wait_for(self.stopped.wait(), 1)
 
-        tasks = [asyncio.create_task(self.stopped.wait()), asyncio.create_task(session())]
+        session_task = asyncio.create_task(session())
+        tasks = [asyncio.create_task(self.stopped.wait()), session_task]
         for receiver in self.pc.getReceivers():
             if track := receiver.track:
                 if track.kind=="audio":
@@ -340,6 +344,9 @@ class Peer:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             await relay.abort()
+            # A media stop can race a validation or storage failure.
+            if not session_task.cancelled():
+                session_task.result()
 
 
 @asynccontextmanager

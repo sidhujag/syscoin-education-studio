@@ -26484,6 +26484,123 @@ test("Message menu · enlarged resize keeps the focused command visible",async t
 });
 
 
+for(const [surface,mode] of [["thread","shrink"],["thread","zoom"],["thread","rotate"],["thread","scroll"],
+  ["thread","long zoom"],["thread","scroll during click"],["channel","shrink"],["DM","rotate"]])
+test("Message menu · retain the active command and Escape target in "+surface+" on "+mode,async t=>{
+  const dm=surface==="DM",thread=surface==="thread";
+  const desk=dm?await editDesk(t,320):await channelFixture(t,320),{p,state,items,link,reads}=desk;
+  if(!dm)await pauseBeforeOpen(p,2);
+  const messages=dm?items:thread?state.replies:state.roots;
+  const longer=mode==="long zoom";
+  const add=id=>messages.push({id,member_id:id===19?"owner":"eng",created_at:now+id,
+    body:id%2?"Verify both street names against the map.":"The bus stop moved to another corner. 请注意入口。".repeat(longer?4:1)});
+  for(let id=13;id<=28;id++)add(id);
+  await p.setViewportSize({width:320,height:410});
+  if(dm)link.changed();else await desk.enter();
+  await p.fill("#draft","Keep my message");
+  if(thread){
+    await p.locator("#messages .thread-summary").press("Enter");
+    await p.fill("#discussion-draft","Keep my reply");
+  }
+  const log=p.locator(thread?".discussion-list":"#messages"),row=log.locator('[data-message="19"]');
+  const more=row.locator(".message-more"),next=log.locator('[data-message="20"]');
+  await more.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  await more.press("Enter");await p.keyboard.press("End");
+  await focusedMessageAction(row,"Link to task…");
+  const visible=()=>more.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full);
+  assert.ok(await visible());
+  const prior=reads.length,frames=desk.frames?.length;
+  let expectedTop=0;
+  if(mode==="scroll during click"){
+    await p.keyboard.press("ArrowUp");await focusedMessageAction(row,"Edit message");
+    // Move the reader and shrink it before either observer can run. The
+    // old viewport would still contain the trigger at the new offset.
+    expectedTop=await log.evaluate(el=>{
+      const top=el.scrollTop-35;
+      document.addEventListener("click",()=>{
+        el.style.maxHeight="75px";el.scrollTop=top;
+      },{capture:true,once:true});
+      return top;
+    });
+    await p.keyboard.press("Enter");
+  }else if(mode==="zoom"||longer){
+    await log.locator(".bubble").evaluateAll((nodes,size)=>{
+      for(const el of nodes)el.style.fontSize=size;
+    },longer?"30px":"25px");
+  }else{
+    if(mode==="scroll")await log.evaluate(el=>el.scrollTop=0);
+    await p.setViewportSize(mode==="rotate"?{width:551,height:216}:{width:320,height:180});
+  }
+  await p.clock.runFor(100);await p.waitForTimeout(120);
+  assert.deepEqual(reads.slice(prior),[]);
+  if(dm)assert.equal(desk.frames.length,frames);
+  if(mode==="scroll"||mode==="scroll during click"){
+    assert.ok(await log.evaluate((el,top)=>el===document.activeElement&&el.scrollTop===top,expectedTop));
+    assert.ok(!await p.isVisible("#message-edit"));
+    assert.equal(await more.getAttribute("aria-expanded"),"false");
+    await p.keyboard.press("Enter");assert.ok(!await visible());
+  }else{
+    assert.equal(await more.getAttribute("aria-expanded"),"true");
+    await focusedMessageAction(row,"Link to task…");
+    add(29);
+    if(dm)link.changed();
+    else if(thread)await pollOpenThread(p);
+    else await p.clock.fastForward(8400);
+    await log.locator('[data-message="29"]').waitFor();
+    await focusedMessageAction(row,"Link to task…");
+    await p.keyboard.press("Escape");
+    assert.ok(await visible()&&await more.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+    await p.keyboard.press("Tab");
+    assert.ok(await next.evaluate(async el=>{
+      const active=document.activeElement;
+      return el.contains(active)&&(await import("/ui.js")).elementPlacement(active)?.full;
+    }));
+  }
+  assert.equal(await p.inputValue("#draft"),"Keep my message");
+  if(thread)assert.equal(await p.inputValue("#discussion-draft"),"Keep my reply");
+  assert.deepEqual(dm?desk.requests("message"):desk.posts,[]);
+});
+
+for(const surface of ["DM","channel","thread"])for(const mode of ["permission","removed","newer focus"])
+test("Message menu · "+surface+" loses its active command on "+mode,async t=>{
+  const dm=surface==="DM",thread=surface==="thread";
+  const desk=dm?await editDesk(t,320):await channelFixture(t,320),{p,items,state,link}=desk;
+  const messages=dm?items:thread?state.replies:state.roots;
+  if(!dm)await pauseBeforeOpen(p,2);
+  messages.push({id:19,member_id:"owner",body:"Verify the new timetable.",created_at:now+1});
+  await p.setViewportSize({width:320,height:360});
+  if(dm)link.changed();else await desk.enter();
+  await p.fill("#draft","Keep my channel draft");
+  if(thread){
+    await p.locator("#messages .thread-summary").press("Enter");
+    await p.fill("#discussion-draft","Keep my reply");
+  }
+  const log=p.locator(thread?".discussion-list":"#messages"),row=log.locator('[data-message="19"]');
+  const draft=p.locator(thread?"#discussion-draft":"#draft");
+  await row.locator(".message-more").press("Enter");
+  await p.keyboard.press("End");await p.keyboard.press("ArrowUp");
+  const action=await focusedMessageAction(row,"Edit message"),old=await action.elementHandle();
+  if(mode==="newer focus")await draft.focus();
+  if(mode==="removed")messages.pop();
+  else messages.at(-1).editable=false;
+  if(dm)link.changed();
+  else if(thread)await pollOpenThread(p);
+  else await p.clock.fastForward(8400);
+  await action.waitFor({state:"detached"});
+  await p.clock.runFor(100);
+  const target=mode==="newer focus"?draft:log;
+  assert.ok(await target.evaluate(el=>el===document.activeElement));
+  // Neither the old command nor an Enter arriving on the reader can
+  // activate a replacement message.
+  await old.evaluate(el=>el.click());
+  if(mode!=="newer focus")await p.keyboard.press("Enter");
+  assert.ok(await target.evaluate(el=>el===document.activeElement));
+  assert.equal(await p.locator(".message-actions:popover-open,#message-edit[open]").count(),0);
+  assert.equal(await p.inputValue("#draft"),"Keep my channel draft");
+  if(thread)assert.equal(await p.inputValue("#discussion-draft"),"Keep my reply");
+  assert.deepEqual(dm?desk.requests("message"):desk.posts,[]);
+});
+
 for(const mode of ["same click","newer focus","reflow"])test("Message menu · hidden source during "+mode,async t=>{
   const {p,row,items,link,requests}=await editDesk(t,320);
   await p.setViewportSize({width:320,height:340});
@@ -26782,6 +26899,28 @@ test("Edit message · reading history keeps the correction through another versi
   await p.click("#edit-cancel");assert.equal(requests("message").length,0);
 });
 
+test("Edit message · a revision in another open history keeps the interrupted edit",async t=>{
+  const {p,items,link,row,requests,posts}=await editDesk(t,390);
+  items.unshift({id:8,member_id:"owner",body:"Check the room.",created_at:now-1});
+  amendOwnerPost(items,11,{reply_to:8,supersedes:8,body:"Check the address."});link.changed();
+  const prior=p.locator("#messages [data-message='8']");
+  await prior.locator(".edit-history").waitFor();
+  await p.fill("#draft","A separate reply.");
+  await chooseMessageAction(p,9,"Edit message");await p.fill("#edit-body","Include the fare.");
+  amendOwnerPost(items,12,{reply_to:9,supersedes:9,body:"Check Saturday."});link.changed();
+  await row.getByText("Check Saturday.").waitFor();
+  await prior.locator(".edit-history").click();await p.waitForSelector("#edit-versions article:nth-child(2)");
+  amendOwnerPost(items,13,{reply_to:11,supersedes:11,body:"Check the entrance."});link.changed();
+  await prior.getByText("Check the entrance.").waitFor();await p.waitForSelector("#message-history",{state:"hidden"});
+  assert.match(await p.innerText("#receipt"),/restore your draft/i);
+  await chooseMessageAction(p,9,"Edit message");
+  assert.equal(await p.inputValue("#edit-body"),"Check Saturday.");
+  await p.locator("#edit-restore").press("Enter");
+  assert.equal(await p.inputValue("#edit-body"),"Include the fare.");
+  assert.equal(await p.inputValue("#draft"),"A separate reply.");
+  assert.equal(requests("message").length,0);assert.deepEqual(posts,[]);
+});
+
 test("Edit message · read each new version before restoring the same unsent draft",async t=>{
   const {p,items,requests,link,row}=await editDesk(t,320);
   await chooseMessageAction(p,9,"Edit message");await p.fill("#edit-body","Include the fare.");
@@ -26894,6 +27033,34 @@ test("Edit message · retire the recovery notice after "+action,async t=>{
   assert.doesNotMatch(await p.innerText("#receipt"),/restore your draft/i);
   await chooseMessageAction(p,9,"Edit message");
   assert.ok(await p.isHidden("#edit-restore"));assert.equal(await p.inputValue("#draft"),"Unsent reply.");
+});
+
+for(const changedAudience of [false,true])
+test("Edit message · another reply's history closes on a new "+(changedAudience?"audience":"revision"),async t=>{
+  const {p,state,posts,edit}=await conflictingThreadEdit(t,320);
+  const replies=state.replies;
+  replies.push({id:15,member_id:"owner",body:"Check the date.",reply_to:4,created_at:now+15});
+  amendOwnerPost(replies,16,{supersedes:15,reply_to:15,body:"Check Monday."});
+  replies.at(-1).reply_to=4;
+  await p.clock.fastForward(13500);await p.waitForSelector("#message-edit",{state:"hidden"});
+  const status=p.locator("#thread-edit-status");
+  assert.match(await status.innerText(),/restore your draft/i);
+  await p.locator(".discussion-list [data-message='15'] .edit-history").click();
+  await p.waitForSelector("#edit-versions article:nth-child(2)");
+  amendOwnerPost(replies,17,{supersedes:16,reply_to:16,body:"Check Tuesday."});
+  replies.at(-1).reply_to=4;
+  if(changedAudience)state.group.revision++;
+  await p.clock.fastForward(13500);await p.waitForSelector("#message-history",{state:"hidden"});
+  assert.equal(/restore your draft/i.test(await status.innerText()),!changedAudience);
+  await edit();assert.equal(await p.inputValue("#edit-body"),"Review both maps.");
+  assert.equal(await p.isVisible("#edit-restore"),!changedAudience);
+  if(!changedAudience){
+    await p.click("#edit-restore");
+    assert.equal(await p.inputValue("#edit-body"),"My proposed change.");
+  }
+  assert.equal(await p.inputValue("#draft"),"Channel draft");
+  assert.equal(await p.inputValue("#discussion-draft"),"Reply draft");
+  assert.deepEqual(posts,[]);
 });
 
 test("Edit message · opening a channel edit retires the thread recovery notice",async t=>{
@@ -29868,14 +30035,17 @@ for(const width of [320,1180])test("Independent shared photo keyboard retry reta
  handlers.thread_files=thread=>({thread,category:"media",items:page.items,before:0});
  await p.click("#open-shared");
  const preview=p.locator("#side-shared .preview");await preview.waitFor();await preview.locator("img[src]").waitFor();
+ const action=await preview.getAttribute("aria-label");
  const started=Promise.withResolvers(),hold=Promise.withResolvers();t.after(()=>hold.resolve({data:data.original}));
  handlers.media=body=>{if(body.part===-1)return {data:data.preview};started.resolve();return hold.promise;};
  await preview.press("Enter");await started.promise;assert.ok(await preview.evaluate(el=>el===document.activeElement&&el.getAttribute("aria-disabled")==="true"));
  hold.resolve({status:503,error:"Synthetic unavailable."});await preview.getByText("Try again",{exact:true}).waitFor();
  assert.ok(await preview.evaluate(el=>el===document.activeElement));
+ assert.equal(await preview.getAttribute("aria-label"),"Try again · "+action);
  handlers.media=body=>({data:body.part===-1?data.preview:data.original});
  await p.keyboard.press("Enter");await photo.waitFor();await p.waitForFunction(()=>document.getElementById("photo-full").naturalWidth===8);
  await p.keyboard.press("Escape");await photo.waitFor({state:"hidden"});assert.ok(await preview.evaluate(el=>el===document.activeElement));
+ assert.equal(await preview.getAttribute("aria-label"),action);
  assert.equal(posts.filter(r=>r.op==="media"&&r.body.part===0).length,2);assert.ok(posts.every(r=>r.op==="media"));
 });
 
@@ -35515,12 +35685,8 @@ test("Mention placement rejects a sub-line interior but retains readable compact
  assert.deepEqual(posts,[]);assert.equal(reads.length,initial);assert.equal(await p.evaluate(()=>Date.now()),frozen);
 });
 
-// Native controls must have room even when max-height makes a portrait
-// recording's picture much narrower than its containing row.
-for(const portrait of [false,true])test("Chat media · large "+(portrait?"portrait":"landscape")+" video controls stay apart from Remove",async t=>{
-  const {p,handlers,open,posts}=await portal(t,{width:320});
-  await open();
-  const clip=await p.evaluate(async portrait=>{
+async function largeChatVideo(p,portrait){
+  return p.evaluate(async portrait=>{
     const canvas=document.createElement("canvas");
     canvas.width=portrait?1080:1920;canvas.height=portrait?1920:1080;
     const ctx=canvas.getContext("2d"),stream=canvas.captureStream(12);
@@ -35537,6 +35703,14 @@ for(const portrait of [false,true])test("Chat media · large "+(portrait?"portra
     const loaded=new Promise(done=>reader.onload=done);reader.readAsDataURL(file);await loaded;
     return {size:file.size,data:reader.result.split(",")[1],preview:canvas.toDataURL("image/jpeg",.5).split(",")[1]};
   },portrait);
+}
+
+// Native controls must have room even when max-height makes a portrait
+// recording's picture much narrower than its containing row.
+for(const portrait of [false,true])test("Chat media · large "+(portrait?"portrait":"landscape")+" video controls stay apart from Remove",async t=>{
+  const {p,handlers,open,posts}=await portal(t,{width:320});
+  await open();
+  const clip=await largeChatVideo(p,portrait);
   const media=[{id:"v".repeat(32),mime:"video/webm",size:clip.size}];
   handlers.messages=member=>({member,items:[{id:8,body:"Recorded lesson",member_id:"owner",created_at:now,media}]});
   handlers.media=body=>({data:body.part===-1?clip.preview:clip.data});
@@ -35551,6 +35725,173 @@ for(const portrait of [false,true])test("Chat media · large "+(portrait?"portra
   await p.setViewportSize({width:320,height:640});
   p.once("dialog",dialog=>dialog.dismiss());await p.tap("#messages .delete-file");
   assert.ok(await player.isVisible());assert.ok(posts.every(r=>r.op==="media"));
+});
+
+for(const shared of [false,true])for(const video of [false,true])
+test("Chat media · retry a damaged "+(video?"video":"audio recording")+" in "+(shared?"Shared":"messages"),async t=>{
+  const {p,handlers,open,posts}=await portal(t,{width:320});
+  await open();
+  const wav=silence().buffer,clip=video?await largeChatVideo(p,false):{size:wav.length,data:wav.toString("base64")};
+  const mime=video?"video/webm":"audio/wav",file={id:"c".repeat(32),mime,size:clip.size};
+  const item={id:8,body:"Recorded lesson",member_id:"owner",created_at:now,media:[file]};
+  handlers.messages=member=>({member,items:[item]});
+  handlers.thread_files=thread=>({thread,category:"media",items:[item],before:0});
+  const held=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>held.resolve({data:clip.data}));
+  handlers.media=body=>{if(body.part===-1)return {data:clip.preview};started.resolve();return held.promise;};
+  await p.click("#branches button");
+  if(shared)await p.click("#open-shared");
+  const pane=p.locator(shared?"#side-shared":"#messages"),play=pane.locator(".preview");
+  const reader=p.locator(shared?"#side-close":"#draft"),player=pane.locator(video?"video":"audio");
+  await play.press("Enter");await started.promise;
+  if(!video)await reader.focus();
+  // A complete response can still be undecodable. Only an explicit retry
+  // may read the original again, including when Play and Download share it.
+  held.resolve({data:Buffer.alloc(clip.size,42).toString("base64")});
+  await play.getByText("Try again").waitFor();
+  assert.ok(await (video?play:reader).evaluate(el=>el===document.activeElement));
+  if(shared)assert.match(await play.getAttribute("aria-label"),/Try again/);
+  const reads=()=>posts.filter(r=>r.op==="media"&&r.body.part===0);
+  await p.clock.fastForward(4100);
+  assert.equal(reads().length,1);
+  handlers.media=body=>({data:body.part===-1?clip.preview:clip.data});
+  await play.press("Space");
+  await p.waitForFunction(selector=>document.querySelector(selector)?.readyState>=2,(shared?"#side-shared ":"#messages ")+(video?"video":"audio"));
+  assert.ok(await player.evaluate(el=>el===document.activeElement&&el.controls&&!el.error));
+  if(shared){
+    const download=p.waitForEvent("download");await pane.locator(".shelf-save").press("Enter");
+    await syntheticDownload(await download,Buffer.from(clip.data,"base64"),"attachment-8-1."+(video?"webm":"wav"));
+  }else await checkChatPlayer(player);
+  assert.equal(reads().length,2);assert.ok(posts.every(r=>r.op==="media"));
+});
+
+for(const thread of [false,true])
+test("Chat media · lost removal preserves the "+(thread?"thread":"message")+" receipt and keyboard retry",async t=>{
+  const {p,open,posts,handlers,enter,state}=thread?await channelFixture(t,320):await portal(t,{width:320});
+  const item=thread?state.replies.at(-1):{id:8,body:"Recorded lesson",created_at:now};
+  const wav=silence().buffer,id="a".repeat(32);
+  item.member_id="owner";item.media=[{id,mime:"audio/wav",size:wav.length}];
+  handlers.media=()=>({data:wav.toString("base64")});
+  if(thread){
+    await enter();await p.click("#messages .thread-summary");
+  }else{
+    handlers.messages=member=>({member,items:[item]});
+    await open();await p.click("#branches button");
+  }
+  const log=p.locator(thread?".discussion-list":"#messages"),draft=p.locator(thread?"#discussion-draft":"#draft");
+  const receipt=p.locator(thread?".discussion-status":"#receipt"),send=thread?"group-message":"message";
+  handlers[send]=()=>"drop";
+  await draft.fill("Keep my draft");await draft.press("Enter");
+  await p.waitForFunction(selector=>/confirmation|unconfirmed/i.test(document.querySelector(selector).textContent),thread?".discussion-status":"#receipt");
+  const first=await receipt.textContent();
+  const frame=log.locator(".chat-file"),remove=frame.locator(".delete-file");
+  await frame.locator(".preview").press("Enter");await frame.locator("audio").waitFor();
+  const held=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>held.resolve("drop"));
+  handlers["remove-media"]=()=>{started.resolve();return held.promise;};
+  let dialogs=0;
+  p.on("dialog",dialog=>{dialogs++;return dialog.accept();});
+  await remove.press("Enter");await started.promise;
+  await p.keyboard.press("Enter");await p.keyboard.press("Space");
+  held.resolve("drop");await frame.getByText(/Removal unconfirmed/).waitFor();
+  assert.equal(dialogs,1);assert.equal(await receipt.textContent(),first);
+  assert.ok(await remove.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+  await p.clock.fastForward(4100);assert.equal(posts.filter(r=>r.op==="remove-media").length,1);
+  handlers["remove-media"]=()=>{delete item.media;return {ok:true};};
+  await p.keyboard.press("Enter");await frame.waitFor({state:"detached"});
+  await p.clock.fastForward(4100);
+  assert.ok(await log.evaluate(el=>el===document.activeElement));
+  assert.equal(await receipt.textContent(),first);assert.equal(await draft.inputValue(),"Keep my draft");
+  assert.doesNotMatch(await p.innerText("#detail"),/Removal unconfirmed/);
+  assert.equal(dialogs,2);assert.equal(posts.filter(r=>r.op===send).length,1);
+  assert.deepEqual(posts.filter(r=>r.op==="remove-media").map(r=>r.body),Array(2).fill({id,event_id:item.id,confirm:true}));
+});
+
+async function recordingReader(t,pane,video,history=false){
+  const thread=pane==="thread",shared=pane==="shared";
+  const f=thread?await channelFixture(t,320):await portal(t,{width:320});
+  const {p,handlers,open,enter,state}=f;
+  await p.emulateMedia({reducedMotion:"reduce"});await p.setViewportSize({width:320,height:640});
+  const wav=silence().buffer,clip=video?await largeChatVideo(p,false):{size:wav.length,data:wav.toString("base64")};
+  const item=thread?state.replies.at(-1):{id:88,body:"Recorded lesson",created_at:now};
+  item.member_id="owner";item.media=[{id:"g".repeat(32),mime:video?"video/webm":"audio/wav",size:clip.size}];
+  // Open the original while its thumbnail is still pending. The native
+  // player can be taller than the visible launcher before metadata arrives.
+  const thumbnail=Promise.withResolvers();
+  t.after(()=>thumbnail.resolve({data:clip.preview}));
+  handlers.media=body=>body.part===-1?thumbnail.promise:{data:clip.data};
+  if(thread){
+    await enter();await p.click("#messages .thread-summary");
+  }else{
+    const items=history?Array.from({length:24},(_,i)=>({id:i+1,member_id:"eng",body:"Earlier notes "+i,created_at:now-30+i})):[];
+    handlers.messages=member=>({member,items:[...items,item]});
+    handlers.thread_files=thread=>({thread,category:"media",items:[item],before:0});
+    await open();await p.click("#branches button");
+    if(shared)await p.click("#open-shared");
+  }
+  const scope=thread?".discussion-list":shared?"#side-shared":"#messages",log=p.locator(scope);
+  const draft=p.locator(thread?"#discussion-draft":"#draft");
+  if(!shared)await draft.fill("A saved caption — 話します");
+  await log.locator(".preview").press("Enter");
+  const selector=scope+(video?" video":" audio"),player=p.locator(selector);
+  await p.waitForFunction(selector=>document.querySelector(selector)?.readyState>=2,selector);
+  thumbnail.resolve({data:clip.preview});
+  await player.evaluate(el=>el.pause());
+  return {...f,player,log,draft};
+}
+
+for(const pane of ["messages","thread","shared"])for(const video of [true,false])
+test("Chat media · focused "+(video?"video":"audio")+" stays usable on rotation in "+pane,async t=>{
+  const {p,player,log,draft,handlers,posts}=await recordingReader(t,pane,video);
+  const original=await player.elementHandle();
+  const resize=async(width,height)=>{
+    await p.setViewportSize({width,height});
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+  };
+  for(const [width,height] of [[320,640],[320,180],[320,240],[568,300],[320,640]]){
+    await resize(width,height);
+    const state=await original.evaluate(async el=>{
+      const {elementPlacement}=await import("/ui.js"),{rect:r,clip:c}=elementPlacement(el);
+      const hit=el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      return {focus:el===document.activeElement&&el.matches(":focus-visible"),hit,controls:el.controls,
+        seen:Math.min(r.bottom,c.bottom)-Math.max(r.top,c.top),available:Math.min(r.height,c.bottom-c.top)};
+    });
+    assert.ok(state.focus&&state.hit&&state.controls&&state.seen>=44&&state.seen>=state.available-1,JSON.stringify({width,height,state}));
+    if(height===180){
+      await player.evaluate(el=>el.addEventListener("play",()=>el.dataset.played="yes",{once:true}));
+      await p.keyboard.press("Space");
+      await p.waitForFunction(()=>document.activeElement.dataset.played==="yes");
+      await player.evaluate(el=>el.pause());
+    }
+  }
+  if(pane==="shared")return assert.ok(posts.every(r=>r.op==="media"));
+  handlers["remove-media"]=()=>"drop";p.once("dialog",dialog=>dialog.accept());
+  const remove=log.locator(".delete-file");
+  await remove.press("Enter");await log.getByText(/Removal unconfirmed/).waitFor();
+  await resize(320,180);
+  assert.ok(await remove.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js"),{rect:r,full}=elementPlacement(el);
+    return el===document.activeElement&&full&&r.height>=44&&r.width>=44&&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))&&elementPlacement(el.nextElementSibling).full;
+  }));
+  assert.equal(await draft.inputValue(),"A saved caption — 話します");
+  assert.deepEqual(posts.filter(r=>r.op!=="media").map(r=>r.op),["remove-media"]);
+});
+
+for(const action of ["wheel","new focus"])
+test("Chat media · rotation respects "+action,async t=>{
+  const {p,player,log,draft,posts}=await recordingReader(t,"messages",false,true);
+  assert.ok(await player.evaluate(el=>el===document.activeElement));
+  if(action==="wheel"){
+    const b=await log.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-5000);
+    await p.waitForFunction(()=>document.querySelector("#messages").scrollTop===0);
+  }else await draft.focus();
+  await p.setViewportSize({width:320,height:180});
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+  assert.ok(await (action==="wheel"?player:draft).evaluate(el=>el===document.activeElement));
+  if(action==="wheel")assert.equal(await log.evaluate(el=>el.scrollTop),0);
+  assert.equal(await draft.inputValue(),"A saved caption — 話します");
+  assert.ok(posts.every(r=>r.op==="media"));
 });
 
 test("Chat media · enlarged Shared Audio label fits its narrow tile",async t=>{
@@ -39427,6 +39768,57 @@ for(const width of [320,1180])test("Thread continuity · close a linked task bac
   await chip.waitFor();
   assert.ok(await chip.evaluate(el=>el===document.activeElement));
   assert.ok(Math.abs((await chip.boundingBox()).y-top)<2);
+  assert.deepEqual(posts,[]);
+});
+
+for(const [mode,width] of [["keyboard",320],["tap",320],["click",1180],["earlier replies",320],["reading",320]])
+test("Thread continuity · linked task across reflow by "+mode,async t=>{
+  const {p,state,enter,handlers,posts}=await channelFixture(t,width);
+  await pauseBeforeOpen(p,2);
+  for(let id=13;id<=33;id++)state.replies.push({id,member_id:"eng",body:"Device check "+id,created_at:now-360+id});
+  const card={key:"peer:31",title:"Verify the image",updated:now-44,state:"working",closed:false,
+    creator:"coordinator",assignees:["eng"],stamp:"stable",audience:"studio"};
+  state.replies.find(r=>r.id===23).tasks=[{key:card.key,title:card.title}];
+  handlers.worklog=()=>({card,names:{coordinator:"Aster",eng:"Sam"},now,links:{items:[]},events:[],commitments:[]});
+  if(mode==="earlier replies")state.limit=8;
+  await p.setViewportSize({width,height:568});await enter();await p.fill("#draft","Keep this channel draft");
+  await p.locator("#messages .thread-summary").press("Enter");
+  const log=p.locator(".discussion-list"),chip=log.locator('[data-message="23"] .linked-task');
+  if(mode==="earlier replies")await log.getByRole("button",{name:"Earlier replies"}).press("Enter");
+  const draft=p.locator("#discussion-draft"),pointer=mode==="tap"||mode==="click";
+  await chip.waitFor();await draft.fill("Unsent reply");
+  await draft.evaluate(el=>el.setSelectionRange(2,7,"backward"));
+  if(pointer)await chip.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  else{
+    const earlier=log.locator('[data-message="21"] .message-more');
+    for(let i=0;i<20&&!await earlier.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+    assert.ok(await earlier.evaluate(el=>el===document.activeElement));
+    for(let i=0;i<5&&!await chip.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
+    assert.ok(await chip.evaluate(el=>el.matches(":focus-visible")));
+  }
+  const reachable=()=>chip.evaluate(el=>{
+    const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+    const hit=(x,y)=>el.contains(document.elementFromPoint(x,y));
+    return r.width>0&&r.height>0&&(!matchMedia("(any-pointer:coarse)").matches||r.height>=44)&&
+      Array.from({length:Math.floor(r.height)},(_,i)=>hit(x,r.top+i+.5)).every(Boolean)&&
+      Array.from({length:Math.floor(r.width)},(_,i)=>hit(r.left+i+.5,y)).every(Boolean);
+  });
+  assert.ok(await reachable());
+  if(mode==="reading")await log.evaluate(el=>el.scrollTop=0);
+  if(pointer)await chip[mode]();else await p.keyboard.press("Enter");
+  await p.locator("#side-work .task-title").waitFor();
+  await p.setViewportSize({width:320,height:180});await p.clock.runFor(64);
+  if(pointer)await p.locator("#side-close")[mode]();else await p.keyboard.press("Escape");
+  await chip.waitFor();
+  for(const poll of [false,true]){
+    if(poll)await pollOpenThread(p);
+    assert.ok(await chip.evaluate((el,pointer)=>el===document.activeElement&&(pointer||el.matches(":focus-visible")),pointer));
+    assert.equal(await reachable(),mode!=="reading");
+    if(mode==="reading")assert.equal(await log.evaluate(el=>el.scrollTop),0);
+  }
+  assert.equal(await p.inputValue("#draft"),"Keep this channel draft");
+  assert.deepEqual(await draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),
+    ["Unsent reply",2,7,"backward"]);
   assert.deepEqual(posts,[]);
 });
 

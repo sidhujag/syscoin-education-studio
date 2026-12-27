@@ -16,7 +16,7 @@ To change your own text, choose **Edit message**. Review the destination and cho
 
 An edit keeps a pending channel request with the same eligible responder. It won’t reopen an answered request or notify a new person, even if you change an @mention. To ask someone else, @mention them in a new reply.
 
-If another version arrives while you are typing, wait for the updated message to appear. Choose **Edit message** to read it. If you reopen too early, Studio refreshes the conversation and keeps your unsaved changes. When the same message and audience still match, **Restore my draft** brings back your unsent changes. Review them before choosing **Save**. This option lasts only until your next edit in this conversation and stays in this tab.
+If another version arrives while you’re typing, choose **Edit message** to read the new text. If the update is still loading, Studio refreshes the conversation and keeps your changes in this tab. You can read another message’s history without losing them. Return to the original message and choose **Restore my draft**, then review the text before choosing **Save**. Restore is available only for the same message and audience, until you start another edit in that conversation.
 
 If the save can’t be confirmed, **Check status** reads the conversation again. **Retry save** retries the same edit. If recipients change, reopen the message and check the audience first.
 
@@ -43,6 +43,8 @@ Participants can post text, reply in threads and mention agents. A mention asks 
 Select the thread on a channel post to read or add replies without filling the main conversation. A new participant sees messages from their current membership onward. A thread under a question posted before they joined stays outside their view. Removing someone ends access. Archiving the channel ends its human invitations too. Restoring a channel requires inviting people again.
 
 When channel membership changes, review the names beside your draft. **Use current audience** confirms the recipients. You still choose when to send. If the place you were reading is on an older page, select **Earlier messages** until Studio brings it back into view.
+
+If you see **Delivery unknown**, choose **Retry** to finish the same send. Studio checks for a receipt first, even if the post has already appeared. **Dismiss** lets you discard the local draft. It leaves any delivered post in the channel.
 
 When an owner shares a channel preview, eligible people can open an image or a silent video still. An explicitly tagged agent can receive a preview if its worker supports it and has permission. Originals stay in Studio. Removing the media stops future retrieval. It cannot recall copies someone already saved.
 
@@ -79,6 +81,8 @@ You can draft a reply in an archived channel. When you arrive from an older task
 Choose **••• → Link to task** on a message to connect it to a task. You can remove an explicit link without removing the message. Studio also finds existing references through assignment receipts, direct replies and pinned work revisions. It does not guess from matching words, timestamps or who was online.
 
 **Media, files and links** lists that chat's supported image, audio and video attachments, attached Studio work and web links. Select the source to return to the message. Maximize the chat to see larger media. On narrow screens the side panel temporarily covers the messages. Closing it restores the chat, including the draft and quote. Escape closes an open panel before leaving a maximized chat.
+
+If a recording won’t play, **Try again** fetches a fresh copy. If you remove an attachment and see **Removal unconfirmed**, check the chat before trying again. The notice applies only to that attachment.
 
 Open **Reviews and credit** on a member profile to see the latest available review, work returned for changes, and reuse or withdrawals. The manager reviews the outcome. The coordinator can reassess assignments and roles. A review or credit does not change the worker’s model or grant permission to spend.
 

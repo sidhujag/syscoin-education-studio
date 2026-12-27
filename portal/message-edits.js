@@ -159,6 +159,10 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
   }
   function changed(s,row){
     if(active!==s)return;
+    // Reading another message's history doesn't start an edit. If that
+    // history goes stale, close it without replacing the original offer.
+    if(s.modal===history&&interrupted&&interrupted.original!==s.original&&same(interrupted,scope()))
+      return close();
     // Only a verified newer version with the same audience can carry an
     // unsent correction into the next edit. Never carry a pending request.
     const v=revision(row),newer=v?.original===s.original&&v.current>s.id;

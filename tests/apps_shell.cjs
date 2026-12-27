@@ -347,6 +347,61 @@ test("Apps chooser · return to "+role+" after shrinking via "+close+" with pend
   if(owner)assert.equal(await p.getAttribute("#attachments img","src"),photo);
   assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["tools","call","vote","share"].includes(r.action)));
 });
+const {readMiddle}=require("./support/draft_reader.cjs");
+for(const destination of ["direct message","channel","thread"])
+test("Owner draft reader · keep a passage in a "+destination+" through rotation and refresh",async t=>{
+  const {p,dm,writes}=await mount(t,{width:390,height:680});
+  await dm();
+  if(destination!=="direct message"){
+    if(!await p.isVisible('#chat-rail [data-thread="group:8"]'))await p.locator("#rail-toggle").click();
+    await p.locator('#chat-rail [data-thread="group:8"]').click();
+    const row=p.locator('#messages [data-message="38"]');
+    await row.waitFor();
+    if(destination==="thread"){
+      await chooseMessageAction(row,"Reply in thread");
+      await p.locator(".discussion-list .discussion-root").waitFor();
+    }
+  }
+  const draft=p.locator(destination==="thread"?"#discussion-draft":"#draft");
+  const text=Array.from({length:32},(_,i)=>`Day ${i+1}. Take the next left at the bridge.`).join("\n");
+  const settle=()=>p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await draft.click();await p.keyboard.insertText(text);await settle();
+  const check=await readMiddle(draft);
+  if(destination==="direct message")await p.locator("#emoji").click();
+  await p.setViewportSize({width:320,height:240});await settle();
+  if(destination==="direct message"){
+    await p.keyboard.press("Escape");await p.locator("#emoji-tray").waitFor({state:"hidden"});await settle();
+  }
+  await check();
+  const read=p.waitForResponse(r=>r.url().includes(destination==="direct message"?"op=messages":"op=conversation&"));
+  await p.clock.fastForward(6500);await read;await settle();await check();
+  assert.ok(await draft.evaluate(el=>document.activeElement===el&&el.selectionStart===el.value.length));
+  await p.keyboard.insertText("!");await settle();
+  assert.equal(await draft.inputValue(),text+"!");
+  assert.ok(await draft.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop<=1));
+  assert.deepEqual(writes,[]);
+});
+
+test("Owner draft reader · keep a passage only with its parked conversation",async t=>{
+  const {p,dm,writes}=await mount(t,{width:1180,height:760});await dm();
+  const draft=p.locator("#draft");
+  const text=Array.from({length:24},(_,i)=>`Day ${i+1}. Please check the morning notes.`).join("\n");
+  await draft.fill(text);
+  const check=await readMiddle(draft);
+  await p.locator('#chat-rail [data-thread="group:8"]').click();
+  await p.waitForFunction(()=>document.querySelector("#draft").placeholder.includes("Infrastructure"));
+  assert.equal(await draft.inputValue(),"");
+  await draft.fill(text.replaceAll("Day","May"));
+  await p.setViewportSize({width:320,height:240});
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.ok(await draft.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop<=1));
+  if(!await p.isVisible('#chat-rail [data-thread="dm:eng"]'))await p.locator("#rail-toggle").click();
+  await p.locator('#chat-rail [data-thread="dm:eng"]').click();
+  await p.waitForFunction(text=>document.querySelector("#draft").value===text,text);
+  await check();
+  assert.deepEqual(writes,[]);
+});
+
 for(const mode of ["near end","backward","middle","reading"])test("Apps chooser · keep a participant's place through rewrapping · "+mode,async t=>{
   const {p,writes}=await mount(t,{role:"participant",width:390,height:680});
   const draft=p.locator(".ph-main textarea");

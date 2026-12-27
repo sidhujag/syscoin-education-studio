@@ -699,10 +699,13 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 .chat-file{position:relative;max-width:100%}
 /* The preview and native controls never share a hit area with Remove. */
 .frames .chat-file{display:flex;align-items:center;gap:4px}
+/* Wrap feedback beneath its own controls without widening the attachment. */
+.frames .chat-file:has(.remove-status){display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end}
+.remove-status{grid-column:1/-1;contain:inline-size}
 .delete-file{flex:none;padding:0;width:44px;height:44px;border:0;border-radius:50%;color:var(--muted);background:#101e1a;font-size:20px;line-height:1}
 @media(hover:hover){.chat-file:not(:hover):not(:focus-within) .delete-file{opacity:0}}
 .preview{display:block;background:#10251e;border:0;position:relative;max-width:100%;min-width:110px;padding:0;border-radius:14px;overflow:hidden}
-:is(.preview,.shelf-save)[aria-disabled=true]{opacity:.52;cursor:default}
+:is(.preview,.shelf-save,.delete-file)[aria-disabled=true]{opacity:.52;cursor:default}
 .preview img,.frames video{display:block;object-fit:contain;max-width:100%;max-height:30dvh;min-height:90px;border-radius:12px}
 .preview img{width:min(320px,100%)}
 /* Give native controls their own width even when a tall video is height-limited. */
@@ -1178,6 +1181,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #side-discussion{display:grid;grid-template-rows:minmax(0,1fr) auto auto;min-height:0;flex:1}
 .discussion-list{overflow:auto;min-height:0;overscroll-behavior:contain;scrollbar-width:thin;
  padding:4px 16px 10px;overflow-wrap:anywhere}
+.discussion-list:has(.message-actions:popover-open){overflow-anchor:none}
 .discussion-list article{margin:8px 0 16px;width:fit-content;max-width:100%}
 .discussion-list .message-head{flex-wrap:nowrap}
 .discussion-list .message-head strong{color:var(--fg);font-size:14px;font-weight:600}
@@ -1665,7 +1669,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  /* A wrapping heading can use all the free height. Let the panel scroll
     before the log loses a complete message action. */
  #detail[data-side=discussion] #side-discussion{min-height:max(46px,2em);grid-template-rows:minmax(max(46px,2em),1fr) auto auto}
- #detail[data-side=discussion] .discussion-list .message-more{scroll-margin-block:1px;outline-offset:-2px}
+ #detail[data-side=discussion] .discussion-list :is(.message-more,.linked-task){scroll-margin-block:1px;outline-offset:-2px}
  /* A short linked reply and the complete composer fit together at 240px. */
  #detail[data-team-task][data-side=discussion] #side-discussion{grid-template-rows:minmax(min(100%,max(84px,4em)),1fr) auto auto}
  /* After a refusal the empty log can yield its space to Close and Retry. */
@@ -1703,6 +1707,11 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail #draft{max-height:1lh}
  #detail .discussion-status:has(button),#detail .discussion-status button{line-height:max(18px,1.1em)}
  #detail .discussion-compose:has(+.discussion-status:not(:empty)){scroll-margin-block-end:2lh}
+ /* A short log may fit only one row. Keep Remove and its result together. */
+ .frames .chat-file:has(.remove-status){align-items:center}
+ .frames .chat-file:has(.remove-status) .delete-file{grid-area:2/2}
+ .frames .remove-status{grid-area:2/1}
+ .frames .delete-file:focus-visible{outline-offset:-2px}
 }
 @container chat ((max-height:640px) and (max-width:500px)) or (max-height:540px){
  #detail[data-side=profile] #side-title{line-height:1.4}

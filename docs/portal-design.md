@@ -36,13 +36,13 @@ chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner h
 compact='Actual enlarged short chat|Open mention placement|Offscreen mention anchor|Mention placement|Compact mention ·|Compact Chats shortcuts|Meet video keyboard ·'
 STUDIO_TEST_SHOTS="$evidence/portal" node --test \
   --test-name-pattern="^($board|$links|$media|$chat|$compact)" tests/cloud_portal.cjs
-node --test tests/participants.cjs
-node --test --test-name-pattern='^(Attachment keyboard ·|Apps chooser ·|Blank invitation ·|Sidebar Close ·|Owner chat · agent card chart|Passive plot contrast|Native member references · keyboard choice)' \
+node --test tests/participants.cjs tests/thread_files.cjs
+node --test --test-name-pattern='^(Owner draft reader ·|Attachment keyboard ·|Apps chooser ·|Blank invitation ·|Sidebar Close ·|Owner chat · agent card chart|Passive plot contrast|Native member references · keyboard choice)' \
   tests/apps_shell.cjs tests/sidebar_close_static.cjs tests/apps_forms.cjs tests/plot_forced_colors_static.cjs tests/apps_native_panel.cjs
 python -m unittest -v tests.test_team_board tests.test_team_board_api tests.test_team_board_index tests.test_team_board_scale
 python -m unittest -v tests.test_worklog tests.test_worklog_headline_order tests.test_worklog_pages tests.test_people_worklog
 python -m unittest -v tests.test_cloud_discussions tests.test_cloud_portal_stream tests.test_chat_corrections
-python -B -m unittest -v tests.test_live_context_private.WorkerLocalTool tests.test_cloud_meet_operator
+python -B -m unittest -v tests.test_live_context_private.WorkerLocalTool tests.test_live_terminal tests.test_live_worker_shutdown tests.test_agent_live_sdk tests.test_cloud_meet_operator
 STUDIO_TEST_TEAM_BOARD=1 STUDIO_TEAM_BOARD_EVIDENCE="$evidence/flow" \
   python -m unittest -v tests.test_team_board_live
 ```
@@ -117,7 +117,7 @@ On a 320 × 180 touch screen, scroll to the bottom of a participant channel. Tap
 
 Scroll a long participant draft away from the insertion point. Change the window size and check that the text you were reading stays visible. Click to resume editing or select several lines backwards, then rotate or enlarge the type alone. Check the active line, the selection and where the next character lands. Repeat in WebKit. Use Tab to reveal a shortcut, then click, tap or scroll over it. A cancelled gesture leaves the shortcut alone.
 
-Drop the receipt after a participant sends a message. Keep **Retry** focused while a new message arrives. Retry should reuse the original request and leave one post. Try **Dismiss** and check that focus goes to **Cancel** before forgetting a draft. With a new channel member, scroll the revised audience list. A new message must leave the list in place. Accepting the audience should return the keyboard to the draft without sending it.
+Drop the receipt after a participant sends a message. Keep **Retry** focused while a new message arrives. Record the first visible post and the confirmed receipt separately. Retry should reuse the original request and leave one post. Try **Dismiss** and check that focus goes to **Cancel** before forgetting a draft. With a new channel member, scroll until the last name is fully visible. A new message must leave it visible. Approving the audience clears that warning and returns the keyboard to the unsent draft.
 
 In a participant channel and again in a thread, hold a send while someone joins. Delay the new conversation read. Deliver the receipt both before and after that read, then return to the room. A confirmed send should clear its own draft. Repeat with a lost response and with a request that never arrived. **Retry** must reuse the original request. On a fresh read the author and owner should see one copy of a saved post, and the new member should see none. A confirmed audience refusal returns the unsent text for review. Read the new recipients, approve them and verify the draft still needs Send. A generic conflict leaves the outcome unknown.
 
@@ -243,17 +243,19 @@ Select a name that is the first word of another member’s name. Complete a sent
 
 With a slow send, start typing in the same conversation. Check the first character, a paste, a line break and text identical to the message in flight. Convert Japanese input while the previous message is sending. Check that the draft contains the conversion exactly once.
 
-Reopen **Edit message** before a verified newer version reaches the message list. Let the list catch up, read the history, then reopen the editor. Restore the old draft explicitly and save once. Withhold restoration on an uncertain save or a change of audience. Open a linked task from a reply and return while two drafts are present. Try a refused read and a delayed read after moving focus elsewhere.
+Reopen **Edit message** before a verified newer version reaches the message list. Let the list catch up. Open a different message’s history and have its author revise that message. Return to the original editor, restore the exact draft and save once. Withhold restoration on an uncertain save or changed audience. From a reply, visit a linked task, rotate and return. Check the whole focus ring. Try a refused read and a delayed read after moving focus elsewhere.
 
 From a thread reply field, press Shift+Tab to focus **More actions** in the middle of the thread. Shrink the window and receive another post. Check that the whole target stays visible. Repeat after deliberately scrolling away. In a separate run, open the menu, move to the last item and resize. Keep the command visible and press Escape to return to its message.
 
 In the menu, move to **Edit message** with the keyboard and scroll that post away. Pressing Enter should leave the hidden command inactive. In a short window check that a fresh keypress on a focused **More actions** button reveals it. Verify punctuation in mixed right-to-left and left-to-right paragraphs through Save and history.
 
-Open a thread, type a draft, visit its author, then go Back. Rotate the screen and check the draft again. Switch channels, remove access and sign out. Check that only mounted composers still receive resize events.
+Read the middle of a long draft and rotate. Check the actual words in view. Tap elsewhere and type. Repeat with Emoji open and after visiting another conversation. In a participant thread, change membership while reading an older page. Reach **Earlier messages** by tabbing past an author. Compare touch and keyboard routes to the same post and offset. Return to the field and type over the saved selection. At 320 × 180, check **Back** on entry and after refresh. Switch channels, remove access and sign out. Only mounted composers should receive resize events.
+
+Return an unreadable recording and then a playable one. Check that **Try again** loads a fresh copy. Rotate while the player has focus and again after scrolling away. Drop a removal response while a delivery is unconfirmed. Both notices should stay with their own actions. Retry removal by keyboard, then check focus and the unsent text.
 
 Change an open reply in another session. Repeat while the tab is hidden and return to it. The thread should explain why the editor closed. Reopening shows the current text. Check that restoring a draft needs a separate Save and that a recipient change removes the offer. Interrupt a save with a refusal or a lost confirmation. The next available action should have keyboard focus if the reader stayed on Save. When a newer version supersedes an edit, allow explicit recovery after a confirmed refusal. An uncertain save must never become a fresh write. Double the thread text at 320 × 180. Read the full explanation and use the entire More actions target to reopen the message. Expand the window with the button focused, then scroll away and shrink it. Confirm both the focus and the deliberate reading position survive.
 
-During a synthetic call, hold the opening context and queue the terminal event before the worker starts reading input. Refuse any second close. Verify the single receipt, browser notification and observer outcome. Repeat with no receipt, an invalid receipt and a local hangup in progress. Use local pipes and a private Unix socket for the Meet operator tests.
+During a synthetic call, hold the opening context and queue the final usage before input starts. Repeat with an earlier usage write in flight, a refused close and a client disconnect. Verify ordered accounting, exactly one valid final, notification and observer status separately. Omit the final or change its session or reason and verify no final is invented. The SDK test needs the managed and stream dependencies and a loopback socket. Meet operator tests use local pipes and a private Unix socket.
 
 For an agent card containing an ordered series, check that the chart fills the reading column, the exact values remain readable and displaying the card makes no provider call.
 

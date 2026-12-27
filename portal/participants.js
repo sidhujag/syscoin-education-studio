@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
-import {caretPosition,mentionDraft} from "./chat.js";
-import {avatarHue,avatarInitials,node,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
+import {draftReader,mentionDraft} from "./chat.js";
+import {avatarHue,avatarInitials,node,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
 
 const paths={
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -309,9 +309,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     activeBox=null;
     watchComposers();mast.disconnect();directoryReader.close();
   }
+  // On short screens the page can scroll independently of each pane.
+  // Reveal a new destination, even when its opener was below the fold.
+  function focusNavigation(target,reveal=true){
+    if(!target)return;
+    if(target.matches("h2"))target.tabIndex=-1;
+    target.focus({preventScroll:true});
+    const anchor=target===base?base.querySelector(".ph-head"):target;
+    if(reveal&&anchor&&document.activeElement===target&&!elementPlacement(anchor)?.full)
+      anchor.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
   function showMenu(open){
     menu=open;layout();
-    (open?identity.querySelector(".ph-mobile"):base.querySelector("button"))?.focus({preventScroll:true});
+    focusNavigation(open?identity.querySelector(".ph-mobile"):base.querySelector(".ph-mobile"));
   }
   function heading(title,sub="",inset=false){
     const h=node("div","ph-head"),copy=node("div","ph-heading");
@@ -329,19 +339,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     main=next;directoryVersion=null;layout();
     // Keyboard activation should skip the rest of a long directory. Pointer
     // selection and passive updates leave the reader's focus alone.
-    if(event?.detail===0)base.focus({preventScroll:true});
+    if(event?.detail===0)focusNavigation(base);
   }
   function inspect(next){
     if(detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread)return;
     apps()?.leave();
     if(detail)stack.push(detail);
     detail=next;menu=false;layout();
-    side.querySelector("button")?.focus({preventScroll:true});
+    focusNavigation(side.querySelector(".ph-head button"));
   }
   function back(){
     apps()?.leave();
     detail=stack.pop()||null;layout();
-    (detail?side:base).querySelector("button:not(.ph-mobile)")?.focus({preventScroll:true});
+    focusNavigation((detail?side:base).querySelector("button:not(.ph-mobile)")||base);
   }
   function layout(){
     if(!overview)return;
@@ -352,6 +362,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     base.hidden=compact.matches&&(menu||!!detail);
     side.hidden=!detail||menu;
     const replaceMain=main.el!==base.firstChild,replaceDetail=(detail?.el||null)!==side.firstChild;
+    const active=document.activeElement;
+    const retiring=space.contains(active)&&(!compact.matches&&active.matches(".ph-mobile")||
+      replaceMain&&active.closest(".ph-head"));
+    const reveal=retiring&&elementPlacement(active)?.full;
     if(menu||replaceMain||replaceDetail)for(const pane of [main,detail,...stack])pane?.stopResume?.();
     if(replaceMain)base.replaceChildren(main.el);
     if(replaceDetail){
@@ -364,7 +378,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(feed?.getClientRects().length)restore?.();
     checkPreview();
     directory();
-    return Promise.all([main.update(),detail?.update()]);
+    const pending=Promise.all([main.update(),detail?.update()]);
+    // A wider window removes the drawer controls. Loss of access can
+    // replace the whole channel. Neither should activate a different action.
+    if(retiring&&[active,document.body].includes(document.activeElement))
+      focusNavigation(base.querySelector("#ph-current"),!!reveal);
+    return pending;
   }
   function memberButton(person){
     const b=button("ph-member","",()=>inspect(info("person",person.id)));
@@ -400,22 +419,36 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     return row;
   }
   function myProfile(){
-    const old=identity.querySelector(".portrait-self");
-    if(old&&old.dataset.name===overview.name){
+    const old=identity.querySelector(".portrait-self"),editable=typeof overview.portrait==="string";
+    const focused=old===document.activeElement,reveal=focused&&elementPlacement(old)?.full;
+    // The same account owns this launcher, including while the dialog is open.
+    if(old&&editable){
+      const name=identity.querySelector(".ph-text strong");
+      if(name.textContent!==overview.name){
+        name.textContent=overview.name;
+        old.firstChild.textContent=avatarInitials(overview.name);
+        if(reveal)focusNavigation(old);
+      }
       paintPortrait(old.firstChild,overview.portrait);
       return;
     }
     const me=node("div","ph-text");
     me.append(node("strong","",overview.name),node("small","",session()?.role==="viewer"?"Workspace viewer":"Channel guest"));
-    const close=control("Back to workspace",()=>showMenu(false),"back");close.classList.add("ph-mobile");
-    const mine=face(overview.name,overview.id,overview.portrait);
-    if(typeof overview.portrait==="string"){
+    // The drawer's Back button survives changes to the displayed profile.
+    let mine=face(overview.name,overview.id,overview.portrait);
+    if(editable){
       const edit=button("portrait-self","",()=>portraits.open(overview.id));
-      edit.dataset.name=overview.name;
       edit.title=edit.ariaLabel="Change your portrait";
       edit.append(mine);
-      identity.replaceChildren(edit,me,close);
-    }else identity.replaceChildren(mine,me,close);
+      mine=edit;
+    }
+    if(!identity.firstChild){
+      const close=control("Back to workspace",()=>showMenu(false),"back");close.classList.add("ph-mobile");
+      identity.append(mine,me,close);
+    }else{
+      identity.firstChild.replaceWith(mine);identity.querySelector(".ph-text").replaceWith(me);
+      if(focused&&document.activeElement===document.body)focusNavigation(input,!!reveal);
+    }
   }
   function directory(){
     const term=input.value.trim(),q=normalize(term),match=(...texts)=>normalize(texts.join(" ")).includes(q);
@@ -640,16 +673,26 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     entry.watch=write.watch;
     let snapshot,appRevision,headerVersion,position,serial=0,items=[],before,loading,people={},drawn=new Map();
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
-    const subtitle=(sub="")=>thread?"# "+channel(id).title:[channelKey(id),sub].filter(Boolean).join(" · ");
+    const memberCount=()=>1+entry.room.members.length+entry.room.people.length;
     function identifyHeading(header){
       const title=header.querySelector("h2"),identity=channelKey(id);
+      const caption=header.querySelector("small");
+      if(!thread){
+        const name="# "+channel(id).title,room=entry.room;
+        if(title.textContent!==name)title.textContent=name;
+        const members=room&&count(memberCount(),"member")+" · Studio channel";
+        const label=[identity,members].filter(Boolean).join(" · ");
+        if(!label)caption?.remove();
+        else if(!caption)title.after(node("small","",label));
+        else if(caption.textContent!==label)caption.textContent=label;
+      }
       if(identity)title.ariaLabel=title.textContent+" · "+identity;
       else title.removeAttribute("aria-label");
       if(thread){
         // The secondary channel title in a thread is also a chat heading.
         // Isolate the exact ID from its long authored title, without making
         // either one a new control or a reason for another read.
-        const caption=header.querySelector("small"),name=identity?authoredDisplayName(channel(id).title):channel(id).title;
+        const name=identity?authoredDisplayName(channel(id).title):channel(id).title;
         let context=caption.querySelector(".ph-thread-title"),marker=caption.querySelector(".ph-thread-key");
         if(!context){
           caption.classList.add("ph-thread-context");
@@ -661,8 +704,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       return header;
     }
-    const title=(sub="")=>identifyHeading(heading(thread?"Thread":"# "+channel(id).title,subtitle(sub),!!thread));
-    el.append(title(),note,feed,write.el);
+    const newHeader=()=>heading(thread?"Thread":"",thread?"# "+channel(id).title:"",!!thread);
+    el.append(identifyHeading(newHeader()),note,feed,write.el);
     write.el.hidden=true;
     function appTarget(){
       if((entry!==main&&entry!==detail)||!entry.room||channel(id)?.revision!==entry.room.revision)return null;
@@ -713,22 +756,26 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // Back belongs to this pane for its entire visit, including the first
       // read and rechecks. Update the channel identity in place.
       if(thread){identifyHeading(el.firstChild);return;}
-      if(!entry.room){
-        headerVersion=undefined;
-        el.firstChild.replaceWith(title());
-        return;
-      }
-      // Channel actions are bound to the authorized roster and access.
+      // People opens the current roster, so a new display name keeps
+      // the same action. The first successful read adds it in place.
+      const room=entry.room,prior=el.firstChild;
       const roster=new Map(overview.members.map(p=>[p.id,p]));
-      const stamp=JSON.stringify([channel(id).title,entry.room.revision,session()?.role,
-        entry.room.members.map(id=>[id,roster.get(id)?.name,roster.get(id)?.role]),entry.room.people.map(p=>[p.id,p.name,p.role])]);
+      const stamp=room&&JSON.stringify([channel(id).title,room.revision,session()?.role,
+        room.members.map(id=>[id,roster.get(id)?.role]),room.people.map(p=>[p.id,p.role])]);
       if(stamp===headerVersion)return;
+      const header=identifyHeading(headerVersion?newHeader():prior);
       headerVersion=stamp;
-      const total=1+entry.room.members.length+entry.room.people.length;
-      const header=title(count(total,"member")+" · Studio channel");
-      const b=button("ph-people","People",()=>inspect(info("people")),"people");
-      b.setAttribute("aria-label",count(total,"channel member"));header.append(b);
-      el.firstChild.replaceWith(header);
+      if(room){
+        const b=button("ph-people","People",()=>inspect(info("people")),"people");
+        b.setAttribute("aria-label",count(memberCount(),"channel member"));header.append(b);
+      }
+      if(header===prior)return;
+      const active=document.activeElement,owned=prior.contains(active),reveal=owned&&elementPlacement(active)?.full;
+      prior.replaceWith(header);
+      if(owned&&document.activeElement===document.body){
+        const selector=active.matches(".ph-mobile")?".ph-mobile":room&&active.matches(".ph-people")?".ph-people":"h2";
+        focusNavigation(header.querySelector(selector),!!reveal);
+      }
     }
     // A membership recheck drops older pages. Resume only as the reader
     // requests each authorized page, never by fetching history in the background.
@@ -745,7 +792,25 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(resume&&feed.scrollTop!==resume.top)stopResume();
     }
     feed.addEventListener("scroll",checkResume);
-    feed.addEventListener("focusin",({target})=>{if(target.closest("[data-message]"))stopResume();});
+    // Tabbing through the feed to Earlier messages can reveal several
+    // authors. Only follow that focus movement until a page is requested.
+    el.addEventListener("keydown",event=>{
+      checkResume();
+      if(resume){
+        const tab=event.key==="Tab"&&!event.defaultPrevented;
+        resume.tab=tab&&!loading?.cursor&&!loading?.earlier?event.target:null;
+      }
+    });
+    feed.addEventListener("focusin",({target,relatedTarget})=>{
+      if(resume?.tab&&resume.tab===relatedTarget){
+        resume.tab=null;
+        // WebKit can scroll the feed after focusin. Reveal the control
+        // before recording the new position so a later scroll still wins.
+        if(target!==feed)target.scrollIntoView({block:"nearest",behavior:"instant"});
+        resume.top=feed.scrollTop;
+      }else if(target.closest("[data-message]"))stopResume();
+    });
+    feed.addEventListener("click",({target})=>{if(target.closest("[data-message]"))stopResume();},true);
     function render(page,older,version){
       checkResume();
       const save=position?.feed||older&&resume?.restore||rememberPosition(feed);
@@ -829,12 +894,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if((loading&&loading.revision!==current.revision)||
          (entry.room&&(entry.room.revision!==current.revision||entry.room.members.some(m=>!member(m)))))reset(true);
       if(!el.getClientRects().length)return;
-      if(entry.room?.title===current.title){
-        const sub=el.querySelector(".ph-heading small");
-        const label=subtitle(count(1+entry.room.members.length+entry.room.people.length,"member")+" · Studio channel");
-        if(!thread&&sub&&sub.textContent!==label)sub.textContent=label;
-        identifyHeading(el.firstChild);
-      }
+      if(entry.room?.title===current.title)identifyHeading(el.firstChild);
       const stamp=JSON.stringify([current.title,current.latest,current.updated_at,current.revision,current.app_revision,
         current.portrait_revision,overview.portrait,overview.owner_portrait,overview.members.map(m=>[m.id,m.name,m.portrait])]);
       if(stamp!==snapshot)return read(0,stamp);
@@ -957,26 +1017,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       message.scrollTop=0;
       fitPrompt();
     }
-    // Scrolling away pauses following only for that caret. A click or
-    // selection can move the active end without scrolling or editing.
-    const activeEnd=()=>draft.selectionDirection==="backward"?draft.selectionStart:draft.selectionEnd;
-    let reading,width,height,contentHeight;
-    draft.onscroll=()=>{
-      // Native text reflow can scroll the field before resize, including
-      // font changes that affect only the text's height.
-      if(draft===document.activeElement&&width===draft.clientWidth&&height===draft.clientHeight&&
-          contentHeight===draft.scrollHeight)
-        reading=caretPosition(draft).visible?null:{end:activeEnd(),top:draft.scrollTop};
-    };
-    function fitCaret(){
-      width=draft.clientWidth;height=draft.clientHeight;contentHeight=draft.scrollHeight;
-      if(draft!==document.activeElement)return;
-      // Intermediate widths during reflow can move the native scroll offset.
-      if(reading&&reading.end!==activeEnd())reading=null;
-      draft.scrollTop=reading?.top??caretPosition(draft).scrollTop;
-    }
+    const reader=draftReader(draft);
     function watch(fields){
-      fields.set(message,fitPrompt);fields.set(draft,fitCaret);
+      fields.set(message,fitPrompt);fields.set(draft,reader.resize);
     }
     function resize(){
       const top=draft.scrollTop;
@@ -996,16 +1039,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     function dismiss(){choices.hidden=true;choices.replaceChildren();option=0;implicit=null;}
     function pause(feed){
-      const destination=key,item=drafts.get(key),top=draft.scrollTop;
+      const destination=key,item=drafts.get(key),restore=reader.park();
       const selection=[draft.selectionStart,draft.selectionEnd,draft.selectionDirection];
       // The message list stays mounted while access is checked. Leaving it,
       // even briefly, ends the keyboard handoff.
       let focus=[draft,skip].find(el=>el===document.activeElement&&fullyVisible(el)),page=scrollY;
       const following=()=>focus&&document.activeElement===feed&&scrollY===page&&!document.hidden;
-      if(focus){
-        feed.focus({preventScroll:true});
-        feed.addEventListener("blur",()=>focus=null,{once:true});
-      }
+      // A clipped editor is also about to disappear. Keep Tab in the
+      // conversation without returning to a field the reader scrolled away.
+      if(focus||document.activeElement===draft)feed.focus({preventScroll:true});
+      if(focus)feed.addEventListener("blur",()=>focus=null,{once:true});
       return {
         feed:rememberPosition(feed,{requireAnchor:true}),
         reveal(status){
@@ -1015,14 +1058,20 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         },
         draft(){
           if(key!==destination||drafts.get(key)!==item)return;
+          // Chromium can keep a document caret in the cleared field after
+          // blur. Release it before restoring the private selection, or
+          // the next click can copy the cleared range over the new one.
+          const caret=getSelection();
+          if(document.activeElement!==draft&&caret?.isCollapsed&&caret.anchorNode===box&&box.childNodes[caret.anchorOffset]===draft)
+            caret.removeAllRanges();
           if(!draft.disabled)draft.setSelectionRange(...selection);
           if(following()&&focus.isConnected&&!focus.disabled)restoreRowFocus(focus,true);
-          if(!draft.disabled)draft.scrollTop=top;
+          if(!draft.disabled)restore();
         }
       };
     }
     function reset(){
-      dismiss();discarding=undefined;draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();el.hidden=true;
+      dismiss();reader.reset();discarding=undefined;draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();el.hidden=true;
     }
     function target(){
       const end=draft.selectionStart;
@@ -1070,8 +1119,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     draft.oninput=()=>{
       mentions.update();save();offer();
       // The counter can narrow the field after the browser reveals the caret.
-      reading=null;
-      fitCaret();
+      reader.edit();
     };
     draft.onblur=e=>{if(!choices.contains(e.relatedTarget))dismiss();};
     // A held Enter can follow focus from a decision or a mention into the
@@ -1079,6 +1127,20 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     el.addEventListener("keydown",e=>{
       if(e.key==="Enter"&&e.repeat&&!e.isComposing&&e.keyCode!==229)e.preventDefault();
     },true);
+    // Tab can reset a textarea's selection to zero in WebKit. Restore
+    // only the same unedited draft on that keyboard step.
+    let tabEntry;
+    panel.el.addEventListener("pointerdown",()=>tabEntry=null,true);
+    panel.el.addEventListener("keydown",event=>{
+      tabEntry=event.key==="Tab"&&!event.defaultPrevented&&event.target!==draft&&draft.selectionEnd?
+        {item:drafts.get(key),range:[draft.selectionStart,draft.selectionEnd,draft.selectionDirection]}:null;
+    });
+    panel.el.addEventListener("keyup",event=>{
+      const saved=tabEntry;
+      tabEntry=null;
+      if(saved&&event.key==="Tab"&&event.target===draft&&saved.item===drafts.get(key)&&!draft.selectionEnd)
+        draft.setSelectionRange(...saved.range);
+    });
     draft.onkeydown=e=>{
       if(e.defaultPrevented||e.isComposing||e.keyCode===229)return;
       recheck();
@@ -1106,7 +1168,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const prior=key;key=panel.id+":"+(panel.root||0);
       const item=drafts.get(key),group=panel.room,body=item?.body||"";
       if(item)item.checked=group.revision;
-      if(prior!==key||draft.value!==body){dismiss();draft.value=body;mentions.restore(item?.mentions||[]);}
+      if(prior!==key||draft.value!==body){dismiss();reader.reset();draft.value=body;mentions.restore(item?.mentions||[]);}
       const size=[...body.trim()].length;
       const pending=item?.request,changed=item&&(item.revision!==group.revision||item.review);
       const stale=item?.staleAudience&&item.revision===group.revision;
@@ -1124,7 +1186,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         else if(discarding)promptAction("Forget draft? It may already have been sent.",
           action("Forget",()=>{draft.value="";save();},"Forget this draft"),
           action("Cancel",()=>confirmDiscard()));
-        else promptAction("Delivery unknown",
+        else promptAction("Delivery unknown. Retry won’t post twice.",
           action("Retry",()=>submit(pending),"Retry same message"),
           action("Dismiss",()=>confirmDiscard(pending)));
       }else if(stale){
@@ -1195,7 +1257,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           item.request=null;
           item.standalone=unavailable;
           item.review=error.status===409&&!item.standalone;
-          item.error=error.message||"Check your message and try again.";
+          // The audience review owns this refusal. A second copy would
+          // resurface after the sender had already approved the recipients.
+          item.error=staleAudience?"":error.message||"Check your message and try again.";
         }
       }
       const resume=keyboard&&key===destination&&document.activeElement===note&&!document.hidden&&fullyVisible(note);

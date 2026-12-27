@@ -881,7 +881,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       if(file.dataset.file===String(id)){file.release();file.remove();}
     }
   }
-  const files=mediaViewer(api,msg=>{notice=msg;controls();},changed,{
+  const files=mediaViewer(api,changed,{
     root:log,removed(event,id){remove($("messages"),event,id);removed(event,id);}
   });
   const hasDraft=()=>!!(input.value||pending);
@@ -1016,14 +1016,20 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     // Remember only stable identifiers. Restore a replacement action only
     // if focus is still parked on the log after the authorized read.
     const {message,threadPage,workTrigger}=active.dataset;
+    const wasVisible=elementPlacement(active)?.full;
     return ()=>{
       restore();
       if(document.activeElement!==log)return;
       const target=message?[...log.children].find(row=>row.dataset.message===message):
         [...log.querySelectorAll("button")].find(b=>threadPage&&b.dataset.threadPage===threadPage||
           workTrigger&&b.dataset.workTrigger===workTrigger);
-      if(target&&message)target.tabIndex=-1;
-      if(target)target.focus({preventScroll:true});
+      if(!target)return;
+      if(message)target.tabIndex=-1;
+      target.focus({preventScroll:true});
+      // A smaller thread may clip the opener at its saved offset. Leave
+      // the reader's position alone if they had already scrolled away.
+      if(wasVisible&&!elementPlacement(target)?.full)
+        target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     };
   }
   function suspend(temporary=false){

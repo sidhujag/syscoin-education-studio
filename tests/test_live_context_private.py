@@ -479,6 +479,190 @@ from unittest import IsolatedAsyncioTestCase
 
 
 class WorkerLocalTool(IsolatedAsyncioTestCase):
+    async def test_peer_disconnect_during_opening_cleanup_keeps_receipt_and_caption(self):
+        import asyncio
+        import json
+        import sys
+        from studio import agent_camera,agent_live_sdk
+        class Peer(agent_camera.Peer):
+            def __init__(self):
+                self.connected=asyncio.Event()
+                self.connected.set()
+                self.stopped=asyncio.Event()
+                self.inbox=asyncio.Queue()
+                self.channel=SimpleNamespace(readyState="open",send=messages.append)
+                self.pc=SimpleNamespace(getReceivers=lambda:[])
+            def qualified(self): return True
+        for delay,fail in ((.005,False),(.020,False),(.010,True)):
+            with self.subTest(delay=delay,fail=fail):
+                messages=[]; receipts=[]; observers=[]; captions=[]; writes=[]
+                peer=Peer()
+                async def opening():
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        await peer.stopped.wait()
+                        await asyncio.sleep(.05)  # Slow cancellation of the optional opening append.
+                class Socket:
+                    async def __aiter__(self):
+                        yield SimpleNamespace(type="session.input_transcript.delta",event_id="first",
+                                              start_ms=1,end_ms=10,delta="Received speech")
+                        asyncio.get_running_loop().call_later(delay,peer.stopped.set)
+                        yield SimpleNamespace(type="session.closed",session=SimpleNamespace(id="s1"),
+                                              reason="remote_hangup",usage=SimpleNamespace(seconds=7))
+                    async def send(self,event): writes.append(event)
+                def settle(usage,final):
+                    receipts.append((usage,final))
+                    if fail:
+                        raise OSError("Final write failed")
+                grant=SimpleNamespace(context="private",api_key="local-test-key",current=lambda:True,
+                    observer_current=lambda **kw:True,end_observer=lambda sid,closed:observers.append((sid,closed)),
+                    settle=settle,remember_captions=lambda sid,batch,**kw:captions.extend(batch))
+                live=agent_live_sdk._PCM(Socket())
+                relay=agent_live_sdk._Relay(grant,live,peer.send,set(),"s1",worker=peer)
+                previous=asyncio.all_tasks()
+                relay._opening_context=asyncio.create_task(opening())
+                try:
+                    with patch.dict(sys.modules,{"aiortc.mediastreams":SimpleNamespace(MediaStreamError=EOFError)}):
+                        if fail:
+                            with self.assertRaisesRegex(OSError,"Final write failed"):
+                                await asyncio.wait_for(peer.run(live,relay),1)
+                        else:
+                            await asyncio.wait_for(peer.run(live,relay),1)
+                finally:
+                    await relay.finish_observer()
+                self.assertEqual(receipts,[({"seconds":7},True)])
+                self.assertEqual(relay.closed,not fail)
+                self.assertEqual(observers,[("s1",False)])
+                self.assertEqual([e["event_id"] for e in captions],["first"])
+                self.assertEqual([json.loads(message) for message in messages],[dict(type="session.started")])
+                self.assertEqual(writes,[])
+                self.assertFalse(asyncio.all_tasks()-previous)
+
+    async def test_disconnect_during_terminal_cleanup_finishes_only_the_received_receipt(self):
+        import asyncio
+        from studio import agent_live_sdk
+        for sid,seconds,error in (("s1",9,None),("wrong",7,ValueError),("s1",-1,ValueError),("s1",4,OSError)):
+            with self.subTest(sid=sid,seconds=seconds):
+                started=asyncio.Event(); release=asyncio.Event()
+                receipts=[]; observers=[]; notifications=[]
+                async def context():
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        started.set()
+                        await release.wait()
+                class Socket:
+                    async def __aiter__(self):
+                        yield SimpleNamespace(type="session.closed",session=SimpleNamespace(id=sid),
+                                              reason="remote_hangup",usage=SimpleNamespace(seconds=seconds))
+                    async def send(self,event):
+                        raise AssertionError("No second close after a receipt")
+                def settle(usage,final):
+                    receipts.append((usage,final))
+                    if error is OSError:
+                        raise OSError("Local write failed")
+                async def notify(event): notifications.append(event)
+                grant=SimpleNamespace(context="private",api_key="local-test-key",current=lambda:True,
+                    observer_current=lambda **kw:True,end_observer=lambda sid,closed:observers.append((sid,closed)),
+                    settle=settle,remember_captions=lambda *a,**kw:None)
+                relay=agent_live_sdk._Relay(grant,Socket(),notify,set(),"s1",worker=object())
+                relay._opening_context=asyncio.create_task(context())
+                previous=asyncio.all_tasks()
+                pump=asyncio.create_task(relay.pump(asyncio.Queue().get))
+                try:
+                    await asyncio.wait_for(started.wait(),1)
+                    self.assertTrue(relay._terminal_received)
+                    pump.cancel()  # Media stop and stream shutdown can both cancel this operation.
+                    await asyncio.sleep(0)
+                    pump.cancel()
+                    release.set()
+                    with self.assertRaises(error or asyncio.CancelledError):
+                        await asyncio.wait_for(pump,1)
+                finally:
+                    release.set()
+                    await relay.finish_observer()
+                self.assertEqual(receipts,[] if error is ValueError else [({"seconds":seconds},True)])
+                self.assertEqual(relay.closed,error is None)
+                self.assertEqual(observers,[("s1",False)])
+                self.assertEqual(len(notifications),int(error is None))
+                self.assertFalse(asyncio.all_tasks()-previous)
+
+    async def test_completed_receipt_ends_a_stalled_close_write(self):
+        import asyncio
+        from studio import agent_live_sdk
+        for trigger in ("browser","leave_call","abort","withdraw"):
+            with self.subTest(trigger=trigger):
+                closing=asyncio.Event(); stopped=asyncio.Event()
+                receipts=[]; notifications=[]; writes=[]
+                class Socket:
+                    async def __aiter__(self):
+                        if trigger=="leave_call":
+                            yield SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",
+                                item=dict(type="function_call",name="leave_call",call_id="leave",arguments="{}")))
+                        await closing.wait()
+                        yield SimpleNamespace(type="session.closed",session=SimpleNamespace(id="s1"),
+                                              reason="close_requested",usage=SimpleNamespace(seconds=5))
+                    async def send(self,event):
+                        writes.append(event)
+                        closing.set()
+                        try:
+                            await asyncio.Event().wait()
+                        finally:
+                            stopped.set()
+                async def receive():
+                    if trigger=="browser":
+                        return {"type":"session.close"}
+                    await asyncio.Event().wait()
+                async def notify(event): notifications.append(event)
+                grant=SimpleNamespace(context="private",api_key="local-test-key",current=lambda:trigger!="withdraw",
+                    live_tool=lambda *a:dict(result=dict(leaving=True)),observer_current=lambda **kw:True,
+                    settle=lambda usage,final:receipts.append((usage,final)))
+                relay=agent_live_sdk._Relay(grant,Socket(),notify,{"leave_call"},"s1",worker=object())
+                await asyncio.wait_for(relay.abort() if trigger=="abort" else relay.pump(receive),1)
+                self.assertTrue(stopped.is_set())
+                self.assertEqual(writes,[dict(type="session.close")])
+                self.assertEqual(receipts,[({"seconds":5},True)])
+                self.assertEqual(relay.authority_lost,trigger=="withdraw")
+                receipt=dict(type="session.closed",reason="close_requested",usage={"seconds":5})
+                self.assertEqual(notifications,[] if trigger=="abort" else [receipt])
+
+    async def test_rejected_close_preserves_buffered_final_behind_interim_usage(self):
+        import asyncio
+        import threading
+        import time
+        from studio import agent_live_sdk
+        interim=asyncio.Event()
+        attempted=threading.Event()
+        loop=asyncio.get_running_loop()
+        receipts=[]; writes=[]; notifications=[]
+        class Socket:
+            async def __aiter__(self):
+                yield SimpleNamespace(type="session.usage.updated",usage=SimpleNamespace(seconds=3))
+                yield SimpleNamespace(type="session.closed",session=SimpleNamespace(id="s1"),
+                                      reason="remote_hangup",usage=SimpleNamespace(seconds=8))
+            async def send(self,event):
+                writes.append(event)
+                attempted.set()
+                raise ConnectionError("Already closed")
+        def settle(usage,final):
+            if not final:
+                loop.call_soon_threadsafe(interim.set)
+                self.assertTrue(attempted.wait(1))
+                time.sleep(.05)
+            receipts.append((usage,final))
+        async def receive():
+            await interim.wait()
+            return {"type":"session.close"}
+        async def notify(event): notifications.append(event)
+        grant=SimpleNamespace(context="private",api_key="local-test-key",current=lambda:True,
+            observer_current=lambda **kw:True,settle=settle)
+        relay=agent_live_sdk._Relay(grant,Socket(),notify,set(),"s1",worker=object())
+        await asyncio.wait_for(relay.pump(receive),1)
+        self.assertEqual(writes,[dict(type="session.close")])
+        self.assertEqual(receipts,[({"seconds":3},False),({"seconds":8},True)])
+        self.assertEqual([e["type"] for e in notifications],["session.usage.updated","session.closed"])
+
     async def test_terminal_queued_before_the_worker_starts_reading_input(self):
         import asyncio
         from studio import agent_live_sdk

@@ -177,40 +177,109 @@ function deliveryLabel(receipt) {
   return receipt?" · Task #"+receipt.task+" · "+(taskDelivery[receipt.status]||"Checking delivery"):"";
 }
 
-// Browsers keep a textarea's earlier scroll offset when its text rewraps.
-// Reveal the active line without changing the value, selection or undo buffer.
-export function caretPosition(input){
-  const top=input.scrollTop,height=input.clientHeight,bottom=top+height,limit=input.scrollHeight-height;
-  if(!height||limit<=1)return {visible:true,scrollTop:top};
-  const pos=input.selectionDirection==="backward"?input.selectionStart:input.selectionEnd;
-  const style=getComputedStyle(input),line=parseFloat(style.lineHeight);
-  const first=parseFloat(style.paddingTop)+line/2,last=input.scrollHeight-parseFloat(style.paddingBottom)-line/2;
-  // Native scrolling sometimes leaves part of the line padding offscreen.
-  // Treat a readable line as active, but fit the full line after reflow.
-  function position(center){
-    const visible=center>=top&&center<=bottom;
-    let scrollTop=top;
-    if(center<first+line/2)scrollTop=0;
-    else if(center>last-line/2)scrollTop=limit;
-    else if(center-line/2<top||center+line/2>bottom)
-      scrollTop=Math.max(0,Math.min(limit,Math.round(center-height/2)));
-    return {visible,scrollTop};
-  }
-  if(!pos)return position(first);
-  if(pos===input.value.length)return position(last);
-  // A DOM Range cannot address a textarea's internal lines.
+// Native textarea lines aren't exposed to Range. Lay out the text at the
+// saved or current width without touching the selection or undo history.
+function measureDraft(value,style,visit){
   const lines=node("div");
-  Object.assign(lines.style,{position:"fixed",inset:"0 auto auto 0",visibility:"hidden",width:input.clientWidth+"px"});
-  for(const key of ["padding","fontFamily","fontWeight","fontSize","fontStyle","lineHeight","letterSpacing",
-    "wordSpacing","whiteSpace","overflowWrap","wordBreak","tabSize","direction"])lines.style[key]=style[key];
-  lines.textContent=input.value;
+  Object.assign(lines.style,{position:"fixed",inset:"0 auto auto 0",visibility:"hidden",...style});
+  lines.textContent=value;
   document.body.append(lines);
   try{
     const range=document.createRange();
-    range.setStart(lines.firstChild,pos);range.setEnd(lines.firstChild,pos+1);
-    const rect=range.getBoundingClientRect();
-    return position(rect.y+rect.height/2);
+    return visit(pos=>{
+      range.setStart(lines.firstChild,pos);
+      range.setEnd(lines.firstChild,pos+1);
+      const rect=range.getBoundingClientRect();
+      return rect.y+rect.height/2;
+    });
   }finally{lines.remove();}
+}
+
+export function draftReader(input){
+  let layout,reading,top;
+  const activeEnd=()=>input.selectionDirection==="backward"?input.selectionStart:input.selectionEnd;
+  function changed(){
+    return !layout||layout.width!==input.clientWidth||layout.height!==input.clientHeight||
+      layout.total!==input.scrollHeight||layout.style.fontSize!==getComputedStyle(input).fontSize;
+  }
+  function remember(){
+    const current=getComputedStyle(input),width=input.clientWidth;
+    // Preserve fractional widths while excluding any native scrollbar.
+    const style={width:input.offsetWidth===width?current.width:width+"px"};
+    for(const key of ["padding","fontFamily","fontWeight","fontSize","fontStyle","lineHeight","letterSpacing",
+      "wordSpacing","whiteSpace","overflowWrap","wordBreak","tabSize","direction"])style[key]=current[key];
+    layout={width,height:input.clientHeight,total:input.scrollHeight,style,
+      line:parseFloat(current.lineHeight),pad:parseFloat(current.paddingTop),bottom:parseFloat(current.paddingBottom)};
+    top=input.scrollTop;
+  }
+  // Ignore native clamping during reflow and our own scroll restoration.
+  function scrolled(){
+    if(top===input.scrollTop||!input.value||changed())return;
+    top=input.scrollTop;
+    reading={end:activeEnd(),length:input.value.length,top};
+  }
+  input.addEventListener("scroll",scrolled);
+  function center(pos,at){
+    if(!pos)return layout.pad+layout.line/2;
+    if(pos===input.value.length)return layout.total-layout.bottom-layout.line/2;
+    return at?at(pos):measureDraft(input.value,layout.style,measure=>measure(pos));
+  }
+  function anchor(){
+    const {end,top}=reading,{line,height,style}=layout;
+    // Resolve the first readable line only on reflow, never on each wheel
+    // or touch event. Follow the same character through subsequent rewraps.
+    return measureDraft(input.value,style,at=>{
+      const caret=center(end,at);
+      if(caret>=top&&caret<=top+height)return null;
+      const target=top+Math.min(line/2,(height-line)/2);
+      let lo=0,hi=input.value.length;
+      while(lo<hi){
+        const mid=Math.floor((lo+hi)/2);
+        if(at(mid)<target)lo=mid+1;
+        else hi=mid;
+      }
+      return {...reading,pos:lo,offset:center(lo,at)-layout.pad-top};
+    });
+  }
+  function fit(){
+    if(!input.value)return reset();
+    if(!input.clientHeight)return;
+    const end=activeEnd();
+    if(reading&&(reading.end!==end||reading.length!==input.value.length))reading=null;
+    if(reading&&reading.pos===undefined)reading=anchor();
+    remember();
+    const {height,total,line,pad,bottom}=layout;
+    if(total<=height+1)return;
+    const y=center(reading?reading.pos:end);
+    if(reading){
+      const offset=Math.max(line/2,Math.min(reading.offset+pad,height-line/2));
+      input.scrollTop=Math.round(y-offset);
+    }else if(y<pad+line)input.scrollTop=0;
+    else if(y>total-bottom-line)input.scrollTop=total-height;
+    else if(y-line/2<top||y+line/2>top+height)input.scrollTop=Math.round(y-height/2);
+    top=input.scrollTop;
+  }
+  function reset(){reading=layout=null;}
+  function resize(){if(layout&&changed())fit();}
+  function edit(){
+    const follow=reading||changed();
+    reading=null;
+    if(follow&&document.activeElement===input)fit();
+  }
+  // The caller restores only the same authorized draft. Keep the old
+  // wrapping too, in case the window changes while access is checked.
+  function park(){
+    scrolled();
+    const prior=layout,passage=reading,y=input.scrollTop;
+    return ()=>{
+      layout=prior;reading=passage;
+      input.scrollTop=y;top=input.scrollTop;
+      resize();
+    };
+  }
+  // WebKit restores the previous selection after dispatching focus.
+  input.addEventListener("focus",()=>{if(!layout)remember();});
+  return {resize,reset,edit,park};
 }
 function watchComposer(port,focused){
   return watchReaderScroll({events:port,focused,
@@ -220,7 +289,11 @@ function watchComposer(port,focused){
 // in either one until the owner edits again or moves focus.
 export function trackDraft(input,pane,send,review){
   const section=input.form.parentElement;
-  let target,outer,inner,width,height,fontSize,frame;
+  const draft=draftReader(input);
+  // A picker or the conversation may temporarily own keyboard focus.
+  // Keep the draft's reading position independent of the outer pane.
+  new ResizeObserver(draft.resize).observe(input);
+  let target,outer,frame;
   const focused=()=>document.activeElement===target?target:null;
   function reveal(){
     // Dialogs may return focus without scrolling. Measure the outer pane,
@@ -260,11 +333,6 @@ export function trackDraft(input,pane,send,review){
     // While an emoji is being chosen the tray owns this row. A long
     // rejection below Send must not scroll the choices out of reach.
     if(target.id==="emoji"&&target.ariaExpanded==="true")return;
-    if(target===input){
-      const w=input.clientWidth,h=input.clientHeight,size=getComputedStyle(input).fontSize;
-      if((w!==width||h<height||size!==fontSize)&&!inner.focused())input.scrollTop=caretPosition(input).scrollTop;
-      width=w;height=h;fontSize=size;
-    }
     if(outer.focused())return;
     const before=pane.scrollTop,reader=outer;
     reveal();
@@ -288,24 +356,18 @@ export function trackDraft(input,pane,send,review){
     target=el;
     if(!outer){
       outer=watchComposer(pane,focused);
-      if(el===input)inner=watchComposer(input,focused);
       // Text zoom can enlarge the history or a notice above a fixed-height
       // composer, moving the buttons without resizing the input or pane.
       for(const part of [el,pane,...section.children])resize.observe(part);
       // A keyboard can open and close between two ResizeObserver samples.
       // The pane can return to its original size with its scroll reset.
       window.addEventListener("resize",fitNow);
-    }else{outer.reset();inner?.reset();}
-    // Native editing reveals the insertion point in the current layout.
-    // A resize queued before this edit must not undo a later scroll.
-    if(el===input){
-      width=input.clientWidth;height=input.clientHeight;fontSize=getComputedStyle(input).fontSize;
-    }
+    }else outer.reset();
     schedule();
   }
   function stop(){
     window.removeEventListener("resize",fitNow);
-    resize.disconnect();outer?.close();inner?.close();outer=inner=target=null;
+    resize.disconnect();outer?.close();outer=target=null;
     if(frame!==undefined)cancelAnimationFrame(frame);
     frame=undefined;
   }
@@ -315,9 +377,9 @@ export function trackDraft(input,pane,send,review){
     if(el===input||el===review||el.matches(".discussion-status button")||
        el.form===input.form&&el.matches("button")&&!el.closest("#emoji-tray"))watch(el);
   });
-  input.addEventListener("input",()=>watch(input));
+  input.addEventListener("input",()=>{draft.edit();watch(input);});
   section.addEventListener("focusout",e=>{if(e.target===target)stop();});
-  return {stop,reveal,schedule};
+  return {stop,reveal,schedule,edit:draft.edit,park:draft.park,reset(){stop();draft.reset();}};
 }
 
 // Match the server's Unicode character limit. Native maxlength clips pasted
@@ -547,7 +609,7 @@ function messageMenu(article){
   menu.popover="auto";menu.setAttribute("role","menu");menu.ariaLabel="Message actions";
   trigger.popoverTargetElement=menu;
   article.querySelector(".message-head").append(trigger,menu);
-  let listening;
+  let listening,previous;
   const open=()=>menu.matches(":popover-open");
   function dismiss(){
     if(open())menu.hidePopover();
@@ -556,10 +618,28 @@ function messageMenu(article){
   // A top-layer menu escapes the log's clip. When its message scrolls out,
   // park on the reader before closing so native focus return can't scroll back.
   function anchorOrClose(){
-    const placement=elementPlacement(trigger);
+    const log=article.closest("[role=log]");
+    let placement=elementPlacement(trigger);
+    if(log&&placement){
+      const width=log.clientWidth,height=log.clientHeight,row=article.offsetHeight;
+      // While a command has focus, keep its Escape destination in the
+      // same reader across a resize or a change in text size.
+      if(previous?.full&&!placement.full&&menu.contains(document.activeElement)&&
+         (width!==previous.width||height!==previous.height||row!==previous.row)){
+        const {rect,clip}=placement,limit=log.scrollHeight-height;
+        // A shorter transcript can clamp the previous offset. Respect any
+        // other scroll, even when the resize is delivered first.
+        const stayed=log.scrollTop===Math.min(previous.top,limit);
+        if(stayed&&rect.height<=clip.bottom-clip.top){
+          if(rect.top<clip.top)log.scrollTop+=Math.floor(rect.top-clip.top);
+          else if(rect.bottom>clip.bottom)log.scrollTop+=Math.ceil(rect.bottom-clip.bottom);
+          placement=elementPlacement(trigger);
+        }
+      }
+      previous={width,height,row,top:log.scrollTop,full:placement?.full};
+    }
     if(placement?.visible)return placement.rect;
     if(menu.contains(document.activeElement)||document.activeElement===trigger){
-      const log=article.closest("[role=log]");
       const reader=elementPlacement(log)?.visible?log:article.closest("#chat,#chat-side");
       if(reader){
         if(!reader.hasAttribute("tabindex"))reader.tabIndex=-1;
@@ -601,12 +681,11 @@ function messageMenu(article){
   }
   function stop(){
     trigger.ariaExpanded="false";
-    listening?.abort();listening=null;
+    listening?.abort();listening=previous=null;
   }
   function show(event){
     if(!trigger.isConnected||!menu.childElementCount)return;
-    // Resizing can leave the focused trigger outside its reader. Reveal it
-    // only for a fresh keyboard request, never while the menu is open.
+    // A fresh keyboard request can arrive after the log followed a new message.
     if(!event.detail&&document.activeElement===trigger&&!elementPlacement(trigger)?.full)
       trigger.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     const last=event.key==="ArrowUp";
@@ -614,7 +693,9 @@ function messageMenu(article){
     listening=new AbortController();
     const {signal}=listening;
     const resize=new ResizeObserver(place),visibility=new IntersectionObserver(place);
-    resize.observe(menu);resize.observe(trigger);visibility.observe(trigger);
+    resize.observe(menu);resize.observe(trigger);resize.observe(article);visibility.observe(trigger);
+    const log=article.closest("[role=log]");
+    if(log)resize.observe(log);
     signal.addEventListener("abort",()=>{resize.disconnect();visibility.disconnect();});
     addEventListener("resize",place,{signal});
     visualViewport.addEventListener("resize",place,{signal});
@@ -714,7 +795,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   }
   const media=mediaDraft({api,hint,canRemoveFile,feedback:prompt(),previewError:prompt(),remember:()=>rememberPosition(box),changed(){showQuestion();previewPost();},
     locked:()=>!active?.owner||input.readOnly||busy()||$("send").hidden});
-  const viewer=mediaViewer(api,hint,refresh,{removed});
+  const viewer=mediaViewer(api,refresh,{removed});
   let people=new Map(),humanPortraits=new Map();
   function repaintFaces(){
     for(const face of box.querySelectorAll("[data-author]")){
@@ -820,7 +901,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     // previous line count stay fixed. Keep the measured fallback elsewhere.
     if(native)input.style.removeProperty("height");
     else input.style.height=Math.min(138,input.scrollHeight)+"px";
-    if(restoreScroll!==null){input.scrollTop=restoreScroll;restoreScroll=null;}
+    if(restoreScroll){restoreScroll();restoreScroll=null;}
     box.scrollTop=pinned?box.scrollHeight:top;
     // Text zoom may return to the previously observed size between two
     // frames. Sample the next layout even if the box ends up the same size.
@@ -895,7 +976,9 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     emojis(false);
     if(inserted)resize();
     if(!owned)return;
-    target.focus({preventScroll:!reveal});
+    // Revealing the outer pane must not also scroll the text to an old caret.
+    target.focus({preventScroll:true});
+    if(inserted)editor.edit();
     if(reveal)editor.reveal();else editor.stop();
   }
   $("emoji").onclick=()=>tray.hidden?emojis(true):closePicker($("emoji"));
@@ -940,13 +1023,13 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
        cited.size||draftVisit||mentions.snapshot().length||
        (active.group&&/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/u.test(input.value)))return null;
     return {body:input.value,start:input.selectionStart,end:input.selectionEnd,
-      direction:input.selectionDirection,scroll:input.scrollTop};
+      direction:input.selectionDirection,restore:editor.park()};
   }
   function restorePlain(draft){
     if(!active?.owner||input.readOnly||sending||hasDraft()||!draft)return false;
     input.value=draft.body;draftVisit=null;
     mentions.clear();input.setSelectionRange(draft.start,draft.end,draft.direction);
-    restoreScroll=draft.scroll;
+    restoreScroll=draft.restore;
     resize();return true;
   }
   function previewPost(){
@@ -1008,7 +1091,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   function reset(){
     sending=null;unsent.clear();cited.clear();
     offered=used=0;question.textContent="";question.hidden=true;
-    members=[];people.clear();humanPortraits.clear();closePickers();editor.stop();
+    members=[];people.clear();humanPortraits.clear();closePickers();editor.reset();
     edits.reset();
     active=speaking=target=null;signature="";draftVisit=undefined;
     viewer.reset();media.reset();
@@ -1321,6 +1404,12 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     entries.push(...unsent.keys());
     for(const old of Array.from(box.children))if(!entries.includes(old)){
       for(const file of old.querySelectorAll(".chat-file"))file.release();
+      // If a refresh retires the active command, keep keyboard focus in
+      // the reader. A replacement row may have different permissions.
+      const focused=document.activeElement;
+      if(old.contains(focused)&&focused.closest(".message-actions")){
+        box.tabIndex=-1;box.focus({preventScroll:true});
+      }
       old.remove();
     }
     entries.forEach((article,i)=>{if(box.children[i]!==article)box.insertBefore(article,box.children[i]||null);});

@@ -3,6 +3,8 @@ body:has(#participant-home:not([hidden])){--ph-rail:238px;background:#111917}
 body:has(#participant-home:not([hidden])) main.shell{width:100%;padding:0}
 body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 @media (min-width:751px){
+  /* Keep focus until layout hands the disappearing button to the heading. */
+  #participant-home .ph-mobile:not(:focus){display:none}
   body:has(#participant-home:not([hidden]))>header:not(:has(nav:not([hidden]))){
     position:absolute;inset:0 auto auto 0;width:var(--ph-rail);background:#0d1513;border-color:#293632;
     border-right:1px solid #293632;
@@ -31,7 +33,6 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home button:enabled:hover{color:var(--mint);background:#21392f}
 #participant-home :focus-visible{outline-offset:-2px}
 #participant-home svg{width:19px;height:19px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
-#participant-home .ph-mobile{display:none}
 #participant-home .ph-space{
   flex:1;display:flex;min-height:0;overflow:hidden;
 }
@@ -123,6 +124,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home :is(.ph-people,.ph-control){flex:none;min-width:40px;min-height:40px;padding:6px}
 #participant-home .ph-control{color:var(--muted)}
 #participant-home .ph-people{gap:7px;padding-inline:9px}
+#participant-home :is(.ph-head>button,.ph-identity>.ph-mobile){scroll-margin-block:8px}
 #participant-home .ph-content{padding:16px var(--ph-gutter) 24px}
 #participant-home .ph-title{margin-block:4px 20px;font-size:21px;font-weight:500;line-height:1.3}
 #participant-home .ph-task{
@@ -254,7 +256,6 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   body:has(#participant-home:not([hidden]) .ph-space:not([hidden]) .ph-sidebar[hidden])>header:not(:has(nav:not([hidden]))){display:none}
   #participant-home{--ph-gutter:17px}
   #participant-home .ph-sidebar,#participant-home .ph-side{flex:1;width:100%;border:0}
-  #participant-home .ph-mobile{display:inline-flex}
   #participant-home .ph-search input{font-size:16px}
   #participant-home .ph-head{min-height:60px;padding:8px;gap:5px}
   #participant-home .ph-people{font-size:13px}
@@ -267,6 +268,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-content{padding:12px}
 }
 @media (any-pointer:coarse){
+  #participant-home :is(.ph-head>button,.ph-identity>.ph-mobile){min-height:44px;min-width:44px}
   /* Oversized channel details can scroll before they push the composer out. */
   #participant-home .ph-chat>.ph-head{flex-shrink:1;align-items:safe center;overflow:auto}
   /* Keep the message and its recovery action together, even with a draft open. */

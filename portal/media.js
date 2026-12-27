@@ -311,7 +311,7 @@ export function validMedia(file){
     Number.isSafeInteger(file.size)&&file.size>0&&file.size<=maxBytes;
 }
 
-export function mediaViewer(api,hint,refresh,{root=$("messages"),readOnly=false,removed}={}){
+export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,removed}={}){
   const urls=new Set(),pending=new Set();
   let generation=0;
   const close=()=>{$("photo-view").close();$("photo-full").removeAttribute("src");};
@@ -346,26 +346,43 @@ export function mediaViewer(api,hint,refresh,{root=$("messages"),readOnly=false,
     let released=false,opening;
     const valid=()=>!released&&gen===generation&&frame.isConnected;
     const local=new Set();
+    function revoke(url){
+      URL.revokeObjectURL(url);local.delete(url);urls.delete(url);
+    }
     frame.release=()=>{
       if(released)return;
       released=true;opening?.abort();
+      if(root&&frame.contains(document.activeElement)){
+        if(!root.hasAttribute("tabindex"))root.tabIndex=-1;
+        root.focus({preventScroll:true});
+      }
       observer.unobserve(button);
       if(local.has($("photo-full").src))close();
-      for(const url of local){URL.revokeObjectURL(url);urls.delete(url);}
-      local.clear();
+      for(const url of local)revoke(url);
       const player=frame.querySelector("video,audio");
       if(player){player.pause();player.removeAttribute("src");player.load();}
     };
+    // Keep removal feedback with its attachment. A message or thread
+    // delivery receipt can be waiting for confirmation at the same time.
+    const status=node("small","remove-status");
+    status.setAttribute("role","status");
+    remove.onkeydown=event=>{if(event.key==="Enter"&&event.repeat)event.preventDefault();};
     remove.onclick=async()=>{
+      if(!valid()||remove.ariaDisabled==="true")return;
       if(!confirm("Remove this attachment from Studio? The message and previous replies will stay."))return;
-      remove.disabled=true;
+      remove.ariaDisabled="true";
+      frame.append(showProgress(status,"Removing…","Still removing…",{announce:false}));
       try{
         await api("remove-media",{id:file.id,event_id:item.id,confirm:true});
-        removed?.(item.id,file.id);
-        if(valid()){frame.release();frame.remove();refresh();}
       }catch(error){
-        if(valid()){remove.disabled=false;hint(error.status?error.message:"Removal unconfirmed. Check this chat and try again.");}
+        if(valid()){
+          remove.removeAttribute("aria-disabled");
+          status.textContent=error.status?error.message:"Removal unconfirmed. Check this chat and try again.";
+        }
+        return;
       }
+      removed?.(item.id,file.id);
+      if(valid()){frame.release();frame.remove();refresh();}
     };
     async function load(preview){
       const parts=[];
@@ -389,7 +406,11 @@ export function mediaViewer(api,hint,refresh,{root=$("messages"),readOnly=false,
       catch{if(valid())image.alt="Preview unavailable";}
     };
     if(!audio)observer.observe(button);
-    let original;
+    let original,action;
+    function failed(){
+      label.textContent="Try again";
+      if(readOnly)button.ariaLabel="Try again · "+(action??=button.ariaLabel);
+    }
     const full=()=>original??=load(false).catch(error=>{original=null;throw error;});
     if(readOnly)frame.original=full;
     button.onclick=async()=>{
@@ -450,11 +471,22 @@ export function mediaViewer(api,hint,refresh,{root=$("messages"),readOnly=false,
         if(!valid())return;
         if(video||audio){
           const player=node(audio?"audio":"video");
+          // A successful read can still fail to decode. Retire only this
+          // original so Play and Download can share the next explicit read.
+          player.addEventListener("error",()=>{
+            if(!valid()||!frame.contains(player))return;
+            const focused=document.activeElement===player;
+            original=null;revoke(url);failed();player.replaceWith(button);
+            if(focused)button.focus({preventScroll:true});
+          },{once:true});
           player.controls=true;player.playsInline=true;player.src=url;
           player.ariaLabel=audio?"Audio recording":"Video recording";
+          // A native player can be taller than the pending thumbnail.
+          // Only reveal the handoff if its launcher was still in view.
           const focused=document.activeElement===button;
+          const reveal=focused&&elementPlacement(button)?.full;
           button.replaceWith(player);
-          if(focused)player.focus({preventScroll:true});
+          if(focused)player.focus({preventScroll:!reveal});
           player.play().catch(()=>{});
         }else{
           // The original is cached for another explicit Open if the reader
@@ -465,8 +497,9 @@ export function mediaViewer(api,hint,refresh,{root=$("messages"),readOnly=false,
             $("photo-view").showModal();
           }
           label.textContent=open;
+          if(action)button.ariaLabel=action;
         }
-      }catch{label.textContent="Try again";}
+      }catch{failed();}
       finally{guard.abort();opening=null;progress.replaceWith(label);button.removeAttribute("aria-disabled");}
     };
     return frame;

@@ -2,21 +2,44 @@ import {$,node,elementPlacement,focusChatReader,watchReaderScroll} from "./ui.js
 
 // Keep both reading positions, including "at latest", across viewport and
 // pane reflows. Don't carry a saved position into a different conversation.
-function follow(box){
+function follow(box,{mediaOnly=false}={}){
   const id=row=>row.dataset.message||row.dataset.threadRoot;
   const atEnd=()=>box.scrollHeight-box.clientHeight-box.scrollTop<40;
   let width,height,top,end,anchor,offset,keepFocus,article,articleHeight;
+  const mediaControl=target=>target?.matches(".chat-file :is(video,audio,.delete-file)");
   function focusedControl(){
     const target=document.activeElement;
-    return target!==box&&box.contains(target)?target:null;
+    return target!==box&&box.contains(target)&&(!mediaOnly||mediaControl(target))?target:null;
   }
   const motion=watchReaderScroll({events:box,focused:focusedControl,
     position:()=>box.scrollTop,limit:()=>Math.max(0,box.scrollHeight-box.clientHeight)});
   const changed=()=>width!==box.clientWidth||height!==box.clientHeight||articleHeight!==article?.offsetHeight;
+  // Follow the bottom controls on tall recordings. When only one row
+  // fits, keep the adjacent Remove target and playback row together.
+  function fileOffset(target,{rect,clip}){
+    const height=clip.bottom-clip.top;
+    const next=target.nextElementSibling?.getBoundingClientRect();
+    if(rect.height>height){
+      const bottom=Math.ceil(rect.bottom-clip.bottom);
+      if(!target.matches("video")||!next||next.height>height)return bottom;
+      const row=rect.top+(rect.height-next.height)/2;
+      return Math.min(bottom,Math.floor(row-clip.top));
+    }
+    const warning=target.matches(".delete-file")&&next&&next.bottom-rect.top<height;
+    const bottom=warning?Math.max(rect.bottom,next.bottom):rect.bottom;
+    if(bottom>clip.bottom)return Math.ceil(bottom-clip.bottom);
+    if(rect.top<clip.top)return Math.floor(rect.top-clip.top);
+    return 0;
+  }
+  function inView(target){
+    const placement=elementPlacement(target);
+    return placement&&(placement.full||target.matches("video")&&fileOffset(target,placement)===0);
+  }
   function save(){
-    keepFocus=elementPlacement(focusedControl())?.full;
+    keepFocus=inView(focusedControl());
     articleHeight=article?.offsetHeight;
     width=box.clientWidth;height=box.clientHeight;top=box.scrollTop;
+    if(mediaOnly)return;
     end=atEnd()&&!!box.querySelector("[data-message],[data-thread-root]");
     const previous=anchor;
     anchor=null;
@@ -38,18 +61,21 @@ function follow(box){
   box.addEventListener("scroll",()=>{
     // The browser can clamp a pinned log at an intermediate width before
     // the final pane layout. Keep that new bottom distinct from a scroll up.
-    if(box.clientHeight&&(!changed()||end&&atEnd()))save();
+    if(box.clientHeight&&(!changed()||end&&atEnd()&&!mediaControl(focusedControl())))save();
   },{passive:true});
   // Tab can reach a button in the new layout before the resize observer
   // runs. Its visible position supersedes the previous reading anchor.
   box.addEventListener("focusin",({target})=>{
     if(target.closest(":popover-open"))return;
-    keepFocus=target!==box&&elementPlacement(target)?.full;
+    if(mediaOnly&&!mediaControl(target))return;
+    keepFocus=target!==box&&inView(target);
     // Text zoom can reflow messages after the pane has settled.
     article=target.closest("article");
     articleHeight=article?.offsetHeight;
     if(article)resize.observe(article);
-    if(keepFocus)save();
+    // When focus returns to the reader, adopt its current position
+    // before a pending resize can restore the old one.
+    if(keepFocus||target===box)save();
   });
   // WebKit may reveal the new target between focusin and Tab release,
   // with its scroll event still pending when a resize starts.
@@ -64,7 +90,19 @@ function follow(box){
     if(!box.clientHeight||!changed())return;
     // The top-layer menu places its own command. Moving the log now can
     // hide its trigger, closing the menu while the reader is using it.
-    if(focusedControl()?.closest(":popover-open"))return save();
+    const active=focusedControl(),file=mediaControl(active);
+    if(active?.closest(":popover-open"))return save();
+    if(file&&keepFocus&&!motion.snapshot()){
+      // Keep visible media usable even when the log was pinned to its
+      // last line. Leave outer panels and other shelf controls alone.
+      const placement=elementPlacement(active);
+      if(placement&&placement.clip.bottom>placement.clip.top){
+        const delta=fileOffset(active,placement);
+        if(delta)box.scrollTop+=delta;
+      }
+      return save();
+    }
+    if(mediaOnly)return save();
     const row=anchor&&Array.from(box.children).find(n=>id(n)===anchor);
     const rect=row?.getBoundingClientRect(),edge=box.getBoundingClientRect().top;
     // Native anchoring can move the log while keeping the same message
@@ -86,7 +124,7 @@ function follow(box){
     // While reading history, its first row can stay put while a focused
     // control moves past an edge. Preserve deliberate following of the
     // newest message and never scroll an outer reader.
-    const control=anchor&&keepFocus&&!moved&&focusedControl();
+    const control=!file&&anchor&&keepFocus&&!moved&&active;
     if(control){
       const rect=control.getBoundingClientRect(),bounds=box.getBoundingClientRect();
       const first=bounds.top+box.clientTop,last=Math.min(bounds.bottom,first+box.clientHeight);
@@ -242,6 +280,7 @@ export function sizeChat({resize}){
     };
   }
   for(const log of [$("messages"),modal.querySelector(".discussion-list")])follow(log);
+  follow($("side-shared"),{mediaOnly:true});
   let width;
   const observer=new ResizeObserver(()=>{
     if(side.offsetWidth){

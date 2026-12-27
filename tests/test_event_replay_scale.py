@@ -166,6 +166,41 @@ class ReplayScaleCases:
             self.assertLess(dense,own*2+100)
         self.assertEqual(len(f.client.events()["events"]),20)
 
+    def test_inferred_history_stays_excluded_across_pages_and_exact_anchors(self):
+        from studio import org_store
+        f=self.fixture()
+        initial=f.dm("Original visible message.")
+        with f.team.db() as db:
+            base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            self.seed(db,f,75,f.member)
+            db.execute("""UPDATE org_chat_log SET inferred=1
+                WHERE thread=%s AND event_id>%s AND mod(event_id-%s,3)<>1""",
+                ("dm:"+f.member,base,base))
+            db.execute("ANALYZE org_chat_log")
+        visible=[base+i for i in range(1,76,3)]
+        with org_store.database(f.team.path) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",
+                                 (f.member,)).fetchone()
+            first=org_agent_history.events(db,f.team.now,applicant,dict(after=base,limit=20))
+            self.assertEqual([r["id"] for r in first["events"]],visible[:20])
+            self.assertTrue(first["more"])
+            later=org_agent_history.events(db,f.team.now,applicant,dict(cursor=first["cursor"],limit=20))
+            self.assertEqual([r["id"] for r in later["events"]],visible[20:])
+            self.assertFalse(later["more"])
+            newest=org_agent_history.page(db,f.team.now,f.member,"",direct_only=True,limit=20)
+            self.assertEqual([r["id"] for r in newest["items"]],visible[-20:][::-1])
+            self.assertEqual(newest["before"],visible[-20])
+            older=org_agent_history.page(db,f.team.now,f.member,"",direct_only=True,limit=20,
+                                         before=newest["before"])
+            self.assertEqual([r["id"] for r in older["items"]],visible[:-20][::-1]+[initial])
+            chosen=[visible[-1],base+2,visible[0]]
+            exact=org_agent_history.events(db,f.team.now,applicant,dict(ids=chosen))
+            self.assertEqual(set(exact["stamps"]),{str(visible[-1]),str(visible[0])})
+            anchors=org_agent_history.anchors(db,f.team.now,f.member,visible[-1],chosen)
+            self.assertEqual([r["id"] for r in anchors],[visible[-1],visible[0]])
+        self.assertEqual([r["id"] for r in f.client.history(limit=20)["items"]],visible[-20:][::-1])
+
     def test_signed_replay_cursor_bounds_old_unanswered_group_routes(self):
         from studio import org_replies, org_chat_sources
         from tests.native_signed_checks import advance_identity

@@ -128,12 +128,14 @@ def _candidates(db, params, names):
             # An exact reply or own post starts at its requested event IDs.
             source="""unnest(%(exact_ids)s::bigint[]) i(id)
                     CROSS JOIN LATERAL (SELECT * FROM org_events WHERE id=i.id LIMIT 1) e
-                    CROSS JOIN LATERAL (SELECT * FROM org_chat_log WHERE event_id=e.id LIMIT 1) l"""
+                    CROSS JOIN LATERAL (SELECT * FROM org_chat_log WHERE event_id=e.id AND inferred=0 LIMIT 1) l"""
         else:
             # Every ordinary stream names one authorized thread. Seek the
-            # ordered room log first, then its exact source event.
+            # ordered room log first, then its exact source event. Check
+            # inferred rows at the lookup so missing column statistics
+            # cannot make the log look sparse before the page limit.
             source="""org_chat_log l CROSS JOIN LATERAL
-                    (SELECT * FROM org_events WHERE id=l.event_id LIMIT 1) e"""
+                    (SELECT * FROM org_events WHERE id=l.event_id AND l.inferred=0 LIMIT 1) e"""
             values=dict(values,stream_thread=thread,edge=values["after"] if forward else values["before"])
             comparison=">" if forward else "<"
             scope+=f" AND l.thread=%(stream_thread)s AND l.event_id{comparison}%(edge)s"
@@ -147,7 +149,7 @@ def _candidates(db, params, names):
                 NULL::bigint AS group_id, EXISTS(SELECT 1 FROM org_chat_answers WHERE report=e.id) AS answered
         FROM {source}
         WHERE {scope}{common} AND e.id<%(before)s AND e.id!=%(exclude)s AND e.created_at BETWEEN %(placed)s AND %(now)s
-          AND l.inferred=0 AND e.work_id IS NULL AND e.id NOT IN (SELECT id FROM org_simulated_events)
+          AND e.work_id IS NULL AND e.id NOT IN (SELECT id FROM org_simulated_events)
           AND (%(direction)s='both' OR (%(direction)s='sent')=(e.member_id=%(actor)s))
           AND (%(author)s='' OR e.member_id=%(author)s)
         ORDER BY l.event_id {"ASC" if forward else "DESC"}"""

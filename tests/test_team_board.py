@@ -639,7 +639,7 @@ class AssignmentHistory(TestCase):
             self.assertFalse(cards(board(db, now+1)))
 
     def test_hosted_research_scope_remains_history_with_source_controls(self):
-        from tests import seeded_roster, test_org_quality as quality
+        from tests import seeded_roster, org_quality_fixture as quality
         from studio import org_research
         now = quality.NOW
         path = seeded_roster.init(self, now)

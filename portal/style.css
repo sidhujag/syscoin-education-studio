@@ -1764,15 +1764,29 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   [data-team-task] & #close b::before{content:"";width:7px;height:7px;border:solid currentColor;border-width:0 0 2px 2px;transform:rotate(45deg)}
  }
 }
-/* Two 45px headers and the regular composer need about 200px together. */
-@container chat (max-width:500px) and (height < 200px){
+/* On a short screen the header, member review, photos and editor all
+   need a full touch row, including when the profile sits beside them. */
+@container chat (max-height:540px){
+ #detail[data-side=profile]:has(#audience:not([hidden])){
+  & #audience{padding-inline:2px}
+  & #draft:placeholder-shown{field-sizing:fixed;white-space:nowrap}
+ }
+ /* Keep consecutive rows of touch targets separate when photos wrap. */
+ #detail[data-side=profile] #attachments:has(.thumb ~ .thumb){
+  padding-inline:0;gap:12px 4px;margin-bottom:3px;
+  & .remove{right:0}
+ }
+}
+@container chat (height < 200px){
  #detail[data-side=profile]:has(#audience:not([hidden])) #chat{gap:0}
  #detail[data-side=profile]:has(#audience:not([hidden])),
  #detail[data-side=profile]:has(#attachments:not([hidden])):not(:has(#group-status:not([hidden]))){
-  & #chat-side:not(:has(#group-status:not([hidden]))){flex-basis:45px}
+  @container chat (max-width:500px){
+   & #chat-side:not(:has(#group-status:not([hidden]))){flex-basis:45px}
+  }
   & #chat{padding-bottom:env(safe-area-inset-bottom)}
   & #send{padding-block:0}
-  & #attachments{max-height:44px;padding-block:4px}
+  & #attachments{max-height:44px;padding-block:4px;margin-bottom:0}
   & :is(#post,#attach,#emoji,.apps-add){height:44px;margin-block:0}
   /* Two lines at twice the usual type size fit beside a 44px control. */
   & #failed-file{margin-block:0;line-height:calc(11 / 12)}

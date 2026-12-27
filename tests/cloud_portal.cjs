@@ -31270,7 +31270,10 @@ for(const [width,scale] of [[320,2],[1180,1]])for(const change of ["vanished cur
    const box=await pane.boundingBox();
    // Native wheel reaches the actual lower boundary (fractional layout can
    // round the reported scrollHeight/clientHeight by one CSS pixel).
-   await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,3000);
+   // Avoid priming mobile Chromium's overscroll rebound with a large
+   // outward wheel just before measuring the reader's reverse gesture.
+   const start=await geometry();
+   await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,Math.max(1,start.max-start.y));
    const boundary=()=>p.waitForFunction(()=>{const e=document.querySelector("#side-shared");return Math.abs(e.scrollTop-e.scrollHeight+e.clientHeight)<=1.5;});
    await boundary();await p.waitForTimeout(200);
    const before=await geometry(),focus=await mediaPagerFocus(p);
@@ -38743,36 +38746,59 @@ test("Chats profile · file errors stay beside the caption with a pending reply 
   assert.equal(await p.locator(".thumb").count(),0);assert.equal(posts.length,1);
 });
 
-test("Chats · approving members from Apps keeps a photo without a caption ready to send",async t=>{
+for(const [touch,count] of [[false,1],[true,1],[true,4]])
+test("Chats · approving members from Apps keeps a photo without a caption ready to send"+(count===4?" with a full row at double size":touch?" with channel details":""),async t=>{
   const {p,user,handlers,posts,start,channel}=await chatDesk(t,320);
   user.channel_previews=true;user.apps=true;
   handlers.apps=()=>({items:[],pins:[],next:null});
   handlers.upload=()=>({ok:true});handlers["group-message"]=()=>({event_id:45});
   const room=handlers.conversation("group:7").group;
+  if(touch)room.status={archived:false,checkpoint:"open",waiting:["eng"]};
   await p.setViewportSize({width:568,height:180});await start();await p.locator(channel).press("Enter");
   await p.waitForSelector("#messages article");
   await p.getByRole("button",{name:"Attachments and apps"}).tap();
   const picker=p.waitForEvent("filechooser");await p.locator(".apps-file").tap();
   const data=await p.evaluate(()=>document.createElement("canvas").toDataURL().split(",")[1]);
-  await (await picker).setFiles({name:"photo.png",mimeType:"image/png",buffer:Buffer.from(data,"base64")});
-  await p.waitForSelector("#attachments img[src]");
+  await (await picker).setFiles(Array.from({length:count},(_,i)=>({
+    name:"photo-"+i+".png",mimeType:"image/png",buffer:Buffer.from(data,"base64")
+  })));
+  await p.locator("#attachments img[src]").nth(count-1).waitFor();
+  if(count===4)await p.locator("#detail,#detail *").evaluateAll(els=>{
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    els.forEach((el,i)=>{el.style.fontSize=2*sizes[i]+"px";el.style.fontFamily="monospace";});
+  });
   room.revision++;room.members=["eng","coordinator"];await p.clock.fastForward(5300);
   await p.waitForSelector("#audience");
-  for(let i=0;i<8&&!await p.isVisible("#audience:focus");i++)await p.keyboard.press("Shift+Tab");
-  assert.ok(await p.isVisible("#audience:focus"));await p.clock.runFor(100);
-  await chatTargets(p,["#audience"]);
+  if(!touch){
+    for(let i=0;i<8&&!await p.isVisible("#audience:focus");i++)await p.keyboard.press("Shift+Tab");
+    assert.ok(await p.isVisible("#audience:focus"));
+  }
+  await p.clock.runFor(100);
+  const review=await composerTarget(p,"#audience");
+  const promptFits=()=>p.locator("#draft").evaluate(el=>
+    !!el.placeholder&&el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1);
+  if(touch){
+    assert.ok(await p.isVisible("#group-status"));assert.ok(await p.isDisabled("#post"));
+    assert.ok(await promptFits());
+    for(let i=1;i<=count;i++)await composerTarget(p,".thumb:nth-of-type("+i+") .remove");
+    for(const s of ["#preview-access","#send .apps-add","#draft","#emoji","#post"])
+      await composerTarget(p,s);
+  }
   const confirm=p.waitForEvent("dialog").then(async d=>{await d.accept();return d.message();});
-  await p.keyboard.press("Enter");assert.equal(await confirm,"Use this audience?\nSam, Aster");
-  await p.waitForSelector("#draft:focus");
+  if(touch)await p.touchscreen.tap(review.x,review.y);else await p.keyboard.press("Enter");
+  assert.equal(await confirm,"Use this audience?\nSam, Aster");
+  await p.waitForSelector(touch?"#post:enabled":"#draft:focus");
   for(const elapsed of [100,5300]){
-    await p.clock.runFor(elapsed);await chatTargets(p,["#draft","#post"]);
+    await p.clock.runFor(elapsed);await composerTarget(p,"#draft");await composerTarget(p,"#post");
+    assert.ok(await promptFits());
     assert.equal(await p.inputValue("#draft"),"");
     assert.deepEqual(posts.filter(r=>r.op!=="apps"),[]);
   }
   await p.locator("#post").tap();await p.waitForSelector("#receipt:has-text('Message saved')");
   const sent=posts.filter(r=>r.op!=="apps");
-  assert.deepEqual(sent.map(r=>r.op),["upload","group-message"]);
-  assert.equal(sent[1].body.revision,room.revision);assert.deepEqual(sent[1].body.media,[sent[0].body.id]);
+  assert.deepEqual(sent.map(r=>r.op),[...Array(count).fill("upload"),"group-message"]);
+  assert.equal(sent.at(-1).body.revision,room.revision);
+  assert.deepEqual(sent.at(-1).body.media,sent.slice(0,-1).map(r=>r.body.id));
 });
 
 for(const palette of ["","light","dark"])test("Chats profile · a short channel keeps emoji choices in reach"+(palette?" with enlarged emoji in "+palette:""),async t=>{
@@ -39712,6 +39738,172 @@ test("Archived thread · agreement waits for the channel · "+mode,async t=>{
   if(!eligible){assert.equal(await agree.count(),0);return;}
   await agree.press("Enter");await agree.waitFor({state:"hidden"});
   assert.deepEqual(posts.map(({op,body})=>[op,body.action,body.checkpoint]),[["group","conclude_group",checkpoint]]);
+});
+
+for(const mode of ["vote","archive","lost vote","failed read","retry archive","retry vote"])
+test("Profile actions · wait for the channel after "+mode,async t=>{
+  const {p,enter,handlers,posts,config,state:{group}}=await channelFixture(t,320);
+  const archive=mode.includes("archive"),retry=mode.startsWith("retry"),action=archive?"archive_group":"conclude_group";
+  group.status={archived:false,restore_required:false,can_agree:true,checkpoint:"shown"};
+  await pauseBeforeOpen(p,2);await enter();
+  if(archive)await p.fill("#draft","Keep these notes.");
+  const profile=p.locator("#group-status");
+  if(!await profile.isVisible())await p.locator("#profile-toggle").press("Enter");
+  const write=profile.locator('[data-channel-action="'+action+'"]');
+  const check=profile.getByRole("button",{name:"Check latest channel messages"});
+  const read=handlers.conversation,started=Promise.withResolvers(),hold=Promise.withResolvers();
+  t.after(()=>hold.resolve());
+  let confirms=0,commits=0,fail=mode==="failed read";
+  p.on("dialog",dialog=>{confirms++;return dialog.accept();});
+  handlers.group=body=>{
+    if(body.checkpoint!==group.status.checkpoint)return {status:409,error:"Already handled."};
+    if(retry&&posts.length===1)return "drop";
+    commits++;
+    group.status={archived:archive,restore_required:archive,can_agree:false,agreed:archive?0:1,total:3,checkpoint:"saved"};
+    return mode==="lost vote"?"drop":{group_id:4,version:config.version,archived:archive,concluded:false};
+  };
+  handlers.conversation=async(...args)=>{
+    if(posts.length&&!args[3].has("root")){
+      started.resolve();await hold.promise;
+      if(fail){fail=false;return {status:503,error:"Read interrupted."};}
+    }
+    return structuredClone(read(...args));
+  };
+  await write.focus();
+  const box=await write.boundingBox(),tap=()=>p.touchscreen.tap(box.x+box.width/2,box.y+box.height/2);
+  if(archive)await tap();else await p.keyboard.down("Enter");
+  await started.promise;
+  if(archive)await tap();else{await p.keyboard.down("Enter");await p.keyboard.up("Enter");}
+  assert.ok(await write.isDisabled());
+  assert.ok(await profile.locator("[data-channel-action]").evaluateAll(items=>items.every(el=>el.ariaDisabled==="true")));
+  assert.equal(confirms,archive?1:0);assert.equal(posts.length,1);
+  hold.resolve();
+  if(mode==="failed read"){
+    await check.waitFor();assert.ok(await write.isDisabled());
+    await write.evaluate(e=>e.click());await check.press("Enter");
+  }
+  if(retry){
+    await p.waitForSelector('#group-status [data-channel-action="'+action+'"][aria-disabled="false"]');
+    assert.equal(posts.length,1);await write.press("Enter");
+    await write.waitFor({state:"hidden"});
+    assert.deepEqual(posts[1].body,posts[0].body);
+  }
+  await write.waitFor({state:"hidden"});await check.waitFor({state:"hidden"});
+  assert.deepEqual(posts.map(item=>item.body.action),Array(retry?2:1).fill(action));
+  assert.equal(commits,1);
+  if(archive){
+    assert.equal(await p.inputValue("#draft"),"Keep these notes.");
+    assert.ok(await p.isDisabled("#post"));
+  }else{
+    assert.match(await profile.innerText(),/1 of 3 agreed/);
+    assert.doesNotMatch(await p.innerText("#receipt"),/Already handled|No confirmation/);
+    if(mode!=="lost vote")assert.match(await p.innerText("#receipt"),/Your agreement was recorded/);
+  }
+});
+
+for(const archived of [false,true])for(const tall of [true,false])
+test("Profile actions · repeated agreement tap in "+(archived?"an archived":"an open")+" channel, tall "+tall,async t=>{
+  const {p,enter,handlers,posts,config,state:{group}}=await channelFixture(t,390);
+  group.status={archived,restore_required:archived,checkpoint:"shown",agreed:1,total:3,can_agree:true};
+  handlers.group=body=>{
+    group.status={archived,restore_required:archived,checkpoint:"saved",agreed:2,total:3,can_agree:false};
+    return {version:config.version,concluded:false};
+  };
+  let confirms=0;
+  p.on("dialog",dialog=>{confirms++;return dialog.dismiss();});
+  await pauseBeforeOpen(p,2);await enter();
+  if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
+  if(!tall)await enlargedChannelProfile(p,501,240,"monospace");
+  const profile=p.locator("#group-status"),vote=profile.getByRole("button",{name:"Agree to conclude"});
+  const next=profile.getByRole("button",{name:archived?"Restore channel":"Archive channel"});
+  await vote.focus();
+  const box=await vote.boundingBox(),tap=()=>p.touchscreen.tap(box.x+box.width/2,box.y+box.height/2);
+  await tap();await vote.waitFor({state:"hidden"});
+  const target=await next.boundingBox();
+  await tap();
+  assert.ok(target.x+target.width+24<=box.x||box.x+box.width+24<=target.x,JSON.stringify({box,target,confirms,actions:posts.map(p=>p.body.action)}));
+  assert.equal(confirms,0);
+  assert.deepEqual(posts.map(row=>row.body.action),["conclude_group"]);
+});
+
+for(const mode of ["tap","keyboard","reading","editing"])
+test("Archived thread · a check after reopening follows the visible result · "+mode,async t=>{
+  const {p,handlers,posts,input,submit,notice,set,restore}=await archivedThread(t,320,false);
+  await p.setViewportSize({width:320,height:180});
+  const reply="Answer only the root of this thread.";
+  await input.fill(reply);
+  const channel=handlers.conversation;
+  let refused=false,split=false;
+  handlers.conversation=(...args)=>{
+    if(!refused&&!args[3].has("root")){refused=true;return {status:409,error:"Check access."};}
+    const data=structuredClone(channel(...args));
+    if(split&&args[3].has("root"))data.group.status.checkpoint="another";
+    return data;
+  };
+  await p.clock.fastForward(8100);
+  const check=notice.getByRole("button",{name:"Check latest channel messages"});
+  await check.waitFor();await check.focus();await p.clock.runFor(120);
+  if(mode==="keyboard")await p.keyboard.press("Enter");else await check.tap();
+  await notice.filter({hasText:"Channel open."}).waitFor();await p.clock.runFor(120);
+  const side=p.locator("#chat-side");
+  if(mode==="reading")await side.evaluate(el=>el.scrollTop=0);
+  if(mode==="editing")await input.focus();
+  set(true);await pollOpenThread(p);await restore.waitFor();
+  const following=mode==="tap"||mode==="keyboard";
+  if(following)await chatTargets(p,[".discussion-status .discussion-restore"]);
+  split=true;await pollOpenThread(p);await check.waitFor();await p.clock.runFor(120);
+  if(following)await chatTargets(p,[".discussion-status .channel-check"]);
+  else if(mode==="editing")assert.ok(await input.evaluate(el=>el===document.activeElement));
+  else assert.equal(await side.evaluate(el=>el.scrollTop),0);
+  assert.ok(await submit.isDisabled());assert.equal(await input.inputValue(),reply);
+  assert.deepEqual(posts,[]);
+});
+
+for(const result of ["open","archived","missing restriction"])
+test("Profile actions · both drafts wait for the audience after Archive · "+result,async t=>{
+  const {p,state:{group},enter,posts,config,handlers}=await channelFixture(t,320);
+  const before={archived:false,restore_required:false,checkpoint:"open"};
+  const saved={archived:true,restore_required:true,checkpoint:"archived"};
+  group.status=before;
+  await pauseBeforeOpen(p,2);await enter();await p.fill("#draft","Keep this caption.");
+  if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
+  const read=handlers.conversation,started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  handlers.group=()=>result==="open"?"drop":{version:config.version,archived:true};
+  let checked=false;
+  handlers.conversation=async(...args)=>{
+    if(!args[3].has("root")&&!checked){
+      started.resolve();await release.promise;checked=true;
+      if(result==="missing restriction")return {...read(...args),group:{...group,status:{archived:true,checkpoint:"archived"}}};
+    }
+    const packet=structuredClone(read(...args));
+    packet.group.status=checked&&result!=="open"?saved:before;
+    return packet;
+  };
+  p.once("dialog",dialog=>dialog.accept());
+  await p.locator("#group-status [data-channel-action=archive_group]").press("Enter");
+  await started.promise;
+  await p.locator("#side-close").press("Enter");
+  await p.locator("#messages .thread-summary").press("Enter");
+  await p.locator('.discussion-list [data-message="12"]').waitFor();
+  const input=p.locator("#discussion-draft"),send=p.locator("#discussion-send");
+  await input.fill("Keep this reply.");
+  assert.ok(await p.isDisabled("#post")&&await send.isDisabled());
+  await input.press("Enter");await p.locator("#draft").evaluate(el=>el.form.requestSubmit(document.querySelector("#post")));
+  assert.equal(posts.length,1);
+  release.resolve();
+  if(result==="missing restriction"){
+    const check=p.locator(".discussion-status .channel-check");await check.waitFor();
+    assert.ok(await p.isDisabled("#post")&&await send.isDisabled());
+    await check.press("Enter");
+  }
+  if(result==="open")await p.waitForSelector("#discussion-send:enabled");
+  else await p.waitForSelector('.discussion-restore[aria-disabled="false"]');
+  assert.equal(await p.isDisabled("#post"),result!=="open");
+  assert.equal(await send.isDisabled(),result!=="open");
+  assert.equal(await p.inputValue("#draft"),"Keep this caption.");
+  assert.equal(await input.inputValue(),"Keep this reply.");
+  assert.deepEqual(posts.map(row=>row.body.action),["archive_group"]);
 });
 
 test("Archived thread · keep member review and archive status in sync",async t=>{

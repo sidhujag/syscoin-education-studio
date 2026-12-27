@@ -828,7 +828,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
 
 // Keep the channel's draft, inline quote, reading position and delivery
 // receipt independent from those in the open thread.
-function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,edits,focusMessage,seen,validate,decorate,removed,apps,restoreChannel,acceptThreadStatus}){
+function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,edits,focusMessage,seen,validate,decorate,removed,apps,channelActionState,channelRestricted,acceptThreadStatus}){
   const log=node("div","discussion-list"),form=node("form","discussion-compose composer-bar"),input=node("textarea");
   const submit=node("button","primary send-arrow"),status=node("p","discussion-status");
   const reply=node("span","sr","Reply");submit.append(reply);
@@ -890,11 +890,11 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   function keepRestricted(view){
     view.group.status={...view.group.status,restore_required:true};
   }
-  const archived=()=>restricted(group)||restricted(page?.group);
+  const archived=()=>channelRestricted(group)||restricted(page?.group);
   // A refused channel read suspends the thread, including any unconfirmed
   // reply. The only available action here is a read until the parent returns.
   let checkHistory=null;
-  const channelAction=()=>checkHistory?checkHistory():restoreChannel(group);
+  const channelAction=()=>checkHistory?checkHistory():channelActionState(group);
   let checkedChannel=false;
   function clearNotice(){notice="";checkedChannel=false;status.style.minHeight="";}
   const side=$("chat-side");
@@ -903,7 +903,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     position:()=>side.scrollTop,limit:()=>Math.max(0,side.scrollHeight-side.clientHeight)});
   function revealStatus(){
     queueMicrotask(()=>{
-      if(!current()||!status.matches(":focus-visible")||statusMotion.focused()||elementPlacement(status)?.full)return;
+      if(!current()||document.activeElement!==status||statusMotion.focused()||elementPlacement(status)?.full)return;
       status.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
       const action=status.querySelector("button");
       if(action&&!elementPlacement(action)?.full)action.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
@@ -927,20 +927,24 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       previous.ariaDisabled=String(disabled);
       if(status.firstChild.data===message)return;
     }
-    // Focus stays on the result of Check latest. A later poll can replace
-    // its action with a taller one. Follow only a still-visible result
-    // when the reader hasn't scrolled away to read the discussion.
-    if(previous&&status.matches(":focus-visible")&&!statusMotion.snapshot()&&elementPlacement(previous)?.full)
+    // A successful check can leave just “Channel open.” in the space
+    // reserved for a second tap. Follow a new action from that visible
+    // result too, unless the reader has moved away.
+    if(document.activeElement===status&&!statusMotion.snapshot()&&
+      (previous?elementPlacement(previous)?.full:checkedChannel&&elementPlacement(status)?.visible))
       revealStatus();
     if(same){status.firstChild.data=message;return;}
     const label=document.createTextNode(message);
     const activate=event=>{
       if(!current()||!ready()||busy()||action.ariaDisabled==="true"||!status.contains(action))return;
-      if(!checkHistory&&(pending||!restricted(group)))return;
+      if(!checkHistory&&(pending||!channelRestricted(group)))return;
       if(group.revision!==revision||group.status?.checkpoint!==checkpoint)return;
       const now=channelAction();
       if(!now||now.disabled||now.check!==check)return;
       if(check){
+        // A tap in WebKit can leave focus on the dialog. Own this read
+        // until the reader moves on, just as for a keyboard activation.
+        action.focus({preventScroll:true});
         // Keep Reply above a second tap. Keyboard reads park focus here
         // without reserving empty space for a previous multi-line warning.
         checkedChannel=true;
@@ -974,7 +978,8 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     progress=operation;
     if(sending)return showProgress(status,"Sending…","Still sending…");
     if(operation)return showProgress(status,"Loading thread…","Still loading thread…");
-    if(checkHistory||!checking&&restricted(group)&&!waiting&&!closed)return offerChannelAction();
+    if(checkHistory||!checking&&!waiting&&!closed&&channelRestricted(group)&&
+      (restricted(group)||channelAction()?.check))return offerChannelAction();
     if(current()&&document.activeElement===status.querySelector("button")){
       if(document.activeElement.check)focusStatus();else input.focus();
     }
@@ -1243,7 +1248,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   log.onscroll=seen;
   return {
     open,suspend,reset,canLeave,hasDraft,busy:()=>sending,uncertain:()=>!!pending&&!sending,log,
-    historyChanged(){if(current()&&(checkHistory||restricted(group)))controls();},
+    historyChanged(){if(current()&&(checkHistory||channelRestricted(group)))controls();},
     historyUnavailable(check){
       if(!current())return;
       // Reply is locked. A previous tap no longer needs space between
@@ -1336,7 +1341,7 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
 }
 
 export function conversationTools({api,name,recipientLabels,rememberAudience,thread,session,openChat,changed,posted=changed,settled,resize,clearInspection,
-  version,busy,ready,renderPost,edits,focusMessage,seen,validate,assignment,apps,workContact,restoreChannel,acceptThreadStatus}){
+  version,busy,ready,renderPost,edits,focusMessage,seen,validate,assignment,apps,workContact,channelActionState,channelRestricted,acceptThreadStatus}){
   const modal=$("detail"),side=$("chat-side"),directory=$("task-directory");
   const tabs={profile:$("profile-toggle"),work:$("open-work"),shared:$("open-shared")};
   const targets={profile:$("person-more"),work:$("side-work"),shared:$("side-shared"),discussion:$("side-discussion"),knowledge:$("side-knowledge")};
@@ -1436,7 +1441,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const board=taskBrowser({...service,root:$("rail-board"),current:()=>current()&&modal.open&&!thread()&&!$("rail-start").hidden});
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
   const discussion=discussionPanel({pane:targets.discussion,api,name,recipientLabels,rememberAudience,thread,ready,busy,version,changed,posted,settled,renderPost,edits,focusMessage,apps,
-    seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion"),restoreChannel,acceptThreadStatus});
+    seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion"),channelActionState,channelRestricted,acceptThreadStatus});
   const {syncSize,restoreDock}=sizeChat({resize});
   // On a narrow screen a sheet temporarily takes the log's place. A poll may
   // replace the article in the meantime, so retain its message ID and offset.

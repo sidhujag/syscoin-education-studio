@@ -68,7 +68,7 @@ function restorePlain(key){
 }
 
 let chatSequence=0,shownSequence=0,watching=null,waitingRoster=null;
-const channelRestores=new Map();
+const channelChanges=new Map();
 // Only a native channel can report restore_required. Keep that fact
 // after it reopens, so a missing or contradictory flag cannot lift a hold.
 const nativeChannels=new Map();
@@ -278,7 +278,7 @@ const tools=conversationTools({api,name:memberName,recipientLabels:audienceLabel
   session:()=>owner()&&!retired?session:null,resize:chat.resize,changed:refresh,
   posted:()=>stream.live()?stream.posted():refresh(),settled:()=>rail.recheck(),
   version:()=>state.version,busy:()=>busy,ready:()=>!waitingRoster,
-  restoreChannel,acceptThreadStatus,
+  channelActionState,channelRestricted,acceptThreadStatus,
   renderPost:chat.renderPost,edits,seen:()=>inbox.seen(),validate:chat.validTags,
   // Center inside the thread log only. On a short screen the surrounding
   // panel scrolls independently to reach the composer and its warnings.
@@ -686,7 +686,7 @@ function portalStream(){
 const stream=portalStream();
 function clean(){
   edits.reset();
-  channelRestores.clear();
+  channelChanges.clear();
   nativeChannels.clear();
   closeTeamTask(false);
   plainDrafts.clear();window.removeEventListener("beforeunload",draftWarning);
@@ -1620,7 +1620,7 @@ function chatUnavailable(){
   };
   line.append("Couldn’t load messages.",retry);
   loading.replaceChildren(line);
-  refreshRestore();
+  refreshChannelActions();
   if(inboxTarget&&!inboxTarget.keepFocus&&document.activeElement===log)retry.focus({preventScroll:true});
   if(pager){
     pager.reader?.handoff(retry);pager.reader?.close();
@@ -1657,7 +1657,7 @@ function openConversation(fresh=false){
 }
 function requestHistory(fresh=false){
   openingHistory?.abort();
-  refreshRestore();
+  refreshChannelActions();
   // A DM draft also needs a fresh roster on Back to latest and Retry.
   if(!thread&&plainDrafts.has(conversation())&&!draftTouched)return refresh();
   if(!fresh&&hasRail()){
@@ -1690,13 +1690,15 @@ function showConversation(row,fresh=false,cursor=null){
 }
 const groupReceipts={restore:"Back in Channels.",archive:"Archived. Restore it anytime.",
   done:"Concluded.",vote:"Your agreement was recorded."};
-// Profile and thread share a single restore attempt. Only a latest-channel
-// read started after the POST settled can resolve it, even after a tab switch.
-function restoreChannel(group){
-  const room="group:"+group.id,attempt=channelRestores.get(room);
+const savingChannel={restore_group:"Restoring channel…",archive_group:"Archiving channel…",conclude_group:"Saving agreement…"};
+const unconfirmedChannel={restore_group:"Channel still archived.",archive_group:"Channel still open.",conclude_group:"Agreement unconfirmed."};
+// Profile and the thread share a checkpoint. After a write both must
+// wait for a channel read that started after the request finished.
+function channelActionState(group){
+  const room="group:"+group.id,attempt=channelChanges.get(room);
   const unconfirmed=attempt&&attempt.phase!=="ready";
   // A thread can invalidate the channel's checkpoint, never authorize a
-  // replacement. Check the channel before offering a new Restore or retry.
+  // replacement. Check the channel before offering a new write or retry.
   const changed=!unconfirmed&&(nativeChannels.get(room)||stalePreview?.room===room&&stalePreview);
   if(!unconfirmed&&!changed&&(!group.status?.archived||!group.status.checkpoint))return null;
   // A thread and its parent can be on different pages. openPage clears the
@@ -1710,14 +1712,15 @@ function restoreChannel(group){
       changed?.uncertain?"Channel changed.":"Channel archived.",
     run:()=>{
       if(changed||loading||messageCursor&&!unconfirmed)return openPage(null);
-      // Check an outstanding restore in place. The reader may have
+      // Check an outstanding change in place. The reader may have
       // paged back while the request was underway.
       attempt.after=chatSequence;attempt.phase="rechecking";
       requestHistory();
     }};
-  const disabled=!!unconfirmed;
-  return {check:false,disabled,message:disabled?(attempt.phase==="posting"?"Restoring channel…":"Checking channel…"):
-    attempt?.error||"Channel archived.",run:()=>changeGroupStatus(group,"restore_group")};
+  if(unconfirmed)return {check:false,disabled:true,
+    message:attempt.phase==="posting"?savingChannel[attempt.body.action]:"Checking channel…"};
+  const message=attempt?.body.action==="restore_group"?attempt.error:"Channel archived.";
+  return {check:false,disabled:false,message,run:()=>changeGroupStatus(group,"restore_group")};
 }
 // Agreement and archive use the same channel checkpoint as Restore.
 // Keep Check latest usable while all writes based on that page wait.
@@ -1727,7 +1730,7 @@ function channelActionReady(action,state){
 function syncChannelActions(){
   $("group-status").querySelector(".buttons")?.sync();
 }
-function refreshRestore(){
+function refreshChannelActions(){
   keepChannelActionVisible();
   syncChannelActions();
   tools.historyChanged();
@@ -1768,19 +1771,25 @@ function retireChannelPage(){
   });
 }
 function channelNotice(group,state){
-  const attempt=channelRestores.get("group:"+group.id);
-  if(!attempt&&stalePreview?.room==="group:"+group.id&&state?.check)return "Channel changed.";
-  if(!attempt||!state)return "";
-  if(state.disabled)return attempt.phase==="posting"?"Restoring…":"Checking…";
-  if(state.check)return "Check failed.";
-  return attempt.uncertain?"Still archived.":state.message;
+  const attempt=channelChanges.get("group:"+group.id);
+  if(stalePreview?.room==="group:"+group.id&&state?.check&&(!attempt||attempt.phase==="ready"))return "Channel changed.";
+  if(!attempt)return "";
+  const restore=attempt.body.action==="restore_group";
+  if(attempt.phase==="posting")return restore?"Restoring…":"Saving…";
+  if(state?.disabled)return "Checking…";
+  if(state?.check)return "Check failed.";
+  return restore&&attempt.uncertain?"Still archived.":attempt.error;
 }
 function consistentStatus(room,status){
   if(!nativeChannels.has(room)&&status?.restore_required!==true)return true;
   return typeof status?.archived==="boolean"&&status.restore_required===status.archived;
 }
 function channelRestricted(group){
-  return group?.status?.restore_required===true||!!nativeChannels.get(thread);
+  // Archive can remove invited people. Keep drafts local until the read
+  // confirms the channel and audience. A vote alone never closes posting.
+  const attempt=channelChanges.get(thread);
+  return group?.status?.restore_required===true||!!nativeChannels.get(thread)||
+    attempt?.body.action==="archive_group"&&attempt.phase!=="ready";
 }
 // A thread can learn about an archive before the channel poll. Apply
 // its restriction immediately, without adopting the thread's recipients.
@@ -1792,7 +1801,7 @@ function acceptThreadStatus(group,status){
     const uncertain=!valid||!status?.restore_required;
     if(group.status.archived&&(uncertain||status.checkpoint!==group.status.checkpoint)){
       nativeChannels.set(thread,{after:chatSequence,revision:group.revision,status:group.status,uncertain});
-      refreshRestore();
+      refreshChannelActions();
     }
     return valid;
   }
@@ -1813,7 +1822,7 @@ function acceptThreadStatus(group,status){
     keepChannelActionVisible();
     groupStatus(group,[]);
   }
-  refreshRestore();
+  refreshChannelActions();
   setChannelPost(false);
   apps?.check();
   return true;
@@ -1826,7 +1835,7 @@ function acceptChannelRead(room,seq,group){
   if(group&&archive&&seq<=archive.after)
     group.status=group.revision===archive.revision?archive.status:{...group.status,restore_required:true};
   else if(group&&(archive||group.status?.restore_required))nativeChannels.set(room,null);
-  const attempt=channelRestores.get(room);
+  const attempt=channelChanges.get(room);
   if(!attempt)return true;
   // A poll can see a commit while its acknowledgement is still in flight.
   // Don't let that page enable Reply ahead of the confirming read. Refusals
@@ -1839,12 +1848,16 @@ function acceptChannelRead(room,seq,group){
     return true;
   }
   if(!group){
-    attempt.phase="offline";refreshRestore();
+    attempt.phase="offline";refreshChannelActions();
   }else if(messageCursor&&attempt.phase==="ready"){
     return true;
-  }else if(group.status?.archived&&group.status.checkpoint===attempt.body.checkpoint&&group.revision===attempt.revision){
-    attempt.phase="ready";
-  }else channelRestores.delete(room);
+  }else if(group.status?.checkpoint===attempt.body.checkpoint&&group.revision===attempt.revision&&
+           (attempt.body.action==="conclude_group"?group.status.can_agree:
+             group.status.archived===(attempt.body.action==="restore_group"))){
+    // The same action on the same checkpoint is safe to retry only after
+    // a failure. An acknowledged write must never get a second receipt.
+    attempt.phase=attempt.error?"ready":"offline";
+  }else channelChanges.delete(room);
   return true;
 }
 function conversationLabel(group){
@@ -1854,22 +1867,24 @@ function conversationLabel(group){
 }
 function changeGroupStatus(group,action){
   if(busy||retired||!owner()||messageCursor||waitingRoster||selected!=="group:"+group.id)return;
-  if(!channelActionReady(action,restoreChannel(group)))return;
+  if(!channelActionReady(action,channelActionState(group)))return;
   if(action==="archive_group"&&(group.members.length||group.people?.length)){
     const channel=conversationLabel(group),people=group.people?.length;
     const effect=people?(people===1?"One person":people+" people")+
       " will lose access. Restoring the channel won’t add them back.":"Past messages are kept.";
     if(!confirm("Archive "+channel+" for everyone?\n"+effect))return;
   }
-  const restore=action==="restore_group",prior=channelRestores.get(selected);
-  if(restore&&prior&&(prior.revision!==group.revision||prior.body.checkpoint!==group.status.checkpoint))return;
+  const prior=channelChanges.get(selected);
+  if(prior&&(prior.revision!==group.revision||prior.body.checkpoint!==group.status.checkpoint))return;
   // A lost response can follow a commit. Retry only by explicit action
   // with the same receipt key and the entire original body, including version.
-  const body=restore&&prior?.uncertain?prior.body:
+  const body=prior?.uncertain&&prior.body.action===action?prior.body:
     {action,group_id:group.id,checkpoint:group.status.checkpoint,version:state.version,request_id:crypto.randomUUID()};
-  const attempt=restore&&{body,revision:group.revision,required:group.status.restore_required===true,
+  const attempt={body,revision:group.revision,required:group.status.restore_required,
     phase:"posting",after:Infinity};
-  if(restore){channelRestores.set(selected,attempt);refreshRestore();}
+  channelChanges.set(selected,attempt);
+  refreshChannelActions();
+  if(action==="archive_group"){setChannelPost(false);apps?.check();}
   return change(async()=>{
     try{
       const result=await api("group",body);
@@ -1877,11 +1892,10 @@ function changeGroupStatus(group,action){
         text("receipt",action==="restore_group"?groupReceipts.restore:action==="archive_group"?
           groupReceipts.archive:result.concluded?groupReceipts.done:groupReceipts.vote);
     }catch(error){
-      if(!attempt)throw error;
       attempt.uncertain=!error.status||error.status>=500||[408,429].includes(error.status);
-      attempt.error=attempt.uncertain?"Channel still archived.":error.message;
+      attempt.error=attempt.uncertain?unconfirmedChannel[action]:error.message;
     }finally{
-      if(attempt){attempt.after=chatSequence;attempt.phase="checking";refreshRestore();}
+      attempt.after=chatSequence;attempt.phase="checking";refreshChannelActions();
     }
   });
 }
@@ -1936,11 +1950,12 @@ function groupStatus(group,paused){
   if(box.contains(document.activeElement))focusChannelDetails();
   box.dataset.key=signature;
   const actions=node("div","buttons");
-  // A second tap must not undo a completed change, even in a channel
-  // with only the owner. A read always leaves the right side clear.
+  // When an agreement disappears, Archive or Restore can move directly
+  // under the previous tap. Keep replacement actions in the other column.
   const previous=box.querySelector(".buttons");
   if(previous&&!previous.querySelector(".channel-check:not([hidden])")){
-    const switched=!!previous.querySelector("[data-restore]")!==!!s.archived;
+    const switched=!!previous.querySelector("[data-restore]")!==!!s.archived||
+      !!previous.querySelector("[data-channel-action=conclude_group]")!==!!s.can_agree;
     actions.classList.toggle("channel-end",previous.classList.contains("channel-end")!==switched);
   }
   actions.addEventListener("focusin",({target})=>{
@@ -1958,6 +1973,7 @@ function groupStatus(group,paused){
     button.type="button";
     button.dataset.channelAction=action;
     if(action==="restore_group")button.dataset.restore="";
+    button.onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
     button.onclick=()=>{if(current()&&button.ariaDisabled!=="true")changeGroupStatus(group,action);};
     actions.append(button);
   }
@@ -1968,7 +1984,7 @@ function groupStatus(group,paused){
   const writes=[...actions.children];
   // A second press on a read must never turn into a vote or a restore.
   const note=node("small"),check=checkChannelButton(()=>{
-    const state=current()&&restoreChannel(group);
+    const state=current()&&channelActionState(group);
     if(!state?.check||state.disabled)return;
     // WebKit may leave pointer focus on the previous control.
     check.focus({preventScroll:true});
@@ -1978,7 +1994,7 @@ function groupStatus(group,paused){
   note.role="status";
   box.append(note);actions.append(check);
   actions.sync=()=>{
-    const state=restoreChannel(group);
+    const state=channelActionState(group);
     for(const button of writes)
       button.ariaDisabled=String(!channelActionReady(button.dataset.channelAction,state));
     const message=channelNotice(group,state);
@@ -2056,10 +2072,12 @@ function drawAudience(list){
   const changed=audience&&!sameAudience(audience,next);
   const review=checkingDelivery(next)||changed&&!!(chat.hasDraft()||pendingPost);
   const recipients=audienceLabels(next);
+  // Update the names before retiring any actions below them. WebKit can
+  // clamp the reader to the end of an intermediate, shorter member list.
+  text("description",recipients.join(" · ")||"No current members");
   groupStatus(next,list.reply_holds||[]);
   $("manage-group").hidden=false;
   $("manage-group").onclick=()=>picker.open(next);
-  text("description",recipients.join(" · ")||"No current members");
   if(returnChannel===list.thread&&owner()&&!busy){returnChannel=null;picker.open(next,"people");}
   $("send").hidden=!recipients.length&&!chat.hasDraft();
   $("audience").hidden=!review||!recipients.length;
@@ -3061,7 +3079,7 @@ async function readChat(user,signal){
   if(!owner()||!selected)return;
   const member=selected,room=thread,v=version,seq=++chatSequence,until=performance.now()+10000;
   const current=()=>!retired&&v===version&&seq>shownSequence&&member===selected&&owner();
-  const cursor=messageCursor,attempt=channelRestores.get(room);
+  const cursor=messageCursor,attempt=channelChanges.get(room);
   const confirmFirst=cursor&&attempt&&seq>attempt.after&&attempt.phase!=="ready";
   const read=async before=>{
     const list=await api(room?"conversation":"messages",null,
@@ -3072,13 +3090,15 @@ async function readChat(user,signal){
       throw Error("Couldn’t confirm the conversation.");
     // Imported channels can be archived without a posting restriction.
     // A native restriction must be explicitly cleared by the new read.
-    if((attempt&&typeof group.status?.archived!=="boolean")||!consistentStatus(room,group?.status))
+    if(attempt&&(typeof group.status?.archived!=="boolean"||!group.status.checkpoint||
+       typeof attempt.required==="boolean"&&typeof group.status.restore_required!=="boolean")||
+       !consistentStatus(room,group?.status))
       throw Error("Couldn’t confirm the channel status.");
     return list;
   };
   let auth,list;
   try{
-    // Check the latest messages once after a restore, even if the reader
+    // Check the latest messages once after a change, even if the reader
     // has paged back. Keep their cursor and display only the selected page.
     [auth,list]=await Promise.all([user,read(confirmFirst?null:cursor)]);
     if(confirmFirst){
@@ -3087,7 +3107,7 @@ async function readChat(user,signal){
       list=await read(cursor);
       if(!sameAudience(latest,list.group)||latest.status.archived!==list.group.status.archived||
          latest.status.restore_required!==list.group.status.restore_required||
-         latest.status.archived&&latest.status.checkpoint!==list.group.status.checkpoint)
+         latest.status.checkpoint!==list.group.status.checkpoint)
         throw Error("The channel changed. Check again.");
     }
     if(appLoad&&!apps)await readyCards(list);

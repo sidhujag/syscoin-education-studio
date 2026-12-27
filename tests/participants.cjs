@@ -241,6 +241,24 @@ for(const width of [320,390,1280]){
   });
 }
 
+for(const width of [320,1180])test("Participant composer · pointer approval keeps an active draft at "+width,async t=>{
+  const p=await mount(t,width,"UTC",{height:width===320?210:620}),draft=typed(p,"Message #Release planning");
+  const approve=button(p,"Use current audience");
+  await draft.fill("Meet on Monday");
+  for(const editing of [false,true]){
+    await p.evaluate(async()=>{fixture.info.channels[0].revision++;await home.refresh();});
+    if(editing){
+      await draft.focus();await draft.evaluate(el=>el.setSelectionRange(8,14,"backward"));
+    }else await p.locator(".ph-main .ph-feed").focus();
+    if(width===320)await approve.tap();else await approve.click();
+    assert.equal(await draft.evaluate(el=>el===document.activeElement),editing);
+    assert.ok(await button(p,"Send message").isEnabled());
+  }
+  assert.ok(await draft.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  await p.keyboard.type("Friday");assert.equal(await draft.inputValue(),"Meet on Friday");
+  await noParticipantWrites(p);
+});
+
 for(const width of [320,750,751,1180])test("Participant composer · holding Enter to approve recipients at "+width,async t=>{
   const p=await mount(t,width),draft=typed(p,"Message #Release planning"),text="I still need to check the dates.";
   const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
@@ -2468,6 +2486,33 @@ for(const change of ["switch","membership","expiry","logout"]){
   });
 }
 
+test("A rotated preview retries only the selected image after a fresh tap",async t=>{
+  const p=await mount(t,320,undefined,{height:641});await visualPost(p);
+  const row=p.locator(".ph-main [data-message='39']");
+  await p.evaluate(()=>{fixture.failedPreview=503;});
+  await button(row,"Image preview 3 of 4").focus();await p.keyboard.down("Enter");
+  const retry=button(row,"Try again · Image preview 3 of 4");await retry.waitFor();
+  await p.setViewportSize({width:320,height:180});
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+  await p.evaluate(()=>{fixture.failedPreview=0;});
+  await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  const target=await retry.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js"),{rect:r,full}=elementPlacement(el);
+    const x=r.x+r.width/2,y=r.y+r.height/2;
+    return {x,y,full,active:document.activeElement===el,hit:el.contains(document.elementFromPoint(x,y)),w:r.width,h:r.height};
+  });
+  assert.ok(target.active&&target.full&&target.hit&&target.w>=44&&target.h>=44,JSON.stringify(target));
+  assert.equal((await previewCalls(p)).length,1);assert.equal(await urls(p),0);
+  await p.touchscreen.tap(target.x,target.y);
+  const picture=row.getByRole("img",{name:"Image preview 3 of 4"});await picture.waitFor();
+  assert.ok(await picture.evaluate(el=>{
+    const r=el.getBoundingClientRect();return el.naturalWidth===160&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===el;
+  }));
+  const calls=await previewCalls(p);
+  assert.equal(calls.length,2);assert.equal(calls[0].slot,2);assert.deepEqual(calls[1],calls[0]);
+  await p.keyboard.press("Enter");assert.equal(await urls(p),0);
+});
+
 test("Preview bytes must match the selected digest, fit the allowance and survive a fresh permission check",async t=>{
   const p=await mount(t,390);await visualPost(p);
   const row=p.locator(".ph-main [data-message='39']");
@@ -2476,14 +2521,15 @@ test("Preview bytes must match the selected digest, fit the allowance and surviv
   await open.click();
   await row.getByText("Couldn’t load this preview.",{exact:false}).waitFor();
   assert.equal(await urls(p),0);
+  const retry=button(row,"Try again · Image preview 1 of 4");
   await p.evaluate(()=>{fixture.bytes="A".repeat(65540);});
-  await open.click();
+  await retry.click();
   await row.getByText("Couldn’t load this preview.",{exact:false}).waitFor();
   assert.equal(await urls(p),0);
   await p.evaluate(()=>{fixture.bytes=fixture.good;fixture.failedPreview=409;});
-  await open.click();
+  await retry.click();
   await row.getByText("This preview is no longer available.").waitFor();
-  assert.equal(await open.count(),0);
+  assert.equal(await open.count(),0);assert.equal(await retry.count(),0);
   assert.equal(await urls(p),0);
 });
 
@@ -2978,12 +3024,14 @@ test("Participant navigation · a disappearing header action leaves a safe headi
 for(const [width,height,mode] of [
   [320,180,"immediate"],[320,180,"held"],[390,640,"tap"],[1180,610,"held"],
   [320,180,"move"],[1180,680,"move"],[320,240,"scroll"],[320,180,"move and scroll"],
+  [320,180,"move while holding Tab"],[320,180,"move while holding Tab and rotate"],[320,180,"move while holding Tab and scroll"],
   [320,180,"retry"],[320,240,"refused"],[320,180,"lost access"],[320,180,"move then lose access"],
   [1180,610,"move then lose access"]
 ])test("Participant navigation · Back during a membership check, "+mode+" at "+width,async t=>{
   const p=await mount(t,width,"UTC",{height}),main=p.locator(".ph-main"),side=p.locator(".ph-side");
   const draft=main.locator("textarea"),title=main.locator("#ph-current"),feed=main.locator(".ph-feed");
   const held=mode!=="immediate",move=mode.startsWith("move"),lost=mode.includes("access");
+  const holding=mode.includes("holding Tab");
   const active=el=>el===document.activeElement;
   const visibleFocus=async el=>{
     const {elementPlacement}=await import("/ui.js");
@@ -3009,7 +3057,12 @@ for(const [width,height,mode] of [
     await p.waitForFunction(()=>fixture.release);
     assert.ok(await title.evaluate(visibleFocus));
     assert.ok(await draft.isHidden());assert.equal(await main.locator(".ph-people").count(),0);
-    if(move){await nextAction(p);assert.ok(await feed.evaluate(active));}
+    if(move){
+      if(holding)await p.keyboard.down("Tab");
+      else await nextAction(p);
+      assert.ok(await feed.evaluate(active));
+    }
+    if(mode.includes("rotate"))await p.setViewportSize({width:568,height:240});
     if(mode.includes("scroll"))top=await p.evaluate(()=>{scrollTo(0,73);return scrollY;});
     if(lost)await p.evaluate(async()=>{fixture.info.channels.shift();await home.refresh();});
     await p.evaluate(async mode=>{
@@ -3028,7 +3081,12 @@ for(const [width,height,mode] of [
       await nextAction(p);assert.ok(await retry.evaluate(active));await p.keyboard.press("Enter");
     }else await p.evaluate(()=>home.refresh());
   }
-  await main.locator(".ph-people").waitFor();await p.evaluate(()=>home.refresh());
+  await main.locator(".ph-people").waitFor();
+  if(holding){
+    if(top===undefined)assert.ok(await feed.evaluate(visibleFocus));
+    await p.keyboard.up("Tab");
+  }
+  await p.evaluate(()=>home.refresh());
   assert.equal(await title.textContent(),lost?"# Design":"# Release planning");
   assert.equal(await draft.inputValue(),lost?"":"Travel date?");
   assert.equal(await button(main,"Use current audience").isVisible(),!lost);

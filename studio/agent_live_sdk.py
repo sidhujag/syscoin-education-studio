@@ -14,7 +14,7 @@ import secrets
 import time
 from types import SimpleNamespace
 
-from . import agent_model_pool, agent_store, client_dialogue, client_live, client_media, agent_call_memory
+from . import agent_arrival, agent_model_pool, agent_store, client_dialogue, client_live, client_media, agent_call_memory
 
 MAX_PACKET = 2**20
 _CLIENT = ["response.item.create","response.create","session.close","session.input_audio.mute",
@@ -285,6 +285,7 @@ class _Relay:
         self._close_write = None
         self._read_deadline = None
         self._payload = None
+        self._demand = asyncio.Event()
         self._admitted = None
         self._serial = asyncio.Lock()
         self._authority = None
@@ -315,10 +316,9 @@ class _Relay:
         observed=int(time.time())
         # The incoming writer has its own lifetime. Only a provider read
         # can own the reader's interruptible wait.
-        check=asyncio.to_thread(self.grant.current)
-        current=await check if incoming else await self._while_open(check,join=True)
+        current=await asyncio.to_thread(self._current) if incoming else await self._permission()
         if not current or self.authority_lost:
-            return
+            return False
         record=(observed,data.copy())
         if incoming:
             await self.captions.put(record)
@@ -462,7 +462,7 @@ class _Relay:
                     args = "{}"
             else:
                 args = agent_store.text(item["arguments"],8192)
-            current=await self._while_open(asyncio.to_thread(self.grant.current),join=True)
+            current=await self._permission()
             if self.draining:
                 return
             _require(current)
@@ -498,7 +498,7 @@ class _Relay:
         seconds = _seconds(event) if getattr(event,"usage",None) is not None else None
         if seconds is None or event.reason=="connection_lost" or getattr(event,"local_terminal",True) is not True:
             # A closed socket or renderer alone cannot confirm the call.
-            self.authority_lost=True
+            self._lose_authority()
         try:
             # The final renderer observation still needs a live grant. Its
             # optional admission cannot invalidate a verified provider receipt.
@@ -511,17 +511,17 @@ class _Relay:
                     await self._renderer_caption(output)
                 if self._renderer_tail and not self.authority_lost:
                     if not await asyncio.to_thread(self.grant.current):
-                        self.authority_lost=True
+                        self._lose_authority()
                     # A withdrawal or cancellation can arrive during the
                     # storage check. It takes precedence over a late success.
                     if not self.authority_lost:
                         self._closing_captions.extend(self._renderer_tail)
         except TimeoutError:
-            self.authority_lost=True
+            self._lose_authority()
             if not admission.expired():
                 raise
         except Exception:
-            self.authority_lost=True
+            self._lose_authority()
             raise
         finally:
             self._renderer_tail.clear()
@@ -549,21 +549,34 @@ class _Relay:
             self._read_deadline.reschedule(asyncio.get_running_loop().time()+2)
         self._close_write=asyncio.create_task(self.live.send(dict(type="session.close")))
 
-    async def _while_open(self,operation,*,join=False):
+    async def _permission(self):
+        # Local admission precedes the next observation. If it stalls
+        # longer than an audio frame, let the reader collect a remote end.
+        wake=asyncio.get_running_loop().call_later(.02,self._demand.set)
+        try:
+            return await self._while_open(asyncio.to_thread(self._current),join=True,ordered=True)
+        finally:
+            wake.cancel()
+
+    async def _while_open(self,operation,*,join=False,replayable_read=False,ordered=False):
         # The single reader can interrupt playback and delivery. A dispatched
         # worker operation can already be writing on another thread. Release
         # its waiter on close, then join it after draining this same socket.
+        join=join or replayable_read
+        if not ordered:
+            self._demand.set()
         task=asyncio.create_task(operation)
         self._payload=asyncio.shield(task) if join else task
         try:
             return await self._payload
         except asyncio.CancelledError:
             if join:
-                self._admitted=task
+                self._admitted=(task,replayable_read)
             if not self.draining or asyncio.current_task().cancelling():
                 raise
         finally:
             self._payload=None
+            self._demand.clear()
 
     async def _signed(self,operation,*args,tool=False):
         # An event sweep or native app read can advance the same signed
@@ -583,8 +596,69 @@ class _Relay:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
             if tool:
-                self._admitted=task  # Join the original action after receipt drain.
+                self._admitted=(task,False)  # Always surface a dispatched action failure.
             raise
+
+    async def _frames(self):
+        """One socket reader. Look ahead only while delivery can block."""
+        frames=asyncio.Queue(maxsize=32)
+        stopping=False
+        async def receive():
+            try:
+                source=_events(self.live)
+                while True:
+                    await self._demand.wait()
+                    if self._payload is not None and self._payload.done():
+                        self._demand.clear()
+                        continue
+                    event=await anext(source,None)
+                    if event is None:
+                        break
+                    if self._payload is None or self._payload.done():
+                        self._demand.clear()
+                    if event.type=="session.closed":
+                        # Interrupt the waiter now. Validate and persist the
+                        # receipt in wire order after preceding usage writes.
+                        self._terminal_received=True
+                        self._request_close()
+                        await frames.put(event)
+                        return
+                    # A burst is not a hang-up. Backpressure a live producer
+                    # until the application can consume the oldest event.
+                    await frames.put(event)
+                    # Buffered iterators and put() need not yield. Give a
+                    # ready consumer its turn before reading further ahead.
+                    if self._payload is not None and frames.qsize()==1:
+                        await asyncio.sleep(0)
+            except asyncio.CancelledError:
+                if stopping:
+                    raise
+                # A provider can cancel its own read. The consumer still
+                # needs the end of the stream after earlier usage entries.
+                event=ConnectionError("Live stream interrupted.")
+            except Exception as exc:
+                event=exc
+            if self._payload:
+                self._request_close()
+            await frames.put(event)
+
+        reader=asyncio.create_task(receive())
+        try:
+            while True:
+                if frames.empty():
+                    self._demand.set()
+                event=await frames.get()
+                if event is None:
+                    return
+                if isinstance(event,Exception):
+                    raise event
+                yield event
+                if event.type=="session.closed":
+                    return
+        finally:
+            stopping=True
+            reader.cancel()
+            await asyncio.gather(reader,return_exceptions=True)
 
     async def outgoing(self,*,notify=True):
         # Only usage and final notices may outlive the active call.
@@ -593,7 +667,7 @@ class _Relay:
         def failed(exc):
             nonlocal failure
             failure=exc
-            self.authority_lost=True
+            self._lose_authority()
             self._request_close()
 
         async def deliver():
@@ -637,9 +711,8 @@ class _Relay:
 
         sender=asyncio.create_task(deliver()) if notify else None
         try:
-            async with asyncio.timeout(2 if self._close_write else None) as deadline:
+            async with contextlib.aclosing(self._frames()) as events, asyncio.timeout(2 if self._close_write else None) as deadline:
                 self._read_deadline=deadline
-                events=_events(self.live)
                 try:
                     await self._read(events,publish if notify else None)
                 except asyncio.CancelledError:
@@ -670,17 +743,25 @@ class _Relay:
                         await notices.put(None)
                         await sender
                 except TimeoutError as exc:
-                    self.authority_lost=True
+                    self._lose_authority()
                     failure=exc
                 finally:
                     sender.cancel()
-            await asyncio.gather(*(task for task in (self._close_write,sender,self._admitted) if task),return_exceptions=True)
+            admitted,replayable_read=self._admitted or (None,False)
+            await asyncio.gather(*(task for task in (self._close_write,sender,admitted) if task),return_exceptions=True)
         if failure is not None:
             raise failure
-        if self._admitted:
-            self._admitted.result()
+        if admitted:
+            try:
+                admitted.result()
+            except (agent_arrival.Superseded,agent_arrival.StaleSequence,agent_arrival.SequenceRejected):
+                # An interrupted signed read cannot refresh its sequence once
+                # the grant ends. Keep the receipt and discard only that read.
+                if not self.closed or not replayable_read:
+                    raise
 
     async def _read(self,events,notify):
+        rejected_update=None
         async for event in events:
             kind = event.type
             final = kind=="session.closed"
@@ -692,7 +773,16 @@ class _Relay:
                 if seconds is not None:
                     data["usage"]=dict(seconds=seconds)
             elif kind=="session.usage.updated":
-                data["usage"]=dict(seconds=_seconds(event))
+                try:
+                    data["usage"]=dict(seconds=_seconds(event))
+                except ValueError as exc:
+                    # Nothing reached storage. Stop forwarding, but let this
+                    # reader reach the terminal within the original deadline,
+                    # even when more than one bad update arrives during close.
+                    self._request_close()
+                    notify=None
+                    rejected_update=exc
+                    continue
                 await self._settle(data["usage"],final=False)
             elif kind=="response.event":
                 if not (nested:=await self.delegation(event.event)):
@@ -729,14 +819,14 @@ class _Relay:
                                   if picture else "No current shared view."}
                         elif item["name"]=="local_recall":
                             result=await self._while_open(
-                                asyncio.to_thread(self.grant.live_tool,item["name"],call,item["arguments"]),join=True)
+                                asyncio.to_thread(self.grant.live_tool,item["name"],call,item["arguments"]),replayable_read=True)
                         else:
                             result=await self._while_open(
                                 self._signed(self.grant.live_tool,item["name"],call,item["arguments"],tool=True))
                         self.pending.pop(call,None)
                         if self.draining:
                             continue
-                        current=await self._while_open(asyncio.to_thread(self.grant.current),join=True)
+                        current=await self._permission()
                         if self.draining:
                             continue
                         _require(current)
@@ -762,7 +852,7 @@ class _Relay:
                         if item["name"]=="local_recall" and isinstance(value,dict) and value.get("items"):
                             from . import agent_observation_turn as attention
                             value=await self._while_open(
-                                asyncio.to_thread(self.grant.current_recall,value,result["pins"],result["shared"]),join=True)
+                                asyncio.to_thread(self.grant.current_recall,value,result["pins"],result["shared"]),replayable_read=True)
                             if self.draining or value is None:
                                 continue
                             if value.get("items"):
@@ -820,7 +910,8 @@ class _Relay:
                 capture=dict(data)
                 if kind=="session.output_transcript.delta":
                     capture["type"]=client_live.OUTPUT_DRAFT  # No local playback proof.
-                await self._caption(capture)
+                if await self._caption(capture) is False:
+                    continue
                 if self.worker is not None:
                     continue
                 if kind==agent_call_memory.INPUT_PARTIAL:
@@ -847,7 +938,9 @@ class _Relay:
                 _bounded(data,_keys(self.grant))
                 await notify(data)
             if final:
-                return
+                break
+        if rejected_update is not None:
+            raise rejected_update
 
     def remember_recall(self,call,value,result):
         page={"items":[{key:item[key] for key in ("id","source")} for item in value["items"]]}
@@ -868,7 +961,7 @@ class _Relay:
         context,sources,ambient,shared=self.renderer_context or ("",set(),{}, {})
         # Even a new response with no private lookup/context is an actual
         # provider request under this call's current local consent.
-        if self.draining or not self.grant.current():
+        if self.draining or not self._current():
             raise ValueError("Check the current call authority.")
         if not context and not ids:
             return "",set()
@@ -885,7 +978,7 @@ class _Relay:
         visible,valid=({},set())
         if (self.native and native) or any(required):
             checks=self.native.source_checks(records) if self.native else []
-            visible,valid=read_current(lambda:self.grant.source_snapshot(required,checks),self.grant.current)
+            visible,valid=read_current(lambda:self.grant.source_snapshot(required,checks),self._current)
         native_allowed=self.native.checked_results(records,valid) if self.native and native else set()
         allowed=set()
         for (page,pins,shared_pins,_),calls in groups.values():
@@ -898,7 +991,7 @@ class _Relay:
             allowed.update(native_allowed)
         context=context if (context and all(visible.get(key)==stamp for key,stamp in shared.items())
                             and self.grant.context_access(sources,pins=ambient)) else ""
-        if self.draining or not self.grant.current():
+        if self.draining or not self._current():
             raise ValueError("Check the current call authority.")
         return context,allowed
 
@@ -917,14 +1010,14 @@ class _Relay:
             # app/source read. Even an unavailable result must not trigger
             # another model response after voice revocation.
             from .agent_studio_turn import read_current
-            if value is None or self.draining or not await asyncio.to_thread(self.grant.current):
+            if value is None or self.draining or not await asyncio.to_thread(self._current):
                 return
             if value.get("state")=="read":
                 if call not in await asyncio.to_thread(self.native.current_results,{call}):
                     value=dict(state="unavailable")
-            elif not await asyncio.to_thread(read_current,self.grant.observer_current,self.grant.current):
+            elif not await asyncio.to_thread(read_current,lambda:self._current(self.grant.observer_current),self._current):
                 return
-            if not await asyncio.to_thread(self.grant.current) or not getattr(self.live,"tool_current",lambda _call:True)(call):
+            if not await asyncio.to_thread(self._current) or not getattr(self.live,"tool_current",lambda _call:True)(call):
                 return
             response=dict(type="function_call_output",call_id=call,output=agent_store.encode(value))
             try:
@@ -938,7 +1031,7 @@ class _Relay:
             send_current=getattr(self.live,"send_current_tool",self.live.send)
             sent=await send_current(dict(type="response.item.create",item=response))
             delivered=sent is not False
-            if delivered and await asyncio.to_thread(self.grant.current) and not self.draining:
+            if delivered and await asyncio.to_thread(self._current) and not self.draining:
                 self._native_call=None  # The continuation is now being sent, not a pending read.
                 await self.live.send(dict(type="response.create"))
         except (ValueError,OSError,TypeError,KeyError,RuntimeError):
@@ -999,16 +1092,20 @@ class _Relay:
         finally:
             qualified=False
             if self.closed and not self.authority_lost:
+                from .agent_studio_turn import read_current
+                # Only repeat the signed read. Each attempt checks the ended
+                # grant afresh, since the open grant expired at settlement.
                 with contextlib.suppress(Exception):
-                    qualified=await asyncio.to_thread(self.grant.observer_current,ended=True)
-            await asyncio.to_thread(self.grant.end_observer,self.session,closed=qualified)
+                    qualified=await asyncio.to_thread(read_current,
+                        lambda:self.grant.observer_current(ended=True),lambda:not self.authority_lost)
+            await asyncio.to_thread(self.grant.end_observer,self.session,closed=qualified and not self.authority_lost)
 
     async def _local_current(self):
-        if not await asyncio.to_thread(self.grant.current):
+        if not await asyncio.to_thread(self._current):
             return False
         if self.worker is not None and (self.context_seen or self.recalled):
             sources=self.recall_sources | {ident.partition(":")[0] for ident in self.context_seen}
-            if not await asyncio.to_thread(self.grant.context_access,sources):
+            if not await asyncio.to_thread(self._current,self.grant.context_access,sources):
                 # This native provider run cannot forget previously exposed
                 # input after its authority is withdrawn.
                 return False
@@ -1020,6 +1117,30 @@ class _Relay:
             if not await self._local_current():
                 return
 
+    def _current(self,check=None,*args):
+        # Tools, captions and renderer callbacks can detect a withdrawal
+        # between watchdog polls. Only the event loop owns the live tracks.
+        current=(check or self.grant.current)(*args)
+        if (not current and self.worker is not None and not self._terminal_received
+                and self._authority and not self._authority.done()):
+            if block:=getattr(self.worker,"block_output",None):
+                block()
+            self._authority.get_loop().call_soon_threadsafe(self._withdraw)
+        return current
+
+    def _withdraw(self):
+        self._lose_authority()
+        if not self.draining:
+            self._request_close()
+
+    def _lose_authority(self):
+        if self.authority_lost:
+            return
+        self.authority_lost=True
+        # Do not wait for a provider receipt before discarding queued media.
+        if stop:=getattr(self.worker,"stop_output",None):
+            stop()
+
     async def _watch(self,check,*args):
         # The input side can finish before a watchdog. Latch a withdrawal
         # even while the pump is waiting solely for the provider receipt.
@@ -1028,7 +1149,7 @@ class _Relay:
             await check(*args)
         finally:
             if not asyncio.current_task().cancelling():
-                self.authority_lost=True
+                self._lose_authority()
 
     async def authorized(self):
         deadline=asyncio.get_running_loop().time()+client_live.LENGTH
@@ -1094,7 +1215,7 @@ class _Relay:
             if now>=next_check or hinted:
                 next_check=now+5
                 try:
-                    if not await asyncio.to_thread(self.grant.observer_current):
+                    if not await asyncio.to_thread(self._current,self.grant.observer_current):
                         return
                 except Exception:
                     failures+=1
@@ -1130,7 +1251,7 @@ class _Relay:
         except Exception:
             self._context_read=None
             raise
-        if self.draining or not await asyncio.to_thread(self.grant.current):
+        if self.draining or not await asyncio.to_thread(self._current):
             self._context_read=None
             return
         if renderer:
@@ -1178,7 +1299,7 @@ class _Relay:
                     self._context_read=None
                     return
             part=raw[:client_live.HINT_BYTES].decode(errors="ignore")
-            if self.draining or not await asyncio.to_thread(self.grant.current) or self.draining:
+            if self.draining or not await asyncio.to_thread(self._current) or self.draining:
                 self._context_read=None
                 return
             if not attempted:
@@ -1213,7 +1334,7 @@ class _Relay:
             await self._discard_opening_context()
             await asyncio.shield(reader)
         except asyncio.CancelledError:
-            self.authority_lost=True
+            self._lose_authority()
             raise
         finally:
             writer.cancel()

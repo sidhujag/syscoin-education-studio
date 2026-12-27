@@ -8,6 +8,7 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 from fractions import Fraction
 import json
+import threading
 import time
 
 from . import agent_anam, client_live, client_turn
@@ -15,15 +16,50 @@ from . import agent_anam, client_live, client_turn
 
 def _track(kind, limit, *, paced=False):
     from aiortc import MediaStreamTrack
+    from aiortc.mediastreams import MediaStreamError
+
+    class Frames(asyncio.Queue):
+        def __init__(self):
+            super().__init__(maxsize=limit)
+            self.readable = asyncio.Event()
+            self.ended = False
+
+        def put_nowait(self, frame):
+            # A producer blocked on a full queue can wake after stop.
+            if self.ended:
+                raise MediaStreamError
+            super().put_nowait(frame)
+            self.readable.set()
+
+        def close(self):
+            self.ended = True
+            while not self.empty():
+                self.get_nowait()
+            self.readable.set()
+
+        async def get(self):
+            while self.empty():
+                if self.ended:
+                    raise MediaStreamError
+                self.readable.clear()
+                await self.readable.wait()
+            return self.get_nowait()
 
     class Output(MediaStreamTrack):
         def __init__(self):
             super().__init__()
             self.kind = kind
-            self.frames = asyncio.Queue(maxsize=limit)
+            self.frames = Frames()
+            self.blocked = threading.Event()
             self.clock = None
 
+        def stop(self):
+            self.frames.close()
+            super().stop()
+
         def push(self, frame):
+            if self.frames.ended:
+                return
             if self.frames.full():
                 self.frames.get_nowait()
             self.frames.put_nowait(frame)
@@ -37,6 +73,9 @@ def _track(kind, limit, *, paced=False):
                     self.clock=now-offset
                 if (delay:=self.clock+offset-now)>0:
                     await asyncio.sleep(delay)
+            # A paced frame is already outside the queue during this wait.
+            if self.readyState != "live" or self.blocked.is_set():
+                raise MediaStreamError
             return frame
 
     return Output()
@@ -61,6 +100,10 @@ def _transports(pc):
 
 
 class Peer:
+    _outputs = _senders = ()
+    _stopping = None
+    _terminal_sent = False
+
     def __init__(self, transport=None, *, camera=True):
         if type(camera) is not bool:
             raise ValueError("Choose the exact private-call media.")
@@ -72,6 +115,7 @@ class Peer:
         self.audio_clock=None
         self.audio_cursor=0
         self.audio_lock=asyncio.Lock()
+        self._outputs=(self.sound,self.picture) if camera else (self.sound,)
         self.display_pending=set()
         self.display_acked=set()
         self.channel = self.source = None
@@ -156,9 +200,7 @@ class Peer:
 
         remote=self._remote(offer)
         await self.pc.setRemoteDescription(RTCSessionDescription(type="offer",sdp=remote))
-        self.pc.addTrack(self.sound)
-        if self.picture is not None:
-            self.pc.addTrack(self.picture)
+        self._senders=[self.pc.addTrack(track) for track in self._outputs]
         self._guard()
         await self.pc.setLocalDescription(await self.pc.createAnswer())
         return self._answer()
@@ -171,6 +213,20 @@ class Peer:
         frame.sample_rate=24000
         frame.pts,frame.time_base=pts,Fraction(1,24000)
         return frame
+
+    def block_output(self):
+        """Fence handoff immediately, even from an authority check off the loop."""
+        for track in self._outputs:
+            track.blocked.set()
+
+    def stop_output(self):
+        """End only this peer's media. The control channel can still settle."""
+        if self._stopping is not None:
+            return
+        for track in self._outputs:
+            track.stop()
+        # A sender may already be encoding or awaiting a transport write.
+        self._stopping=asyncio.gather(*(s.stop() for s in self._senders),return_exceptions=True)
 
     def audio(self, pcm, when):
         if not self.camera:
@@ -188,6 +244,7 @@ class Peer:
                 or start_ms is not None and (type(start_ms) is not int or not 0<=start_ms<=86400000)
                 or not self.connected.is_set() or self.stopped.is_set() or not self.qualified()):
             raise ValueError("Private audio output unavailable.")
+        from aiortc.mediastreams import MediaStreamError
         async with self.audio_lock:
             now=time.monotonic()
             if self.audio_clock is None:
@@ -196,11 +253,17 @@ class Peer:
             # never let a malformed offset schedule playback hours later.
             cursor=max(self.audio_cursor,int((now-self.audio_clock)*24000))
             for offset in range(0,len(pcm),960):
-                if self.stopped.is_set() or not self.qualified():
+                if self._stopping is not None or self.stopped.is_set():
+                    return
+                if not self.qualified():
                     raise ValueError("Private audio output unavailable.")
                 part=pcm[offset:offset+960]
                 frame=self._audio_frame(part,cursor)
-                await asyncio.wait_for(self.sound.frames.put(frame),1)
+                try:
+                    await asyncio.wait_for(self.sound.frames.put(frame),1)
+                except MediaStreamError:
+                    # The track closed while we waited for room.
+                    return
                 cursor+=len(part)//2
                 self.audio_cursor=cursor
 
@@ -290,6 +353,8 @@ class Peer:
         if self.channel.readyState != "open":
             raise ConnectionError()
         self.channel.send(json.dumps(event, ensure_ascii=False, separators=(",",":")))
+        if event["type"]=="session.closed":
+            self._terminal_sent=True
         return True
 
     def display_accepted(self,ident):
@@ -330,8 +395,13 @@ class Peer:
                     tasks.append(asyncio.create_task(listen(track)))
                 elif track.kind=="video" and self.video_expected:
                     tasks.append(asyncio.create_task(self._watch(track)))
+        completed=False
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            # The ordered channel can close inside send(). Once it accepted
+            # the committed terminal, allow the existing pump to finish. A
+            # drop before that point still cancels the call immediately.
+            completed=self.stopped.is_set() and self._terminal_sent
             if not self.stopped.is_set():
                 for task in done:
                     try:
@@ -340,10 +410,14 @@ class Peer:
                         # The browser can close its microphone before DTLS.
                         self.stopped.set()
         finally:
+            self.stop_output()
             for task in tasks:
-                task.cancel()
+                if task is not session_task or not completed:
+                    task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             await relay.abort()
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self._stopping,1)
             # A media stop can race a validation or storage failure.
             if not session_task.cancelled():
                 session_task.result()

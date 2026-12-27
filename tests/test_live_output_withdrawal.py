@@ -1,0 +1,206 @@
+"""Worker output after a grant ends. No sockets, provider or account required."""
+import asyncio
+import json
+from base64 import b64encode
+from importlib.util import find_spec
+from types import SimpleNamespace as NS
+from unittest import IsolatedAsyncioTestCase, skipUnless
+from unittest.mock import patch
+
+from studio import agent_camera, agent_live_sdk, client_live
+
+
+PCM = b"\x01\x14" * 480
+
+
+class Peer(agent_camera.Peer):
+    def _connection(self):
+        return NS(getReceivers=lambda:[])
+
+    def qualified(self):
+        return True
+
+
+@skipUnless(find_spec("aiortc") and find_spec("av"), "Install the optional media dependencies")
+class Output(IsolatedAsyncioTestCase):
+    async def test_stopping_a_full_track_discards_the_waiter_without_advancing_the_clock(self):
+        peer = Peer(camera=False)
+        peer.connected.set()
+        queue = peer.sound.frames
+        pending = asyncio.create_task(peer.output_pcm(PCM * (queue.maxsize + 1)))
+        async with asyncio.timeout(2):
+            while not pending.done() and (not queue.full() or peer.audio_cursor < 480 * queue.maxsize):
+                await asyncio.sleep(0)
+            self.assertFalse(pending.done())
+            peer.stop_output()
+            await pending
+        self.assertTrue(queue.empty())
+        self.assertEqual(peer.audio_cursor, 480 * queue.maxsize)
+
+    async def test_terminal_accepted_as_the_peer_closes_still_finishes_the_observer(self):
+        stopped=asyncio.Event()
+        sent,receipts,ended=[],[],[]
+        class Caller(Peer):
+            def stop_output(self):
+                super().stop_output()
+                stopped.set()
+        peer=Caller(camera=False)
+        peer.connected.set()
+        class Channel:
+            readyState="open"
+            def send(self,text):
+                sent.append(json.loads(text)["type"])
+                if sent[-1]=="session.closed":
+                    self.readyState="closed"
+                    peer.stopped.set()
+        peer.channel=Channel()
+        class Socket:
+            async def __aiter__(self):
+                yield NS(type="session.closed", session=NS(id="one"), reason="remote_hangup",
+                         usage=NS(seconds=7))
+        async def deliver(event):
+            accepted=await peer.send(event)
+            # Keep the notifier busy until the media shutdown path has run.
+            if event["type"]=="session.closed":
+                await stopped.wait()
+            return accepted
+        live=agent_live_sdk._PCM(Socket())
+        grant=NS(context="private",api_key="unused",current=lambda:True,observer_current=lambda **kw:True,
+                 settle=lambda data,final:receipts.append((data,final)),
+                 end_observer=lambda sid,closed:ended.append(closed))
+        relay=agent_live_sdk._Relay(grant,live,deliver,set(),"one",worker=peer)
+        try:
+            await asyncio.wait_for(peer.run(live,relay),3)
+        finally:
+            await relay.finish_observer()
+        self.assertEqual(sent,["session.started","session.closed"])
+        self.assertEqual(receipts,[({"seconds":7},True)])
+        self.assertEqual(ended,[True])
+
+    async def test_withdrawal_during_backpressure_keeps_the_exact_receipt(self):
+        import threading
+        peer = Peer(camera=False)
+        peer.connected.set()
+        writes, receipts, ended = [], [], []
+        withdraw = threading.Event()
+        close = asyncio.Event()
+
+        def observer(*, ended=False):
+            if ended:
+                return True
+            withdraw.wait(3)
+            return False
+
+        class Socket:
+            async def __aiter__(self):
+                yield NS(type="session.usage.updated", usage=NS(seconds=3))
+                yield NS(type="session.output_audio.delta", delta=b64encode(PCM*16).decode())
+                await close.wait()
+                yield NS(type="session.closed", session=NS(id="one"), reason="close_requested",
+                         usage=NS(seconds=8))
+
+            async def send(self, event):
+                writes.append(event)
+                close.set()
+
+        grant = NS(context="private", api_key="unused", current=lambda:True, observer_current=observer,
+                   settle=lambda data, final:receipts.append((data, final)),
+                   end_observer=lambda sid, closed:ended.append(closed))
+        async def send(event):
+            pass
+        relay = agent_live_sdk._Relay(grant, Socket(), send, set(), "one", worker=peer)
+        async with asyncio.timeout(3):
+            call = asyncio.create_task(relay.pump(asyncio.Queue().get))
+            try:
+                while not peer.sound.frames.full():
+                    await asyncio.sleep(.001)
+                withdraw.set()
+                await call
+            finally:
+                withdraw.set()
+                call.cancel()
+                await asyncio.gather(call, return_exceptions=True)
+                await relay.finish_observer()
+        self.assertEqual(writes, [{"type":"session.close"}])
+        self.assertEqual(receipts, [({"seconds":3}, False), ({"seconds":8}, True)])
+        self.assertEqual(ended, [False])
+        self.assertTrue(peer.sound.frames.empty())
+        self.assertEqual(peer.sound.readyState, "ended")
+
+    async def test_paced_frame_is_rechecked_and_a_second_call_keeps_playing(self):
+        from aiortc.mediastreams import MediaStreamError
+        peer, other = Peer(camera=False), Peer(camera=False)
+        for p in (peer, other):
+            for pos in (0, 2400, 2880):
+                p.sound.push(p._audio_frame(PCM, pos))
+            self.assertEqual((await p.sound.recv()).pts, 0)
+        pending = asyncio.create_task(peer.sound.recv())
+        await asyncio.sleep(0)
+        self.assertFalse(pending.done())
+        self.assertEqual(peer.sound.frames.qsize(), 1)
+        peer.stop_output()
+        peer.stop_output()
+        with self.assertRaises(MediaStreamError):
+            await asyncio.wait_for(pending, 1)
+        self.assertTrue(peer.sound.frames.empty())
+        self.assertEqual((await other.sound.recv()).pts, 2400)
+
+    async def test_expiry_stops_awaited_audio_and_queued_video(self):
+        from aiortc.mediastreams import MediaStreamError
+        peer = Peer(camera=True)
+        waiting = asyncio.create_task(peer.sound.recv())
+        await asyncio.sleep(0)
+        peer.video(object())
+        relay = agent_live_sdk._Relay(NS(context="private", current=lambda:True), None,
+                                     peer.send, set(), "expired", worker=peer)
+        with patch.object(client_live, "LENGTH", 0):
+            await relay._watch(relay.authorized)
+        peer.audio(PCM, 20)
+        peer.video(object())
+        with self.assertRaises(MediaStreamError):
+            await asyncio.wait_for(waiting, 1)
+        with self.assertRaises(MediaStreamError):
+            await asyncio.wait_for(peer.picture.recv(), 1)
+        self.assertTrue(peer.sound.frames.empty())
+        self.assertTrue(peer.picture.frames.empty())
+
+    async def test_denial_after_a_committed_tool_cannot_restore_queued_audio(self):
+        peer = Peer(camera=False)
+        peer.sound.push(peer._audio_frame(PCM, 0))
+        actions, writes, receipts, ended = [], [], [], []
+        closed = asyncio.Event()
+
+        def tool(name, call, args):
+            actions.append(call)
+            grant.current = lambda:False
+            return {"result":"done"}
+
+        class Socket:
+            async def __aiter__(self):
+                item = dict(type="function_call", name="studio_status", call_id="once", arguments="{}")
+                yield NS(type="response.event", event=dict(type="response.output_item.done", item=item))
+                await closed.wait()
+                yield NS(type="session.closed", session=NS(id="one"), reason="close_requested",
+                         usage=NS(seconds=8))
+
+            async def send(self, event):
+                writes.append(event)
+                closed.set()
+
+        grant = NS(context="private", api_key="unused", current=lambda:True, live_tool=tool,
+                   observer_current=lambda **kw:True,
+                   settle=lambda data, final:receipts.append((data, final)),
+                   end_observer=lambda sid, closed:ended.append(closed))
+        async def send(event):
+            pass
+        relay = agent_live_sdk._Relay(grant, Socket(), send, {"studio_status"}, "one", worker=peer)
+        relay.authorized = asyncio.Event().wait  # The next periodic check has not run.
+        try:
+            await asyncio.wait_for(relay.pump(asyncio.Queue().get), 2)
+        finally:
+            await relay.finish_observer()
+        self.assertEqual(actions, ["once"])
+        self.assertEqual(writes, [{"type":"session.close"}])
+        self.assertEqual(receipts, [({"seconds":8}, True)])
+        self.assertEqual(ended, [False])
+        self.assertTrue(peer.sound.frames.empty())

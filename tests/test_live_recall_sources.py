@@ -2,6 +2,7 @@
 import asyncio
 import json
 import time
+from threading import Event
 from types import MethodType, SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -12,12 +13,42 @@ from tests.borrowed_fixture import setup_fixture
 from tests import test_live_context_private as fixture
 
 
+def request(args):
+    return SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",
+        item=dict(type="function_call",name="local_recall",call_id="ask",arguments=args)))
+
+
+def recall_stream(test, grant, args):
+    captured=[]
+    processed=asyncio.Event()
+    class Socket:
+        async def send(self,packet):
+            captured.append(packet)
+        async def __aiter__(self):
+            yield request(args)
+            # The usage notice follows the entire tool decision in wire order.
+            # Wait for it even when the relay correctly withholds all output.
+            yield SimpleNamespace(type="session.usage.updated",usage=SimpleNamespace(seconds=1))
+            await asyncio.wait_for(processed.wait(), 5)
+    async def notice(packet):
+        test.assertEqual(packet,dict(type="session.usage.updated",usage=dict(seconds=1)))
+        processed.set()
+    async def run():
+        relay=agent_live_sdk._Relay(grant,Socket(),notice,{"local_recall"},"fixture",worker=object())
+        with test.assertRaisesRegex(RuntimeError,"Missing Live receipt"):
+            await relay.outgoing()
+    asyncio.run(run())
+    test.assertTrue(processed.is_set())
+    return captured
+
+
 class RecallSources(TestCase):
     def setUp(self):
         fixture.Context.setUp(self)
         self.grant.media=None
         self.grant.worker_media=True
         self.grant._anam=None
+        self.grant.settle=lambda usage,final:None
         for name in ("context_access","context_fresh","live_context","local_recall_allowed","local_recall","current_recall","recall_current","live_tool"):
             setattr(self.grant,name,MethodType(getattr(agent_live.Grant,name),self.grant))
         self.signed=[]
@@ -27,7 +58,6 @@ class RecallSources(TestCase):
         self.enterContext(patch.object(agent_arrival,"https",return_value=transport))
 
     def recall(self,*,ids=(),query="",after=None,expect_none=False):
-        captured=[]
         args=json.dumps(dict(query=query,cursor="",open=list(ids)))
         read=self.grant.live_tool
         def tool(*args):
@@ -35,18 +65,8 @@ class RecallSources(TestCase):
             if after:
                 after()
             return result
-        class Socket:
-            async def send(self,packet):
-                captured.append(packet)
-            async def __aiter__(self):
-                yield SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",
-                    item=dict(type="function_call",name="local_recall",call_id="ask",arguments=args)))
-        async def run():
-            relay=agent_live_sdk._Relay(self.grant,Socket(),None,{"local_recall"},"fixture",worker=object())
-            with self.assertRaisesRegex(RuntimeError,"Missing Live receipt"):
-                await relay.outgoing()
         with patch.object(self.grant,"live_tool",side_effect=tool):
-            asyncio.run(run())
+            captured=recall_stream(self,self.grant,args)
         # This iterator ends without a receipt. The relay attempts one close
         # even if it had to withhold the entire recall and its continuation.
         if expect_none:
@@ -99,6 +119,7 @@ class RecallSources(TestCase):
             return result
         with patch.object(agent_arrival,"https",return_value=revoke):
             self.recall(ids=[key,other],expect_none=True)
+        self.assertFalse(self.grant.current())
 
     def test_renderer_cache_rechecks_group_at_each_actual_provider_turn(self):
         room,event,key,other=self.shared()
@@ -183,7 +204,9 @@ class RemoteConsent(TestCase):
         f.agent.memory(enabled=True)
         grant=f.open()
         f.outside(grant.ticket,state="live",seconds=0)
+        self.requests=[]
         def send(packet):
+            self.requests.append(packet)
             from functools import partial
             service=SimpleNamespace(config=SimpleNamespace(deployment="test-build"))
             with f.f.db() as db:
@@ -199,6 +222,7 @@ class RemoteConsent(TestCase):
         room=action("create_group",title="Workshop",members=["coordinator"])["group_id"]
         action("group_message",group_id=room,revision=1,body="Group source with remote voice authority.")
         agent_messages.catch_up(f.agent,send)
+        self.requests.clear()
         original=agent_call_memory.shared_context_plan
         def after(call,pins):
             plan=original(call,pins)
@@ -218,25 +242,70 @@ class RemoteConsent(TestCase):
 
     def test_lost_remote_voice_withdrawal_after_shared_read_stops_actual_tool_output(self):
         grant,send,after=self.fixture()
+        args=json.dumps(dict(query="Group source",cursor="",open=[]))
+        with patch.object(agent_arrival,"https",return_value=send):
+            self.assertTrue(grant.observer_current())
+            with patch.object(agent_call_memory,"shared_context_plan",side_effect=after) as plan:
+                output=recall_stream(self,grant,args)
+            plan.assert_called_once()
+            self.assertFalse(grant.observer_current())
+        self.assertEqual(output,[{"type":"session.close"}])
+        self.assertEqual(sum(p["data"].get("enabled") is False for p in self.requests),1)
+        self.assertEqual(sum("sources" in p["data"] for p in self.requests),1)
+
+    def test_current_signed_voice_and_source_deliver_one_recall(self):
+        grant,send,_=self.fixture()
+        args=json.dumps(dict(query="Group source",cursor="",open=[]))
+        with patch.object(agent_arrival,"https",return_value=send):
+            item,continuation,close=recall_stream(self,grant,args)
+        self.assertEqual((item["type"],item["item"]["call_id"]),("response.item.create","ask"))
+        self.assertIn("Group source with remote voice authority.",item["item"]["output"])
+        self.assertEqual((continuation,close),({"type":"response.create"},{"type":"session.close"}))
+        self.assertEqual([set(p["data"]) for p in self.requests],
+                         [{"ticket","observer"},{"ticket","observer","sources"}])
+        for packet in self.requests:
+            self.assertTrue(agent_arrival.host_probe(packet["action"],packet["data"]))
+            self.assertEqual(packet["data"]["ticket"],grant.ticket)
+        self.assertEqual(self.requests[0]["serial"],self.requests[1]["serial"])
+        self.assertNotEqual(self.requests[0]["nonce"],self.requests[1]["nonce"])
+
+    def test_eof_during_signed_source_read_never_delivers_late_recall(self):
+        grant,send,_=self.fixture()
+        entered,release,returned=Event(),Event(),Event()
         output=[]
+        def hold(packet):
+            reply=send(packet)
+            if "sources" in packet["data"]:
+                entered.set()
+                self.assertTrue(release.wait(5), "Socket did not close during source read")
+                self.assertEqual(output,[{"type":"session.close"}])
+                returned.set()
+            return reply
+        hold.studio_origin=send.studio_origin
         class Socket:
             async def send(self,packet):
                 output.append(packet)
+                if packet["type"]=="session.close":
+                    release.set()
             async def __aiter__(self):
-                yield SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",
-                    item=dict(type="function_call",name="local_recall",call_id="ask",
-                    arguments=json.dumps(dict(query="Group source",cursor="",open=[])))))
+                yield request(json.dumps(dict(query="Group source",cursor="",open=[])))
+                if not await asyncio.to_thread(entered.wait,3):
+                    raise TimeoutError("No signed source read")
+                # Disconnect without a terminal while the authorized read is blocked.
         async def run():
             relay=agent_live_sdk._Relay(grant,Socket(),None,{"local_recall"},"fixture",worker=object())
-            with self.assertRaisesRegex(RuntimeError,"Missing Live receipt"):
-                await relay.outgoing()
-        with patch.object(agent_arrival,"https",return_value=send):
-            self.assertTrue(grant.observer_current())
-            with patch.object(agent_call_memory,"shared_context_plan",side_effect=after):
-                asyncio.run(run())
-            self.assertFalse(grant.observer_current())
+            try:
+                with self.assertRaisesRegex(RuntimeError,"Missing Live receipt"):
+                    await relay.outgoing()
+                self.assertFalse(relay.closed)
+            finally:
+                release.set()
+        with patch.object(agent_arrival,"https",return_value=hold):
+            asyncio.run(run())
+        self.assertTrue(returned.is_set())
         self.assertEqual(output,[{"type":"session.close"}])
-
+        self.assertEqual([set(p["data"]) for p in self.requests],
+                         [{"ticket","observer"},{"ticket","observer","sources"}])
 
     def test_renderer_remote_voice_withdrawal_after_shared_read_stops_actual_reply(self):
         grant,send,after=self.fixture()

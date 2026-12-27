@@ -668,6 +668,24 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #post{font-size:0}
 .send-arrow::before{content:"";height:17px;width:17px;background:currentColor;clip-path:polygon(50% 1%,95% 46%,85% 56%,57% 28%,57% 97%,43% 97%,43% 28%,15% 56%,5% 46%)}
 #receipt{font-size:12px;margin:0 10px}
+.mention-warning{display:block;color:#eccb85;line-height:1.2;font-size:min(1em,max(1rem,var(--warning-room,1.2em)/1.2))}
+.mention-inline{display:none}
+/* Below two touch rows plus a line, put the cue next to the draft. */
+@container chat (height < calc(88px + 2rem)){
+ .mention-inline{display:block;flex:none;align-self:center;color:#eccb85;font-size:1rem}
+ .mention-warning{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+}
+/* On a short keyboard viewport, keep the exits and the name in one row
+   so the draft and its instruction can stay together. */
+@container chat (height < 6em){
+ #detail #chat:has(.mention-warning){gap:1px}
+ #detail[open].channel-chat:has(.mention-warning) .chat-head{
+  & #profile-toggle{display:flex;gap:4px;line-height:1;margin-block-end:0}
+  & #thread-context{white-space:nowrap;flex:none;line-height:inherit}
+  & #person::before{display:none}
+  & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;min-block-size:0;overflow:hidden}
+ }
+}
 #reply-hold{font-size:13px;line-height:1.35;overflow-wrap:anywhere}
 #receipt:empty,#reply-hold:empty{display:none}
 #emoji-tray{position:absolute;bottom:calc(100% + 8px);right:0;background:#1a3129;box-shadow:0 4px 22px #0813109c;
@@ -717,11 +735,16 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 /* Give native controls their own width even when a tall video is height-limited. */
 .frames video{width:320px}
 .preview span{position:absolute;right:9px;bottom:9px;font-size:12px;border-radius:13px;color:white;background:#101e1ae0;padding:3px 9px}
-/* Small or unusually shaped originals must leave a visible Close target. */
-#photo-view{padding:0;width:fit-content;border:none;background:#0a100e;max-width:96vw;min-width:min(96px,96vw);min-height:min(96px,88dvh)}
-#photo-view[open]{display:grid;place-items:end center}
-#photo-close{position:absolute;right:7px;top:7px;width:44px;height:44px;background:#0f1d19e0;color:white}
-#photo-full{display:block;max-width:96vw;max-height:88dvh}
+/* Put Close outside the original, using the longer viewport axis for its space. */
+#photo-view{--photo-tools:56px;padding:var(--photo-tools) 0 0;width:fit-content;border:0;border-radius:16px 16px 0 0;
+ background:#0a100e;max-width:96vw;max-height:96dvh;min-width:min(96px,96vw);min-height:min(96px,96dvh)}
+#photo-view[open]{display:grid;place-items:center}
+#photo-close{position:absolute;right:6px;top:6px;width:44px;height:44px;background:#1b3029;color:white}
+#photo-full{display:block;max-width:96vw;max-height:min(88dvh,96dvh - var(--photo-tools))}
+@media(orientation:landscape){
+ #photo-view{padding:0 var(--photo-tools) 0 0;border-radius:0 16px 16px 0}
+ #photo-full{max-width:calc(96vw - var(--photo-tools));max-height:88dvh}
+}
 #group-picker h2{margin:0;font-size:28px}
 #group-form{display:flex;flex-direction:column;gap:12px;max-height:77dvh}
 #group-picker:not(:has(#people-form:not([hidden]))) #group-form{max-height:none}
@@ -954,6 +977,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-list .preview img{width:100%;height:100%;min-height:0;max-height:none;aspect-ratio:1;object-fit:cover;border-radius:8px;font-size:11px}
 .shelf-list .preview span{bottom:5px;right:5px;padding:3px 6px}
 .shelf-list .preview span:empty{display:none}
+/* The center of the retry action and its label stay together in a short reader. */
+.photo-preview span:is(.photo-retry,[role=status]){inset:0;margin:auto;width:fit-content;height:fit-content;max-width:100%;line-height:1.1;padding:3px}
 .shelf-list .audio-file{padding:4px}
 .shelf-list .audio-file span{font-size:13px;color:var(--mint);background:none;padding:2px}
 .shelf-entry:has(video,audio){grid-column:1/-1}
@@ -967,17 +992,6 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #chat-side .side-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 6px 2px 16px;
  border-bottom:1px solid var(--hair)}
 .side-head h3{font-size:16px}
-/* A long notice needs the width of the panel, even with enlarged type. */
-#detail:not([data-side=discussion]) #thread-edit-status{display:none}
-#thread-edit-status{flex:1;color:#ebc89c;font-size:13px;line-height:1.2;text-align:center;text-wrap:balance;overflow-wrap:anywhere}
-@container chat (height > 280px){
- #detail[data-side=discussion] #chat-side .side-head:has(#thread-edit-status:not(:empty)){
-  display:grid;grid-template-columns:1fr 44px;row-gap:2px;
-  @media(max-width:840px){grid-template-columns:44px 1fr}
- }
- #thread-edit-status:not(:empty){grid-column:1/-1;grid-row:2;padding-bottom:4px}
-}
-#thread-edit-status:empty{position:absolute}
 #detail #side-close{display:grid;place-items:center;flex:none;width:44px;height:44px;border-radius:10px;padding:0}
 /* Keep focus rings inside the edges of the panel and its scrolling reader. */
 #detail #side-close:focus-visible,#detail #chat-side:focus-visible,#group-status button:focus-visible{outline-offset:-2px}
@@ -1184,13 +1198,16 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 
 /* A reply stays with its source while the channel keeps its own position. */
 .thread-summary{display:flex;align-items:center;gap:7px;flex-wrap:wrap;
- padding:4px 7px 4px 0;margin-top:4px;border:0;background:transparent;color:var(--mint);font-size:13px}
+ padding:4px 0;padding-inline-end:7px;margin-top:4px;border:0;background:transparent;color:var(--mint);font-size:13px}
 .thread-summary{min-height:32px}
 .thread-summary strong{font-weight:600}
 .thread-summary time{color:var(--muted);font-size:12px}
-.thread-faces{display:flex;align-items:center;padding-left:4px}
+.thread-faces{display:flex;align-items:center}
 .thread-face{width:24px;height:24px;display:grid;place-items:center;background:#27473e;color:#bee6d3;
- border:2px solid #12221d;margin-left:-5px;border-radius:50%;font:600 10px/1 system-ui}
+ border:2px solid #12221d;border-radius:50%;font:600 10px/1 system-ui}
+/* Only stack neighboring photos. Initials need the entire row clear in either direction. */
+.thread-face+.thread-face{margin-inline-start:-5px}
+.thread-faces:has(.thread-face:not([data-portrait])) .thread-face{margin-inline-start:0}
 .thread-face:nth-child(2){background:#444335;color:#f6d2a5}
 .thread-face:nth-child(3){background:#2c394a;color:#d3e1f9}
 .mine .thread-summary{margin-left:auto}
@@ -1199,7 +1216,12 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 /* At a thread scroll boundary, keyboard scrolling can reach the inert page
    and leave the launcher offscreen when the dialog closes. */
 body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
-#side-discussion{display:grid;grid-template-rows:minmax(0,1fr) auto auto;min-height:0;flex:1}
+/* The thread can scroll past a long edit warning or a reply result.
+   Keep its exit outside that scroll, beside the title. */
+#side-discussion{display:grid;grid-template-rows:auto minmax(var(--thread-log-min,0px),1fr) auto auto;
+ overflow:auto;scrollbar-width:thin;overscroll-behavior:contain;min-height:0;flex:1}
+#thread-edit-status{color:#ebc89c;font-size:13px;line-height:1.2;text-align:center;text-wrap:balance;overflow-wrap:anywhere}
+#thread-edit-status:not(:empty){padding:.2em 16px 4px}
 .discussion-list{overflow:auto;min-height:0;overscroll-behavior:contain;scrollbar-width:thin;
  padding:4px 16px 10px;overflow-wrap:anywhere}
 .discussion-list:has(.message-actions:popover-open){overflow-anchor:none}
@@ -1223,6 +1245,10 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #discussion-send:not(.send-arrow){flex:none;padding:6px 10px;min-height:44px;max-width:48%;overflow-wrap:anywhere}
 .discussion-status{padding:0 14px max(12px,env(safe-area-inset-bottom));line-height:1.35;font-size:13px;outline-offset:-2px}
 .discussion-status:focus-visible{scroll-margin-block:2px}
+/* The previous Check target stays empty. Mark just the keyboard result. */
+.discussion-status:has(>.channel-open){display:flex;align-items:center;outline:none}
+.discussion-status>.channel-open{margin-block-start:2px;padding-inline:2px;color:var(--mint)}
+.discussion-status:focus-visible>.channel-open.keyboard{outline:2px solid #ffcb7e;border-radius:3px}
 .discussion-status:not(:empty,:has(>.sr)){padding-top:8px}
 /* Keep Check and Reply on the right, Restore on the left. A second
    tap near the old edge can target a neighbouring button on touchscreens. */
@@ -1410,7 +1436,6 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  padding-inline:.2em;white-space:nowrap;line-height:1.25}
 #detail #chat-avatar{--face-size:32px}
 :is(.thread-face,.rail-face)[data-portrait]{overflow:hidden}
-.thread-faces:has(.thread-face:not([data-portrait])) .thread-face+.thread-face{margin-left:0}
 /* A post has a fixed 32px slot beside the full author name. */
 .post-face[data-initials]::before{content:attr(data-initials);white-space:nowrap;font-size:min(1em,14px)}
 :is(.post-face,#detail #chat-avatar)[data-hue="1"]{background:#473553;color:#e8c6ff}
@@ -1487,7 +1512,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   grid-template-columns:minmax(0,max-content) auto;justify-content:start;row-gap:0;
   min-height:44px;line-height:1.15;outline-offset:0;border-radius:6px}
  #detail:not(.view-only) .chat-head #sector{grid-area:2/1;line-height:1.45;pointer-events:none}
- #detail:not(.view-only,.channel-chat) .chat-head #sector{padding-inline:2px}
+ /* Keep the status clear of the rounded focus ring, including tall glyphs. */
+ #detail:not(.view-only) .chat-head #sector:not(:empty){padding:0 2px 1px}
 }
 @container chat (max-width:450px) and (height > 360px){
  /* Keep the back path and conversation together. Let the tools use their own row. */
@@ -1523,10 +1549,13 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 @container chat (width > 450px){
  #detail[open][data-team-task] .chat-head:has(#rail-toggle) #close{max-width:19cqw}
 }
+/* On short screens a wrapping status can crowd out the focused action. */
+@container chat (max-height:360px){
+ #detail[open] .chat-head:has(#rail-toggle) #sector{white-space:nowrap}
+}
 @container chat (max-width:450px) and (max-height:360px){
  #detail[open] .chat-head:has(#rail-toggle){padding-inline:4px;gap:0}
  #detail[open] .chat-head:has(#rail-toggle) .identity{flex:1 1 0}
- #detail[open] .chat-head:has(#rail-toggle) #sector{white-space:nowrap}
  #detail[data-team-task] .chat-head .identity{display:flex;align-items:center;gap:8px}
  #detail[data-team-task] .chat-head h2{min-width:0;flex-shrink:0;max-width:72%}
  #detail[data-team-task] .chat-head #profile-toggle{padding:0}
@@ -1560,10 +1589,12 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  }
 }
 @container chat (max-width:500px) and (max-height:360px){
- /* Leave room for two enlarged lines. Snap to a full touch target even
-    when the last name in the list occupies only a single line. */
+ /* Reserve a pixel for scroll rounding. Split only the space left after
+    whole lines fit between the top and bottom padding of each option. */
  #detail.channel-chat :is(#discussion-mentions,#mentions){
-  --mention-row-pad:4px;--mention-edge:2px;max-height:min(var(--mention-clip,100dvh),82px);
+  --mention-height:min(var(--mention-clip,100dvh),82px);
+  --mention-row-pad:min(4px,mod(var(--mention-height) - 1px,1lh)/2);
+  --mention-edge:2px;padding-block:0;max-height:var(--mention-height);
   scroll-snap-type:y mandatory;
   & button{line-height:1.2;min-height:44px;scroll-snap-align:center}
  }
@@ -1666,6 +1697,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail .chat-head,#detail .chat-head:has(#rail-toggle:not([hidden])){padding-block:4px}
  #detail #chat{gap:3px;padding-block-end:max(6px,env(safe-area-inset-bottom))}
  #detail #messages{min-height:0;padding-block:2px}
+ #detail #messages .message-more{scroll-margin-block:1px;outline-offset:-2px}
  /* Preserve the same two lines when a failed preview becomes a warning. */
  #detail #chat:has(#emoji-tray:not([hidden])) #messages{min-height:clamp(58px,calc(2lh + 4px),75px)}
  #detail #chat:has(#follow-up:not([hidden])) #messages{min-height:1lh}
@@ -1711,18 +1743,14 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  @container conversation (height >= 172px){
   #detail #emoji-tray{max-height:calc(2 * var(--emoji-row) + 2px)}
  }
- /* Keep each thread log readable and let the whole short pane reach its
-    warning. The outer scrollport keeps mention suggestions above the form. */
- #detail[data-side=discussion] #chat-side{overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
- /* A wrapping heading can use all the free height. Let the panel scroll
-    before the log loses a complete message action. */
- #detail[data-side=discussion] #side-discussion{min-height:max(46px,2em);grid-template-rows:minmax(max(46px,2em),1fr) auto auto}
+ /* Keep room in the reader for a complete message action. */
+ #detail[data-side=discussion] #side-discussion{--thread-log-min:max(46px,2em)}
  #detail[data-side=discussion] .discussion-list :is(.message-more,.linked-task){scroll-margin-block:1px;outline-offset:-2px}
  /* Only the stacked headers need extra space reserved for a linked reply. */
- #detail[data-team-task][data-side=discussion]:where(:has(.side-head #side-close)) #side-discussion{grid-template-rows:minmax(min(100%,max(84px,4em)),1fr) auto auto}
- #detail[data-side=discussion] #side-discussion:has(.read-retry){grid-template-rows:minmax(min-content,1fr) auto auto}
+ #detail[data-team-task][data-side=discussion]:where(:has(.side-head #side-close)) #side-discussion{--thread-log-min:min(100%,max(84px,4em))}
+ #detail[data-side=discussion] #side-discussion:has(.read-retry){--thread-log-min:min-content}
  /* After a refusal the empty log can yield its space to Close and Retry. */
- #detail[data-side=discussion] #side-discussion:has(.discussion-list:empty):has(.channel-check){min-height:0;grid-template-rows:minmax(0,1fr) auto auto}
+ #detail[data-side=discussion] #side-discussion:has(.discussion-list:empty):has(.channel-check){--thread-log-min:0px}
  #detail[data-side=discussion] .discussion-list{overscroll-behavior-y:auto}
  #detail[data-side=discussion] #chat-side .side-size{left:0}
  #detail .discussion-compose{scroll-margin-block:5px max(6px,env(safe-area-inset-bottom))}
@@ -1747,13 +1775,6 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 @container chat (max-height:280px){
  #detail .discussion-list>.read-retry{display:flex;align-items:center;justify-content:center;flex-wrap:wrap}
  #detail[open] .chat-head:has(#rail-toggle),#detail #chat-side .side-head{padding-block:0}
- /* Give a thread interruption the title's space beside Close. */
- #detail[data-side=discussion] #chat-side .side-head:has(#thread-edit-status:not(:empty)){padding-inline-start:4px;gap:4px}
- #detail[data-side=discussion] #side-title:has(+#thread-edit-status:not(:empty)){position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
- /* Keep the first line's ascent inside the scrollable header, including
-    enlarged fallback fonts whose glyphs extend beyond the line box. */
- #detail[data-side=discussion] #thread-edit-status:not(:empty){padding-block-start:.2em}
- #detail[data-side=discussion] #thread-edit-status:not(:empty)+#side-close{align-self:flex-start}
  #detail #draft{max-height:1lh}
  #detail .discussion-status:has(button),#detail .discussion-status button{line-height:max(18px,1.1em)}
  #detail .discussion-compose:has(+.discussion-status:not(:empty)){scroll-margin-block-end:2lh}
@@ -1780,7 +1801,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[data-side=profile] #chat-side:has(#profile-work:not([hidden])){flex-basis:clamp(56px,max(24cqh,2.5em),78px)}
  #detail #chat-side #profile-work{padding-block:2px;outline-offset:-2px}
  #detail[data-side=profile] #person-more{flex:1;min-width:0}
- #detail[data-side=profile] #chat-side .side-head{padding:0 5px 0 0;border-bottom:0}
+ #detail[data-side=profile] #chat-side .side-head{padding:0 4px;border-bottom:0}
  #detail[data-side=profile] #side-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
  #detail[data-side=profile] #chat:has(#pages:not([hidden])) #messages{min-height:1lh}
  #detail:is([data-side=profile],:has(#follow-up:not([hidden]))) #messages .message-post:last-child{padding-bottom:0;margin-bottom:0}
@@ -1791,7 +1812,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[data-side=profile] #chat-side:has(#profile-work:not([hidden]),#profile-channel:not(:empty)~#group-status[hidden]){
   flex-direction:row-reverse;
   & #person-more{flex:1;min-width:0}
-  & .side-head{padding:0 5px 0 0;border-bottom:0}
+  /* With the title out of flow, let Close size the header. Inline-size
+     containment would leave only its padding in the row. */
+  & .side-head{container:none;padding:0 4px;border-bottom:0}
   & #side-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;margin:-1px}
  }
 }
@@ -1826,7 +1849,10 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #thread-context,#side-close .thread-back{display:none}
 #chat-actions{display:contents}
 #detail .chat-head #chat-tools{display:none}
-@container chat ((max-width:500px) and (max-height:320px)) or (height < 240px){
+/* A second header would crowd out the reader beside a reply and its status. */
+#detail[data-side=discussion]{--thread-open:1}
+@container chat ((max-width:500px) and (max-height:320px)) or (height < 240px)
+ or ((max-height:280px) and style(--thread-open:1)){
  #detail[open]:not(.view-only,.rail-only,.board-only,[data-side=knowledge])
   :is(:not([data-side=discussion])>.chat-head:has(#rail-toggle:not([hidden])),
       [data-side=profile] .chat-head,[data-team-task] .chat-head,.chat-head:has(#side-close)):has(#open-work:not([hidden])){
@@ -1863,25 +1889,31 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   [data-team-task] & #close b{display:flex;align-items:center;gap:4px;font-weight:inherit}
   [data-team-task] & #close b::before{content:"";width:7px;height:7px;border:solid currentColor;border-width:0 0 2px 2px;transform:rotate(45deg)}
  }
- /* In a short thread both exits share the conversation header. */
- @media(max-width:840px){
-  #detail[open][data-side=discussion]{
-   & #thread-context{display:block;grid-column:1/-1;font-size:12px;line-height:1.2;color:var(--mint)}
-   & .chat-head #sector{display:none}
-   & .chat-head .identity{order:-1}
-   @container heading (width < 21em){
-    & #person::before{display:none}
-   }
-   & .chat-head #profile-toggle{display:grid;grid-template-rows:auto auto;align-content:center;
-    grid-template-columns:minmax(0,max-content) auto;min-height:44px;row-gap:0;line-height:1.15}
-   & #chat-side .side-head:not(:has(#side-close)){padding:0;gap:0;border:0}
-   & #side-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
-   /* Keep the form from taking the last hit row of an action at the edge of the log. */
-   & #side-discussion .discussion-compose{margin-block-start:1px;padding-block:1px}
-   /* Keep the full Reply target inside the form and clear of a repeated Check tap. */
-   & #discussion-send.send-arrow{margin-block:0}
-   & .discussion-status:is(:empty,:has(>.sr)){padding-bottom:max(2px,env(safe-area-inset-bottom))}
+ /* Share the conversation header when the keyboard leaves room for
+    only one row, including on wide screens with a split view. */
+ #detail[open][data-side=discussion]{
+  & .chat-head #side-close{order:-2;min-width:44px;min-height:44px}
+  & .chat-head #side-close path:first-child,& #rail-toggle .chats-back{display:none}
+  & .chat-head #side-close .thread-back,& #rail-toggle g{display:block}
+  & #thread-context{display:block;grid-column:1/-1;font-size:12px;line-height:1.45;color:var(--mint)}
+  & .chat-head #sector{display:none}
+  & .chat-head .identity{order:-1}
+  @container heading (width < 21em){
+   & #person::before{display:none}
   }
+  & .chat-head #profile-toggle{display:grid;grid-template-rows:auto auto;align-content:center;
+   grid-template-columns:minmax(0,max-content) auto;min-height:44px;row-gap:0;line-height:1.15}
+  @container heading (width >= 21em){
+   & .chat-head #profile-toggle{grid-template-columns:minmax(0,max-content) auto auto;grid-template-rows:auto}
+   & #thread-context{grid-column:3}
+  }
+  & #chat-side .side-head:not(:has(#side-close)){padding:0;gap:0;border:0}
+  & #side-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  /* Keep the form from taking the last hit row of an action at the edge of the log. */
+  & #side-discussion .discussion-compose{margin-block-start:1px;padding-block:1px}
+  /* Keep the full Reply target inside the form and clear of a repeated Check tap. */
+  & #discussion-send.send-arrow{margin-block:0}
+  & .discussion-status:is(:empty,:has(>.sr)){padding-bottom:max(2px,env(safe-area-inset-bottom))}
  }
 }
 /* On a short screen the header, member review, photos and editor all

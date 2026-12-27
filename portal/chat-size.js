@@ -6,7 +6,7 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
   const id=row=>row.dataset.message||row.dataset.threadRoot;
   const atEnd=()=>box.scrollHeight-box.clientHeight-box.scrollTop<40;
   let width,height,top,end,anchor,offset,keepFocus,article,articleHeight,tabbed;
-  const mediaControl=target=>target?.matches(".chat-file :is(video,audio,.delete-file)");
+  const mediaControl=target=>target?.matches(".chat-file :is(video,audio,.delete-file,.photo-preview)");
   function focusedControl(){
     const target=document.activeElement;
     return target!==box&&box.contains(target)&&(!mediaOnly||mediaControl(target))?target:null;
@@ -20,6 +20,7 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     const height=clip.bottom-clip.top;
     const next=target.nextElementSibling?.getBoundingClientRect();
     if(rect.height>height){
+      if(target.matches(".photo-preview"))return Math.round((rect.top+rect.bottom-clip.top-clip.bottom)/2);
       const bottom=Math.ceil(rect.bottom-clip.bottom);
       if(!target.matches("video")||!next||next.height>height)return bottom;
       const row=rect.top+(rect.height-next.height)/2;
@@ -33,7 +34,7 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
   }
   function inView(target){
     const placement=elementPlacement(target);
-    return placement&&(placement.full||target.matches("video")&&controlOffset(target,placement)===0);
+    return placement&&(placement.full||target.matches("video,.photo-preview")&&controlOffset(target,placement)===0);
   }
   function save(){
     keepFocus=inView(focusedControl());
@@ -65,11 +66,31 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     // the final pane layout. Keep that new bottom distinct from a scroll up.
     if(box.clientHeight&&(!changed()||end&&atEnd()&&!mediaControl(focusedControl())))save();
   },{passive:true});
+  let photoWasVisible;
+  function revealPhoto(target,placement=elementPlacement(target)){
+    if(placement&&!placement.full)box.scrollTop+=controlOffset(target,placement);
+  }
+  // A tap on the exposed edge of a tall photo is a new choice, even
+  // when the same button still had focus after a deliberate scroll.
+  box.addEventListener("click",event=>{
+    const active=focusedControl();
+    if(!active?.matches(".photo-preview")||!event.composedPath().includes(active))return;
+    // Enter can activate a launcher left behind while reading history.
+    // Preserve that position through both the read and the return.
+    const placement=elementPlacement(active);
+    if(!placement?.visible)return;
+    motion.reset();
+    revealPhoto(active,placement);
+    save();
+  });
   // Tab can reach a button in the new layout before the resize observer
   // runs. Its visible position supersedes the previous reading anchor.
-  box.addEventListener("focusin",({target})=>{
+  box.addEventListener("focusin",({target,relatedTarget})=>{
     if(target.closest(":popover-open"))return;
     if(mediaOnly&&!mediaControl(target))return;
+    // The inactive reader can reflow while its image is open. Follow only
+    // the launcher the browser actually returned to when the viewer closed.
+    if(photoWasVisible&&target.matches(".photo-preview")&&relatedTarget?.closest("#photo-view"))revealPhoto(target);
     keepFocus=target!==box&&inView(target);
     // Text zoom can reflow messages after the pane has settled.
     article=navigation?target:target.closest("article");
@@ -84,7 +105,9 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
   box.addEventListener("keyup",e=>{
     if(e.key==="Tab"&&e.target===focusedControl()){tabbed=e.target;save();}
   });
-  box.addEventListener("focusout",()=>{
+  box.addEventListener("focusout",({target})=>{
+    // A cached image can open before the click bubbles to the reader.
+    photoWasVisible=target.matches(".photo-preview")&&elementPlacement(target)?.visible;
     if(article)resize.unobserve(article);
     article=articleHeight=tabbed=undefined;
   });
@@ -95,7 +118,7 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     const active=focusedControl(),file=mediaControl(active);
     if(active?.closest(":popover-open"))return save();
     const row=anchor&&Array.from(box.children).find(n=>id(n)===anchor);
-    const rect=row?.getBoundingClientRect(),edge=box.getBoundingClientRect().top;
+    const rect=(row||(mediaOnly?article:null))?.getBoundingClientRect(),edge=box.getBoundingClientRect().top;
     // Native anchoring can move the log while keeping the same message
     // in view. Respect a gesture or a direct scroll to another message
     // even if its scroll event hasn't arrived yet.

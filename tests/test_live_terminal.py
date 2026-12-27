@@ -111,7 +111,7 @@ class MeteredReceipts(IsolatedAsyncioTestCase):
     session = dict(id="123", model=client_live.MODEL, expires_at=2_000_000_000, status="active")
     terminal = dict(type="session.closed", event_id="end", reason="close_requested", session=session)
 
-    async def exchange(self, private, *events, invalid=False):
+    async def exchange(self, private, *events, invalid=False, after_close=False):
         path = Path(self.enterContext(TemporaryDirectory())) / "calls.sqlite"
 
         @contextmanager
@@ -132,8 +132,15 @@ class MeteredReceipts(IsolatedAsyncioTestCase):
                        (record["channel"], agent_live.digest(record), int(time.time()) + 300,
                         agent_live.digest(self.session["id"])))
 
+        requests = []
+        commands = asyncio.Queue()
+        if after_close:
+            commands.put_nowait({"type": "session.close"})
+
         async def remote(ws):
             await ws.send(json.dumps(dict(type="session.started", event_id="start", session=self.session)))
+            if after_close:
+                requests.append(json.loads(await ws.recv()))
             for event in events:
                 await ws.send(event if isinstance(event, str) else json.dumps(event))
 
@@ -156,11 +163,13 @@ class MeteredReceipts(IsolatedAsyncioTestCase):
                     async with asyncio.timeout(5):
                         if invalid:
                             with self.assertRaises(ValueError):
-                                await relay.pump(asyncio.Queue().get)
+                                await relay.pump(commands.get)
                         else:
-                            await relay.pump(asyncio.Queue().get)
+                            await relay.pump(commands.get)
                 finally:
                     await relay.finish_observer()
+        if after_close:
+            self.assertEqual(requests, [{"type": "session.close"}])
         with store() as db:
             row = tuple(db.execute("SELECT state,seconds,final FROM agent_live_calls").fetchone())
         return row, observers, sent
@@ -199,3 +208,33 @@ class MeteredReceipts(IsolatedAsyncioTestCase):
         row, _, sent = await self.exchange(True, interim, final, invalid=True)
         self.assertEqual(row, ("ended", 7, 1))
         self.assertEqual(sent, [])
+
+    async def test_rejected_updates_on_either_side_of_close_keep_the_same_terminal(self):
+        bad = dict(type="session.usage.updated", event_id="fraction", usage={"seconds": 8.25})
+        another = dict(bad, event_id="flag", usage={"seconds": True})
+        good = dict(bad, event_id="meter", usage={"seconds": 9})
+        final = dict(self.terminal, usage={"seconds": 15})
+        for private in (False, True):
+            for closing in (False, True):
+                with self.subTest(private=private, closing=closing):
+                    result = await self.exchange(private, bad, another, good, final,
+                                                 invalid=True, after_close=closing)
+                    self.assertEqual(result, (("ended", 15, 1), [("123", True)], []))
+
+    async def test_rejected_update_does_not_authorize_a_foreign_final_or_skip_a_failed_write(self):
+        bad = dict(type="session.usage.updated", event_id="text", usage={"seconds": "4"})
+        good = dict(bad, event_id="meter", usage={"seconds": 10})
+        final = dict(self.terminal, usage={"seconds": 14})
+        foreign = dict(final, session=dict(self.session, id="other"))
+        for private in (False, True):
+            with self.subTest(private=private):
+                result = await self.exchange(private, bad, good, foreign, final,
+                                             invalid=True, after_close=True)
+                self.assertEqual(result, (("open", 10, 0), [("123", False)], []))
+                # Out-of-order provisional updates retain the high-water
+                # mark. The store must still reject a lower final.
+                older = dict(good, event_id="previous", usage={"seconds": 8})
+                lower = dict(final, event_id="lower", usage={"seconds": 9})
+                result = await self.exchange(private, bad, good, older, lower, final,
+                                             invalid=True, after_close=True)
+                self.assertEqual(result, (("open", 10, 0), [("123", False)], []))

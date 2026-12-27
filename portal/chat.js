@@ -313,6 +313,13 @@ export function trackDraft(input,pane,send,review){
     if(field===input||field.closest(".composer-bar,#attachments")){
       include(send);
       include(input);
+      const warning=section.querySelector(".mention-warning");
+      if(warning&&!section.querySelector(".mention-inline")?.clientWidth){
+        // A scrollport using whole pixels can round down its last step.
+        const height=room+top-warning.getBoundingClientRect().top;
+        warning.style.setProperty("--warning-room",Math.floor(height-1)+"px");
+        include(warning);
+      }
       include(section.querySelector(".file-rejection"));
     }
     if(field===input){
@@ -454,7 +461,14 @@ export function mentionDraft(input,members,author){
     restore(next){slots=next.map(t=>({...t}));previous=input.value;edit=null;clean();}};
 }
 
-export function mentionPicker({input,menu,members,author,ready,changed,beforeShow=()=>{},unavailable=()=>{}}){
+export function mentionPicker({input,menu,status,members,author,ready,changed,beforeShow=()=>{}}){
+  const warning=node("span","mention-warning"),inline=node("span","mention-inline","Edit @");
+  inline.ariaHidden="true";
+  warning.append(node("span","sr","Mention choices are out of view. "),"Edit @mention",node("span","sr"," or press Escape."));
+  function warn(){
+    if(!lost||warning.isConnected)return;
+    status.prepend(warning);input.before(inline);
+  }
   const draft=mentionDraft(input,members,author);
   let choice=0;
   const normalized=s=>s.normalize("NFKD").replace(/\p{M}/gu,"").replace(/[‘’‛ʼʻ]/gu,"'").toLowerCase().replace(/\s+/gu," ");
@@ -523,10 +537,12 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
   }
   function dismiss(){
     placementEvents?.abort();placementEvents=null;fitting.disconnect();shift=0;lost=null;
+    warning.remove();inline.remove();
     menu.hidden=true;menu.replaceChildren();menu.style.removeProperty("--mention-clip");menu.style.removeProperty("margin-bottom");
     input.removeAttribute("aria-activedescendant");input.removeAttribute("aria-controls");
   }
   function highlight(i){
+    menu.style.removeProperty("scroll-snap-type");
     choice=(i+menu.children.length)%menu.children.length;
     [...menu.children].forEach((b,index)=>b.setAttribute("aria-selected",String(index===choice)));
     const button=menu.children[choice];
@@ -551,7 +567,7 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
       button.onmousedown=e=>e.preventDefault();
       button.onclick=()=>{
         if(menu.hidden||button.parentElement!==menu)return;
-        if(!elementPlacement(input)?.visible||!placeOption(button,false))return unplaced();
+        if(!elementPlacement(input)?.visible||!placeOption(button,false)){unplaced();warn();return;}
         if(!ready()||!members().includes(id)||input.selectionStart!==end||input.selectionEnd!==end)return dismiss();
         const rest=input.value.slice(end);
         const length=label.length-match[1].length;
@@ -573,12 +589,12 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
     if(e.isComposing||e.keyCode===229)return false;
     if(menu.hidden){
       // A passive resize must not turn the pending choice into a message.
-      if(lost&&(input.value!==lost.value||input.selectionStart!==lost.start||input.selectionEnd!==lost.end))lost=null;
+      if(lost&&(input.value!==lost.value||input.selectionStart!==lost.start||input.selectionEnd!==lost.end))dismiss();
       if(lost&&e.key==="Enter"&&!e.shiftKey){
-        e.preventDefault();if(!e.repeat)unavailable();return true;
+        e.preventDefault();if(!e.repeat)warn();return true;
       }
       if(lost&&e.key==="Escape"){e.stopPropagation();e.preventDefault();dismiss();return true;}
-      if(lost&&["ArrowLeft","ArrowRight","Home","End","Tab"].includes(e.key))lost=null;
+      if(lost&&["ArrowLeft","ArrowRight","Home","End","Tab"].includes(e.key))dismiss();
       return false;
     }
     if(e.key==="Escape"){e.stopPropagation();e.preventDefault();dismiss();return true;}
@@ -587,7 +603,13 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
     }
     if(!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&["PageDown","PageUp"].includes(e.key)&&
        menu.children[choice]?.getBoundingClientRect().height>menu.clientHeight){
-      e.preventDefault();pageListOption(menu,menu.children[choice],e.key==="PageDown"?1:-1);return true;
+      // Let Page Up leave the snapped center of a long name. Keep snapping
+      // when only the padding overflows, so a wheel still lands on full text.
+      e.preventDefault();
+      const option=menu.children[choice],label=new Range();
+      label.selectNodeContents(option);
+      if(label.getBoundingClientRect().height>menu.clientHeight+.5)menu.style.scrollSnapType="none";
+      pageListOption(menu,option,e.key==="PageDown"?1:-1);return true;
     }
     if(!e.shiftKey&&(e.key==="Enter"||e.key==="Tab"&&!e.ctrlKey&&!e.altKey&&!e.metaKey)){
       e.preventDefault();menu.children[choice].click();return true;
@@ -595,7 +617,7 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
     if(["ArrowLeft","ArrowRight","Home","End"].includes(e.key))dismiss();
     return false;
   }
-  return {...draft,suggest,key,dismiss,clear(){draft.clear();dismiss();}};
+  return {...draft,suggest,key,dismiss,warning,clear(){draft.clear();dismiss();}};
 }
 
 // Each command stays with its authorized message. A native popover keeps
@@ -868,9 +890,9 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }
     return true;
   }
-  const mentions=mentionPicker({input,menu,members:()=>members,author,
+  const mentions=mentionPicker({input,menu,status:$("receipt"),members:()=>members,author,
     ready:()=>ready()&&active?.group&&$("audience").hidden,
-    changed:resize,beforeShow:()=>emojis(false),unavailable:()=>hint("Mention choices are out of view. Edit the mention or press Escape to send normally.")});
+    changed:resize,beforeShow:()=>emojis(false)});
   const dismiss=mentions.dismiss,suggest=mentions.suggest;
   // Width can change independently of the chat pane (attachment access,
   // the rail, a hidden composer). Short layouts also change its padding.
@@ -1324,7 +1346,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }
     if(!link.parentNode)article.append(link);
   }
-  function draw(list,decorate){
+  function draw(list,decorate,visible){
     edits.observe(list,box);
     const current=list.group?.people||[];
     fitDraft();
@@ -1357,7 +1379,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const origin=box.contains(action)&&action.matches(".message-more,.edit-history")&&action.closest("article");
     const summary=box.contains(action)&&action.matches(".thread-summary");
     const returnTo=summary?Number(action.dataset.root):origin&&Number(origin.dataset.original||origin.dataset.message);
-    const reveal=returnTo&&elementPlacement(action)?.full;
+    const reveal=returnTo&&(action===visible||elementPlacement(action)?.full);
     // Fold only replies the server has associated with a real group root.
     // Keep the first row for an off-page root, so it stays easy to reach.
     const group=active?.group&&list.group&&openDiscussion,shown=new Set();
@@ -1450,8 +1472,9 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         row?.querySelector(action.matches(".edit-history")?".edit-history":".message-more");
       const next=replacement||box;
       if(next===box)box.tabIndex=-1;
+      // The resize observer samples the new reading position on focus.
+      if(reveal&&next!==box)next.scrollIntoView({block:"nearest",behavior:"instant"});
       next.focus({preventScroll:true});
-      if(reveal&&next!==box)next.scrollIntoView({block:"nearest"});
     }
     signature=key;
     // A hold also withdraws the quote from a draft waiting for its

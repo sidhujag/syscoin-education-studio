@@ -335,6 +335,11 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
   function render(item,file){
     const gen=generation,video=file.mime.startsWith("video/"),audio=file.mime.startsWith("audio/");
     const frame=node("div","chat-file"),button=node("button","preview");
+    const picture=!audio&&!video;
+    if(picture){
+      button.classList.add("photo-preview");
+      button.onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
+    }
     const open=readOnly?"":"Open";
     const image=node("img"),label=node("span","",audio?"▶ Audio":video?(readOnly?"▶":"▶ Play"):open);
     image.alt=video?"Video preview":"Image preview";
@@ -414,12 +419,15 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     let original,action;
     function failed(){
       label.textContent="Try again";
+      if(picture)label.classList.add("photo-retry");
       if(readOnly)button.ariaLabel="Try again · "+(action??=button.ariaLabel);
     }
     const full=()=>original??=load(false).catch(error=>{original=null;throw error;});
     if(readOnly)frame.original=full;
     button.onclick=async()=>{
       if(opening||!valid())return;
+      // A WebKit tap can leave focus on the dialog instead of its photo.
+      if(picture&&document.activeElement===button.closest("dialog"))button.focus({preventScroll:true});
       // Keep the focused launcher available to the keyboard during its
       // original read, but never let a repeated activation start another.
       const guard=opening=new AbortController(),prior=document.activeElement;
@@ -515,6 +523,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
             $("photo-view").showModal();
           }
           label.textContent=open;
+          label.classList.remove("photo-retry");
           if(action)button.ariaLabel=action;
         }
       }catch{failed();}

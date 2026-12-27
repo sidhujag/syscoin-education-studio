@@ -159,6 +159,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   function trackBox(){
     boxScroll=scrollY;
     const field=document.activeElement;
+    if(pendingFeeds.has(field))followPendingFeed(field);
     activeBox=root.contains(field)&&field.matches(".ph-box textarea")&&fullyVisible(field)?field.parentElement:null;
   }
   function fitBox(){
@@ -228,6 +229,26 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     clearTimeout(open.timer);open.timer=setTimeout(checkPreview,Math.min(left,2147483647));
     return true;
   }
+  // On short screens the feed and its surrounding page can both scroll.
+  // Follow the focused preview through reflow until the reader moves away.
+  function followPreview(toggle,feed,frame){
+    const ports=[feed,feed.parentElement,document.scrollingElement];
+    const reader=watchReaderScroll({events:root,scrollEvents:window,focused:()=>document.activeElement===toggle?toggle:null,
+      position:()=>ports.reduce((n,p)=>n+p.scrollTop,0),
+      limit:()=>ports.reduce((n,p)=>n+p.scrollHeight-p.clientHeight,0)});
+    let picture,closed=false;
+    const resize=new ResizeObserver(fit);
+    function stop(){closed=true;resize.disconnect();reader.close();}
+    function fit(){
+      if(document.activeElement!==toggle)return stop();
+      if(closed||reader.snapshot())return;
+      const target=picture?.isConnected?picture:toggle;
+      if(!elementPlacement(target)?.full)target.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+    }
+    for(const el of [feed,toggle,frame])resize.observe(el);
+    toggle.addEventListener("blur",stop,{once:true});
+    return {reset:reader.reset,show(image){picture=image;fit();}};
+  }
   async function showPreview(view){
     const hide=open?.toggle===view.toggle;
     closePreview();
@@ -246,12 +267,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const image=node("img");image.alt=alt;image.draggable=false;
       image.src=view.url=URL.createObjectURL(blob);
       await image.decode();
-      if(open===view&&checkPreview())frame.replaceChildren(image);
+      if(open===view&&checkPreview()){frame.replaceChildren(image);view.reader?.show(image);}
     }catch(error){
       if(open!==view)return;
       const gone=[403,404,409].includes(error.status);
-      closePreview(gone?"This preview is no longer available.":"Couldn’t load this preview. Try again.");
+      closePreview(gone?"This preview is no longer available.":"Couldn’t load this preview.");
       if(gone)toggle.remove();
+      else{
+        toggle.replaceChildren(node("span","","Try again"));toggle.ariaLabel="Try again · "+alt;
+        view.reader?.show();
+      }
     }
   }
   function visuals(panel,feed,item,files){
@@ -263,10 +288,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const video=mime.startsWith("video/");
       const alt=(video?"Video still":"Image preview")+(files.length>1?" "+(i+1)+" of "+files.length:"");
       const caption=files.length>1?(video?"Video still ":"Image ")+(i+1):alt;
-      const toggle=button("ph-preview",caption,()=>showPreview({
-        panel,feed,id:panel.id,revision:panel.room.revision,event:item.id,slot,preview,mime,
-        box,frame,note,alt,toggle,metadata,controller:new AbortController()
-      }),video?"still":"picture");
+      let reader;
+      const toggle=button("ph-preview",caption,()=>{
+        if(document.activeElement===document.body||document.activeElement===feed)toggle.focus({preventScroll:true});
+        reader?.reset();
+        toggle.replaceChildren(...idle);toggle.ariaLabel=alt;
+        showPreview({panel,feed,id:panel.id,revision:panel.room.revision,event:item.id,slot,preview,mime,
+          box,frame,note,alt,toggle,metadata,reader,controller:new AbortController()});
+      },video?"still":"picture");
+      const idle=[...toggle.childNodes];
+      toggle.onfocus=()=>{reader=followPreview(toggle,feed,frame);};
+      toggle.onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
       toggle.setAttribute("aria-label",alt);toggle.setAttribute("aria-expanded","false");strip.append(toggle);
     });
     box.append(strip,frame,note);return box;
@@ -361,6 +393,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   // A focused loading list may be taller than the viewport. Keep its
   // keyboard scroll position until it loads, loses focus or is replaced.
   const pendingFeeds=new WeakMap();
+  function followPendingFeed(feed){
+    const top=pendingFeeds.get(feed);
+    if(typeof top==="number"&&top!==scrollY){
+      // Rotation can shorten the page and clamp its scroll position.
+      // Any other motion releases the handoff until the next focus.
+      const end=Math.max(0,document.scrollingElement.scrollHeight-innerHeight);
+      pendingFeeds.set(feed,Math.min(top,end)===scrollY?scrollY:null);
+    }
+    return pendingFeeds.get(feed)===scrollY;
+  }
   function layout(){
     if(!overview)return;
     const feed=base.querySelector(".ph-feed");
@@ -373,7 +415,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const active=document.activeElement;
     const retiring=space.contains(active)&&(!compact.matches&&active.matches(".ph-mobile")||
       replaceMain&&(active.closest(".ph-head")||active===feed));
-    const reveal=retiring&&(pendingFeeds.has(active)?pendingFeeds.get(active)===scrollY:elementPlacement(active)?.full);
+    const reveal=retiring&&(pendingFeeds.has(active)?followPendingFeed(active):elementPlacement(active)?.full);
     if(menu||replaceMain||replaceDetail)for(const pane of [main,detail,...stack])pane?.stopResume?.();
     if(replaceMain)base.replaceChildren(main.el);
     if(replaceDetail){
@@ -819,10 +861,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }else if(target.closest("[data-message]"))stopResume();
     });
     feed.addEventListener("click",({target})=>{if(target.closest("[data-message]"))stopResume();},true);
-    // Tab can reach the empty list before the read finishes. Removing the
-    // loading note moves it up. Respect any subsequent focus or scroll.
-    feed.addEventListener("keyup",event=>{
-      if(event.key==="Tab"&&event.target===feed&&loading&&!entry.room)pendingFeeds.set(feed,scrollY);
+    // A read can finish before Tab is released. Settle WebKit's pending
+    // focus scroll now so a later scroll by the reader still wins.
+    feed.addEventListener("focus",()=>{
+      if(loading&&!entry.room&&feed.matches(":focus-visible")){
+        feed.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+        pendingFeeds.set(feed,scrollY);
+      }
     });
     feed.addEventListener("blur",()=>pendingFeeds.delete(feed));
     function render(page,older,version){
@@ -949,7 +994,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         }
         if(pending.appRevision!==channel(id).app_revision){pending.refresh=true;return;}
         if(!cursor)appRevision=pending.appRevision;
-        const reveal=pendingFeeds.get(feed)===scrollY;pendingFeeds.delete(feed);
+        const reveal=followPendingFeed(feed);pendingFeeds.delete(feed);
         note.replaceChildren();render(page,!!cursor,version);snapshot=stamp;
         if(reveal&&document.activeElement===feed&&!elementPlacement(feed)?.full)
           feed.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
@@ -1213,12 +1258,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }else if(changed){
         dismiss();
         const names=[owner,...group.people,...agents()].map(p=>p.name);
-        promptAction("Members changed. Review before sending to "+names.join(", ")+".",
-          action("Use current audience",e=>{
-            if(item!==drafts.get(key)||panel.room!==group)return;
-            item.review=item.staleAudience=false;item.revision=group.revision;sync();
-            if(!e.detail)restoreRowFocus(draft,true);
-          }));
+        const approve=action("Use current audience",e=>{
+          if(item!==drafts.get(key)||panel.room!==group)return;
+          item.review=item.staleAudience=false;item.revision=group.revision;sync();
+          if(!e.detail||document.activeElement===draft)restoreRowFocus(draft,true);
+        });
+        // Retain an active selection through a click or tap. Focusing an
+        // inactive editor here could instead open a reader's keyboard.
+        approve.onmousedown=e=>{if(e.button===0&&document.activeElement===draft)e.preventDefault();};
+        promptAction("Members changed. Review before sending to "+names.join(", ")+".",approve);
       }else if(item?.standalone){
         const target=panel.id+":0";
         promptAction(item.error,action("Review as channel post",e=>{

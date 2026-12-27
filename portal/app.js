@@ -2158,7 +2158,12 @@ function drawAudience(list){
   if(uncertain)text("receipt","Delivery unconfirmed. Check the original message before sending to the new members.");
   else if(!audienceReview.parentNode)$("receipt").replaceChildren(audienceReview);
   text("audience",uncertain?"Check delivery":"Review members");
-  $("audience").onclick=()=>{
+  // Keep an active editor through pointer approval without opening a
+  // keyboard when the owner has been reading somewhere else.
+  $("audience").onmousedown=e=>{
+    if(!pendingPost?.uncertain&&e.button===0&&document.activeElement===$("draft"))e.preventDefault();
+  };
+  $("audience").onclick=e=>{
     if(busy||retired||!owner()||waitingRoster||selected!==list.thread||$("audience").hidden)return;
     const prior=pendingPost;
     if(prior?.uncertain){
@@ -2186,7 +2191,7 @@ function drawAudience(list){
       return;
     }
     if(!confirm("Use this audience?\n"+recipients.join(", ")))return;
-    const resume=document.activeElement===$("audience");
+    const resume=!e.detail&&document.activeElement===$("audience");
     audience=rememberAudience(next,recipients);pendingPost=null;$("audience").hidden=true;
     setChannelPost(!channelRestricted(next));
     audienceReview.replaceWith("Members reviewed.");
@@ -2993,6 +2998,10 @@ function stoppedReceipt(ids){
 }
 function drawMessages(list,auth=session){
   if((thread?list.thread:list.member)!==selected)return;
+  // A new audience review can shrink the log before chat.draw replaces
+  // a focused row. Measure the action in the reader's original layout.
+  const origin=document.activeElement;
+  const visible=origin.matches("#messages :focus-visible")&&elementPlacement(origin)?.full?origin:null;
   const edited=edits.handoff(list,$("messages"));
   const pager=historyPager;historyPager=null;
   const retiring=retiringHistoryFocus(pager);
@@ -3067,7 +3076,7 @@ function drawMessages(list,auth=session){
     else if(!tools.focusReply(list,id))text("receipt","This message is no longer available.");
     inboxTarget=null;
   }else{
-    chat.draw(list,tools.decoratePosts);
+    chat.draw(list,tools.decoratePosts,visible);
     restore?.();
   }
   if(pager?.reader&&pager.current()){

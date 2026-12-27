@@ -22,6 +22,7 @@ class Socket:
     def __init__(self):
         self.events = asyncio.Queue()
         self.sent = []
+        self.continued = asyncio.Event()
 
     async def __aiter__(self):
         while True:
@@ -29,12 +30,14 @@ class Socket:
 
     async def send(self, event):
         self.sent.append(event)
+        if event["type"] == "response.create":
+            self.continued.set()
         if event["type"] == "session.close":
             self.end()
 
-    def end(self):
+    def end(self, reason="close_requested"):
         self.events.put_nowait(NS(type="session.closed", session=NS(id="sid"),
-                                  reason="close_requested", usage=NS(seconds=7)))
+                                  reason=reason, usage=NS(seconds=7)))
 
 
 class Signed(IsolatedAsyncioTestCase):
@@ -69,8 +72,11 @@ class Signed(IsolatedAsyncioTestCase):
         exchange.studio_origin = f.f.send.studio_origin
         self.enterContext(patch.object(agent_arrival, "https", return_value=exchange))
         self.browser = []
+        self.terminal = asyncio.Event()
         async def deliver(event):
             self.browser.append(event)
+            if event["type"] == "session.closed":
+                self.terminal.set()
             return True
         self.socket = Socket()
         self.relay = agent_live_sdk._Relay(self.grant, self.socket, deliver, {"present_steps"}, "sid", worker=object())
@@ -94,6 +100,7 @@ class Signed(IsolatedAsyncioTestCase):
         finally:
             self.release.set()
         await asyncio.wait_for(refresh, 3)
+        await asyncio.wait_for(self.socket.continued.wait(), 3)
         self.socket.end()
         await asyncio.wait_for(self.reader, 3)
         self.assertEqual([e["type"] for e in self.socket.sent if e["type"]!="session.thinking.append"],
@@ -115,10 +122,70 @@ class Signed(IsolatedAsyncioTestCase):
                                     agent_arrival.https(self.fixture.cfg.origin))
         finally:
             self.release.set()
+        await asyncio.wait_for(self.socket.continued.wait(), 3)
         self.socket.end()
         await asyncio.wait_for(self.reader,3)
         self.assertEqual([k for k,_ in self.signed], ["voice","events","voice"])
+        initial=self.signed[0][1]
+        self.assertEqual([serial for _,serial in self.signed], [initial,initial+1,initial+1])
         self.assertEqual([e["type"] for e in self.socket.sent], ["response.item.create","response.create"])
+
+    async def test_hangup_during_committed_tool_never_repeats_or_delivers_it(self):
+        self.socket.events.put_nowait(command())
+        self.assertTrue(await asyncio.to_thread(self.entered.wait, 3))
+        try:
+            self.socket.end("remote_hangup")
+            # The terminal must settle before the already committed reply returns.
+            await asyncio.wait_for(self.terminal.wait(), 2)
+            self.assertTrue(self.relay.closed)
+            self.assertFalse(self.reader.done())
+        finally:
+            self.release.set()
+        await asyncio.wait_for(self.reader, 3)
+        self.assertEqual(self.browser,[dict(type="session.closed",reason="remote_hangup",usage=dict(seconds=7))])
+        self.assertEqual(self.socket.sent,[])
+        self.assertEqual([k for k,_ in self.signed], ["tool"])
+        with self.fixture.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_voice_tools").fetchone()[0],1)
+
+    async def test_hangup_during_superseded_read(self):
+        self.hold = "voice"
+        self.relay.names.add("local_recall")
+        self.socket.events.put_nowait(command("local_recall", dict(query="note", cursor="", open=[])))
+        self.assertTrue(await asyncio.to_thread(self.entered.wait, 3))
+        try:
+            await asyncio.to_thread(agent_messages.events, self.fixture.agent,
+                                    agent_arrival.https(self.fixture.cfg.origin))
+            self.socket.end("remote_hangup")
+            await asyncio.wait_for(self.terminal.wait(), 2)
+            self.assertTrue(self.relay.closed)
+            self.assertFalse(self.reader.done())
+            row, = self.fixture.rows()
+            self.assertEqual((row["state"],row["seconds"],row["final"]), ("ended",7,1))
+            self.assertEqual(self.browser,[dict(type="session.closed", reason="remote_hangup", usage=dict(seconds=7))])
+        finally:
+            self.release.set()
+        await asyncio.wait_for(self.reader,3)
+        self.assertEqual([a for a,_ in self.signed],["voice","events"])
+        self.assertEqual(self.socket.sent,[])
+        self.assertEqual(self.browser,[dict(type="session.closed", reason="remote_hangup", usage=dict(seconds=7))])
+
+    async def test_hangup_cannot_hide_superseded_committed_tool(self):
+        self.socket.events.put_nowait(command())
+        self.assertTrue(await asyncio.to_thread(self.entered.wait, 3))
+        try:
+            await asyncio.to_thread(agent_messages.events, self.fixture.agent,
+                                    agent_arrival.https(self.fixture.cfg.origin))
+            self.socket.end("remote_hangup")
+            await asyncio.wait_for(self.terminal.wait(), 2)
+        finally:
+            self.release.set()
+        with self.assertRaises(agent_arrival.Superseded):
+            await asyncio.wait_for(self.reader, 3)
+        self.assertEqual([a for a,_ in self.signed], ["tool","events"])
+        self.assertEqual(self.socket.sent, [])
+        with self.fixture.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_voice_tools").fetchone()[0],1)
 
     async def test_close_while_waiting_for_signed_read(self):
         self.hold = "events"
@@ -139,8 +206,50 @@ class Signed(IsolatedAsyncioTestCase):
         self.assertEqual(self.socket.sent,[dict(type="session.close")])
 
 
+class ReadFailure(IsolatedAsyncioTestCase):
+    async def test_only_abandoned_sequence_conflicts_can_be_discarded(self):
+        for failure in (agent_arrival.StaleSequence, agent_arrival.SequenceRejected,
+                        agent_arrival.ResponseRejected, OSError, ValueError, RuntimeError):
+            with self.subTest(failure=failure):
+                socket = Socket()
+                release, entered = Event(), Event()
+                def read(*args):
+                    entered.set()
+                    if not release.wait(5):
+                        raise AssertionError("Read not released")
+                    raise failure("Late read")
+                async def notice(event):
+                    self.assertEqual(event["type"],"session.closed")
+                    release.set()
+                grant = NS(context="private", api_key="fixture", current=lambda:True,
+                           settle=lambda *a, **kw:None, live_tool=read)
+                relay = agent_live_sdk._Relay(grant, socket, notice, {"local_recall"}, "sid", worker=object())
+                socket.events.put_nowait(command("local_recall", dict(query="note", cursor="", open=[])))
+                reader = asyncio.create_task(relay.outgoing())
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                    socket.end("remote_hangup")
+                    if failure in (agent_arrival.StaleSequence,agent_arrival.SequenceRejected):
+                        await asyncio.wait_for(reader,3)
+                    else:
+                        with self.assertRaisesRegex(failure,"Late read"):
+                            await asyncio.wait_for(reader,3)
+                finally:
+                    release.set()
+                    reader.cancel()
+                    await asyncio.gather(reader,return_exceptions=True)
+                self.assertTrue(relay.closed)
+                self.assertEqual(socket.sent,[])
+
+
 class Native(IsolatedAsyncioTestCase):
     async def test_cancelled_native_read_finishes_before_next_signed_tool(self):
+        await self.cancelled_read(hangup=False)
+
+    async def test_hangup_during_cancelled_native_read_blocks_queued_tool(self):
+        await self.cancelled_read(hangup=True)
+
+    async def cancelled_read(self, *, hangup):
         reading, release, called = Event(), Event(), Event()
         stopped = asyncio.Event()
         order = []
@@ -169,9 +278,24 @@ class Native(IsolatedAsyncioTestCase):
             socket.events.put_nowait(command(call="two"))
             await asyncio.wait_for(stopped.wait(), 2)
             self.assertFalse(await asyncio.to_thread(called.wait,.2))
+            if hangup:
+                socket.end("remote_hangup")
+                await asyncio.wait_for(reader, 2)
+                self.assertTrue(relay.closed)
+            else:
+                release.set()
+                await asyncio.wait_for(socket.continued.wait(), 3)
         finally:
             release.set()
-            socket.end()
+            if not reader.done():
+                socket.end()
             await asyncio.wait_for(reader, 3)
+        if hangup:
+            # Join the admitted thread even though its reader has already ended.
+            async with asyncio.timeout(2), relay._serial:
+                pass
+            self.assertEqual(order, ["read finished"])
+            self.assertEqual(socket.sent, [])
+            return
         self.assertEqual(order, ["read finished","tool"])
         self.assertEqual([e["item"]["call_id"] for e in socket.sent if "item" in e],["two"])

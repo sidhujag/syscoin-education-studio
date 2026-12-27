@@ -58,6 +58,12 @@ def revoke_captures(db,agent):
         ticket TEXT PRIMARY KEY,binding TEXT NOT NULL)""")
     db.execute("""INSERT OR IGNORE INTO agent_live_revoked SELECT ticket,binding
         FROM agent_live_calls WHERE seat=? AND state IN ('ready','unknown','open')""",(seat,))
+    # Settlement precedes the final observer check. Fence only the original
+    # still-attached session in this window, never previously closed history.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_direct_observers'").fetchone():
+        db.execute("""INSERT OR IGNORE INTO agent_live_revoked SELECT c.ticket,c.binding
+            FROM agent_direct_observers d JOIN agent_live_calls c ON c.ticket=d.ticket AND c.session=d.session
+            WHERE c.seat=? AND c.state='ended' AND d.state='attached'""",(seat,))
 
 
 def _revoked(db,call):
@@ -334,9 +340,9 @@ class Grant:
                         WHERE ticket=? AND binding=? AND state='ready'""",
                        (int(time.time()), self.ticket, digest(self._record)))
 
-    def current(self,db=None):
+    def current(self,db=None,*,ended=False):
         try:
-            self._check(False,db=db)
+            self._check(False,db=db,ended=ended)
             return True
         except (ValueError, OSError):
             return False
@@ -536,13 +542,12 @@ class Grant:
     def end_observer(self,session,*,closed):
         from . import agent_call_memory
         with self._agent.store(write=True) as db:
-            agent_call_memory.end_direct(db,self._record,session,closed=closed)
+            # A pause or local withdrawal can race the signed response.
+            agent_call_memory.end_direct(db,self._record,session,closed=closed and self.current(db,ended=True))
 
     def observer_current(self, *, ended=False):
         """Check exact local and workspace authority, including after terminal receipt."""
-        try:
-            self._check(False,ended=ended)
-        except (ValueError,OSError):
+        if not self.current(ended=ended):
             return False
         transport=wire.https(self._cfg.origin)
         reply=wire.call(self._agent,"voice",dict(ticket=self.ticket,observer=True),transport)

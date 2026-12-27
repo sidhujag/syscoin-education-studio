@@ -854,9 +854,12 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   if(!CSS.supports("field-sizing: content"))new ResizeObserver(fit).observe(input);
   // With a short window, native focus can leave part of Reply below the
   // outer thread pane. Keep the focused control and its ring in reach.
-  trackDraft(input,$("chat-side"),submit);
+  trackDraft(input,pane,submit);
   const revealForm=()=>form.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   form.addEventListener("focusin",({target})=>{
+    // Release the reserved space on re-entry to the draft. Keep Reply
+    // still if it receives focus during a tap.
+    if(target===input&&checkedChannel&&status.firstChild===checkedChannel){clearNotice();controls();}
     if(target===input||target===submit)revealForm();
   });
   // Keep the same reviewed revision pin with its known recipient labels.
@@ -870,12 +873,11 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     if(requestedReply&&e.relatedTarget!==log&&(!reload||e.relatedTarget!==reload))requestedReply.follow=false;
   });
   const hasRecipients=()=>!!(group?.members?.length||group?.people?.length);
-  const mentions=mentionPicker({input,menu,members:()=>[...(group?.members||[]),...(group?.people||[]).map(p=>p.id)],
+  const mentions=mentionPicker({input,menu,status,members:()=>[...(group?.members||[]),...(group?.people||[]).map(p=>p.id)],
     author:id=>group?.people?.find(p=>p.id===id)?.name||name(id),
     ready:()=>current()&&ready()&&!input.readOnly&&!pending&&group?.revision===page?.group.revision,
     changed:()=>{reviewed=reviewed??rememberAudience(group);clearNotice();controls();fit();},
-    beforeShow:revealForm,
-    unavailable:()=>{notice="Mention choices are out of view. Edit the mention or press Escape to send normally.";controls();}});
+    beforeShow:revealForm});
   function remove(box,event,id){
     for(const file of box.querySelectorAll('article[data-message="'+Number(event)+'"] .chat-file')){
       if(file.dataset.file===String(id)){file.release();file.remove();}
@@ -896,16 +898,17 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   // reply. The only available action here is a read until the parent returns.
   let checkHistory=null;
   const channelAction=()=>checkHistory?checkHistory():channelActionState(group);
-  let checkedChannel=false;
-  function clearNotice(){notice="";checkedChannel=false;status.style.minHeight="";}
-  const side=$("chat-side");
-  const statusMotion=watchReaderScroll({events:side,
+  let checkedChannel=null;
+  function clearNotice(){notice="";checkedChannel=null;status.style.minHeight="";}
+  const statusMotion=watchReaderScroll({events:pane,
     focused:()=>status.contains(document.activeElement)?document.activeElement:null,
-    position:()=>side.scrollTop,limit:()=>Math.max(0,side.scrollHeight-side.clientHeight)});
+    position:()=>pane.scrollTop,limit:()=>Math.max(0,pane.scrollHeight-pane.clientHeight)});
   function revealStatus(){
     queueMicrotask(()=>{
       if(!current()||document.activeElement!==status||statusMotion.focused()||elementPlacement(status)?.full)return;
-      status.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      // In a pane shorter than the old action, preserve its lower edge.
+      const reserved=checkedChannel&&status.firstChild===checkedChannel&&status.style.minHeight;
+      status.scrollIntoView({block:reserved?"end":"nearest",inline:"nearest",behavior:"instant"});
       const action=status.querySelector("button");
       if(action&&!elementPlacement(action)?.full)action.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     });
@@ -915,6 +918,9 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     if(previous?elementPlacement(previous)?.full:checkedChannel&&elementPlacement(status)?.visible)
       revealStatus();
   }
+  // WebKit can advance Enter from a focused result to the draft.
+  // A second Enter would then submit a reply. Leave real buttons alone.
+  status.onkeydown=e=>{if(e.target===status&&e.key==="Enter")e.preventDefault();};
   function focusStatus(){
     // Repeated Enter on a read must never restore or send.
     const reading=statusMotion.readingAboveEnd();
@@ -948,7 +954,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
         action.focus({preventScroll:true});
         // Keep Reply above a second tap. Keyboard reads park focus here
         // without reserving empty space for a previous multi-line warning.
-        checkedChannel=true;
+        checkedChannel=node("span",event.detail?"channel-open":"channel-open keyboard","Channel open.");
         status.style.minHeight=event.detail?Math.ceil(status.getBoundingClientRect().height)+"px":"";
       }
       now.run();
@@ -992,10 +998,12 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       !page?notice||(failed?"":"Loading thread…"):waiting?"Updating channel members…":
       closed?"Replies are unavailable.":archived()?"Checking channel status…":size.over?size.hint:
       review?"Membership changed. Review who will see your reply.":notice||size.hint||
-      (checkedChannel?"Channel open.":"");
-    // Once the reply is visible it is its own confirmation. Keep the
-    // announcement available to screen readers without adding a second row.
-    if(message===receipt){
+      checkedChannel||"";
+    if(!message&&status.firstChild===mentions.warning)return;
+    if(message===checkedChannel){
+      if(status.firstChild!==message){revealStatus();status.replaceChildren(message);}
+    }else if(message===receipt){
+      // Announce a saved reply without a second row once the post is visible.
       receipt.className=page?.items.some(item=>item.id===receipt.event)?"sr":"";
       if(status.firstChild!==receipt)status.replaceChildren(receipt);
     }else if(status.firstElementChild||status.textContent!==message){

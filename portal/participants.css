@@ -161,7 +161,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-strip{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 #participant-home .ph-visuals small:empty{display:none}
 #participant-home .ph-preview{
-  padding:6px 10px;min-height:36px;gap:6px;line-height:1.4;font-size:13px;
+  padding:6px 10px;min-height:44px;gap:6px;line-height:1.4;font-size:13px;
   background:#172e27;border-color:#35584a;color:#c8e6d7;
 }
 #participant-home .ph-preview svg{width:17px;height:17px;color:var(--mint)}
@@ -259,7 +259,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-search input{font-size:16px}
   #participant-home .ph-head{min-height:60px;padding:8px;gap:5px}
   #participant-home .ph-people{font-size:13px}
-  #participant-home :is(.ph-control,.ph-people,.ph-nav,.ph-preview){min-height:42px;min-width:42px}
+  #participant-home :is(.ph-control,.ph-people,.ph-nav){min-height:42px;min-width:42px}
   #participant-home .ph-compose{padding:6px 10px max(9px,env(safe-area-inset-bottom))}
   #participant-home .ph-visibility{font-size:11px}
   #participant-home .ph-box{gap:4px;padding:7px}

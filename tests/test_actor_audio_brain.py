@@ -988,6 +988,12 @@ class ActorAudio(IsolatedAsyncioTestCase):
 @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"),"Use disposable PostgreSQL")
 class PostgresActorAudio(ActorAudio):
     async def test_atomic_source_voice_snapshot_survives_concurrent_queued_withdrawal(self):
+        await self.check_queued_withdrawal(supersede=False)
+
+    async def test_superseded_source_snapshot_rechecks_both_withdrawals(self):
+        await self.check_queued_withdrawal(supersede=True)
+
+    async def check_queued_withdrawal(self,*,supersede):
         from threading import Event,get_ident
         from studio import cloud_apps,agent_observation_turn as attention
         from tests.native_pg_fixture import reopen_workspace
@@ -995,7 +1001,11 @@ class PostgresActorAudio(ActorAudio):
         previous=self.hiring.path
         ws=self.hiring.path=reopen_workspace(self,previous)
         previous.pool.close()
-        selected,calls=await self.native_measurement()
+        # Use the call's real signed queue. A second relay has its own lock
+        # and lets a periodic event sweep decide which snapshot we observe.
+        with patch.object(agent_live_sdk,"_opened",wraps=agent_live_sdk._opened) as opening:
+            selected,calls=await self.native_measurement()
+        relay,=opening.call_args.args
         self.native_source_event=self.owner("Native source remains current.")
         await self.native_choice(selected,"read")
         self.assertEqual((await self.native_result("read"))["observations"][-1]["result"]["data"],{"count":42})
@@ -1003,13 +1013,24 @@ class PostgresActorAudio(ActorAudio):
         self.catch()
         with self.agent.store() as db:
             key=next(i["id"] for i in attention.observations(db,self.agent,["studio_chat"]) if i["source_id"]==first)
-        relay=agent_live_sdk._Relay(self.grant,None,None,set(),SID,native=self.native_reader)
         raw=self.grant.local_recall(json.dumps(dict(query="",cursor="",open=[key])))
         page=self.grant.current_recall(raw["result"],raw["pins"],raw["shared"])
         relay.remember_recall("recall",page,raw)
-        entered,writing=Event(),Event()
+        entered,writing,withdrawn=Event(),Event(),Event()
         original,open_scope=cloud_apps.current_native_sources,ws.org_database
         reader_id=writer_id=None
+        proofs=[]
+        exchange=self.exchange
+        def observe(packet):
+            reply=exchange(packet)
+            if get_ident()==reader_id and packet["action"]=="voice" and "sources" in packet["data"]:
+                proofs.append(len(reply["result"]["sources"]["native"]))
+                if supersede and len(proofs)==1:
+                    # Let a real signed event page overtake this reply only
+                    # after both corrections are committed. No local catch-up.
+                    self.assertTrue(withdrawn.wait(5))
+                    agent_messages.events(self.agent,agent_arrival.https(self.hiring.send.studio_origin))
+            return reply
         def read():
             nonlocal reader_id
             reader_id=get_ident()
@@ -1040,11 +1061,14 @@ class PostgresActorAudio(ActorAudio):
                 organization.act(NS(db_path=ws,model_provider="local"),
                     dict(action="message",version=revision,request_id=token_hex(16),member_id="coordinator",
                          body="Corrected original source.",supersedes=event),now=self.live_fixture.now)
-        with patch.object(cloud_apps,"current_native_sources",side_effect=check),patch.object(ws,"org_database",side_effect=checkout):
-            reader=asyncio.create_task(asyncio.to_thread(read))
+            withdrawn.set()
+        with (patch.object(cloud_apps,"current_native_sources",side_effect=check),
+              patch.object(ws,"org_database",side_effect=checkout),patch.object(self,"exchange",observe)):
+            reader=asyncio.create_task(relay._signed(read))
             writer=asyncio.create_task(asyncio.to_thread(withdraw))
-            self.assertEqual(await asyncio.wait_for(reader,10),{"recall","read"})
+            self.assertEqual(await asyncio.wait_for(reader,10),set() if supersede else {"recall","read"})
             await asyncio.wait_for(writer,10)
+            self.assertEqual(proofs,[1,0] if supersede else [1])
         self.assertEqual(await asyncio.to_thread(relay.current_tool_results,{"recall","read"}),set())
         cloud_voice.end(NS(swarm=NS(db_path=ws)),self.grant.ticket)
         with self.assertRaisesRegex(ValueError,"Check the current call authority"):

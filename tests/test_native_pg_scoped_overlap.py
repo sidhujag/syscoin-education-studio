@@ -1,6 +1,6 @@
 """Actual signed different-root/pair overlap, with no provider calls."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -260,6 +260,42 @@ class ScopedOverlap(TestCase):
             self.assertFalse(future.done())
             sleep(.01)
         self.fail("No actual PostgreSQL publication wait")
+
+    def test_notes_rank_without_blocking_independent_publication(self):
+        a,b,c,d=self.fleet.actors
+        query="Release evidence copier"
+        before=a.client.history(query)["library"]
+        grant=d.client.work.sync()["grant"]
+        entered,release=Event(),Event()
+        original=org_agent_library._notes
+        def hold(db,actor,*args,**kwargs):
+            with closing(original(db,actor,*args,**kwargs)) as rows:
+                for row in rows:
+                    if actor==a.member and not entered.is_set():
+                        entered.set()
+                        self.assertTrue(release.wait(30))
+                    yield row
+        with patch.object(org_agent_library,"_notes",hold), ThreadPoolExecutor(2) as pool:
+            pending=pool.submit(a.client.history,query)
+            try:
+                self.assertTrue(entered.wait(5))
+                publish=pool.submit(d.client.work.publish,dict(recipe(c.target),title=query),grant=grant,operation=d.next())
+                published=publish.result(timeout=5)["id"]
+                self.assertFalse(pending.done())
+            finally:
+                release.set()
+            actual=pending.result(timeout=10)["library"]
+        self.assertEqual(actual["notes"],before["notes"])
+        self.assertTrue(actual["notes"])
+        self.assertTrue(self.fleet.private_note_ids.isdisjoint(row["id"] for row in actual["notes"]))
+        self.assertEqual(actual["tools"],before["tools"])
+        self.assertIn(published,{row["id"] for row in actual["contributions"]})
+        self.assertEqual(a.client.history(query)["library"],actual)
+        with self.fleet.workspace.org_database() as db:
+            receipts=list(db.execute("SELECT resource,result_digest FROM org_peer_use WHERE actor=%s ORDER BY id",(a.member,)))
+        self.assertEqual([row["result_digest"] for row in receipts if row["resource"]=="tools"],[digest(actual["tools"])])
+        knowledge={key:actual[key] for key in ("notes","contributions","guides","lessons") if key in ("notes","contributions") or actual.get(key)}
+        self.assertEqual([row["result_digest"] for row in receipts if row["resource"]=="knowledge"][-1],digest(knowledge))
 
     def test_public_history_overlaps_reads_and_tasks_but_not_publication(self):
         a,b,c,d=self.fleet.actors

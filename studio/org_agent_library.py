@@ -69,8 +69,12 @@ def title_query(db, text):
     return title_key(text)
 
 
-def _access(db, now, actor):
-    _, scope = org_agent_history._placement_scope(db, now, actor)
+def _access(db, now, actor, *, actor_only=False):
+    if actor_only:
+        org_agent_history._placed_at(db, actor)
+        scope = org_peer_access.Scope.current_actors(db, now, actor)
+    else:
+        _, scope = org_agent_history._placement_scope(db, now, actor)
     # The placement already validated the current seat in this transaction.
     # An older Start can permit personal history without opening shared resources.
     if not org_peer_access.active(db):
@@ -421,7 +425,7 @@ def page(db, now, actor, query, *, limit=6, vector=None):
     return _page(db, now, actor, query, *_access(db, now, actor), limit=limit, vector=vector)
 
 
-def _page(db, now, actor, query, scope, grants, *, limit, vector):
+def _page(db, now, actor, query, scope, grants, *, limit, vector, note_page=None):
     limit = store.integer(limit, 1, 20, "reference count")
     query = store.clean(query, knowledge.MAX_QUERY, "search", optional=True)
     topic = query.removeprefix("@guides:").strip()
@@ -429,8 +433,8 @@ def _page(db, now, actor, query, scope, grants, *, limit, vector):
     if key := citation(topic):
         exact = dict(result, **cited(db, now, actor, scope, grants, key))
         return exact if len(encode(exact).encode()) <= _LIMIT else dict(result, truncated=True)
-    notes = _notes(db, actor, topic, vector, limit) if grants["knowledge"] else ()
-    with closing(notes) if grants["knowledge"] else nullcontext():
+    notes = (note_page if note_page is not None else _notes(db, actor, topic, vector, limit)) if grants["knowledge"] else ()
+    with closing(notes) if grants["knowledge"] and note_page is None else nullcontext():
         candidates = dict(notes=notes, **_board(scope, grants, topic))
         if grants["knowledge"]:
             from . import org_field_reports
@@ -495,10 +499,26 @@ def _record(db, actor, signed, page, scope, grants, *, purpose):
 
 
 def history(db, now, actor, query, *, limit, vector, intent, checking):
-    # The page, binding and verified selector receipt belong to one current
-    # read snapshot. Standalone calls above still establish fresh authority.
+    # Notes, their audience and their grants cannot change under shared
+    # workspace admission. Rank them before taking the more selective
+    # publication fence, which protects the board and operator attribution.
+    note_page = None
+    if db.scoped:
+        limit = store.integer(limit, 1, 20, "reference count")
+        query = store.clean(query, knowledge.MAX_QUERY, "search", optional=True)
+        topic = query.removeprefix("@guides:").strip()
+        if not citation(topic):
+            _, admission = _access(db, now, actor, actor_only=True)
+            if admission["knowledge"]:
+                with closing(_notes(db, actor, topic, vector, limit)) as notes:
+                    note_page = tuple(islice(notes, limit+1))
+        db.lock_scope("board-publication", shared=True)
+    # Rebuild the current scope after the fence. The signed page and its
+    # verified selector receipt still belong to this same transaction.
     scope, grants = _access(db, now, actor)
-    result = _page(db, now, actor, query, scope, grants, limit=limit, vector=vector)
+    if note_page is not None and grants["knowledge"] != admission["knowledge"]:
+        raise store.Conflict(resources._CHANGED)
+    result = _page(db, now, actor, query, scope, grants, limit=limit, vector=vector, note_page=note_page)
     binding = _binding(scope, grants)
     if not checking:
         _record(db, actor, intent, result, scope, grants, purpose=PURPOSE)

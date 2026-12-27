@@ -38479,6 +38479,23 @@ test("Team Work · ready task shortcut at "+width+" for "+total,async t=>{
   await jump.press("Enter");await board.locator('[data-lane="ready"] .team-card:focus').waitFor();
 });
 
+for(const width of [320,501,619,620,760])
+test("Team Work · a decision at triple text size at "+width,async t=>{
+  const {p,ready,board}=await boardDesk(t,390);
+  await p.setViewportSize({width,height:240});await ready();
+  const button=board.locator(".board-decision").first();
+  await button.evaluate(el=>{
+    const all=[el,...el.querySelectorAll("*")],sizes=all.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    all.forEach((e,i)=>e.style.fontSize=3*sizes[i]+"px");
+  });
+  assert.ok(await button.evaluate(el=>{
+    const strip=el.querySelector(".decision-who span"),box=strip.getBoundingClientRect(),
+      review=el.querySelector(".decision-review").getBoundingClientRect(),face=el.querySelector(".avatar");
+    return box.width>=4*parseFloat(getComputedStyle(strip).fontSize)&&box.bottom<=review.top&&
+      face.scrollHeight<=face.clientHeight+1&&face.scrollWidth<=face.clientWidth+1&&el.scrollWidth<=el.clientWidth+1;
+  }));
+});
+
 for(const [width,name,reported] of [[568,"Marta López Hernández Alexander-Watanabe 李",false],[501,"Quinn",true]])
 test("Team Work · landscape shows the blocker and owner before scrolling at "+width,async t=>{
   const {p,members,board,ready,question,cards,data,shared_work}=await boardDesk(t,390);
@@ -39514,6 +39531,87 @@ test("Archived thread · earlier messages during Restore · "+mode,async t=>{
   assert.ok(await p.isVisible("#latest"));assert.equal(await p.inputValue("#draft"),main);
   await input.press("Enter");await p.waitForSelector('.discussion-list [data-message="13"]');
   assert.deepEqual(posts.slice(1).map(({op,body})=>[op,body.body,body.reply_to]),[["group-message",reply,4]]);
+});
+
+for(const response of ["open","refused","incomplete"])
+test("Archived thread · a full earlier page needs a current thread read · "+response,async t=>{
+  const {p,state,input,submit,restore,handlers,posts}=await archivedThread(t,1180);
+  // Neither channel page contains a post from the open thread.
+  state.limit=3;
+  for(let id=21;id<=27;id++)state.roots.push({id,member_id:"eng",body:"Item "+id,created_at:now-100+id});
+  await pollOpenThread(p);await p.locator("#older").waitFor();
+  const reply="Keep the first test result.",main="Check the headlines.";
+  await p.fill("#draft",main);await input.fill(reply);
+  const save=handlers.group,read=handlers.conversation,commit=Promise.withResolvers(),ack=Promise.withResolvers(),
+    started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>{ack.resolve();release.resolve();});
+  let dropped=false,checks=0;
+  handlers.group=async body=>{save(body);commit.resolve();await ack.promise;dropped=true;return "drop";};
+  handlers.conversation=async(...args)=>{
+    const view=structuredClone(read(...args));
+    if(dropped&&args[3].has("root")&&++checks===1){
+      started.resolve();await release.promise;
+      if(response==="refused")return {status:409,error:"Check this thread again."};
+      if(response==="incomplete")delete view.group.status.restore_required;
+    }
+    return view;
+  };
+  await restore.press("Enter");await commit.promise;
+  const early=p.waitForResponse(r=>new URL(r.url()).searchParams.get("root")==="4");
+  await p.locator("#older").click();await (await early).finished();await p.clock.runFor(64);
+  await p.locator("#latest").waitFor();assert.ok(await submit.isDisabled());
+  ack.resolve();await started.promise;await p.clock.runFor(64);
+  assert.ok(await submit.isDisabled());await input.press("Enter");
+  assert.equal(await input.inputValue(),reply);assert.deepEqual(posts.map(o=>o.op),["group"]);
+  release.resolve();
+  if(response!=="open"){
+    const reload=p.getByRole("button",{name:"Reload thread"});
+    await reload.waitFor();assert.ok(await submit.isDisabled());await reload.press("Enter");
+  }
+  await p.waitForSelector("#discussion-send:enabled");
+  assert.equal(await p.inputValue("#draft"),main);assert.equal(await input.inputValue(),reply);
+  assert.deepEqual(posts.map(o=>o.op),["group"]);
+  await input.press("Enter");await p.waitForSelector('.discussion-list [data-message="13"]');
+  assert.deepEqual(posts.slice(1).map(r=>[r.body.body,r.body.reply_to]),[[reply,4]]);
+});
+
+for(const mode of ["missing restriction","conflicting flag","different checkpoint"])
+test("Archived thread · an uncertain restore stays locked on "+mode,async t=>{
+  const {p,state,handlers,posts,input,submit,restore,notice}=await archivedThread(t,1180);
+  const read=handlers.conversation,save=handlers.group,paged=mode==="different checkpoint";
+  if(paged){state.start=6;await pollOpenThread(p);await p.locator("#older").waitFor();}
+  const started=Promise.withResolvers(),ack=Promise.withResolvers();t.after(()=>ack.resolve());
+  handlers.group=async()=>{started.resolve();await ack.promise;return "drop";};
+  await input.fill("Only for this thread.");await restore.press("Enter");await started.promise;
+  if(paged){await p.locator("#older").click();await p.locator("#latest").waitFor();}
+  else{
+    ack.resolve();
+    await p.locator('.discussion-restore[aria-disabled="false"]').waitFor();
+  }
+  let changed=false;
+  handlers.conversation=(...args)=>{
+    const view=structuredClone(read(...args));
+    if(!changed&&!args[3].has("root")&&(!paged||args[1])){
+      changed=true;
+      if(paged)view.group.status.checkpoint="outdated";
+      else if(mode==="missing restriction")delete view.group.status.restore_required;
+      else view.group.status.restore_required=false;
+    }
+    return view;
+  };
+  if(paged)ack.resolve();else await p.clock.fastForward(8500);
+  const check=notice.getByRole("button",{name:"Check latest channel messages"});
+  await p.locator('.discussion-status .channel-check[aria-disabled="false"]').waitFor();
+  assert.ok(changed);assert.ok(await submit.isDisabled());assert.ok(await p.isDisabled("#post"));
+  await input.press("Enter");assert.equal(posts.length,1);
+  handlers.group=save;await check.press("Enter");
+  if(paged){
+    await p.locator('.discussion-status .channel-check[aria-disabled="false"]').waitFor();
+    await check.press("Enter");
+  }
+  await p.locator('.discussion-restore[aria-disabled="false"]').waitFor();
+  assert.equal(posts.length,1);await restore.press("Enter");await p.waitForSelector("#discussion-send:enabled");
+  assert.deepEqual(posts,[posts[0],posts[0]]);assert.equal(await input.inputValue(),"Only for this thread.");
 });
 
 test("Archived thread · one activation while restoration awaits a fresh channel read",async t=>{

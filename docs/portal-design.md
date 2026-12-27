@@ -53,6 +53,8 @@ On the phone, **2 ready tasks** should identify what the number counts. Test the
 
 At 568 × 300, show a question and a blocker assigned to someone whose name takes two lines. Before scrolling, check the entire name, the blocking reason and all 44 pixels down the center of the ready task shortcut. Repeat at 501 × 300 with separate report and update times. Keep the first-screen assertion in the signed owner test enabled.
 
+At 320, 501, 619, 620 and 760 pixels wide, triple the text size. The department and time should use a full line when space is tight. Check that neither the portrait nor Review covers the text.
+
 Keep the original observations separate from the current assertions. In particular, the original route opened a private chat on task selection. The updated check requires a task reader and a separate, deliberate trip to the conversation. At a linked older message the composer stays blank and a saved draft is indicated. Back to latest restores it after access is confirmed. An audience change requires a new review.
 
 The browser fixtures run offline. The signed workflow uses Studio’s in-process HTTP service, a test sign-in, signed work and a seeded question. It exercises polling, delivery and database readback. A passing run provides no evidence about live identity providers, streaming or physical devices.
@@ -95,6 +97,10 @@ In **Find an app**, focus the third result at 385 × 571. Scroll a few pixels wh
 
 At 320 × 180 focus the fifth of 31 results. Scroll down to read a different set of results without moving keyboard focus. Hold a catalog refresh. Only the loading status should remain in the results. Press Enter, rotate, then let the catalog return. Check that the app being read stays visible and the selection still belongs to the fifth app. Repeat without rotating, with a reordered list, with no scrolling and with a second refresh. Verify the caption and photo, and check that the chosen app opens only once.
 
+In a 393 × 270 window, enlarge app names and providers. Focus the second or third result, then scroll all the way back to **Find an app**. Rotate to 320 × 180. The menu should stay at the top with Search and Attach in reach. Tab should bring the next result into view. Repeat during a catalog refresh and after scrolling to the bottom.
+
+At 390 × 650 with a full catalog, press Arrow Down in **Find an app**. After a second, the first result and its name should still be visible. One Enter should open that app. Repeat after dismissing and reopening the menu, with a slow search and after retrying a failed read. At the bottom of a short menu, check both **Browse apps** and **Shared in this chat** after rotation.
+
 At 568 × 180 with Profile open, double the text size. Attach a good image and a damaged image, then try an unsupported document. Open Emoji and Tab to the fifth choice. Check the damaged file warning, Remove, caption and Send before and after inserting the emoji. The document should stay out of the draft and the damaged image should still require explicit removal.
 
 Stage three real photos with Profile open at 320 × 180 and 320 × 240. Double the text size after decoding. The audience label should give way to a centered icon before the words clip. Check the accessible name and the explanation in both directions. Keep that explanation open while the last photo fails or a history read returns 404 or 409. Focus should go to the failed file's removal control or **Retry**. If recovery already moved focus, it should stay there.
@@ -134,6 +140,8 @@ With a dropped restore response, fail two consecutive channel reads. The last pa
 Hold the Restore response after it commits. Let a background poll see the restored channel, then drop the response. Reply must wait for a successful read that began after the request settled. Repeat with a refusal during the wait. Both histories should clear immediately. Recover with the same draft and a single Restore write.
 
 Repeat with over 40 earlier messages and a different draft in the channel and thread. Choose **Earlier messages** during Restore. Try sending in both composers before the acknowledgement and during the next read. Check that neither writes a message. Fail the latest read, then use **Check latest**. Keep the earlier page and both drafts. After the channel and thread confirm the restore, send one deliberate reply. Verify the saved message and its parent from a fresh database connection.
+
+Repeat with a successful channel read while holding the thread response. Press Enter in the thread before releasing it. Check that nothing is saved, even if an older thread read already showed the channel open. Try an unavailable or incomplete answer. Reload the thread, verify both drafts and send once. After an unsuccessful Restore, try a missing or conflicting posting restriction and different archived checkpoints on the two pages. Keep the channel locked until the reads agree. A deliberate retry of an uncertain Restore must reuse the original request.
 
 Let the roster fall one member behind an open channel. Drop the restore response, then refuse the next poll. Let only the roster catch up. Both histories must stay empty and posting must stay disabled until a fresh channel read succeeds. Compare a temporary outage, which keeps the readable page. Repeat the refusal during a reconnect, on an earlier page, while Restore is pending and with an unconfirmed reply. Check that only an explicit retry can repeat the original request with its exact receipt.
 

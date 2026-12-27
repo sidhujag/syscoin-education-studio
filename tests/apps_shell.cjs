@@ -438,6 +438,58 @@ test("Apps chooser · catalog refresh keeps "+(away?"the reading position":"the 
   assert.equal(await draft.inputValue(),"Check this first.");assert.deepEqual(writes,[]);
 });
 
+test("Apps chooser · ArrowDown from search leaves the first result in view",async t=>{
+  const {p,dm,state,app,writes,requests}=await mount(t,{width:390,height:650});await dm();
+  const items=Array.from({length:12},(_,i)=>({...app,id:"entry"+i,name:"Report "+i,provider:"Team"}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  await p.locator("#send .apps-add").tap();await p.locator(".apps-result").first().waitFor();
+  await p.locator(".apps-chooser input").press("ArrowDown");
+  const first=p.locator('.apps-result[data-app="entry0"]:focus');await first.waitFor();
+  // Wait out the browser's native key scroll, which starts after focus moves.
+  await p.waitForTimeout(450);
+  assert.ok(await first.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  await p.keyboard.press("Enter");await p.waitForSelector(".apps-host .ap-form");
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),["entry0"]);
+  assert.deepEqual(writes,[]);
+});
+
+for(const [index,refresh,end] of [[1,false,false],[2,true,false],[2,false,true],[2,true,true]])
+test("Apps chooser · scrolling to "+(end?"footer":"search")+" before rotation"+(refresh?" and refresh":""),async t=>{
+  const {p,dm,state,app,channel,writes,requests}=await mount(t,{width:393,height:270});await dm();
+  const items=Array.from({length:10},(_,i)=>({...app,id:"list"+i,name:"Review "+i,provider:"Team "+i}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  await p.fill("#draft","Keep this draft.");await p.locator("#send .apps-add").tap();
+  const menu=p.locator(".apps-chooser"),search=menu.locator("input");
+  await menu.locator(".apps-result").first().waitFor();
+  await menu.locator(".apps-result strong,.apps-result small").evaluateAll(els=>{
+    for(const e of els)e.style.font=(e.tagName==="STRONG"?"30":"24")+"px/1.3 monospace";
+  });
+  await search.press("ArrowDown");
+  for(let i=0;i<index;i++)await p.keyboard.press("Tab");
+  const row=menu.locator('.apps-result[data-app="list'+index+'"]:focus');
+  await row.waitFor();await p.waitForTimeout(400);assert.ok(await menu.evaluate(e=>e.scrollTop>0));
+  const b=await menu.boundingBox();await p.mouse.move(b.x+30,b.y+b.height/2);await p.mouse.wheel(0,end?1600:-1600);
+  const atEdge=end=>{
+    const m=document.querySelector(".apps-chooser");
+    return end?m.scrollHeight-m.clientHeight-m.scrollTop<1:m.scrollTop<=0;
+  };
+  await p.waitForFunction(atEdge,end);
+  await p.waitForTimeout(140);assert.ok(!(await visibleResults(menu)).includes(items[index].id));
+  if(refresh){channel.app_revision++;await p.clock.fastForward(6500);}
+  await p.setViewportSize({width:320,height:180});await p.waitForTimeout(300);await row.waitFor();
+  assert.ok(await p.evaluate(atEdge,end));
+  const controls=menu.locator(end?".apps-browse,.apps-shared":".apps-file,input");
+  assert.equal(await controls.count(),2);
+  assert.ok(await controls.evaluateAll(els=>els.every(e=>{
+    const r=e.getBoundingClientRect();
+    return Array.from({length:44},(_,i)=>e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2-21.5+i))).every(Boolean);
+  })));
+  await p.keyboard.press("Tab");await menu.locator('.apps-result[data-app="list'+(index+1)+'"]:focus').waitFor();
+  await p.keyboard.press("Enter");await p.waitForSelector(".apps-host .ap-form");
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),[items[index+1].id]);
+  assert.deepEqual(writes,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+});
+
 // Test real JSON on both sides of the browser boundary. Parsing either body
 // as a JS number in the harness would hide a request for the wrong build.
 for(const [first,second] of [["9007199254740992","9007199254740993"],

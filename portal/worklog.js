@@ -887,6 +887,9 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   // Archiving a native channel does not change the membership revision.
   // Wait for both the channel and the thread to clear the posting restriction.
   const restricted=g=>g?.status?.restore_required===true;
+  function keepRestricted(view){
+    view.group.status={...view.group.status,restore_required:true};
+  }
   const archived=()=>restricted(group)||restricted(page?.group);
   // A refused channel read suspends the thread, including any unconfirmed
   // reply. The only available action here is a read until the parent returns.
@@ -1112,12 +1115,17 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       requestedReply=focus?{id:focus,follow:true}:null;
       motion.reset();
     }
-    const read=request={};controls();
+    const read=request={restricted:restricted(group)};controls();
     try{
       const next=await api("conversation",null,query({member:thread(),before,root}));
       if(request!==read||!current())return;
       if(next.thread!==thread()||next.root?.id!==root||!group||next.group?.id!==group.id||
          next.group.revision!==group.revision)return unavailable(false);
+      // A thread can see a Restore before the channel has confirmed it.
+      // It can only lift the restriction on a read begun after confirmation.
+      if(read.restricted)keepRestricted(next);
+      else if(group.status?.restore_required===false&&typeof next.group.status?.restore_required!=="boolean")
+        return unavailable(false);
       draw(next,end);
     }catch(error){
       if(request!==read||!current())return;
@@ -1249,6 +1257,10 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       }
       group=list.group?.id?list.group:null;
       if(!current())return;
+      if(restricted(group)){
+        if(request)request.restricted=true;
+        if(page)keepRestricted(page);
+      }
       controls();
       if(fresh)refresh(list);
     }

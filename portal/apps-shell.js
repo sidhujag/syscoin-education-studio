@@ -205,6 +205,12 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
         const place=elementPlacement(row);
         if(!place)return;
         if(inView(place)){away=null;return;}
+        // At a menu boundary the reader is looking at Attach and Search
+        // or the two footer actions. Keep that edge when the menu shrinks.
+        if(menu.scrollTop<=0&&list.scrollTop<=0){away={row};return;}
+        if(!nested()&&menu.scrollHeight-menu.clientHeight-menu.scrollTop<1){
+          away={row,mark:shared};return;
+        }
         const {rect,clip}=place;
         const bounds=list.getBoundingClientRect();
         const top=Math.max(clip.top,bounds.top),bottom=Math.min(clip.bottom,bounds.bottom);
@@ -213,6 +219,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
         away={row,mark:mark&&list.contains(mark)?mark:null};
       }});
     const revealMark=mark=>{
+      if(mark===shared){list.scrollTop=list.scrollHeight;menu.scrollTop=menu.scrollHeight;return;}
       const place=elementPlacement(mark);
       if(place&&!inView(place))mark.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
     };
@@ -245,7 +252,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
         revealHeight:el=>Math.min(menu.clientHeight,list.contains(el)?list.clientHeight:Infinity)+.5});
       if(!reader){list.replaceChildren(status);return;}
       reading={reader,status,query,key:focused.dataset.app,scroll:list.scrollTop,
-        browsing:prior&&{key:prior.mark?.dataset.app,top:menu.scrollTop}};
+        browsing:prior&&{key:prior.mark?.dataset.app,end:prior.mark===shared,top:menu.scrollTop}};
       // Keep only the loading status, not a stale callable catalog row.
       list.append(status);reader.park(status,()=>{
         for(const child of [...list.children])if(child!==status)child.remove();
@@ -267,7 +274,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
         // Short viewports scroll the menu, tall ones the result list.
         // Follow the visible app across a reorder or change of scrollport.
         menu.scrollTop=browsing.top;
-        const mark=rows.find(row=>row.dataset.app===browsing.key);
+        const mark=browsing.end?shared:rows.find(row=>row.dataset.app===browsing.key);
         away={row:next,mark};
         revealMark(mark);
       });
@@ -316,7 +323,13 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     let serial=0;
     search.oninput=()=>{++serial;clearTimeout(view.timer);stopReading();list.replaceChildren();view.timer=setTimeout(find,120);};
     search.onkeydown=e=>{
-      if(e.key==="ArrowDown"&&!e.isComposing&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey)list.querySelector("button")?.focus();
+      if(e.key!=="ArrowDown"||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+      const first=list.querySelector("button");
+      if(first){
+        // Moving focus already reveals the result. A second, native scroll
+        // would tuck its name behind the search field.
+        e.preventDefault();first.focus();
+      }
     };
     view.refresh=()=>{clearTimeout(view.timer);find();};
     find();

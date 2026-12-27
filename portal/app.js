@@ -1767,9 +1767,10 @@ function acceptChannelRead(room,seq,group){
     if(attempt.required)group.status={...group.status,restore_required:true};
     return true;
   }
-  if(messageCursor&&attempt.phase==="ready")return true;
   if(!group){
     attempt.phase="offline";refreshRestore();
+  }else if(messageCursor&&attempt.phase==="ready"){
+    return true;
   }else if(group.status?.archived&&group.status.checkpoint===attempt.body.checkpoint&&group.revision===attempt.revision){
     attempt.phase="ready";
   }else channelRestores.delete(room);
@@ -3000,8 +3001,8 @@ async function readChat(user,signal){
       throw Error("Couldn’t confirm the conversation.");
     // Imported channels can be archived without a posting restriction.
     // A native restriction must be explicitly cleared by the new read.
-    if(attempt&&attempt.phase!=="ready"&&(typeof group.status?.archived!=="boolean"||
-       attempt.required&&typeof group.status.restore_required!=="boolean"))
+    if(attempt&&(typeof group.status?.archived!=="boolean"||
+       attempt.required&&group.status.restore_required!==group.status.archived))
       throw Error("Couldn’t confirm the channel status.");
     return list;
   };
@@ -3015,7 +3016,8 @@ async function readChat(user,signal){
       const latest=list.group;
       list=await read(cursor);
       if(!sameAudience(latest,list.group)||latest.status.archived!==list.group.status.archived||
-         latest.status.restore_required!==list.group.status.restore_required)
+         latest.status.restore_required!==list.group.status.restore_required||
+         latest.status.archived&&latest.status.checkpoint!==list.group.status.checkpoint)
         throw Error("The channel changed. Check again.");
     }
     if(appLoad&&!apps)await readyCards(list);

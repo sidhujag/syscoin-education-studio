@@ -264,6 +264,13 @@ class ScopedOverlap(TestCase):
     def test_public_history_overlaps_reads_and_tasks_but_not_publication(self):
         a,b,c,d=self.fleet.actors
         query="Release evidence copier"
+        from types import SimpleNamespace
+        from studio import cloud_assembly
+        base=int(cloud_assembly.time.time())
+        clock=[base+2]
+        self.enterContext(patch.object(cloud_assembly,"time",SimpleNamespace(time=lambda:clock[0])))
+        future=b.client.post(a.member,query+" future report.",operation=b.next())["result"]["event"]
+        clock[0]=base
         grant=c.client.work.sync()["grant"]
         current=c.client.work.task_history(d.target,grant=grant)["task"]
         step=next(step for step in ("update","volunteer") if "" in current["offers"].get(step,()))
@@ -276,6 +283,8 @@ class ScopedOverlap(TestCase):
         def hold(db,now,actor,*args,**kwargs):
             result=page(db,now,actor,*args,**kwargs)
             if actor==a.member:
+                if not release.is_set():
+                    self.assertEqual(now,base)
                 started.set()
                 self.assertTrue(release.wait(30))
             return result
@@ -296,8 +305,12 @@ class ScopedOverlap(TestCase):
                 self.assertTrue(started.wait(5))
                 other=pool.submit(b.client.history,query).result(timeout=5)
                 assert_library(other)
+                clock[0]=base+1
                 post=pool.submit(b.client.post,a.member,query+" is ready.",operation=b.next()).result(timeout=5)
                 event=post["result"]["event"]
+                with self.fleet.workspace.org_database() as db:
+                    created=dict(db.execute("SELECT id,created_at FROM org_events WHERE id=ANY(%s)",([event,future],)))
+                self.assertEqual(created,{event:base+1,future:base+2})
                 task=pool.submit(c.client.work.task,d.target,step,grant=grant,operation=c.next(),stamp=stamp,body="Current unrelated task update.")
                 self.assertEqual(task.result(timeout=5)["target"],d.target)
                 self.assertFalse(pending.done())
@@ -309,6 +322,7 @@ class ScopedOverlap(TestCase):
                 release.set()
             history=pending.result(timeout=10)
             self.assertIn(event,{row["id"] for row in history["items"]})
+            self.assertNotIn(future,{row["id"] for row in history["items"]})
             old=assert_library(history)
             published=publish.result(timeout=10)["id"]
         self.assertNotIn(published,{row["id"] for row in old["contributions"]})
@@ -316,9 +330,14 @@ class ScopedOverlap(TestCase):
             receipts=dict(db.execute("SELECT resource,result_digest FROM org_peer_use WHERE actor=%s",(a.member,)))
         self.assertEqual(receipts["tools"],digest(old["tools"]))
         self.assertEqual(receipts["knowledge"],digest({key:old[key] for key in ("notes","contributions","guides","lessons") if key in ("notes","contributions") or old.get(key)}))
-        fresh=assert_library(a.client.history(query))
+        current_history=a.client.history(query)
+        self.assertNotIn(future,{row["id"] for row in current_history["items"]})
+        fresh=assert_library(current_history)
         self.assertIn(published,{row["id"] for row in fresh["contributions"]})
-        self.assertEqual(a.client.history(query)["library"],fresh)
+        clock[0]=base+2
+        later=a.client.history(query)
+        self.assertIn(future,{row["id"] for row in later["items"]})
+        self.assertEqual(later["library"],fresh)
         with self.fleet.workspace.org_database() as db:
             self.assertEqual(dict(db.execute("SELECT resource,count(*) FROM org_peer_use WHERE actor=%s GROUP BY resource",(a.member,))),{"knowledge":2,"tools":1})
 

@@ -829,7 +829,7 @@ def _deliver(db, now, actor, msg, body, *, mirror=False):
 
 
 def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=None, candidates=None,
-           service=None):
+           service=None, history_clock=None):
     """Recheck the seat and exact input in the same transaction as the reply."""
     if action == "appearance":
         from . import org_appearance, cloud_appearance
@@ -882,7 +882,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         from . import org_arrival_context
         if not ctl["enabled"] or busy or applicant["sponsor"]:
             raise store.Conflict("Check this independent placement and shared work.")
-        return org_arrival_context.history(db, now, actor, data, intent=intent, vector=vector)
+        return org_arrival_context.history(db, now, actor, data, intent=intent, vector=vector, clock=history_clock)
     _inbox_fence(db, actor, action, data)
     if action == "poll":
         if set(data) == {"delivered", "checksum"}:

@@ -239,8 +239,9 @@ def exchange(service,request):
         if not row or row["state"]!="active":
             raise ValueError()
         media = org_arrival_media.Previews(service.swarm.db_path, request.get("data"))
-        return cloud_email_invites.exchange(service,db,int(time.time()),row["batch"],request,
-                                            handler=partial(org_arrival_mail.handle,media=media,service=service),
+        clock=lambda:int(time.time())
+        return cloud_email_invites.exchange(service,db,clock(),row["batch"],request,
+                                            handler=partial(org_arrival_mail.handle,media=media,service=service,history_clock=clock),
                                             vector=vector)
 
 

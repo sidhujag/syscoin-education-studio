@@ -74,7 +74,22 @@ class Host(TestCase):
                     result=org_peer_hosts._queue_targets(db,provider,host["host"])
                 self.assertEqual(result,expected)
                 return work.blocks
+            settings=lambda:tuple(db.execute("SELECT current_setting('enable_seqscan'),current_setting('enable_bitmapscan')").fetchone())
+            before_settings=settings()
             baseline=targets(["coordinator"])
+            self.assertEqual(settings(),before_settings)
+            # A genuine SQL error inside the bounded read must not leave
+            # planner preferences or the enclosing transaction altered.
+            from psycopg.errors import DivisionByZero
+            execute=type(db).execute
+            def failed(current,query,params=None):
+                if current is db and isinstance(query,str) and query.startswith("WITH candidates AS MATERIALIZED"):
+                    self.assertEqual(tuple(execute(current,"SELECT current_setting('enable_seqscan'),current_setting('enable_bitmapscan')").fetchone()),("off","off"))
+                    return execute(current,"SELECT 1/0")
+                return execute(current,query,params)
+            with patch.object(type(db),"execute",failed), self.assertRaises(DivisionByZero):
+                org_peer_hosts._queue_targets(db,provider,host["host"])
+            self.assertEqual(settings(),before_settings)
             # Retained same-key arrivals and unrelated keys cannot inflate a
             # small current audience. Keep the actual signed job intact.
             db.execute("""INSERT INTO org_arrivals(batch,member,state,public_key,reference,invite_hash,expires)

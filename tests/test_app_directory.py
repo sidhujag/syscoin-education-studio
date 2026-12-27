@@ -6,6 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival, app_native, cloud_apps, org_apps, org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_studio_apps as setup
 from tests.app_pg_observe import indexes, advance_identity
 from tests.native_signed_checks import unvalidated_fks
@@ -19,9 +20,7 @@ _DENIED = (ValueError, PermissionError)
 
 class SharedApps(TestCase):
     def setUp(self):
-        room = self.t = setup.Apps()
-        self.addCleanup(room.doCleanups)
-        room.setUp()
+        room = self.t = setup_fixture(self,setup.Apps())
         self.p, self.service = room.p, room.service
         self.fresh = True
         self.service.identity = SimpleNamespace(validate=self.validate)

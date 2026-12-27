@@ -7,15 +7,14 @@ from studio import org_agent_history, org_chat, org_knowledge, org_meet_chat, or
 from studio import org_review_links, org_store as store
 from studio.agent import Agent
 from studio.agent_store import digest
+from tests.borrowed_fixture import setup_fixture
 from tests import test_arrival_context as context, test_arrival_semantic as semantic
 from tests.native_signed_checks import measured
 
 
 class Recall(TestCase):
     def setUp(self):
-        self.f = context.Context()
-        self.addCleanup(self.f.doCleanups)
-        self.f.setUp()
+        self.f = setup_fixture(self,context.Context())
         self.p, self.bob = self.f.p, self.f.bob
 
     def ask(self, text="Which build still needs help?"):
@@ -402,9 +401,7 @@ class Recall(TestCase):
 
 class Combined(TestCase):
     def test_room_loss_between_vector_preflight_and_commit_prevents_delivery(self):
-        s = semantic.Semantic()
-        self.addCleanup(s.doCleanups)
-        s.setUp()
+        s = setup_fixture(self,semantic.Semantic())
         f = s.f
         room = f.owner("create_group", title="Orchid", members=[f.b, f.d])["group_id"]
         post = f.owner("group_message", group_id=room, revision=1, body="Tests passed.")["event_id"]
@@ -421,9 +418,7 @@ class Combined(TestCase):
         self.assertEqual(f.request(s.bob, source["event"]), source)
 
     def test_unchanged_search_and_exact_recall_revalidate_independently(self):
-        s = semantic.Semantic()
-        self.addCleanup(s.doCleanups)
-        s.setUp()
+        s = setup_fixture(self,semantic.Semantic())
         f = s.f
         _, event = f.pair()
         source = f.ask(s.bob)

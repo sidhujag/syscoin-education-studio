@@ -5,14 +5,13 @@ from unittest import TestCase, main
 from unittest.mock import patch
 
 from studio import app_native, cloud, cloud_view, org_apps, org_store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_studio_apps as apps
 
 
 class OwnerHistory(TestCase):
     def setUp(self):
-        fixture = self.fixture = apps.Apps()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
+        fixture = self.fixture = setup_fixture(self,apps.Apps())
         self.enterContext(patch.object(cloud, "time", SimpleNamespace(time=lambda: fixture.p.now)))
         self.service = cloud.Service.__new__(cloud.Service)
         self.service.__dict__.update(vars(fixture.service))

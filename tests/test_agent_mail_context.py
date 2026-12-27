@@ -11,6 +11,7 @@ from studio import agent_arrival, agent_arrival_mail as mail, agent_cloud, agent
 from studio import agent_models, agent_worker, cloud_usage, org_store
 from studio.agent import Agent
 from studio.agent_peers import Client
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_worker_mail as workspace
 from tests.test_peer_records import need
 from tests.native_pg_fixture import reopen_workspace
@@ -22,9 +23,7 @@ def decision(action, text=""):
 
 class Context(TestCase):
     def setUp(self):
-        f = self.f = workspace.IndependentMail()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = self.f = setup_fixture(self,workspace.IndependentMail())
         f.place()
         f.private_model()
         self.p = f.p
@@ -34,6 +33,7 @@ class Context(TestCase):
     def wake(self, *, send=None, cold=False, tools=True):
         f = self.f
         if cold:
+            self.f.activity.drain()
             self.p.now += 5
             previous=self.p.path
             self.p.path=self.p.service.swarm.db_path=reopen_workspace(self,previous)

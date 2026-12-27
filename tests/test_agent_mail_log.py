@@ -6,6 +6,7 @@ from unittest.mock import patch
 from studio import agent_arrival_mail as mail, agent_cloud, agent_inference, agent_mail_log
 from studio import agent_messages, agent_models, agent_store, cloud_usage, org_chat
 from studio.agent import Agent
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_worker_mail
 
 
@@ -15,9 +16,7 @@ ANSWER = "The Violet build passed."
 
 class PlainMail(TestCase):
     def setUp(self):
-        t = self.t = test_agent_worker_mail.IndependentMail()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
+        t = self.t = setup_fixture(self,test_agent_worker_mail.IndependentMail())
         t.place()
         self.p, self.a = t.p, t.a
         self.model = self.enterContext(patch.object(agent_models, "complete",

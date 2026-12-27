@@ -5,15 +5,14 @@ from unittest.mock import patch
 from studio import agent_arrival, agent_arrival_mail as mail, agent_models
 from studio.agent_store import digest
 from studio import org_people_view, org_replies, org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_org_people_chat as chat
 from tests.native_pg_fixture import reopen_workspace
 
 
 class Replies(TestCase):
     def setUp(self):
-        self.h = h = chat.HumanChat()
-        self.addCleanup(h.doCleanups)
-        h.setUp()
+        self.h = h = setup_fixture(self,chat.HumanChat())
         h.t.private_model()
         former = h.add(h.room, 2, "Ren White", "ren@example.org")
         self.root = h.post("Retained package details.", actor=former, revision=3)["event_id"]
@@ -139,6 +138,7 @@ class Replies(TestCase):
         query = dict(delivered=event,checksum=digest(dict(event=event,source=offer["source"],body=body)))
         def receipt():
             return agent_arrival.call(h.t.a,"poll",query,h.p.exchange)["result"]["event"]
+        h.t.activity.drain()
         h.p.path = h.p.service.swarm.db_path = reopen_workspace(self,h.p.path)
         if hasattr(h.p.service,"pool"):
             h.p.service.pool = h.p.path.pool

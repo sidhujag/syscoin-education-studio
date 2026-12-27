@@ -4,6 +4,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import app_discovery, app_native, app_semantics, org_apps
+from tests.borrowed_fixture import setup_fixture
 from tests import test_studio_apps
 
 
@@ -20,9 +21,7 @@ def app(ident, name, tools):
 
 class CanonicalSearch:
     def setUp(self):
-        f = self.f = test_studio_apps.Apps()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = self.f = setup_fixture(self,test_studio_apps.Apps())
         if self.postgres:
             from tests.native_pg_fixture import reopen_workspace
             previous=f.p.path

@@ -2,7 +2,11 @@
 import asyncio
 
 
-def setup_fixture(owner, fixture):
+def fixture_owner(testcase):
+    return getattr(testcase, "_fixture_owner", testcase)
+
+
+def setup_fixture(owner, fixture, *args, **kwargs):
     """Fresh synchronous fixture: register setup cleanups on the running owner.
 
     For fixtures that only use setUp/addCleanup/enterContext, this preserves
@@ -10,8 +14,9 @@ def setup_fixture(owner, fixture):
     cleanup exception to the owner's unittest result. Do not use for a child
     requiring its own test runner, tearDown, or constructor-time cleanups.
     """
+    fixture._fixture_owner = fixture_owner(owner)
     fixture.addCleanup = owner.addCleanup
-    fixture.setUp()
+    fixture.setUp(*args, **kwargs)
     return fixture
 
 

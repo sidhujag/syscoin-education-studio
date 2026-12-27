@@ -1,4 +1,5 @@
 """A real independent worker and signed Studio. Files and provider replies are synthetic."""
+from tests.borrowed_fixture import setup_fixture
 from tests.native_pg_fixture import reopen_workspace
 from base64 import b64encode
 from hashlib import sha256
@@ -33,9 +34,7 @@ class Worker(TestCase):
         self.enterContext(patch.dict(os.environ, {"DM_TEST_PROVIDER":_SECRET}))
         self.http = self.enterContext(patch.object(client_provider,"HTTPSConnection")).return_value
         self.http.getresponse.side_effect = lambda: response()
-        f = self.f = setup.IndependentMail()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = self.f = setup_fixture(self,setup.IndependentMail())
         f.place()
         self.files = self.enterContext(uploads.Files(lambda:f.p.path))
         self.grant()
@@ -50,6 +49,7 @@ class Worker(TestCase):
 
     def wake(self, *, send=None, tools=True, resources=False):
         f = self.f
+        f.activity.drain()
         f.p.now += 1
         f.p.path = f.p.service.swarm.db_path = reopen_workspace(self,f.p.path)
         if hasattr(f.p.service,"pool"):

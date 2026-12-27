@@ -13,9 +13,7 @@ from tests import test_peer_compute as cpu, test_peer_placement as setup
 
 class Scheduling(TestCase):
     def setUp(self):
-        c = self.c = context.Context()
-        self.addCleanup(c.doCleanups)
-        c.setUp()
+        c = self.c = setup_fixture(self,context.Context())
         self.f, self.model = c.f, c.model
         with c.actor.store(write=True) as db:
             agent_inference.grant(db,c.actor.actor,route="llama:test",private=True,calls=8)
@@ -306,9 +304,7 @@ class Scheduling(TestCase):
 class LiveReceipts(TestCase):
     def setUp(self):
         from studio import agent_live
-        f = self.f = worker.IndependentMail()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = self.f = setup_fixture(self,worker.IndependentMail())
         origin = "https://studio.example.invalid"
         f.place(origin=origin)
 

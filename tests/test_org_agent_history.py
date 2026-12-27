@@ -5,15 +5,14 @@ from unittest.mock import patch
 from studio import agent_arrival, agent_history, agent_messages, agent_arrival_mail as mail, org_agent_history as history, org_arrival_context
 from studio import org_chat, org_knowledge, org_personal, org_review_links, org_store as store
 from studio.agent_store import encode
+from tests.borrowed_fixture import setup_fixture
 from tests import test_arrival_context as context
 from tests.native_signed_checks import reopen
 
 
 class History(TestCase):
     def setUp(self):
-        f = self.f = context.Context()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = self.f = setup_fixture(self,context.Context())
         self.p = f.p
         self.bob, self.dan = f.b, f.d
         self.ada = f.ada.sync()["actor"]
@@ -334,9 +333,7 @@ class History(TestCase):
 
 class SignedOnly(TestCase):
     def test_unplaced_and_wrong_member_cannot_inherit_history(self):
-        f=context.Context()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f=setup_fixture(self,context.Context())
         message=f.owner("message",member_id=f.b,body="The Canary build is ready.")["event_id"]
         applicant=f.p.submit("Unplaced applicant")
         self.assertRaises(ValueError,agent_arrival.call,applicant,"history",

@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 from studio import agent_activity, agent_arrival as wire, agent_cloud, agent_models
 from studio import cloud_presence, cloud_view, org_presence, org_updates, sdk
+from tests.activity_fixture import track_activity_reporters
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_placement as fixture
 from tests.native_signed_checks import measured, relations
 
@@ -227,11 +229,10 @@ class Activity(TestCase):
 
 class Reference(TestCase):
     def setUp(self):
-        p = self.team = fixture.Placement()
-        self.addCleanup(p.doCleanups)
-        p.setUp()
+        p = self.team = setup_fixture(self,fixture.Placement())
         self.fleet = agent_cloud.Fleet(None,None)
         self.fleet.slot = lambda _:p.agent.path
+        track_activity_reporters(self,owns=lambda agent:agent.path==p.agent.path)
 
     def test_real_model_dispatch_then_idle_no_model_on_idle(self):
         p=self.team

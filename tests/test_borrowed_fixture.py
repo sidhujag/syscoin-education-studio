@@ -53,14 +53,14 @@ class BorrowedFixture(TestCase):
         trace = []
 
         class Inner(TestCase):
-            def setUp(self):
-                self.addCleanup(trace.append, "inner")
+            def setUp(self, *, name):
+                self.addCleanup(trace.append, name)
                 raise RuntimeError("injected setup")
 
         class Middle(TestCase):
             def setUp(self):
                 self.addCleanup(trace.append, "middle")
-                setup_fixture(self, Inner())
+                setup_fixture(self, Inner(), name="inner")
 
         class Outer(TestCase):
             def setUp(self):

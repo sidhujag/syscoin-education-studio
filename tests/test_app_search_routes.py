@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from studio import agent_apps, agent_history, agent_store, app_native, app_search, cloud
 from studio import org_apps, org_arrival_context, org_knowledge, org_peer_resources, org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_studio_apps
 from tests.native_pg_fixture import reopen_workspace
 
@@ -25,9 +26,7 @@ APP = app_native.App("studio.flight", "Flights", "Flight timetable", _offer)
 
 class Routes(TestCase):
     def setUp(self):
-        f = self.f = test_studio_apps.Apps()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = self.f = setup_fixture(self,test_studio_apps.Apps())
         self.p, self.service = f.p, f.service
         self.service.config.origin = "https://studio.example.invalid"
         self.service.config.alias = ""

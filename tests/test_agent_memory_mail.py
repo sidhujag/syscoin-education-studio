@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from studio import agent_arrival, agent_arrival_mail as inbox, agent_inference, agent_memory
 from studio import org_store
+from tests.borrowed_fixture import setup_fixture
 from tests import strict_schema
 from tests import test_agent_mail_context as mail
 
@@ -16,9 +17,7 @@ def offer(reply="I'll check that.", *, topic="compiler", lesson="", used=(), act
 
 class OwnerMemory(TestCase):
     def setUp(self):
-        c = self.c = mail.Context()
-        self.addCleanup(c.doCleanups)
-        c.setUp()
+        c = self.c = setup_fixture(self,mail.Context())
         self.p, self.f, self.model = c.p, c.f, c.model
         agent_arrival.call(c.actor,"status",{},self.p.exchange)
         self.secret = "Remember a private Cedar shorthand."

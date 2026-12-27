@@ -1,5 +1,6 @@
 """One signed lookup opens only the current record named in a Studio citation."""
 import json
+from tests.borrowed_fixture import setup_fixture
 from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -191,9 +192,7 @@ class Citations(TestCase):
 
 class Worker(TestCase):
     def test_private_worker_reads_the_cited_method_after_restart(self):
-        c = mail.Context()
-        self.addCleanup(c.doCleanups)
-        c.setUp()
+        c = setup_fixture(self,mail.Context())
         key = c.task()
         client = mail.Client(c.p.agent, c.p.exchange)
         ref = client.publish(recipe(key), grant=client.sync()["grant"], operation="instructions")["id"]

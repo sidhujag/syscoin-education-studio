@@ -5,6 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import app_mcp, app_native, cloud_people, org_apps, org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_studio_apps as setup
 
 
@@ -16,9 +17,7 @@ _DENIED = (ValueError, PermissionError)
 
 class Views(TestCase):
     def setUp(self):
-        self.t = t = setup.Apps()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
+        self.t = t = setup_fixture(self,setup.Apps())
         t.entry["server"]["views"] = {_TOOL: dict(_PIN)}
         t.install()
         t.discovery.return_value = [dict(setup.TOOL, interactive=True)]

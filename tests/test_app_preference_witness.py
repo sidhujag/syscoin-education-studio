@@ -2,15 +2,14 @@
 from unittest import TestCase
 from unittest.mock import patch
 from studio import org_apps
+from tests.borrowed_fixture import setup_fixture
 from tests import test_studio_apps as fixture
 
 
 class Native(TestCase):
 
     def setUp(self):
-        f = fixture.Apps()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = setup_fixture(self,fixture.Apps())
         self.p, self.client, self.entry, self.key, self.room = f.p, f.client, f.entry, f.key, f.room
         self.api, self.install = f.api, f.install
         self.transport, self.discovery = f.transport, f.discovery

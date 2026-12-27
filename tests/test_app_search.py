@@ -9,6 +9,7 @@ from studio import agent_apps, agent_arrival, agent_chat, agent_history, agent_s
 from studio import org_arrivals, org_arrival_context
 from studio import org_knowledge, org_multilingual, org_semantic
 from studio import org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_org_agent_library, test_org_people_chat
 from tests import test_peer_records as peers
 from tests.test_peer_records import evidence, need, recipe
@@ -968,9 +969,7 @@ class PublishedExpertise(TestCase):
 
 class Guest(TestCase):
     def test_member_role_visible_library_excluded_membership_checked_again(self):
-        room = test_org_people_chat.HumanChat()
-        self.addCleanup(room.doCleanups)
-        room.setUp()
+        room = setup_fixture(self,test_org_people_chat.HumanChat())
         with room.p.db() as db:
             ctx = Context(db, room.p.now, room.actor)
             plan = app_search.prepare(ctx, dict(action="discover", query="coordinator"), [EXTERNAL])

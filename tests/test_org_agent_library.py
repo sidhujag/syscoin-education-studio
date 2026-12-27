@@ -8,6 +8,7 @@ from studio import agent_arrival, agent_history, agent_wasm, org_agent_library a
 from studio import org_peer_resources as resources, org_peers, org_semantic, org_shared_work
 from studio import org_store as store
 from studio.agent_store import digest, encode
+from tests.borrowed_fixture import setup_fixture
 from tests import peer_reviews
 from tests import test_arrival_context as context, test_peer_records as peers
 from tests.test_agent_tools import copy_tool
@@ -63,9 +64,7 @@ class PublicScore(TestCase):
 class Library(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, STUDIO_PGVECTOR='1'))
-        f = self.f = context.Context()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = self.f = setup_fixture(self,context.Context())
         self.p, self.t, self.actor = f.p, f.t, f.b
         self.p.service.swarm.org_index = org_semantic.Index(Vectors())
         self.ada = f.ada.sync()["actor"]
@@ -805,9 +804,7 @@ class Library(TestCase):
 
 class Access(TestCase):
     def test_unplaced_and_closed_shared_work_never_create_a_reference_receipt(self):
-        f=context.Context()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f=setup_fixture(self,context.Context())
         agent=f.p.submit("Unplaced applicant")
         with f.p.db() as db:
             store.remember(db,f.p.now,"owner","shared",store.member(db,f.b),"note",
@@ -1229,9 +1226,7 @@ class GenericGuides(TestCase):
     def _check(self):
         from studio import org_guides
         from tests.independent_fixtures import CARD
-        fixture=context.Context()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
+        fixture=setup_fixture(self,context.Context())
         db_source=fixture.p
         # Avoid nesting a signed write under the owner's publishing transaction.
         author=fixture.ada.sync()["actor"]

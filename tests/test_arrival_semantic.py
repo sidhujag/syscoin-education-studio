@@ -6,6 +6,7 @@ from unittest.mock import Mock, call, patch
 
 from studio import agent_arrival as wire, agent_arrival_mail as mail, agent_history as history
 from studio import cloud_voice, org_knowledge, org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_arrival_context as context
 from tests.test_org_agent_library import packed,publish
 
@@ -17,9 +18,7 @@ VECTOR = ("fixture", packed(1,0))
 class Semantic(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
-        f = self.f = context.Context()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = self.f = setup_fixture(self,context.Context())
         self.p = f.p
         self.bob = f.bob
         self.index = self.p.service.swarm.org_index = Mock()

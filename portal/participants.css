@@ -238,7 +238,10 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 }
 /* Use the bounded fallback above if the browser cannot round to a line. */
 @supports (height:round(nearest,1px,1lh)){
-  #participant-home .ph-prompt{max-height:round(nearest,max(56px,26dvh - 56px),1lh)}
+  /* Leave room for tall fallback fonts and align text to whole scroll offsets. */
+  #participant-home .ph-prompt{
+    line-height:round(up,1.35em,1px);min-height:1lh;max-height:round(nearest,max(56px,26dvh - 56px),1lh);
+  }
 }
 #participant-home .ph-options{display:flex;flex:none;gap:4px;align-items:center}
 #participant-home .ph-options button{min-height:44px;scroll-margin-block:1px;padding:0 8px;line-height:1.15;text-decoration:none}

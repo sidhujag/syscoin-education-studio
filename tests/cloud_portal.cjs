@@ -9065,6 +9065,99 @@ async function tapBesideChannelAction(p,button,side){
   await clicks.dispose();
 }
 
+test("Profile actions · moving focus cancels a held press and leaves a fresh click available",async t=>{
+  const {p,enter,posts,state:{group}}=await channelFixture(t,390);
+  group.status={archived:false,checkpoint:"shown"};
+  await enter();await p.fill("#draft","Keep this note");
+  if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
+  const action=p.getByRole("button",{name:"Archive channel",exact:true}),questions=[];
+  p.on("dialog",d=>{questions.push(d.message());return d.dismiss();});
+  const box=await action.boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;
+  await p.mouse.move(x,y);await p.mouse.down();
+  // The keyboard-accessible scrolling parent is a deliberate destination.
+  await p.focus("#person-more");await p.mouse.up();
+  assert.deepEqual(questions,[]);assert.ok(await p.isVisible("#person-more:focus"));
+  await p.focus("#profile-toggle");await p.mouse.click(x,y);
+  assert.equal(questions.length,1);assert.match(questions[0],/^Archive #Launch/);
+  assert.equal(await p.inputValue("#draft"),"Keep this note");assert.deepEqual(posts,[]);
+});
+
+test("Profile actions · focus reveals the first line of a tall action",async t=>{
+  const {p,enter,posts,state:{group}}=await channelFixture(t,320);
+  group.status={archived:false,checkpoint:"shown"};
+  await enter();await p.fill("#draft","Keep this note");
+  await p.locator("#detail,#detail *").evaluateAll(nodes=>{
+    const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    nodes.forEach((el,i)=>el.style.fontSize=3*sizes[i]+"px");
+  });
+  await p.setViewportSize({width:320,height:118});
+  await p.locator("#profile-toggle").press("Enter");
+  const action=p.getByRole("button",{name:"Archive channel",exact:true});
+  await action.focus();await p.clock.runFor(100);
+  const line=await action.evaluate(async el=>{
+    const {clip}=(await import("/ui.js")).elementPlacement(el);
+    const range=new Range();range.selectNodeContents(el);
+    const r=range.getClientRects()[0];
+    return {x:r.x+r.width/2,y:r.y+r.height/2,visible:r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5};
+  });
+  assert.ok(line.visible);
+  const question=p.waitForEvent("dialog").then(async d=>{await d.dismiss();return d.message();});
+  await p.touchscreen.tap(line.x,line.y);assert.match(await question,/^Archive #Launch/);
+  assert.equal(await p.inputValue("#draft"),"Keep this note");assert.deepEqual(posts,[]);
+});
+
+test("Profile actions · a long decision fits above the keyboard without losing the draft",async t=>{
+  const {p,enter,posts,state:{group}}=await channelFixture(t,320);
+  group.status={archived:false,checkpoint:"shown",agreed:1,total:3,can_agree:true};
+  await enter();await p.fill("#draft","Follow up tomorrow");
+  if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
+  await enlargedChannelProfile(p,320,180,"monospace");
+  const vote=p.getByRole("button",{name:"Agree to conclude"});
+  await vote.focus();await p.clock.runFor(100);
+  assert.ok(await vote.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  await p.keyboard.press("Escape");await p.focus("#draft");await p.clock.runFor(100);
+  const draft=p.locator("#draft");
+  assert.equal(await draft.inputValue(),"Follow up tomorrow");
+  assert.ok(await draft.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  assert.deepEqual(posts,[]);
+});
+
+for(const dir of ["ltr","rtl"])for(const native of [true,false])
+test("Profile actions · enlarged labels keep their separate touch areas in "+dir+(native?" native":" imported"),async t=>{
+  const {p,enter,handlers,posts,config,state:{group}}=await channelFixture(t,320);
+  const status=(archived,checkpoint)=>({archived,checkpoint,...(native?{restore_required:archived}:{})});
+  group.members=[];group.status=status(false,"empty");
+  handlers.group=body=>{
+    const archived=body.action==="archive_group";
+    group.status=status(archived,body.request_id);
+    return {version:config.version,archived};
+  };
+  await enter();await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
+  await enlargedChannelProfile(p,320,180,"monospace");
+  let prior;
+  for(const name of ["Archive channel","Restore channel"]){
+    const action=p.getByRole("button",{name,exact:true});
+    // New actions replace the old button after the channel read.
+    await action.evaluate(el=>{el.style.fontSize="26px";el.style.fontFamily="monospace";});
+    await action.focus();await p.clock.runFor(100);
+    const area=await action.evaluate(async el=>{
+      const {full,rect:r,clip:c}=(await import("/ui.js")).elementPlacement(el);
+      const range=new Range();range.selectNodeContents(el);
+      const lines=[...range.getClientRects()].filter(t=>t.width&&t.height);
+      return {left:r.left,right:r.right,x:r.x+r.width/2,y:r.y+r.height/2,
+        visible:full&&lines.length>0&&lines.every(t=>t.top>=c.top-.5&&t.bottom<=c.bottom+.5&&t.left>=c.left-.5&&t.right<=c.right+.5)};
+    });
+    assert.ok(area.visible,JSON.stringify(area));
+    if(prior){
+      assert.ok(prior.right+24<=area.left||area.right+24<=prior.left);
+      await p.touchscreen.tap(prior.x,prior.y);assert.equal(posts.length,1);
+    }
+    prior=area;await p.touchscreen.tap(area.x,area.y);await action.waitFor({state:"hidden"});
+  }
+  assert.deepEqual(posts.map(r=>r.body.action),["archive_group","restore_group"]);
+});
+
 for(const [width,height] of [[390,760],[501,240]])test("Profile archive · a repeat tap cannot undo a change at "+width,async t=>{
   const {p,enter,handlers,posts,config,state:{group}}=await channelFixture(t,390);
   group.members=[];group.status={archived:false,checkpoint:"empty"};
@@ -20749,6 +20842,30 @@ for(const width of [320,1180])test("Chats rail · a new search starts a fresh lo
   newRead.resolve();await p.waitForSelector('#rail-channels [data-thread="group:25"]');
   assert.equal(await status.count(),0);
   assert.ok(await p.isVisible("#rail-search:focus"));
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chats rail · Down during search moves focus once unless the reader moves on at "+width,async t=>{
+  const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+  const original=handlers.conversations,field=p.locator("#rail-search");
+  const match=p.locator('#rail-channels [data-thread="group:25"]');
+  await start();await pauseAfterSetup(p);
+  for(const step of ["immediate","loading","caret","refine","leave"]){
+    const read=Promise.withResolvers();
+    t.after(()=>read.resolve());
+    handlers.conversations=async(...args)=>{await read.promise;return original(...args);};
+    await field.fill("Café");
+    if(step==="loading")await p.clock.fastForward(151);
+    await p.keyboard.press("ArrowDown");
+    await p.clock.fastForward(151);
+    await p.waitForSelector('#rail-channels[aria-busy="true"]');
+    if(step==="caret")await p.keyboard.press("ArrowLeft");
+    if(step==="refine"){await field.fill("Café & QA");await p.clock.fastForward(151);}
+    if(step==="leave"){await p.keyboard.press("Tab");await field.focus();}
+    read.resolve();await match.waitFor();
+    const expected=step==="immediate"||step==="loading"?match:field;
+    assert.ok(await expected.evaluate(el=>el===document.activeElement),step);
+  }
   assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
 
@@ -38813,6 +38930,17 @@ test("Short channel thread · enlarged Thread and Reply stay reachable from "+(t
       return text.getClientRects().length===1&&r.left>=box.left-1&&r.right<=box.right+1;
     }));
   }
+  if(!task){
+    await p.setViewportSize({width:280,height:180});
+    await p.locator("#rail-toggle").focus();await p.keyboard.press("Tab");
+    await p.waitForSelector("#profile-toggle:focus-visible");
+    await composerTarget(p,"#rail-toggle");
+    assert.ok(await p.locator("#thread-context").evaluate(el=>{
+      const r=el.getBoundingClientRect(),profile=el.parentElement.getBoundingClientRect(),s=getComputedStyle(el);
+      return r.left>=profile.left&&r.right<=profile.right&&r.width>0&&
+        (el.scrollWidth<=el.clientWidth||s.overflowX==="hidden"&&s.textOverflow==="ellipsis");
+    }),"Thread stays inside Profile when the full label no longer fits");
+  }
   await p.locator("#chat-tools").press("Enter");await p.keyboard.press("Tab");
   await p.waitForSelector("#chat-actions button:focus");await p.keyboard.press("Escape");
   await p.waitForSelector("#chat-tools:focus");
@@ -38851,6 +38979,35 @@ test("Short channel thread · independently enlarged labels leave both task exit
     await p.keyboard.press("Tab");await p.waitForSelector("#discussion-send:focus");
     for(const id of ["discussion-send","side-close","close","rail-toggle","chat-tools","profile-toggle"])
       await composerTarget(p,"#"+id);
+  }
+  assert.equal(await draft.inputValue(),"Keep this reply");assert.deepEqual(posts,[]);
+});
+
+for(const [width,scale,dir] of [[320,2,"ltr"],[280,3,"rtl"]])
+test("Short channel thread · keep the keyboard focus outline inside the header at "+width+"px",async t=>{
+  const {p,posts}=await linkedTaskThread(t,320,650,true);
+  const draft=p.locator("#discussion-draft");
+  await draft.fill("Keep this reply");
+  if(dir==="rtl")await p.emulateMedia({forcedColors:"active"});
+  await p.locator("#detail,#person,#thread-context,#close,#close b").evaluateAll((nodes,{scale,dir})=>{
+    document.documentElement.dir=dir;
+    const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    nodes.forEach((el,i)=>{el.style.fontSize=scale*sizes[i]+"px";el.style.fontFamily="monospace";});
+  },{scale,dir});
+  await p.setViewportSize({width,height:180});
+  await p.waitForSelector(".chat-head #side-close");
+  await p.locator("#profile-toggle").focus();
+  await p.keyboard.press("Shift+Tab");
+  for(const id of ["rail-toggle","profile-toggle","chat-tools","close","side-close"]){
+    const visible=await p.locator("#"+id).evaluate(el=>{
+      const s=getComputedStyle(el),r=el.getBoundingClientRect();
+      const edge=Math.max(0,parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset));
+      return el.matches(":focus-visible")&&s.outlineStyle==="solid"&&parseFloat(s.outlineWidth)>=2&&
+        Math.min(r.left,r.top,innerWidth-r.right,innerHeight-r.bottom)>=edge-.5;
+    });
+    assert.ok(visible,id+" focus outline");
+    await composerTarget(p,"#"+id);
+    await p.keyboard.press("Tab");
   }
   assert.equal(await draft.inputValue(),"Keep this reply");assert.deepEqual(posts,[]);
 });
@@ -38935,11 +39092,38 @@ test("Chats · touch suggestion and quote cancellation leave the draft editable"
   assert.equal(await p.inputValue("#draft"),"What changed?");assert.deepEqual(posts,[]);
 });
 
+test("Chats · a new channel's automatic Profile starts in view after editing another draft",async t=>{
+  const {p,user,start,rail,channel,handlers,posts}=await chatDesk(t,320);
+  user.channel_previews=true;
+  const empty={id:25,title:"Launch updates",members:[],revision:2},read=handlers.conversation;
+  handlers.conversations=()=>({channels:[read("group:7").group,empty],recent:[],before:null});
+  handlers.conversation=thread=>thread==="group:25"?{thread,group:empty,items:[]}:read(thread);
+  await start();await p.locator(channel).press("Enter");await p.fill("#draft","Keep this draft");
+  await p.locator("#detail,#detail *").evaluateAll(nodes=>{
+    const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    nodes.forEach((el,i)=>el.style.fontSize=3*sizes[i]+"px");
+  });
+  await p.setViewportSize({width:320,height:118});
+  await rail();await p.locator("#rail-channels [data-thread='group:25']").press("Enter");
+  await p.waitForSelector("#receipt:has-text('No active members')");await p.clock.runFor(100);
+  await composerTarget(p,"#side-close");
+  // The header truncates this title. A whole line must fit beside Close.
+  assert.ok(await p.locator("#profile-channel").evaluate(async el=>{
+    const {clip}=(await import("/ui.js")).elementPlacement(el);
+    const range=new Range();range.selectNodeContents(el);
+    const line=range.getClientRects()[0];
+    return line?.height>0&&line.top>=clip.top-.5&&line.bottom<=clip.bottom+.5;
+  }));
+  await rail();await p.locator(channel).press("Enter");
+  await p.waitForFunction(()=>document.getElementById("draft").value==="Keep this draft");
+  assert.deepEqual(posts,[]);
+});
+
 test("Owner composer · checking delivery above a short keyboard with Profile open",async t=>{
   const {p,handlers,posts,close}=await linkedTaskThread(t,320,650);
   const group=handlers.conversation("group:4",0,null,new URLSearchParams()).group;
   await close.press("Enter");await p.waitForSelector("#side-discussion",{state:"hidden"});
-  handlers["group-message"]=()=>"drop";
+  const save=handlers["group-message"];handlers["group-message"]=()=>"drop";
   const draft=p.locator("#draft"),action=p.locator("#audience");
   await draft.fill("Original note");await draft.press("Enter");await p.waitForSelector("#receipt:has-text('No confirmation')");
   await draft.fill("Revised note");
@@ -38958,12 +39142,29 @@ test("Owner composer · checking delivery above a short keyboard with Profile op
   assert.ok(await p.isDisabled("#post"));assert.ok(await p.isVisible("#chat-side"));
   handlers["group-message"]=()=>({status:409,error:"Membership changed"});
   await p.keyboard.press("Enter");await p.waitForSelector("#audience:focus:has-text('Review members')");
-  await p.clock.runFor(100);await composerTarget(p,"#audience");
-  assert.deepEqual(posts,[posts[0],posts[0]]);
+  await p.clock.runFor(100);assert.deepEqual(posts,[posts[0],posts[0]]);
+  // A tap can move focus to the dialog before its click. Keep the
+  // action under the finger and leave it in view on dismissal.
+  const review=await composerTarget(p,"#audience");
+  const question=p.waitForEvent("dialog").then(async d=>{await d.dismiss();return d.message();});
+  await p.touchscreen.tap(review.x,review.y);assert.match(await question,/^Use this audience/);
+  assert.ok(await p.isDisabled("#post"));assert.equal(posts.length,2);
+  await composerTarget(p,"#audience");
   p.once("dialog",d=>d.accept());await action.press("Enter");await p.waitForSelector("#draft:focus");
   await p.clock.runFor(100);await composerTarget(p,"#draft");await composerTarget(p,"#post");
   assert.equal(await draft.inputValue(),"Revised note");assert.equal(posts.length,2);
   await close.focus();await composerTarget(p,"#side-close");
+  // Explicitly opening Profile from the draft must still reveal Close.
+  await close.press("Enter");await p.waitForSelector("#chat-side",{state:"hidden"});
+  await draft.focus();await p.locator("#profile-toggle").tap();await p.clock.runFor(100);
+  await composerTarget(p,"#side-close");
+  handlers["group-message"]=save;
+  await p.focus("#post");await p.clock.runFor(100);
+  const send=await composerTarget(p,"#post");await p.touchscreen.tap(send.x,send.y);
+  await p.waitForFunction(()=>!document.getElementById("draft").value);
+  assert.equal(posts.length,3);
+  assert.deepEqual([posts[2].body.body,posts[2].body.revision],["Revised note",3]);
+  assert.notEqual(posts[2].body.request_id,posts[0].body.request_id);
 });
 
 for(const zoom of [false,true])
@@ -40101,6 +40302,29 @@ test("Chats profile · opening emoji keeps the first row and Send visible at "+w
   assert.ok(await p.isVisible("#side-close"));assert.deepEqual(posts,[]);
 });
 
+test("Chats profile · a visual viewport resize alone restores the focused photo draft",async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,390,650,false,true);
+  const draft=p.locator("#draft");
+  await enlarge();await p.setViewportSize({width:390,height:180});
+  await draft.focus();await draft.evaluate(el=>el.setSelectionRange(2,6,"backward"));
+  await p.clock.runFor(150);await composerTarget(p,"#draft");await composerTarget(p,"#post");
+  // During rapid rotation WebKit can clamp the scroll, then return to
+  // the same layout without dispatching another window resize.
+  const clipped=await draft.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js");
+    const pane=document.getElementById("chat");
+    pane.scrollTop=0;
+    const hidden=!elementPlacement(el).full;
+    visualViewport.dispatchEvent(new Event("resize"));
+    return hidden;
+  });
+  assert.ok(clipped);
+  await p.clock.runFor(100);await composerTarget(p,"#draft");await composerTarget(p,"#post");
+  assert.deepEqual(await draft.evaluate(el=>[el===document.activeElement,el.value,el.selectionStart,
+    el.selectionEnd,el.selectionDirection]),[true,"Keep this draft ",2,6,"backward"]);
+  assert.deepEqual(posts,[]);
+});
+
 for(const height of [180,361])test("Chats profile · returning from Emoji after a keyboard resize with a photo at "+height,async t=>{
   const {p,posts,enlarge}=await emojiProfile(t,320,240,false,true);await enlarge();
   const draft=p.locator("#draft"),launch=p.locator("#emoji"),choices=p.locator("#emoji-tray button"),post=p.locator("#post");
@@ -40154,7 +40378,12 @@ test("Chats profile · resizing an open emoji tray keeps the last choice and Sen
   assert.deepEqual(posts,[]);
 });
 
-for(const [height,leave,scroll] of [[220,true,true],[240,true,true],[240,false,true],[220,false,false]])
+// The whole composer fits at 220 and 240. Exercise the same destinations
+// from a shorter viewport so a real wheel gesture reaches both edges.
+for(const [height,leave,scroll,smaller] of [
+  [220,true,false,180],[240,true,false,200],[240,false,false,200],[220,false,false,180],
+  [210,true,true,180],[208,true,true,200],[208,false,true,200],[210,false,true,180]
+])
 test("Chats profile · resizing an open emoji tray respects "+(leave?"Profile":"Emoji")+" with "+(scroll?"wheel":"no movement")+" at "+height,async t=>{
   const {p,posts,enlarge}=await emojiProfile(t,320,height,false,true);await enlarge();
   const draft=p.locator("#draft"),chat=p.locator("#chat");
@@ -40163,6 +40392,7 @@ test("Chats profile · resizing an open emoji tray respects "+(leave?"Profile":"
   if(leave)for(let i=0;i<20&&!await p.isVisible("#profile-toggle:focus");i++)await p.keyboard.press("Shift+Tab");
   const focus=leave?"#profile-toggle":"#emoji";
   assert.ok(await p.isVisible(focus+":focus"));
+  assert.equal(await chat.evaluate(el=>el.scrollHeight>el.clientHeight),scroll);
   if(scroll){
     const r=await chat.boundingBox();await p.mouse.move(r.x+3,r.y+r.height/2);
     const start=await chat.evaluate(el=>el.scrollTop);
@@ -40174,15 +40404,16 @@ test("Chats profile · resizing an open emoji tray respects "+(leave?"Profile":"
       },amount>0);
     }
   }
-  await p.setViewportSize({width:320,height:height-40});
+  await p.setViewportSize({width:320,height:smaller});
   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-  if(scroll)assert.equal(await chat.evaluate(el=>el.scrollTop),0);
-  for(const selector of [scroll?"#messages":"#post","#emoji-tray",...(leave?[focus]:[])])
+  const reading=leave||scroll;
+  if(reading)assert.equal(await chat.evaluate(el=>el.scrollTop),0);
+  for(const selector of [reading?"#messages":"#post","#emoji-tray",...(leave?[focus]:[])])
     assert.ok(await p.locator(selector).evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full),selector);
   assert.ok(await p.isVisible(focus+":focus"));
   assert.deepEqual(await draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),["Keep this draft ",2,6,"backward"]);
   await p.keyboard.press("Escape");
-  if(scroll)assert.equal(await chat.evaluate(el=>el.scrollTop),0);
+  if(reading)assert.equal(await chat.evaluate(el=>el.scrollTop),0);
   assert.ok(await p.isVisible((leave?focus:"#draft")+":focus"));
   assert.deepEqual(posts,[]);
 });

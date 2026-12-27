@@ -678,6 +678,41 @@ test("Participant composer · skip the feed to the live recipients or draft at "
   assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),0);
 });
 
+test("Participant composer · a quick jump from the header keeps the last recipient visible",async t=>{
+  const p=await mount(t,568,"UTC",{height:180}),main=p.locator(".ph-main");
+  const feed=main.locator(".ph-feed"),draft=main.locator("textarea"),list=main.locator(".ph-prompt");
+  await draft.fill("Check the support schedule.");
+  await p.evaluate(async()=>{
+    fixture.people.push(...Array.from({length:18},(_,i)=>({id:"guest"+i,name:"Project reviewer "+(i+1)})));
+    fixture.info.channels[0].revision++;await home.refresh("chat");
+  });
+  await button(main,"Use current audience").waitFor();
+  await feed.evaluate(el=>{el.focus();scrollTo(0,20);});
+  // Reach the top with a wheel, then use the keyboard before any bounce settles.
+  await p.mouse.move(100,20);await p.mouse.wheel(0,-640);
+  await p.waitForFunction(()=>scrollY===0);
+  await nextAction(p);await p.keyboard.press("Enter");await p.keyboard.press("End");
+  await p.evaluate(async()=>{fixture.add(1,102,"kai","Arrival during the jump");await home.refresh("chat");});
+  await p.waitForFunction(()=>{
+    const el=document.querySelector(".ph-prompt");
+    return el===document.activeElement&&el.scrollTop>0&&el.scrollTop+el.clientHeight>=el.scrollHeight;
+  });
+  const lastVisible=el=>{
+    const text=document.createRange();text.selectNodeContents(el);
+    const line=Array.from(text.getClientRects()).at(-1),box=el.getBoundingClientRect();
+    return document.activeElement===el&&line.top>=Math.max(0,box.top)&&line.bottom<=Math.min(innerHeight,box.bottom);
+  };
+  // The page can still be settling after the inner list reaches its end.
+  await p.waitForFunction(lastVisible,await list.elementHandle());
+  await p.evaluate(async()=>{fixture.add(1,103,"kai","A new update");await home.refresh("chat");});
+  await main.getByText("A new update",{exact:true}).waitFor();
+  assert.ok(await list.evaluate(lastVisible));
+  await nextAction(p);assert.ok(await button(main,"Use current audience").evaluate(el=>el===document.activeElement));
+  await nextAction(p,true);assert.ok(await list.evaluate(lastVisible));
+  assert.ok(await button(main,"Send message").isDisabled());
+  assert.equal(await draft.inputValue(),"Check the support schedule.");await noParticipantWrites(p);
+});
+
 test("Participant composer · Space still scrolls the thread after a keyboard send",async t=>{
   const p=await mount(t,390),side=p.locator(".ph-side"),feed=side.locator(".ph-feed"),draft=side.locator("textarea");
   await p.evaluate(()=>{

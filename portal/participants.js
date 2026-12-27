@@ -148,7 +148,44 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const fieldSize=new ResizeObserver(entries=>{
     for(const {target} of entries)fields.get(target)?.();
   });
+  // A wheel gesture can coast past a keyboard jump to the composer.
+  // Keep a single handoff until the original scroll settles or a new
+  // gesture, pane, control or destination supersedes it.
+  let wheel,landing;
+  function releaseJump(){
+    wheel=null;
+    landing?.events.abort();landing=null;
+  }
+  function jumpTo(target,composer){
+    const from=scrollY;
+    restoreRowFocus(target,true);
+    if(!wheel||wheel.aborted||scrollY===from||document.activeElement!==target)return;
+    const events=new AbortController();landing={target,events};
+    const options={capture:true,passive:true,signal:events.signal};
+    for(const type of ["pointerdown","touchstart","wheel","resize","visibilitychange"])
+      window.addEventListener(type,releaseJump,options);
+    // A quick Tab can already have reached the decision. Follow only
+    // the current control in this composer, never its former destination.
+    composer.addEventListener("focusout",e=>{
+      if(!composer.contains(e.relatedTarget))releaseJump();
+    },options);
+    composer.addEventListener("keydown",e=>{
+      const target=e.target;
+      // Native reading keys can scroll the page at either end of a list.
+      const down=["End","PageDown","ArrowDown"].includes(e.key)||e.key===" "&&!e.shiftKey;
+      const up=["Home","PageUp","ArrowUp"].includes(e.key)||e.key===" "&&e.shiftKey;
+      if(target.tagName!=="TEXTAREA"&&(up&&target.scrollTop<=0||down&&target.scrollTop+target.clientHeight>=target.scrollHeight))releaseJump();
+    },options);
+    wheel.addEventListener("abort",releaseJump,options);
+    document.addEventListener("scrollend",()=>{
+      const active=document.activeElement;
+      if(!composer.contains(active)||elementPlacement(active)?.full)return;
+      releaseJump();
+      active.scrollIntoView({block:"nearest",behavior:"instant"});
+    },{signal:options.signal});
+  }
   function watchComposers(...panels){
+    releaseJump();
     fieldSize.disconnect();fields.clear();
     for(const panel of panels)panel?.watch?.(fields);
     for(const target of fields.keys())fieldSize.observe(target);
@@ -896,7 +933,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     });
     feed.addEventListener("blur",()=>pendingFeeds.delete(feed));
     // A wheel can move the page before resize and scroll are delivered together.
-    el.addEventListener("wheel",()=>followPendingFeed(document.activeElement),{passive:true});
+    el.addEventListener("wheel",event=>{
+      followPendingFeed(document.activeElement);
+      // Bound a wheel with no scrollend just as in watchReaderScroll.
+      if(!event.ctrlKey&&event.deltaY)wheel=AbortSignal.timeout(500);
+    },{passive:true});
     function render(page,older,version){
       checkResume();
       const save=position?.feed||older&&resume?.restore||rememberPosition(feed);
@@ -1059,10 +1100,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const message=node("span","ph-prompt");
     // Skip the message actions, never a pending decision. Resolve the
     // current destination in this pane when the shortcut is activated.
-    const skip=button("ph-skip","",()=>{
-      const target=note.contains(message)?message:draft.disabled?note:draft;
-      restoreRowFocus(target,true);
-    });
+    const skipTarget=()=>note.contains(message)?message:draft.disabled?note:draft;
+    const skip=button("ph-skip","",()=>jumpTo(skipTarget(),el));
     // WebKit blurs the focus-only button on mouse down, even after a tap.
     // Keep it visible through release and let the native click decide.
     skip.onmousedown=e=>{if(e.button===0)e.preventDefault();};
@@ -1161,6 +1200,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       };
     }
     function reset(){
+      if(landing)releaseJump();
       dismiss();reader.reset();discarding=undefined;draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();el.hidden=true;
     }
     function target(){
@@ -1314,6 +1354,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // in the message list can still edit the re-enabled field.
       if(park)note.focus({preventScroll:true});
       draft.disabled=!!pending;
+      if(landing&&(!landing.target.isConnected||el.contains(landing.target)&&landing.target!==skipTarget()))releaseJump();
       mention.hidden=!agents().length;mention.disabled=!!pending;
       send.disabled=!size||size>1200||!!pending||!!changed||!!item?.standalone;
       resize();

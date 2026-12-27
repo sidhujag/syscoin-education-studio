@@ -1937,8 +1937,11 @@ function changeGroupStatus(group,action){
   });
 }
 function revealChannelAction(target){
-  if(target&&!elementPlacement(target)?.full)
-    target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  const at=elementPlacement(target);
+  if(!at||at.full)return;
+  // Centering a tall action can leave two partial lines in a short reader.
+  const block=at.rect.height>at.clip.bottom-at.clip.top?"start":"nearest";
+  target.scrollIntoView({block,inline:"nearest",behavior:"instant"});
 }
 const channelReader=$("person-more");
 const channelMotion=watchReaderScroll({

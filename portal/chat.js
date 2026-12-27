@@ -374,11 +374,15 @@ export function trackDraft(input,pane,send,review){
       // A keyboard can open and close between two ResizeObserver samples.
       // The pane can return to its original size with its scroll reset.
       window.addEventListener("resize",fitNow);
+      // A quick rotation can clamp the chat scroll and return to the
+      // same window size. Only the visual viewport may report the change.
+      window.visualViewport?.addEventListener("resize",schedule);
     }else outer.reset();
     schedule();
   }
   function stop(){
     window.removeEventListener("resize",fitNow);
+    window.visualViewport?.removeEventListener("resize",schedule);
     resize.disconnect();outer?.close();outer=target=null;
     if(frame!==undefined)cancelAnimationFrame(frame);
     frame=undefined;
@@ -810,6 +814,13 @@ function guardChannelActions(dialog){
     }
   }
   dialog.addEventListener("mousedown",check,true);
+  // WebKit can focus the scrolling ancestor of a pressed button. Focus
+  // the valid action itself without moving it or relaxing cancellation.
+  dialog.addEventListener("mousedown",event=>{
+    const button=press?.start;
+    if(event.button||event.defaultPrevented||!button?.contains(event.target)||!button.parentElement?.closest("[tabindex]"))return;
+    event.preventDefault();button.focus({preventScroll:true});
+  });
   dialog.addEventListener("click",check,true);
 }
 

@@ -466,11 +466,11 @@ class Standing(TestCase):
                 owner = org_worklog.View(db, c.p.now, "owner")
                 with patch.object(tasks.org_peers, "Board", wraps=tasks.org_peers.Board) as boards:
                     read = owner.detail(key)
-                    boards.assert_called_once_with(owner._scope, opportunities=[c.key])
+                    boards.assert_called_once_with(owner._scope, opportunities=[c.key], task_order=True)
                     self.assertEqual(read, full.detail(key))
                     self.assertEqual(owner._labels(ids), full._labels(ids))
                     self.assertEqual(boards.call_count, 2)
-                    self.assertEqual(boards.call_args.kwargs["opportunities"], [c.key, extra])
+                    boards.assert_called_with(owner._scope, opportunities=[c.key, extra], task_order=True)
                     self.assertEqual(owner.card(second), full.card(second))
                     self.assertIn(other, owner.board.records)
                 return read

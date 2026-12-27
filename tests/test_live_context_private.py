@@ -693,7 +693,9 @@ class WorkerLocalTool(IsolatedAsyncioTestCase):
                 finally:
                     await relay.finish_observer()
                 self.assertTrue(opening.cancelled())
-                self.assertEqual(writes,[] if reason else [dict(type="session.close")])
+                # A terminal and a disconnected socket both end output.
+                # Only the former supplies a usage receipt.
+                self.assertEqual(writes,[])
                 self.assertEqual(receipts,[({"seconds":7},True)] if reason else [])
                 self.assertEqual(notifications,[dict(type="session.closed",reason=reason,usage=dict(seconds=7))] if reason else [])
                 self.assertEqual(observers,[("s1",reason=="remote_hangup")])

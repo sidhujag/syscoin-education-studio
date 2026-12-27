@@ -461,7 +461,10 @@ class _Relay:
                     await self._caption(dict(type=MEET_TEXT,event_id=event.get("event_id") or secrets.token_hex(16),
                         start_ms=0,end_ms=0,delta=event["content"]),incoming=True)
 
-    async def delegation(self,event):
+    def _current_turn(self,origin):
+        return origin is None or origin==getattr(self.live,"turn",None)
+
+    async def delegation(self,event,*,origin=None):
         kind = event.get("type")
         if kind in _RESULTS and (response:=event.get("response")) and response.get("id"):
             row = _usage(response)
@@ -470,6 +473,11 @@ class _Relay:
                 output_tokens=row["outputs"],input_tokens_details=dict(cached_tokens=row["cached"]))))
         if kind=="response.output_item.done" and not self.draining:
             item = event.get("item") or {}
+            # Retired actions have no authority, even to fail a newer
+            # request's validation. Usage above belongs to every turn.
+            if not self._current_turn(origin):
+                self.live.discard_tool(item.get("call_id"),turn=origin)
+                return
             if item.get("type")!="function_call":
                 return
             call = _id(item["call_id"])
@@ -480,7 +488,6 @@ class _Relay:
             if call in self.seen:
                 return
             _require(len(self.seen)<8192)
-            self.seen.add(call)
             if name == "present_steps":
                 # Studio limits this JSON envelope in characters. A valid
                 # walkthrough can occupy four UTF-8 bytes per character.
@@ -507,7 +514,11 @@ class _Relay:
             current=await self._permission()
             if self.draining:
                 return
+            if not self._current_turn(origin):
+                self.live.discard_tool(call,turn=origin)
+                return
             _require(current)
+            self.seen.add(call)
             self.pending[call] = name
             return dict(type=kind,item=dict(type="function_call",name=name,call_id=call,arguments=args))
 
@@ -925,16 +936,10 @@ class _Relay:
                     continue
                 await self._settle(data["usage"],final=False)
             elif kind=="response.event":
-                if not (nested:=await self.delegation(event.event)):
-                    continue
-                # A queued renderer result still owns its usage, but only
-                # its originating turn may dispatch or interrupt a tool.
                 origin=getattr(event,"origin_turn",None)
-                current=origin is None or origin==getattr(self.live,"turn",None)
-                if not current and nested.get("type")=="response.output_item.done":
-                    self._keep_tool(nested["item"]["call_id"],False)
+                if not (nested:=await self.delegation(event.event,origin=origin)):
                     continue
-                if current and self._native_task and not self._native_task.done() and nested.get("type") in (
+                if self._current_turn(origin) and self._native_task and not self._native_task.done() and nested.get("type") in (
                         "response.output_item.done","response.incomplete","response.failed"):
                     # Parallel calls are not offered. A superseding call or
                     # interrupted response cannot reuse a still-running

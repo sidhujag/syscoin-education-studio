@@ -553,8 +553,10 @@ class Conversation:
         pending=self.calls.get(call)
         return pending is not None and self._reply_current(pending[0])
 
-    def discard_tool(self,call):
-        self.calls.pop(call,None)
+    def discard_tool(self,call,*,turn=None):
+        # A delayed event cannot retire a newer use of the same local ID.
+        if turn is None or (pending:=self.calls.get(call)) and pending[0]==turn:
+            self.calls.pop(call,None)
 
     async def send_current_tool(self,event):
         # An optional private lookup may finish after another utterance.

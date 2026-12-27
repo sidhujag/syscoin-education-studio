@@ -424,6 +424,55 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
             await until(lambda: self.live.closing)
         self.assertEqual((await self.wait_for("session.closed")).reason, "connection_lost")
 
+    async def test_retired_action_cannot_fail_validation_on_the_next_turn(self):
+        await self.start()
+        self.replies.extend([[dict(tool(), name="unavailable")], ["Current."], [dict(tool(), name="unavailable")]])
+        self.live.answer()
+        await asyncio.wait_for(self.live.reply, 2)
+        await self.hear()
+        await asyncio.wait_for(self.live.reply, 2)
+        settled = []
+        grant = NS(context="private", media=MEDIA, api_key="offline", current=Mock(return_value=True),
+                   settle=lambda usage, final:settled.extend(usage["responses"]))
+        relay = agent_live_sdk._Relay(grant, self.live, None, {"present_steps"}, "session", worker=object())
+
+        async def queued():
+            while not self.live.queue.empty():
+                yield await self.live.recv()
+
+        await relay._read(queued(), None)
+        self.assertEqual([r["id"] for r in settled], ["response-1", "response-2"])
+        self.assertEqual([s.sent for s in self.session.speech], [["Current."]])
+        self.assertFalse(self.live.calls or relay.pending or relay.seen)
+        grant.current.assert_not_called()
+        await self.hear(key="next")
+        await asyncio.wait_for(self.live.reply, 2)
+        with self.assertRaisesRegex(ValueError, "Unexpected Live event"):
+            await relay._read(queued(), None)
+
+    async def test_retirement_during_permission_does_not_consume_the_replacement_id(self):
+        await self.start()
+        self.replies.extend([[tool()], [tool(enabled=False)]])
+        self.live.answer()
+        await asyncio.wait_for(self.live.reply, 2)
+        old = self.live.turn
+        relay = agent_live_sdk._Relay(NS(context="private", current=lambda:True),
+                                      self.live, None, {"present_steps"}, "session")
+
+        async def replace():
+            await self.hear()
+            await asyncio.wait_for(self.live.reply, 2)
+            return True
+
+        with patch.object(relay, "_permission", replace):
+            retired = await relay.delegation(dict(type="response.output_item.done", item=tool()), origin=old)
+        self.assertIsNone(retired)
+        self.assertFalse(relay.pending or relay.seen)
+        self.assertTrue(self.live.tool_current("t0"))
+        current = await relay.delegation(dict(type="response.output_item.done", item=tool(enabled=False)),
+                                         origin=self.live.turn)
+        self.assertEqual(current["item"]["call_id"], "t0")
+
     async def test_queued_receipts_do_not_interrupt_a_new_tool(self):
         settled = []
         grant = NS(context="private", settle=lambda usage, final:settled.extend(usage["responses"]))

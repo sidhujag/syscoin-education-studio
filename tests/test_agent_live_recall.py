@@ -1,4 +1,5 @@
 """Real signed owner DM and private call over framed pipes, with both providers simulated."""
+import asyncio
 from contextlib import nullcontext
 import json
 from types import SimpleNamespace
@@ -143,6 +144,13 @@ class SourceTiming(TestCase):
         self.after_first=self.after_ack=lambda:None
         self.call.on_provider_send=self.send
         self.call.on_provider_ack=self.recv
+        self.call.on_peer_run=self.finish_opening_context
+
+    async def finish_opening_context(self,relay):
+        # Keep the synthetic peer open until the optional startup append
+        # finishes. Admission need not wait for the final fragment in a call.
+        async with asyncio.timeout(1.8):
+            await asyncio.shield(relay._opening_context)
 
     def send(self,event):
         if event["type"]!="session.thinking.append":

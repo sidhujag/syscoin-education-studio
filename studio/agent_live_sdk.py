@@ -254,6 +254,7 @@ class _Relay:
         self._native_call=None
         self.context_seen={}
         self._context_read=None
+        self._opening_context=None
         self.renderer_context=None
         self.recall_sources=set()
         self.recalled=False
@@ -404,6 +405,7 @@ class _Relay:
 
     async def terminal(self,event):
         self.draining = True
+        await self._discard_context()
         await self._discard_native()
         _require(getattr(getattr(event,"session",None),"id",None if self.worker is not None else self.session)==self.session)
         _require(event.reason in ("close_requested","remote_hangup","expired","content","connection_lost"))
@@ -685,6 +687,11 @@ class _Relay:
             self._native_call=None
 
     async def _discard_context(self):
+        if self._opening_context:
+            task=self._opening_context
+            self._opening_context=None
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
         if self._context_read:
             task,_=self._context_read
             self._context_read=None
@@ -757,7 +764,24 @@ class _Relay:
                 task.cancel()
             await asyncio.gather(*tasks,return_exceptions=True)
 
+    async def prime_context(self):
+        # Admission is bounded, not the already-started append. A timeout
+        # must not strand an unattempted tail behind committed source pins.
+        self._opening_context=asyncio.create_task(self.refresh_context())
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(.8):
+                await asyncio.shield(self._opening_context)
+
     async def _context_updates(self,wake):
+        # Join the optional opening append before consuming another wake.
+        # The normal authority watchdog can still cancel this task.
+        if task:=self._opening_context:
+            try:
+                with contextlib.suppress(Exception):
+                    await task
+            finally:
+                if self._opening_context is task:
+                    self._opening_context=None
         # Context validation can take longer than a watchdog interval. Keep
         # exactly one read/validation active while either authority can stop it.
         while not self.draining:
@@ -818,19 +842,6 @@ class _Relay:
         if self.draining or not await asyncio.to_thread(self.grant.current):
             self._context_read=None
             return
-        if context and not renderer:
-            # The final voice observer RPC or a timed-out read can outlive the
-            # signed audience page. Reopen each newly exposed shared body
-            # before publication; this validation is not cached across wakes.
-            self._context_read=None
-            shared={ident:stamp for ident,stamp in seen.items()
-                    if ident.partition(":")[0] in ("studio_chat","studio_callbacks")
-                    and stamp!="withdrawn" and (renderer or self.context_seen.get(ident)!=stamp)}
-            if shared:
-                if not await asyncio.to_thread(self.grant.context_fresh,shared):
-                    return
-                if self.draining or not await asyncio.to_thread(self.grant.current):
-                    return
         if renderer:
             sources={ident.partition(":")[0] for ident in seen}
             # Unlike an ongoing native provider, the renderer's next model
@@ -856,14 +867,27 @@ class _Relay:
         # at the native append boundary, just as the renderer's next request.
         pins={ident:stamp for ident,stamp in seen.items()
               if stamp!="withdrawn" and self.context_seen.get(ident)!=stamp}
+        shared={ident:stamp for ident,stamp in pins.items()
+                if ident.partition(":")[0] in ("studio_chat","studio_callbacks")}
         raw=context.encode()
         attempted=False
         while raw:
             if self.draining or not await asyncio.to_thread(self.grant.context_access,sources,pins=pins):
                 self._context_read=None
                 return
+            # The local source pin may survive a remote audience change.
+            # Reopen the exact signed source at each dispatch boundary,
+            # including the unattempted tail of an admitted opening append.
+            if shared:
+                if not await asyncio.to_thread(self.grant.context_fresh,shared) or self.draining:
+                    self._context_read=None
+                    return
+                # Local observations can also change during the signed read.
+                if not await asyncio.to_thread(self.grant.context_access,sources,pins=pins):
+                    self._context_read=None
+                    return
             part=raw[:client_live.HINT_BYTES].decode(errors="ignore")
-            if self.draining:
+            if self.draining or not await asyncio.to_thread(self.grant.current) or self.draining:
                 self._context_read=None
                 return
             if not attempted:
@@ -892,6 +916,7 @@ class _Relay:
             self.authority_lost = authority in done
             self.draining = True
             writer.cancel()
+            await self._discard_context()
             async with asyncio.timeout(2):
                 await self.live.send(dict(type="session.close"))
                 await reader
@@ -1043,12 +1068,8 @@ async def _worker_audio(grant,config,packet,names,receive,send,dispatch,*,transp
                 relay.grant=selected
                 if selected.instructions:
                     await _append_context(selected,live,receive,send,relay)
-                # Optional local recall is never a voice-admission dependency.
-                # The normal signed wake retries on the already admitted call;
-                # refresh_context's scratch view makes a canceled read safe.
-                with contextlib.suppress(Exception):
-                    async with asyncio.timeout(.8):
-                        await relay.refresh_context()
+                # Optional local recall continues on the already admitted call.
+                await relay.prime_context()
                 _require(await asyncio.to_thread(grant.current))
                 result=dict(type="private",id=sid,sdp=answer,voice_transport="worker_relay")
                 if sources:=getattr(selected,"verified_sources",()):

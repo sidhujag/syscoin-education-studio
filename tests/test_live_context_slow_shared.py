@@ -22,6 +22,7 @@ class SlowShared(TestCase):
         room=self.f.room()
         self.f.post(room,"A genuinely authorized group update.")
         checks=[]
+        proof_pins=[]
         read_started=Event()
         release_read=Event()
         validate_started=Event()
@@ -39,6 +40,7 @@ class SlowShared(TestCase):
 
         def validate(pins):
             checks.append("check")
+            proof_pins.append(dict(pins))
             validate_started.set()
             if not release_validate.wait(5):
                 raise TimeoutError("test did not release validation")
@@ -112,8 +114,11 @@ class SlowShared(TestCase):
                     frames=[call.args[0] for call in provider.send.await_args_list]
                     self.assertEqual("".join(f["content"] for f in frames).count(
                                      "A genuinely authorized group update."),1)
-                    self.assertEqual(checks,["read","check","read"])
-                    self.assertLessEqual(calls.count("events"),5)
+                    # One scratch read, one exact proof per emitted fragment,
+                    # then the single coalesced wake; no repeated source read.
+                    self.assertEqual(checks,["read"]+["check"]*len(frames)+["read"])
+                    self.assertEqual(proof_pins,[proof_pins[0]]*len(frames))
+                    self.assertLessEqual(calls.count("events")-len(frames)+1,5)
                     self.assertEqual(len({f["event_id"] for f in frames}),len(frames))
                     self.assertIsNone(relay._context_read)
             finally:
@@ -131,3 +136,128 @@ class SlowShared(TestCase):
 
     def test_aborted_slow_shared_validation_never_appends_or_restarts(self):
         self._run(True)
+
+    def _opening_tail(self,stop):
+        room=self.f.room()
+        source="A distinctly authorized source at the tail of this current message."
+        self.f.post(room,source)
+        entered,release=Event(),Event()
+        access=self.grant.context_access
+        checks=[]
+        emitted=0
+        source_pins={}
+        def pause():
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("fixture did not release second fragment")
+        def held(sources,pins=None):
+            allowed=access(sources,pins=pins)
+            if pins:
+                checks.append(allowed)
+                if stop!="local" and emitted==1 and not entered.is_set():
+                    pause()
+            return allowed
+        self.grant.context_access=held
+        fresh=self.grant.context_fresh
+        def held_proof(pins):
+            allowed=fresh(pins)
+            if stop=="local" and emitted==1 and not entered.is_set():
+                source_pins.update(pins)
+                pause()
+            return allowed
+        self.grant.context_fresh=held_proof
+
+        async def scenario():
+            async def sent(packet):
+                nonlocal emitted
+                if packet["type"]=="session.thinking.append":
+                    emitted+=1
+            provider=SimpleNamespace(send=AsyncMock(side_effect=sent))
+            relay=agent_live_sdk._Relay(self.grant,provider,None,set(),"fixture",worker=object())
+            prime=asyncio.create_task(relay.prime_context())
+            wake=asyncio.Event()
+            finished=asyncio.Event()
+            release_wake=asyncio.Event()
+            refresh=relay.refresh_context
+            worker=None
+            def frames():
+                return [c.args[0] for c in provider.send.await_args_list
+                        if c.args[0]["type"]=="session.thinking.append"]
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait,3))
+                await asyncio.wait_for(prime,2)
+                self.assertEqual(len(frames()),1)
+                self.assertNotIn(source,frames()[0]["content"])
+                self.assertTrue(relay.context_seen)
+                opening=relay._opening_context
+                self.assertFalse(opening.done())
+                async def observed_refresh():
+                    await release_wake.wait()
+                    await refresh()
+                    finished.set()
+                relay.refresh_context=observed_refresh
+                worker=asyncio.create_task(relay._context_updates(wake))
+                wake.set()
+                await asyncio.sleep(.05)
+                self.assertEqual(len(frames()),1)
+                self.assertTrue(all(checks))
+                self.assertGreaterEqual(len(checks),2)
+                if stop=="terminal":
+                    await relay.terminal(SimpleNamespace(reason="remote_hangup",
+                        session=SimpleNamespace(id="fixture"),usage=None))
+                elif stop=="revoked":
+                    self.grant.current=lambda:False
+                elif stop=="withdrawn":
+                    self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
+                    self.assertTrue(self.grant.current())
+                elif stop=="local":
+                    self.assertTrue(source_pins)
+                    self.agent.consume_observations(list(source_pins),retain=False)
+                    self.assertTrue(self.grant.current())
+                release.set()
+                if stop=="terminal":
+                    await asyncio.gather(worker,return_exceptions=True)
+                    self.assertEqual(len(frames()),1)
+                else:
+                    async with asyncio.timeout(3):
+                        await asyncio.shield(opening)
+                    if stop:
+                        self.assertEqual(len(frames()),1,"no unattempted opening fragment after withdrawal")
+                    release_wake.set()
+                    async with asyncio.timeout(3):
+                        await finished.wait()
+                    text="".join(f["content"] for f in frames())
+                    self.assertEqual(text.count(source),0 if stop in ("revoked","withdrawn","local") else 1)
+                    self.assertEqual(len({f["event_id"] for f in frames()}),len(frames()))
+                    self.assertFalse(wake.is_set())
+                self.assertIsNone(relay._opening_context)
+            finally:
+                release.set()
+                release_wake.set()
+                prime.cancel()
+                await asyncio.gather(prime,return_exceptions=True)
+                if worker:
+                    worker.cancel()
+                    await asyncio.gather(worker,return_exceptions=True)
+                await relay.abort()
+
+        # The source fixture's grant is synthetic; its Studio event/authority
+        # exchange is real. Terminal settlement remains local to the fixture.
+        self.grant.settle=lambda *args,**kw:None
+        with patch.object(agent_arrival,"https",return_value=self.f.team.exchange):
+            asyncio.run(scenario())
+
+    def test_opening_tail_completes_after_voice_admission(self):
+        self._opening_tail(None)
+
+    def test_terminal_cancels_opening_tail_without_replay(self):
+        self._opening_tail("terminal")
+
+    def test_revoked_grant_cannot_send_opening_tail(self):
+        self._opening_tail("revoked")
+
+    def test_withdrawn_group_cannot_send_unattempted_opening_tail(self):
+        self._opening_tail("withdrawn")
+
+    def test_local_discard_during_signed_proof_cannot_send_tail(self):
+        self._opening_tail("local")

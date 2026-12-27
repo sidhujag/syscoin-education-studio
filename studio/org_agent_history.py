@@ -144,6 +144,10 @@ def _candidates(db, params, names):
             comparison=">" if forward else "<"
             scope+=f" AND l.thread=%(stream_thread)s AND l.event_id{comparison}%(edge)s"
             scope+=" AND l.event_id<%(before)s"
+        # A committed raw event cursor advances by ID, even if a server
+        # clock moves backward. Chronological history retains its time bound.
+        time_scope=("e.created_at >= %(placed)s" if values.get("replay")
+                    else "e.created_at BETWEEN %(placed)s AND %(now)s")
         query=f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.reply_to,l.thread,
                 CASE WHEN %(search)s AND l.thread=%(direct)s AND (e.member_id=%(actor)s OR
                      (e.member_id='owner' AND e.peer_id=%(actor)s AND e.reply_to IS NULL)) THEN e.body END AS hint,
@@ -152,7 +156,7 @@ def _candidates(db, params, names):
                            AND g.title=e.title LIMIT 1) IS TRUE THEN '' ELSE e.title END AS subject,
                 NULL::bigint AS group_id, EXISTS(SELECT 1 FROM org_chat_answers WHERE report=e.id) AS answered
         FROM {source}
-        WHERE {scope}{common} AND e.id<%(before)s AND e.id!=%(exclude)s AND e.created_at BETWEEN %(placed)s AND %(now)s
+        WHERE {scope}{common} AND e.id<%(before)s AND e.id!=%(exclude)s AND {time_scope}
           AND e.work_id IS NULL AND e.id NOT IN (SELECT id FROM org_simulated_events)
           AND (%(direction)s='both' OR (%(direction)s='sent')=(e.member_id=%(actor)s))
           AND (%(author)s='' OR e.member_id=%(author)s)
@@ -234,7 +238,8 @@ def _items(db, now, params, names, terms, *, annotate=True):
             ids.add(source)
         # Raw participant history is conversation, not a central fact resolver.
         # Existing explicit privacy/lineage holds continue to gate every row.
-        visible = org_task_threads._messages(db, now, actor, ids, history=True, wire=params.get("wire",False))
+        visible = org_task_threads._messages(db, now, actor, ids, history=True,
+                    wire=params.get("wire",False),committed=params.get("replay",False))
         names.update(org_people.names(db, {m["member_id"] for m in visible.values()} - names.keys()))
         superseded=org_chat_sources.replaced(db,{source for group in origins.values() for source in group})
         projected = []
@@ -679,7 +684,7 @@ def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
         scope = org_peer_access.Scope.current_actors(db,now,actor,read_only=True)
     params = dict(placed=placed, now=now, search=False,
                   actor=actor, direct="dm:"+actor, thread="", direction="both",
-                  author="", before=2**63-1, exclude=0, after=after, wire=True)
+                  author="", before=2**63-1, exclude=0, after=after, wire=True,replay=True)
     if ids is not None:
         params["ids"]=store.compact(ids)
     else:
@@ -704,7 +709,7 @@ def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
                   if sender=="owner" else org_chat.pair(actor,sender))
         visible[key] = dict(id=key,at=at,kind=kind,thread=thread,sender=sender,
                             name=names.get(sender,sender),title=mail["subject"],text=mail["body"])
-    org_chat_sources.annotate(db,now,actor,list(visible.values()))
+    org_chat_sources.annotate(db,now,actor,list(visible.values()),committed=True)
     from . import org_coord_events
     visible.update((item["id"],item) for item in org_coord_events.items(db,now,applicant,after,limit,scope=scope,ids=ids))
     from . import org_interactive

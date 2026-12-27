@@ -59,7 +59,7 @@ def replaced(db, ids):
         WHERE target IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(list(ids)),))}
 
 
-def annotate(db, now, actor, items, *, task=False):
+def annotate(db, now, actor, items, *, task=False, committed=False):
     """Only expose links between messages the current actor can read."""
     from . import org_task_threads
     if not items or not installed(db):
@@ -69,7 +69,7 @@ def annotate(db, now, actor, items, *, task=False):
         event IN (SELECT value::bigint FROM jsonb_array_elements_text(%(ids)s::jsonb)) OR target IN (SELECT value::bigint FROM jsonb_array_elements_text(%(ids)s::jsonb))""",
         dict(ids=store.compact(list(ids)))))
     other={i for pair in rows for i in pair}
-    visible=org_task_threads._messages(db,now,actor,other,history=None if task else True,wire=not task and actor!="owner")
+    visible=org_task_threads._messages(db,now,actor,other,history=None if task else True,wire=not task and actor!="owner",committed=committed)
     for event,target in rows:
         # A retained original is not current authority even if the replacing
         # message later falls outside this particular reader's source ACL.

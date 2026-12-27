@@ -341,6 +341,191 @@ class ScopedOverlap(TestCase):
         with self.fleet.workspace.org_database() as db:
             self.assertEqual(dict(db.execute("SELECT resource,count(*) FROM org_peer_use WHERE actor=%s GROUP BY resource",(a.member,))),{"knowledge":2,"tools":1})
 
+    def test_replay_cutoff_after_audience_frontier(self):
+        self._replay_cutoff_after_audience_frontier(durable=False)
+
+    def test_replay_cutoff_persists_and_acknowledges_each_page_after_restart(self):
+        self._replay_cutoff_after_audience_frontier(durable=True)
+
+    def _replay_cutoff_after_audience_frontier(self,*,durable):
+        from types import SimpleNamespace
+        from studio import cloud_assembly,agent_messages
+        a,b,c,_=self.fleet.actors
+        if durable:
+            while agent_messages.catch_up(a.client,a.client.transport)=="more":
+                pass
+        def one_page(client):
+            original=agent_messages.events
+            def selected(*args,**kw):
+                return original(*args,**dict(kw,limit=1))
+            with patch.object(agent_messages,"events",selected),patch.object(agent_messages,"_OBSERVATION_PAGES",1):
+                return agent_messages.catch_up(client,client.transport)
+        with self.fleet.workspace.org_database() as db:
+            after=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
+        base=int(cloud_assembly.time.time())
+        clock=[base]
+        self.enterContext(patch.object(cloud_assembly,"time",SimpleNamespace(time=lambda:clock[0])))
+        c_ready,c_release,a_ready,a_release=Event(),Event(),Event(),Event()
+        original_handoff=org_arrival_mail._handoff
+        original_lock=pg_org.Database.lock_event_audience
+
+        def held_handoff(db,now,actor,recipient,subject,body,*args,**kwargs):
+            if actor==c.member and recipient==a.member:
+                self.assertEqual(now,base)
+                c_ready.set()
+                self.assertTrue(c_release.wait(15))
+            return original_handoff(db,now,actor,recipient,subject,body,*args,**kwargs)
+
+        def held_audience(db,*actors,shared=False):
+            if shared and actors==(a.member,) and not a_release.is_set():
+                a_ready.set()
+                self.assertTrue(a_release.wait(15))
+            return original_lock(db,*actors,shared=shared)
+
+        with patch.object(org_arrival_mail,"_handoff",held_handoff), patch.object(pg_org.Database,"lock_event_audience",held_audience), ThreadPoolExecutor(max_workers=3) as pool:
+            old=pool.submit(c.client.post,a.member,"Delayed older admitted synthetic event.",operation=c.next())
+            try:
+                self.assertTrue(c_ready.wait(5))
+                reading=(pool.submit(one_page,a.client) if durable else pool.submit(a.client.events,after=after))
+                self.assertTrue(a_ready.wait(5))
+                clock[0]=base+1
+                fresh=pool.submit(b.client.post,a.member,"Fresh synthetic event after read admission.",operation=b.next()).result(timeout=5)["result"]["event"]
+                c_release.set()
+                delayed=old.result(timeout=10)["result"]["event"]
+                self.assertLess(fresh,delayed)
+                with self.fleet.workspace.org_database() as db:
+                    times=dict(db.execute("SELECT id,created_at FROM org_events WHERE id=ANY(%s)",([fresh,delayed],)))
+                    self.assertEqual(times,{fresh:base+1,delayed:base})
+                a_release.set()
+                page=reading.result(timeout=10)
+            finally:
+                c_release.set()
+                a_release.set()
+
+        # Both events are currently visible under the actual audience fence.
+        # A cursor must never advance past an eligible earlier event.
+        self.assertEqual(set(a.client.event_stamps([fresh,delayed])),{fresh,delayed})
+        if durable:
+            self.assertEqual(page,"more")
+            first=agent_messages.observations(a.client,after=after,pending=False)
+            self.assertEqual([(i["id"],i["at"]) for i in first["items"]],[(fresh,base+1)])
+            self.assertEqual(first["acknowledged"],fresh)
+            reopened=sdk.Client(a.client.path,a.client.transport)
+            self.assertEqual(one_page(reopened),"caught_up")
+            both=agent_messages.observations(reopened,after=after,pending=False)
+            self.assertEqual([(i["id"],i["at"]) for i in both["items"]],[(fresh,base+1),(delayed,base)])
+            self.assertEqual(both["acknowledged"],delayed)
+            self.assertEqual(one_page(reopened),"caught_up")
+            self.assertEqual(agent_messages.observations(reopened,after=after,pending=False)["items"],both["items"])
+        else:
+            following=a.client.events(cursor=page["cursor"])
+            seen={item["id"] for item in page["events"]+following["events"]}
+            self.assertTrue({fresh,delayed}<=seen,(fresh,delayed,[item["id"] for item in page["events"]],[item["id"] for item in following["events"]]))
+
+    def test_replay_committed_event_order_survives_server_clock_skew(self):
+        from types import SimpleNamespace
+        from studio import cloud_assembly
+        a,b,c,_=self.fleet.actors
+        with self.fleet.workspace.org_database() as db:
+            after=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
+        base=int(cloud_assembly.time.time())
+        clock=[base+2]
+        self.enterContext(patch.object(cloud_assembly,"time",SimpleNamespace(time=lambda:clock[0])))
+        future=b.client.post(a.member,"Synthetic clock skew signal.",operation=b.next())["result"]["event"]
+        clock[0]=base+1
+        current=c.client.post(a.member,"Synthetic clock skew later signal.",operation=c.next())["result"]["event"]
+        self.assertLess(future,current)
+        # Committed event IDs, not timestamps, order the raw signed replay.
+        # Chronological history keeps its original current-time cutoff.
+        with self.fleet.workspace.org_database() as db:
+            times=dict(db.execute("SELECT id,created_at FROM org_events WHERE id=ANY(%s)",([future,current],)))
+        self.assertEqual(times,{future:base+2,current:base+1})
+        self.assertEqual(set(a.client.event_stamps([future,current])),{future,current})
+        page=a.client.events(after=after,limit=1)
+        self.assertEqual([e["id"] for e in page["events"]],[future])
+        second=a.client.events(cursor=page["cursor"],limit=1)
+        self.assertEqual([e["id"] for e in second["events"]],[current])
+        self.assertFalse(a.client.events(cursor=second["cursor"])["events"])
+        history=a.client.history("Synthetic clock skew")
+        self.assertIn(current,{e["id"] for e in history["items"]})
+        self.assertNotIn(future,{e["id"] for e in history["items"]})
+        clock[0]=base+2
+        self.assertIn(future,{e["id"] for e in a.client.history("Synthetic clock skew")["items"]})
+
+    def test_committed_group_replay_keeps_ancestry_and_amendment_across_clock_skew(self):
+        from types import SimpleNamespace
+        from studio import cloud_assembly
+        a,b,c,d=self.fleet.actors
+        room=b.client.chat.create("Synthetic replay room",operation=b.next())["group_id"]
+        contact=next(i for i in b.client.chat.contacts(ids=[a.member])["items"] if i["id"]==a.member)
+        invite=b.client.chat.invite(b.client.chat.get(room),contact,operation=b.next())["invitation"]
+        a.client.chat.accept(next(i for i in a.client.chat.invitations()["items"] if i["id"]==invite),operation=a.next())
+        with self.fleet.workspace.org_database() as db:
+            after=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
+        base=int(cloud_assembly.time.time())
+        clock=[base+2]
+        self.enterContext(patch.object(cloud_assembly,"time",SimpleNamespace(time=lambda:clock[0])))
+        first=b.client.chat.post(b.client.chat.get(room),"Synthetic skew root.",operation=b.next())["event_id"]
+        amended=b.client.chat.post(b.client.chat.get(room),"Synthetic skew amendment.",operation=b.next(),supersedes=first)["event_id"]
+        child=b.client.chat.post(b.client.chat.get(room),"Synthetic skew reply.",operation=b.next(),reply_to=amended)["event_id"]
+        clock[0]=base+1
+        last=b.client.chat.post(b.client.chat.get(room),"Synthetic skew later root.",operation=b.next())["event_id"]
+        ids=[first,amended,child,last]
+        self.assertEqual(ids,sorted(ids))
+        self.assertFalse(c.client.event_stamps(ids))
+        self.assertFalse(d.client.event_stamps(ids))
+        page=a.client.events(after=after)
+        by_id={i["id"]:i for i in page["events"]}
+        self.assertTrue(set(ids)<=by_id.keys(),list(by_id))
+        self.assertEqual(by_id[first]["superseded_by"],amended)
+        self.assertEqual(by_id[amended]["supersedes"],first)
+        self.assertEqual(by_id[child]["reply_to"],amended)
+        pins=a.client.event_stamps(ids)
+        self.assertEqual(set(pins),set(ids))
+        self.assertFalse(a.client.events(cursor=page["cursor"])["events"])
+        chronological=a.client.history(group=str(room))
+        self.assertEqual([i["id"] for i in chronological["items"]],[last])
+        clock[0]=base+2
+        self.assertEqual(a.client.event_stamps(ids),pins)
+        self.assertTrue(set(ids)<={i["id"] for i in a.client.history(group=str(room))["items"]})
+        # Current membership cannot reopen the pre-join committed branch.
+        contact=next(i for i in b.client.chat.contacts(ids=[c.member])["items"] if i["id"]==c.member)
+        invite=b.client.chat.invite(b.client.chat.get(room),contact,operation=b.next())["invitation"]
+        c.client.chat.accept(next(i for i in c.client.chat.invitations()["items"] if i["id"]==invite),operation=c.next())
+        self.assertFalse(c.client.event_stamps(ids))
+
+    def test_replay_frontier_rechecks_actual_coordination_expiry(self):
+        from types import SimpleNamespace
+        from studio import cloud_assembly
+        a,b,c,_=self.fleet.actors
+        room=b.client.chat.create("Synthetic expiry room",operation=b.next())["group_id"]
+        contact=next(i for i in b.client.chat.contacts(ids=[a.member])["items"] if i["id"]==a.member)
+        invitation=b.client.chat.invite(b.client.chat.get(room),contact,operation=b.next())
+        stale,expires=invitation["invitation"],invitation["expires"]
+        before=stale-1
+        clock=[expires-1]
+        self.enterContext(patch.object(cloud_assembly,"time",SimpleNamespace(time=lambda:clock[0])))
+        self.assertIn(stale,a.client.event_stamps([stale]))
+        ready,release=Event(),Event()
+        original=pg_org.Database.lock_event_audience
+        def held(db,*actors,shared=False):
+            if shared and actors==(a.member,) and not release.is_set():
+                ready.set()
+                self.assertTrue(release.wait(15))
+            return original(db,*actors,shared=shared)
+        with patch.object(pg_org.Database,"lock_event_audience",held), ThreadPoolExecutor(max_workers=2) as pool:
+            reading=pool.submit(a.client.events,after=before)
+            try:
+                self.assertTrue(ready.wait(5))
+                clock[0]=expires
+                current=pool.submit(c.client.post,a.member,"Synthetic current event.",operation=c.next()).result(timeout=5)["result"]["event"]
+            finally:
+                release.set()
+            page=reading.result(timeout=10)
+        self.assertIn(current,{e["id"] for e in page["events"]})
+        self.assertNotIn(stale,{e["id"] for e in page["events"]})
+        self.assertEqual(set(a.client.event_stamps([stale,current])),{current})
+
     def test_first_operator_binding_waits_for_public_history_and_cannot_change(self):
         a,b,_,_=self.fleet.actors
         founder=self.fleet.founder

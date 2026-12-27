@@ -122,7 +122,7 @@ def _communication_text(value):
         return False
 
 
-def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
+def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, committed=False):
     """Resolve exact current messages. Oversight allows reading only, never a new audience."""
     if not ids:
         return {}
@@ -130,7 +130,7 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
     if not owner and not db.execute("""SELECT 1 FROM org_members m WHERE id=%s AND active=1
             AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""",(actor,)).fetchone():
         return {}
-    if wire and (owner or writing or history is None):
+    if (wire and (owner or writing or history is None)) or (committed and (not wire or history is not True)):
         raise ValueError("Use the authenticated read-only communication history.")
     oversight = not (writing or history) and org_peer_dialogue._coordinator(db,actor)
     oversight_after = org_peer_dialogue.oversight_after(db) if oversight else 0
@@ -148,13 +148,15 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
     # Each candidate has a unique event ID and at most one chat projection.
     # The exact seek must not turn into a scan of unrelated retained events
     # when PostgreSQL estimates a larger candidate batch.
+    time_guard="e.created_at>=1" if committed else "e.created_at BETWEEN 1 AND %s"
+    arguments=(list(ids),) if committed else (list(ids),now)
     rows = list(db.execute("""SELECT r.* FROM unnest(%s::bigint[]) i(id)
         CROSS JOIN LATERAL (
             SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
             FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
             WHERE e.id=i.id AND l.inferred=0 AND e.id NOT IN (SELECT id FROM org_simulated_events)
-            AND e.created_at BETWEEN 1 AND %s AND length(e.body)>0"""+extra+"""
-            LIMIT 1) r""",(list(ids),now)))
+            AND """+time_guard+""" AND length(e.body)>0"""+extra+"""
+            LIMIT 1) r""",arguments))
     held = chat._held(db,now,[r["id"] for r in rows])
     # Resolve only the actual message authors, peers and DM titles. Archived
     # names still qualify historical evidence; unrelated roster rows do not
@@ -238,7 +240,7 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
         visible[event] = dict(id=event,thread=thread,title=title,member_id=sender,created_at=created,body=body)
     if scoped_branches:
         from . import org_replies
-        branches = org_replies.visible_branches(db,now,scoped_branches)
+        branches = org_replies.visible_branches(db,now,scoped_branches,committed=committed)
         for scope, events in scoped_branches.items():
             for event in events:
                 if event not in branches[scope]:

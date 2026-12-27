@@ -175,7 +175,7 @@ def _bare_tag(body, name):
     return org_roster._name_key(body.strip(" ,.!?？")) in ("@"+name,"@"+name.split()[0])
 
 
-def branch_reader(db, now):
+def branch_reader(db, now, *, committed=False):
     """Reuse exact room/stay checks only for one caller's read snapshot."""
     from . import org_people_view as view
     names, rooms = None, {}
@@ -189,15 +189,15 @@ def branch_reader(db, now):
         for scope, parents in branches.items():
             room, after = scope
             if scope not in rooms:
-                rooms[scope] = view._Room(db, now, dict(id=room, joined_after=after), names)
+                rooms[scope] = view._Room(db, now, dict(id=room, joined_after=after), names,committed=committed)
             result[scope] = rooms[scope].discussion.visible(parents)
         return result
     return visible
 
 
-def visible_branches(db, now, branches):
+def visible_branches(db, now, branches, *, committed=False):
     """Batch ancestry checks for the same channel and membership boundary."""
-    return branch_reader(db, now)(branches)
+    return branch_reader(db,now,committed=committed)(branches)
 
 
 def visible_parent(db, now, room, parent, joined_after, *, read=None):
@@ -361,7 +361,7 @@ def _linked_answer(db,now,event,member,answer):
     db.execute("UPDATE org_minds SET next_at=least(next_at,%s) WHERE id=%s",(now,origin["member_id"]))
 
 
-def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False,rooms=None,after=None,incoming_groups=False,events=None):
+def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False,rooms=None,after=None,incoming_groups=False,events=None,committed=False):
     """Use the same visible receipts for scheduling, pagination and delivery."""
     if not _installed(db):
         return []
@@ -427,7 +427,7 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
         if row["parent_post"]:
             branches.setdefault((row["room"],row["joined_after"]),set()).add(row["parent_post"])
     if branches:
-        visible = visible_branches(db,now,branches)
+        visible = visible_branches(db,now,branches,committed=committed)
         rows = [r for r in rows if not r["parent_post"] or
                 r["parent_post"] in visible[r["room"],r["joined_after"]]]
     directions=authorities(db,{r["event"] for r in rows})

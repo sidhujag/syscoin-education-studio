@@ -414,7 +414,11 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             WHERE r.event=e.id AND r.member=e.peer_id AND r.answer IS NOT NULL)"""
         requested = """EXISTS(SELECT 1 FROM org_chat_routes r WHERE r.event=e.id
             AND r.member=e.peer_id AND r.room IS NULL AND r.answer IS NULL)"""
-    args = (actor, now)
+    # Signed replay orders committed events by ID. The timestamp is a
+    # descriptive source label, not a reason to permanently skip an event.
+    # Normal inbox reads retain their existing current-time bound.
+    time_guard=" AND e.created_at<=%s" if replay_after is None else ""
+    args = (actor, now) if replay_after is None else (actor,)
     # An exact reply/lookup already names its event. Keep a direct PK
     # predicate instead of scanning the recipient's unrelated unread mail.
     if event is not None:
@@ -455,7 +459,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
                e.kind, e.reply_to, l.thread, {requested} AS requested, {posted} AS posted,
                {quiet} AS quiet, {blocked} AS blocked
           FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
-          WHERE e.peer_id=%s AND e.unread=1 AND e.created_at<=%s
+          WHERE e.peer_id=%s AND e.unread=1{time_guard}
           AND e.work_id IS NULL AND l.inferred=0
           AND (e.kind='message' AND e.member_id='owner' OR e.kind='handoff' AND EXISTS(
             SELECT 1 FROM org_members m WHERE m.id=e.member_id AND m.active=1
@@ -550,7 +554,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     groups = []
     archive_pins, native_rooms, card_audiences = {}, {}, {}
     participants = _installed(db, "org_people_channels")
-    routes = org_replies.pending(db, now, actor=actor, after=replay_after, incoming_groups=True, events=candidates)
+    routes = org_replies.pending(db, now, actor=actor, after=replay_after, incoming_groups=True, events=candidates,committed=replay_after is not None)
     if replay_after is not None:
         routes = sorted(routes,key=lambda r:r["event"])
     for route in routes:
@@ -559,7 +563,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             continue
         if candidates is not None and key not in candidates:
             continue
-        if not route["room"] or route["answer"] or route["asked_at"] > now or (event and key != event):
+        if (not route["room"] or route["answer"] or replay_after is None and route["asked_at"]>now
+                or (event and key != event)):
             continue
         group = _group(db, now, actor, key)
         if not group or not _current(db, now, key):
@@ -829,7 +834,7 @@ def _deliver(db, now, actor, msg, body, *, mirror=False):
 
 
 def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=None, candidates=None,
-           service=None, history_clock=None):
+           service=None, frontier_clock=None):
     """Recheck the seat and exact input in the same transaction as the reply."""
     if action == "appearance":
         from . import org_appearance, cloud_appearance
@@ -850,6 +855,12 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
     who = store.member(db, actor)
     if applicant["state"] != "placed" or who["reading_project"] is not None:
         raise store.Conflict("A current placement is required.")
+    if action=="events":
+        db.lock_event_audience(actor, shared=True)
+        # Replay authorization and expiry use the actual current audience
+        # frontier, not the request's earlier admission timestamp.
+        if frontier_clock is not None and db.scoped:
+            now=frontier_clock()
     from . import org_shared_work
     ctl = org_shared_work.access(db)
     # An explicitly placed independent actor may converse while shared work is
@@ -873,7 +884,6 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
     busy = db.execute("""SELECT 1 FROM org_turns WHERE member_id=%s AND deadline>%s
         AND status IN ('preparing','working')""", (actor, now)).fetchone()
     if action == "events":
-        db.lock_event_audience(actor, shared=True)
         from . import org_agent_history
         if busy or applicant["sponsor"]:
             raise store.Conflict("Check this independent placement and shared work.")
@@ -882,7 +892,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         from . import org_arrival_context
         if not ctl["enabled"] or busy or applicant["sponsor"]:
             raise store.Conflict("Check this independent placement and shared work.")
-        return org_arrival_context.history(db, now, actor, data, intent=intent, vector=vector, clock=history_clock)
+        return org_arrival_context.history(db, now, actor, data, intent=intent, vector=vector, clock=frontier_clock)
     _inbox_fence(db, actor, action, data)
     if action == "poll":
         if set(data) == {"delivered", "checksum"}:

@@ -39,11 +39,9 @@ def history(db, now, actor, lookup, *, exclude=0, intent=None, vector=None, chec
 
     library = None
     if db.scoped:
-        # Shared signed history can rank public references while independent
-        # chat is published. Keep that reference view stable until commit;
-        # take the event frontier only when we need participant history.
+        # Reference search owns a coherent board snapshot. Take the event
+        # frontier separately, only when we need participant history.
         if general:
-            db.lock_scope("board-publication", shared=True)
             library = references()
         db.lock_event_audience(actor, shared=True)
         # The event view is acquired after the public-reference read. Use

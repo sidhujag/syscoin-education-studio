@@ -87,6 +87,15 @@ class Workspace:
                 finally:
                     db.close()
 
+    @contextmanager
+    def _read_snapshot(self):
+        with self.pool.snapshot_connection() as pg:
+            db = pg_org.Database(pg, vectors=pg_vectors.Store(pg) if self.pgvector else None)
+            try:
+                yield db
+            finally:
+                db.close()
+
     def revision(self):
         """A wake hint. Every operation still checks its current authorization."""
         with self.pool.connection() as pg:
@@ -137,7 +146,8 @@ class Workspace:
                     pg_org.fence(pg,"events",shared=True)
                 local.org_scope = write
                 db = pg_org.Database(pg, write=write, scoped=scoped,
-                                     vectors=pg_vectors.Store(pg) if self.pgvector else None)
+                                     vectors=pg_vectors.Store(pg) if self.pgvector else None,
+                                     read_snapshot=self._read_snapshot if scoped else None)
                 watched = None
                 try:
                     if write:

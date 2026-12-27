@@ -111,9 +111,10 @@ class Result:
 
 class Database:
     """Scoped connection; statements use psycopg's native SQL and parameters."""
-    def __init__(self, pg, *, write=False, vectors=None, scoped=False):
+    def __init__(self, pg, *, write=False, vectors=None, scoped=False, read_snapshot=None):
         self._pg, self.write, self.vectors = pg, write, vectors
         self.scoped = scoped
+        self._read_snapshot = read_snapshot
         self._valid = True
 
     def _check(self):
@@ -162,6 +163,20 @@ class Database:
     def transaction(self, *, force_rollback=False):
         self._check()
         return self._pg.transaction(force_rollback=force_rollback)
+
+    @contextmanager
+    def read_snapshot(self):
+        """Read a coherent committed view while the admitted writer stays open.
+
+        Callers must not need uncommitted writes from this transaction. A
+        borrowed/ordinary transaction retains its own current view.
+        """
+        self._check()
+        if self._read_snapshot is None:
+            yield self
+        else:
+            with self._read_snapshot() as snapshot:
+                yield snapshot
 
     def lock_scope(self, family, *keys, shared=False):
         """Native typed transaction fence within the shared authority admission.

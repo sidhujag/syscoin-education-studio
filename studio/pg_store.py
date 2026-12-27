@@ -36,6 +36,17 @@ class Pool:
                 check=ConnectionPool.check_connection)
             resources.callback(self._connections.close)
             self._connections.open()
+            # A signed read can hold its ordinary writer connection while a
+            # coherent, server-enforced read-only projection uses another.
+            # A separate pool avoids nested checkout deadlock; neither lane
+            # can wait for a connection held by the other.
+            self._snapshots = None
+            if shared:
+                self._snapshots = ConnectionPool(url, kwargs=kwargs, open=False,
+                    min_size=0, max_size=5, max_idle=60, timeout=12, num_workers=1,
+                    check=ConnectionPool.check_connection)
+                resources.callback(self._snapshots.close)
+                self._snapshots.open()
             self._resources = resources.pop_all()
         self.local = local()
 
@@ -113,6 +124,15 @@ class Pool:
             self.local.portal_read = checkout
             checkout.callback(delattr, self.local, "portal_read")
             yield
+
+    @contextmanager
+    def snapshot_connection(self):
+        if not self._shared_coordination or self._snapshots is None:
+            raise RuntimeError("A shared coordination snapshot is unavailable.")
+        with self._snapshots.connection() as pg:
+            with pg.transaction(force_rollback=True):
+                pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                yield pg
 
     def listener(self):
         """A dedicated autocommit session on the existing TLS / SSH route."""

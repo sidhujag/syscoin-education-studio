@@ -5,6 +5,7 @@ read builds the projection for the *current* assignment. Never cache a page,
 an artifact, or permission to execute as a retry receipt.
 """
 import json
+from contextlib import contextmanager, nullcontext
 
 from . import org_roster
 from . import org_peer_access as access, org_peer_methods as methods, org_peer_tasks, org_store as store, org_tool_review
@@ -691,6 +692,20 @@ def task(db, actor, now, grant, operation, target, step, stamp, body, member="")
                   target=target,step=step,stamp=stamp,body=body,member=member))
 
 
+@contextmanager
+def publication_view(db, *, own_write=False):
+    """Coherent committed board reads do not hold up other publishers.
+
+    The caller retains its existing workspace admission and signed actor
+    lock. First operator attribution still needs its own new (uncommitted)
+    binding, so keep that request's original publication fence.
+    """
+    with (nullcontext(db) if own_write or not db.scoped else db.read_snapshot()) as view:
+        if view is db:
+            db.lock_scope("board-publication", shared=True)
+        yield view
+
+
 def exchange(db, now, row, request, state, *, signed=None):
     """Inside the verified application transaction. No new identity or capability."""
     data = dict(request)
@@ -719,20 +734,17 @@ def exchange(db, now, row, request, state, *, signed=None):
         return dict(committed=bool(prior), result=_live_receipt(scope,prior) or {})
     if state!="placed":
         raise store.Conflict("Check your current Studio placement.")
-    access.register(db,row,tag)
-    if action=="sync":
-        # First operator attribution must finish its exclusive publication
-        # admission before a shared projection. The Board facts are then
-        # stable; the selected task histories share one native statement.
-        db.lock_scope("board-publication", shared=True)
-    scope = _current(db,row["member"],now)
+    first = access.register(db,row,tag)
     if action=="sync":
         _only(data,("action",),("before",))
-        packet=Board(scope, defer_tasks=True).page(data.get("before",0))
-        records=packet["records"]
-        if len(records)==1 and "task" in records[0]:
-            org_peer_tasks.bound_task(packet,records[0]["task"],_BOARD_BYTES)
-        return packet
+        with publication_view(db, own_write=first) as view:
+            scope = _current(view,row["member"],now)
+            packet=Board(scope, defer_tasks=True).page(data.get("before",0))
+            records=packet["records"]
+            if len(records)==1 and "task" in records[0]:
+                org_peer_tasks.bound_task(packet,records[0]["task"],_BOARD_BYTES)
+            return packet
+    scope = _current(db,row["member"],now)
     if action=="task_history":
         _only(data,("action","grant","target"),("before","commitments"))
         if data["grant"]!=scope.grant:

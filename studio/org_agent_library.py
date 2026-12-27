@@ -497,9 +497,16 @@ def _record(db, actor, signed, page, scope, grants, *, purpose):
 def history(db, now, actor, query, *, limit, vector, intent, checking):
     # The page, binding and verified selector receipt belong to one current
     # read snapshot. Standalone calls above still establish fresh authority.
-    scope, grants = _access(db, now, actor)
-    result = _page(db, now, actor, query, scope, grants, limit=limit, vector=vector)
-    binding = _binding(scope, grants)
-    if not checking:
-        _record(db, actor, intent, result, scope, grants, purpose=PURPOSE)
-    return dict(library=result, binding=binding)
+    with org_peers.publication_view(db) as view:
+        scope, grants = _access(view, now, actor)
+        result = _page(view, now, actor, query, scope, grants, limit=limit, vector=vector)
+        binding = _binding(scope, grants)
+        if not checking:
+            # The signed receipt remains in the original admitted transaction.
+            # The outer shared admission excludes changes to grants/placement;
+            # verify the exact grant token again before committing the receipt.
+            live = scope if scope and scope.direction else None
+            if any(resources._token(db, live, key) != token for key, token in grants.items()):
+                raise store.Conflict(resources._CHANGED)
+            _record(db, actor, intent, result, scope, grants, purpose=PURPOSE)
+        return dict(library=result, binding=binding)

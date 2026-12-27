@@ -43,7 +43,8 @@ def register(db, applicant, tag):
     if not isinstance(tag,str) or len(tag)!=64 or set(tag)-set("0123456789abcdef"):
         raise ValueError("Use the original operator binding.")
     prior=db.execute("SELECT operator FROM org_peer_operators WHERE identity=%s", (applicant["identity"],)).fetchone()
-    if prior is None:
+    first = prior is None
+    if first:
         # First attribution can change public evidence independence. Freeze
         # it with publications while existing immutable bindings need no fence.
         db.lock_scope("board-publication")
@@ -51,6 +52,7 @@ def register(db, applicant, tag):
         prior=db.execute("SELECT operator FROM org_peer_operators WHERE identity=%s", (applicant["identity"],)).fetchone()
     if prior[0]!=tag:
         raise store.Conflict("Check the original operator binding.")
+    return first
 
 
 def _roster_projection(db, actors=None):

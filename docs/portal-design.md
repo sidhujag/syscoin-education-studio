@@ -24,6 +24,14 @@ Use [Impeccable](https://github.com/pbakaus/impeccable)'s critique/audit distinc
 
 ## Reproduce Team and Chats
 
+Use both writing directions and enlarge the text using the browser’s own text sizing. Rotate the phone. Check that Home and the adjacent actions each have room to read and tap. In a short thread, focus Reply immediately after rotating. Check the center and edges of the button. Its label, the draft and the exit must stay usable.
+
+In a channel and a thread, start a draft and change the audience. Hold a pointer on Review, approve the change using the keyboard, then release the pointer. No post should appear. A fresh action should send once. With a long wrapped mention, use Page Down and Page Up to read every line before selecting. Selection alone should leave the draft unsent.
+
+In participant Chats, make the list fail to load. Focus Try again, scroll to the heading, then allow a passive retry. The page should stay where you left it. On an explicit retry, check that keyboard focus follows the list and that the draft survives.
+
+For a simulated call, interrupt a pending camera request with a new request. Check that only the current result can change the picture. During a network handoff, deliver a confirmed duration and an interruption together. Check the duration, the interruption message and the absence of a second call. Repeat without a final duration and check for the unconfirmed message.
+
 Use a clean copy of the candidate and a fresh evidence directory. Install the cloud and tools dependencies, Node with `playwright-core` and matching Chromium. Set `STUDIO_TEST_PG_URL` to a disposable PostgreSQL 19 instance on loopback. Give the test role permission to create schemas. The [native workspace fixture](../tests/native_pg_fixture.py) uses the [loopback test pool](../tests/pg_fixture.py) to create and drop an isolated schema. Record the actual server version with the results. Keep test output outside the checkout.
 
 ```sh

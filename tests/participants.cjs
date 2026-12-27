@@ -3230,6 +3230,41 @@ test("Participant navigation · Back shows a failed read while Tab is held, "+co
   await noParticipantWrites(p);
 });
 
+for(const activate of [false,true])
+test("Participant navigation · Back after scrolling from Try again, "+(activate?"explicit retry":"passive refresh"),async t=>{
+  const p=await mount(t,320,"UTC",{height:180}),main=p.locator(".ph-main");
+  const draft=main.locator("textarea"),feed=main.locator(".ph-feed"),retry=button(main,"Try again");
+  await draft.fill("When do we meet?");
+  await main.locator('[data-message="40"] .ph-reply').press("Enter");
+  await p.locator(".ph-side textarea").waitFor();
+  await p.evaluate(async()=>{
+    fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;
+    await home.refresh();fixture.wait=true;
+  });
+  await p.keyboard.press("Enter");await p.waitForFunction(()=>fixture.release);
+  await nextAction(p);
+  await p.evaluate(()=>{fixture.channelError=503;fixture.release();});
+  await retry.waitFor();await nextAction(p,true);await checkNavigationFocus(retry);
+  assert.ok(await p.evaluate(()=>{
+    fixture.wait=true;fixture.release=null;fixture.channelError=null;
+    const top=scrollY;scrollTo(0,0);return top>0;
+  }));
+  const atHeader=async()=>{
+    assert.ok(await feed.evaluate(el=>el===document.activeElement&&scrollY===0));
+    assert.ok(await main.locator(".ph-head").evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  };
+  if(activate)await p.keyboard.press("Enter");
+  else await p.evaluate(()=>{fixture.pending=home.refresh();});
+  await p.waitForFunction(()=>fixture.release);
+  if(!activate)await atHeader();
+  await p.evaluate(()=>fixture.release());await draft.waitFor();
+  if(activate)await checkNavigationFocus(feed);
+  else await atHeader();
+  assert.equal(await draft.inputValue(),"When do we meet?");
+  assert.ok(await button(main,"Use current audience").isVisible());assert.ok(await button(main,"Send message").isDisabled());
+  await noParticipantWrites(p);
+});
+
 for(const mode of ["immediate","delayed","retry"])
 test("Participant navigation · visible Back from a short channel, "+mode,async t=>{
   const p=await mount(t,320,"UTC",{height:240});

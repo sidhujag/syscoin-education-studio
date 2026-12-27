@@ -248,6 +248,9 @@ export function sizeChat({resize}){
   // headers inside a resize callback can invalidate that same delivery.
   new MutationObserver(placeExit).observe(modal,{attributeFilter:["open","class","data-side","style"]});
   window.addEventListener("resize",placeExit);
+  // WebKit can deliver focus before resize. Put the exit in its
+  // current header before the browser scrolls to the focused control.
+  $("side-discussion").addEventListener("focusin",placeExit,true);
   const main=$("chat-main");
   main.addEventListener("focusout",e=>{
     if(e.relatedTarget||modal.dataset.side!=="discussion")return;
@@ -365,6 +368,9 @@ export function sizeChat({resize}){
     }
   }
   view?.addEventListener("resize",keyboard);
+  // WebKit may deliver visual viewport resize and measure the picker
+  // before window resize. Use the current header for those measurements.
+  view?.addEventListener("resize",placeExit);
   view?.addEventListener("scroll",keyboard);
   if(view)keyboard();
   // Desktop grips and the compact rail header retire at different widths.

@@ -191,6 +191,216 @@ class Shutdown(IsolatedAsyncioTestCase):
         await self.close_during_operation(Event(type="error",error=Event(code="rate_limit_exceeded")),
                                           ("cooldown",60))
 
+    async def test_disconnect_joins_cooldown_without_losing_the_socket_error(self):
+        loop=asyncio.get_running_loop()
+        async def disconnect(broken):
+            entered,release=asyncio.Event(),threading.Event()
+            pauses=[]
+            def cooldown(seconds):
+                loop.call_soon_threadsafe(entered.set)
+                if not release.wait(5):
+                    raise TimeoutError("Fixture did not release cooldown")
+                pauses.append(seconds)
+            class Live:
+                async def __aiter__(inner):
+                    yield Event(type="error",error=Event(type="rate_limit_error",code="rate_limit_exceeded"))
+                    await entered.wait()
+                    if broken:
+                        raise ConnectionError("Lost socket")
+                async def send(inner,event): await self.send(event)
+            grant=Event(**vars(self.grant),cooldown=cooldown)
+            relay=agent_live_sdk._Relay(grant,Live(),None,set(),"s1")
+            reader=asyncio.create_task(relay.outgoing(notify=False))
+            try:
+                await asyncio.wait_for(entered.wait(),2)
+                # The two-second socket deadline must not cancel the local write.
+                done,_=await asyncio.wait({reader},timeout=2.2)
+            finally:
+                release.set()
+                result,=await asyncio.wait_for(asyncio.gather(reader,return_exceptions=True),2)
+            return broken,done,pauses,result
+
+        for broken,done,pauses,result in await asyncio.gather(disconnect(False),disconnect(True)):
+            with self.subTest(broken=broken):
+                self.assertFalse(done,"Reader returned while cooldown was still writing")
+                self.assertEqual(pauses,[60])
+                self.assertIsInstance(result,ConnectionError if broken else RuntimeError)
+                self.assertEqual(str(result),"Lost socket" if broken else "Missing Live receipt.")
+
+    async def test_failed_delivery_on_cancellation_preserves_queued_usage(self):
+        sending=asyncio.Event()
+        receipts=[]
+        class Live:
+            async def __aiter__(inner):
+                yield Event(type="response.event",event=dict(type="response.output_item.done",
+                    item=dict(type="function_call",name="studio_status",call_id="read",arguments="{}")))
+                await sending.wait()
+                yield Event(type="session.usage.updated",usage=Event(seconds=3))
+                yield Event(type="error",error=Event(type="server_error"))
+                yield terminal(8)
+            async def send(inner,event):
+                self.writes.append(event["type"])
+                if event["type"]=="response.item.create":
+                    sending.set()
+                    try:
+                        await asyncio.Future()
+                    except asyncio.CancelledError:
+                        raise OSError("Write interrupted") from None
+        self.grant.live_tool=lambda *_:{"result":{"state":"ok"}}
+        self.grant.settle=lambda usage,final:receipts.append((usage,final))
+        relay=agent_live_sdk._Relay(self.grant,Live(),None,{"studio_status"},"s1",worker=object())
+        with self.assertRaisesRegex(RuntimeError,"Live interrupted"):
+            await asyncio.wait_for(relay.outgoing(notify=False),3)
+        self.assertEqual(receipts,[({"seconds":3},False),({"seconds":8},True)])
+        self.assertEqual(self.writes,["response.item.create","session.close"])
+
+    async def test_provider_stop_does_not_wait_for_a_stalled_native_continuation(self):
+        for fatal in (False,True):
+            with self.subTest(fatal=fatal):
+                sending=asyncio.Event()
+                writes=[];receipts=[]
+                class Live:
+                    async def __aiter__(inner):
+                        yield Event(type="response.event",event=dict(type="response.output_item.done",
+                            item=dict(type="function_call",name="studio_native",call_id="read",arguments='{"choice":"catalog"}')))
+                        await sending.wait()
+                        yield Event(type="response.event",event=dict(type="response.incomplete",
+                            response=dict(id="answer",usage=dict(input_tokens=3,output_tokens=2))))
+                        if fatal:
+                            yield Event(type="error",error=Event(type="server_error"))
+                        yield terminal(8)
+                    async def send(inner,event):
+                        writes.append(event["type"])
+                        if event["type"]=="response.create":
+                            sending.set()
+                            await asyncio.Future()
+                self.grant.settle=lambda usage,final:receipts.append((usage,final))
+                native=Event(choose=lambda *args:dict(state="read"),current_results=lambda calls:calls,close=lambda:None)
+                relay=agent_live_sdk._Relay(self.grant,Live(),None,{"studio_native"},"s1",worker=object(),native=native)
+                try:
+                    work=asyncio.wait_for(relay.outgoing(notify=False),2)
+                    if fatal:
+                        with self.assertRaisesRegex(RuntimeError,"Live interrupted"):
+                            await work
+                    else:
+                        await work
+                    self.assertEqual(writes,["response.item.create","response.create"]+(["session.close"] if fatal else []))
+                    self.assertEqual(receipts,[({"responses":[dict(id="answer",inputs=3,outputs=2,cached=None)]},False),
+                                               ({"seconds":8},True)])
+                finally:
+                    await relay.finish_observer()
+
+    async def test_accepted_hangup_retires_work_before_ordered_reader(self):
+        # The media callback runs before older data-channel messages drain.
+        # A result may return in that gap, while the relay still owns the receipt.
+        for stop in ("before", "during", "open"):
+            with self.subTest(stop=stop):
+                peer=Event(media_stopped=stop=="before")
+                calls,writes,receipts=[],[],[]
+                def tool(name,*_):
+                    calls.append(name)
+                    if stop=="during":
+                        peer.media_stopped=True
+                    return {"result":"ready"}
+                class Live:
+                    async def send(inner,event):
+                        writes.append(event["type"])
+                async def events():
+                    yield Event(type="response.event",event=dict(type="response.output_item.done",
+                        item=dict(type="function_call",name="studio_status",call_id="tool",arguments="{}")))
+                    yield Event(type="session.usage.updated",usage=Event(seconds=3))
+                grant=Event(**vars(self.grant),live_tool=tool,
+                            settle=lambda usage,final:receipts.append((usage,final)))
+                relay=agent_live_sdk._Relay(grant,Live(),None,{"studio_status"},"s1",worker=peer)
+                await relay._read(events(),None)
+                self.assertEqual(calls,[] if stop=="before" else ["studio_status"])
+                self.assertEqual(writes,["response.item.create","response.create"] if stop=="open" else [])
+                self.assertFalse(relay.pending)
+                self.assertEqual(receipts,[({"seconds":3},False)])
+                self.assertFalse(relay.draining)  # The ordered close is still pending.
+
+    async def test_accepted_hangup_during_private_context_validation(self):
+        peer=Event(media_stopped=False)
+        def current():
+            peer.media_stopped=True
+            return True
+        self.grant.live_context=lambda *_:"new context"
+        self.grant.context_access=lambda *args,**kwargs:True
+        self.grant.current=current
+        relay=agent_live_sdk._Relay(self.grant,self,None,set(),"s1",worker=peer)
+        await relay.refresh_context()
+        self.assertEqual(self.writes,[])
+        self.assertIsNone(relay._context_read)
+        self.assertFalse(relay.draining)
+
+    async def test_provider_error_while_a_tool_is_held(self):
+        for kind,code,recoverable in (
+                ("rate_limit_error","rate_limit_exceeded",False),
+                ("server_error","service_unavailable",False),
+                ("invalid_request_error","invalid_payload",True),
+                ("client_error","responses_validation_failed",True)):
+            with self.subTest(kind=kind,code=code):
+                await self.held_tool_error(kind,code,recoverable)
+
+    async def held_tool_error(self,kind,code,recoverable):
+        loop=asyncio.get_running_loop()
+        running,read,release=asyncio.Event(),asyncio.Event(),threading.Event()
+        resume,settled=asyncio.Event(),asyncio.Event()
+        cooldown,complete=threading.Event(),threading.Event()
+        writes,receipts,pauses=[],[],[]
+        def tool(*_):
+            loop.call_soon_threadsafe(running.set)
+            if not release.wait(5):
+                raise TimeoutError("Tool not released")
+            complete.set()
+            return {"result":{"state":"ok"}}
+        def pause(seconds):
+            pauses.append(seconds)
+            if not cooldown.wait(5):
+                raise TimeoutError("Cooldown not released")
+        def settle(usage,final):
+            receipts.append((usage,final))
+            if final:
+                loop.call_soon_threadsafe(settled.set)
+        class Live:
+            async def __aiter__(inner):
+                yield Event(type="response.event",event=dict(type="response.output_item.done",
+                    item=dict(type="function_call",name="studio_status",call_id="tool",arguments="{}")))
+                await running.wait()
+                yield Event(type="session.usage.updated",usage=Event(seconds=3))
+                read.set()
+                yield Event(type="error",error=Event(type=kind,code=code))
+                await resume.wait()
+                yield terminal(7)
+            async def send(inner,event):
+                writes.append(event["type"])
+                if event["type"] in ("session.close","response.create"):
+                    resume.set()
+        grant=Event(**vars(self.grant),live_tool=tool,cooldown=pause,settle=settle)
+        relay=agent_live_sdk._Relay(grant,Live(),None,{"studio_status"},"s1",worker=object())
+        work=asyncio.create_task(relay.outgoing(notify=False))
+        try:
+            await asyncio.wait_for(read.wait(),3)
+            self.assertEqual(relay.draining,not recoverable)
+            if recoverable:
+                release.set()
+            await asyncio.wait_for(settled.wait(),3)
+            if not recoverable:
+                self.assertFalse(work.done())
+            self.assertEqual(receipts,[({"seconds":3},False),({"seconds":7},True)])
+        finally:
+            resume.set();release.set();cooldown.set()
+            result,=await asyncio.wait_for(asyncio.gather(work,return_exceptions=True),3)
+        self.assertTrue(complete.is_set())
+        self.assertEqual(pauses,[60] if kind=="rate_limit_error" else [])
+        if recoverable:
+            self.assertIsNone(result)
+            self.assertEqual(writes,["response.item.create","response.create"])
+        else:
+            self.assertIsInstance(result,RuntimeError)
+            self.assertEqual(str(result),"Live interrupted.")
+            self.assertEqual(writes,["session.close"])
+
     async def close_during_operation(self,operation,expected):
         self.final_ready.clear()
         entered=asyncio.Event()
@@ -232,13 +442,20 @@ class Shutdown(IsolatedAsyncioTestCase):
                 self.assertFalse(pump.done())
             finally:
                 release.set()
-                await asyncio.wait_for(pump,3)
+                if operation.type=="error":
+                    with self.assertRaisesRegex(RuntimeError,r"^Live interrupted\.$"):
+                        await asyncio.wait_for(pump,3)
+                else:
+                    await asyncio.wait_for(pump,3)
             self.assertEqual(tools,[expected,"finished"])
         finally:
             await relay.finish_observer()
         self.assertEqual(len(self.reads),1)
         self.assertEqual(self.writes,[{"type":"session.close"}])
-        self.assertEqual(notices,[{"type":"session.closed","reason":"remote_hangup","usage":{"seconds":7}}])
+        final=dict(type="session.closed",reason="remote_hangup",usage={"seconds":7})
+        if operation.type=="error":
+            final["status"]="interrupted"
+        self.assertEqual(notices,[final])
         self.assertEqual(self.ends,[("s1",True)])
 
     async def test_remote_end_interrupts_playback_and_discards_queued_effects(self):

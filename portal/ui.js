@@ -107,10 +107,18 @@ export function renderedEndGap(port,content){
 }
 
 // Page within an oversized highlighted option without changing its selection.
-export function pageListOption(list,option,direction){
+export function pageListOption(list,option,direction,label){
   const r=option?.getBoundingClientRect(),box=list.getBoundingClientRect();
   const top=list.scrollTop+(r?r.top-box.top-list.clientTop:0);
-  const next=list.scrollTop+direction*Math.max(1,Math.floor(list.clientHeight*.8));
+  // A fixed step can skip a whole line in a short viewport. Start the
+  // next page with the first line that is not yet fully in view.
+  const start=box.top+list.clientTop,end=start+list.clientHeight;
+  const lines=label?[...label.getClientRects()]:[];
+  const line=direction>0?lines.find(r=>r.bottom>end+.5):lines.reverse().find(r=>r.top<start-.5);
+  // When a single enlarged line exceeds the viewport, still let the
+  // reader advance through it in either direction.
+  const step=line&&Math.round(direction>0?line.top-start:line.bottom-end);
+  const next=list.scrollTop+(step*direction>0?step:direction*Math.max(1,Math.floor(list.clientHeight*.8)));
   const target=r&&r.height>list.clientHeight?Math.max(top,Math.min(next,top+r.height-list.clientHeight)):next;
   list.scrollTo({top:target,behavior:"instant"});
 }

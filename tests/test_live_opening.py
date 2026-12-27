@@ -94,6 +94,28 @@ class Opening(IsolatedAsyncioTestCase):
             expected.append(("s1",not hold))
         self.assertEqual(writes,expected)
 
+    async def test_private_context_ack_preserves_response_usage_without_admitting_tools(self):
+        frames=asyncio.Queue()
+        writes=[]
+        async def append(packet):
+            usage=dict(input_tokens=9,output_tokens=6,input_tokens_details=dict(cached_tokens=2))
+            item=dict(type="function_call",name="studio_status",call_id="early",arguments="{}")
+            frames.put_nowait(SimpleNamespace(type="session.usage.updated",usage=SimpleNamespace(seconds=3)))
+            frames.put_nowait(SimpleNamespace(type="response.event",event=dict(type="response.completed",
+                response=dict(id="reply",usage=usage))))
+            frames.put_nowait(SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",item=item)))
+            frames.put_nowait(SimpleNamespace(type="session.thinking.appended",client_event_id=packet["event_id"]))
+        live=SimpleNamespace(send=append,recv=frames.get)
+        grant=SimpleNamespace(context="private",api_key="offline-test",instructions="Call context",
+            confirm=AsyncMock(return_value=True),current=lambda:True,settle=lambda usage,final:writes.append((usage,final)))
+        relay=agent_live_sdk._Relay(grant,live,None,{"studio_status"},"s1")
+        await asyncio.wait_for(agent_live_sdk._append_context(grant,live,None,None,relay),2)
+        self.assertTrue(frames.empty())
+        self.assertFalse(relay.pending)
+        await relay.terminal(terminal(7))
+        self.assertEqual(writes,[({"seconds":3},False),
+            ({"responses":[dict(id="reply",inputs=9,outputs=6,cached=2)]},False),({"seconds":7},True)])
+
     async def test_cancel_during_opening_joins_writes_before_final_usage(self):
         for context in ("private","meet"):
             for renderer in (False,True):

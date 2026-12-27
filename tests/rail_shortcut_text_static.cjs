@@ -40,3 +40,16 @@ for(const [width,height] of [[320,760],[568,760],[860,760],[960,760],[1180,760],
     await p.keyboard.press("Shift+Tab");assert.ok(await p.locator("#rail-knowledge").evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
     assert.deepEqual(requests,[]);
   });
+
+test("Compact Chats keeps both initial button names before navigation",async t=>{
+  const p=await browser.newPage({viewport:{width:320,height:240},offline:true,serviceWorkers:"block"});
+  t.after(()=>p.close());
+  const head=markup.slice(markup.indexOf('<div class="row rail-head">'),markup.indexOf('<div class="rail-find">'));
+  await p.setContent('<!doctype html><style>'+css+'</style><dialog id="detail" class="rail-only" open>'+
+    '<aside id="chat-rail" style="font-size:45px">'+head+'</aside></dialog>');
+  assert.equal(await p.getByRole("button",{name:"Studio · Back to Team",exact:true}).count(),1);
+  const close=p.getByRole("button",{name:"Close chats",exact:true});
+  assert.equal(await close.count(),1);
+  const box=await close.boundingBox();
+  assert.deepEqual([box.width,box.height],[44,44]);
+});

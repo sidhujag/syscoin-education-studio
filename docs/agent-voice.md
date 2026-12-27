@@ -19,6 +19,15 @@ this call. No arbitrary provider operation, metered service, channel
 mutation or new payer is granted by voice consent. The same approved
 standing steps bound those reads; no separate polling model is started.
 
+If an interruption prevents a discovery result from reaching the agent,
+the read still counts against the limit. The agent can request that step
+again with a fresh ID and remaining allowance. Studio checks access again
+and reads the current metadata. Undelivered choices stay private, and
+interrupting a result never makes an executed app operation available again.
+The tool identifies choices as `discovery` or `operation`. The agent can
+resume an unanswered discovery step if the caller still needs it. An
+explicit `unavailable` ends that lookup. Studio never retries it on a timer.
+
 The actor's own reasoning endpoint receives the result, not the browser,
 renderer media stream or Meet host. The agent decides what to say. PCM and
 the authority watchdog continue while the read is waiting. A lost app

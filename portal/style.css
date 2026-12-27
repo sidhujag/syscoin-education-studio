@@ -176,7 +176,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 #briefing .copy small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 #job details{margin:10px 0}
 #job summary{cursor:pointer;color:var(--mint);padding:12px 0}
-#audience{position:relative;z-index:1;margin:12px 0;flex:none;min-height:44px;padding-block:0;line-height:1.2}
+#audience{container:audience / inline-size;position:relative;z-index:1;margin:12px 0;flex:none;min-height:44px;padding-block:0;line-height:normal}
 .time{color:#94b2a6;margin-top:7px;font-size:12px;line-height:18px}
 .avatar{display:grid;place-items:center;width:42px;height:42px;border-radius:50%;font-size:14px;font-weight:600;letter-spacing:-.04em;flex:none;background:color-mix(in srgb,var(--tint,var(--mint)) 12%,#11241b);color:var(--tint,var(--mint));border:1px solid color-mix(in srgb,currentColor 35%,transparent)}
 [data-sector=engineering]{--tint:#9eccff}
@@ -690,7 +690,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  #detail #chat:has(.mention-warning){gap:1px}
  #detail[open].channel-chat:has(.mention-warning) .chat-head,
  #detail[open][data-side=discussion] .chat-head:has(#side-close){
-  & #profile-toggle{display:flex;flex-wrap:nowrap;gap:4px;line-height:1;margin-block-end:0}
+  & #profile-toggle{display:flex;flex-wrap:nowrap;gap:4px;line-height:1;--name-line:1em;margin-block-end:0}
   & #thread-context{white-space:nowrap;flex:none;line-height:inherit}
   &:has(#side-close) #profile-toggle{width:100%;container:thread-caption / inline-size}
   /* Leave space for the name and its chevron. Keep the context in
@@ -1258,7 +1258,10 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 .discussion-divider::after{content:"";flex:1;border-top:1px solid var(--hair)}
 .discussion-earlier{padding:4px 8px;font-size:13px}
 .discussion-compose{margin:4px 12px 0}
-#discussion-send:not(.send-arrow){flex:none;padding:6px 10px;min-height:44px;max-width:48%;overflow-wrap:anywhere}
+/* Size Review and Retry to their words. Leave a tappable draft beside
+   the action, even when enlarged type needs more than half the row. */
+#discussion-send:not(.send-arrow){flex:none;padding:0 8px;min-height:44px;line-height:normal;
+ max-width:calc(100% - 3px - max(44px,1.5em));overflow-wrap:anywhere;outline-offset:1px}
 .discussion-status{padding:0 14px max(12px,env(safe-area-inset-bottom));line-height:1.35;font-size:13px;outline-offset:-2px}
 .discussion-status:focus-visible{scroll-margin-block:2px}
 /* The previous Check target stays empty. Mark just the keyboard result. */
@@ -1416,7 +1419,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
     give the search field room for enlarged text. */
  @container chat-list (width < 5.5lh){
   #detail .rail-head #rail-close{width:44px;justify-content:center}
-  #rail-close span{display:none}
+  #rail-close span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
   #rail-search::placeholder{font-size:min(36px,12cqi);text-size-adjust:100%}
  }
  #detail .rail-head{min-height:60px;margin-bottom:0}
@@ -1806,6 +1809,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #preview-access svg{margin:auto}
 }
 @container chat (max-height:280px){
+ /* Keep the verb visible if the full label would wrap above the keyboard.
+    The button retains its full accessible name. */
+ @container audience (width < 15ch){#audience span{display:none}}
  #detail .discussion-list>.read-retry{display:flex;align-items:center;justify-content:center;flex-wrap:wrap}
  #detail[open] .chat-head:has(#rail-toggle),#detail #chat-side .side-head{padding-block:0}
  #detail #draft{max-height:1lh}
@@ -1904,18 +1910,24 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
     & #close b::before{flex:none;width:5px;height:5px}
    }
   }
-  /* The heading uses the chat’s local type. If even stacked tools
-     compete with Thread, share the row above Task with Chats. */
-  @container chat (width < 5.5lh) and (height >= 2.6lh){
-   [data-team-task] &:has(#side-close){
-    display:grid;grid-template-columns:44px 1fr auto auto;font-size:15px;
+  /* Keep the Chats button in keyboard order and reserve its place
+     beside Tools. Task can wrap beneath both at its own text size. */
+  @container chat (max-width:400px){
+   [data-team-task] &:has(#side-close):has(#rail-toggle:not([hidden])){
+    display:grid;grid-template-columns:44px 1fr auto;
     & .identity{grid-column:auto;justify-self:stretch}
-    @container heading (width < 5.5lh){
-     & #side-close,& .identity{grid-row:1/3}
-     & .chat-options{display:contents}
-     & #rail-toggle{grid-area:1/3}
-     & #chat-tools{grid-area:1/4}
-     & #close{grid-area:2/3/3/5;padding-inline:5px}
+    & #rail-toggle,& .chat-options{grid-area:1/3;align-self:start;justify-self:start}
+    & #rail-toggle{z-index:1}
+    & .chat-options{justify-content:start;align-self:stretch;align-content:space-between}
+    & #chat-tools{margin-inline-start:46px}
+    & #close{margin-inline-start:auto}
+    /* Size the two title lines at the label's own scale. Keep room
+       for Reply when the surrounding chat type did not grow. */
+    & #person{line-height:clamp(1em,100cqh - 50px,var(--name-line,1.15em))}
+    & #thread-context{
+     --room:max(0,sign(100cqh - 2lh - 50px));
+     max-width:max(1px,(100cqi - 3 * 44px - .5em) * var(--room));max-height:max(1px,1lh * var(--room));
+     overflow:hidden;text-overflow:ellipsis
     }
    }
   }
@@ -1997,7 +2009,22 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   & .remove{right:0}
  }
 }
-@container chat (height < 200px){
+@container chat (max-width:500px) and (height < 200px){
+ /* When only one touch row fits, keep the draft or its decision in view
+    and let the profile scroll above it without shrinking Close. */
+ #detail.channel-chat[data-side=profile]:not(.view-only){
+  & #chat-body{overflow-y:auto;scrollbar-width:thin}
+  & #chat-side{min-height:45px}
+  /* Keep the overlay scrollbar off Close in either writing direction. */
+  & #chat-side .side-head{padding-inline-end:18px}
+  & #chat-main{min-height:min(100%,max(44px,1.4em))}
+  /* Anchor the scroll at the active end without changing visual order. */
+  & #chat-body:has(#chat-main:focus-within){flex-direction:column-reverse}
+  & #chat-main:focus-within{order:-1}
+ }
+}
+/* A stacked profile, transcript and staged photo need the compact rows sooner. */
+@container chat (height < 200px) or ((max-width:500px) and (max-height:280px)){
  #detail[data-side=profile]:has(#audience:not([hidden])) #chat{gap:0}
  #detail[data-side=profile]:has(#audience:not([hidden])),
  #detail[data-side=profile]:has(#attachments:not([hidden])):not(:has(#group-status:not([hidden]))){

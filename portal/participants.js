@@ -395,8 +395,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const target=pane.type==="chat"?pane.el.querySelector(".ph-head"):pane.el;
     focusNavigation(target.querySelector("button:not(.ph-mobile)")||target.querySelector("h2"));
   }
-  // A focused loading list may be taller than the viewport. Keep its
-  // keyboard scroll position until it loads, loses focus or is replaced.
+  // Keep the keyboard position of the loading list or its retry action
+  // until the reader moves, changes focus or the read finishes.
   const pendingFeeds=new WeakMap();
   function followPendingFeed(feed){
     const pending=pendingFeeds.get(feed),top=pending?.top;
@@ -877,19 +877,26 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }else if(target.closest("[data-message]"))stopResume();
     });
     feed.addEventListener("click",({target})=>{if(target.closest("[data-message]"))stopResume();},true);
-    // A read can finish before Tab is released. Record the keyboard
-    // destination now. WebKit repeats its focus scroll after focusin,
-    // so reveal the status before paint if the reader has stayed put.
-    feed.addEventListener("focus",()=>{
-      if(loading&&!entry.room&&feed.matches(":focus-visible")){
-        feed.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-        pendingFeeds.set(feed,{note,top:scrollY});
-        requestAnimationFrame(fitPendingFeed);
-      }
+    // A read can finish before Tab is released. WebKit repeats its focus
+    // scroll after focusin, so reveal the target before tracking its position.
+    function pendingFocus(target,status=target){
+      if(entry.room||!target.matches(":focus-visible"))return;
+      target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      pendingFeeds.set(target,{note:status,top:scrollY});
+      requestAnimationFrame(fitPendingFeed);
+    }
+    // A passive refresh retires the retry button. Keep a reader's scroll
+    // through the focus transfer. Activating the button starts a fresh read.
+    note.addEventListener("focusin",({target})=>pendingFocus(target));
+    note.addEventListener("click",({target})=>pendingFeeds.delete(target.closest("button")),true);
+    feed.addEventListener("focus",({relatedTarget})=>{
+      if(!loading)return;
+      if(note.contains(relatedTarget)&&pendingFeeds.has(relatedTarget)&&!followPendingFeed(relatedTarget))return;
+      pendingFocus(feed,note);
     });
     feed.addEventListener("blur",()=>pendingFeeds.delete(feed));
     // A wheel can move the page before resize and scroll are delivered together.
-    el.addEventListener("wheel",()=>followPendingFeed(feed),{passive:true});
+    el.addEventListener("wheel",()=>followPendingFeed(document.activeElement),{passive:true});
     function render(page,older,version){
       checkResume();
       const save=position?.feed||older&&resume?.restore||rememberPosition(feed);

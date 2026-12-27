@@ -213,8 +213,7 @@ class Peer:
         # handoff on each of this peer's DTLS transports. Keep RTCP alive.
         for transport in {sender.transport for sender in self._senders}:
             async def send(data, deliver=transport._send_rtp):
-                if not is_rtcp(data) and (self.stopped.is_set() or
-                        any(track.blocked.is_set() for track in self._outputs)):
+                if not is_rtcp(data) and self.media_stopped:
                     return
                 await deliver(data)
             transport._send_rtp=send
@@ -236,10 +235,17 @@ class Peer:
         for track in self._outputs:
             track.blocked.set()
 
+    @property
+    def media_stopped(self):
+        """A local hang-up can precede the ordered control reader."""
+        return self.stopped.is_set() or any(track.blocked.is_set() for track in self._outputs)
+
     def stop_output(self):
         """End only this peer's media. The control channel can still settle."""
         if self._stopping is not None:
             return
+        self.sharing = False
+        self.frame = None
         self.block_output()
         for track in self._outputs:
             track.stop()
@@ -297,16 +303,16 @@ class Peer:
     async def _watch(self, track):
         while True:
             frame = await track.recv()
-            if self.sharing:
+            if self.sharing and not self.media_stopped:
                 self.frame, self.last = frame, time.monotonic()
 
     async def view(self):
         frame = self.frame
-        if frame is None or not self.sharing or time.monotonic() - self.last > 2:
+        if frame is None or not self.sharing or self.media_stopped or time.monotonic() - self.last > 2:
             return
         generation = self.sharing
         picture = await asyncio.to_thread(agent_anam.jpeg, frame)
-        if self.sharing is generation:
+        if self.sharing is generation and not self.media_stopped:
             return picture
 
     async def receive(self):
@@ -318,7 +324,7 @@ class Peer:
                 if (not self.video_expected or set(event)!={"type","active"} or type(event["active"]) is not bool):
                     raise ValueError("Unexpected browser screen event.")
                 self.frame = None
-                self.sharing = object() if event["active"] else False
+                self.sharing = object() if event["active"] and not self.media_stopped else False
                 continue
             if event.get("type")=="studio.display.ack":
                 ident=event.get("id")
@@ -346,6 +352,8 @@ class Peer:
                 if event.get("reason") not in ("close_requested","remote_hangup","expired","content","connection_lost"):
                     return None
                 data["reason"]=event["reason"]
+                if event.get("status")=="interrupted":
+                    data["status"]="interrupted"
             if isinstance(event.get("usage"),dict):
                 seconds=event["usage"].get("seconds")
                 if type(seconds) is int and 0<=seconds<=86400:
@@ -393,15 +401,31 @@ class Peer:
                 while True:
                     yield await track.recv()
             async for data,_ in agent_anam.pcm(frames()):
+                # Keep the listener alive until the ordered close settles.
+                # Returning here would make FIRST_COMPLETED cancel the pump.
+                if self.media_stopped:
+                    continue
                 if not self.qualified():
                     self.stopped.set()
                     return
                 if not getattr(relay,"draining",False):
                     await live.input(data)
 
+        async def receive_media(reader, track):
+            try:
+                await reader(track)
+            except MediaStreamError:
+                if self._stopping is None:
+                    self.stopped.set()
+                else:
+                    # Hang-up can end a media track before the channel
+                    # acknowledges the final receipt. Keep the pump alive.
+                    await self.stopped.wait()
+
         async def session():
             await self.send(dict(type="session.started",session=dict(id=relay.session)))
-            live.answer()
+            if not self.media_stopped:
+                live.answer()
             await relay.pump(self.receive)
             # Allow the ordered channel to drain its terminal acknowledgement.
             with suppress(TimeoutError):
@@ -412,9 +436,9 @@ class Peer:
         for receiver in self.pc.getReceivers():
             if track := receiver.track:
                 if track.kind=="audio":
-                    tasks.append(asyncio.create_task(listen(track)))
+                    tasks.append(asyncio.create_task(receive_media(listen, track)))
                 elif track.kind=="video" and self.video_expected:
-                    tasks.append(asyncio.create_task(self._watch(track)))
+                    tasks.append(asyncio.create_task(receive_media(self._watch, track)))
         completed=False
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -424,11 +448,7 @@ class Peer:
             completed=self.stopped.is_set() and self._terminal_sent
             if not self.stopped.is_set():
                 for task in done:
-                    try:
-                        task.result()
-                    except MediaStreamError:
-                        # The browser can close its microphone before DTLS.
-                        self.stopped.set()
+                    task.result()
         finally:
             self.stop_output()
             for task in tasks:

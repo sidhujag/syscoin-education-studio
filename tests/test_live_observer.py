@@ -222,6 +222,49 @@ class EndedObserver(IsolatedAsyncioTestCase):
         self.assertEqual([p["serial"] for p in self.requests],[11,12])
         self.assertEqual(self.requests[0]["data"]["ticket"],second.ticket)
 
+    async def test_withheld_discovery_requires_a_new_authorized_read(self):
+        from studio import agent_apps
+        self.agent.continuation(dict(route=self.grant._cfg.live_route,effort="low",steps=5,
+                                     budget_micros=100000,studio_actions=["apps"]))
+        self.enterContext(patch.object(agent_live.Grant,"observer_current",return_value=True))
+        native=self.grant.native_reader()
+        client=self.enterContext(patch.object(agent_apps,"Client")).return_value
+        def page(name):
+            return dict(items=[dict(id=name,revision=1,name=name,description=name,
+                                    native=True,enabled=True,permissions=dict(invoke=True))])
+        client.catalog.side_effect=[page("withdrawn"),page("current")]
+        arrived,release=Event(),Event()
+        def snapshot(*args):
+            arrived.set()
+            self.assertTrue(release.wait(3))
+            return {},set()
+        native.snapshot=snapshot
+        events=[]
+        async def send(event):
+            events.append(event)
+        live=SimpleNamespace(send=send,tool_current=lambda call:call!="first" or not arrived.is_set())
+        relay=agent_live_sdk._Relay(self.grant,live,None,{"studio_native"},"s1",worker=object(),native=native)
+        async def ask(key):
+            await relay._native_read(dict(call_id=key,arguments='{"choice":"catalog"}'))
+        first=asyncio.create_task(ask("first"))
+        try:
+            self.assertTrue(await asyncio.to_thread(arrived.wait,2))
+        finally:
+            release.set()
+            await first
+        self.assertFalse(events)
+        self.assertEqual(client.catalog.call_count,1)
+        await ask("second")
+        self.assertEqual([e["type"] for e in events],["response.item.create","response.create"])
+        reply=json.loads(events[0]["item"]["output"])
+        self.assertEqual(reply["state"],"read")
+        self.assertEqual(reply["observations"][0]["result"]["items"][0]["name"],"current")
+        self.assertNotIn("withdrawn",str(reply))
+        self.assertEqual([r["call_id"] for r in native.records],["first","second"])
+        self.assertEqual(set(native.selected_results({"first","second"})),{"second"})
+        self.assertFalse(native._menu())  # Both allowed reads were used.
+        self.assertEqual(client.catalog.call_count,2)
+
     async def test_catalog_cannot_supersede_the_next_call_after_hangup(self):
         await self.catalog_hangup()
 

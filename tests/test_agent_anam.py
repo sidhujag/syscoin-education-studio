@@ -3,6 +3,7 @@ import asyncio
 from base64 import b64decode
 from importlib.util import find_spec
 import json
+from threading import Event
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
@@ -281,6 +282,263 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(sends,["Larch initial "])
                     self.assertNotIn("Larch initial",str(self.live.history))
                     invoke.assert_awaited_once()
+
+    async def test_retired_action_cannot_fail_validation_on_the_next_turn(self):
+        await self.start()
+        self.replies.extend([[dict(tool(), name="unavailable")], ["Current."], [dict(tool(), name="unavailable")]])
+        self.live.answer()
+        await asyncio.wait_for(self.live.reply, 2)
+        await self.hear()
+        await asyncio.wait_for(self.live.reply, 2)
+        settled = []
+        grant = NS(context="private", media=MEDIA, api_key="offline", current=Mock(return_value=True),
+                   settle=lambda usage, final:settled.extend(usage["responses"]))
+        relay = agent_live_sdk._Relay(grant, self.live, None, {"present_steps"}, "session", worker=object())
+
+        async def queued():
+            while not self.live.queue.empty():
+                yield await self.live.recv()
+
+        await relay._read(queued(), None)
+        self.assertEqual([r["id"] for r in settled], ["response-1", "response-2"])
+        self.assertEqual([s.sent for s in self.session.speech], [["Current."]])
+        self.assertFalse(self.live.calls or relay.pending or relay.seen)
+        grant.current.assert_not_called()
+        await self.hear(key="next")
+        await asyncio.wait_for(self.live.reply, 2)
+        with self.assertRaisesRegex(ValueError, "Unexpected Live event"):
+            await relay._read(queued(), None)
+
+    async def test_retirement_during_permission_does_not_consume_the_replacement_id(self):
+        await self.start()
+        self.replies.extend([[tool()], [tool(enabled=False)]])
+        self.live.answer()
+        await asyncio.wait_for(self.live.reply, 2)
+        old = self.live.turn
+        relay = agent_live_sdk._Relay(NS(context="private", current=lambda:True),
+                                      self.live, None, {"present_steps"}, "session")
+
+        async def replace():
+            await self.hear()
+            await asyncio.wait_for(self.live.reply, 2)
+            return True
+
+        with patch.object(relay, "_permission", replace):
+            retired = await relay.delegation(dict(type="response.output_item.done", item=tool()), origin=old)
+        self.assertIsNone(retired)
+        self.assertFalse(relay.pending or relay.seen)
+        self.assertTrue(self.live.tool_current("t0"))
+        current = await relay.delegation(dict(type="response.output_item.done", item=tool(enabled=False)),
+                                         origin=self.live.turn)
+        self.assertEqual(current["item"]["call_id"], "t0")
+
+    async def test_queued_receipts_do_not_interrupt_a_new_tool(self):
+        settled = []
+        grant = NS(context="private", settle=lambda usage, final:settled.extend(usage["responses"]))
+        relay = agent_live_sdk._Relay(grant, self.live, None, {"studio_native"}, "session", worker=object())
+        for status in ("failed", "incomplete"):
+            await self.live._event("response."+status, origin_turn=self.live.turn, response=dict(id=status, usage=dict(input_tokens=7)))
+        self.live._cancel()
+        relay._native_call = "current"
+        native = relay._native_task = asyncio.create_task(asyncio.Event().wait())
+
+        async def queued():
+            while not self.live.queue.empty():
+                yield await self.live.recv()
+
+        try:
+            await relay._read(queued(), None)
+            self.assertFalse(native.done())
+            self.assertEqual([(r["id"], r["inputs"]) for r in settled],
+                             [("failed", 7), ("incomplete", 7)])
+            await self.live._event("response.failed", origin_turn=self.live.turn, response=dict(id="current"))
+            await relay._read(queued(), None)
+            self.assertTrue(native.cancelled())
+        finally:
+            await relay._discard_native()
+
+    async def test_interruption_before_camera_receipt_cannot_enable_video(self):
+        await self.start()
+        self.replies.append([tool()])
+        await self.hear()
+        await until(lambda:self.live.tool_current("t0"))
+        await self.session.data("userSpeechStarted")
+        result = dict(type="function_call_output", call_id="t0", output='{"visual":"camera","visual_order":1}')
+        self.assertIs(await self.live.send(dict(type="response.item.create", item=result)), False)
+        self.assertNotIn("t0", self.live.calls)
+        self.assertFalse(self.live.camera)
+        self.assertNotIn("function_call_output", str(self.live.history))
+
+    async def test_reused_id_cannot_revive_a_queued_camera_request(self):
+        await self.camera_replacement(queued=True)
+
+    async def test_reused_id_cannot_reassign_an_admitted_camera_result(self):
+        await self.camera_replacement(queued=False)
+
+    async def camera_replacement(self, *, queued):
+        await self.start()
+        entered, release = Event(), Event()
+        actions = []
+
+        def apply(name, call, arguments):
+            actions.append((call, json.loads(json.loads(arguments)["deck"])["camera"]))
+            entered.set()
+            self.assertTrue(release.wait(3))
+            return dict(result=dict(visual="camera", visual_order=len(actions)), agent_camera_id=call)
+
+        grant = NS(api_key="synthetic", context="private", media=MEDIA, current=lambda:True,
+                   live_tool=apply, settle=Mock())
+        displays = asyncio.Queue()
+        relay = agent_live_sdk._Relay(grant, self.live, displays.put, {"present_steps"},
+                                      self.session.session_id, worker=object())
+        self.replies.extend([[tool(enabled=False)], [tool()]])
+        if not queued:
+            self.replies.append([tool("fresh")])
+        self.replies.append(["Done."])
+        if queued:
+            await relay._serial.acquire()
+        reader = asyncio.create_task(relay.outgoing())
+        try:
+            self.live.answer()
+            await until(lambda:"t0" in relay.pending)
+            if not queued:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+            await self.hear("Change the camera.")
+            await self.live.reply
+            self.assertTrue(self.live.tool_current("t0"))
+            release.set()
+            if queued:
+                relay._serial.release()
+            else:
+                await until(lambda:grant.settle.call_count == 2 and not self.live.calls and not relay.pending)
+                self.assertEqual(actions, [("t0", False)])
+                self.assertFalse(self.live.camera)
+                self.assertTrue(displays.empty())
+                self.assertEqual(len(self.requests), 2)
+                self.assertNotIn("function_call_output", str(self.live.history))
+                await self.hear("Please try again.", key="retry")
+            await until(lambda:grant.settle.call_count == (3 if queued else 4))
+            self.assertEqual(actions, [("t0", True)] if queued else [("t0", False), ("fresh", True)])
+            self.assertTrue(self.live.camera)
+            self.assertEqual(displays.qsize(), 1)
+            self.assertEqual(displays.get_nowait()["agent_camera_id"], "t0" if queued else "fresh")
+        finally:
+            release.set()
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+
+    async def test_interrupted_queued_lookup_releases_id_for_another_tool(self):
+        await self.replace_queued_lookup(tool(enabled=False))
+
+    async def test_interrupted_queued_lookup_releases_id_for_another_lookup(self):
+        await self.replace_queued_lookup(dict(tool(),name="studio_native",arguments='{"choice":"next"}'))
+
+    async def replace_queued_lookup(self,replacement):
+        await self.start()
+        old=dict(tool(),name="studio_native",arguments='{"choice":"catalog"}')
+        self.replies.extend([[old],[replacement],["Done."]])
+        native=NS(choose=Mock(return_value=dict(state="read")),current_results=lambda ids:ids,close=Mock())
+        grant=NS(api_key="synthetic",context="private",media=MEDIA,current=lambda:True,settle=Mock(),
+                 live_tool=Mock(return_value=dict(result=dict(visual="camera",visual_order=1))))
+        relay=agent_live_sdk._Relay(grant,self.live,None,{"present_steps","studio_native"},
+                                    self.session.session_id,worker=object(),native=native)
+        await relay._serial.acquire()
+        reader=asyncio.create_task(relay.outgoing())
+        try:
+            self.live.answer()
+            await until(lambda:relay._native_task is not None)
+            first=relay._native_task
+            old_turn=self.live.turn
+            await self.hear("Change of plan.")
+            await self.live.reply
+            self.assertNotEqual(old_turn,self.live.turn)
+            await until(first.done)
+            relay._serial.release()
+            await until(lambda:grant.settle.call_count==3)
+            if replacement["name"]=="studio_native":
+                native.choose.assert_called_once_with("next","t0")
+                grant.live_tool.assert_not_called()
+            else:
+                native.choose.assert_not_called()
+                grant.live_tool.assert_called_once_with("present_steps","t0",replacement["arguments"])
+            self.assertFalse(relay.pending or self.live.calls)
+            native.close.assert_not_called()
+            self.assertEqual(len(self.requests),3)
+        finally:
+            reader.cancel()
+            await asyncio.gather(reader,return_exceptions=True)
+
+    async def test_interrupt_after_lookup_preserves_the_reader(self):
+        await self.replace_finished_lookup(delivered=False)
+
+    async def test_interrupt_after_lookup_delivery_preserves_the_reader(self):
+        await self.replace_finished_lookup(delivered=True)
+
+    async def replace_finished_lookup(self,*,delivered):
+        await self.start()
+        entered,release,closed=Event(),Event(),Event()
+        def pause():
+            entered.set()
+            self.assertTrue(release.wait(4))
+        def current():
+            if delivered and "first" in self.live.private_tools and not entered.is_set():
+                pause()
+            return True
+        def check(ids):
+            if not delivered and "first" in ids:
+                pause()
+            return ids
+        def choose(choice,call):
+            return dict(state="unavailable" if closed.is_set() else "read",title=choice)
+        native=NS(choose=Mock(side_effect=choose),current_results=check,close=closed.set)
+        grant=NS(api_key="synthetic",context="private",media=MEDIA,current=current,settle=Mock(),
+                 observer_current=lambda:True)
+        relay=agent_live_sdk._Relay(grant,self.live,None,{"studio_native"},
+                                    self.session.session_id,worker=object(),native=native)
+        for key in ("first","second"):
+            self.replies.append([dict(tool(key),name="studio_native",arguments=json.dumps(dict(choice=key)))])
+        self.replies.append(["Done."])
+        reader=asyncio.create_task(relay.outgoing())
+        try:
+            self.live.answer()
+            self.assertTrue(await asyncio.to_thread(entered.wait,2))
+            self.assertEqual("first" in self.live.private_tools,delivered)
+            await self.hear("Check another item.")
+            await until(lambda:grant.settle.call_count==3)
+            self.assertFalse(closed.is_set())
+            self.assertEqual([entry.args for entry in native.choose.call_args_list],
+                             [("first","first"),("second","second")])
+            self.assertIn("second",self.live.private_tools)
+            self.assertEqual(len(self.requests),3)
+        finally:
+            release.set()
+            reader.cancel()
+            await asyncio.gather(reader,return_exceptions=True)
+
+    async def test_meet_result_must_belong_to_the_turn_that_requested_it(self):
+        await self.start()
+        self.replies.extend([[tool(enabled=False)], [tool()], ["Unexpected continuation."]])
+        grant = NS(api_key="synthetic", context="meet", current=lambda:True)
+        relay = agent_live_sdk._Relay(grant, self.live, None, {"present_steps"}, self.session.session_id)
+        self.live.answer()
+        await self.live.reply
+        await relay.delegation(dict(type="response.output_item.done", item=tool(enabled=False)),
+                               origin=self.live.turn)
+        await self.hear()
+        await self.live.reply
+        self.assertTrue(self.live.tool_current("t0"))
+        # The result arrives before the new request has cleared the queue.
+        messages = asyncio.Queue()
+        messages.put_nowait(dict(type="response.item.create", item=dict(type="function_call_output",
+                            call_id="t0", output='{"visual":"camera","visual_order":1}')))
+        messages.put_nowait(dict(type="response.create"))
+        messages.put_nowait(dict(type="session.close"))
+        await asyncio.wait_for(relay.incoming(messages.get), 2)
+        await self.live.reply
+        self.assertFalse(self.live.camera)
+        self.assertEqual(len(self.requests), 2)
+        self.assertFalse(relay.pending or relay.ready)
+        self.assertNotIn("function_call_output", str(self.live.history))
 
     async def test_camera_start_and_stop_use_approved_call_result(self):
         await self.start()

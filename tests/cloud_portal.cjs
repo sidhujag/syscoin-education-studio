@@ -37353,14 +37353,29 @@ test("Chats profile · focus ring clears enlarged "+(group?"channel":"member")+"
     const nodes=[...document.querySelectorAll(".chat-head,.chat-head *,.side-head,.side-head *")];
     const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
     nodes.forEach((el,i)=>el.style.fontSize=2*sizes[i]+"px");
-    const name=document.querySelector("#person").getBoundingClientRect(),r=button.getBoundingClientRect();
+    const title=document.querySelector("#person"),name=title.getBoundingClientRect(),r=button.getBoundingClientRect();
     const text=document.createRange();text.selectNodeContents(document.querySelector("#sector"));
     const status=text.getBoundingClientRect(),head=button.closest(".chat-head");
-    return {focused:button.matches(":focus-visible"),nameWidth:name.width,gap:status.top-name.bottom,
+    // A short name can fit in fewer than 60px in a narrow font.
+    const wholeName=name.width>0&&title.scrollWidth===title.clientWidth;
+    return {focused:button.matches(":focus-visible"),title:title.textContent,nameWidth:name.width,wholeName,gap:status.top-name.bottom,
       room:r.bottom-status.bottom,hit:button.contains(document.elementFromPoint(r.x+r.width/2,status.top+status.height/2)),
       fits:head.scrollWidth<=head.clientWidth,visible:r.top>=0&&r.bottom<=innerHeight};
   });
-  assert.ok(state.focused&&state.nameWidth>=60&&state.gap>=0&&state.room>=1&&state.hit&&state.fits&&state.visible,JSON.stringify(state));
+  assert.equal(state.title,group?"Wallet beta":"Sam");
+  assert.ok(group?state.nameWidth>=60:state.wholeName,JSON.stringify(state));
+  assert.ok(state.focused&&state.gap>=0&&state.room>=1&&state.hit&&state.fits&&state.visible,JSON.stringify(state));
+  if(group){
+    assert.ok(await p.getByRole("heading",{name:"Channel details",exact:true}).isVisible());
+    assert.ok(await p.getByRole("button",{name:"Close details",exact:true}).isVisible());
+    const first=await p.locator("#description").evaluate(async el=>{
+      const {elementPlacement}=await import("/ui.js"),{clip}=elementPlacement(el);
+      const range=document.createRange();range.selectNodeContents(el);
+      const line=range.getClientRects()[0];
+      return {top:line.top-clip.top,room:clip.bottom-line.bottom};
+    });
+    assert.ok(first.top>=-.5&&first.room>=-.5,JSON.stringify(first));
+  }
   await p.locator("#side-close").press("Enter");await p.waitForSelector("#chat-side",{state:"hidden"});
   assert.equal(await p.evaluate(()=>document.activeElement.id),"profile-toggle");assert.deepEqual(posts,[]);
 });
@@ -37995,6 +38010,64 @@ test("Archived thread · an interrupted profile restore has a separate read-only
   assert.deepEqual(posts.map(r=>r.body.action),["restore_group"]);assert.equal(reads,2);
 });
 
+for(const profile of [true,false])for(const refused of [false,true])
+test("Archived thread · "+(refused?"a refused check clears the page and offers one fresh read from ":
+  "a second read failure keeps the last page and one check in ")+(profile?"Profile":"Thread"),async t=>{
+  const {p,handlers,posts,restore,notice,input}=await archivedThread(t,501);
+  const read=handlers.conversation;
+  let checks=0;
+  handlers.group=()=>"drop";
+  handlers.conversation=(...args)=>{
+    if(!args[3].has("root")&&++checks<=2){
+      if(refused&&checks===2)return {status:404,error:"No longer available"};
+      return {status:503,error:"Unavailable"};
+    }
+    return read(...args);
+  };
+  if(!profile)await input.fill("Keep this draft");
+  await restore.press("Enter");
+  const action={name:"Check latest channel messages",exact:true};
+  await notice.getByRole("button",action).waitFor();
+  if(profile){
+    await p.locator("#side-close").press("Enter");
+    if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
+  }
+  const check=p.getByRole("button",action),post=p.locator('#messages [data-message="5"]');
+  await p.setViewportSize({width:501,height:240});
+  const prior=await post.elementHandle();
+  await check.press("Enter");
+  if(refused){
+    await p.locator("#messages .read-retry").waitFor({state:"attached"});
+    assert.equal(await p.locator("#messages article,.discussion-list article").count(),0);
+    assert.equal(await check.count(),profile?0:1);
+    assert.ok(await p.isHidden("#group-status"));
+    assert.ok(await p.isHidden("#send"));
+    assert.ok(await p.isDisabled("#post"));
+  }else{
+    await p.locator('button[aria-label="Check latest channel messages"][aria-disabled=false]:visible').waitFor();
+    assert.ok(await prior.evaluate(el=>el.isConnected));
+    assert.equal(await p.locator("#messages .read-retry").count(),0);
+  }
+  assert.equal(checks,2);
+  const retry=refused&&profile?p.locator("#messages .read-retry button"):check;
+  if(refused&&profile)assert.ok(await retry.isVisible());
+  else assert.ok(await retry.evaluate(el=>el.matches(":focus-visible")));
+  if(refused&&!profile){
+    for(const button of [p.locator("#side-close"),retry])
+      assert.ok(await button.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  }
+  await retry.press("Enter");
+  await post.waitFor({state:"attached"});
+  await check.waitFor({state:"hidden"});
+  if(profile)await p.locator('#group-status [data-restore][aria-disabled=false]').waitFor();
+  else{
+    await p.locator('.discussion-list [data-message="12"]').waitFor();
+    assert.equal(await input.inputValue(),"Keep this draft");
+  }
+  assert.equal(checks,3);
+  assert.deepEqual(posts.map(r=>r.body.action),["restore_group"]);
+});
+
 for(const [width,height] of [[320,340],[1180,760]])for(const reading of [true,false])
 test("Profile archive · passive update respects "+(reading?"a scrolled member list":"a visible action")+" at "+width,async t=>{
   const {p,enter,state,requests,posts}=await channelFixture(t,width,true);
@@ -38090,9 +38163,9 @@ async function enlargedChannelProfile(p,width,height,font,enlarge=height<300){
   },font);
 }
 
-for(const [width,height,font] of [[320,760],[1180,760],[320,240],[500,240,"monospace"],[501,240,"monospace"],[568,270]])for(const interrupted of [false,true]){
+for(const [width,height,font] of [[320,760],[1180,760],[320,240],[320,240,"monospace"],[500,240,"monospace"],[501,240,"monospace"],[568,270]])for(const interrupted of [false,true]){
   const step=interrupted?"checking a thread restore":"Restore channel";
-  test("Archived thread · Profile focus after "+step+" at "+width+"×"+height,async t=>{
+  test("Archived thread · Profile focus after "+step+" at "+width+"×"+height+(width===320&&font?" "+font:""),async t=>{
     const {p,handlers,posts,restore,notice}=await archivedThread(t,width);
     const save=handlers.group,read=handlers.conversation;
     let reads=0;
@@ -38109,6 +38182,7 @@ for(const [width,height,font] of [[320,760],[1180,760],[320,240],[500,240,"monos
     const name=interrupted?"Check latest channel messages":"Restore channel";
     const action=profile.getByRole("button",{name,exact:true});
     await enlargedChannelProfile(p,width,height,font);
+    assert.ok(await p.locator("#person").evaluate(el=>el.clientWidth>0&&el.scrollWidth===el.clientWidth));
     const focused=target=>target.evaluate(async el=>{
       const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
       return el.matches(":focus-visible")&&elementPlacement(el)?.full&&

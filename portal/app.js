@@ -1675,9 +1675,16 @@ function restoreChannel(group){
   // parent cursor before the server has confirmed the new page.
   const loading=$("messages").querySelector(".chat-loading");
   const failed=loading?!!loading.querySelector(".read-retry"):attempt?.phase==="offline";
-  if(messageCursor||loading||failed)return {check:true,disabled:!!loading&&!failed,
-    message:failed?"Couldn’t load channel messages.":loading?"Checking channel…":"Channel archived.",
-    run:()=>openPage(null)};
+  const checking=!!loading||attempt?.phase==="rechecking";
+  if(messageCursor||checking||failed)return {check:true,disabled:checking&&!failed,
+    message:failed?"Couldn’t load channel messages.":checking?"Checking channel…":"Channel archived.",
+    run:()=>{
+      if(messageCursor||loading)return openPage(null);
+      // The latest page is already open. Check it in place so a transport
+      // failure keeps the messages and a single retry at the point of use.
+      attempt.after=chatSequence;attempt.phase="rechecking";
+      requestHistory();
+    }};
   const disabled=!!attempt&&attempt.phase!=="ready";
   return {check:false,disabled,message:disabled?(attempt.phase==="posting"?"Restoring channel…":"Checking channel…"):
     attempt?.error||"Channel archived.",run:()=>changeGroupStatus(group,"restore_group")};
@@ -1686,6 +1693,21 @@ function refreshRestore(){
   keepChannelActionVisible();
   $("group-status").querySelector("[data-restore]")?.sync();
   tools.historyChanged();
+}
+function retireChannelPage(){
+  // A refused read retires both views. Only a fresh channel read may
+  // offer a restore again. Keep the reply draft through that check.
+  const box=$("group-status");
+  if(box.contains(document.activeElement))focusChannelDetails();
+  box.hidden=true;box.replaceChildren();
+  $("manage-group").hidden=true;
+  text("description","Channel details unavailable.");
+  text("sector","Unavailable");
+  text("reply-hold","");
+  $("send").hidden=$("pages").hidden=$("audience").hidden=true;
+  $("post").disabled=true;
+  chat.page();$("messages").replaceChildren(loadingMessages());
+  tools.historyUnavailable();
 }
 function channelNotice(group,state){
   const attempt=channelRestores.get("group:"+group.id);
@@ -2923,6 +2945,8 @@ async function readChat(user,signal){
       if(error.status===403||error.status===404||error.status===409){
         inboxTarget=null;
         forgetPlain(conversation());if(thread?.startsWith("group:"))chat.channelIdentity("");
+        const attempt=channelRestores.get(room);
+        if(attempt&&seq>attempt.after&&!messageCursor)retireChannelPage();
       }
       shownSequence=seq;
       if(!thread)staleMember();

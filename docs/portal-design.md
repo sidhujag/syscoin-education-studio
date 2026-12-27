@@ -69,6 +69,8 @@ Try **Archive channel** with two rooms of the same name. Check the room identifi
 
 Repeat after a dropped restore response. Check from **Channel details** and press Enter twice. Focus should stay visible, with **Close details** next in the tab order. If the operation never committed and the workspace changed, the exact retry should be refused. Check for a fresh read before another explicit restore. Repeat with the first request committed and verify that the original receipt resolves it.
 
+With a dropped restore response, fail two consecutive channel reads. The last page and a single **Check latest** should stay available. Repeat with a channel refusal on the second read. Both histories and the main composer should disappear. Retry from the open panel and check that the draft returns with the same audience. Neither check should write anything.
+
 In a channel with a long list of people, focus **Archive channel** and let another message arrive. The replacement action should remain visible. Repeat after scrolling up to read the names. The list should stay where you left it, even if the button still has focus. Hold a **Check latest** response and try a small scroll while names grow. Check both unchanged and replaced checkpoints. Pressing Enter again should leave the channel and draft alone.
 
 At 320 × 240, 500 × 240, 501 × 240 and 568 × 270, double the text size and repeat with a wide monospace font. Check that the full error message, **Restore channel** and **Check latest** fit together. Use a touch screen to tap the same spot twice, first near the left edge of **Check latest**, then in a separate run near its top edge. Browsers can redirect a touch over empty space to a nearby button. Repeat before and after a committed restore, with both the original and a replacement checkpoint. A read must never reopen a channel, prompt to archive it or send a reply. Choose **Restore** explicitly and check the request identity and saved draft.
@@ -80,6 +82,8 @@ Repeat at 320 pixels from **Team → Work** using an older linked reply with new
 In **Media, files and links**, delay a page turn and resize while the pager has focus. Check the bottom boundary at both normal and enlarged text sizes. A layout adjustment alone should keep the pager visible. Scroll away and return before the response arrives. The response should respect that movement even when the browser rounds the last pixel.
 
 Tab to the **×** in Profile, Shared and a thread. Verify the accessible name identifies the panel, the icon is centered in a 44-pixel target and the focus outline remains visible at three times normal text size and in forced colors. Keep older measurements for the smaller icon and the text-labelled button separate.
+
+At 320 × 340 and 568 × 300, double the text size with both the default and a monospace font. Check that a short member name is fully readable and the focus ring clears its status. Open a channel without management controls. The first line of people should fit beneath the heading, with **Close details** still reachable.
 
 Use **••• → Edit message** on an ordinary private message and a channel post. Park a selected draft in the composer first. Check the prefilled text, audience, Cancel, Escape, Save, keyboard focus and **Edited** history. The signed test drops the private save response after commit. Verify one update on readback, with the draft and selection intact. Repeat in a thread and change membership while editing. Preserve older **Correct** and **Send correction** diagnostics separately.
 

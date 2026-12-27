@@ -887,6 +887,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   // Wait for both the channel and the thread to clear the posting restriction.
   const restricted=g=>g?.status?.restore_required===true;
   const archived=()=>restricted(group)||restricted(page?.group);
+  const channelUnavailable="Channel unavailable.";
   let checkedChannel=false;
   function clearNotice(){notice="";checkedChannel=false;status.style.minHeight="";}
   function focusStatus(){
@@ -924,7 +925,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       }
       now.run();
     };
-    const action=check?checkChannelButton(activate,"quiet"):control("Restore to reply",activate,"quiet discussion-restore");
+    const action=check?checkChannelButton(activate,"quiet channel-check"):control("Restore to reply",activate,"quiet discussion-restore");
     action.checkpoint=checkpoint;action.revision=revision;action.check=check;
     action.ariaDisabled=String(disabled);
     action.onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
@@ -950,7 +951,12 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     progress=operation;
     if(sending)return showProgress(status,"Sending…","Still sending…");
     if(operation)return showProgress(status,"Loading thread…","Still loading thread…");
-    if(!checking&&!waiting&&!closed&&restricted(group))return offerRestore();
+    if(!checking&&restricted(group)){
+      if(!waiting&&!closed)return offerRestore();
+      // The main history can be off screen. Keep a read here while both
+      // histories are retired, without permitting a write from stale data.
+      if(!page&&notice===channelUnavailable&&restoreChannel(group)?.check)return offerRestore();
+    }
     if(current()&&document.activeElement===status.querySelector("button")){
       if(document.activeElement.check)focusStatus();else input.focus();
     }
@@ -1213,6 +1219,10 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   return {
     open,suspend,reset,canLeave,hasDraft,busy:()=>sending,uncertain:()=>!!pending&&!sending,log,
     historyChanged(){if(current()&&restricted(group))controls();},
+    historyUnavailable(){
+      if(!current())return;
+      notice=channelUnavailable;suspend();
+    },
     appTarget(){
       if(!current()||!page||page.root.id!==root||!group||page.group.revision!==group.revision)return null;
       return {destination:{thread:thread(),root},label:"Thread in #"+group.title,
@@ -1431,7 +1441,9 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
         pane.hidden=key!==panel;
         tabs[key]?.setAttribute("aria-expanded",String(key===panel));
       }
-      text("side-title",({profile:identity.startsWith("group:")?"Channel details":identity.startsWith("pair:")?"Participants":"Profile",
+      if(panel==="profile"&&identity.startsWith("group:")){
+        $("side-title").replaceChildren("Channel",node("span","channel-qualifier"," details"));
+      }else text("side-title",({profile:identity.startsWith("pair:")?"Participants":"Profile",
         work:"Tasks",shared:"Shared",discussion:"Thread",knowledge:"Knowledge"})[panel]||"");
       const exit=$("side-close"),label=({profile:person?"Close profile":"Close details",
         work:"Close tasks",shared:"Close shared items",discussion:"Close thread",knowledge:"Close knowledge"})[panel]||"Close side panel";
@@ -1578,7 +1590,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     },
     clearBoard:board.reset,
     discussion:discussion.open,reading:()=>panel==="discussion"?discussion.log:null,
-    appThread:discussion.appTarget,historyChanged:discussion.historyChanged,
+    appThread:discussion.appTarget,historyChanged:discussion.historyChanged,historyUnavailable:discussion.historyUnavailable,
     removed(event,id){gallery.removed(event,id);discussion.removed(event,id);},
     focusReply(list,id){
       const info=list.group&&list.items.find(item=>item.id===id)?.discussion;

@@ -526,6 +526,9 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
  @keyframes reading{to{transform:rotate(1turn)}}
 }
 #messages .read-retry{display:grid;justify-items:center;gap:8px}
+/* Only a retired thread shares the same retry as the main history.
+   A paged reader may still need to retry its own earlier page. */
+#detail[data-side=discussion]:has(.discussion-list:empty):has(.discussion-status .channel-check) #messages .read-retry button:not(:focus){display:none}
 #messages article{width:fit-content;max-width:min(90%,52ch);margin:9px 0 10px}
 @media(any-pointer:coarse){#messages :is(.unsent,.read-retry) button{min-width:44px;min-height:44px}}
 .message-head{display:flex;align-items:center;flex-wrap:wrap;gap:4px 7px;font-size:12px;color:var(--muted);min-height:27px}
@@ -1402,14 +1405,21 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[data-team-task] .chat-head #profile-toggle{padding:0}
  #detail[data-team-task] .chat-head #sector{margin:0}
 }
-/* On short, narrow phones keep the name next to two rows of chat tools. */
+/* Make room for the name above Channel details. Keep the single row
+   over a short thread or composer so suggestions and replies still fit. */
+@container chat (max-width:370px) and (max-height:360px){
+ #detail.channel-chat[open][data-side=profile]:not([data-team-task]) .chat-head:has(#rail-toggle[hidden]){
+  display:grid;grid-template-columns:minmax(0,1fr) repeat(3,44px);padding-block:0}
+ #detail.channel-chat[data-side=profile]:not([data-team-task]) .chat-head #rail-toggle[hidden]~.identity{grid-row:1/3}
+ #detail.channel-chat[data-side=profile]:not([data-team-task]) .chat-head #rail-toggle[hidden]~#close{grid-column:-2;grid-row:2}
+ #chat-member-key{grid-column:1/-1}
+}
 @container chat (max-width:370px) and (280px < height <= 360px){
  #detail[open]:not(.rail-only,.board-only,[data-team-task]) .chat-head:has(#rail-toggle:not([hidden])){
   display:grid;grid-template-columns:44px minmax(0,1fr) repeat(3,44px);padding-block:0}
  #detail:not([data-team-task]) .chat-head #rail-toggle:not([hidden]),
  #detail:not([data-team-task]) .chat-head #rail-toggle:not([hidden])~.identity{grid-row:1/3}
  #detail:not([data-team-task]) .chat-head #rail-toggle:not([hidden])~#close{grid-column:-2;grid-row:2}
- #chat-member-key{grid-column:1/-1}
 }
 #detail #chat{container:conversation / inline-size}
 #detail #messages{padding:14px 6px 6px;scrollbar-color:#395047 transparent;overflow-anchor:none}
@@ -1516,6 +1526,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[data-side=discussion] #chat-side{overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
  #detail[data-side=discussion] #side-discussion{grid-template-rows:minmax(min(100%,max(44px,2em)),1fr) auto auto}
  #detail[data-team-task][data-side=discussion] #side-discussion{grid-template-rows:minmax(min(100%,max(95px,4em)),1fr) auto auto}
+ /* After a refusal the empty log can yield its space to Close and Retry. */
+ #detail[data-side=discussion] #side-discussion:has(.discussion-list:empty):has(.channel-check){grid-template-rows:minmax(0,1fr) auto auto}
  #detail[data-side=discussion] .discussion-list{overscroll-behavior-y:auto}
  #detail[data-side=discussion] #chat-side .side-size{left:0}
  #detail .discussion-compose{scroll-margin-block:5px max(6px,env(safe-area-inset-bottom))}
@@ -1561,6 +1573,12 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  /* Let the transcript shrink before Earlier and Send have to scroll. */
  #detail[data-side=profile]:has(#profile-work:not([hidden])) #chat:has(#pages:not([hidden])) #messages{min-height:min(1lh,36px)}
 }
+@container chat (max-width:370px) and (max-height:280px){
+ /* Give the check notice room for tall glyphs above the two actions. */
+ #detail:not(.view-only)[data-side=profile] #chat-side:has(#group-status:not([hidden])){max-height:65%}
+ #detail[data-side=profile] #chat{gap:2px}
+ #detail[data-side=profile] #messages{padding-block:0}
+}
 @container chat (max-height:540px) and (min-width:501px){
  #detail[data-side=profile] #chat-body{flex-direction:row}
  #detail:not(.view-only)[data-side=profile] #chat-side{
@@ -1577,12 +1595,15 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[data-side=profile] .chat-head:has(#manage-group:not([hidden])) #sector{white-space:nowrap}
 }
 @container chat (max-height:540px) and ((width > 500px) or (height > 320px)){
- #detail[data-side=profile] #chat-side:has(#group-status:not([hidden])) .side-head{container:channel-heading / inline-size}
+ #detail[data-side=profile] .side-head:has(.channel-qualifier){container:channel-heading / inline-size}
 }
 /* A wrapped channel heading can crowd out its reader when type is enlarged. */
 @container channel-heading (width < calc(10em + 48px)){
- #detail[data-side=profile] #side-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ #side-title .channel-qualifier{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
  #detail #side-close{margin-inline-start:auto}
+}
+@container channel-heading (width < calc(7.5ch + 46px)){
+ #detail[data-side=profile] #side-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
 }
 
 /* Fine adjustments stay local to the open page. Full screen keeps its own size. */

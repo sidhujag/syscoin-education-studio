@@ -1,7 +1,7 @@
 """An independent provider and requester on the ordinary signed resource channel, offline."""
 import os
 from unittest import TestCase, skipUnless
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from studio import agent_arrival, org_peer_access, org_peer_hosts, org_peer_resources, org_store
 from studio.agent import Agent
@@ -13,6 +13,15 @@ from tests.native_pg_metrics import measure_reads,index_exists,trace_statements
 PG_URL = os.getenv("STUDIO_TEST_PG_URL")
 METHODS = [dict(name="review",description="Read a build summary"),
            dict(name="package-check",description="Check the packaged result")]
+
+
+class QueueTargetGate(TestCase):
+    def test_inactive_assembly_never_projects_host_queue_audience(self):
+        db=Mock()
+        with patch.object(org_peer_access,"active",return_value=False) as active:
+            self.assertEqual(org_peer_hosts._queue_targets(db,1,"a"*64),())
+        active.assert_called_once_with(db)
+        db.execute.assert_not_called()
 
 
 class Host(TestCase):

@@ -69,10 +69,12 @@ def _limit(db, actor, resource, *, current=None):
     return row if row else dict(revision=0,blocked=False,event=0)
 
 
-def _scope(db, now, actor, *, actor_only=False):
+def _scope(db, now, actor, *, actor_only=False, targets=None):
     if not seats.active(db):
         return None
     try:
+        if targets is not None:
+            return seats.Scope.current_actors(db,now,actor,targets)
         return (seats.Scope.current_actors(db,now,actor) if actor_only
                 else seats.Scope(db,now,actor))
     except store.Conflict:

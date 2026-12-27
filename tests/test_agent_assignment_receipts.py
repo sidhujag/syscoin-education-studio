@@ -1,21 +1,18 @@
 """Retire the exact task when its last uncertain model receipt settles."""
 from contextlib import contextmanager
-import os
 import json
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_assignment, agent_inference as ai, agent_iterative, agent_local
-from tests import test_agent_assignment as assignment, test_agent_initiative as base
-from tests.peer_workspace import peer_workspace
+from tests import test_agent_assignment as assignment
 
 
 class ReceiptCases:
     def setUp(self):
         f = self.f = assignment.Assigned()
         self.addCleanup(f.doCleanups)
-        with patch.object(base, "peer_workspace", side_effect=lambda **kw: peer_workspace(postgres=self.postgres)):
-            f.setUp()
+        f.setUp()
 
     def interrupted(self):
         f = self.f
@@ -333,7 +330,6 @@ class ReceiptCases:
 
 
 class LocalAssignmentReceipts(ReceiptCases, TestCase):
-    postgres=False
 
     def test_settlement_seek_skips_unrelated_future_and_terminal_goals(self):
         cold,goal,lease,deadline,request = self.interrupted()
@@ -369,8 +365,3 @@ class LocalAssignmentReceipts(ReceiptCases, TestCase):
             db.execute("RELEASE history")
         self.assertEqual(self.settle(cold,request,deadline+1)["state"],"failed")
         self.f.held_assignment(goal,"The initiative approval was stopped.")
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable loopback PostgreSQL")
-class PostgresAssignmentReceipts(ReceiptCases, TestCase):
-    postgres=True

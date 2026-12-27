@@ -1,17 +1,14 @@
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
-import os
 from tests.peer_workspace import peer_workspace, PeerWorkspace, _ORIGIN
 from tests.test_peer_records import need, records, HTTPStatusError
 from studio import agent_chat, agent_messages, cloud_assembly, sdk
 from studio.agent_resources import Client
 
 class SuccessionAttention(TestCase):
-    def test_sqlite(self): self.journey(False)
-    @skipUnless(os.getenv('STUDIO_TEST_PG_URL'),'Disposable PG')
-    def test_postgres(self): self.journey(True)
-    def journey(self, postgres):
-        with patch.object(PeerWorkspace.transport,'studio_origin',_ORIGIN,create=True), peer_workspace(postgres=postgres) as team:
+    def test_attention_succession(self): self.journey()
+    def journey(self):
+        with patch.object(PeerWorkspace.transport,'studio_origin',_ORIGIN,create=True), peer_workspace() as team:
             a,b=team.agents
             sender,recipient=agent_chat.Client(a,team.transport),agent_chat.Client(b,team.transport)
             work_a,work_b=Client(a,team.transport),Client(b,team.transport)

@@ -1,6 +1,5 @@
 """One signed reference search uses the same fresh library scope throughout."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 from re import fullmatch
 from psycopg import sql
@@ -21,7 +20,7 @@ def previous(db, now, actor, query, *, limit, vector, intent, checking):
 
 class SignedLibraryScope:
     def test_current_signed_search_and_receipt_reuse(self):
-        with peer_workspace(postgres=self.postgres) as w:
+        with peer_workspace() as w:
             actor = w.members[0]
             with w.db(write=True) as db:
                 note = org_knowledge.remember(db, sector="engineering", kind="note", title="Orchard compile",
@@ -135,10 +134,5 @@ class SignedLibraryScope:
             self.assertLess(counts[0][1][1], counts[0][0][1] - 15)
 
 
-class SQLiteScope(SignedLibraryScope, TestCase):
-    postgres = False
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-class PostgresScope(SignedLibraryScope, TestCase):
-    postgres = True
+class NativeScope(SignedLibraryScope, TestCase):
+    pass

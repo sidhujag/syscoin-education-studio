@@ -30,8 +30,8 @@ class Interrupted(BaseException):
 
 
 class Workers(TestCase):
-    def start(self, *, third=False, one_operator=False, postgres=False):
-        if not postgres:
+    def start(self, *, third=False, one_operator=False, deny_network=True):
+        if deny_network:
             for target in ("socket.socket.connect", "socket.getaddrinfo"):
                 self.enterContext(patch(target, side_effect=AssertionError("Stay offline.")))
         if third:
@@ -43,7 +43,7 @@ class Workers(TestCase):
                 return team.fleet(0).slot(team.actors[index])
             self.enterContext(patch.object(PeerWorkspace, "_slot", sibling))
         self.shared = one_operator
-        self.team = self.enterContext(peer_workspace(postgres=postgres))
+        self.team = self.enterContext(peer_workspace())
         self.packets = []
         self.presence = []
         self.hosted = pilot._hosted(self.team)
@@ -281,7 +281,7 @@ class Collaboration(Workers):
                 with self.subTest(case=case_text,batches=budget):
                     actor=Workers()
                     try:
-                        actor.start(postgres=False)
+                        actor.start(deny_network=True)
                         work.approve(actor.team.reopen(1),operation="case",objective=actor.team.goal,
                             topic="Read the first field",cases=[diagnostic("missing"),dict(input=case_text,output="amber")],
                             calls=2,batches=budget,examples=TRAIN,share=False)
@@ -319,18 +319,18 @@ class Collaboration(Workers):
         self.assertEqual(self.authority(),self.grants)
 
     def test_current_pinned_receipts_share_one_validated_inventory(self):
-        self._pinned_inventory(postgres=False)
+        self._pinned_inventory(deny_network=True)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_current_pinned_receipts_share_one_validated_inventory_postgres(self):
-        self._pinned_inventory(postgres=True)
+    def test_current_pinned_receipts_share_one_validated_inventory_unguarded(self):
+        self._pinned_inventory(deny_network=False)
 
-    def _pinned_inventory(self, *, postgres):
+    def _pinned_inventory(self, *, deny_network):
         from studio import agent_peer_tools as methods, agent_store
         from tests.test_agent_peer_tools import echo
         from tests.test_agent_tools import module
         from tests.test_peer_records import need, recipe
-        self.start(postgres=postgres)
+        self.start(deny_network=deny_network)
         self.approve(1,"pinned-inventory",[diagnostic("futureCase")],batches=64)
         agent=self.team.reopen(1)
         maker=agent_peers.Client(self.team.reopen(0),self.transport)
@@ -417,8 +417,8 @@ class Collaboration(Workers):
                 db.execute("UPDATE agent_peer_tool_receipts SET proof=? WHERE ref=?",(proof,ref))
             self.assertEqual(s._pins(db),expected)
 
-    def _tested_own_method(self, *, postgres, cases=None):
-        self.start(postgres=postgres)
+    def _tested_own_method(self, *, deny_network, cases=None):
+        self.start(deny_network=deny_network)
         cases=cases or [diagnostic("offlineCase")]
         self.approve(0,"offline-own",cases,examples=TRAIN,batches=len(cases)+1)
         self.assertEqual([self.tick(0),self.tick(0)],["ready","ready"])
@@ -428,8 +428,8 @@ class Collaboration(Workers):
         self.assertFalse(self.published())
         return self.team.reopen(0)
 
-    def _offline_own(self, *, postgres):
-        self._tested_own_method(postgres=postgres)
+    def _offline_own(self, *, deny_network):
+        self._tested_own_method(deny_network=deny_network)
         attempts=[]
         def offline(packet):
             if packet["action"]!="presence":
@@ -458,15 +458,15 @@ class Collaboration(Workers):
         pilot._reconcile(self.team,0,final["attempts"])
 
     def test_own_tested_method_continues_offline_then_shares_once(self):
-        self._offline_own(postgres=False)
+        self._offline_own(deny_network=True)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_own_tested_method_continues_offline_then_shares_once_postgres(self):
-        self._offline_own(postgres=True)
+    def test_own_tested_method_continues_offline_then_shares_once_unguarded(self):
+        self._offline_own(deny_network=False)
 
-    def _remaining_offline_cases(self, *, postgres):
+    def _remaining_offline_cases(self, *, deny_network):
         names=("firstCase","offlineCase","thirdCase")
-        self._tested_own_method(postgres=postgres,cases=[diagnostic(n) for n in names])
+        self._tested_own_method(deny_network=deny_network,cases=[diagnostic(n) for n in names])
         def offline(packet):
             if packet["action"]!="presence":
                 self.fail("An already-authorized private case needs no board request.")
@@ -487,15 +487,15 @@ class Collaboration(Workers):
         pilot._reconcile(self.team,0,final["attempts"])
 
     def test_remaining_private_cases_precede_optional_publication(self):
-        self._remaining_offline_cases(postgres=False)
+        self._remaining_offline_cases(deny_network=True)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_remaining_private_cases_precede_optional_publication_postgres(self):
-        self._remaining_offline_cases(postgres=True)
+    def test_remaining_private_cases_precede_optional_publication_unguarded(self):
+        self._remaining_offline_cases(deny_network=False)
 
     def test_later_private_case_failure_does_not_publish_a_disproved_method(self):
         cases=[diagnostic("firstCase"),dict(diagnostic("secondCase"),output="Different result")]
-        self._tested_own_method(postgres=False,cases=cases)
+        self._tested_own_method(deny_network=True,cases=cases)
         result=self.finish(0,"offline-own")
         self.assertEqual(kinds(result),["model","create","own","own"])
         self.assertEqual(result["answers"],{"0":"firstCase"})
@@ -503,8 +503,8 @@ class Collaboration(Workers):
         self.assertEqual((result["model_calls"],result["tool_calls"],result["posted"]),(1,3,0))
         self.assertFalse(self.published())
 
-    def _offline_own_rollback(self, *, postgres):
-        author=self._tested_own_method(postgres=postgres)
+    def _offline_own_rollback(self, *, deny_network):
+        author=self._tested_own_method(deny_network=deny_network)
         with author.store() as db:
             method,=agent_tools.discover(db,author.actor)
         author.rollback_tool(method["id"],method["version"],reason="Wrong source.")
@@ -520,14 +520,14 @@ class Collaboration(Workers):
         self.assertFalse(self.published())
 
     def test_offline_own_method_rollback_still_blocks_execution(self):
-        self._offline_own_rollback(postgres=False)
+        self._offline_own_rollback(deny_network=True)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_offline_own_method_rollback_still_blocks_execution_postgres(self):
-        self._offline_own_rollback(postgres=True)
+    def test_offline_own_method_rollback_still_blocks_execution_unguarded(self):
+        self._offline_own_rollback(deny_network=False)
 
-    def _local_own_after_shared_pause(self, *, postgres):
-        self._tested_own_method(postgres=postgres)
+    def _local_own_after_shared_pause(self, *, deny_network):
+        self._tested_own_method(deny_network=deny_network)
         self.team.share(False)
         self.assertEqual(self.tick(0),"ready")
         result=self.report(0,"offline-own")
@@ -540,11 +540,11 @@ class Collaboration(Workers):
         self.assertEqual(self.report(0,"offline-own"),result)
 
     def test_shared_pause_does_not_revoke_private_work_or_renew_publication(self):
-        self._local_own_after_shared_pause(postgres=False)
+        self._local_own_after_shared_pause(deny_network=True)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_shared_pause_does_not_revoke_private_work_or_renew_publication_postgres(self):
-        self._local_own_after_shared_pause(postgres=True)
+    def test_shared_pause_does_not_revoke_private_work_or_renew_publication_unguarded(self):
+        self._local_own_after_shared_pause(deny_network=False)
 
     def test_cold_peer_waits_for_help_with_private_operator_data(self):
         self.start()
@@ -606,8 +606,8 @@ class Collaboration(Workers):
             method, = agent_tools.discover(db, author.actor, now=self.team.now)
         return author, method
 
-    def _stopped_publication(self, *, postgres, known):
-        self.start(postgres=postgres)
+    def _stopped_publication(self, *, deny_network, known):
+        self.start(deny_network=deny_network)
         author, _ = self.queued_method()
         before = self.report(0, "maker")
         self.assertEqual(before["posted"], 0)
@@ -662,18 +662,18 @@ class Collaboration(Workers):
         self.assertEqual([r["kind"] for r in self.published()], ["opportunity", "contribution"])
 
     def test_stopped_publication_reports_original_known_receipt(self):
-        self._stopped_publication(postgres=False, known=True)
+        self._stopped_publication(deny_network=True, known=True)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
-    def test_stopped_publication_reports_original_known_receipt_postgres(self):
-        self._stopped_publication(postgres=True, known=True)
+    def test_stopped_publication_reports_original_known_receipt_unguarded(self):
+        self._stopped_publication(deny_network=False, known=True)
 
     def test_stopped_publication_without_local_ack_remains_unconfirmed(self):
-        self._stopped_publication(postgres=False, known=False)
+        self._stopped_publication(deny_network=True, known=False)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
-    def test_stopped_publication_without_local_ack_remains_unconfirmed_postgres(self):
-        self._stopped_publication(postgres=True, known=False)
+    def test_stopped_publication_without_local_ack_remains_unconfirmed_unguarded(self):
+        self._stopped_publication(deny_network=False, known=False)
 
     def test_rollback_after_staging_prevents_first_publication(self):
         self.start()
@@ -899,8 +899,8 @@ class Collaboration(Workers):
         pilot._reconcile(self.team, 1, first["attempts"] + later["attempts"])
         pilot._reconcile(self.team, 2, adverse["attempts"])
 
-    def _study_reuses_same_writer_revision(self, *, postgres=False):
-        self.start(postgres=postgres)
+    def _study_reuses_same_writer_revision(self, *, deny_network=True):
+        self.start(deny_network=deny_network)
         from studio import agent_peer_tools as methods
         a=self.team.reopen(0)
         for i in range(20):
@@ -982,8 +982,8 @@ class Collaboration(Workers):
         self._study_reuses_same_writer_revision()
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable PostgreSQL")
-    def test_study_reuses_same_writer_revision_postgres(self):
-        self._study_reuses_same_writer_revision(postgres=True)
+    def test_study_reuses_same_writer_revision_unguarded(self):
+        self._study_reuses_same_writer_revision(deny_network=False)
 
     def test_historical_regression_runs_must_fit_within_batch_allowance(self):
         self.start()

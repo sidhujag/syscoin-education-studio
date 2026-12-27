@@ -6,7 +6,7 @@ import os
 from re import fullmatch
 from psycopg import sql
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival as wire, agent_hiring, agent_peer_compute, agent_resources
@@ -590,19 +590,16 @@ class Services(TestCase):
 
 class CurrentResourceCohort(TestCase):
     def test_active_approval_and_cpu_views_ignore_archives(self):
-        self._cohort(postgres=False)
+        self._cohort()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_active_approval_and_cpu_views_ignore_archives_postgres(self):
-        self._cohort(postgres=True)
 
-    def _cohort(self, *, postgres):
+    def _cohort(self):
         from studio import cloud_learning, cloud_services, org_coord_events
         from tests.peer_workspace import peer_workspace
         self.enterContext(patch.dict(os.environ,{"STUDIO_CONNECTION_SAMPLE_KEY":test_peer_services._KEY,
             "CLOUD_SERVICE_CONNECTIONS":json.dumps([test_peer_services.profile("service_read")])}))
         send=self.enterContext(patch.object(cloud_services,"_exchange",side_effect=AssertionError("No provider call")))
-        w=self.enterContext(peer_workspace(postgres=postgres))
+        w=self.enterContext(peer_workspace())
         deployment=w.service.config.deployment
         actor,reader=w.members
 

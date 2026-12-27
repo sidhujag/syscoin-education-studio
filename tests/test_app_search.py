@@ -540,20 +540,12 @@ class Search(TestCase):
 
 class PublishedExpertise(TestCase):
     def test_independent_checked_and_used_author_search_and_receipt(self):
-        self._checked_and_used(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_independent_checked_and_used_author_search_and_receipt_postgres(self):
-        self._checked_and_used(postgres=True)
+        self._checked_and_used()
 
     def test_owner_knowledge_local_counts_are_only_nonindependent_members(self):
-        self._mixed_evidence(postgres=False)
+        self._mixed_evidence()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_owner_knowledge_local_counts_postgres(self):
-        self._mixed_evidence(postgres=True)
-
-    def _mixed_evidence(self, *, postgres):
+    def _mixed_evidence(self):
         from studio import app_knowledge
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
@@ -578,13 +570,9 @@ class PublishedExpertise(TestCase):
         self.assertEqual(row["status"],"proven")
 
     def test_rendered_omission_is_not_search_text(self):
-        self._omission(postgres=False)
+        self._omission()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_rendered_omission_is_not_search_text_postgres(self):
-        self._omission(postgres=True)
-
-    def _omission(self, *, postgres):
+    def _omission(self):
         from studio import app_native, org_apps, org_library_view
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
@@ -648,13 +636,9 @@ class PublishedExpertise(TestCase):
         self.assertNotIn("opaqueMarker", " ".join(encoder.inputs))
 
     def test_signed_lexical_page_restarts_only_on_visible_order_change(self):
-        self._lexical_pages(postgres=False)
+        self._lexical_pages()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_signed_lexical_page_restarts_only_on_visible_order_change_postgres(self):
-        self._lexical_pages(postgres=True)
-
-    def _lexical_pages(self, *, postgres):
+    def _lexical_pages(self):
         from studio import app_native, org_apps
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
@@ -719,13 +703,9 @@ class PublishedExpertise(TestCase):
         self.assertEqual(first(),page)
 
     def test_signed_person_discovery_reuses_current_reporting_context(self):
-        self._reporting_context(postgres=False)
+        self._reporting_context()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_signed_person_discovery_reporting_context_postgres(self):
-        self._reporting_context(postgres=True)
-
-    def _reporting_context(self, *, postgres):
+    def _reporting_context(self):
         from studio import app_native, org_apps
         from tests.independent_fixtures import place
         from tests.test_agent_arrival import PROFILE
@@ -835,7 +815,7 @@ class PublishedExpertise(TestCase):
         self.assertGreater(returned["joined_at"],original["joined_at"])
         self.assertNotIn("standing",returned)
 
-    def _checked_and_used(self, *, postgres):
+    def _checked_and_used(self):
         f = peers.SignedRecords()
         self.addCleanup(f.doCleanups)
         f.start()

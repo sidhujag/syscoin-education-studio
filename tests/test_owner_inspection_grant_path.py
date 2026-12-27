@@ -3,7 +3,7 @@ import json
 import os
 from contextlib import contextmanager
 from types import MethodType, SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from studio import cloud, cloud_identity, cloud_inspection, cloud_learning, cloud_services
@@ -15,8 +15,6 @@ from tests.native_pg_metrics import trace_statements
 
 
 class CurrentPermissions(TestCase):
-    postgres = False
-
     def setUp(self):
         self.s = s = fixtures.SignedServices()
         self.addCleanup(s.doCleanups)
@@ -173,8 +171,3 @@ class CurrentPermissions(TestCase):
                     deployment=s.deployment)),[])
                 self.assertEqual(path.call_count,1)
         s.transport.assert_not_called()
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable local PostgreSQL.")
-class PostgresCurrentPermissions(CurrentPermissions):
-    postgres = True

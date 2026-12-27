@@ -1,6 +1,5 @@
 """The local current pin inventory must not scan other studies' check receipts."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_peer_tools as methods, agent_peer_work as work
@@ -31,8 +30,8 @@ def _work(db, study):
 
 
 class CurrentPins(TestCase):
-    def exercise(self, postgres):
-        with peer_workspace(postgres=postgres) as team:
+    def exercise(self):
+        with peer_workspace() as team:
             packets = []
             def transport(packet):
                 packets.append(packet)
@@ -167,8 +166,4 @@ class CurrentPins(TestCase):
             team.service.swarm.org_api_request.assert_not_called()
 
     def test_current_pins_skip_prior_study_receipts(self):
-        self.exercise(False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_current_pins_skip_prior_study_receipts_postgres(self):
-        self.exercise(True)
+        self.exercise()

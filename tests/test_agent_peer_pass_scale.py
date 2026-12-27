@@ -1,8 +1,7 @@
 """Reopen only a study's exact current signed pass receipts."""
 from contextlib import contextmanager
 import json
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_peer_tools as methods, agent_peer_work as work
@@ -14,8 +13,8 @@ from tests.test_peer_records import need, recipe
 
 
 class PassReceipts(TestCase):
-    def exercise(self, postgres):
-        with peer_workspace(postgres=postgres) as team:
+    def exercise(self):
+        with peer_workspace() as team:
             packets=[]
             lose=False
 
@@ -206,16 +205,13 @@ class PassReceipts(TestCase):
             print("Study current pass SQL VM ticks:",small,mature,old)
 
     def test_current_pass_receipts_seek_exact_pairs(self):
-        self.exercise(False)
+        self.exercise()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_current_pass_receipts_seek_exact_pairs_postgres(self):
-        self.exercise(True)
 
 
 class PassHistory(TestCase):
-    def exercise(self, postgres):
-        with peer_workspace(postgres=postgres) as team:
+    def exercise(self):
+        with peer_workspace() as team:
             packets = []
             def transport(packet):
                 packets.append(packet)
@@ -365,8 +361,4 @@ class PassHistory(TestCase):
             team.service.swarm.org_api_request.assert_not_called()
 
     def test_current_passes_do_not_retain_acknowledged_history(self):
-        self.exercise(False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_current_passes_do_not_retain_acknowledged_history_postgres(self):
-        self.exercise(True)
+        self.exercise()

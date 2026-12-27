@@ -212,11 +212,7 @@ class Standing(TestCase):
         self._exact_submitted_roots(True)
 
     def test_current_owner_evidence_is_independent_of_retired_roster_size(self):
-        self._bounded_owner_evidence(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_current_owner_evidence_is_independent_of_retired_roster_size_postgres(self):
-        self._bounded_owner_evidence(postgres=True)
+        self._bounded_owner_evidence()
 
     def test_current_owner_contribution_branches_seek_the_selected_author(self):
         self._bounded_contribution_author(postgres=False)
@@ -289,7 +285,7 @@ class Standing(TestCase):
         c.dan.withdraw(contribution,grant=c.dan.sync()["grant"],operation="withdraw-profile")
         self.assertIsNone(profile()[0]["work"])
 
-    def _bounded_owner_evidence(self, *, postgres):
+    def _bounded_owner_evidence(self):
         from studio import org_library_view, org_peer_access, org_peers
         c=records.SignedRecords()
         self.addCleanup(c.doCleanups)
@@ -402,13 +398,9 @@ class Standing(TestCase):
             self.assertEqual(current.records[other_use]["state"],"held")
 
     def test_current_tenure_is_the_same_for_owner_colleague_and_placement_review(self):
-        self._tenure(postgres=False)
+        self._tenure()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_current_tenure_postgres(self):
-        self._tenure(postgres=True)
-
-    def _tenure(self, *, postgres):
+    def _tenure(self):
         from studio import agent_arrival, agent_chat, cloud_assembly
         from tests.independent_fixtures import place
         c = self.fixture(records.SignedRecords)

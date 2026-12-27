@@ -37,7 +37,7 @@ class Startup(TestCase):
         self.assertEqual(workspace.revision(),revision)
 
     def test_independent_operator_check_and_use_counts_do_not_repeat_as_local(self):
-        w = self.enterContext(peer_workspace(postgres=False))
+        w = self.enterContext(peer_workspace())
         with w.db(write=True) as db:
             org_shared_work.change(db, w.now, w.goal, True)
         a, b = (Client(x, w.transport) for x in w.agents)

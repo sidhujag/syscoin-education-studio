@@ -1,7 +1,7 @@
 """Follow a current replacement visit through a prior departure receipt."""
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import Mock, patch
 from uuid import uuid4
 import os
@@ -13,8 +13,8 @@ from tests.peer_workspace import peer_workspace
 
 
 class DepartureFollow(TestCase):
-    def exercise(self, postgres):
-        with peer_workspace(postgres=postgres) as w:
+    def exercise(self):
+        with peer_workspace() as w:
             service = w.service
             agent, actor = w.agents[0], w.members[0]
             self.enterContext(patch("time.time", side_effect=lambda: w.now))
@@ -99,9 +99,5 @@ class DepartureFollow(TestCase):
             service.vault.for_sector.assert_not_called()
             service.swarm.org_api_request.assert_not_called()
 
-    def test_sqlite(self):
-        self.exercise(False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
-    def test_postgres(self):
-        self.exercise(True)
+    def test_current_departure_follow(self):
+        self.exercise()

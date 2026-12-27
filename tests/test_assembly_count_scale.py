@@ -1,7 +1,6 @@
 """Owner assembly status counts the current team, not the retained roster."""
-import os
 from types import MethodType, SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from studio import agent_arrival, cloud, cloud_assembly as assembly, cloud_identity, org_arrivals, org_peer_compute, org_roster
@@ -13,10 +12,9 @@ from tests.native_pg_metrics import index_exists, trace_statements
 
 
 class AssemblyCount(TestCase):
-    postgres = False
 
     def test_current_roster_counts_with_retained_applications_and_departures(self):
-        w = self.enterContext(peer_workspace(postgres=self.postgres))
+        w = self.enterContext(peer_workspace())
         self.enterContext(patch.object(assembly, "time", SimpleNamespace(time=lambda: w.now)))
         if not hasattr(w.service, "handle"):
             w.service.handle = MethodType(cloud.Service.handle, w.service)
@@ -201,8 +199,3 @@ class AssemblyCount(TestCase):
             "viewer@example.invalid", "viewer", w.now+900, w.now+300)
         overview(403)
         w.service.swarm.org_api_request.assert_not_called()
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable local PostgreSQL.")
-class PostgresAssemblyCount(AssemblyCount):
-    postgres = True

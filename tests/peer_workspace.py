@@ -138,12 +138,8 @@ class PeerWorkspace:
 
 
 @contextmanager
-def peer_workspace(goal=GOAL, *, postgres=True):
-    """Always use disposable PostgreSQL; reopen a personal slot with w.reopen(0 or 1).
-
-    The old postgres keyword is accepted until duplicate test cases are
-    consolidated. It no longer controls a persistence backend.
-    """
+def peer_workspace(goal=GOAL):
+    """Use disposable native PostgreSQL; reopen a personal slot with w.reopen(0 or 1)."""
     with ExitStack() as stack:
         team = PeerWorkspace(stack)
         team._start(goal)

@@ -453,3 +453,44 @@ Preserve this coarse-lock baseline for the actual sustained 10/100/1000 mixed si
   current-path retirement or native test conversion; actor-local storage
   must remain unchanged. No migration of old shared SQLite images, no
   deployment, no provider/live data.
+
+## Coalesced identical native test registrations
+
+Shared Studio fixtures now always use disposable native PostgreSQL. The former ignored
+`peer_workspace(postgres=...)` keyword no longer exists. These 74 duplicate
+registrations were coalesced into one canonical execution each (62 peer workspace,
+12 additional native fixture wrappers). This is registration accounting, not
+74 passed or skipped tests. Every distinct assertion body remains; actual local
+SQLite versus sealed PostgreSQL personal-storage cases, real network-denial
+tripwire variants and genuine current cold branches remain separate.
+
+Peer workspace pairs retained (removed count in parentheses):
+
+- `tests/test_agent_assignment_receipts.py` (18): `LocalAssignmentReceipts.test_inflight_completed_receipt_retires_its_stopped_assignment`, `LocalAssignmentReceipts.test_inflight_failed_receipt_retires_its_stopped_assignment`, `LocalAssignmentReceipts.test_revoked_stopped_assignment_no_longer_reports_known_receipt_as_unknown`, `LocalAssignmentReceipts.test_revoked_stopped_assignment_preserves_truly_unknown_receipt`, `LocalAssignmentReceipts.test_inflight_completed_receipt_keeps_its_active_assignment`, `LocalAssignmentReceipts.test_known_receipt_before_normal_lease_release_retires_stopped_assignment`, `LocalAssignmentReceipts.test_known_receipt_before_explicit_lease_recovery_retires_stopped_assignment`, `LocalAssignmentReceipts.test_unknown_receipt_before_normal_release_stays_unresolved`, `LocalAssignmentReceipts.test_explicit_release_keeps_active_assignment_and_clears_deferred_deadline`, `LocalAssignmentReceipts.test_unknown_receipt_before_explicit_release_stays_unresolved`, `LocalAssignmentReceipts.test_expired_unknown_lease_with_settled_receipt_retires_stopped_assignment`, `LocalAssignmentReceipts.test_expired_unknown_lease_with_failed_receipt_retires_stopped_assignment`, `LocalAssignmentReceipts.test_expired_unknown_lease_preserves_unresolved_original_receipt`, `LocalAssignmentReceipts.test_expired_unknown_lease_preserves_active_assignment`, `LocalAssignmentReceipts.test_stopped_assignment_settles_after_explicit_recovery`, `LocalAssignmentReceipts.test_active_assignment_settlement_does_not_retire_its_work`, `LocalAssignmentReceipts.test_unexpired_retired_lease_remains_owned_until_cold_expiry`, `LocalAssignmentReceipts.test_retired_assignment_preserves_completed_receipt_without_replay`.
+- `tests/test_agent_metered_continuation.py` (11): `MeteredContinuation.test_metered_preview_and_lost_ack_use_one_dispatch_and_exact_result`, `MeteredContinuation.test_queued_receipt_waits_with_no_new_model_or_provider_call`, `MeteredContinuation.test_competing_preview_cannot_bypass_existing_service_allowance`, `MeteredContinuation.test_lost_provider_receipt_retains_original_hold_without_redispatch`, `MeteredContinuation.test_revoked_preview_cannot_reserve_or_submit`, `MeteredContinuation.test_revoked_result_never_reaches_next_private_model`, `MeteredContinuation.test_metadata_transport_loss_retries_exact_read_without_new_inference`, `MeteredContinuation.test_definitive_metadata_rejection_is_not_retried`, `MeteredContinuation.test_pending_preview_rechecks_current_grant_before_retry`, `MeteredContinuation.test_service_call_preflight_loss_does_not_retry_as_metadata`, `MeteredContinuation.test_local_cap_below_signed_price_does_not_offer_an_operation`.
+- `tests/test_agent_model_post_boundary.py` (3): `PostBoundary.test_native`, `PostBoundary.test_current_source_native`, `PostBoundary.test_unknown_after_attempted_post_native`.
+- `tests/test_agent_peer_pass_scale.py` (2): `PassReceipts.test_current_pass_receipts_seek_exact_pairs`, `PassHistory.test_current_passes_do_not_retain_acknowledged_history`.
+- `tests/test_agent_peer_pin_scale.py` (1): `CurrentPins.test_current_pins_skip_prior_study_receipts`.
+- `tests/test_agent_pending_studio_stream.py` (1): `PendingStudio.test_combined_pending_stream_exact_and_bounded_work`.
+- `tests/test_app_meet_consent_follow.py` (5): `ConsentFollow.test_current_consent_follow`, `ConsentFollow.test_prior_departure`, `ConsentFollow.test_role_invalidation`, `ConsentFollow.test_route_invalidation`, `ConsentFollow.test_retired_positions`.
+- `tests/test_app_meet_follow.py` (1): `DepartureFollow.test_current_departure_follow`.
+- `tests/test_app_resources.py` (1): `CurrentResourceCohort.test_active_approval_and_cpu_views_ignore_archives`.
+- `tests/test_assembly_count_scale.py` (1): `AssemblyCount.test_current_roster_counts_with_retained_applications_and_departures`.
+- `tests/test_attention_succession.py` (1): `SuccessionAttention.test_attention_succession`.
+- `tests/test_department_plan_updates.py` (1): `DepartmentPlanUpdates.test_department_plan_updates`.
+- `tests/test_exact_external.py` (1): `ExternalIdentity.test_current_snapshot_and_owner_message_skip_retired_roster`.
+- `tests/test_handoff_recent_scale.py` (2): `HandoffHistory.test_current_quote_uses_exact_original_thread`, `HandoffHistory.test_current_signed_handoff_bounds_duplicate_history`.
+- `tests/test_inbox_response_atomic.py` (7): `SealedInboxAtomic.test_same_numeric_member_in_another_workspace_never_relabels_private_input`, `SealedInboxAtomic.test_authorized_sdk_inbox_is_pointer_only`, `SealedInboxAtomic.test_inflight_inbox_after_departure_keeps_verified_left_status`, `SealedInboxAtomic.test_storage_failure_rolls_back_pointer_and_retry_is_one_observation`, `SealedInboxAtomic.test_current_inbox_schema_needs_no_migration_reads_on_warm_or_fresh_capture`, `SealedInboxAtomic.test_typed_channel_notification_audience_is_not_the_room_post`, `SealedInboxAtomic.test_older_inbox_return_cannot_overwrite_newer_exact_source`.
+- `tests/test_inspection_cost_projection.py` (1): `CategoryProjection.test_category_only_projection_retains_global_charge_ownership`.
+- `tests/test_public_task_succession.py` (2): `PublicTaskSuccession.test_current_public_tasks_after_succession`, `PublicTaskSuccession.test_current_public_task_pages_exclude_held_archive`.
+- `tests/test_public_title_rank_scale.py` (1): `PublicTitles.test_empty_literal_title_query`.
+- `tests/test_signed_library_history_scope.py` (1): `NativeScope.test_current_signed_search_and_receipt_reuse`.
+- `tests/test_thread_link_page.py` (1): `LinkPage.test_current_owner_link_window_stops_at_attachment_lookahead`.
+
+Additional native-only wrappers:
+
+- `test_app_search.py` (5): checked-and-used author search, mixed owner evidence, rendered omission, signed lexical pages, reporting context. The actual cold-category branches remain.
+- `test_org_standing.py` (2): current owner evidence bound and current tenure; submitted-root and contribution cold branches remain.
+- `test_empty_department_leave.py` (1): exact signed empty-department leave and rejoin.
+- `test_library_scope_reuse.py` (2): NativeScope preserves validated-placement/inactive-history and exact current Find permission.
+- `test_owner_inspection_grant_path.py` (2): CurrentPermissions preserves exact owner profile/receipt and role-move/direct-read controls.

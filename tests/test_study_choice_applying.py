@@ -13,7 +13,7 @@ class ApplyingChoice:
     def test_exact_choice_receipt_pending_after_interrupted_checkpoint(self):
         f=Workers()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=self.postgres)
+        f.start(deny_network=self.deny_network)
         def prepare(operation):
             agent=f.team.reopen(0)
             with agent.store(write=True) as db:
@@ -87,10 +87,10 @@ class ApplyingChoice:
         f.team.service.swarm.org_api_request.assert_not_called()
 
 
-class SQLiteChoice(ApplyingChoice,TestCase):
-    postgres=False
+class GuardedChoice(ApplyingChoice,TestCase):
+    deny_network=True
 
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL")
-class PostgresChoice(ApplyingChoice,TestCase):
-    postgres=True
+class UnguardedChoice(ApplyingChoice,TestCase):
+    deny_network=False

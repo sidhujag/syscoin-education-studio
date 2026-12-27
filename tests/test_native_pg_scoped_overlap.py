@@ -3,11 +3,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from time import monotonic, sleep
 from unittest import TestCase
 from unittest.mock import patch
 
 from scripts.bench_native_signed import Fleet
-from studio import org_arrival_mail, org_peer_tasks
+from studio import org_agent_history, org_agent_library, org_arrival_mail, org_peer_tasks, pg_org
+from studio.agent_store import digest
+from tests.test_peer_records import recipe
 from tests.native_pg_fixture import native_workspace
 
 
@@ -69,3 +72,146 @@ class ScopedOverlap(TestCase):
                 finally:
                     release.set()
                 self.assertEqual(pending.result(timeout=10)["target"],b.target)
+
+    def await_publication_wait(self, pid, future):
+        until=monotonic()+5
+        while monotonic()<until:
+            with self.fleet.workspace.pool.connection() as pg:
+                waiting=pg.execute("""SELECT 1 FROM pg_locks WHERE pid=%s AND locktype='advisory' AND NOT granted
+                    AND classid=(hashtext(current_schema())::bigint & 4294967295)::oid
+                    AND objid=(hashtext(%s)::bigint & 4294967295)::oid AND objsubid=2""",
+                    (pid,'studio_scope:["board-publication"]')).fetchone()
+            if waiting:
+                self.assertFalse(future.done())
+                return
+            self.assertFalse(future.done())
+            sleep(.01)
+        self.fail("No actual PostgreSQL publication wait")
+
+    def test_public_history_overlaps_reads_and_tasks_but_not_publication(self):
+        a,b,c,d=self.fleet.actors
+        query="Release evidence copier"
+        grant=c.client.work.sync()["grant"]
+        current=c.client.work.task_history(d.target,grant=grant)["task"]
+        step=next(step for step in ("update","volunteer") if "" in current["offers"].get(step,()))
+        stamp=current.get("assignment_stamp",current["stamp"]) if step=="update" else current["stamp"]
+        publish_grant=d.client.work.sync()["grant"]
+        started,release,attempted=Event(),Event(),Event()
+        pids=[]
+        page=org_agent_library._page
+        fence=pg_org.Database.lock_scope
+        def hold(db,now,actor,*args,**kwargs):
+            result=page(db,now,actor,*args,**kwargs)
+            if actor==a.member:
+                started.set()
+                self.assertTrue(release.wait(30))
+            return result
+        def observed(db,family,*keys,**kwargs):
+            if family=="board-publication" and not kwargs.get("shared"):
+                pids.append(db._pg.info.backend_pid)
+                attempted.set()
+            return fence(db,family,*keys,**kwargs)
+        def assert_library(result):
+            library=result["library"]
+            self.assertIn(self.fleet.tool_id,{row["id"] for row in library["tools"]})
+            self.assertTrue(library["notes"])
+            self.assertTrue(self.fleet.private_note_ids.isdisjoint(row["id"] for row in library["notes"]))
+            return library
+        with patch.object(org_agent_library,"_page",side_effect=hold), patch.object(pg_org.Database,"lock_scope",observed), ThreadPoolExecutor(4) as pool:
+            pending=pool.submit(a.client.history,query)
+            try:
+                self.assertTrue(started.wait(5))
+                other=pool.submit(b.client.history,query).result(timeout=5)
+                assert_library(other)
+                post=pool.submit(b.client.post,a.member,query+" is ready.",operation=b.next()).result(timeout=5)
+                event=post["result"]["event"]
+                task=pool.submit(c.client.work.task,d.target,step,grant=grant,operation=c.next(),stamp=stamp,body="Current unrelated task update.")
+                self.assertEqual(task.result(timeout=5)["target"],d.target)
+                self.assertFalse(pending.done())
+                publish=pool.submit(d.client.work.publish,dict(recipe(d.target),title=query),grant=publish_grant,operation=d.next())
+                self.assertTrue(attempted.wait(5))
+                self.await_publication_wait(pids[0],publish)
+                self.assertFalse(publish.done())
+            finally:
+                release.set()
+            history=pending.result(timeout=10)
+            self.assertIn(event,{row["id"] for row in history["items"]})
+            old=assert_library(history)
+            published=publish.result(timeout=10)["id"]
+        self.assertNotIn(published,{row["id"] for row in old["contributions"]})
+        with self.fleet.workspace.org_database() as db:
+            receipts=dict(db.execute("SELECT resource,result_digest FROM org_peer_use WHERE actor=%s",(a.member,)))
+        self.assertEqual(receipts["tools"],digest(old["tools"]))
+        self.assertEqual(receipts["knowledge"],digest({key:old[key] for key in ("notes","contributions","guides","lessons") if key in ("notes","contributions") or old.get(key)}))
+        fresh=assert_library(a.client.history(query))
+        self.assertIn(published,{row["id"] for row in fresh["contributions"]})
+        self.assertEqual(a.client.history(query)["library"],fresh)
+        with self.fleet.workspace.org_database() as db:
+            self.assertEqual(dict(db.execute("SELECT resource,count(*) FROM org_peer_use WHERE actor=%s GROUP BY resource",(a.member,))),{"knowledge":2,"tools":1})
+
+    def test_first_operator_binding_waits_for_public_history_and_cannot_change(self):
+        a,b,_,_=self.fleet.actors
+        founder=self.fleet.founder
+        with self.fleet.workspace.org_database() as db:
+            identity=db.execute("SELECT identity FROM org_arrivals WHERE member='coordinator' AND state='placed'").fetchone()[0]
+            self.assertIsNone(db.execute("SELECT operator FROM org_peer_operators WHERE identity=%s",(identity,)).fetchone())
+        entered,release,attempted=Event(),Event(),Event()
+        pids=[]
+        page=org_agent_library._page
+        fence=pg_org.Database.lock_scope
+        def hold(db,now,actor,*args,**kwargs):
+            result=page(db,now,actor,*args,**kwargs)
+            if actor==a.member:
+                entered.set()
+                self.assertTrue(release.wait(30))
+            return result
+        def observed(db,family,*keys,**kwargs):
+            if family=="board-publication" and not kwargs.get("shared"):
+                pids.append(db._pg.info.backend_pid)
+                attempted.set()
+            return fence(db,family,*keys,**kwargs)
+        with patch.object(org_agent_library,"_page",side_effect=hold), patch.object(pg_org.Database,"lock_scope",observed), ThreadPoolExecutor(3) as pool:
+            history=pool.submit(a.client.history,"Release evidence copier")
+            try:
+                self.assertTrue(entered.wait(5))
+                later=pool.submit(founder.work.sync)
+                self.assertTrue(attempted.wait(5))
+                self.await_publication_wait(pids[0],later)
+                # A focused participant history has no reference publication
+                # dependency and need not wait behind the pending first tag.
+                focused=pool.submit(b.client.history,"",person=a.member).result(timeout=5)
+                self.assertNotIn("library",focused)
+                self.assertFalse(later.done())
+            finally:
+                release.set()
+            self.assertIn(self.fleet.tool_id,{row["id"] for row in history.result(timeout=10)["library"]["tools"]})
+            self.assertTrue(later.result(timeout=10)["grant"])
+        with self.fleet.workspace.org_database() as db:
+            self.assertEqual([row[0] for row in db.execute("SELECT operator FROM org_peer_operators WHERE identity=%s",(identity,))],[founder.work._tag])
+        # Signed conflicting operator request cannot alter the first binding.
+        from studio import org_store
+        with self.assertRaises(org_store.Conflict):
+            founder.exchange("board",dict(action="sync",operator="b"*64 if founder.work._tag!="b"*64 else "c"*64))
+        self.assertTrue(founder.work.sync()["grant"])
+        with self.fleet.workspace.org_database() as db:
+            self.assertEqual([row[0] for row in db.execute("SELECT operator FROM org_peer_operators WHERE identity=%s",(identity,))],[founder.work._tag])
+
+    def test_later_history_failure_rolls_back_public_receipt_and_serial(self):
+        a=self.fleet.actors[0]
+        def state():
+            with self.fleet.workspace.org_database() as db:
+                return (db.execute("SELECT serial FROM org_arrivals WHERE member=%s AND state='placed'",(a.member,)).fetchone()[0],
+                        db.execute("SELECT count(*) FROM org_peer_use WHERE actor=%s",(a.member,)).fetchone()[0])
+        before=state()
+        # The real library already wrote its signed use receipts when the
+        # participant history is reached. A later failed projection must
+        # leave neither receipts nor the request serial behind.
+        with patch.object(org_agent_history,"page",side_effect=ValueError("Synthetic late projection failure")):
+            with self.assertRaises(ValueError):
+                a.client.history("Release evidence copier")
+        self.assertEqual(state(),before)
+        fresh=a.client.history("Release evidence copier")
+        self.assertIn(self.fleet.tool_id,{row["id"] for row in fresh["library"]["tools"]})
+        serial,receipts=state()
+        self.assertGreater(serial,before[0])
+        self.assertEqual(receipts,before[1]+2)

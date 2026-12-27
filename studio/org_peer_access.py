@@ -42,9 +42,14 @@ def register(db, applicant, tag):
         return
     if not isinstance(tag,str) or len(tag)!=64 or set(tag)-set("0123456789abcdef"):
         raise ValueError("Use the original operator binding.")
-    db.execute("INSERT INTO org_peer_operators VALUES(%s,%s) ON CONFLICT(identity) DO NOTHING", (applicant["identity"], tag))
-    if db.execute("SELECT operator FROM org_peer_operators WHERE identity=%s",
-                  (applicant["identity"],)).fetchone()[0]!=tag:
+    prior=db.execute("SELECT operator FROM org_peer_operators WHERE identity=%s", (applicant["identity"],)).fetchone()
+    if prior is None:
+        # First attribution can change public evidence independence. Freeze
+        # it with publications while existing immutable bindings need no fence.
+        db.lock_scope("board-publication")
+        db.execute("INSERT INTO org_peer_operators VALUES(%s,%s) ON CONFLICT(identity) DO NOTHING", (applicant["identity"], tag))
+        prior=db.execute("SELECT operator FROM org_peer_operators WHERE identity=%s", (applicant["identity"],)).fetchone()
+    if prior[0]!=tag:
         raise store.Conflict("Check the original operator binding.")
 
 

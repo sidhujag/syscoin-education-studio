@@ -833,8 +833,6 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             raise store.Conflict("Check this independent placement and shared work.")
         return org_agent_history.events(db, now, applicant, data, scope=scope)
     if action == "history":
-        db.lock_scope("board")
-        db.lock_scope("events", shared=True)
         from . import org_arrival_context
         if not ctl["enabled"] or busy or applicant["sponsor"]:
             raise store.Conflict("Check this independent placement and shared work.")

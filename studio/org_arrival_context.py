@@ -29,6 +29,23 @@ def history(db, now, actor, lookup, *, exclude=0, intent=None, vector=None, chec
     """Read a signed participant's actual conversations, never a global oversight search."""
     from . import agent_history, org_agent_history, org_agent_library
     args = agent_history.filters(lookup)
+    general = args["query"] and not agent_history.focused(args)
+
+    def references():
+        if not checking and not intent:
+            raise store.Conflict("Sign the shared reference request.")
+        return org_agent_library.history(db, now, actor, args["query"], limit=min(6, args["limit"]),
+                                         vector=vector, intent=intent, checking=checking)
+
+    library = None
+    if db.scoped:
+        # Shared signed history can rank public references while independent
+        # chat is published. Keep that reference view stable until commit;
+        # take the event frontier only when we need participant history.
+        if general:
+            db.lock_scope("board-publication", shared=True)
+            library = references()
+        db.lock_scope("events", shared=True)
     # A standalone signed participant search can retrieve the same deliberate
     # communications as event replay. Scoped answer context retains its
     # narrower evidence filters; a read receipt never widens its audience.
@@ -44,11 +61,8 @@ def history(db, now, actor, lookup, *, exclude=0, intent=None, vector=None, chec
                                          speakers=speakers)
         if speech:
             page["speech"] = speech
-    if args["query"] and not agent_history.focused(args):
-        if not checking and not intent:
-            raise store.Conflict("Sign the shared reference request.")
-        page.update(org_agent_library.history(db, now, actor, args["query"], limit=min(6, args["limit"]),
-                                              vector=vector, intent=intent, checking=checking))
+    if general:
+        page.update(library if library is not None else references())
     if exclude:
         page["question_at"] = db.execute("SELECT created_at FROM org_events WHERE id=%s", (exclude,)).fetchone()[0]
     return _fit(page)

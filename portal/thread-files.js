@@ -1,4 +1,4 @@
-import {node,citation,showProgress,watchReaderScroll,renderedEndGap} from "./ui.js";
+import {node,citation,showProgress,watchReaderScroll,renderedEndGap,elementPlacement} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
 const categories={media:"Media",files:"Files",links:"Links"};
@@ -302,15 +302,32 @@ export function threadFiles({root,api,name,jump}){
         }
       }
     }
+    // An unchanged page needs no layout measurements or DOM edits.
+    if(rows.size===entries.size&&[...rows.values()].every((row,i)=>list.children[i]===row))return;
     const active=document.activeElement;
     if((category==="links"&&active.matches(".shelf-link,.shelf-entry .shelf-jump")||fileDetailControl(active))&&
        Array.from(entries).some(([id,row])=>!rows.has(id)&&row.contains(active)))parkReaderFocus(active);
+    // Keep the first surviving visible attachment in place during a passive refresh.
+    // A parked control can instead require a reveal or restoration of its old offset.
+    const start=root.scrollTop;
+    const keepPlace=!readerFocus||readerFocus.readerMoved||readerFocus.nativeAnchor&&!readerFocus.reveal;
+    const anchor=start>0&&keepPlace&&
+      [...entries].find(([id,row])=>rows.has(id)&&elementPlacement(row)?.visible)?.[1];
+    const top=anchor&&anchor.getBoundingClientRect().top;
     for(const [id,row] of entries)if(!rows.has(id)){row.release?.();row.remove();}
     entries=rows;
     let i=0;
     for(const row of rows.values()){
       if(list.children[i]!==row)list.insertBefore(row,list.children[i]||null);
       i++;
+    }
+    if(anchor){
+      const shift=anchor.getBoundingClientRect().top-top;
+      // Use a native anchor when available. Clamping to a shorter list can
+      // still carry the visible attachment up and out of the pane.
+      const at=root.scrollTop;
+      if(Math.abs(shift)>1&&(at===start||shift<0&&start>at&&at>=paneLimit()-1))
+        root.scrollBy({top:shift,behavior:"instant"});
     }
   }
   async function load(path,keep=false){

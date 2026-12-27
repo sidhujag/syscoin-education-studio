@@ -231,7 +231,7 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,4dvh,40px)}
 #alert:has(>#logout){max-width:32rem;margin:0 auto;scroll-margin:6px;
  padding:clamp(6px,3dvh,16px) 4px;text-align:center;line-height:1.15;text-wrap:balance}
-#alert>#logout{display:block;margin:6px auto 0;min-height:44px;max-width:100%;padding:2px 14px;line-height:1.15}
+#alert>#logout{display:block;margin:6px auto 0;scroll-margin-block:6px;min-height:44px;max-width:100%;padding:2px 14px;line-height:1.15}
 #alert:has(.delivery-notice){position:sticky;top:8px;z-index:4;max-height:45dvh;overflow:auto;box-shadow:0 4px 16px #08131066}
 .delivery-notice{display:flex;align-items:center;justify-content:space-between;gap:12px}
 #alert :not(:empty)+.delivery-notice{margin-top:10px;padding-top:10px;border-top:1px solid var(--hair)}
@@ -959,7 +959,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  flex:1 1 auto;padding:14px 18px 22px;scrollbar-width:thin;overscroll-behavior:contain;overflow-wrap:anywhere}
 #chat-side #person-more{border-bottom:0}
 #person-more:has(#group-status:not([hidden])){overflow-anchor:none}
-#chat-side #side-shared{padding-top:0}
+/* Keep an outward wheel at the edge from rebounding over the focused tab after a refresh. */
+#chat-side #side-shared{padding-top:0;overscroll-behavior:none}
 #profile-assignment{margin-top:8px;white-space:pre-line;unicode-bidi:plaintext;color:var(--fg)}
 #profile-assignment:empty{display:none}
 #chat-side #profile-work{line-height:1.25;scroll-margin-block:6px;margin:13px 0 8px;padding:8px 12px;font-size:13px;color:var(--mint);width:100%}
@@ -1370,6 +1371,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #detail #manage-group span{display:none}
 #detail .chat-head #profile-toggle{font-size:17px}
 #detail .chat-head #sector{font-size:12px}
+/* Reserve one line while a visible chat status is replaced. A momentarily
+   shorter header can clamp the reader's scroll position during a poll. */
+#sector:not(:empty){min-block-size:1lh}
 /* Exact duplicate-name identity has its own compact line, rather than
    wrapping a repeated long role/status into the conversation's height. */
 #detail .chat-head:has(#chat-member-key:not([hidden])){flex-wrap:wrap}
@@ -1488,7 +1492,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   & #person{grid-column:1/-1}
   & #profile-toggle svg,& #person::before{display:none}
   @container chat (height < 240px){
-   & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px}
+   & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;min-block-size:0}
    & .discussion-compose{padding-block:2px}
   }
  }
@@ -1737,7 +1741,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   @container chat (height < 240px){
    & .identity h2{display:block}
    & #profile-toggle{display:flex;align-items:center;max-width:100%;gap:2px}
-   & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+   & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;min-block-size:0;overflow:hidden}
   }
   & #chat-tools{display:inline-grid;width:44px;height:44px}
   & #chat-tools[aria-expanded=false]+#chat-actions{display:none}

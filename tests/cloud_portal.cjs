@@ -18308,7 +18308,8 @@ for(const [width,height] of [[320,340],[1180,340]])for(const control of ["summar
  assert.equal(await p.locator(".shelf-work[open]").count(),0);assert.deepEqual(files,[]);assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const control of ["summary","download"])test("Shared Files detail keyboard · "+control+" downstream anchor at "+width,async t=>{
+for(const width of [320,1180])for(const control of ["summary","download"])for(const native of [true,false])
+test("Shared Files detail keyboard · "+control+" downstream anchor at "+width+(native?"":" without native anchoring"),async t=>{
  const {p,state,page,handlers,posts,reads}=await passiveHandoutIndex(t,width,"ready",{height:340,long:true});
  const row=p.locator('.shelf-entry[data-event="75"]'),summary=row.locator("summary"),save=row.locator(".shelf-save"),marker=p.locator('.shelf-entry[data-event="70"] summary');
  const files=[];p.on("download",file=>files.push(file));
@@ -18316,6 +18317,7 @@ for(const width of [320,1180])for(const control of ["summary","download"])test("
  await summary.focus();await p.keyboard.press("Enter");await save.waitFor();
  if(control==="download")await p.keyboard.press("Tab");
  const focused=control==="summary"?summary:save,pane=p.locator("#side-shared");
+ if(!native)await pane.evaluate(el=>el.style.overflowAnchor="none");
  await focused.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
  const start=await handoutFocus(p);assert.ok(start.top>=start.paneTop&&start.bottom<=start.paneBottom,JSON.stringify(start));
  const geometry=()=>marker.evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
@@ -18460,15 +18462,18 @@ for(const width of [320,1180])test("Shared Links · repeated delayed failure res
   assert.ok(await prior.evaluate(el=>el.isConnected&&el===document.activeElement&&!el.hidden));
   assert.match(await p.innerText(".shelf-status"),/Couldn’t load links/);assert.deepEqual(posts,[]);await kept();
 });
-for(const [width,height] of [[320,340],[1180,280]])test("Shared Links · visible current pager stays focused and visible after read-only prepend at "+width,async t=>{
-  const {p,state,page,item,current,posts,kept}=await passiveLinkIndex(t,width,"pager",{height,long:true});
+for(const [width,height,update] of [[320,340],[1180,280],[1180,220,true],[320,240,true]])
+test("Shared Links · visible current pager stays focused and visible after read-only prepend at "+width+(update?" with a status update":""),async t=>{
+  const {p,handlers,state,page,item,current,posts,kept}=await passiveLinkIndex(t,width,"pager",{height,long:true});
   const earlier=p.locator(".shelf-older");await earlier.waitFor();await earlier.focus();const prior=await earlier.elementHandle();
   const before=await shelfGeometry(p,".shelf-older");assert.ok(before.focused&&before.top>=before.paneTop&&before.bottom<=before.paneBottom,JSON.stringify(before));
+  if(update)handlers.snapshot().members.find(m=>m.id==="eng").live=[{label:"Checking for an updated draft"}];
   state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};const read=state.held;
   const tick=p.clock.fastForward(16000);await read.started.promise;
   state.rows=[item(82,"https://guide.example.invalid/education/new-lesson"),...current()];
   state.held=null;read.response.resolve(page("dm:eng",current(),current().at(-1).id));await tick;
   await p.waitForSelector('.shelf-panel[aria-busy="false"]');const after=await shelfGeometry(p,".shelf-older");
+  if(update)await p.waitForFunction(()=>document.getElementById("sector").textContent==="Checking for an updated draft");
   assert.ok(await prior.evaluate(el=>el.isConnected&&el===document.activeElement));
   assert.ok(after.focused&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify({before,after}));
   assert.deepEqual(posts,[]);await kept();
@@ -30600,11 +30605,14 @@ for(const [width,scale] of [[320,1],[320,2],[1180,1]])for(const mode of ["succes
  });
 
 // Returning to the original scroll offset is still deliberate reader motion.
-// If a cursor disappears or rows are prepended, preserve native clamp/anchor.
-for(const [width,scale] of [[320,2],[1180,1]])for(const change of ["vanished cursor","prepended metadata"])
+// Preserve the native clamp or the same attachment, including without native scroll anchoring.
+for(const [width,scale] of [[320,2],[1180,1]])for(const change of ["vanished cursor","prepended metadata","prepend without anchoring"])
  test("Shared Media pager · wheel away and return "+change+" at "+width,async t=>{
    const {p,state,current,queries,reads,posts}=await sharedMediaPage(t,width,scale,"success");
    const tab=p.locator('.shelf-tab[data-category="media"]'),pager=p.locator(".shelf-older"),pane=p.locator("#side-shared");
+   if(change==="prepend without anchoring")await pane.evaluate(el=>el.style.overflowAnchor="none");
+   const first=pane.locator('[data-event="'+current.items[0].id+'"]');
+   const offset=()=>first.evaluate(row=>row.getBoundingClientRect().top-row.closest("#side-shared").getBoundingClientRect().top);
    await tab.focus();for(let i=0;i<10&&!(await pager.evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
    assert.ok(await pager.evaluate(el=>el===document.activeElement));
    const geometry=()=>pane.evaluate(el=>({y:el.scrollTop,max:el.scrollHeight-el.clientHeight,
@@ -30636,10 +30644,15 @@ for(const [width,scale] of [[320,2],[1180,1]])for(const change of ["vanished cur
    const returning=await geometry();assert.ok(returning.y<before.y,JSON.stringify({before,away,returning}));
    await p.mouse.wheel(0,3000);await boundary();await p.waitForTimeout(200);
    const returned=await geometry();assert.equal(returned.y,before.y);
-   // Record real focus restoration and programmatic scroll operations after
-   // the reader returns. The browser picks its own anchor on row insertion.
+   // Distinguish a native adjustment from a correction for a stationary viewport.
+   const prior=await offset();
    await pane.evaluate(el=>{
-     window.mediaReflow={focus:[],reveals:[],writes:[]};
+     window.mediaReflow={focus:[],reveals:[],writes:[],moves:[]};
+     const by=el.scrollBy.bind(el);
+     el.scrollBy=(options,...rest)=>{
+       mediaReflow.moves.push({start:el.scrollTop,delta:options.top??rest[0]});
+       return by(options,...rest);
+     };
      const target=node=>node.matches(".shelf-older,.shelf-newer,.shelf-retry,.shelf-tab")&&el.contains(node);
      const focus=HTMLElement.prototype.focus,reveal=Element.prototype.scrollIntoView;
      HTMLElement.prototype.focus=function(...args){if(target(this))mediaReflow.focus.push(el.scrollTop);return focus.apply(this,args);};
@@ -30658,11 +30671,19 @@ for(const [width,scale] of [[320,2],[1180,1]])for(const change of ["vanished cur
    assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
    assert.equal(reflow.focus.length,1);assert.deepEqual(reflow.reveals,[]);assert.deepEqual(reflow.writes,[]);
    assert.ok(Math.abs(after.y-reflow.focus[0])<=1,JSON.stringify({before,away,returned,after,reflow}));
+   assert.ok(reflow.moves.length<=1);
+   for(const move of reflow.moves){
+     assert.equal(move.start,returned.y);
+     assert.ok(Math.abs(move.start+move.delta-after.y)<=1);
+   }
    if(change==="vanished cursor"){
+     assert.deepEqual(reflow.moves,[]);
      assert.ok(after.category==="media"&&!await pager.isVisible()&&after.max>20&&
        Math.abs(after.y-Math.min(returned.y,after.max))<=1,JSON.stringify({before,away,returned,after}));
    }else{
      assert.ok(after.focus==="shelf-older"&&after.y>returned.y,JSON.stringify({before,away,returned,after}));
+     assert.ok(Math.abs(await offset()-prior)<=1,JSON.stringify({prior,returned,after,reflow}));
+     if(change==="prepend without anchoring")assert.equal(reflow.moves.length,1);
    }
  });
 
@@ -30832,6 +30853,12 @@ for(const mode of ["resize only","resize and return","wheel then resize","resize
      if(mode==="resize only"||mode==="resize and return"||outwardNoMotion){
        assert.ok(after.full&&after.hit,JSON.stringify({before,rotated,chosen,after}));
        assert.deepEqual(trace.reveals,["shelf-tab"]);
+       // An elastic wheel rebound can arrive after the response and the first paint.
+       if(outwardNoMotion){
+         await p.waitForTimeout(680);
+         const settled=await geometry();
+         assert.ok(settled.full&&settled.hit&&settled.id===after.id,JSON.stringify({mode,after,settled}));
+       }
      }else{
        assert.deepEqual(trace.reveals,[]);
        assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1,JSON.stringify({chosen,after}));
@@ -35634,6 +35661,33 @@ for(const code of [400,409,403,401])test("Team Work · explicit turn retires a r
   assert.equal((await visible()).length,15);
 });
 
+test("Team masthead · a tall warning leaves the focused retry and outline visible after shrinking",async t=>{
+  const {p,ready,handlers,posts}=await boardDesk(t,390);
+  await p.setViewportSize({width:320,height:180});
+  await ready();
+  const signOut=p.locator("#logout"),original=handlers.logout;
+  handlers.logout=()=>({status:503,error:"Unavailable"});
+  await signOut.press("Enter");await p.waitForSelector("#alert:focus");
+  await p.evaluate(()=>{
+    for(const el of document.querySelectorAll("#workspace-notice,#logout")){
+      el.style.fontSize=parseFloat(getComputedStyle(el).fontSize)*4+"px";
+    }
+  });
+  await p.keyboard.press("Tab");await p.waitForSelector("#logout:focus");
+  for(const height of [241,260,180])await p.setViewportSize({width:320,height});
+  const retry=await signOut.evaluate(async el=>{
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const r=el.getBoundingClientRect(),style=getComputedStyle(el);
+    const ring=parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset);
+    return {focus:document.activeElement===el,top:r.top-ring,bottom:r.bottom+ring,height:innerHeight};
+  });
+  assert.ok(retry.focus&&retry.top>=0&&retry.bottom<=retry.height,JSON.stringify(retry));
+  await chatTargets(p,["#logout"]);
+  assert.equal(posts.filter(row=>row.op==="logout").length,1);
+  handlers.logout=original;await p.keyboard.press("Enter");await p.waitForURL("**/signin.html");
+  assert.equal(posts.filter(row=>row.op==="logout").length,2);
+});
+
 for(const [scale,failure,reflow] of [[3,503],[2,"drop"],[2,503,true]])
 test("Team masthead · sign out after rotation and "+failure+(reflow?" with later enlargement":""),async t=>{
   const {p,user,ready,handlers,posts}=await boardDesk(t,390);
@@ -35701,6 +35755,11 @@ test("Team masthead · sign out after rotation and "+failure+(reflow?" with late
         assert.ok(await signOut.evaluate(el=>el===document.activeElement));
         assert.equal(count(),attempt);
       }
+      // Keep the retry reachable when intermediate viewport sizes never get a paint.
+      for(const height of [241,260,180])await p.setViewportSize({width:320,height});
+      await layout();
+      assert.ok(await fits()&&await signOut.evaluate(el=>el===document.activeElement));
+      assert.equal(count(),attempt);
     }
     assert.ok(await fits());
     if(attempt===2)handlers.logout=original;

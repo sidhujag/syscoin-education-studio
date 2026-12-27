@@ -4,13 +4,14 @@ from types import SimpleNamespace
 from studio import agent_apps, org_apps, app_resources, cloud_apps
 
 from studio.agent_store import encode
+from tests.borrowed_fixture import setup_fixture
 from tests.test_peer_hosts import Host
 from tests.test_app_resources import tools
 
 class Page(TestCase):
     def test_signed_native_pages_remain_exact_and_live(self):
         f = Host()
-        f.setUp(); self.addCleanup(f.doCleanups)
+        setup_fixture(self,f)
         f.f.service.apps = org_apps.Hub(native=app_resources.APPS)
         self.enterContext(patch.object(cloud_apps,'time',SimpleNamespace(time=lambda:f.f.now)))
         methods=[dict(name='x'+str(i)+'a'*96,description='🌐'*240) for i in range(16)]

@@ -2,14 +2,14 @@
 import json
 from unittest import TestCase
 from studio import agent_arrival, cloud_voice, org_store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_actor_local_voice as fixtures
 
 
 class WorkerControl(TestCase):
     def setUp(self):
         self.fixture=fixtures.ActorLocalCalls()
-        self.fixture.setUp()
-        self.addCleanup(self.fixture.doCleanups)
+        setup_fixture(self,self.fixture)
         self.service=self.fixture.service
         self.team=self.fixture.team
         self.actor=self.fixture.members[0]

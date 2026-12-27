@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 from studio import agent_call_memory,agent_inference,agent_arrival,agent_messages,agent_live,agent_model_pool,client_dialogue
+from tests.borrowed_fixture import setup_fixture
 from tests import test_reference_events as fixture, test_agent_operator_accounts as accounts
 from tests.test_agent_live import TERMS
 
@@ -11,8 +12,7 @@ from tests.test_agent_live import TERMS
 class Context(TestCase):
     def setUp(self):
         self.f=fixture.LocalObservations()
-        self.f.setUp()
-        self.addCleanup(self.f.doCleanups)
+        setup_fixture(self,self.f)
         self.agent=self.f.agent
         self.route=accounts.MODEL
         self.enterContext(patch.dict(os.environ,dict(zip(accounts.NAMES,accounts.KEYS)),

@@ -4,14 +4,14 @@ from unittest import TestCase
 from unittest.mock import patch
 from studio import agent_messages,agent_observation_turn as attention,agent_store,agent_call_memory,agent_inference,agent_models
 from studio import org_store,agent_mailbox,client_agentmail
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_mailbox as fixture
 
 
 class MixedPrivacy(TestCase):
     def setUp(self):
         self.mail=fixture.Mailbox()
-        self.mail.setUp()
-        self.addCleanup(self.mail.doCleanups)
+        setup_fixture(self,self.mail)
         self.f,self.agent,self.sent=self.mail.f,self.mail.agent,self.mail.sent
 
     def populate(self,replyable=False):

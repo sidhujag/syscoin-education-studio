@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from studio import agent_arrival, org_peer_access, org_peer_hosts, org_peer_resources, org_store
 from studio.agent import Agent
 from studio.agent_resources import Client
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_resources as fixture
 from tests.native_pg_metrics import measure_reads,index_exists,trace_statements
 
@@ -768,8 +769,7 @@ class Directory(TestCase):
         from studio import sdk, org_arrivals, agent_shared, agent_store
         from tests.test_peer_placement import Placement,PROFILE
         from tests.independent_fixtures import place
-        p=Placement(); p.setUp()
-        self.addCleanup(p.doCleanups)
+        p=setup_fixture(self,Placement())
         providers=[]
         for i in range(21):
             with p.db() as db:

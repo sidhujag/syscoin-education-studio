@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from studio import agent_arrival, agent_appearance, appearance_bytes as image, cloud_appearance
 from studio import client_live, org_appearance, org_portraits, org_store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_placement
 
 
@@ -59,8 +60,7 @@ class Appearance(TestCase):
         self.assets=MemoryAssets()
         self.enterContext(patch.object(cloud_appearance,"Assets",return_value=self.assets))
         self.team=team=test_peer_placement.Placement()
-        team.setUp()
-        self.addCleanup(team.doCleanups)
+        setup_fixture(self,team)
         team.service.pool=object()
         self.staff=team.submit("Uma")
         self.client=agent_appearance.Client(self.staff,team.exchange)

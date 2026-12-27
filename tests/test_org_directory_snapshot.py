@@ -1,5 +1,6 @@
 """Current directory results reuse exactly the roster already ranked."""
 from unittest import TestCase
+from tests.borrowed_fixture import setup_fixture
 from tests.native_pg_metrics import measure_reads, trace_statements
 
 from studio import agent_arrival, agent_peers, cloud_voice, org_directory, org_store
@@ -10,8 +11,7 @@ from tests.independent_fixtures import place
 class DirectorySnapshot(TestCase):
     def setUp(self):
         self.team=t=test_peer_placement.Placement()
-        t.setUp()
-        self.addCleanup(t.doCleanups)
+        setup_fixture(self,t)
 
     def test_current_deep_directory_uses_same_ranked_roster(self):
         t=self.team

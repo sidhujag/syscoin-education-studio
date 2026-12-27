@@ -115,11 +115,16 @@ class BorrowedFixture(TestCase):
                                 "inner-old","middle-old","outer-old"])
 
     def test_setup_failure_still_releases_every_acquired_resource(self):
+        import socket
+        from unittest.mock import patch
+        connect, resolve = socket.socket.connect, socket.getaddrinfo
         trace = []
 
         class Inner(TestCase):
             def setUp(self, *, name):
                 self.addCleanup(trace.append, name)
+                self.enterContext(patch.object(socket.socket, "connect", side_effect=AssertionError("Offline only")))
+                self.enterContext(patch.object(socket, "getaddrinfo", side_effect=AssertionError("Offline only")))
                 raise RuntimeError("injected setup")
 
         class Middle(TestCase):
@@ -140,6 +145,8 @@ class BorrowedFixture(TestCase):
         self.assertIn("RuntimeError: injected setup", result.errors[0][1])
         self.assertEqual(result.failures, [])
         self.assertEqual(trace, ["inner", "middle", "outer"])
+        self.assertIs(socket.socket.connect, connect)
+        self.assertIs(socket.getaddrinfo, resolve)
 
     def test_cancelled_executor_work_settles_before_owner_cleanup(self):
         entered, release, finished = Event(), Event(), Event()

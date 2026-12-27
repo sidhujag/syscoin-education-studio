@@ -3,6 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_chat, agent_studio_turn
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_placement
 
 
@@ -12,8 +13,7 @@ class ExactAttentionContacts(TestCase):
         self.enterContext(patch.object(test_peer_placement.Placement.exchange,
                                        "studio_origin", origin, create=True))
         team = test_peer_placement.Placement()
-        team.setUp()
-        self.addCleanup(team.doCleanups)
+        setup_fixture(self,team)
         agent, peer, retired = [team.submit(name) for name in ("Bob", "Ana", "Cam")]
         team.call(team.decision())
         for person in (agent, peer, retired):

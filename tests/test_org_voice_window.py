@@ -146,3 +146,18 @@ class VoiceWindow(TestCase):
         for small,large in zip(before,cost()):
             self.assertGreater(small,0)
             self.assertLess(large,small*2)
+
+    def test_timestamp_boundary_keeps_exact_call_and_fragment_order(self):
+        self.speak("auxpow","first",self.now-400,range(80))
+        self.speak("auxpow","second",self.now-400,[*range(179,99,-1),1100])
+        self.speak("protocol","other",self.now-399,[1100])
+        rows=recall.rows(self.db,"auxpow",self.now)
+        expected=["second phrase 1100"]+[f"second phrase {i}" for i in range(179,116,-1)]
+        self.assertEqual([r["text"] for r in rows],expected)
+        self.assertTrue(recall.current(self.db,"auxpow",rows,self.now))
+        self.assertFalse(recall.current(self.db,"protocol",rows,self.now))
+        self.db.execute("UPDATE org_notes SET withdrawn_at=%s WHERE id=%s",(self.now,rows[1]["id"]))
+        self.assertFalse(recall.current(self.db,"auxpow",rows,self.now))
+        self.assertTrue(recall.current(self.db,"auxpow",rows[:1]+rows[2:],self.now))
+        self.assertEqual([r["text"] for r in recall.rows(self.db,"auxpow",self.now)],
+                         expected[:1]+expected[2:]+["second phrase 116"])

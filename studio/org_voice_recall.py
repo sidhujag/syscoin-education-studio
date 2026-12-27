@@ -28,14 +28,21 @@ def _read(db, member_id, now, ids=None, *, own_notes=None, question=None):
     # The acknowledged cursor resolves ties, never an earlier second.
     through = min(now, question["at"]) if question else now
     before = question["id"] if question else None
-    fragments=list(db.execute(f"""SELECT n.id,n.created_at,c.channel,s.speaker,n.body,c.id,s.after_event
-        FROM {source} JOIN org_spoken s ON s.note=n.id JOIN org_calls c ON c.id=s.call
+    # Every eligible note has at most one spoken row and one call.
+    # Keep all fragments tied at the timestamp boundary before applying
+    # the exact existing call/start/id ordering.
+    fragments=list(db.execute(f"""SELECT id,created_at,channel,speaker,body,call_id,after_event
+        FROM (SELECT n.id,n.created_at,c.channel,s.speaker,n.body,c.id AS call_id,s.after_event,s.start_ms
+        FROM {source}
+        CROSS JOIN LATERAL (SELECT * FROM org_spoken WHERE note=n.id LIMIT 1) s
+        CROSS JOIN LATERAL (SELECT * FROM org_calls WHERE id=s.call LIMIT 1) c
         WHERE n.sector=%s AND n.member_id=%s AND n.group_id='' AND c.actor=%s
           AND s.speaker!='draft' AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND n.created_at<=%s
           AND (%s::bigint IS NULL OR s.after_event<%s OR (c.channel='Meet' AND n.created_at<%s))
           AND {org_spoken.REPLY_WINDOW}
-        ORDER BY n.created_at DESC,c.id DESC,s.start_ms DESC,n.id DESC LIMIT %s""",
-        (*args,member[1],member_id,member_id,through,before,before,through,own_notes,own_notes,_LIMIT)))
+        ORDER BY n.created_at DESC FETCH FIRST %s ROWS WITH TIES) recent
+        ORDER BY created_at DESC,call_id DESC,start_ms DESC,id DESC LIMIT %s""",
+        (*args,member[1],member_id,member_id,through,before,before,through,own_notes,own_notes,_LIMIT,_LIMIT)))
     hidden=org_lineage.Inputs().filter(db,now,"note",[row[0] for row in fragments])
     names=org_spoken.display_names(db,[r[0] for r in fragments if r[2]=="Meet" and r[3]=="user"])
     bodies=org_spoken.compose(db,{r[0]:r[4] for r in fragments

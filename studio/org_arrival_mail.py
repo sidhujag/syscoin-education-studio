@@ -641,7 +641,8 @@ def contact_quiet(db, recipient, sender, event):
     placed=org_coord_events.current_placements(db,[recipient,sender])
     if len(placed)!=2:
         return False
-    mode,through=_preference_states(db,placed[recipient]["identity"],{sender:placed[sender]}).get(sender,("normal",0))
+    mode,through=db.execute("SELECT mode,quiet_through FROM org_contact_preferences WHERE recipient=%s AND sender=%s",
+                            (placed[recipient]["identity"],placed[sender]["identity"])).fetchone() or ("normal",0)
     return mode!="normal" or event<=through
 
 

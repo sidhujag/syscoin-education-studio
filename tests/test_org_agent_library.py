@@ -48,7 +48,7 @@ class PublicScore(TestCase):
         samples = ["Syscoin", "DA", "data availability", "district attorney", "SYS", "minería"]
         samples += ["Proof https://intranet.local/hidden of work", "compiler omitted",
                     "Código y documentación", "Ｃａｆｅ́", "℉", "℃", "㏋", "𝕸", "ᴬ", "🄰",
-                    "a" * 80, "proof\0of work", ""]
+                    "a" * 80, "proof\0of work", "é\0\u0301ﬁ", "İ\0ß", "a\u0301\0b\u0300", ""]
         # Exercise literal terms and mixed repeated locations,
         # Unicode compatibility and redaction separators.
         for query in (*samples, "merge mining finality recovery", "compiler docs"):
@@ -57,8 +57,20 @@ class PublicScore(TestCase):
                            rng.sample(samples, 3), [query + "\0" + rng.choice(samples), rng.choice(samples), query]):
                 fields = [library._search_field(field) for field in fields]
                 expected = knowledge._weights(*fields, terms=library._projected_terms)
-                self.assertEqual(library._visible_score(fields, terms),
+                matched=set()
+                self.assertEqual(library._visible_score(fields, terms, matched=matched),
                                  sum(expected.get(term, 0) for term in terms), (query, fields))
+                self.assertEqual(matched,terms.intersection(expected), (query, fields))
+
+    def test_plain_rank_reuses_the_existing_normalized_field(self):
+        from studio import client_terms
+        fields=["Release evidence copier","Another observation","Fixture"]
+        terms=set(knowledge._terms(fields[0]))
+        with patch.object(client_terms,"_normalized",wraps=client_terms._normalized) as normalize:
+            matched=set()
+            self.assertEqual(library._visible_score(fields,terms,matched=matched),36)
+        self.assertEqual(matched,terms)
+        normalize.assert_called_once_with(fields[0])
 
 
 class Library(TestCase):

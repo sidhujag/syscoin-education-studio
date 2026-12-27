@@ -236,7 +236,7 @@ def _items(db, now, params, names, terms, *, annotate=True):
         # Existing explicit privacy/lineage holds continue to gate every row.
         visible = org_task_threads._messages(db, now, actor, ids, history=True, wire=params.get("wire",False))
         names.update(org_people.names(db, {m["member_id"] for m in visible.values()} - names.keys()))
-        superseded=org_chat_sources.replaced(db,ids)
+        superseded=org_chat_sources.replaced(db,{source for group in origins.values() for source in group})
         projected = []
         for row in batch:
             key, sender = row["id"], row["member_id"]

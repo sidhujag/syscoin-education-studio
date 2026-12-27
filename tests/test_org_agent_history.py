@@ -59,6 +59,25 @@ class History(TestCase):
         self.assertEqual({m["id"] for m in mail.poll(self.f.bob.agent, self.p.exchange)["result"]["messages"]},
                          {fyi, reply})
 
+    def test_plain_peer_history_avoids_unrelated_source_correction_query(self):
+        from studio import org_chat_sources
+        with patch.object(org_chat_sources,"replaced",wraps=org_chat_sources.replaced) as lookup:
+            result=agent_arrival.call(self.f.ada.agent,"post",dict(to=self.bob,subject="Packaging",
+                body="Exact plain peer observation.",needs_reply=False,operation="plain-correction-scope"),self.p.exchange)["result"]
+        event=result["event"]
+        self.assertEqual(result["observation"]["id"],event)
+        self.assertEqual(result["observation"]["sender"],self.ada)
+        self.assertEqual(result["observation"]["text"],"Exact plain peer observation.")
+        self.assertTrue(lookup.call_args_list)
+        self.assertTrue(all(not call.args[1] for call in lookup.call_args_list))
+        before=self.page(person=self.ada)
+        self.assertEqual([row["id"] for row in before["items"]],[event])
+        with patch.object(org_chat_sources,"replaced",wraps=org_chat_sources.replaced) as lookup:
+            after=self.page(person=self.ada)
+        self.assertEqual(after,before)
+        self.assertEqual(len(lookup.call_args_list),1)
+        self.assertFalse(lookup.call_args.args[1])
+
     def test_owner_exclusion_paging_and_receipt(self):
         events = [self.dm(f"Release check {i}?") for i in range(13)]
         first = self.page(limit=5, exclude=events[-1], direct_only=True)

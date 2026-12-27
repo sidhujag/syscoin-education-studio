@@ -433,12 +433,16 @@ class _Relay:
         return seconds
 
     async def _next_event(self,stream):
-        event=await anext(stream,None)
-        if event is None or event.type=="session.closed":
-            # Stop continuations at receipt, before either a local close or
-            # a late tool reply can write to the finished connection.
+        # A failed read ends dispatch just as EOF does. Mark it here, before
+        # a waiting tool can run, and leave usage unconfirmed on failure.
+        try:
+            event=await anext(stream,None)
+            if event is None or event.type=="session.closed":
+                self.draining=True
+            return event
+        except Exception:
             self.draining=True
-        return event
+            raise
 
     async def _events(self,waiting):
         """Read the socket throughout each tool, including while it waits for context."""

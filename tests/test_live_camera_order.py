@@ -163,22 +163,26 @@ class CameraOrder(IsolatedAsyncioTestCase):
             async def __aiter__(self):
                 while not self.inbox.empty():
                     yield self.inbox.get_nowait()
+                if end == "error":
+                    raise ConnectionResetError("Peer disconnected")
 
-        for final in (True, False):
-            with self.subTest(final=final):
+        for end in ("receipt", "eof", "error"):
+            with self.subTest(end=end):
                 grant = NS(context="private", api_key="synthetic", current=lambda:True,
-                           live_tool=Mock(), settle=Mock())
+                           live_tool=Mock(return_value=dict(result="unexpected")), settle=Mock())
                 socket = Buffered()
                 socket.tool("present_steps", "early", {"deck": '{"camera":true}'})
                 relay = agent_live_sdk._Relay(grant, socket, AsyncMock(), {"present_steps"}, "s1", worker=object())
-                if final:
+                if end == "receipt":
                     socket.close()
                     await relay.outgoing()
                     grant.settle.assert_called_once_with({"seconds":7}, final=True)
                 else:
-                    with self.assertRaisesRegex(RuntimeError, "Missing Live receipt"):
+                    error = ConnectionResetError if end == "error" else RuntimeError
+                    with self.assertRaisesRegex(error, "Peer disconnected" if end == "error" else "Missing Live receipt"):
                         await relay.outgoing()
                     grant.settle.assert_not_called()
+                self.assertTrue(relay.draining)
                 grant.live_tool.assert_not_called()
                 self.assertFalse(socket.sent)
                 self.assertFalse(relay.pending)

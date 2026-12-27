@@ -12,7 +12,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import json
 from shutil import disk_usage
-from math import ceil
+from math import ceil, isfinite
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
@@ -67,6 +67,15 @@ def retry_or_backpressure(fleet,op,action):
         raise PolicyBackpressure(str(exc)) from None
 
 
+def wait_category(typ,event,revision_tuple=False,revision_query=False):
+    if typ=="Lock":
+        return ("revision_row" if (revision_tuple or revision_query) and event!="advisory"
+                else "advisory" if event=="advisory"
+                else "transactionid_other" if event=="transactionid" else "other_lock")
+    # No reported PostgreSQL wait is not proof that a backend is on CPU.
+    return "no_pg_wait" if typ is None else typ.lower()+"_wait"
+
+
 class Metrics:
     def __init__(self):
         self.local = local()
@@ -75,8 +84,10 @@ class Metrics:
         self.queued = []
         self.running=0
         self.active_max=0
-        self.active_pids=set()
+        self.active_pids=Counter()
         self.wait_samples=Counter()
+        self.wait_events=Counter()
+        self.backend_states=Counter()
         self.sample_times=[]
         self.sample_durations=[]
         self.sample_error=""
@@ -103,18 +114,24 @@ class Metrics:
         def connection(pool):
             borrowed = getattr(pool.local,"connection",None) is not None
             start=time.perf_counter()
-            with outer_connection(pool) as pg:
-                sampled=not borrowed and hasattr(self.local,"record")
-                if sampled:
-                    self.local.record["pool_wait"].append(time.perf_counter()-start)
-                    with self.mutex:
-                        self.active_pids.add(pg.info.backend_pid)
-                try:
-                    yield pg
-                finally:
-                    if sampled:
+            pid=None
+            try:
+                with outer_connection(pool) as pg:
+                    if not borrowed and hasattr(self.local,"record"):
+                        self.local.record["pool_wait"].append(time.perf_counter()-start)
+                        pid=pg.info.backend_pid
                         with self.mutex:
-                            self.active_pids.discard(pg.info.backend_pid)
+                            self.active_pids[pid]+=1
+                    yield pg
+            finally:
+                # Sample through the enclosing transaction's commit/rollback.
+                # A new borrower can acquire the same PID just before we
+                # release our observation, so use counts rather than a set.
+                if pid is not None:
+                    with self.mutex:
+                        self.active_pids[pid]-=1
+                        if not self.active_pids[pid]:
+                            del self.active_pids[pid]
 
         with patch.object(pg_workspace,"_lock",measured), patch.object(Pool,"connection",connection),                 patch.object(cloud_assembly,"exchange",exchange):
             yield
@@ -136,7 +153,7 @@ class Metrics:
                         if not pids:
                             continue
                         start=time.perf_counter()
-                        rows=pg.execute("""SELECT a.wait_event_type,a.wait_event,
+                        rows=pg.execute("""SELECT a.wait_event_type,a.wait_event,a.state,
                             EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.locktype='tuple'
                                    AND l.relation=to_regclass('studio_workspace')) AS revision_tuple,
                             lower(a.query) LIKE '%%update studio_workspace%%' AS revision_query
@@ -144,14 +161,10 @@ class Metrics:
                         self.pool_waiters.append(pool._connections.get_stats().get('requests_waiting',0))
                         self.sample_durations.append(time.perf_counter()-start)
                         self.sample_times.append(start)
-                        for typ,event,revision_tuple,revision_query in rows:
-                            if typ=="Lock":
-                                key=("revision_row" if (revision_tuple or revision_query) and event!="advisory"
-                                     else "advisory" if event=="advisory"
-                                     else "transactionid_other" if event=="transactionid" else "other_lock")
-                            else:
-                                key="not_lock_wait"
-                            self.wait_samples[key]+=1
+                        for typ,event,state,revision_tuple,revision_query in rows:
+                            self.wait_samples[wait_category(typ,event,revision_tuple,revision_query)]+=1
+                            self.wait_events[f"{typ or 'None'}:{event or 'None'}"]+=1
+                            self.backend_states[state or "unknown"]+=1
             except Exception as exc:
                 self.sample_error=type(exc).__name__+": "+str(exc)[:160]
         thread=Thread(target=sample,name="native-benchmark-activity-sampler")
@@ -196,6 +209,7 @@ class Metrics:
         kinds=sorted({r["kind"] for r in self.results})
         result=dict(attempts=len(self.results), completed=len(success),
                     actors=len({r["actor"] for r in self.results}),
+                    attempted_per_second=round(len(self.results)/(ended-started),3),
                     successful_per_second=round(len(success)/(ended-started),3),
                     errors=dict(Counter(r["error"] for r in self.results if "error" in r)),
                     policy_rejections=dict(Counter(r["policy_rejection"] for r in self.results if "policy_rejection" in r)),
@@ -210,14 +224,19 @@ class Metrics:
             result[key]=quantiles([v for r in self.results for v in r.get(key,[])])
         observed=sum(self.wait_samples.values())
         result["pg_wait_sampling"]=dict(interval_target_ms=50,samples=dict(self.wait_samples),
-            sampled_backend_observations=observed,
+            sampled_backend_observations=observed,events=dict(self.wait_events),
+            backend_states=dict(self.backend_states),
             fractions={k:round(v/observed,5) for k,v in self.wait_samples.items()} if observed else {},
             observer_query=quantiles(self.sample_durations),pool_waiters_max=max(self.pool_waiters,default=0),
             observer_interval=quantiles([b-a for a,b in zip(self.sample_times,self.sample_times[1:])]))
-        result["by_kind"]={kind:dict(completed=sum(r["success"] for r in self.results if r["kind"]==kind),
+        result["by_kind"]={kind:dict(attempts=sum(r["kind"]==kind for r in self.results),
+            completed=sum(r["success"] for r in self.results if r["kind"]==kind),
+            errors=sum("error" in r for r in self.results if r["kind"]==kind),
             policy_rejections=sum("policy_rejection" in r for r in self.results if r["kind"]==kind),
             signed_requests=sum(len(r.get("signed_requests",[])) for r in self.results if r["kind"]==kind),
-            latency=quantiles([r["total"] for r in self.results if r["kind"]==kind])) for kind in kinds}
+            latency=quantiles([r["total"] for r in self.results if r["kind"]==kind]),
+            service=quantiles([r["service"] for r in self.results if r["kind"]==kind]),
+            queue_wait=quantiles([r["queue_wait"] for r in self.results if r["kind"]==kind])) for kind in kinds}
         return result
 
 
@@ -685,6 +704,7 @@ def phase(fleet,*,workers,rounds,rate,stress):
     result=metrics.result(start,end)
     result.update(mode="stress" if stress else "paced", rounds=rounds,workers=workers,
                   configured_actor_operations_per_minute=None if stress else rate,
+                  offered_per_second=None if stress else round(fleet.n*rate/60,3),
                   elapsed_seconds=round(end-start,2))
     return result
 
@@ -711,11 +731,19 @@ def main():
     parser.add_argument("--rounds",type=int,default=3)
     parser.add_argument("--workers",type=int,nargs="+",default=[5,20])
     parser.add_argument("--stress-min",type=int,default=500)
+    parser.add_argument("--pool-size",type=int,help="Benchmark-only connection pool ceiling")
+    parser.add_argument("--mode",choices=("paced","stress","both"),default="both",
+                        help="Use one width and one mode per invocation for a fresh comparable dataset")
     args=parser.parse_args()
-    if args.rate<=0 or args.rounds<1 or args.stress_min<1 or any(x<1 or x>64 for x in args.workers):
+    if (not isfinite(args.rate) or args.rate<=0 or args.rounds<1 or args.stress_min<1
+            or any(x<1 or x>64 for x in args.workers)
+            or args.pool_size is not None and not 3<=args.pool_size<=64):
         parser.error("Choose positive finite workload bounds.")
     for count in args.sizes:
         with native_workspace() as workspace,TemporaryDirectory() as root:
+            if args.pool_size is not None:
+                workspace.pool._connections.resize(min_size=workspace.pool._connections.min_size,
+                                                   max_size=args.pool_size)
             fleet=Fleet(workspace,Path(root),count)
             start=time.perf_counter();fleet.seed()
             print(json.dumps(dict(actors=count,seed_seconds=round(time.perf_counter()-start,2),
@@ -728,12 +756,17 @@ def main():
                 fleet.actor_action(index%fleet.n,kind)
             for actor in fleet.actors:
                 process_inbox(actor.client)
+            modes={"paced":(False,),"stress":(True,),"both":(False,True)}[args.mode]
+            prior_phases=0
             for width in args.workers:
-                for stress in (False,True):
+                for stress in modes:
                     result=phase(fleet,workers=width,
                                  rounds=max(args.rounds,ceil(args.stress_min/count)) if stress else args.rounds,
                                  rate=args.rate,stress=stress)
-                    print(json.dumps(dict(configured_actors=count,footprint=footprint(fleet),**result)),flush=True)
+                    print(json.dumps(dict(configured_actors=count,pool_max=workspace.pool._connections.max_size,
+                                          prior_measured_phases=prior_phases,footprint=footprint(fleet),
+                                          **result)),flush=True)
+                    prior_phases+=1
                     if result["errors"] or result["actors"]!=count:
                         raise RuntimeError("Signed workload did not complete cleanly; do not report measured capacity.")
             print(json.dumps(dict(actors=count,acl_after=fleet.acl_race(),

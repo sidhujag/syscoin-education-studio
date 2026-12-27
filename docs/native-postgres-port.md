@@ -363,6 +363,16 @@ test_worklog_headline_order.py test_worklog_pages.py tool_signatures.py voice_re
 
 ## Concurrency acceptance (independently tested candidate, not yet accepted)
 
+For paired native capacity runs, start a fresh invocation for each cell. For example,
+`python -m scripts.bench_native_signed --sizes 1000 --workers 10 --pool-size 10 --mode paced --rounds 3 --rate 1`.
+The pool ceiling here is test-only; the dedicated activity observer uses an additional
+database connection. Use `--mode stress --stress-min 3000` for a separate fresh closed-loop
+cell. Default `both` and multi-width invocations retain the same seeded data across
+phases, identified by `prior_measured_phases`; don't compare them as independent fresh
+datasets. Preserve attempted and successful rates, per-kind queue/service/total p95/p99,
+policy rejections, authority witnesses, and actual sampled wait event types. No reported
+PostgreSQL wait is not proof of CPU execution, and sample frequencies are not time fractions.
+
 Preserve this coarse-lock baseline for the actual sustained 10/100/1000 mixed signed workload before comparing a narrower design. Native identity sequences do not imply commit order; a later visible event must never advance a cursor across an earlier pending insert. A transaction-local dirty marker should defer the durable revision write to the final publication boundary. Independent actors and unrelated scopes should avoid unnecessary global business locking, but same signed serial, request/receipt, grant/revoke, role/placement, directory and ordered public event/card publication must remain atomic. Read-only MVCC snapshots require proof of the exact authorization linearization. No provider dispatch or automatic retry while a transaction is uncertain. The permanent signed concurrency regressions and p95/p99/throughput comparison are required before review.
 
 ### Current evidence and remaining gates

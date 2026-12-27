@@ -6,6 +6,7 @@ Meet keeps its separate actual participant admission and publication authority.
 """
 import asyncio
 from base64 import b64decode, b64encode
+from collections import deque
 import contextlib
 import os
 import re
@@ -421,9 +422,44 @@ class _Relay:
         self.closed = True
         return seconds
 
+    async def _events(self,waiting):
+        """Read through a pending context page without racing two socket readers."""
+        stream=aiter(self.live)
+        incoming=None
+        try:
+            while True:
+                if waiting and not self.draining:
+                    if self._context_read and not self._context_read[0].done():
+                        if incoming is None:
+                            incoming=asyncio.ensure_future(anext(stream,None))
+                        await asyncio.wait((incoming,self._context_read[0]),return_when=asyncio.FIRST_COMPLETED)
+                    # Consume an already received event (including hang-up)
+                    # before dispatch. Otherwise keep the single read in flight.
+                    if incoming is None or not incoming.done():
+                        yield None,waiting.popleft()
+                        continue
+                event=await incoming if incoming is not None else await anext(stream,None)
+                incoming=None
+                if event is None:
+                    return
+                yield event,None
+        finally:
+            if incoming is not None:
+                incoming.cancel()
+                await asyncio.gather(incoming,return_exceptions=True)
+
     async def outgoing(self,*,notify=True):
-        async for event in self.live:
-            kind = event.type
+        waiting=deque()
+        async with contextlib.aclosing(self._events(waiting)) as events:
+            try:
+                await self._outgoing(events,waiting,notify)
+            finally:
+                for deferred in waiting:
+                    self.pending.pop(deferred["item"]["call_id"],None)
+
+    async def _outgoing(self,events,waiting,notify):
+        async for event,deferred in events:
+            kind = "response.event" if deferred else event.type
             final = kind=="session.closed"
             data = dict(type=kind)
             if final:
@@ -436,9 +472,9 @@ class _Relay:
                     data["usage"]=dict(seconds=seconds)
                     await asyncio.to_thread(self.grant.settle,data["usage"],final=False)
             elif kind=="response.event":
-                if not (nested:=await self.delegation(event.event)):
+                if not (nested:=deferred or await self.delegation(event.event)):
                     continue
-                if self._native_task and not self._native_task.done() and nested.get("type") in (
+                if not deferred and self._native_task and not self._native_task.done() and nested.get("type") in (
                         "response.output_item.done","response.incomplete","response.failed"):
                     # Parallel calls are not offered. A superseding call or
                     # interrupted response cannot reuse a still-running
@@ -455,6 +491,11 @@ class _Relay:
                     continue
                 if self.worker is not None:
                     if nested.get("type")=="response.output_item.done":
+                        # Already admitted and bounded by pending. Preserve order
+                        # without blocking media or terminal receipts on context.
+                        if not deferred and (waiting or self._operations.locked()):
+                            waiting.append(nested)
+                            continue
                         item=nested["item"]
                         call=item["call_id"]
                         if item["name"]=="view_screen":
@@ -908,13 +949,15 @@ class _Relay:
             if reader in done:
                 return reader.result()
             self.authority_lost = authority in done
+            closing = self.draining
             self.draining = True
             writer.cancel()
             async with asyncio.timeout(2):
                 # Release any tool waiting behind an optional context page.
                 # The reader must still consume the provider's terminal receipt.
                 await self._discard_context()
-                await self.live.send(dict(type="session.close"))
+                if not closing:
+                    await self.live.send(dict(type="session.close"))
                 await reader
         except asyncio.CancelledError:
             self.authority_lost=True

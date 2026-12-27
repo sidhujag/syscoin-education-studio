@@ -97,7 +97,7 @@ class CameraOrder(IsolatedAsyncioTestCase):
         with worker.f.db() as db:
             self.assertEqual([r[0] for r in db.execute("SELECT request FROM org_voice_tools ORDER BY request")], tools)
 
-    async def test_close_during_context_releases_waiting_tool_and_settles_terminal(self):
+    async def _close_during_context(self, *, remote):
         started, release = Event(), Event()
 
         def stalled(query, seen):
@@ -116,15 +116,30 @@ class CameraOrder(IsolatedAsyncioTestCase):
             async with asyncio.timeout(2):
                 while "status-1" not in relay.pending:
                     await asyncio.sleep(.005)
+            if remote:
+                socket.send = AsyncMock(side_effect=ConnectionError("Provider already closed"))
+            else:
+                await commands.put(dict(type="session.close"))
+                async with asyncio.timeout(2):
+                    while not socket.sent:
+                        await asyncio.sleep(.005)
             socket.close()
-            await commands.put(dict(type="session.close"))
             await asyncio.wait_for(pump, 3)
             self.assertTrue(relay.closed)
             self.assertFalse(relay.pending)
             grant.live_tool.assert_not_called()
             grant.settle.assert_called_once_with({"seconds":7}, final=True)
-            self.assertEqual(socket.sent, [dict(type="session.close")])
+            if remote:
+                socket.send.assert_not_awaited()
+            else:
+                self.assertEqual(socket.sent, [dict(type="session.close")])
         finally:
             release.set()
             pump.cancel()
             await asyncio.gather(pump, return_exceptions=True)
+
+    async def test_close_during_context_releases_waiting_tool_and_settles_terminal(self):
+        await self._close_during_context(remote=False)
+
+    async def test_remote_hangup_during_context_settles_without_writing(self):
+        await self._close_during_context(remote=True)

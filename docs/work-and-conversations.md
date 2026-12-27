@@ -16,6 +16,8 @@ To change your own text, choose **Edit message**. Review the destination and cho
 
 An edit keeps a pending channel request with the same eligible responder. It won’t reopen an answered request or notify a new person, even if you change an @mention. To ask someone else, @mention them in a new reply.
 
+If a new version arrives while you are typing, reopen **Edit message** to read it. When the same message and audience still match, **Restore my draft** brings back your unsent changes. Review them before choosing **Save**. This option lasts only until your next edit in this conversation and stays in this tab.
+
 If the save can’t be confirmed, **Check status** reads the conversation again. **Retry save** retries the same edit. If recipients change, reopen the message and check the audience first.
 
 ## Check the evidence without leaving chat

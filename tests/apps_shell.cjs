@@ -347,6 +347,31 @@ test("Apps chooser · return to "+role+" after shrinking via "+close+" with pend
   if(owner)assert.equal(await p.getAttribute("#attachments img","src"),photo);
   assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["tools","call","vote","share"].includes(r.action)));
 });
+for(const [width,height] of [[320,240],[568,205]])test("Apps chooser · retain participant caret and actions after rotation from "+width,async t=>{
+  const {p,writes,requests}=await mount(t,{role:"participant",width,height});
+  const draft=p.locator(".ph-main textarea");
+  await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+  await draft.tap();
+  const lines=Array.from({length:62},(_,i)=>(i+1)+". Review the entrance near the water.").join("\n");
+  const text=lines.slice(0,1130)+"\nEnd";
+  await p.keyboard.insertText(text.slice(0,94));await p.keyboard.insertText(text.slice(94));
+  assert.equal(await p.locator(".ph-main .ph-counter").innerText(),"66");
+  assert.ok(await draft.evaluate(e=>e.selectionStart===e.value.length&&e.scrollHeight-e.scrollTop-e.clientHeight<=parseFloat(getComputedStyle(e).lineHeight)));
+  await p.keyboard.press("Shift+ArrowLeft");
+  const selection=()=>draft.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection,document.activeElement===e]);
+  const before=await selection();
+  await p.setViewportSize({width:320,height:180});
+  for(const target of [".apps-add",'[aria-label="Mention an agent"]',"textarea",'[aria-label="Send message"]'])
+    assert.ok(await touchTarget(p,".ph-main .ph-box "+target),target);
+  assert.deepEqual(await selection(),before);assert.equal(await draft.inputValue(),text);
+  assert.ok(await draft.evaluate(e=>e.scrollHeight-e.clientHeight-e.scrollTop<=1));
+  await p.evaluate(()=>scrollTo(0,0));await p.waitForFunction(()=>scrollY===0);
+  await p.setViewportSize({width:350,height:210});
+  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  assert.equal(await p.evaluate(()=>scrollY),0);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["call","share","vote","tools"].includes(r.action)));
+});
+
 for(const method of ["typing","pasting"])
 test("Apps chooser · participant actions stay in reach during "+method,async t=>{
   const {p,writes,requests}=await mount(t,{role:"participant",width:320,height:180});

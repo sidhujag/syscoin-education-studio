@@ -1038,6 +1038,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     clearPage();controls();
   }
   function reset(){
+    text("thread-edit-status","");
     root=cursor=reviewed=pending=checkHistory=null;sending=false;input.value="";clearNotice();mentions.clear();
     suspend();
   }
@@ -1186,6 +1187,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     if(root&&root!==id&&!canLeave())return;
     group=audience;
     if(!root||id!==root){
+      text("thread-edit-status","");
       suspend();input.value="";clearNotice();mentions.clear();pending=reviewed=cursor=null;root=id;
     }
     show();log.focus({preventScroll:true});

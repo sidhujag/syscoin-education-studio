@@ -142,6 +142,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       root.style.setProperty("--ph-top",Math.ceil(root.getBoundingClientRect().top+scrollY)+"px");
   };
   const mast=new ResizeObserver(fit);
+  // Preserve a visible composer through rotation. Scrolling back to read
+  // the conversation while the draft has focus opts out.
+  let activeBox,boxScroll;
+  function trackBox(){
+    boxScroll=scrollY;
+    const field=document.activeElement;
+    activeBox=root.contains(field)&&field.matches(".ph-box textarea")&&fullyVisible(field)?field.parentElement:null;
+  }
+  function fitBox(){
+    if(activeBox?.contains(document.activeElement)&&scrollY>=boxScroll&&!fullyVisible(activeBox))
+      activeBox.scrollIntoView({block:"nearest",behavior:"instant"});
+    trackBox();
+  }
   const sidebar=node("aside","ph-sidebar"),identity=node("div","ph-identity");
   const notice=status(),filter=node("label","ph-search"),input=node("input");
   const list=node("div","ph-list"),base=node("div","ph-main"),side=node("div","ph-side");
@@ -279,6 +292,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     for(const el of [root,base,side,identity,list,notice])el.replaceChildren();
     window.removeEventListener("beforeunload",warning);
     compact.removeEventListener("change",layout);
+    root.removeEventListener("focusin",trackBox);
+    window.removeEventListener("scroll",trackBox);
+    window.removeEventListener("resize",fitBox);
+    activeBox=null;
     mast.disconnect();directoryReader.close();
   }
   function showMenu(open){
@@ -814,8 +831,18 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     let option=0,key,implicit,discarding;
     const agents=()=>panel.room.members.map(member).filter(Boolean);
     const mentions=mentionDraft(draft,()=>agents().map(a=>a.id),id=>member(id)?.name||"");
+    const message=node("span","ph-prompt");
+    function fitPrompt(){
+      message.tabIndex=message.scrollHeight>message.clientHeight?0:-1;
+    }
+    new ResizeObserver(fitPrompt).observe(message);
     function action(label,click,description=label){
-      const el=button("ph-inline",label,click);
+      const item=drafts.get(key),request=item?.request;
+      const el=button("ph-inline",label,e=>{
+        if(!e.currentTarget.getClientRects().length||!note.contains(e.currentTarget)||!session()||
+           !item||item!==drafts.get(key)||item.sending||item.request!==request)return;
+        click(e);
+      });
       if(description!==label)el.setAttribute("aria-label",description);
       return el;
     }
@@ -834,16 +861,32 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         actions.forEach((el,i)=>row.children[i].onclick=el.onclick);
         return;
       }
-      const message=node("span","ph-prompt",text);
+      message.textContent=text;
       const buttons=node("div","ph-options");
       buttons.append(...actions);
       note.replaceChildren(message,buttons);
-      if(message.scrollHeight>message.clientHeight)message.tabIndex=0;
+      message.scrollTop=0;
+      fitPrompt();
     }
+    // Rewrapping can move the last line below a stationary caret.
+    // Follow it only if the reader was already at the end.
+    let atEnd=false,width,height;
+    draft.onscroll=()=>{
+      // WebKit may scroll the caret as part of the reflow, before resize.
+      if(width===draft.clientWidth&&height===draft.clientHeight)
+        atEnd=draft.scrollHeight-draft.clientHeight-draft.scrollTop<=1;
+    };
+    new ResizeObserver(()=>{
+      width=draft.clientWidth;height=draft.clientHeight;
+      if(atEnd&&draft===document.activeElement&&draft.selectionEnd===draft.value.length)
+        draft.scrollTop=draft.scrollHeight;
+    }).observe(draft);
     function resize(){
+      const top=draft.scrollTop;
       draft.style.height="auto";
       if(draft.value)draft.style.height=Math.min(124,draft.scrollHeight)+"px";
       else if(draft.scrollHeight>draft.clientHeight+1)draft.placeholder="Write a message";
+      draft.scrollTop=top;
     }
     function save(){
       if(!draft.value)forget(key);
@@ -901,10 +944,20 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     draft.onclick=draft.onselect=recheck;
     draft.onbeforeinput=e=>mentions.before(e);
-    draft.oninput=()=>{mentions.update();save();offer();};
+    draft.oninput=()=>{
+      mentions.update();save();offer();
+      // The counter can narrow the field after the browser reveals the caret.
+      atEnd=draft.selectionStart===draft.value.length;
+      if(atEnd)draft.scrollTop=draft.scrollHeight;
+    };
     draft.onblur=e=>{if(!choices.contains(e.relatedTarget))dismiss();};
+    // A held Enter can follow focus from a decision or a mention into the
+    // draft. Only a fresh key press may activate the next control.
+    el.addEventListener("keydown",e=>{
+      if(e.key==="Enter"&&e.repeat&&!e.isComposing&&e.keyCode!==229)e.preventDefault();
+    },true);
     draft.onkeydown=e=>{
-      if(e.isComposing)return;
+      if(e.defaultPrevented||e.isComposing||e.keyCode===229)return;
       recheck();
       if(implicit&&["ArrowLeft","ArrowRight","Home","End"].includes(e.key))dismiss();
       if(!choices.hidden){
@@ -948,7 +1001,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           action("Forget",()=>{draft.value="";save();},"Forget this draft"),
           action("Cancel",()=>confirmDiscard()));
         else promptAction("Delivery unknown",
-          action("Retry",()=>submit(true),"Retry same message"),
+          action("Retry",()=>submit(pending),"Retry same message"),
           action("Dismiss",()=>confirmDiscard(pending)));
       }else if(changed){
         dismiss();
@@ -976,15 +1029,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       else note.textContent=item?.error||"";
       resize();
     }
-    async function submit(retry=false){
+    async function submit(retry){
       const item=drafts.get(key);
-      if(!item||item.sending||!panel.room||(!retry&&send.disabled)||!session())return;
+      if(!item||item.sending||!panel.room||!session())return;
+      if(retry?item.request!==retry:item.request||send.disabled)return;
       const visit=epoch;
-      const selected=item.request?[]:mentions.selected(msg=>{item.error=msg;sync();draft.focus();});
+      const selected=retry?[]:mentions.selected(msg=>{item.error=msg;sync();draft.focus();});
       if(selected===null)return;
-      const request=item.request??={group_id:panel.id,revision:item.revision,request_id:crypto.randomUUID(),
+      const request=retry??{group_id:panel.id,revision:item.revision,request_id:crypto.randomUUID(),
         body:item.body.trim(),...(selected.length?{mentions:selected}:{}),...(panel.thread?{reply_to:panel.root}:{})};
-      item.sending=true;sync();
+      item.request=request;item.sending=true;sync();
       try{
         const receipt=await api("channel-post",request);
         if(!receipt.event_id)throw Error("Missing receipt");
@@ -1016,6 +1070,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       root.append(notice,space);
       showProgress(notice,"Loading workspace…","Still loading workspace…");space.hidden=true;
       compact.addEventListener("change",layout);
+      root.addEventListener("focusin",trackBox);
+      window.addEventListener("scroll",trackBox);
+      window.addEventListener("resize",fitBox);
       document.addEventListener("visibilitychange",checkPreview);
       for(const el of document.querySelectorAll("body > header,#alert"))mast.observe(el);
       fit();

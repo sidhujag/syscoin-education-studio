@@ -211,7 +211,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-notice:has(.ph-prompt){
   display:flex;flex-direction:column;
 }
-#participant-home .ph-prompt{min-height:1.2em;overflow:auto;line-height:1.2;scrollbar-width:thin}
+#participant-home .ph-prompt{min-height:calc(1.2em + 4px);padding:2px;overflow:auto;line-height:1.2;scrollbar-width:thin}
 #participant-home .ph-options{display:flex;flex:none;gap:4px;align-items:center}
 #participant-home .ph-options button{min-height:44px;padding:0 8px;line-height:1.15;text-decoration:none}
 #participant-home .ph-options button:first-child{background:#1b2723}

@@ -26617,6 +26617,7 @@ test("Edit message · "+mode,async t=>{
   await p.locator("#edit-save").press("Enter");
   if(mode==="refused"){
     await p.waitForSelector("#edit-status:has-text('Review the wording')");
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"edit-save");
     assert.ok(await p.isEditable("#edit-body"));
     await p.fill("#edit-body","Confirm Saturday.");await p.click("#edit-save");
     await p.waitForSelector("#messages [data-current='12']");
@@ -26624,6 +26625,7 @@ test("Edit message · "+mode,async t=>{
   }else if(mode==="write interrupted"||mode==="check interrupted"){
     const action=mode==="write interrupted"?"Retry save":"Check status";
     await p.getByRole("button",{name:action,exact:true}).waitFor();
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"edit-save");
     assert.equal(requests("message").length,1);
     assert.equal(await p.inputValue("#edit-body"),"Please confirm the date.");
     assert.ok(!await p.isEditable("#edit-body"));
@@ -26638,6 +26640,92 @@ test("Edit message · "+mode,async t=>{
   assert.equal(await p.inputValue("#draft"),"Unsent draft.");
   assert.equal(await p.locator("#messages article.mine").count(),1);
   assert.equal(requests("message").length,["refused","write interrupted"].includes(mode)?2:1);
+});
+
+test("Edit message · read each new version before restoring the same unsent draft",async t=>{
+  const {p,items,requests,link,row}=await editDesk(t,320);
+  await chooseMessageAction(p,9,"Edit message");await p.fill("#edit-body","Include the fare.");
+  for(const id of [11,12,13]){
+    const previous=items.at(-1).member_id==="owner"?items.at(-1).id:9;
+    const body="Updated plan "+id;
+    amendOwnerPost(items,id,{reply_to:previous,supersedes:previous,body});link.changed();
+    await p.waitForSelector("#message-edit",{state:"hidden"});
+    await row.getByText(body,{exact:true}).waitFor();
+    if(id===11)continue;
+    await row.locator(".message-more").click();await row.getByRole("menuitem",{name:"Edit message"}).click();
+    assert.equal(await p.inputValue("#edit-body"),body);
+    assert.ok(await p.locator("#edit-restore").isVisible());
+  }
+  await p.click("#edit-restore");
+  assert.equal(await p.inputValue("#edit-body"),"Include the fare.");
+  assert.equal(requests("message").length,0);
+  await p.click("#edit-save");await p.waitForSelector('#messages article[data-current="14"]');
+  assert.deepEqual(requests("message").map(({body})=>[body.supersedes,body.body]),[[13,"Include the fare."]]);
+});
+
+test("Edit message · restore a correction only onto the reviewed version",async t=>{
+  const {p,items,requests,link,row}=await editDesk(t,320);
+  const mine="Please check the map and both dates.";
+  await chooseMessageAction(p,9,"Edit message");await p.fill("#edit-body",mine);
+  amendOwnerPost(items,11,{reply_to:9,supersedes:9,body:"Please check both dates."});link.changed();
+  await p.waitForSelector("#message-edit",{state:"hidden"});
+  await row.locator(".message-more").click();await row.getByRole("menuitem",{name:"Edit message"}).click();
+  assert.equal(await p.inputValue("#edit-body"),"Please check both dates.");
+  await p.getByRole("button",{name:"Restore my draft"}).click();
+  assert.equal(await p.inputValue("#edit-body"),mine);assert.equal(requests("message").length,0);
+  await p.click("#edit-save");await p.waitForSelector('#messages article[data-current="12"]');
+  assert.deepEqual(requests("message").map(({body})=>[body.supersedes,body.body]),[[11,mine]]);
+});
+
+for(const [height,changed] of [[180,false],[340,false],[340,true]])test("Edit message · another session replaces a thread reply at 320×"+height+" audience change "+changed,async t=>{
+  const {p,state,handlers,posts,enter}=await channelFixture(t,320);
+  state.replies.push({id:13,member_id:"owner",body:"Review the map.",reply_to:4,created_at:now});
+  const read=handlers.conversation;
+  handlers.conversation=(...args)=>{
+    const page=read(...args),info=page.items.find(item=>item.discussion?.root===4)?.discussion;
+    if(info&&state.replies.at(-1).edit)info.count--;
+    return page;
+  };
+  await enter();await p.fill("#draft","Channel draft");
+  await p.locator("#messages .thread-summary").click();
+  const thread=p.locator(".discussion-list"),row=thread.locator("[data-message='13']");
+  await row.waitFor();await p.fill("#discussion-draft","Reply draft");
+  const edit=async()=>{
+    await row.locator(".message-more").click();
+    await row.getByRole("menuitem",{name:"Edit message"}).click();
+    await p.waitForSelector("#edit-body");
+  };
+  await edit();await p.fill("#edit-body","My proposed change.");
+  amendOwnerPost(state.replies,14,{supersedes:13,reply_to:13,body:"Review both maps."});
+  state.replies.at(-1).reply_to=4;
+  await p.setViewportSize({width:320,height});
+  await p.clock.fastForward(13500);await p.waitForSelector("#message-edit",{state:"hidden"});
+  const status=p.locator("#thread-edit-status");
+  for(let i=0;i<2;i++){
+    if(i)await p.clock.fastForward(13500);
+    assert.match(await status.innerText(),/New version/);
+    assert.ok(await status.evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return r.width>0&&r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    }));
+  }
+  assert.equal(await p.inputValue("#edit-body"),"");
+  assert.equal(await p.inputValue("#draft"),"Channel draft");
+  assert.equal(await p.inputValue("#discussion-draft"),"Reply draft");
+  if(changed){
+    state.group.revision++;state.group.members=["eng"];
+    await p.clock.fastForward(13500);
+  }
+  await edit();assert.equal(await p.inputValue("#edit-body"),"Review both maps.");
+  const restore=p.getByRole("button",{name:"Restore my draft"});
+  if(changed)assert.ok(!await restore.isVisible());
+  else{
+    await restore.press("Enter");
+    assert.equal(await p.inputValue("#edit-body"),"My proposed change.");
+    assert.ok(!await restore.isVisible());
+  }
+  await p.keyboard.press("Escape");assert.equal(await status.textContent(),"");
+  assert.deepEqual(posts.filter(r=>r.op==="group-message"),[]);
 });
 
 for(const changed of [false,true])test("Edit message · thread keeps separate drafts through "+(changed?"audience change":"save"),async t=>{

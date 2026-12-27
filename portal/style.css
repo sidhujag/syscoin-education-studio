@@ -569,6 +569,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 .message-dialog button{min-height:44px;min-width:44px}
 #edit-form{display:grid;gap:12px}
 #edit-body{resize:vertical;min-height:64px;max-height:45dvh;line-height:1.45;padding:12px;scroll-margin:8px}
+#edit-restore{justify-self:start;color:var(--mint)}
 #edit-note{overflow-wrap:anywhere}
 .edit-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 .edit-actions button{min-width:76px}
@@ -957,6 +958,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #chat-side .side-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 6px 2px 16px;
  border-bottom:1px solid var(--hair)}
 .side-head h3{font-size:16px}
+#thread-edit-status{flex:1;color:#ebc89c;font-size:13px;line-height:1.25;text-align:center;text-wrap:balance;overflow-wrap:anywhere}
+#thread-edit-status:empty{position:absolute}
 #detail #side-close{display:grid;place-items:center;flex:none;width:44px;height:44px;border-radius:10px;padding:0}
 /* Keep focus rings inside the edges of the panel and its scrolling reader. */
 #detail #side-close:focus-visible,#detail #chat-side:focus-visible,#group-status button:focus-visible{outline-offset:-2px}

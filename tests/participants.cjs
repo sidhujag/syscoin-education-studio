@@ -237,6 +237,80 @@ for(const width of [320,390,1280]){
   });
 }
 
+for(const width of [320,750,751,1180])test("Participant composer · holding Enter to approve recipients at "+width,async t=>{
+  const p=await mount(t,width),draft=typed(p,"Message #Release planning"),text="I still need to check the dates.";
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await draft.fill(text);
+  await p.evaluate(async()=>{fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;await home.refresh("chat");});
+  const approve=button(p,"Use current audience");
+  await approve.focus();
+  await p.evaluate(async()=>{fixture.add(1,102,"kai","New message");await home.refresh("chat");});
+  await p.locator(".ph-body").filter({hasText:"New message"}).waitFor();
+  assert.ok(await approve.evaluate(el=>el===document.activeElement));
+  await p.keyboard.down("Enter");await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),text);assert.deepEqual(await posts(),[]);
+  await p.keyboard.press(width<=750?"Control+Enter":"Enter");
+  await p.waitForFunction(()=>document.querySelector(".ph-main textarea").value==="");
+  assert.deepEqual((await posts()).map(r=>[r.body,r.revision]),[[text,3]]);
+});
+
+test("Participant composer · a held mention selection cannot also send",async t=>{
+  const p=await mount(t,1180),draft=typed(p,"Message #Release planning");
+  await draft.fill("Can you check @An");
+  await button(p,"@Ana Cruz").waitFor();
+  await p.keyboard.down("Enter");await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  assert.equal((await draft.inputValue()).trim(),"Can you check @Ana Cruz");
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(r=>r.op==="channel-post").length),0);
+});
+
+test("Participant composer · a newly clipped audience stays accessible before approval",async t=>{
+  const p=await mount(t,390),draft=typed(p,"Message #Release planning");
+  await draft.fill("Review all recipients.");
+  await p.evaluate(async()=>{
+    fixture.people.push(...Array.from({length:14},(_,i)=>({...fixture.joined,id:"guest"+i,name:"Member "+(i+1)})));
+    fixture.info.channels[0].revision++;await home.refresh("chat");
+  });
+  const approve=button(p,"Use current audience"),list=p.locator(".ph-compose .ph-prompt");
+  await approve.waitFor();
+  assert.ok(await list.evaluate(e=>e.scrollHeight<=e.clientHeight));
+  await p.setViewportSize({width:320,height:180});
+  await p.waitForFunction(()=>document.querySelector(".ph-prompt")?.tabIndex===0);
+  await approve.focus();await p.keyboard.press("Shift+Tab");
+  assert.ok(await list.evaluate(e=>e===document.activeElement));
+  await p.keyboard.press("End");
+  await p.waitForFunction(()=>{const e=document.querySelector(".ph-prompt");return e.scrollTop>0&&e.scrollTop+e.clientHeight>=e.scrollHeight-1;});
+  await p.evaluate(async()=>{fixture.add(1,102,"kai","New message");await home.refresh("chat");});
+  await p.locator(".ph-body").filter({hasText:"New message"}).waitFor();
+  assert.ok(await list.evaluate(e=>{
+    const end=document.createRange();end.selectNodeContents(e);const last=Array.from(end.getClientRects()).at(-1);
+    return e===document.activeElement&&last.bottom<=Math.min(innerHeight,e.getBoundingClientRect().bottom);
+  }));
+  assert.ok(await button(p,"Send message").isDisabled());
+  assert.equal(await draft.inputValue(),"Review all recipients.");
+  assert.equal(await p.evaluate(()=>fixture.saved.size),0);
+});
+
+test("Participant composer · retired retry and discard controls cannot act on another draft",async t=>{
+  const p=await mount(t,390),draft=typed(p,"Message #Release planning");
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await draft.fill("Check tomorrow.");await p.evaluate(()=>fixture.lost=true);await button(p,"Send message").click();
+  const retry=await button(p,"Retry same message").elementHandle(),dismiss=await button(p,"Dismiss").elementHandle();
+  await dismiss.click();
+  const forget=await button(p,"Forget this draft").elementHandle(),cancel=await button(p,"Cancel").elementHandle();
+  await forget.click();await draft.fill("Unrelated unsent text");
+  await retry.evaluate(el=>el.click());
+  assert.equal((await posts()).length,1);assert.equal(await draft.inputValue(),"Unrelated unsent text");
+  await p.evaluate(()=>fixture.lost=true);await button(p,"Send message").click();
+  await button(p,"Retry same message").waitFor();
+  await dismiss.evaluate(el=>el.click());assert.ok(await button(p,"Dismiss").isVisible());
+  await button(p,"Dismiss").click();await cancel.evaluate(el=>el.click());await forget.evaluate(el=>el.click());
+  assert.ok(await button(p,"Cancel").isVisible());assert.equal(await draft.inputValue(),"Unrelated unsent text");
+  await button(p,"Cancel").click();await button(p,"Retry same message").click();
+  await p.waitForFunction(()=>document.querySelector(".ph-main textarea").value==="");
+  const sent=await posts();assert.equal(sent.length,3);assert.deepEqual(sent[1],sent[2]);assert.equal(await p.evaluate(()=>fixture.saved.size),2);
+});
+
 for(const [width,height] of [[320,180],[390,720]])for(const path of ["retry","cancel","forget","audience","mention"])
 test("Participant composer · new post during "+path+" "+height,async t=>{
   const p=await mount(t,width,"UTC",{height}),draft=typed(p,"Message #Release planning");

@@ -113,6 +113,10 @@ On a 320 × 180 touch screen, scroll to the bottom of a participant channel. Tap
 
 Drop the receipt after a participant sends a message. Keep **Retry** focused while a new message arrives. Retry should reuse the original request and leave one post. Try **Dismiss** and check that focus goes to **Cancel** before forgetting a draft. With a new channel member, scroll the revised audience list. A new message must leave the list in place. Accepting the audience should return the keyboard to the draft without sending it.
 
+Hold Enter on **Use current audience** through a key repeat at 750 and 751 px. Both the text and the number of posts should stay unchanged until a fresh send. Change from 390 × 720 to 320 × 180 while the list is open. Tab back to the names, press End and confirm that the last recipient remains visible through a new arrival.
+
+Paste enough text to show the remaining character count. Rotate with the caret on the last line, then with a backward selection. Check that the line and all three controls stay visible. Repeat after scrolling up to read earlier messages. The view should stay where you left it.
+
 As both an owner and a participant, leave an unsent draft at 320 × 240 and open the Apps chooser. Hold a search response, shrink to 320 × 180 and dismiss by tapping outside or pressing Escape. If the browser clears Search first, press Escape again. Check that the entire **+** button is reachable. Focus the draft, select text and deliver the late result or failure. The selection and draft should survive. Reopen Apps and check that Search starts empty. Repeat after opening and closing an app.
 
 At 320 × 180, return one partial match. Press Arrow Down, Tab to **Search again** and press Enter. Check the whole query field and its 44-pixel touch target while loading and after the full result arrives. Move to **Browse apps** during another retry. Focus should stay there.
@@ -226,6 +230,8 @@ Select a name that is the first word of another member’s name. Complete a sent
 With a slow send, start typing in the same conversation. Check the first character, a paste, a line break and text identical to the message in flight. Convert Japanese input while the previous message is sending. Check that the draft contains the conversion exactly once.
 
 In the menu, move to **Edit message** with the keyboard and scroll that post away. Pressing Enter should leave the hidden command inactive. In a short window check that a fresh keypress on a focused **More actions** button reveals it. Verify punctuation in mixed right-to-left and left-to-right paragraphs through Save and history.
+
+Change an open reply in another session. The thread should explain why the editor closed. Reopening shows the current text. Check that restoring a draft needs a separate Save and that a recipient change removes the offer. Interrupt a save with a refusal or a lost confirmation. The next available action should have keyboard focus if the reader stayed on Save.
 
 For an agent card containing an ordered series, check that the chart fills the reading column, the exact values remain readable and displaying the card makes no provider call.
 

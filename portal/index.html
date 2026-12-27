@@ -485,6 +485,7 @@
 <div id="chat-body">
 <aside id="chat-side" aria-labelledby="side-title" hidden>
 <div class="side-head"><h3 id="side-title">Profile</h3>
+<small id="thread-edit-status" role="status"></small>
 <button id="side-close" class="icon chat-exit" aria-label="Close profile" title="Close profile" type="button"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button></div>
 <section id="person-more" hidden>
 <p id="description"></p>
@@ -653,6 +654,7 @@
 <form id="edit-form" autocomplete="off">
 <h2 id="edit-title">Edit message</h2>
 <textarea id="edit-body" dir="auto" rows="4" aria-label="Message" aria-describedby="edit-note edit-status" autofocus></textarea>
+<button id="edit-restore" class="quiet" type="button" hidden>Restore my draft</button>
 <small id="edit-note"></small>
 <p id="edit-status" role="status"></p>
 <div class="edit-actions"><button id="edit-cancel" type="button" class="quiet">Cancel</button>

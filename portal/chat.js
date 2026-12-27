@@ -263,7 +263,14 @@ export function trackDraft(input,pane,send,review){
     });
   }
   const schedule=()=>{if(outer&&frame===undefined)frame=requestAnimationFrame(fit);};
-  const resize=new ResizeObserver(schedule);
+  // Reveal controls in the resized layout before paint. Waiting for a
+  // later animation frame can leave the warning below the viewport.
+  function fitNow(){
+    if(!outer)return;
+    if(frame!==undefined)cancelAnimationFrame(frame);
+    fit();
+  }
+  const resize=new ResizeObserver(fitNow);
   function watch(el){
     if(document.activeElement!==el)return;
     if(target!==el)stop();
@@ -276,7 +283,7 @@ export function trackDraft(input,pane,send,review){
       for(const part of [el,pane,...section.children])resize.observe(part);
       // A keyboard can open and close between two ResizeObserver samples.
       // The pane can return to its original size with its scroll reset.
-      window.addEventListener("resize",schedule);
+      window.addEventListener("resize",fitNow);
     }else{outer.reset();inner?.reset();}
     // Native editing reveals the insertion point in the current layout.
     // A resize queued before this edit must not undo a later scroll.
@@ -286,7 +293,7 @@ export function trackDraft(input,pane,send,review){
     schedule();
   }
   function stop(){
-    window.removeEventListener("resize",schedule);
+    window.removeEventListener("resize",fitNow);
     resize.disconnect();outer?.close();inner?.close();outer=inner=target=null;
     if(frame!==undefined)cancelAnimationFrame(frame);
     frame=undefined;
@@ -818,6 +825,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   const pane=$("chat"),space=new ResizeObserver(scheduleFit);
   for(const el of [input,pane,$("receipt"),$("draft-size")])space.observe(el);
   input.addEventListener("focus",fitDraft);
+  // Choose the warning that fits before measuring the focused composer.
+  window.addEventListener("resize",media.fitRejection);
   const editor=trackDraft(input,pane,$("post"),$("audience"));
   function resize(){
     const size=messageSize(input.value);

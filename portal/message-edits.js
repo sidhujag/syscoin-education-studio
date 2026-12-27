@@ -42,7 +42,8 @@ export function editable(item){
 export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
   const dialog=$("message-edit"),field=$("edit-body"),save=$("edit-save"),cancel=$("edit-cancel");
   const history=$("message-history"),versions=$("edit-versions"),more=$("versions-more");
-  let active,returning;
+  const restoreDraft=$("edit-restore");
+  let active,returning,interrupted;
   function release(){
     returning?.reader.close();returning=null;
   }
@@ -68,6 +69,7 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
     active=null;
     if(s.modal.open)s.modal.close();
     field.value="";field.hidden=$("edit-note").hidden=false;versions.replaceChildren();
+    restoreDraft.hidden=true;
     text("edit-note","");text("edit-status","");text("versions-status","");
     if(!restore||!s.log.isConnected)return;
     const row=saved?s.log.querySelector('article[data-current="'+saved+'"]'):
@@ -87,13 +89,16 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
     const now=scope(),v=revision(item);
     if(!now||active||!log.isConnected||!messageAt(log,item.id))return;
     release();
+    if(log.closest("#side-discussion"))text("thread-edit-status","");
     return active={...now,modal,log,anchor:item.id,original:v?.original||item.id,id:v?.current||item.id,initial:v?.body||item.body};
   }
   function controls(status=""){
     const s=active;
     if(s?.modal!==dialog)return;
     const info=size(field.value),body=field.value.trim(),pending=!!s.request;
+    if(s.busy&&document.activeElement===save)s.resumeSave=true;
     field.readOnly=!!(s.busy||pending);
+    restoreDraft.hidden=!s.draft||field.readOnly||!!s.parked;
     cancel.disabled=!!s.busy;
     cancel.textContent=pending&&!s.busy?"Close":"Cancel";
     save.textContent=s.check?"Check status":pending?"Retry save":"Save";
@@ -102,11 +107,23 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
     const mention=s.group&&(tag.test(body)||tag.test(s.initial));
     const cue=status||info.hint||(mention?"To notify someone new, @mention them in a reply.":"");
     if($("edit-status").textContent!==cue)text("edit-status",cue);
+    if(!s.busy&&s.resumeSave){
+      s.resumeSave=false;
+      // Disabling the pressed Save button drops focus to the document.
+      // Restore the next action unless the reader moved elsewhere.
+      if(!document.hidden&&dialog.open&&!save.disabled&&
+         (document.activeElement===document.body||document.activeElement===dialog))save.focus();
+    }
   }
   function open(item,log){
     if(!editable(item))return;
     const s=start(item,log,dialog);
     if(!s)return;
+    // Several revisions can arrive before the author reopens this message.
+    // Show the latest authorized text first, never a stale version.
+    if(interrupted&&same(interrupted,s)&&interrupted.original===s.original&&s.id>=interrupted.id&&
+       interrupted.value.trim()!==s.initial.trim())s.draft=interrupted.value;
+    interrupted=null;
     field.value=s.initial;
     $("edit-note").replaceChildren(node("bdi","",s.destination)," · Earlier versions stay in history.");
     controls();
@@ -123,12 +140,25 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
        group&&(!result.group||!sameAudience(s.group,result.group)))return;
     return result.items.find(row=>row.id===event&&row.member_id==="owner"&&!row.held&&!row.simulated&&!row.inferred);
   }
-  function retire(s,message){
+  function changed(s,row){
     if(active!==s)return;
-    close();text("receipt",message);
-  }
-  function changed(s){
-    retire(s,"The message or its audience changed. Reopen it to see the latest version.");
+    // Only a verified newer version with the same audience can carry an
+    // unsent correction into the next edit. Never carry a pending request.
+    const v=revision(row),newer=v?.original===s.original&&v.current>s.id;
+    const value=s.draft??field.value;
+    interrupted=newer&&editable(row)&&s.modal===dialog&&!s.busy&&!s.parked&&!s.request&&
+      !document.hidden&&same(s,scope())&&value.trim()&&value!==s.initial&&value.trim()!==v.body.trim()?
+      {key:s.key,group:s.group,original:s.original,id:v.current,value}:null;
+    close();
+    // The main receipt is hidden while a narrow thread is open. Keep the
+    // explanation in that thread, separate from any unsent reply or retry.
+    if(s.log.closest("#side-discussion")&&s.log.getClientRects().length){
+      const reason=newer?"New version.":"Message or audience changed.";
+      text("thread-edit-status",interrupted?"New version. Reopen to restore your draft.":
+        reason+(s.modal===dialog?" Edit closed.":" History closed."));
+      $("thread-edit-status").scrollIntoView({block:"nearest",inline:"nearest"});
+    }else text("receipt",interrupted?"New version. Reopen Edit message to restore your draft.":
+      "The message or its audience changed. Reopen it to see the latest version.");
   }
   const denied=error=>[401,403,404,410].includes(error.status);
   async function check(s){
@@ -144,7 +174,7 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
         close(true,v.current);refresh();return;
       }
       if(!editable(item)||(v?.current||item.id)!==s.id||item.body!==s.initial){
-        changed(s);refresh();return;
+        changed(s,item);refresh();return;
       }
       if(s.parked){
         const {value,start,end,direction}=s.parked;
@@ -162,6 +192,7 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
       controls("Couldn’t check this message. Check again when connected.");
     }
   }
+  save.onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
   $("edit-form").onsubmit=async e=>{
     e.preventDefault();
     const s=active,now=scope();
@@ -203,7 +234,17 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
   };
   // Native keyboard focus can reveal just the caret on a short screen.
   field.onfocus=()=>{if(field.matches(":focus-visible"))field.scrollIntoView({block:"nearest"});};
-  field.oninput=()=>{if(active)active.refusal="";controls();};
+  field.oninput=()=>{
+    if(active){active.refusal="";active.draft=null;}
+    controls();
+  };
+  restoreDraft.onclick=()=>{
+    const s=active;
+    if(document.hidden||!s?.draft||restoreDraft.hidden||field.value!==s.initial||s.busy||s.request||s.parked)return;
+    if(!same(s,scope()))return changed(s);
+    field.value=s.draft;s.draft=null;controls();field.focus();
+    field.setSelectionRange(field.value.length,field.value.length);
+  };
   cancel.onclick=()=>close();
   dialog.oncancel=e=>{e.preventDefault();if(!active?.busy)close();};
   function addVersion(label,body,stamp){
@@ -250,9 +291,14 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
     if(!row||row.editable===false||row.held||row.superseded||row.simulated||row.inferred||row.member_id!=="owner")return changed(s);
     if(s.busy||s.request)return;
     const v=revision(row);
-    if((v?.current||row.id)!==s.id||(v?.body||row.body)!==s.initial||row.superseded_by&&!v)return changed(s);
+    if((v?.current||row.id)!==s.id||(v?.body||row.body)!==s.initial||row.superseded_by&&!v)return changed(s,row);
   }
   function observe(list,log){
+    if(interrupted&&(!same(interrupted,scope())||interrupted.group&&
+       (!list.group||!sameAudience(interrupted.group,list.group)))){
+      interrupted=null;
+      text("thread-edit-status","");
+    }
     const s=active;
     if(!s||document.hidden)return;
     if(!same(s,scope())||s.group&&(!list.group||!sameAudience(s.group,list.group)))return changed(s);
@@ -290,7 +336,8 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
     field.value="";field.hidden=$("edit-note").hidden=true;
     save.disabled=true;text("edit-status","Checking message…");
   }
-  return {open,inspect,observe,visibility,handoff,pending:id=>active?.id===id&&!!active.request,reset(){release();close(false);},unavailable(error){
+  return {open,inspect,observe,visibility,handoff,pending:id=>active?.id===id&&!!active.request,reset(){interrupted=null;release();close(false);},unavailable(error){
+    if(denied(error))interrupted=null;
     release();
     if(active&&denied(error))changed(active);
   }};

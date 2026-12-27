@@ -36289,6 +36289,38 @@ for(const code of [400,409,403,401])test("Team Work · explicit turn retires a r
   assert.equal((await visible()).length,15);
 });
 
+for(const [width,height,scale] of [[320,180,3],[320,640,3],[320,340,2],[375,680,3],[480,270,3]]){
+ test("Team masthead · the last letter of Syscoin opens Home at "+width+"×"+height+", "+scale+"×",async t=>{
+  const {p,ready,posts}=await boardDesk(t,width);
+  await p.setViewportSize({width,height});await ready();
+  const point=await p.evaluate(scale=>{
+    const sizes=[...document.querySelectorAll(".mast *")].map(e=>[e,parseFloat(getComputedStyle(e).fontSize)]);
+    for(const [el,size] of sizes)el.style.fontSize=size*scale+"px";
+    const brand=document.querySelector(".mast .brand");
+    const adjacent=["#logout","#account"].map(sel=>document.querySelector(sel).getBoundingClientRect());
+    const walker=document.createTreeWalker(brand,NodeFilter.SHOW_TEXT),r=new Range(),bad=[];
+    let end;
+    for(let n=walker.nextNode();n;n=walker.nextNode()){
+      for(const {index,0:char} of n.data.matchAll(/\S/gu)){
+        r.setStart(n,index);r.setEnd(n,index+char.length);
+        const g=r.getBoundingClientRect(),x=Math.floor(g.right-3),y=Math.floor(g.top+.68*g.height);
+        if(!g.width||g.left<0||g.right>innerWidth||!brand.contains(document.elementFromPoint(x,y))||
+          adjacent.some(b=>g.left<b.right&&g.right>b.left&&g.top<b.bottom&&g.bottom>b.top+.5))bad.push(char);
+        if(n.parentNode===brand)end={x,y};
+      }
+    }
+    return {...end,bad};
+  },scale);
+  assert.deepEqual(point.bad,[]);
+  const home=p.waitForEvent("framenavigated",f=>f===p.mainFrame()&&new URL(f.url()).pathname==="/");
+  await p.touchscreen.tap(point.x,point.y);await home;
+  await p.locator("#team-work").waitFor();
+  assert.equal(posts.filter(r=>r.op==="logout").length,0);
+  await p.locator("#logout").tap();await p.waitForURL("**/signin.html");
+  assert.equal(posts.filter(r=>r.op==="logout").length,1);
+ });
+}
+
 for(const [width,height] of [[320,340],[501,300],[568,300],[761,410],[820,360]])
 test("Team masthead · enlarged identity, navigation and activity at "+width+"×"+height,async t=>{
   const {p,user,members,ready}=await boardDesk(t,width);
@@ -39620,6 +39652,68 @@ test("Archived thread · check a newer thread status before restoring · "+mode,
   assert.equal(await main.inputValue(),"Channel notes.");
 });
 
+for(const mode of ["new archive","open again","no longer eligible","same after retry","archive while open","already voted","open with new posts"])
+test("Archived thread · agreement waits for the channel · "+mode,async t=>{
+  const {p,state,handlers,enter,posts,config}=await channelFixture(t,320);
+  const active=mode==="already voted"||mode==="open with new posts";
+  const archived=!active&&mode!=="archive while open",reopened=active||mode==="open again";
+  const eligible=mode!=="no longer eligible"&&mode!=="already voted";
+  state.group.status={archived,restore_required:archived,can_agree:true,checkpoint:"shown"};
+  await pauseBeforeOpen(p,2);await enter();
+  if(active)await p.fill("#draft","Keep my notes.");
+  await p.locator("#messages .thread-summary").press("Enter");
+  await p.locator('.discussion-list [data-message="12"]').waitFor();
+  const base=handlers.conversation,profile=p.locator("#group-status"),agree=profile.locator('[data-channel-action="conclude_group"]');
+  const prior=await agree.elementHandle();
+  let changed=false,fail=mode==="same after retry";
+  const checkpoint=fail?"shown":"latest";
+  handlers.conversation=(...args)=>{
+    if(!changed&&args[3].has("root")){
+      changed=true;
+      state.group.status={archived:!reopened,restore_required:!reopened,can_agree:eligible,checkpoint:"latest"};
+    }else if(changed&&fail&&!args[3].has("root")){
+      fail=false;state.group.status.checkpoint=checkpoint;
+      return {status:503,error:"Could not check the channel."};
+    }
+    return structuredClone(base(...args));
+  };
+  handlers.group=body=>{
+    if(body.checkpoint!==state.group.status.checkpoint)return {status:409,error:"Channel changed."};
+    state.group.status.can_agree=false;
+    return {version:config.version,concluded:false};
+  };
+  await pollOpenThread(p);
+  await p.locator("#side-close").press("Enter");
+  if(!await profile.isVisible())await p.locator("#profile-toggle").press("Enter");
+  const check=profile.getByRole("button",{name:"Check latest channel messages"});
+  await check.waitFor();
+  if(active){
+    assert.ok(await profile.getByRole("button",{name:"Archive channel"}).isDisabled());
+    assert.ok(await p.isEnabled("#post"));
+  }
+  await prior.evaluate(e=>e.click());
+  if(await agree.isVisible()){
+    await agree.evaluate(e=>e.click());
+    assert.ok(await agree.isDisabled());
+  }
+  assert.deepEqual(posts,[]);
+  await check.press("Enter");
+  if(mode==="same after retry"){
+    await p.locator("#messages .read-retry").waitFor({state:"attached"});
+    await prior.evaluate(e=>e.click());
+    assert.ok(await agree.isDisabled());assert.deepEqual(posts,[]);
+    await check.press("Enter");
+  }
+  await check.waitFor({state:"hidden"});assert.deepEqual(posts,[]);
+  if(active){
+    assert.ok(await profile.getByRole("button",{name:"Archive channel"}).isEnabled());
+    assert.equal(await p.inputValue("#draft"),"Keep my notes.");
+  }
+  if(!eligible){assert.equal(await agree.count(),0);return;}
+  await agree.press("Enter");await agree.waitFor({state:"hidden"});
+  assert.deepEqual(posts.map(({op,body})=>[op,body.action,body.checkpoint]),[["group","conclude_group",checkpoint]]);
+});
+
 test("Archived thread · keep member review and archive status in sync",async t=>{
   const {p,state,handlers,set,posts,submit}=await archivedThread(t,1180,false);
   const draft=p.locator("#draft"),send=p.locator("#post"),review=p.locator("#audience");
@@ -40019,6 +40113,45 @@ for(const width of [320,390,1180])test("Linked archive · Work keeps the thread 
   await submit.click();await p.locator('.discussion-list [data-message="37"]').waitFor();
   assert.deepEqual(posts.slice(1).map(({op,body})=>[op,body.reply_to,body.body]),[["group-message",4,note]]);
   assert.equal(state.replies.filter(row=>row.body===note).length,1);
+});
+
+for(const mode of ["changed","open","reading","editing"])
+test("Linked archive · Check latest follows a keyboard reader through another change · "+mode,async t=>{
+  const {p,input,check,restore,submit,status,handlers,posts}=await archivedLink(t,320);
+  const side=p.locator("#chat-side"),draft=p.locator("#draft"),note="Hold this caption.";
+  await p.setViewportSize({width:1180,height:410});await draft.fill(note);
+  const reply="The menu is on the right. Can we check the new wording?";
+  await input.fill(reply);await p.setViewportSize({width:320,height:180});
+  await input.press("Tab");await p.keyboard.press("Enter");await restore.waitFor();
+  // Wait for native layout after rotation even with the page clock paused.
+  await restore.evaluate(el=>new Promise(resolve=>{
+    const observer=new ResizeObserver(()=>{observer.disconnect();resolve();});observer.observe(el);
+  }));
+  await p.clock.runFor(120);
+  assert.ok(await status.evaluate(el=>el.matches(":focus-visible")));
+  await chatTargets(p,[".discussion-restore"]);
+  if(mode==="editing")await input.focus();
+  if(mode==="reading"){
+    await side.evaluate(e=>e.scrollTop=0);
+    assert.ok(await restore.evaluate(el=>el.getBoundingClientRect().top>=innerHeight));
+  }
+  const read=handlers.conversation;
+  handlers.conversation=(...args)=>{
+    const data=structuredClone(read(...args));
+    if(args[3].has("root"))data.group.status={archived:mode!=="open",restore_required:mode!=="open",checkpoint:"updated"};
+    return data;
+  };
+  await pollOpenThread(p);await check.waitFor();await p.clock.runFor(240);
+  assert.equal(await input.inputValue(),reply);assert.equal(await draft.inputValue(),note);
+  assert.ok(await submit.isDisabled());
+  if(mode==="reading")assert.equal(await side.evaluate(e=>e.scrollTop),0);
+  else if(mode==="editing")await chatTargets(p,["#discussion-draft:focus"]);
+  else{
+    await chatTargets(p,[".discussion-status:focus-visible",".discussion-status .channel-check"]);
+    await p.keyboard.press("Enter");await p.keyboard.press("Tab");
+    await chatTargets(p,[".discussion-status .channel-check:focus"]);
+  }
+  assert.deepEqual(posts,[]);
 });
 
 test("Linked archive · a second touch inside the Check edge cannot restore a channel",async t=>{

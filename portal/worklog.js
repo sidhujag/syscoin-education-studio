@@ -897,14 +897,23 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   const channelAction=()=>checkHistory?checkHistory():restoreChannel(group);
   let checkedChannel=false;
   function clearNotice(){notice="";checkedChannel=false;status.style.minHeight="";}
+  const side=$("chat-side");
+  const statusMotion=watchReaderScroll({events:side,
+    focused:()=>status.contains(document.activeElement)?document.activeElement:null,
+    position:()=>side.scrollTop,limit:()=>Math.max(0,side.scrollHeight-side.clientHeight)});
+  function revealStatus(){
+    queueMicrotask(()=>{
+      if(!current()||!status.matches(":focus-visible")||statusMotion.focused()||elementPlacement(status)?.full)return;
+      status.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      const action=status.querySelector("button");
+      if(action&&!elementPlacement(action)?.full)action.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    });
+  }
   function focusStatus(){
     // Repeated Enter on a read must never restore or send.
+    const reading=statusMotion.snapshot();
     status.tabIndex=-1;status.focus({preventScroll:true});
-    // Measure after the check has been replaced by its result. Keep a
-    // pointer user's position and any subsequent focus change intact.
-    queueMicrotask(()=>{
-      if(status.matches(":focus-visible"))status.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-    });
+    if(!reading)revealStatus();
   }
   function offerChannelAction(){
     const option=channelAction();
@@ -913,11 +922,17 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     const checkpoint=group.status?.checkpoint,revision=group.revision;
     const previous=status.querySelector("button");
     const message=option.message+" ";
-    if(previous&&previous.checkpoint===checkpoint&&previous.revision===revision&&previous.check===check){
+    const same=previous&&previous.checkpoint===checkpoint&&previous.revision===revision&&previous.check===check;
+    if(same){
       previous.ariaDisabled=String(disabled);
-      if(status.firstChild.data!==message)status.firstChild.data=message;
-      return;
+      if(status.firstChild.data===message)return;
     }
+    // Focus stays on the result of Check latest. A later poll can replace
+    // its action with a taller one. Follow only a still-visible result
+    // when the reader hasn't scrolled away to read the discussion.
+    if(previous&&status.matches(":focus-visible")&&!statusMotion.snapshot()&&elementPlacement(previous)?.full)
+      revealStatus();
+    if(same){status.firstChild.data=message;return;}
     const label=document.createTextNode(message);
     const activate=event=>{
       if(!current()||!ready()||busy()||action.ariaDisabled==="true"||!status.contains(action))return;

@@ -129,6 +129,8 @@ Lose the receipt for a message with two photos. An unchanged retry should find t
 
 At 320 px, open **People** and **Hierarchy** with Noto Sans. Check both ends of the search hint beside the department picker. Search for a member by name, then clear the search. Confirm you return to the original view.
 
+At 320 × 180 and 320 × 640, grow the text from normal to double and then triple size without resizing. Tap the right edge of the last letter in **Syscoin**. Home should open and the session should stay signed in. Check the whole wordmark, the account and **Find & apps** with a wide font. Confirm a deliberate tap on **Sign out** still works.
+
 Switch between **Work** and **People** in both directions and orientations. Tap half a pixel inside all four edges and one pixel below the top at 820 × 360 with normal and doubled type. Verify the selected view after each real tap. A tap on the goal itself should still reach Settings. Check for 44 contiguous pixels of hit area at fractional positions, including when enlarged type wraps the tabs. Check the account, initials or portrait, owners and both timestamps for clipping and overlap. Keep first-view checks at normal size as well.
 
 On a 320 × 640 phone, check that the full first working owner still fits with a wide monospace font. Keep the ready shortcut tappable. At widths of 320, 501 and 568 pixels, double and then triple the text size without resizing. Check the department, clock and question in normal and high contrast modes. Return to normal text size in place.
@@ -152,6 +154,10 @@ Repeat with over 40 earlier messages and a different draft in the channel and th
 Repeat with a successful channel read while holding the thread response. Press Enter in the thread before releasing it. Check that nothing is saved, even if an older thread read already showed the channel open. Try an unavailable or incomplete answer. Reload the thread, verify both drafts and send once. After an unsuccessful Restore, try a missing or conflicting posting restriction and different archived checkpoints on the two pages. Keep the channel locked until the reads agree. A deliberate retry of an uncertain Restore must reuse the original request.
 
 Open a thread in an archived channel. Between the two reads, have another session restore the channel, then archive it again. Repeat with the channel left open. In each case **Check latest** should read the channel before another Restore becomes available. Check both the thread and Profile, including a failed read and a previous lost receipt. Verify that neither draft is sent and the old Restore cannot submit. When the channel is still archived, restore it deliberately and send a single reply.
+
+Repeat in a channel where you can **Agree to conclude**. Change the channel in another session while the thread loads. The old agreement and archive controls must wait for **Check latest**, even if the channel stayed open. You can still write in an open channel. If someone already voted from the same account, the refreshed view should retire the vote. Otherwise use the refreshed action once and verify one agreement.
+
+At 320 × 180 in WebKit, follow a task link to a reply. Keep a photo and caption in the channel and a different draft in the thread. Use Tab and Enter to check the channel. Leave focus on the result as another session restores and archives it again. Verify the full **Check latest** button remains visible before pressing Tab. Repeat while reading earlier replies and while editing. The update should respect both the scroll position and the active field.
 
 While **Review members** is pending on a channel draft, let its thread report a new archive. The channel header, Profile and thread should agree. Reviewing the new recipients should leave the draft unsent and both Send buttons disabled until the channel reopens.
 

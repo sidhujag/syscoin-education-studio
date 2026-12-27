@@ -72,6 +72,9 @@ const channelRestores=new Map();
 // Only a native channel can report restore_required. Keep that fact
 // after it reopens, so a missing or contradictory flag cannot lift a hold.
 const nativeChannels=new Map();
+// A newer vote or message can invalidate the channel actions while
+// everyone is still allowed to post. Only a new channel read clears it.
+let stalePreview=null;
 let returnMember=null,returnChannel=null;
 let memberDetails=null;
 const owner=()=>session?.role==="owner";
@@ -1545,6 +1548,7 @@ function parkHistoryPage(preferred,origin,loading,current,mount,finish){
 }
 function resetThread(){
   clearHistoryPager();
+  stalePreview=null;
   delete $("reports").dataset.pairSource;
   draftTouched=false;
   apps?.leave();
@@ -1693,7 +1697,7 @@ function restoreChannel(group){
   const unconfirmed=attempt&&attempt.phase!=="ready";
   // A thread can invalidate the channel's checkpoint, never authorize a
   // replacement. Check the channel before offering a new Restore or retry.
-  const changed=!unconfirmed&&nativeChannels.get(room);
+  const changed=!unconfirmed&&(nativeChannels.get(room)||stalePreview?.room===room&&stalePreview);
   if(!unconfirmed&&!changed&&(!group.status?.archived||!group.status.checkpoint))return null;
   // A thread and its parent can be on different pages. openPage clears the
   // parent cursor before the server has confirmed the new page.
@@ -1715,9 +1719,17 @@ function restoreChannel(group){
   return {check:false,disabled,message:disabled?(attempt.phase==="posting"?"Restoring channel…":"Checking channel…"):
     attempt?.error||"Channel archived.",run:()=>changeGroupStatus(group,"restore_group")};
 }
+// Agreement and archive use the same channel checkpoint as Restore.
+// Keep Check latest usable while all writes based on that page wait.
+function channelActionReady(action,state){
+  return state?!state.disabled&&!state.check:action!=="restore_group";
+}
+function syncChannelActions(){
+  $("group-status").querySelector(".buttons")?.sync();
+}
 function refreshRestore(){
   keepChannelActionVisible();
-  $("group-status").querySelector("[data-restore]")?.sync();
+  syncChannelActions();
   tools.historyChanged();
 }
 function setChannelPost(allowed){
@@ -1757,6 +1769,7 @@ function retireChannelPage(){
 }
 function channelNotice(group,state){
   const attempt=channelRestores.get("group:"+group.id);
+  if(!attempt&&stalePreview?.room==="group:"+group.id&&state?.check)return "Channel changed.";
   if(!attempt||!state)return "";
   if(state.disabled)return attempt.phase==="posting"?"Restoring…":"Checking…";
   if(state.check)return "Check failed.";
@@ -1784,7 +1797,14 @@ function acceptThreadStatus(group,status){
     return valid;
   }
   if(!valid)return false;
-  if(status?.restore_required!==true)return true;
+  if(status?.restore_required!==true){
+    if(group.status?.checkpoint&&status?.checkpoint!==group.status.checkpoint){
+      stalePreview={room:thread,after:chatSequence,uncertain:true};
+      keepChannelActionVisible();
+      syncChannelActions();
+    }
+    return true;
+  }
   nativeChannels.set(thread,{after:chatSequence,revision:group.revision,status});
   group.status=status;
   // The channel header and Profile must agree with the thread even when
@@ -1799,6 +1819,7 @@ function acceptThreadStatus(group,status){
   return true;
 }
 function acceptChannelRead(room,seq,group){
+  if(group&&stalePreview?.room===room&&seq>stalePreview.after)stalePreview=null;
   const archive=nativeChannels.get(room);
   // A read already in flight can still carry the selected page, but
   // it cannot reopen either composer or replace a newer checkpoint.
@@ -1833,6 +1854,7 @@ function conversationLabel(group){
 }
 function changeGroupStatus(group,action){
   if(busy||retired||!owner()||messageCursor||waitingRoster||selected!=="group:"+group.id)return;
+  if(!channelActionReady(action,restoreChannel(group)))return;
   if(action==="archive_group"&&(group.members.length||group.people?.length)){
     const channel=conversationLabel(group),people=group.people?.length;
     const effect=people?(people===1?"One person":people+" people")+
@@ -1840,11 +1862,7 @@ function changeGroupStatus(group,action){
     if(!confirm("Archive "+channel+" for everyone?\n"+effect))return;
   }
   const restore=action==="restore_group",prior=channelRestores.get(selected);
-  if(restore){
-    const option=restoreChannel(group);
-    if(!option||option.disabled||option.check)return;
-    if(prior&&(prior.revision!==group.revision||prior.body.checkpoint!==group.status.checkpoint))return;
-  }
+  if(restore&&prior&&(prior.revision!==group.revision||prior.body.checkpoint!==group.status.checkpoint))return;
   // A lost response can follow a commit. Retry only by explicit action
   // with the same receipt key and the entire original body, including version.
   const body=restore&&prior?.uncertain?prior.body:
@@ -1934,42 +1952,42 @@ function groupStatus(group,paused){
     box.append(node("small","","Return to the latest message to manage this discussion."));
     return;
   }
+  const current=()=>box.contains(actions)&&box.dataset.key===signature;
   function option(action,label){
     const button=node("button","",label);
     button.type="button";
     button.dataset.channelAction=action;
-    const current=()=>box.contains(button)&&box.dataset.key===signature;
-    if(action==="restore_group"){
-      // Keep the read separate so an extra keypress cannot turn it into
-      // a new restore when the channel comes back online.
-      const note=node("small"),check=checkChannelButton(()=>{
-        const state=current()&&restoreChannel(group);
-        if(!state?.check||state.disabled)return;
-        // Pointer activation need not focus a button in WebKit. Mark this
-        // control so reconciliation can return focus unless the user moved.
-        check.focus({preventScroll:true});
-        state.run();
-      },"channel-check");
-      check.hidden=true;
-      note.role="status";
-      box.append(note);actions.append(button,check);
-      button.dataset.restore="";
-      button.sync=()=>{
-        const state=restoreChannel(group);
-        button.ariaDisabled=String(!state||state.disabled||state.check);
-        const message=channelNotice(group,state);
-        if(note.textContent!==message)note.textContent=message;
-        if(state?.check)actions.classList.remove("channel-end");
-        if(!state?.check&&document.activeElement===check)focusChannelDetails();
-        check.hidden=!state?.check;
-        check.ariaDisabled=String(!!state?.disabled);
-      };
-    }else actions.append(button);
+    if(action==="restore_group")button.dataset.restore="";
     button.onclick=()=>{if(current()&&button.ariaDisabled!=="true")changeGroupStatus(group,action);};
+    actions.append(button);
   }
   if(s.can_agree)option("conclude_group","Agree to conclude");
   if(s.archived)option("restore_group","Restore channel");
   else if(s.can_archive!==false)option("archive_group","Archive channel");
+  if(!actions.childElementCount)return;
+  const writes=[...actions.children];
+  // A second press on a read must never turn into a vote or a restore.
+  const note=node("small"),check=checkChannelButton(()=>{
+    const state=current()&&restoreChannel(group);
+    if(!state?.check||state.disabled)return;
+    // WebKit may leave pointer focus on the previous control.
+    check.focus({preventScroll:true});
+    state.run();
+  },"channel-check");
+  check.hidden=true;
+  note.role="status";
+  box.append(note);actions.append(check);
+  actions.sync=()=>{
+    const state=restoreChannel(group);
+    for(const button of writes)
+      button.ariaDisabled=String(!channelActionReady(button.dataset.channelAction,state));
+    const message=channelNotice(group,state);
+    if(note.textContent!==message)note.textContent=message;
+    if(state?.check)actions.classList.remove("channel-end");
+    if(!state?.check&&document.activeElement===check)focusChannelDetails();
+    check.hidden=!state?.check;
+    check.ariaDisabled=String(!!state?.disabled);
+  };
   box.append(actions);
 }
 function checkingDelivery(group){
@@ -2985,7 +3003,7 @@ function drawMessages(list,auth=session){
   }
   pager?.reader?.close();
   edited?.();
-  $("group-status").querySelector("[data-restore]")?.sync();
+  syncChannelActions();
   tools.updateSide(list);
   apps?.check();
   inbox.seen();

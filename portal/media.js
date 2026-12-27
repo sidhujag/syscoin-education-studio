@@ -1,4 +1,4 @@
-import { $, node, showProgress } from "./ui.js";
+import { $, node, showProgress, elementPlacement } from "./ui.js";
 
 const chunk=256*1024, maxBytes=24*1024*1024;
 const formats=new Set(["image/jpeg","image/png","image/webp","image/gif","video/mp4","video/webm","video/quicktime",
@@ -67,6 +67,8 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
   const parked=new Set();
   const kept=f=>entries.includes(f)||parked.has(f);
   const input=$("files"),strip=$("attachments"),attach=$("attach");
+  const notice=node("small");strip.append(notice);
+  const failed=$("failed-file"),removeFailed=$("remove-failed");
   const types=input.accept,title=attach.title,label=attach.ariaLabel;
   const available=()=>mode!=="none";
   function setMode(next){
@@ -85,28 +87,48 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
     restore?.();
   }
   function paint(){
-    strip.replaceChildren();strip.hidden=!entries.length;
-    changed?.();
+    const errors=entries.filter(f=>f.failed);
+    failed.hidden=!errors.length;
+    if(errors.length){
+      $("file-warning").textContent=errors.length===1?"File failed":errors.length+" failed";
+      removeFailed.ariaLabel="Remove failed "+(errors.length===1?"file ":"files ")+errors.map(f=>f.file.name).join(", ");
+      $("post").setAttribute("aria-disabled","true");
+      $("post").setAttribute("aria-describedby","file-warning");
+    }else{
+      $("post").removeAttribute("aria-disabled");
+      $("post").removeAttribute("aria-describedby");
+      removeFailed.removeAttribute("aria-label");
+    }
+    // A sibling can finish decoding while Remove has focus. Keep each
+    // surviving thumbnail and avoid collapsing the strip between paints.
+    const keep=new Set();
     for(const entry of entries){
-      const frame=node("span","thumb"),image=node("img");
-      image.alt=entry.file.name;
-      if(entry.poster)image.src=entry.poster;
-      else image.alt="Preparing…";
-      const remove=node("button","remove","×");
-      remove.type="button";remove.ariaLabel="Remove "+entry.file.name;
-      remove.onclick=()=>discard([entry]);
-      frame.append(entry.mime.startsWith("audio/")?node("b","audio-file","Audio"):image,remove);
-      if(entry.file.type.startsWith("video"))frame.append(node("span","","▶"));
-      strip.append(frame);
+      if(entry.failed)continue;
+      if(!entry.frame){
+        const frame=node("span","thumb"),image=node("img"),remove=node("button","remove","×");
+        entry.frame=frame;
+        image.alt="Preparing…";
+        remove.type="button";remove.ariaLabel="Remove "+entry.file.name;
+        remove.onclick=()=>{
+          const focused=document.activeElement===remove;
+          discard([entry]);
+          if(focused)focusAttachment();
+        };
+        frame.append(entry.mime.startsWith("audio/")?node("b","audio-file","Audio"):image,remove);
+        if(entry.file.type.startsWith("video"))frame.append(node("span","","▶"));
+      }
+      const image=entry.frame.querySelector("img");
+      if(image&&entry.poster&&!image.src){image.alt=entry.file.name;image.src=entry.poster;}
+      if(!entry.frame.parentNode)strip.insertBefore(entry.frame,notice);
+      keep.add(entry.frame);
     }
-    if(!entries.length)return;
-    if(mode==="channel"){
-      strip.append(node("small","","People in this channel and tagged agents with preview access can see images or silent video stills. Originals stay in Studio."));
-      return;
-    }
-    strip.append(node("small","",available()?
-      "This agent can receive image previews and silent video stills only. Originals stay in Studio.":
-      "Previews unavailable. Remove the attachments to send text."));
+    for(const frame of strip.querySelectorAll(".thumb"))if(!keep.has(frame))frame.remove();
+    strip.hidden=!keep.size;
+    notice.textContent=mode==="channel"?
+      "People in this channel and tagged agents with preview access can see images or silent video stills. Originals stay in Studio.":
+      available()?"This agent can receive image previews and silent video stills only. Originals stay in Studio.":
+      "Previews unavailable. Remove the attachments to send text.";
+    changed?.();
   }
   function park(files){
     for(const f of files)if(entries.includes(f))parked.add(f);
@@ -124,14 +146,30 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
     }
     entries=entries.filter(f=>!files.includes(f));draw();
   }
+  function reject(reason,short=reason){
+    // A direct paste, drop or selection failed before staging. Reveal just
+    // this feedback now, without following later reads or stealing focus.
+    const label=feedback(reason);
+    label.className="file-rejection";
+    const where=elementPlacement(label);
+    if(!where||where.full)return;
+    const {rect,clip}=where;
+    const post=$("post").getBoundingClientRect();
+    if(rect.bottom-post.top>clip.bottom-clip.top)label.textContent=" "+short;
+    const bottom=label.getBoundingClientRect().bottom,top=$("post").getBoundingClientRect().top;
+    if(bottom>clip.bottom)$("chat").scrollTop+=Math.ceil(bottom-clip.bottom);
+    else if(top<clip.top)$("chat").scrollTop+=Math.floor(top-clip.top);
+  }
   function add(list){
     if(locked()||!available())return;
     const files=Array.from(list);
-    if(files.some(f=>!formats.has(normalize(f.type))||!f.size||f.type.startsWith("audio/")))
-      return feedback(mode==="channel"?"Choose a photo or video. Channels share visual previews only.":
-        "Choose a photo or video. This agent receives visual previews only.");
-    if(entries.length+files.length>4||[...entries.map(f=>f.file),...files].reduce((n,f)=>n+f.size,0)>maxBytes)
-      return feedback("Use up to four attachments, 24 MiB total.");
+    if(files.some(f=>!f.size))return reject("Empty file.");
+    if(files.some(f=>!formats.has(normalize(f.type))||f.type.startsWith("audio/")))
+      return reject(mode==="channel"?"Choose a photo or video. Channels share visual previews only.":
+        "Choose a photo or video. This agent receives visual previews only.","Photos or videos only.");
+    const tooMany=entries.length+files.length>4;
+    if(tooMany||[...entries.map(f=>f.file),...files].reduce((n,f)=>n+f.size,0)>maxBytes)
+      return reject("Use up to four attachments, 24 MiB total.",tooMany?"Four files maximum.":"24 MiB maximum.");
     feedback();
     for(const file of files){
       const f={id:crypto.randomUUID(),file,mime:normalize(file.type),url:URL.createObjectURL(file),next:0};
@@ -144,11 +182,25 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
         return encode(blob);
       }).catch(error=>{
         if(!kept(f))return;
-        discard([f]);feedback(error.message);
+        // Keep the failure with its draft, including a parked draft. Losing
+        // a preview must never turn the next Send into a caption-only post.
+        f.failed=true;
+        if(entries.includes(f)){draw();feedback(error.message,true);}
       });
     }
     draw();$("draft").focus();
+    // The attachment strip can push Send below the focused text.
+    const form=elementPlacement($("send"));
+    if(form&&form.rect.bottom>form.clip.bottom)$("chat").scrollTop+=Math.ceil(form.rect.bottom-form.clip.bottom);
   }
+  function focusAttachment(){
+    const next=!failed.hidden?removeFailed:available()?attach:$("draft");
+    next.focus();
+  }
+  removeFailed.onclick=()=>{
+    discard(entries.filter(f=>f.failed));feedback();
+    focusAttachment();
+  };
   attach.onclick=()=>{if(!locked()&&available())input.click();};
   input.onchange=()=>{add(input.files);input.value="";};
   $("draft").onpaste=e=>{

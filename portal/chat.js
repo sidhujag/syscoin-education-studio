@@ -562,10 +562,11 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   // Independent prompts can clear themselves without clearing a delivery
   // result or another active warning.
   function prompt(){
-    const label=document.createTextNode("");
-    return value=>{
+    const label=node("span");
+    return (value,preview=false)=>{
       if(!value)return label.remove();
-      label.data=" "+value;$("receipt").append(label);
+      label.className=preview?"preview-error":"";
+      label.textContent=" "+value;$("receipt").append(label);return label;
     };
   }
   const media=mediaDraft({api,hint,feedback:prompt(),remember:()=>rememberPosition(box),changed(){showQuestion();previewPost();},
@@ -609,7 +610,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   let offered=0,used=0;
   function showDelivery(){
     const visit=meetReference();
-    const live=visit&&$("attachments").hidden&&(draftVisit===undefined||draftVisit===visit);
+    const live=visit&&!media.list().length&&(draftVisit===undefined||draftVisit===visit);
     $("meet-guidance").hidden=!live;
     if(live)input.setAttribute("aria-describedby","meet-guidance");
     else input.removeAttribute("aria-describedby");
@@ -617,7 +618,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   function showQuestion(){
     showDelivery();
     question.hidden=!offered||offered===used||!question.textContent||!!input.value||!!target||
-      !$("attachments").hidden||!$("audience").hidden||$("send").hidden;
+      media.list().length||!$("audience").hidden||$("send").hidden;
   }
   function accept(){
     if(question.hidden||input.value||input.disabled||!active?.owner||busy())return;
@@ -706,6 +707,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     // A touch in WebKit can leave focus on the dialog. Keep the launcher
     // as the starting point for Tab and for a resize while picking.
     $("emoji").focus({preventScroll:true});
+    tray.scrollTop=0;
     revealEmoji();
     emojiReader=watchReaderScroll({events:pane,focused:pickerFocus,
       position:()=>pane.scrollTop,limit:()=>Math.max(0,pane.scrollHeight-pane.clientHeight)});
@@ -732,7 +734,21 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       if(!elementPlacement(control)?.full)control.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     }
   }
-  $("emoji").onclick=()=>emojis(tray.hidden);
+  // A stacked profile returns when the picker closes. Keep the draft in
+  // view unless the reader has moved to a different control or scrolled away.
+  function closePicker(target,inserted=false){
+    const owned=inserted||target===$("emoji")||pickerFocus(),reveal=owned&&!emojiReader?.focused();
+    emojis(false);
+    if(inserted)resize();
+    if(!owned)return;
+    target.focus({preventScroll:!reveal});
+    const post=reveal&&elementPlacement($("post"));
+    if(post&&(post.rect.top<post.clip.top||post.rect.bottom>=post.clip.bottom)){
+      const {rect,clip}=post;
+      pane.scrollTop+=(rect.top+rect.bottom-clip.top-clip.bottom)/2;
+    }
+  }
+  $("emoji").onclick=()=>tray.hidden?emojis(true):closePicker($("emoji"));
   for(const emoji of ["👍","❤️","😂","🙌","🔥","🎉","🚀","💯","👀","✅","🙏","👏","🤔","🙂","💡","👋"]){
     const pick=node("button","",emoji);
     pick.type="button";
@@ -740,7 +756,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       nextDraft();
       const {selectionStart:a,selectionEnd:b}=input;
       mentions.replace(emoji,a,b);
-      emojis(false);resize();input.focus();
+      closePicker(input,true);
     };
     tray.append(pick);
   }
@@ -906,8 +922,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }
     if(e.key==="Escape"&&(!tray.hidden||target&&!$("detail").dataset.side&&!$("detail").classList.contains("maximized"))){
       e.preventDefault();
-      if(!tray.hidden)emojis(false);else reply(null);
-      input.focus();
+      if(!tray.hidden)closePicker(input);else reply(null);
     }
   });
   $("detail").addEventListener("click",e=>{
@@ -1174,6 +1189,10 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   }
   function capture(){
     const files=media.list(),raw=input.value;
+    if(files.some(f=>f.failed)){
+      $("remove-failed").focus();
+      return;
+    }
     if(messageSize(raw).over){resize();input.focus();return;}
     if(files.length&&!media.available()){
       hint("Preview access changed. Remove the attachments or wait for access to return.");

@@ -67,7 +67,11 @@ With channel details open, double the type size and use two-line names with the 
 
 At 320 × 205, open Emoji with a photo staged and focus a choice. Double the type size while the picker is open. Check the whole choice, draft and Send button. At 320 × 180, let a preview fail while that choice has focus. Check again after the warning settles. Repeat by tapping Emoji with part of the caption selected. Inserting an emoji should replace only the selection.
 
-With Profile open in a direct chat and text doubled, tab to the last emoji and shrink from 320 × 240 to 320 × 180. Check the choice and Send after the resize settles. Then at 320 × 220 with a photo staged, scroll up to read the conversation and shrink the height by 40 pixels. Try with focus on Emoji and again after moving back to the Profile button. The reader should stay put in both cases.
+With Profile open in a direct chat and text doubled, tab to the last emoji and shrink from 320 × 240 to 320 × 180. Check the choice and Send after the resize settles. Grow to 320 × 361, press Escape and check the draft, selection and Send. Open the picker again and check the first choice. Then at 320 × 220 with a photo staged, scroll up to read the conversation and shrink the height by 40 pixels. Try with focus on Emoji and again after moving back to the Profile button. The reader should stay put in both cases.
+
+At 320 × 205 with Profile open, type a caption and use + to choose a damaged image. Confirm the file failure is visible without scrolling. Neither Enter nor tapping Send should post the caption. Remove the failed file, choose a good photo and check its thumbnail, Remove and the original caption. Send once and verify one post with that photo. Repeat at 180 px high with doubled text, in both a channel and a direct message. Try a good photo together with a damaged one. Removing the failed file should leave the good one in place.
+
+Try an empty file, an unsupported type, a file larger than 24 MiB and a fifth attachment. Check that each reason is legible and that the previously accepted files and draft stay available.
 
 At 320 × 240, open Profile, attach a photo and select part of the caption backwards. Open Emoji and refuse the next channel read with 404 or 409. Profile’s × should be usable immediately. Let the next read succeed, then repeat with **Retry**. The photo, caption and selection should return for the same audience. The picker should stay closed. Repeat with a partial mention and its suggestions open. Check that neither recovery sent anything.
 

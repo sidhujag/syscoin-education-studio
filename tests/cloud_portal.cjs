@@ -34876,10 +34876,19 @@ test("Team Work · slow and denied reads, retry, stale recovery and capability r
   await board.locator(".team-card").first().press("Enter");await p.waitForSelector("#team-task[open]");
   delete user.team_board;
   await p.clock.fastForward(5200);await p.waitForSelector("#team-task",{state:"hidden"});
-  assert.ok(await p.isHidden("#team-work"));assert.ok(await p.isVisible("#team-map"));
+  assert.ok(await p.isHidden("#team-work"));
   assert.equal((await board.textContent()).trim(),"");
+  await p.waitForSelector("#team-map");
   const calls=reads.filter(op=>op==="team-board").length;
-  await p.clock.fastForward(5200);await p.waitForFunction(()=>document.querySelector("#team-hierarchy").ariaPressed==="true");
+  // Hierarchy is already selected. Wait for this denied poll to render
+  // before advancing to the next poll, which is scheduled on completion.
+  const stamp=await p.textContent("#sync");
+  await p.clock.fastForward(5200);
+  await p.waitForFunction(previous=>{
+    const current=document.getElementById("sync").textContent;
+    return current.startsWith("Updated")&&current!==previous;
+  },stamp);
+  assert.equal(await p.getAttribute("#team-hierarchy","aria-pressed"),"true");
   assert.equal(reads.filter(op=>op==="team-board").length,calls);
   user.team_board=true;await p.clock.fastForward(5200);await question.waitFor();
   assert.ok(posts.every(post=>post.op==="apps"));
@@ -37455,7 +37464,7 @@ async function emojiProfile(t,width,height,dm,photo){
     const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
     nodes.forEach((el,i)=>el.style.fontSize=2*sizes[i]+"px");
   });
-  return {p,posts,enlarge};
+  return {p,posts,handlers,enlarge};
 }
 
 for(const [width,height,dm,photo,tabs] of [
@@ -37491,6 +37500,33 @@ test("Chats profile · opening emoji keeps the first row and Send visible at "+w
     await first.tap();assert.equal(await p.inputValue("#draft"),"Keep this draft 👍");
   }
   assert.equal(await p.isVisible("#attachments img[src]"),photo);
+  assert.ok(await p.isVisible("#side-close"));assert.deepEqual(posts,[]);
+});
+
+for(const height of [180,361])test("Chats profile · returning from Emoji after a keyboard resize with a photo at "+height,async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,240,false,true);await enlarge();
+  const draft=p.locator("#draft"),launch=p.locator("#emoji"),choices=p.locator("#emoji-tray button"),post=p.locator("#post");
+  const shown=async el=>{
+    const {rect,full}=(await import("/ui.js")).elementPlacement(el);
+    return full&&el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
+  };
+  const check=async control=>{
+    assert.ok(await control.evaluate(el=>el===document.activeElement));
+    for(const part of [control,draft,post,p.locator("#close")])assert.ok(await part.evaluate(shown));
+    assert.ok(await post.evaluate(el=>{
+      const {x,y,width,height}=el.getBoundingClientRect();
+      return width>=44&&height>=44&&Array.from({length:44},(_,i)=>y+i+.5)
+        .every(at=>el.contains(document.elementFromPoint(x+width/2,at)));
+    }));
+  };
+  await draft.focus();await draft.evaluate(el=>el.setSelectionRange(2,6,"backward"));await launch.press("Enter");
+  for(let i=0;i<5;i++)await p.keyboard.press("Tab");
+  await p.setViewportSize({width:320,height});
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await check(choices.nth(4));await p.keyboard.press("Escape");await check(draft);
+  assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[2,6,"backward"]);
+  await launch.tap();assert.ok(await choices.first().evaluate(shown));await choices.first().tap();await check(draft);
+  assert.equal(await draft.inputValue(),"Ke👍his draft ");assert.ok(await p.isVisible("#attachments img[src]"));
   assert.ok(await p.isVisible("#side-close"));assert.deepEqual(posts,[]);
 });
 
@@ -37535,6 +37571,9 @@ test("Chats profile · resizing an open emoji tray respects "+(leave?"Profile":"
     assert.ok(await p.locator(selector).evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full),selector);
   assert.ok(await p.isVisible(focus+":focus"));
   assert.deepEqual(await draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),["Keep this draft ",2,6,"backward"]);
+  await p.keyboard.press("Escape");
+  if(scroll)assert.equal(await chat.evaluate(el=>el.scrollTop),0);
+  assert.ok(await p.isVisible((leave?focus:"#draft")+":focus"));
   assert.deepEqual(posts,[]);
 });
 
@@ -37576,9 +37615,8 @@ for(const zoom of [true,false])test("Chats profile · tapping Emoji before "+(zo
   assert.ok(await p.isVisible("#attachments img[src]"));assert.deepEqual(posts,[]);
 });
 
-test("Chats profile · a late preview error keeps the active emoji and Send in view",async t=>{
-  const {p,posts,enlarge}=await emojiProfile(t,320,180,false,false);
-  // Let the real decoder see the invalid file only after the second row has focus.
+async function holdBadPhoto(p){
+  // Let the real decoder see the invalid file only after focus moves.
   await p.evaluate(()=>{
     const proto=HTMLImageElement.prototype,src=Object.getOwnPropertyDescriptor(proto,"src");
     Object.defineProperty(proto,"src",{...src,set(url){
@@ -37588,7 +37626,26 @@ test("Chats profile · a late preview error keeps the active emoji and Send in v
     }});
   });
   await p.setInputFiles("#files",{name:"late.png",mimeType:"image/png",buffer:Buffer.from("invalid")});
-  await p.waitForSelector("#attachments img:not([src])",{state:"attached"});await enlarge();
+  await p.waitForSelector("#attachments img:not([src])",{state:"attached"});
+}
+
+test("Chats profile · a late preview error preserves focus on the other photo",async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,180,true,true);
+  await enlarge();await holdBadPhoto(p);
+  const good=p.locator(".thumb .remove").first();
+  await good.focus();await p.evaluate(()=>window.releasePreview());
+  await p.waitForSelector("#failed-file");
+  assert.ok(await good.evaluate(el=>el===document.activeElement));
+  assert.ok(await p.isVisible("#attachments img[src]"));
+  await p.keyboard.press("Enter");await p.waitForSelector("#remove-failed:focus");
+  assert.ok(await p.isHidden("#attachments"));assert.deepEqual(posts,[]);
+  await p.keyboard.press("Enter");await p.waitForSelector("#attach:focus");
+  assert.equal(await p.inputValue("#draft"),"Keep this draft ");assert.deepEqual(posts,[]);
+});
+
+test("Chats profile · a late preview error keeps the active emoji and Send in view",async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,180,false,false);
+  await holdBadPhoto(p);await enlarge();
   await p.locator("#emoji").press("Enter");
   for(let i=0;i<5;i++)await p.keyboard.press("Tab");
   const pick=p.locator("#emoji-tray button").nth(4);
@@ -37601,6 +37658,101 @@ test("Chats profile · a late preview error keeps the active emoji and Send in v
     assert.ok(await control.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
   await p.keyboard.press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft 🔥");
   assert.ok(await p.isVisible("#side-close"));assert.deepEqual(posts,[]);
+});
+
+for(const [height,dm] of [[180,true],[180,false],[205,false],[240,false]])
+test("Chats profile · replacing a failed photo keeps the picture and caption in view at "+height+(dm?" in a DM":""),async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,height,dm,dm);
+  if(dm)await p.locator("#attachments .remove").tap();
+  const draft=p.locator("#draft");
+  await draft.fill("See the new diagram");await enlarge();
+  const choose=async buffer=>{
+    const file=p.waitForEvent("filechooser");
+    await p.locator("#attach").tap();
+    await (await file).setFiles({name:"diagram.png",mimeType:"image/png",buffer});
+  };
+  await choose(Buffer.from("bad photo"));
+  const remove=p.getByRole("button",{name:"Remove failed file diagram.png"});
+  await remove.tap();
+  const bytes=await p.evaluate(()=>document.createElement("canvas").toDataURL().split(",")[1]);
+  await choose(Buffer.from(bytes,"base64"));await p.waitForSelector("#attachments img[src]");
+  for(const selector of [".thumb .remove","#draft","#post","#side-close"]){
+    assert.ok(await p.locator(selector).evaluate(async el=>{
+      const {full,rect}= (await import("/ui.js")).elementPlacement(el);
+      return full&&el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
+    }),selector);
+  }
+  assert.equal(await draft.inputValue(),"See the new diagram");assert.deepEqual(posts,[]);
+  await p.locator(".thumb .remove").tap();
+  assert.ok(await p.isHidden("#attachments"));assert.equal(await draft.inputValue(),"See the new diagram");
+  assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,photo,dm] of [[320,180,false],[320,180,true,true],[320,205,true],[568,240,true]])
+test("Chats profile · a failed file needs explicit removal at "+width+"×"+height+(dm?" in a DM":""),async t=>{
+  const {p,posts,handlers,enlarge}=await emojiProfile(t,width,height,dm,photo);
+  const op=dm?"message":"group-message";
+  handlers.upload=()=>({ok:true});handlers[op]=()=>({event_id:45});
+  await enlarge();
+  await p.setInputFiles("#files",{name:"unreadable.png",mimeType:"image/png",buffer:Buffer.from("bad")});
+  const remove=p.getByRole("button",{name:"Remove failed file unreadable.png"});
+  await remove.waitFor();
+  const visible=async()=>{
+    for(const id of ["file-warning","remove-failed","draft","post"])
+      assert.ok(await p.locator("#"+id).evaluate(async el=>{
+        const r=el.getBoundingClientRect();
+        return (await import("/ui.js")).elementPlacement(el)?.full&&
+          el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      }),id);
+  };
+  await visible();await p.locator("#emoji").press("Enter");
+  for(let i=0;i<5;i++)await p.keyboard.press("Tab");
+  await visible();await p.keyboard.press("Enter");await visible();
+  const body="Keep this draft 🔥";
+  assert.equal(await p.getAttribute("#post","aria-disabled"),"true");
+  const r=await p.locator("#post").boundingBox();
+  await p.touchscreen.tap(r.x+r.width/2,r.y+r.height/2);assert.deepEqual(posts,[]);
+  await p.press("#draft","Enter");assert.ok(await remove.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),body);
+  await p.keyboard.press("Enter");await remove.waitFor({state:"hidden"});
+  assert.equal(await p.isVisible("#attachments img[src]"),photo);
+  assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),body);
+  await p.tap("#post");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(posts.map(r=>r.op),photo?["upload",op]:[op]);
+  const sent=posts.at(-1).body;
+  assert.deepEqual([sent.body,sent.media],[body,photo?[posts[0].body.id]:undefined]);
+  if(dm)assert.equal(sent.member_id,"coordinator");
+  else assert.deepEqual([sent.group_id,sent.revision],[7,2]);
+});
+
+test("Chats profile · rejected files explain the limit without blocking the existing draft",async t=>{
+  const {p,posts,handlers,enlarge}=await emojiProfile(t,320,180,false,false);
+  handlers.upload=()=>({ok:true});handlers["group-message"]=()=>({event_id:45});
+  await enlarge();await p.focus("#draft");
+  async function visible(reason){
+    assert.match(await p.textContent("#receipt"),reason);
+    for(const id of ["#receipt .file-rejection","#post","#draft"])
+      assert.ok(await p.locator(id).evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full),id);
+    assert.equal(await p.getAttribute("#post","aria-disabled"),null);
+    assert.ok(await p.isVisible("#draft:focus"));assert.deepEqual(posts,[]);
+  }
+  await p.setInputFiles("#files",{name:"empty.png",mimeType:"image/png",buffer:Buffer.alloc(0)});
+  await visible(/empty/i);
+  await p.setInputFiles("#files",silence());await visible(/photo.*video/i);
+  await p.evaluate(()=>{
+    const dt=new DataTransfer();
+    dt.items.add(new File([new Uint8Array(25*1024*1024)],"too-large.png",{type:"image/png"}));
+    const input=document.querySelector("#files");
+    input.files=dt.files;input.dispatchEvent(new Event("change",{bubbles:true}));
+  });
+  await visible(/24 MiB/);
+  for(let i=0;i<4;i++)await pasteMedia(p);
+  await p.waitForFunction(()=>document.querySelectorAll(".thumb img[src]").length===4);
+  await pasteMedia(p);await visible(/four/i);
+  await p.press("#draft","Enter");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(posts.map(r=>r.op),["upload","upload","upload","upload","group-message"]);
+  assert.equal(posts[4].body.body,"Keep this draft ");
+  assert.deepEqual(posts[4].body.media,posts.slice(0,4).map(r=>r.body.id));
 });
 
 for(const palette of ["","light","dark"])test("Chats profile · a short channel keeps emoji choices in reach"+(palette?" with enlarged emoji in "+palette:""),async t=>{

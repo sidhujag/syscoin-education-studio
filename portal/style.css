@@ -608,7 +608,20 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 :is(#draft,#discussion-draft){background:none;resize:none;padding:9px 3px;min-height:calc(1lh + 18px);border:0;border-radius:0;line-height:max(22px,1.15em);
  flex:1;field-sizing:content;outline:0;max-height:min(138px,21dvh);overflow-y:auto;scrollbar-width:thin}
 :is(#draft,#discussion-draft)::placeholder{color:#95a99f;opacity:1}
-#detail #attach{font-size:26px;align-content:center}
+#failed-file:not([hidden])+#attach{display:none}
+#failed-file{display:flex;align-items:center;align-self:center;color:#ffccac;background:#462c20;border-radius:10px;
+ padding-left:7px;font-size:12px;line-height:1;flex:none}
+@container conversation (max-width:370px){
+ #file-warning{max-width:max(56px,2.55em);overflow-wrap:normal}
+}
+#remove-failed:focus{outline:2px solid currentColor}
+#detail #send #post[aria-disabled=true]{color:#b1c1bb;background-color:#36463f;cursor:not-allowed}
+@container chat (max-height:540px){
+ #failed-file{margin-block:-4px}
+ #receipt:has(.file-rejection){line-height:1.1}
+ #detail #receipt .preview-error{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+}
+#remove-failed{flex:none;width:44px;height:44px;padding:0;border:0;background:transparent;font-size:18px;line-height:1;outline-offset:-2px}
 #detail .send-arrow{width:40px;height:40px;flex:none;border:0;border-radius:13px;padding:0;display:flex;align-items:center;justify-content:center}
 #post{font-size:0}
 .send-arrow::before{content:"";height:17px;width:17px;background:currentColor;clip-path:polygon(50% 1%,95% 46%,85% 56%,57% 28%,57% 97%,43% 97%,43% 28%,15% 56%,5% 46%)}
@@ -1310,9 +1323,11 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 #detail .chat-head{container:heading / inline-size;padding:8px 16px;min-height:64px;gap:3px}
 #detail .chat-head .icon{border-radius:9px}
+/* Keep the return label’s text size independent of the icon, even while hidden. */
+#detail .chat-head #close{font-size:13px}
 @container heading (min-width:760px){
  #detail .chat-head #close{display:inline-flex;align-items:center;gap:7px;width:auto;padding:0 8px;
-  font-size:13px;font-weight:500;white-space:nowrap}
+  font-weight:500;white-space:nowrap}
  #close span{display:block}
 }
 #detail .chat-head #manage-group{display:grid;place-items:center;width:40px;height:40px;padding:0;flex:none;background:transparent;color:var(--muted);border:0}
@@ -1384,7 +1399,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[open] #rail-toggle:not([hidden])~#expand-chat{grid-column:5}
  #detail[open] .chat-head #rail-toggle:not([hidden])~#close{
   display:flex;align-items:center;justify-content:center;width:auto;height:auto;max-width:100%;min-height:44px;
-  font-size:13px;line-height:1.15;padding:2px;color:var(--mint);overflow-wrap:anywhere}
+  line-height:1.15;padding:2px;color:var(--mint);overflow-wrap:anywhere}
  #detail[open] #rail-toggle:not([hidden])~#close span{display:block}
  #detail[open] #rail-toggle:not([hidden])~#close svg{display:none}
  #chat-member-key{grid-column:1/-1;justify-self:stretch}
@@ -1392,7 +1407,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 /* A conversation opened from a task returns to its reader. */
 #detail[open][data-team-task] .chat-head:has(#rail-toggle) #close{display:flex;align-items:center;
  justify-content:center;width:auto;height:auto;min-height:44px;max-width:100%;padding:2px;
- white-space:normal;font-size:13px;line-height:1.15;color:var(--mint);font-weight:550}
+ white-space:normal;line-height:1.15;color:var(--mint);font-weight:550}
 #detail[data-team-task] #close span{display:block}
 #detail[data-team-task] #close svg{display:none}
 @container chat (max-width:450px){
@@ -1483,9 +1498,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 @media(forced-colors:active){
  /* Preserve the clipped arrow's fill using the user's button text color. */
  .send-arrow::before{forced-color-adjust:none;color:ButtonText}
- .send-arrow:disabled::before{color:GrayText}
+ .send-arrow:is(:disabled,[aria-disabled=true])::before{color:GrayText}
 }
-#detail #send:has(#attachments[hidden]) #draft:placeholder-shown~#post,
+#detail #send:has(#attachments[hidden]) #draft:placeholder-shown~#post:not([aria-disabled=true]),
 #detail #discussion-draft:placeholder-shown~.send-arrow{background-color:#467965}
 #detail #attach{color:var(--muted)}
 @container conversation (max-width:470px){
@@ -1594,7 +1609,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 }
 @container chat (max-height:320px) and (max-width:500px){
  /* On a very short phone keep Close beside the profile content. */
- #detail:not(.view-only)[data-side=profile] #chat-side{flex-direction:row-reverse;flex:0 1 clamp(56px,24cqh,78px)}
+ #detail:not(.view-only)[data-side=profile] #chat-side{flex-direction:row-reverse;flex:0 1 clamp(56px,24cqh,78px);max-height:50%}
  #detail[data-side=profile] #chat-side:has(#profile-work:not([hidden])){flex-basis:clamp(56px,max(24cqh,2.5em),78px)}
  #detail #chat-side #profile-work{padding-block:2px;outline-offset:-2px}
  #detail[data-side=profile] #person-more{flex:1;min-width:0}
@@ -1624,6 +1639,35 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail:not(.view-only)[data-side=profile] #chat-side:has(#group-status:not([hidden])){max-height:65%}
  #detail[data-side=profile] #chat{gap:2px}
  #detail[data-side=profile] #messages{padding-block:0}
+}
+/* With a raised keyboard, keep the photo, its Remove control and the
+   caption together. A channel recovery notice still owns its full space. */
+@container chat (max-width:500px) and (max-height:280px){
+ #detail[data-side=profile]:has(#attachments:not([hidden])):not(:has(#group-status:not([hidden]))) #chat-side{
+  max-height:max(45px,calc(100% - 104px))}
+}
+@container chat (max-width:500px) and (height < 240px){
+ #detail[data-side=profile]:has(#attachments:not([hidden]),#failed-file:not([hidden]),.file-rejection){
+  & .chat-head #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px}
+  &.channel-chat:not([data-team-task]):has(#rail-toggle:not([hidden])){
+   & .chat-head{display:flex;padding-inline:0}
+   & .chat-head .identity{margin:0}
+   & #person{grid-column:1/-1}
+   & #profile-toggle svg,& #person::before{display:none}
+  }
+ }
+}
+/* Two 45px headers and the regular composer need about 200px together. */
+@container chat (max-width:500px) and (height < 200px){
+ #detail[data-side=profile]:has(#attachments:not([hidden])):not(:has(#group-status:not([hidden]))){
+  & #chat-side{flex-basis:45px}
+  & #chat{padding-bottom:env(safe-area-inset-bottom)}
+  & #send{padding-block:0}
+  & #attachments{max-height:44px;padding-block:4px}
+  & :is(#post,#attach,#emoji){height:44px;margin-block:0}
+  /* Two lines at twice the usual type size fit beside a 44px control. */
+  & #failed-file{margin-block:0;line-height:calc(11 / 12)}
+ }
 }
 @container chat (max-height:540px) and (min-width:501px){
  #detail[data-side=profile] #chat-body{flex-direction:row}

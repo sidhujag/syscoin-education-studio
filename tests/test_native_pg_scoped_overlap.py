@@ -79,6 +79,48 @@ class ScopedOverlap(TestCase):
         with org_store.database(self.fleet.workspace) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrival_mail WHERE event=%s",(sent["event"],)).fetchone()[0],1)
 
+    def test_fresh_post_uses_one_exact_contact_proof_and_retry_keeps_existing_checks(self):
+        from tests.native_signed_checks import measured
+        a,b,c,d=self.fleet.actors
+        original_pair=org_arrival_mail._pair_scope
+        original_contacts=org_arrival_mail._contacts
+        seen=[]
+        def pair(db,now,actor,recipient):
+            result=original_pair(db,now,actor,recipient)
+            # Independent canonical membership oracle in this exact same
+            # authority transaction. No approximation from display role.
+            queries=[]
+            with measured(db,sql=queries):
+                directory=original_contacts(db,org_store.member(db,actor),ids=[recipient])
+            self.assertIn(recipient,directory)
+            seen.append((actor,recipient,len(queries)))
+            return result
+        operation=a.next()
+        with patch.object(org_arrival_mail,"_pair_scope",side_effect=pair) as proof,patch.object(
+                org_arrival_mail,"_contacts",wraps=original_contacts) as contacts:
+            sent=a.client.post(b.member,"Fresh exact contact proof.",operation=operation)["result"]
+            self.assertEqual(proof.call_count,1)
+            contacts.assert_not_called()
+            retry=a.client.post(b.member,"Fresh exact contact proof.",operation=operation)["result"]
+            self.assertEqual(sent,retry)
+            self.assertEqual(proof.call_count,1)
+            self.assertEqual(contacts.call_count,1)
+        self.assertEqual(len(seen),1)
+        self.assertEqual(seen[0][:2],(a.member,b.member))
+        self.assertGreater(seen[0][2],0)
+        # A different actor can reject new mail without invalidating the
+        # receipt of a previously accepted identical operation.
+        contact=next(row for row in b.client.chat.contacts()["items"] if row["id"]==a.member)
+        b.client.chat.preference(contact,"blocked",operation=b.next())
+        with self.assertRaises(ValueError):
+            a.client.post(b.member,"Blocked after admission.",operation=a.next())
+        self.assertEqual(a.client.post(b.member,"Fresh exact contact proof.",operation=operation)["result"],sent)
+        # Self-contact never becomes an eligible fresh target.
+        with self.assertRaises(ValueError):
+            a.client.post(a.member,"Not a colleague.",operation=a.next())
+        with self.fleet.workspace.org_database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrival_mail WHERE event=%s",(sent["event"],)).fetchone()[0],1)
+
     def test_late_signed_post_response_failure_rolls_back_pair_receipt_and_serial(self):
         from studio import org_arrivals
         a,b,_,_=self.fleet.actors

@@ -591,7 +591,8 @@ class Fleet:
             # committed writes; the SDK may coalesce the hints afterwards.
             targets={cloud_updates._target(self.workspace.record_namespace,receiver.member,area)
                      for area in ("all","chat","work")}
-            hints=sum(n.payload in targets for n in listener.notifies(timeout=1))
+            hints=sum(token in targets for n in listener.notifies(timeout=1)
+                      for token in cloud_updates.hint_tokens(n.payload))
             assert hints>=2,("Missing recipient commit hints",hints)
         return dict(high_committed_while_low_pending=early,recipient_hints=hints,
                     lower=ids["low"],higher=ids["high"])

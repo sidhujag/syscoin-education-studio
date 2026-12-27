@@ -28,6 +28,7 @@ def _inbox_fence(db, actor, action, data):
     """Hold the same admitted event snapshot as replay, with pair ordering for ACK."""
     if not db.scoped or not concurrent(action, data):
         return
+    audience=[actor]
     if action == "deliver":
         event = store.integer(data["event"], 1, 2**63-1, "a message")
         origin = db.execute("""SELECT member_id,peer_id,kind FROM org_events WHERE id=%s""",
@@ -37,8 +38,14 @@ def _inbox_fence(db, actor, action, data):
         # below still rechecks the exact current source/audience. Group and
         # owner actions retain their existing event/authority boundaries.
         if origin and origin["kind"] == "handoff" and origin["peer_id"] == actor:
-            db.lock_scope("pair", *sorted((actor, origin["member_id"])))
-    db.lock_scope("events", shared=True)
+            audience.append(origin["member_id"])
+            db.lock_scope("pair", *sorted(audience))
+        # A cold/missing receipt index is repaired later in this transaction.
+        # Serialize that exceptional DDL before taking any shared event gate.
+        if not db.execute("SELECT to_regclass('org_arrival_mail_event')").fetchone()[0]:
+            db.lock_scope("events")
+            return
+    db.lock_event_audience(*audience, shared=action!="deliver")
 
 
 def _installed(db, name):
@@ -741,7 +748,7 @@ def preference(db, applicant, target, mode):
     return dict(member=target["member"],preference=mode)
 
 
-def _handoff(db, now, actor, recipient, subject, body, reply=None, *, return_admission=False):
+def _handoff(db, now, actor, recipient, subject, body, reply=None, *, return_admission=False, scoped_pair=False, pair_admission=None):
     if db.execute("""SELECT count(*) FROM org_events WHERE member_id=%s AND peer_id=%s AND unread=1""",
                   (actor, recipient)).fetchone()[0] >= 2:
         raise store.Conflict("Two messages are already waiting with this person.")
@@ -757,8 +764,11 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None, *, return_adm
     from . import org_founder
     mode="normal"
     admission=None
-    if org_founder.independent(db):
-        scope,sender,target=_pair_scope(db,now,actor,recipient)
+    if pair_admission is not None or org_founder.independent(db):
+        # A successful transaction-local pair proof has already established
+        # the same independent contact membership. Only the fresh direct
+        # signed path supplies it; other callers retain the original check.
+        scope,sender,target=pair_admission or _pair_scope(db,now,actor,recipient)
         mode=_mode(db,target["identity"],sender["identity"])
         if mode=="blocked":
             raise store.Conflict("This contact is unavailable for direct messages.")
@@ -771,7 +781,13 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None, *, return_adm
         db.lock_scope("events")
         db.execute("""CREATE INDEX IF NOT EXISTS org_handoff_recent
             ON org_events(member_id,peer_id,reply_to,created_at) WHERE kind='handoff'""")
-    sent=store.event(db, now, actor, "handoff", subject, body, peer=recipient, notify=mode=="normal", reply_to=reply)
+    # Optional index repair and any cross-source action keep the broad fence.
+    # Test both seeks before taking a shared publication gate; never upgrade it.
+    pair_publication=(scoped_pair and indexed and admission is not None
+                      and not sender["sponsor"] and not target["sponsor"]
+                      and bool(db.execute("SELECT to_regclass('org_arrival_mail_event')").fetchone()[0]))
+    sent=store.event(db, now, actor, "handoff", subject, body, peer=recipient, notify=mode=="normal",
+                     reply_to=reply, scoped_pair=pair_publication)
     if mode=="muted":
         # Delivery stays unread and manually replyable. The normal write
         # does not wake the recipient or schedule central inference.
@@ -857,7 +873,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
     busy = db.execute("""SELECT 1 FROM org_turns WHERE member_id=%s AND deadline>%s
         AND status IN ('preparing','working')""", (actor, now)).fetchone()
     if action == "events":
-        db.lock_scope("events", shared=True)
+        db.lock_event_audience(actor, shared=True)
         from . import org_agent_history
         if busy or applicant["sponsor"]:
             raise store.Conflict("Check this independent placement and shared work.")
@@ -966,13 +982,24 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 (private := _private_text(db, now, actor, view["messages"]))):
             view["private_text"] = private
         return view
-    event = admission = None
+    event = admission = pair_admission = prior = None
     if action == "post" and set(data)-{"supersedes"} == {"to", "subject", "body", "needs_reply", "operation"}:
         key = "post:" + identifier(data["operation"])
         recipient = identifier(data["to"])
         db.lock_scope("pair", *sorted((actor,recipient)))
         subject = _text(data["subject"], 125, optional=True) or "Team message"
-        if recipient not in _contacts(db, who, ids=[recipient]) or type(data["needs_reply"]) is not bool:
+        prior = db.execute("SELECT checksum,event FROM org_arrival_mail WHERE applicant=%s AND operation=%s",
+                           (applicant["id"],key)).fetchone()
+        from . import org_founder
+        if prior is None and db.scoped and db.in_transaction and not applicant["sponsor"] and org_founder.independent(db):
+            try:
+                pair_admission=_pair_scope(db,now,actor,recipient)
+            except (store.Conflict,ValueError):
+                # Preserve the original contact/error and historical receipt
+                # behavior when an exact current pair cannot be established.
+                pass
+        if (pair_admission is None and recipient not in _contacts(db, who, ids=[recipient])
+                or type(data["needs_reply"]) is not bool):
             raise ValueError("Choose a current contact and whether to request a reply.")
     elif action == "deliver" and set(data)-{"supersedes","delivery","attachment","reply_card"} in (_REPLY, _REPLY | _LOOKUP, _REPLY | _RECALL,
                                                _REPLY | _LOOKUP | _RECALL, _REPLY | {"app_evidence"},
@@ -992,8 +1019,9 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         raise ValueError("Use a plain conversation message to amend an earlier message.")
     body = _text(data["body"], 1200, optional=bool(event))
     checksum = digest(data)
-    prior = db.execute("SELECT checksum,event FROM org_arrival_mail WHERE applicant=%s AND operation=%s",
-                       (applicant["id"], key)).fetchone()
+    if event:
+        prior = db.execute("SELECT checksum,event FROM org_arrival_mail WHERE applicant=%s AND operation=%s",
+                           (applicant["id"], key)).fetchone()
     if prior:
         sent = prior["event"]
         group = db.execute("SELECT 1 FROM org_events WHERE id=%s AND kind='group'", (sent,)).fetchone()
@@ -1059,7 +1087,8 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 org_arrival_media.mark(db, sent)
                 org_personal.isolate(db, sent, {})
         else:
-            sent,admission = _handoff(db,now,actor,recipient,subject,body,return_admission=True)
+            sent,admission = _handoff(db,now,actor,recipient,subject,body,return_admission=True,
+                                      scoped_pair="supersedes" not in data,pair_admission=pair_admission)
             if data["needs_reply"]:
                 org_replies._save(db, sent, recipient, None, None)
         if "supersedes" in data:

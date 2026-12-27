@@ -45,7 +45,7 @@ def history(db, now, actor, lookup, *, exclude=0, intent=None, vector=None, chec
         if general:
             db.lock_scope("board-publication", shared=True)
             library = references()
-        db.lock_scope("events", shared=True)
+        db.lock_event_audience(actor, shared=True)
     # A standalone signed participant search can retrieve the same deliberate
     # communications as event replay. Scoped answer context retains its
     # narrower evidence filters; a read receipt never widens its audience.

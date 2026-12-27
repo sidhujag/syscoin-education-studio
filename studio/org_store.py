@@ -262,7 +262,7 @@ def ancestors(db, row):
 
 
 def event(db, now, actor, kind, title, body="", *, peer=None, notify=False, attention=False,
-          sources=(), work_id=None, reply_to=None):
+          sources=(), work_id=None, reply_to=None, scoped_pair=False):
     if notify and not peer:
         raise ValueError("A message needs a recipient.")
     if notify and (actor!="owner" or kind not in ("message","decision")):
@@ -272,7 +272,11 @@ def event(db, now, actor, kind, title, body="", *, peer=None, notify=False, atte
                         ORDER BY id DESC LIMIT 1) FROM org_reading WHERE member_id=%s""",(peer,peer)).fetchone()
         if prior and (kind in ("coach","recognize","hire","succession","review") or prior[0]=="passed"):
             notify = False
-    db.lock_scope("events")
+    if (scoped_pair and kind=="handoff" and actor!="owner" and peer and peer!=actor
+            and not reply_to and not work_id and not sources):
+        db.lock_event_audience(actor,peer)
+    else:
+        db.lock_scope("events")
     key = db.execute("""INSERT INTO org_events(member_id,peer_id,kind,title,body,
         created_at,unread,attention,sources,work_id,reply_to) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
         (actor, peer, kind, title, body, now, int(notify), int(attention),

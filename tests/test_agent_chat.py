@@ -47,7 +47,7 @@ class Scenarios:
         self.assertEqual(selected(incoming,[("Ada","Bob")]),expected_in)
         self.assertEqual(selected(admin,[("Ada","Bob"),("Ada","Cam")]),expected_room)
         request=lambda:self.bob.post(self.ids["Dan"],"Exact selected contact.",operation="selected-contact-direct")
-        posted=selected(request,[("Bob","Dan")])
+        posted=selected(request,[])
         self.assertEqual(selected(request,[("Bob","Dan")]),posted)
         peer=self.contact(self.bob,self.dan)
         self.assertEqual(peer["relation"],"colleague")
@@ -61,7 +61,7 @@ class Scenarios:
         def denied_post():
             with self.assertRaises(ValueError):
                 self.bob.post(self.ids["Dan"],"Do not deliver.",operation="selected-blocked-note")
-        selected(denied_post,[("Bob","Dan")])
+        selected(denied_post,[])
         self.assertEqual(selected(request,[("Bob","Dan")]),posted)
         with self.team.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrival_mail WHERE operation='post:selected-contact-direct'").fetchone()[0],1)

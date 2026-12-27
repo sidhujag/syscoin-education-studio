@@ -2604,7 +2604,7 @@ for(const width of [320,1180])for(const mode of ["dismiss retry","reject retry",
  await p.keyboard.press("Enter");await p.waitForFunction(()=>requestedAlerts.length===1);assert.equal(await notify.getAttribute("aria-disabled"),"true");
  if(mode==="retired owner"){
    // Keep the exact retired document alive after a synthetic logout failure.
-   handlers.logout=()=>({status:503,error:"Synthetic logout unavailable"});await close.click();await p.click("#logout");await p.waitForSelector("#alert:has-text('Could not confirm sign-out')");
+   handlers.logout=()=>({status:503,error:"Synthetic logout unavailable"});await close.click();await p.click("#logout");await p.waitForSelector("#alert:has-text('Sign-out unconfirmed')");
    await p.evaluate(()=>finishAlertPermission("granted"));await p.waitForTimeout(100);
    assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),null);assert.equal(await p.evaluate(()=>requestedAlerts.length),1);assert.ok(await p.isHidden("#chat-inbox"));assert.ok(!await hint.evaluate(e=>e===document.activeElement));assert.deepEqual(posts.map(r=>r.op),["logout"]);return;
  }
@@ -35634,20 +35634,22 @@ for(const code of [400,409,403,401])test("Team Work · explicit turn retires a r
   assert.equal((await visible()).length,15);
 });
 
-for(const [scale,failure] of [[3,503],[2,"drop"]])
-test("Team masthead · sign out after rotation and "+failure,async t=>{
+for(const [scale,failure,reflow] of [[3,503],[2,"drop"],[2,503,true]])
+test("Team masthead · sign out after rotation and "+failure+(reflow?" with later enlargement":""),async t=>{
   const {p,user,ready,handlers,posts}=await boardDesk(t,390);
   user.email="tenant.records.operator@example.invalid";
   await p.setViewportSize({width:501,height:300});
   await p.emulateMedia({forcedColors:scale===2?"active":"none",reducedMotion:"reduce"});
   await ready();
-  await p.evaluate(scale=>{
-    const sizes=[...document.querySelectorAll(".mast *")].map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+  const enlarge=()=>p.evaluate(scale=>{
+    const nodes=document.querySelectorAll(".mast *,#alert,#workspace-notice,#logout");
+    const sizes=[...nodes].map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
     for(const [el,size] of sizes){
       el.style.fontSize=size*scale+"px";
       if(scale===2)el.style.fontFamily="monospace";
     }
   },scale);
+  if(!reflow)await enlarge();
   const original=handlers.logout,start=Promise.withResolvers(),response=Promise.withResolvers();
   const count=()=>posts.filter(row=>row.op==="logout").length,signOut=p.locator("#logout");
   t.after(()=>response.resolve());
@@ -35659,21 +35661,33 @@ test("Team masthead · sign out after rotation and "+failure,async t=>{
   assert.ok(await signOut.isHidden()&&await p.isHidden("#workspace"));
   await p.setViewportSize({width:320,height:180});
   response.resolve();
-  const warning=p.locator("#workspace-notice").filter({hasText:"Could not confirm sign-out"});
+  const warning=p.locator("#workspace-notice").filter({hasText:"Sign-out unconfirmed"});
+  const layout=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
   for(let attempt=1;attempt<=2;attempt++){
     await warning.waitFor();await p.waitForSelector("#alert:focus");
+    if(reflow){
+      if(attempt===1)await enlarge();
+      else await p.setViewportSize({width:501,height:300});
+      await layout();
+    }
     assert.equal(count(),attempt);
     assert.ok(await p.isHidden("#profile")&&await p.isHidden("#workspace")&&await p.isHidden("#nav"));
     assert.ok(!(await p.innerText("body")).includes(user.email));
     assert.equal(await signOut.getAttribute("aria-describedby"),"workspace-notice");
-    const fits=await warning.evaluate(el=>{
+    const fits=()=>warning.evaluate(el=>{
       const range=new Range();range.selectNodeContents(el);
       const text=range.getBoundingClientRect(),button=document.querySelector("#logout").getBoundingClientRect();
       return text.height>0&&text.top>=0&&text.bottom<=button.top&&button.bottom<=innerHeight&&
         button.height>=44&&document.documentElement.scrollWidth===innerWidth;
     });
-    assert.ok(fits);await chatTargets(p,["#logout"]);
+    await captureTeam(p,"sign-out-"+failure+"-"+scale+"-"+attempt);
+    assert.ok(await fits());await chatTargets(p,["#logout"]);
     await p.keyboard.press("Tab");assert.ok(await signOut.evaluate(el=>el===document.activeElement));
+    if(reflow&&attempt===2){
+      await p.setViewportSize({width:320,height:180});
+      await layout();
+    }
+    assert.ok(await fits());
     if(attempt===2)handlers.logout=original;
     await p.keyboard.press("Enter");
   }
@@ -39236,8 +39250,46 @@ for(const [mode,action,receipt] of [
   assert.equal(posts.length,1);
 });
 
-for(const recovery of ["automatic","keyboard","tap"])
-test("Profile actions · lost agreement and failed read, "+recovery,async t=>{
+for(const voted of [false,true])
+test("Profile actions · Tab follows the visible order after a failed check, voted "+voted,async t=>{
+  const {p,enter,handlers,config,posts,state:{group}}=await channelFixture(t,390);
+  group.status={archived:true,restore_required:true,can_agree:true,checkpoint:"initial"};
+  await pauseBeforeOpen(p,2);await enter();
+  const profile=p.locator("#group-status");
+  if(!await profile.isVisible())await p.locator("#profile-toggle").press("Enter");
+  const vote=profile.getByRole("button",{name:"Agree to conclude"});
+  const restore=profile.getByRole("button",{name:"Restore channel"});
+  if(voted){
+    handlers.group=()=>{
+      group.status={...group.status,checkpoint:"saved",can_agree:false,agreed:1,total:3};
+      return {version:config.version,concluded:false};
+    };
+    await vote.press("Enter");await vote.waitFor({state:"hidden"});
+  }
+  handlers.group=()=>"drop";
+  handlers.conversation=()=>({status:503,error:"Unavailable"});
+  await (voted?restore:vote).press("Enter");
+  await profile.getByRole("button",{name:"Check latest channel messages"}).waitFor();
+  const buttons=profile.getByRole("button");
+  const order=await buttons.evaluateAll(items=>items.map((b,i)=>{
+    const {top,left}=b.getBoundingClientRect();
+    return {top,left,i};
+  }).sort((a,b)=>a.top-b.top||a.left-b.left).map(b=>b.i));
+  assert.equal(order.length,voted?2:3);
+  await buttons.nth(order[0]).focus();
+  for(const index of order.slice(1)){
+    await p.keyboard.press("Tab");
+    assert.ok(await buttons.nth(index).evaluate(b=>b===document.activeElement),JSON.stringify(order));
+  }
+  for(const index of order.slice(0,-1).reverse()){
+    await p.keyboard.press("Shift+Tab");
+    assert.ok(await buttons.nth(index).evaluate(b=>b===document.activeElement),JSON.stringify(order));
+  }
+  assert.deepEqual(posts.map(p=>p.body.action),voted?["conclude_group","restore_group"]:["conclude_group"]);
+});
+
+for(const delayed of [false,true])for(const recovery of ["automatic","keyboard","tap"])
+test("Profile actions · lost agreement and failed read, "+recovery+(delayed?" after a stale read":""),async t=>{
   const {p,enter,handlers,posts,state:{group}}=await channelFixture(t,390);
   group.status={archived:true,restore_required:true,can_agree:true,checkpoint:"shown"};
   await pauseBeforeOpen(p,2);await enter();
@@ -39246,14 +39298,19 @@ test("Profile actions · lost agreement and failed read, "+recovery,async t=>{
   const vote=profile.getByRole("button",{name:"Agree to conclude"});
   const check=profile.getByRole("button",{name:"Check latest channel messages"});
   const restore=profile.getByRole("button",{name:"Restore channel"});
-  const read=handlers.conversation;
+  const read=handlers.conversation,before=group.status;
   let reads=0;
   handlers.group=()=>{
     group.status={...group.status,checkpoint:"voted",can_agree:false,agreed:1,total:3};
     return "drop";
   };
-  handlers.conversation=(...args)=>posts.length&&!args[3].has("root")&&++reads===1?
-    {status:503,error:"Unavailable"}:read(...args);
+  handlers.conversation=(...args)=>{
+    const page=read(...args);
+    if(!posts.length||args[3].has("root"))return page;
+    if(++reads===1)return {status:503,error:"Unavailable"};
+    if(delayed&&reads===2)return {...page,group:{...page.group,status:before}};
+    return page;
+  };
   await vote.focus();
   const mark=await vote.boundingBox();
   const tap=box=>p.touchscreen.tap(box.x+box.width/2,box.y+box.height/2);
@@ -39263,7 +39320,12 @@ test("Profile actions · lost agreement and failed read, "+recovery,async t=>{
   if(recovery==="automatic")await p.clock.fastForward(8100);
   else if(recovery==="tap")await tap(last);
   else await check.press("Enter");
-  await vote.waitFor({state:"hidden"});await check.waitFor({state:"hidden"});
+  await check.waitFor({state:"hidden"});
+  if(delayed){
+    assert.ok(await vote.isEnabled());
+    await p.clock.fastForward(8100);
+  }
+  await vote.waitFor({state:"hidden"});
   assert.ok(await restore.isEnabled());
   const next=await restore.boundingBox();
   await tap(last);

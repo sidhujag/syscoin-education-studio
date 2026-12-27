@@ -31,6 +31,8 @@
  background:transparent;border-color:transparent;color:#dce8e2;font-weight:550}
 .apps-chooser button:hover:enabled{background:#233e32;border-color:#39584a}
 .apps-chooser :focus-visible{outline-offset:-2px}
+/* A touch near a fractional row edge can round into its neighbour. */
+.apps-chooser button+button{margin-top:3px}
 .apps-chooser input[type=search]{min-height:44px;margin-block:3px;background:#0e1915}
 /* Leave room for a wrapped app name and provider as text grows. */
 .apps-chooser .apps-found{overflow:auto;max-height:min(232px,max(34dvh,4lh));scrollbar-width:thin;overscroll-behavior:contain}
@@ -47,7 +49,6 @@
 @media(max-height:380px){
  .apps-chooser{padding-block:4px}
  .apps-chooser .apps-result{padding-block:4px}
- .apps-chooser input[type=search]{margin-block:1px}
 }
 /* In a short viewport, use the chooser itself as the one scroll surface.
    Nested scroll areas can each clip the same selected result. */

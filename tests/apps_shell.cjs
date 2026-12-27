@@ -438,6 +438,37 @@ test("Apps chooser · catalog refresh keeps "+(away?"the reading position":"the 
   assert.equal(await draft.inputValue(),"Check this first.");assert.deepEqual(writes,[]);
 });
 
+for(const [role,browse] of [["owner",false],["participant",false],["owner",true]])
+test("Apps chooser · bottom edge of "+(browse?"Browse apps":"the first result")+" for "+role,async t=>{
+  const {p,dm,state,app,requests,writes}=await mount(t,{role,width:320,height:240});
+  if(role==="owner")await dm();
+  const items=Array.from({length:19},(_,i)=>({...app,id:"tool-"+i,name:"Reports "+i,provider:"Studio"}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");
+  await draft.fill("Check the forecast first.");
+  await p.locator((role==="owner"?"#send":".ph-main")+" .apps-add").tap();
+  const first=p.locator(".apps-result").first();
+  await first.waitFor();
+  const target=browse?p.locator(".apps-browse"):first;
+  if(browse){
+    await target.focus();
+    await p.setViewportSize({width:568,height:200});
+  }
+  const {x,y}=await target.evaluate(async el=>{
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+    const r=el.getBoundingClientRect();
+    return {x:r.left+r.width/2,y:r.top+Math.floor(r.height)-.5};
+  });
+  await p.touchscreen.tap(x,y);
+  if(browse){
+    await p.locator(".apps-host .ap-row").first().waitFor();
+    assert.equal(await p.locator(".apps-host .ap-heading").innerText(),"Find & apps");
+  }else await p.locator(".apps-host .ap-form").waitFor();
+  assert.deepEqual(requests.filter(r=>r.action==="tools").map(r=>r.app),browse?[]:[items[0].id]);
+  assert.deepEqual(writes,[]);
+  assert.equal(await draft.inputValue(),"Check the forecast first.");
+});
+
 for(const height of [180,240])test("Apps chooser · open a participant catalog at the top at "+height,async t=>{
   const {p,state,app,writes}=await mount(t,{role:"participant",width:320,height});
   const items=Array.from({length:10},(_,i)=>({...app,id:"entry-"+i,name:"App "+(i+1)}));

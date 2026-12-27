@@ -69,6 +69,7 @@ function restorePlain(key){
 
 let chatSequence=0,shownSequence=0,watching=null,waitingRoster=null;
 const channelChanges=new Map();
+let channelPress=null;
 // Only a native channel can report restore_required. Keep that fact
 // after it reopens, so a missing or contradictory flag cannot lift a hold.
 const nativeChannels=new Map();
@@ -499,6 +500,12 @@ function updateNotices(){
 function notice(value=""){text("workspace-notice",value);updateNotices();}
 function revealNoticeFocus(){
   const button=document.activeElement,panel=$("alert");
+  if(panel.contains(button)&&panel.contains($("logout"))){
+    // Keep the warning with the retry after rotation or text enlargement.
+    const target=panel.offsetHeight<=innerHeight?panel:button;
+    target.scrollIntoView({block:"nearest",behavior:"instant"});
+    return;
+  }
   if(!button||!panel.querySelector(".delivery-notice"))return;
   if(!panel.contains(button)){
     // A sticky stack can cover the next keyboard target. Keep its outline
@@ -1567,6 +1574,7 @@ function resetThread(){
   $("meet-notice").hidden=true;
   setFormer(false);
   drawMeet();
+  channelPress=null;
   $("group-status").hidden=true;$("group-status").replaceChildren();
   inboxTarget=null;pageTrail=[];inbox.release();
   text("reply-hold","");
@@ -1955,17 +1963,6 @@ function groupStatus(group,paused){
   if(box.contains(document.activeElement))focusChannelDetails();
   box.dataset.key=signature;
   const actions=node("div","buttons");
-  // When an agreement disappears, Archive or Restore can move directly
-  // under the previous tap. Keep replacement actions in the other column.
-  const previous=box.querySelector(".buttons");
-  if(previous){
-    const switched=!!previous.querySelector("[data-restore]")!==!!s.archived||
-      !!previous.querySelector("[data-channel-action=conclude_group]")!==!!s.can_agree;
-    // A failed read may have offered Check latest without anyone using
-    // it. Keep the last actual tap clear on either kind of recovery.
-    const move=switched&&!previous.checkPointed;
-    actions.classList.toggle("channel-end",previous.classList.contains("channel-end")!==move);
-  }
   actions.addEventListener("focusin",({target})=>{
     if(target.matches(":focus-visible"))revealChannelAction(target);
   });
@@ -1982,7 +1979,11 @@ function groupStatus(group,paused){
     button.dataset.channelAction=action;
     if(action==="restore_group")button.dataset.restore="";
     button.onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
-    button.onclick=()=>{if(current()&&button.ariaDisabled!=="true")changeGroupStatus(group,action);};
+    button.onclick=()=>{
+      if(!current()||button.ariaDisabled==="true")return;
+      rememberPress(button);
+      changeGroupStatus(group,action);
+    };
     actions.append(button);
   }
   if(s.can_agree)option("conclude_group","Agree to conclude");
@@ -1999,16 +2000,34 @@ function groupStatus(group,paused){
     state.run();
   },"channel-check");
   check.hidden=true;
-  actions.onpointerdown=event=>{actions.checkPointed=check.contains(event.target);};
+  // Keep a replacement action out of the last press's column. A stale
+  // read can remove Check latest several polls before the vote appears.
+  const offered=JSON.stringify([group.revision,s.checkpoint,writes.map(b=>b.dataset.channelAction)]);
+  if(channelPress?.id===group.id){
+    const {writesAtEnd,previousOffer}=channelPress;
+    const changed=previousOffer!==null&&previousOffer!==offered;
+    actions.classList.toggle("channel-end",changed?!writesAtEnd:writesAtEnd);
+  }
+  function rememberPress(button){
+    channelPress={id:group.id,writesAtEnd:actions.classList.contains("channel-end"),
+      previousOffer:button===check?null:offered};
+  }
+  // Checking with Enter leaves the last physical tap in place.
+  actions.onpointerdown=({target})=>{
+    const button=target.closest("button");
+    if(button&&current())rememberPress(button);
+  };
   note.role="status";
-  box.append(note);actions.append(check);
+  box.append(note);
+  // Put the read beside the first write in both visual and Tab order.
+  if(actions.classList.contains("channel-end"))actions.prepend(check);
+  else writes[0].after(check);
   actions.sync=()=>{
     const state=channelActionState(group);
     for(const button of writes)
       button.ariaDisabled=String(!channelActionReady(button.dataset.channelAction,state));
     const message=channelNotice(group,state);
     if(note.textContent!==message)note.textContent=message;
-    if(!state?.check)actions.checkPointed=false;
     if(!state?.check&&document.activeElement===check)focusChannelDetails();
     check.hidden=!state?.check;
     check.ariaDisabled=String(!!state?.disabled);
@@ -3635,11 +3654,10 @@ $("logout").onclick=async()=>{
   catch{
     // The workspace has closed. Keep the account hidden and offer one
     // deliberate retry beside the explanation, even after rotation.
-    notice("Could not confirm sign-out.");
+    notice("Sign-out unconfirmed");
     retry.className="primary";retry.hidden=false;retry.setAttribute("aria-describedby","workspace-notice");
     panel.append(retry);
     panel.tabIndex=-1;panel.focus({preventScroll:true});
-    panel.scrollIntoView({block:"nearest",behavior:"instant"});
   }
 };
 document.addEventListener("visibilitychange",()=>{

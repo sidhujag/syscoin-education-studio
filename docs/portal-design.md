@@ -103,6 +103,8 @@ In a 393 × 270 window, enlarge app names and providers. Focus the second or thi
 
 On a short phone in a participant chat, open **+** twice with an unsent draft. Search and the first result should appear together. Tab to search. With a touch, the keyboard should wait for a tap in the field.
 
+At 320 × 240, tap just inside the lower edge of the first result. Check that the tools belong to that app. Repeat as both owner and participant. Focus **Browse apps**, rotate to 568 × 200, and tap its lower edge. The catalog should open. The draft must be unchanged, with no message or app action sent.
+
 At 390 × 650 with a full catalog, press Arrow Down in **Find an app**. After a second, the first result and its name should still be visible. One Enter should open that app. Repeat after dismissing and reopening the menu, with a slow search and after retrying a failed read. Hold a catalog refresh at 320 × 240. Tab to **Browse apps** and rotate to 568 × 200. Let the results arrive. Check that the focused button is visible and usable. Repeat with **Shared in this chat**. Scroll away to read. The first Enter should reveal a hidden selection and leave the menu open. Scroll away and back before another refresh and confirm the selection stays visible.
 
 At 568 × 180 with Profile open, double the text size. Attach a good image and a damaged image, then try an unsupported document. Open Emoji and Tab to the fifth choice. Check the damaged file warning, Remove, caption and Send before and after inserting the emoji. The document should stay out of the draft and the damaged image should still require explicit removal.
@@ -133,7 +135,7 @@ At 320 px, open **People** and **Hierarchy** with Noto Sans. Check both ends of 
 
 At 320 × 180 and 320 × 640, grow the text from normal to double and then triple size without resizing. Tap the right edge of the last letter in **Syscoin**. Home should open and the session should stay signed in. Check the whole wordmark, the account and **Find & apps** with a wide font. Confirm a deliberate tap on **Sign out** still works.
 
-While signing out, rotate to 320 × 180. Lose the response or return a service error. The account and workspace should stay hidden. The full warning and **Sign out** should be visible together. Press Tab, then Enter. Repeat the failure once and check that each deliberate attempt makes exactly one request.
+While signing out, rotate to 320 × 180. Lose the response or return a service error. The account and workspace should stay hidden. Double the warning and button text with a wide monospace font and triple the default text. Try changing the size before signing out and after the warning appears. Rotate again with focus on **Sign out**. The full warning and **Sign out** should be visible together, both before and after pressing Tab. Press Enter. Repeat the failure once and check that each deliberate attempt makes exactly one request.
 
 Switch between **Work** and **People** in both directions and orientations. Tap half a pixel inside all four edges and one pixel below the top at 820 × 360 with normal and doubled type. Verify the selected view after each real tap. A tap on the goal itself should still reach Settings. Check for 44 contiguous pixels of hit area at fractional positions, including when enlarged type wraps the tabs. Check the account, initials or portrait, owners and both timestamps for clipping and overlap. Keep first-view checks at normal size as well.
 
@@ -163,7 +165,9 @@ Repeat in a channel where you can **Agree to conclude**. Change the channel in a
 
 After **Check latest** offers an agreement, hold the channel read that follows the vote. Repeat Enter without releasing it, then try two taps in a separate run. Try both an open and an archived channel. Check the request count, receipt after the next poll and saved agreement separately. One gesture should produce one request and one saved vote. If the second tap arrives after the read, it should neither restore the channel nor prompt to archive it.
 
-Lose the response to a saved agreement in an archived channel and interrupt the following read. After the next automatic refresh, tap the original vote location again. Check the requests and read the channel from a new connection. It should still be archived with one vote. Repeat using Enter on **Check latest**, then with a touch on **Check latest**. Keep the last touch location clear of a different action.
+Lose the response to a saved agreement in an archived channel and interrupt the following read. After the next automatic refresh, tap the original vote location again. Check the requests and read the channel from a new connection. It should still be archived with one vote. Repeat using Enter on **Check latest**, then with a touch on **Check latest**. Keep the last touch location clear of a different action. Repeat all three paths with a successful read that still shows the old vote. Let the next poll show the saved vote. Tapping the same spot must leave the channel archived, even after **Check latest** disappears.
+
+With **Check latest** visible beside the channel actions, use Tab and Shift+Tab. Focus should move across each row in reading order. Try again after voting, when the buttons switch columns.
 
 Confirm an agreement, a final agreement, an archive or a restore. Return the old channel state with a successful response. The receipt should remain visible beside an option to check again. **Check latest** reads the channel without repeating the change. Return the saved state, then a different state that supersedes it. Only the last read should clear the receipt.
 

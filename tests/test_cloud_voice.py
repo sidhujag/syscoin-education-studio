@@ -3,6 +3,7 @@ import json
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace as Item
 from unittest import TestCase
 from unittest.mock import patch
@@ -129,12 +130,30 @@ class Live(TestCase):
         def retry(_):
             try:
                 return self.tool(tool)["result"]
-            except agent_arrival.Superseded:
-                return None  # A newer local signed check has priority.
+            except (agent_arrival.Superseded,agent_arrival.StaleSequence):
+                return None  # A newer local or workspace signed check has priority.
         with ThreadPoolExecutor(max_workers=2) as pool:
             replies=list(pool.map(retry,range(2)))
         self.assertIn(expected,replies)
         self.assertTrue(all(result is None or result==expected for result in replies))
+        # Force delivery out of allocation order as well. The earlier signed
+        # packet must be rejected before either tool dispatch or another
+        # message; a fresh original operation still recovers its receipt.
+        ready,release=Event(),Event()
+        def delayed(packet):
+            ready.set()
+            self.assertTrue(release.wait(10))
+            return self.f.transport(packet)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            older=pool.submit(agent_arrival.call,self.f.agents["coordinator"],"voice",
+                             dict(ticket=self.ticket,tool=tool),delayed)
+            try:
+                self.assertTrue(ready.wait(10))
+                self.assertEqual(self.tool(tool)["result"],expected)
+            finally:
+                release.set()
+            with self.assertRaises(agent_arrival.StaleSequence):
+                older.result(timeout=10)
         self.assertEqual(self.tool(tool)["result"],expected)
         self.assertFalse(self.tool(call("send_studio_message",body="Changed text."))["result"]["sent"])
         self.assertFalse(self.tool(call("send_studio_message",body=" "))["result"]["sent"])

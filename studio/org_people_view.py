@@ -25,18 +25,20 @@ def _names(members):
     return {"owner":"Owner",**{key:row["name"] for key,row in members.items()}}
 
 
-def _visible(db, now, ids, rooms, names):
+def _visible(db, now, ids, rooms, names, *, committed=False):
     """Recheck the original events, even when using the index to find candidates."""
     if not ids:
         return {}
+    time_guard="e.created_at>=1" if committed else "e.created_at BETWEEN 1 AND %s"
+    arguments=(list(ids),) if committed else (list(ids),now)
     rows = list(db.execute("""SELECT e.id,e.member_id,l.thread,e.created_at FROM org_events e
         JOIN org_chat_log l ON l.event_id=e.id
         WHERE e.id = ANY(%s::bigint[]) AND l.inferred=0 AND e.kind='group' AND e.work_id IS NULL AND e.peer_id IS NULL
-          AND e.created_at BETWEEN 1 AND %s
+          AND """+time_guard+"""
           AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_brief_links WHERE family='event' AND ref=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_held_events WHERE event_id=e.id)"""+org_chat.replay_filter(db),
-        (list(ids),now)))
+        arguments))
     names.update(org_people.names(db,{r["member_id"] for r in rows}-names.keys()))
     candidates = {key:at for key,author,thread,at in rows
                   if thread in rooms and key>rooms[thread].after and author in names}
@@ -69,8 +71,9 @@ def _heads(db, now, rooms, names):
 class _Room:
     """A single stay. Never page an owner's view and try to redact it afterward."""
 
-    def __init__(self, db, now, grant, names):
+    def __init__(self, db, now, grant, names, *, committed=False):
         self.db, self.now, self.grant, self.names = db, now, grant, names
+        self.committed=committed
         self.thread = "group:"+str(grant["id"])
         self.after = grant["joined_after"]
 
@@ -80,7 +83,7 @@ class _Room:
 
     def _exclude(self, ids):
         # Excluded parents also exclude every descendant from counts and pages.
-        visible = _visible(self.db,self.now,ids,{self.thread:self},self.names)
+        visible = _visible(self.db,self.now,ids,{self.thread:self},self.names,committed=self.committed)
         return set(ids)-visible.keys()
 
     def recent(self, before=None, *, latest=False):

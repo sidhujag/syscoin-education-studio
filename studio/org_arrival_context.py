@@ -25,7 +25,7 @@ def _fit(page):
     return page
 
 
-def history(db, now, actor, lookup, *, exclude=0, intent=None, vector=None, checking=False):
+def history(db, now, actor, lookup, *, exclude=0, intent=None, vector=None, checking=False, clock=None):
     """Read a signed participant's actual conversations, never a global oversight search."""
     from . import agent_history, org_agent_history, org_agent_library
     args = agent_history.filters(lookup)
@@ -46,6 +46,11 @@ def history(db, now, actor, lookup, *, exclude=0, intent=None, vector=None, chec
             db.lock_scope("board-publication", shared=True)
             library = references()
         db.lock_event_audience(actor, shared=True)
+        # The event view is acquired after the public-reference read. Use
+        # its actual server clock, not the older admission timestamp; the
+        # independently pinned library receipt keeps its original time.
+        if clock is not None and not exclude:
+            now=clock()
     # A standalone signed participant search can retrieve the same deliberate
     # communications as event replay. Scoped answer context retains its
     # narrower evidence filters; a read receipt never widens its audience.

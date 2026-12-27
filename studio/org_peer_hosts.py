@@ -149,13 +149,17 @@ def _queue_targets(db, provider, host):
             "SELECT 1 FROM org_peer_host_jobs WHERE host=%s AND state='queued' LIMIT 1",
             (host,)).fetchone():
         return ()
-    # Build the key array once per offer, outside the latest-member probes.
-    return [r[0] for r in db.execute("""SELECT m.id FROM org_members m
-        CROSS JOIN LATERAL (SELECT public_key FROM org_arrivals
-            WHERE member=m.id ORDER BY id DESC LIMIT 1) a
-        WHERE m.active=1 AND a.public_key=ANY(ARRAY(
-            SELECT jsonb_array_elements_text(h.audience::jsonb) FROM org_peer_hosts h
-            WHERE h.provider=%s AND h.host=%s))""",(provider,host))]
+    # Match possible placements once, independently of unrelated members.
+    # Any newer arrival supersedes the match, regardless of state or key.
+    # _jobs still checks exact identity, current assembly, grants and receipts.
+    return [r[0] for r in db.execute("""WITH candidates AS MATERIALIZED (
+            SELECT member,id FROM org_arrivals
+            WHERE state='placed' AND sponsor='' AND public_key!='' AND public_key=ANY(ARRAY(
+                SELECT jsonb_array_elements_text(h.audience::jsonb) FROM org_peer_hosts h
+                WHERE h.provider=%s AND h.host=%s)))
+        SELECT m.id FROM candidates a JOIN org_members m ON m.id=a.member AND m.active=1
+        WHERE NOT EXISTS (SELECT 1 FROM org_arrivals newer
+            WHERE newer.member=a.member AND newer.id>a.id)""",(provider,host))]
 
 
 def _jobs(scope, offer, targets):

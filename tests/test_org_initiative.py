@@ -45,7 +45,7 @@ class HistoricalInitiative(PriorProposal):
                 patches.authorize(db,self.now,1,"rpc",{})
             self.assertFalse(db.execute("SELECT * FROM org_coding").fetchone())
 
-    def test_prior_decline_and_revision_preserve_lineage_but_no_new_permission(self):
+    def test_prior_decline_and_revision_preserve_private_lineage_without_hosted_permission(self):
         self.proposal()
         self.proposal(2,predecessor=1)
         self.restart()
@@ -53,11 +53,18 @@ class HistoricalInitiative(PriorProposal):
             state=cloud_learning._permissions(db,self.now,[])
             row,=state
             self.assertFalse(row["available"])
-            self.assertFalse(row["initiative"]["pending"])
-            self.assertEqual(row["initiative"]["used"],2)
-            self.assertIn("Proposal #2 revises #1",row["initiative"]["latest"])
+            # Current permission projection deliberately omits the retired
+            # central initiative UI, without deleting the private prior audit.
+            self.assertNotIn("initiative",row)
             self.assertNotIn("Private observation",str(state))
             self.assertNotIn("Private regression",str(state))
+            lineage=list(map(tuple,db.execute("""SELECT id,grant_id,actor,reviewer,decision,predecessor
+                FROM org_patch_proposals ORDER BY id""")))
+            self.assertEqual(lineage,[(1,row["id"],"rpc","engineering","decline",None),
+                                      (2,row["id"],"rpc","engineering","decline",1)])
+            self.assertFalse(db.execute("SELECT 1 FROM org_coding").fetchone())
+            turns=list(map(tuple,db.execute("SELECT id,member_id,status,charged FROM org_turns ORDER BY id")))
+            self.assertEqual(turns,[(1,"rpc","completed",0),(2,"rpc","completed",0)])
             self.assertFalse(patches.targets(db,self.now))
 
     def test_private_case_history_bound_to_actual_prior_case(self):

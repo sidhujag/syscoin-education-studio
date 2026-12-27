@@ -9,6 +9,7 @@ from unittest.mock import patch
 from studio import cloud, cloud_briefing, cloud_view, org_chat, org_growth, org_lineage, org_peer_dialogue as dialogue
 from studio import org_store as store, org_worklog as log
 from studio.agent_resources import Client
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_tasks as tasks
 from tests.native_pg_metrics import measure_reads, index_exists, advance_fixture_identity
 from tests.test_peer_records import need, recipe
@@ -16,9 +17,7 @@ from tests.test_peer_records import need, recipe
 
 class Worklog(TestCase):
     def setUp(self):
-        t = self.t = tasks.Tasks()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
+        t = self.t = setup_fixture(self,tasks.Tasks())
         self.p = t.p
         self.p.service.pool = self.p.path.pool
         self.enterContext(patch.object(cloud,"time",SimpleNamespace(time=lambda:self.p.now)))

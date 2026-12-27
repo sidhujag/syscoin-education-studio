@@ -4,6 +4,7 @@ from unittest import TestCase
 from studio import org_guide_catalog
 from studio.agent import Agent
 from studio.agent_resources import Client
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_resources as resources
 from tests.native_signed_checks import unvalidated_fks
 
@@ -143,7 +144,7 @@ class RejoiningLessons(TestCase):
         from tests.test_peer_placement import PROFILE
         from tests.independent_fixtures import place
 
-        f = Tasks(); f.setUp(); self.addCleanup(f.doCleanups)
+        f = setup_fixture(self,Tasks())
         p = f.p
         original = Client(f.bob.agent,p.exchange)
         old = original.sync()["actor"]

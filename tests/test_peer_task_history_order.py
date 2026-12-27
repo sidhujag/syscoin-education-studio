@@ -5,6 +5,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_tasks
 from tests.native_pg_metrics import measure_reads, index_exists, advance_fixture_identity, is_pure_read
 from tests.test_peer_records import need
@@ -12,9 +13,7 @@ from tests.test_peer_records import need
 
 class Scenario:
     def setUp(self):
-        f=self.fixture=test_peer_tasks.Tasks()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f=self.fixture=setup_fixture(self,test_peer_tasks.Tasks())
         self.team=f.p
 
     def measure(self, call):

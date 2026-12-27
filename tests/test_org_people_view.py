@@ -1,5 +1,6 @@
 """Real workspace grants and discussion history, with no browser, mail or services."""
 import os
+from tests.borrowed_fixture import setup_fixture
 from tests import historical_hosted_receipts as archived
 from unittest import TestCase, skipUnless
 
@@ -380,9 +381,7 @@ class Channel(TestCase):
 class PublicTasks(TestCase):
     def setUp(self):
         from tests import test_peer_tasks
-        self.t = t = test_peer_tasks.Tasks()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
+        self.t = t = setup_fixture(self,test_peer_tasks.Tasks())
         t.act(t.dan,"volunteer",body="Only the board should include this work plan.")
         self.worker = t.dan.sync()["actor"]
         self.key = f"peer:{t.key}"

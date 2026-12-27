@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from studio import org_agent_library as library, org_knowledge, org_peer_access, org_peer_tasks, org_peers
 from studio.agent import Agent
 from studio.agent_resources import Client
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_tasks as placement
 from tests.test_org_guide_catalog import share
 from tests.test_org_agent_library import packed,publish
@@ -19,9 +20,7 @@ PURPOSE = "Check which compiler instructions apply."
 class ReferenceTitles(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, STUDIO_PGVECTOR="1"))
-        f = self.f = placement.Tasks()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = self.f = setup_fixture(self,placement.Tasks())
         self.p = f.p
         self.reader = Client(f.dan.agent, self.p.exchange)
         self.grant = self.reader.catalog()["resources"]["knowledge"]

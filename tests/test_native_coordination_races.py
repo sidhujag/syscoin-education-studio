@@ -6,14 +6,13 @@ from unittest.mock import patch
 
 from studio import agent_arrival as wire, org_arrivals, org_peer_compute as cpu, org_store as store
 from studio.agent_peers import Client
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_compute as compute, test_peer_tasks as tasks
 
 
 class CurrentRaces(TestCase):
     def test_distinct_authors_same_task_stamp_has_one_exact_winner(self):
-        t=tasks.Tasks()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
+        t=setup_fixture(self,tasks.Tasks())
         agents=(t.dan,t.cam)
         requests=[t.request(agent,"volunteer",body=f"Independent commitment {i}.")
                   for i,agent in enumerate(agents)]

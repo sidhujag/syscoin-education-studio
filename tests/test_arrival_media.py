@@ -59,9 +59,7 @@ class Files:
 
 class Mail(TestCase):
     def setUp(self):
-        self.f = f = owner.Context()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f = f = setup_fixture(self,owner.Context())
         self.bob = f.bob
         self.files = self.enterContext(Files(lambda:f.p.path))
         self.inbox(media_previews=True)
@@ -257,9 +255,7 @@ class Portal(TestCase):
     """Real signed requests and owner handler share a native transaction."""
 
     def setUp(self):
-        self.f = f = owner.Context()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f = f = setup_fixture(self,owner.Context())
         self.enterContext(patch("time.time", side_effect=lambda: f.p.now))
         s = self.service = f.p.service
         s.pool = f.p.path.pool

@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from studio import org_field_reports as reports, org_store as store
 from studio.agent_resources import Client
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_tasks as fixture
 from tests.test_agent_lessons import PURPOSE, TEXT, TITLE
 from tests.native_pg_metrics import measure_reads,index_exists,advance_fixture_identity
@@ -13,9 +14,7 @@ from studio.org_agent_library import title_key
 
 class FieldReportChronology(TestCase):
     def exercise(self):
-        f=fixture.Tasks()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f=setup_fixture(self,fixture.Tasks())
         p=f.p
         author=Client(f.bob.agent,p.exchange)
         viewer=Client(f.dan.agent,p.exchange)

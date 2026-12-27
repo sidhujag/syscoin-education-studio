@@ -389,9 +389,7 @@ class Worker(TestCase):
 
 class PreviewDispatch(TestCase):
     def exercise(self, change):
-        f = Worker()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = setup_fixture(self,Worker())
         event = f.incoming()
         reads = []
         original = wire._request

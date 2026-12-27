@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from studio import agent_arrival, cloud, cloud_live_chat, cloud_meet, cloud_operator_live, cloud_voice as voice
 from studio import org_agent_history, org_knowledge, org_store as store, org_voice_access
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_memory_mail as mail, test_independent_voice as calls
 from tests.test_agent_mail_context import decision
 from tests import test_meet_queue as queue, meet_fixtures as attendance
@@ -25,9 +26,7 @@ class VoiceMail(TestCase):
         asyncio.run(queue.GuidanceTiming.pump(self))
 
     def setUp(self):
-        w = self.worker = mail.OwnerMemory()
-        self.addCleanup(w.doCleanups)
-        w.setUp()
+        w = self.worker = setup_fixture(self,mail.OwnerMemory())
         self.p, self.f, self.model = w.p, w.f, w.model
         self.actor = self.f.member
         self.enterContext(patch("time.time", side_effect=lambda:self.p.now))

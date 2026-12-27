@@ -5,15 +5,14 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_peer_tasks, org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_tasks as tasks
 from tests.test_peer_records import need
 
 
 class IndependentRoots(TestCase):
     def test_disjoint_task_commit_finishes_while_another_root_is_uncommitted(self):
-        t=tasks.Tasks()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
+        t=setup_fixture(self,tasks.Tasks())
         first_root=t.key
         first=t.request(t.dan,"volunteer",body="First root commitment.")
         t.key=t.post(t.bob,dict(need(),title="Independent second opportunity"))

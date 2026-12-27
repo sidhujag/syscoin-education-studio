@@ -1,10 +1,9 @@
 """Historical reference-card projection and exact source checks; no hosted dispatch."""
 from tests import historical_session_fixture as historical_sessions
-import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_capacity, guide_sources, org_guides, org_knowledge, org_lineage
+from studio import guide_sources, org_guides, org_knowledge, org_lineage
 from studio import org_sessions, org_store as store
 from tests import historical_workspace_fixture as historical, test_org_skills
 
@@ -54,20 +53,14 @@ class Guides(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
 
     def assignment(self,db,inputs):
-        name=self.f.swarm.org_api_model
-        now=self.f.now
-        actor=store.member(db,"rpc")
-        historical_sessions.configure(db,now,dict(revision=0,daily=100,model=name,key_revision=1,
-            confirm_spend=True),model=name,key_revision=1)
-        org_capacity.start(db,4,now,deployment="local",ceiling=4)
-        turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-            VALUES(%s,1,%s,%s,'fixture','completed') RETURNING id""",("rpc",now,now+60)).fetchone()[0]
-        context={}
-        historical_sessions.attach(db,actor,now,context,{"properties":{},"required":[]})
-        historical_sessions.stage(db,actor,turn,now,context,
-            dict(kind="review",title="Check references",brief="Compare both excerpts.",
-                cents=10,helpers=0),inputs=inputs)
-        return db.execute("SELECT * FROM org_sessions WHERE turn=%s",(turn,)).fetchone()
+        # Preserve the exact inputs to an archived brief without staging new work.
+        job,_=historical_sessions.seed_completed(db,self.f.now,"rpc","Compared both excerpts.",
+                                                title="Check references")
+        org_guides.remember(db,job,inputs.guides)
+        if inputs.skills:
+            db.executemany("INSERT INTO org_skill_outputs(job,call,receipt) VALUES(%s,%s,%s)",
+                ((job,f"@brief:{i}",store.compact(receipt)) for i,(_,receipt) in enumerate(inputs.skills)))
+        return db.execute("SELECT * FROM org_sessions WHERE id=%s",(job,)).fetchone()
 
     def test_guide_read_before_staging_is_required_until_collection(self):
         with store.database(self.f.path,write=True) as db:

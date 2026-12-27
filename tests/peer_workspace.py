@@ -1,4 +1,5 @@
 """Two separately operated personal slots, one Studio, and no network transport."""
+import asyncio
 from base64 import urlsafe_b64encode
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -37,7 +38,7 @@ class PeerWorkspace:
     names = ("Tala Fen", "Oren Lake")
     actors = ("maker", "reader")
 
-    def __init__(self, stack):
+    def __init__(self, stack, *, signed_only=False):
         self.now = int(time.time())
         self.service = _service(_pool(stack, shared=True))
         self.workspace = self.service.swarm.db_path
@@ -45,13 +46,36 @@ class PeerWorkspace:
         self._keys = tuple(token_bytes(32) for _ in self.names)
         self.root = Path(stack.enter_context(TemporaryDirectory()))
         self.leads = {}
-        self._http = stack.enter_context(TestClient(cloud.routes(self.service), base_url=_ORIGIN))
+        app=cloud.routes(self.service)
+        # Signed arrival has no cookies or app lifespan work. A request-local
+        # ASGI client avoids holding an idle test portal thread between calls.
+        if signed_only and (app.router.on_startup or app.router.on_shutdown):
+            raise AssertionError("A signed-only fixture must not skip app lifecycle hooks.")
+        self._arrival_app=app if signed_only else None
+        self._http=None if signed_only else stack.enter_context(TestClient(app,base_url=_ORIGIN))
         stack.enter_context(patch.object(cloud_assembly, "time", SimpleNamespace(time=lambda: self.now)))
 
     def db(self, write=False):
         return org_store.database(self.workspace, write=write)
 
     def transport(self, packet):
+        if self._arrival_app is not None:
+            try:
+                import httpx2 as httpx
+            except ImportError:
+                import httpx
+            async def request():
+                async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=self._arrival_app,
+                            client=("testclient",50000)),
+                        base_url=_ORIGIN,headers={"user-agent":"testclient"},
+                        follow_redirects=True,trust_env=False) as client:
+                    reply=await client.post("/api/studio?op=arrival",json=packet)
+                    reply.raise_for_status()
+                    if reply.cookies or "set-cookie" in reply.headers:
+                        raise AssertionError("A signed arrival must not establish a browser session.")
+                    return reply.json()
+            return asyncio.run(request())
         reply = self._http.post("/api/studio?op=arrival", json=packet)
         reply.raise_for_status()
         return reply.json()
@@ -138,9 +162,9 @@ class PeerWorkspace:
 
 
 @contextmanager
-def peer_workspace(goal=GOAL):
+def peer_workspace(goal=GOAL, *, signed_only=False):
     """Use disposable native PostgreSQL; reopen a personal slot with w.reopen(0 or 1)."""
     with ExitStack() as stack:
-        team = PeerWorkspace(stack)
+        team = PeerWorkspace(stack,signed_only=signed_only)
         team._start(goal)
         yield team

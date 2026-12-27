@@ -43,7 +43,7 @@ class Workers(TestCase):
                 return team.fleet(0).slot(team.actors[index])
             self.enterContext(patch.object(PeerWorkspace, "_slot", sibling))
         self.shared = one_operator
-        self.team = self.enterContext(peer_workspace())
+        self.team = self.enterContext(peer_workspace(signed_only=True))
         self.packets = []
         self.presence = []
         self.hosted = pilot._hosted(self.team)

@@ -1,4 +1,4 @@
-import { $, node, text, answerWithSources, waitTime, showProgress, watchReaderScroll, ownedReader } from "./ui.js";
+import { $, node, text, answerWithSources, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination } from "./ui.js";
 import { storyboardPanel } from "./storyboard.js";
 import { researchEvidence } from "./research.js";
 
@@ -441,7 +441,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       if(item.sending)return;
       // A successful write also removes its source. Only replay the exact
       // original request, on demand, to retrieve its idempotent receipt.
-      send.disabled=!unconfirmed;
+      updateActions();
       send.textContent=unconfirmed?"Retry same answer":"Send decision";
       later.textContent=unconfirmed?"Close":"Later";
       const reader=retry.isConnected?ownedReader(retry,{port:dialog,current:live}):null;
@@ -452,6 +452,17 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       if(retiring&&document.activeElement===document.body)later.focus({preventScroll:true});
     }};
     const live=()=>item===current;
+    // A press on a draft must not become a retry of an earlier answer
+    // when refresh retires the question. Keep private text out of the key.
+    let draftRevision=0;
+    function updateActions(){
+      const pending=!!item.sending,replay=item.changed&&unconfirmed;
+      input.disabled=pending||!!item.changed;
+      later.disabled=pending;
+      send.disabled=pending||(item.changed?!replay:!input.value.trim());
+      setButtonDestination(send,send.disabled?null:replay?request.request_id:draftRevision);
+      setButtonDestination(later,pending?null:replay?"close":"later");
+    }
     // Native dialog dismissal restores a surviving launcher. A live board
     // can replace it while the prompt is open. Only that invocation may
     // recover the origin, never an account teardown or superseding prompt.
@@ -470,10 +481,10 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     dialog.setAttribute("aria-label","Owner decision");
     dialog.oncancel=e=>{e.preventDefault();dismiss();};
     later.type="button";later.onclick=dismiss;
-    send.type="submit";send.disabled=true;
+    send.type="submit";updateActions();
     input.required=true;input.rows=3;input.maxLength=1200;input.dir="auto";
     input.setAttribute("aria-describedby","decision-scope");
-    input.oninput=()=>{send.disabled=item.changed||!input.value.trim();};
+    input.oninput=()=>{draftRevision++;updateActions();};
     status.setAttribute("role","status");
     loading();
     buttons.append(later,send);form.append(content,status,buttons);dialog.append(form);
@@ -534,7 +545,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       const draft=drafts.get(id);
       drafts.delete(id);
       if(draft&&matches(draft.source,data)&&matches(data,draft.source)){
-        input.value=draft.body;send.disabled=false;
+        input.value=draft.body;updateActions();
       }
       const by=node("small"),question=node("h2","",data.question);
       by.append(author," · Decision #"+id);
@@ -596,7 +607,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       if(e.submitter===send&&document.activeElement!==send)send.focus({preventScroll:true});
       item.pendingReader=ownedReader(send,{port:dialog,current:live});
       const pending=()=>{
-        item.sending=send.disabled=later.disabled=input.disabled=true;
+        item.sending=true;updateActions();
         progress("Sending…","Still sending…");
       };
       if(item.pendingReader)item.pendingReader.park(status,pending);
@@ -611,11 +622,11 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       }catch(e){
         if(!live())return;
         const resume=item.pendingReader?.beforeApply();
-        item.sending=later.disabled=false;
+        item.sending=false;
         unconfirmed=e.status!==409&&(unconfirmed||!e.status||e.status>=500);
         if(e.status===409||item.changed)item.stale();
         else{
-          send.disabled=input.disabled=false;
+          updateActions();
           status.textContent=unconfirmed?"No confirmation received. Retry the same answer to check.":e.message;
         }
         if(resume)item.pendingReader.handoff(send.disabled?later:send);

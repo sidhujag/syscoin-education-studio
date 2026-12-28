@@ -2501,6 +2501,57 @@ test("Owner decision reading · pending focus follows "+mode,async t=>{
   await p.keyboard.press("Escape");await dialog.waitFor({state:"detached"});assert.equal(posts.length,1);
 });
 
+for(const gesture of ["Space","pointer"])for(const retired of [true,false])
+test("Owner decision reading · "+gesture+" press across "+(retired?"a switch to replay":"an unchanged refresh"),async t=>{
+  const {p,open,handlers,dialog,posts,items,receipt}=await decisionFixture(t,320);
+  handlers.decision=body=>{
+    if(posts.length===1)return "drop";
+    items.length=0;return {...receipt,request_id:body.request_id};
+  };
+  await p.setViewportSize({width:320,height:236});await p.emulateMedia({reducedMotion:"reduce"});
+  await open("/#activity");await p.locator("#open-inbox").press("Enter");
+  await p.locator("#inbox-items button").first().press("Enter");
+  const field=dialog.getByRole("textbox"),send=dialog.getByRole("button",{name:"Send decision"});
+  const retry=dialog.getByRole("button",{name:"Retry same answer"});
+  await field.fill("Hold the build.");await nextAction(p);await nextAction(p);await decisionKeyTarget(p,send);
+  await p.keyboard.press("Enter");await dialog.getByText(/No confirmation received/).waitFor();
+  await field.fill("Proceed instead.");await nextAction(p);await nextAction(p);await decisionKeyTarget(p,send);
+  const snapshot=handlers.snapshot,started=Promise.withResolvers(),resume=Promise.withResolvers();
+  t.after(()=>resume.resolve());
+  handlers.snapshot=async(...args)=>{started.resolve();await resume.promise;return snapshot(...args);};
+  await p.clock.fastForward(16000);await started.promise;
+  await dialog.evaluate(el=>{
+    window.decisionSubmits=0;
+    el.addEventListener("submit",()=>window.decisionSubmits++,true);
+  });
+  if(gesture==="Space")await p.keyboard.down("Space");
+  else{
+    const b=await send.boundingBox();
+    await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.down();
+  }
+  if(retired)items.pop();
+  resume.resolve();
+  if(retired)await retry.waitFor();
+  else await decisionKeyTarget(p,send);
+  assert.equal(posts.length,1);
+  if(gesture==="Space")await p.keyboard.up("Space");
+  else await p.mouse.up();
+  if(retired){
+    await decisionKeyTarget(p,retry);
+    assert.equal(await p.evaluate(()=>window.decisionSubmits),0);
+    assert.equal(posts.length,1);
+    await p.keyboard.press("Space");
+  }
+  await dialog.waitFor({state:"detached"});
+  assert.equal(await p.evaluate(()=>window.decisionSubmits),1);
+  assert.equal(posts.length,2);
+  if(retired)assert.deepEqual(posts[1],posts[0]);
+  else{
+    assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);
+    assert.equal(posts[1].body.body,"Proceed instead.");
+  }
+});
+
 test("Owner decision recipient · a namesake changes the label in place and a removed lead closes submission",async t=>{
   const {p,open,handlers,posts,dialog}=await decisionFixture(t,390);
   const roster=handlers.snapshot().members,other=roster.find(m=>m.id==="dev-1");

@@ -1,4 +1,4 @@
-import { $, node, text, watchReaderScroll } from "./ui.js";
+import { $, node, text, setMemberName, memberDisplayName, watchReaderScroll } from "./ui.js";
 
 function decisionLabel(title){
   if(!title)return "Decision needed";
@@ -241,7 +241,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       button.dataset.thread=row.thread;
       readingMarks.set(button,JSON.stringify([row.thread,row.id,row.sender,name(row.sender),row.kind,row.title,row.count]));
       const group=row.title||"channel #"+row.thread.slice(6);
-      copy.append(node("strong","",name(row.sender)),node("small","",
+      copy.append(setMemberName(node("strong"),name(row.sender)),node("small","",
         row.kind==="decision"?decisionLabel(row.title):
           row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group));
       button.append(copy);
@@ -346,7 +346,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     return rows.map(row=>{
       const entry=node("label","trash-row"),copy=node("span"),box=node("input");
       box.type="checkbox";box.value=row.key;box.onchange=count;box.disabled=disabled;
-      copy.append(node("strong","",row.title),node("small","","Channel #"+row.group_id+" · "+name(row.sender)),
+      copy.append(node("strong","",row.title),node("small","","Channel #"+row.group_id+" · "+memberDisplayName(name(row.sender))),
         node("small","",row.preview));
       entry.append(box,copy);list.append(entry);return box;
     });
@@ -497,7 +497,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       for(const entry of deleted){
         const counts=[entry.rooms&&(entry.rooms+" channel"+(entry.rooms===1?"":"s")),
           entry.posts+" message"+(entry.posts===1?"":"s")].filter(Boolean);
-        const pair=entry.recipient&&entry.posts===1?name(entry.sender)+" → "+name(entry.recipient)+" · ":"";
+        const pair=entry.recipient&&entry.posts===1?memberDisplayName(name(entry.sender))+" → "+memberDisplayName(name(entry.recipient))+" · ":"";
         const b=node("button","quiet","Restore "+counts.join(" · ")+" · "+pair+"#"+entry.first_message);
         b.onclick=()=>execute({restore:entry.id});
         section.append(b);

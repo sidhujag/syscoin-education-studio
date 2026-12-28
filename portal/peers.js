@@ -1,4 +1,4 @@
-import { $, node, showProgress, evidenceLabels, button, operatorGroupEvidence, elementPlacement, ownedReader, watchFocusedReader, countLabel as count, localTimestamp as stamp } from "./ui.js";
+import { $, node, memberDisplayName, showProgress, evidenceLabels, button, operatorGroupEvidence, elementPlacement, ownedReader, watchFocusedReader, countLabel as count, localTimestamp as stamp } from "./ui.js";
 import { dollars } from "./learning.js";
 
 const results={pass:"Check passed",fail:"Check failed",used:"Used",rejected:"Rejected",stopped:"Stopped using"};
@@ -8,13 +8,13 @@ const states={open:"Open",claimed:"Claimed",closed:"Closed",pending:"Awaiting in
 function record(item,library,authorContact){
   const method=item.kind==="contribution",evidence=item.kind==="evidence",need=item.kind==="opportunity";
   const kind=method?methods[item.format]:evidence?results[item.result]:need?"Opportunity":"Update";
-  const label=item.state==="claimed"&&item.claimant_name?"Claimed by "+item.claimant_name:
+  const label=item.state==="claimed"&&item.claimant_name?"Claimed by "+memberDisplayName(item.claimant_name):
     states[item.state]||(method&&item.state==="active"?item.contested?evidenceLabels.contested:
     item.uses?(item.recommended?"Recommended · ":"")+evidenceLabels.proven:
     item.checks?evidenceLabels.checked:item.local_checks?evidenceLabels.local:item.published?"Tests passed":evidenceLabels.untested:"");
   const entry=node("details","learn-item"),head=node("summary");
   const title=node("strong","",item.title);title.dir="auto";head.append(title);
-  const line=["#"+item.id,item.name,kind,label,item.target&&"On #"+item.target];
+  const line=["#"+item.id,item.name&&memberDisplayName(item.name),kind,label,item.target&&"On #"+item.target];
   if(item.review){
     line.push(count(item.review.reviews_left,"approval")+" left");
   }else if(method&&item.published!==false)line.push((item.local_checks>item.checks||item.local_uses>item.uses)?
@@ -90,7 +90,7 @@ function resourceReceipts({api,owner,same,visible,clear}){
     const resource=resources[row.resource],entry=node("details","learn-item"),head=node("summary");
     const available=row.allowed===true,blocked=row.blocked===true;
     const state=blocked?"Restricted":available?"":"Historical";
-    head.append(node("strong","",row.name+" · "+resource),
+    head.append(node("strong","",memberDisplayName(row.name)+" · "+resource),
       node("small","",["#"+row.id,stamp(row.at),row.state.replaceAll("_"," "),state].filter(Boolean).join(" · ")));
     entry.append(head,node("p","peer-text",row.purpose),node("p","",row.summary));
     if(blocked&&row.reason)entry.append(node("p","","Reason · "+row.reason));
@@ -102,7 +102,7 @@ function resourceReceipts({api,owner,same,visible,clear}){
       if(!ready())return;
       const note=blocked?"A new request is required. This grants no permission, starts no work and does not reauthorize a service.":
         "This blocks future use of this resource by this agent.";
-      const reason=prompt(action.textContent+" access to "+resource.toLowerCase()+" for "+row.name+"?\n\n"+note+
+      const reason=prompt(action.textContent+" access to "+resource.toLowerCase()+" for "+memberDisplayName(row.name)+"?\n\n"+note+
         "\n\nEnter a reason to confirm (1–240 characters). Keep private details out.")?.trim();
       if(reason===undefined||!ready())return;
       if(!reason||[...reason].length>240){
@@ -220,7 +220,7 @@ export function peerPanel({api,owner,library,contact}){
     const label=contact.label(item.actor,item.name,sourceVersion);
     if(!label)return;
     const notice=node("small","contact-status");notice.setAttribute("role","status");
-    const action=button("Message "+label,()=>{
+    const action=button("Message "+memberDisplayName(label),()=>{
       if(!current()||!entry.open||!body.contains(action)||!action.getClientRects().length)return;
       if(!syncContact(action))return;
       const reveal=elementPlacement(action)?.full;
@@ -241,7 +241,7 @@ export function peerPanel({api,owner,library,contact}){
     const meta=contacts.get(action);if(!meta)return false;
     const {item,entry,notice,sourceVersion}=meta,label=contact.label(item.actor,item.name,sourceVersion);
     if(label){
-      const text="Message "+label;if(action.textContent!==text)action.textContent=text;
+      const text="Message "+memberDisplayName(label);if(action.textContent!==text)action.textContent=text;
       return true;
     }
     const focused=document.activeElement===action;

@@ -1,4 +1,4 @@
-import { $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, authoredDisplayName, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
+import { preventRepeatedActivation, $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -183,9 +183,9 @@ function closeChannels(){
   $("account").hidden=false;
 }
 const expires=()=>session?.fresh_until*1000;
-const decisions=decisionPrompt({api,refresh,notice:decisionNotice,memberName,version:()=>state.version,
+const decisions=decisionPrompt({api,refresh,notice:decisionNotice,memberName:memberCaption,version:()=>state.version,
   ready:()=>owner()&&!busy&&!retired});
-const research=researchPanel({api,refresh,memberName,version:()=>state.version,
+const research=researchPanel({api,refresh,memberName:memberCaption,version:()=>state.version,
   ready:()=>owner()&&!busy&&!retired});
 const community=communityPanel(api);
 const memberContact={
@@ -862,11 +862,11 @@ function personCard(p,cls="",depth=0){
   const compact=operatingRoster();
   b.dataset.member=card.id; b.dataset.sector=card.sector;
   const body=node("span","copy");
-  body.append(node("strong","",card.name),node("small","",card.role));
+  body.append(setMemberName(node("strong"),card.name),node("small","",memberDisplayName(card.role)));
   // The open first layer already groups each person under their manager.
   // Keep the explicit names in People and in deeper, collapsible branches.
   if(!cls||cls==="leader"||cls==="report"&&(!compact||depth>2)){
-    const structure=[card.managerName?"Reports to "+card.managerName:"",card.reports&&cls!=="report"?card.reports+" direct report"+(card.reports===1?"":"s"):""].filter(Boolean);
+    const structure=[card.managerName?"Reports to "+memberDisplayName(card.managerName):"",card.reports&&cls!=="report"?card.reports+" direct report"+(card.reports===1?"":"s"):""].filter(Boolean);
     if(structure.length)body.append(node("span","person-structure",structure.join(" · ")));
   }
   if(compact)b.title="Message "+rosterContact(p);
@@ -1147,7 +1147,7 @@ function listRow(key,p,title,when){
     row.onclick=()=>inspect(p.id);row.dataset.sector=p.sector;row.append(avatar(p));
   }
   const copy=node("span","copy");
-  copy.append(node("strong","",title),node("small","",p?.name||"Unassigned"));
+  copy.append(node("strong","",title),setMemberName(node("small"),p?.name||"Unassigned"));
   row.append(copy,node("small","",elapsed(when)));
   return row;
 }
@@ -1426,7 +1426,7 @@ function render(scrollFocus=null){
   $("remote-chat").hidden=$("team-chat").hidden=onboarding||!owner()||!coordinatorId();
   const first=roster.get(coordinatorId());
   $("team-sharing").hidden=!first?.independent;
-  const leader=first?.name||"coordinator",ask=$("ask-aster");
+  const leader=memberDisplayName(first?.name||"coordinator"),ask=$("ask-aster");
   if(enabled){
     if(!ask.firstElementChild||ask.textContent!=="Message "+leader){
       const label=node("span");
@@ -1438,7 +1438,7 @@ function render(scrollFocus=null){
     ask.removeAttribute("aria-label");ask.removeAttribute("title");
     text("ask-aster","Message "+leader);
   }
-  text("remote-chat","Chat with "+(first?.name||"coordinator"));
+  text("remote-chat","Chat with "+leader);
   if(enabled&&view==="team")teamSummary(activeMembers,reported);
   // A recovered activity filter can have the same unknown member states
   // as an outage, but the empty result and count are now meaningful.
@@ -1553,6 +1553,9 @@ let thread=null, audience=null, briefing=null, focusJob=0, maxWork=6, maxChats=6
 let chatPage=1,filterRemote=false,revealChats=false;
 let projectPage=1,revealProjects=false;
 $("team-threads").onclick=openHistory;
+// Display-only consumers can use the readable label directly. Contact and
+// mention bindings still compare the original member name.
+function memberCaption(id){return memberDisplayName(memberName(id));}
 function memberName(id){
   return roster.get(id)?.name||briefing?.retired.find(p=>p.id===id)?.name||
     (waitingRoster?.list.group.members.includes(id)?"Loading name…":"Former member");
@@ -1952,11 +1955,15 @@ const channelMotion=watchReaderScroll({
 });
 // A narrower profile or a new status can move a focused action a whole
 // row. Follow keyboard focus until the reader scrolls somewhere else.
-const channelSize=new ResizeObserver(()=>{
+function followChannelAction(){
   const action=document.activeElement;
   if($("group-status").contains(action)&&action.matches(":focus-visible")&&!channelMotion.focused())
     revealChannelAction(action);
-});
+}
+// A fast rotation can clamp the scroll offset in an intermediate layout
+// and return to the same dimensions before ResizeObserver runs.
+window.addEventListener("resize",followChannelAction);
+const channelSize=new ResizeObserver(followChannelAction);
 channelSize.observe(channelReader);
 channelSize.observe($("group-status"));
 function keepChannelActionVisible(){
@@ -1998,7 +2005,7 @@ function groupStatus(group,paused){
   if(replaced&&receipt!==channelChanges.get("group:"+group.id)?.receipt)text("receipt","");
   const labels=[s.concluded?"Concluded":s.stale?"Stale":"",s.archived?"Archived":""].filter(Boolean);
   if(labels.length)$("sector").textContent+=" · "+labels.join(" · ");
-  const waiting=s.waiting?.filter(id=>!paused.includes(id)).map(memberName).join(", ");
+  const waiting=s.waiting?.filter(id=>!paused.includes(id)).map(memberCaption).join(", ");
   const info=[waiting?"Waiting for "+waiting+".":"",s.reason,
     !s.concluded&&s.agreed?s.agreed+" of "+s.total+" agreed to conclude.":""].filter(Boolean).join(" ");
   const signature=JSON.stringify([group.id,group.revision,s,info,!!messageCursor]);
@@ -2023,7 +2030,7 @@ function groupStatus(group,paused){
     button.type="button";
     button.dataset.channelAction=action;
     if(action==="restore_group")button.dataset.restore="";
-    button.onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
+    button.onkeydown=preventRepeatedActivation;
     button.onclick=()=>{
       if(!current()||button.ariaDisabled==="true")return;
       rememberPress(button);
@@ -2102,7 +2109,7 @@ function audienceLabels(group,previous=audience){
   const reserved=prior?.knownLabels||[];
   const labels=aliases.length||people.length||reserved.length?memberDisambiguators([...roster.values(),...people],aliases,reserved):rosterLabels;
   return [...(group?.members||[]).map(id=>({id,name:memberName(id)})),...people]
-    .map(p=>[p.name,labels.get(p.id)].filter(Boolean).join(" · "));
+    .map(p=>memberDisplayName([p.name,labels.get(p.id)].filter(Boolean).join(" · ")));
 }
 function sameAudience(a,b){
   const ids=group=>[...group.members,...(group.people||[]).map(person=>person.id)].sort();
@@ -2112,7 +2119,7 @@ function sameAudience(a,b){
 // just our instruction when the owner accepts or the review is no longer needed.
 const audienceReview=document.createTextNode("Membership changed. Review the recipients before sending.");
 // Holding Check delivery must not activate the review that replaces it.
-$("audience").onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
+$("audience").onkeydown=preventRepeatedActivation;
 function audienceAction(check){
   const button=$("audience"),subject=check?"delivery":"members";
   if(button.lastElementChild?.textContent===subject)return;
@@ -2219,7 +2226,10 @@ function drawAudience(list){
     audience=rememberAudience(next,recipients);pendingPost=null;$("audience").hidden=true;
     setChannelPost(!channelRestricted(next));
     audienceReview.replaceWith("Members reviewed.");
+    // Show the held draft and Send after approval. A tap should not
+    // open a software keyboard if the owner was reading elsewhere.
     if(resume)chat.focusComposer();
+    else chat.revealComposer();
   };
 }
 function openDecision(source){
@@ -2450,7 +2460,7 @@ function drawBriefing(next){
     }else{
       text("initiatives-title",projectPage===1?"Work updates":"Work updates · page "+projectPage);
       drawWork(visible,{
-        measurements:next.measurements,memberName, elapsed, available:id=>roster.has(id),coordinator:head,
+        measurements:next.measurements,memberName:memberCaption, elapsed, available:id=>roster.has(id),coordinator:head,
         decide:openDecision,
         storyboard:body=>api("storyboard",body),
         details:item=>api("briefing",null,"&item="+item.category.toLowerCase()+":"+item.id),
@@ -2463,7 +2473,7 @@ function drawBriefing(next){
       returningWork=undefined;
       workProjection=projection;
     }
-    decisionWait(next.owner_wait,state.now,memberName);
+    decisionWait(next.owner_wait,state.now,memberCaption);
     const waiting=next.owner_wait?.open||0,attention=waiting+" question"+(waiting===1?"":"s")+" need"+(waiting===1?"s":"")+" your answer";
     $("work-attention").hidden=!waiting;
     if($("work-attention-count").textContent!==attention)text("work-attention-count",attention);
@@ -2746,7 +2756,7 @@ function drawMemberDescription(person){
   if(profileActivity.textContent!==suffix)profileActivity.textContent=suffix;
   const prior=box.querySelector("[data-manager]");
   if(manager&&prior?.dataset.manager===manager.id&&prior.dataset.from===person.id){
-    if(prior.textContent!==rosterContact(manager))prior.textContent=rosterContact(manager);
+    setMemberName(prior,rosterContact(manager));
     if(box.firstChild.data!==prefix)box.firstChild.data=prefix;
     prior.ariaLabel=(owner()?"Message manager ":"Open manager profile ")+rosterContact(manager);
     prior.onclick=()=>openRelatedMember(person.id,manager.id,manager.name,true);
@@ -2754,7 +2764,7 @@ function drawMemberDescription(person){
   }
   const focused=document.activeElement===prior&&!!prior;
   if(manager){
-    const contact=node("button","quiet manager-contact",rosterContact(manager));
+    const contact=setMemberName(node("button","quiet manager-contact"),rosterContact(manager));
     contact.type="button";contact.dataset.manager=manager.id;contact.dataset.from=person.id;
     contact.ariaLabel=(owner()?"Message manager ":"Open manager profile ")+rosterContact(manager);
     contact.onclick=()=>openRelatedMember(person.id,manager.id,manager.name,true);
@@ -2772,7 +2782,7 @@ function drawPairContacts(source){
     if(!label)return [];
     const b=existing.get(id)||node("button","sub");
     b.type="button";b.dataset.pairContact=id;
-    if(b.textContent!=="Message "+label)b.textContent="Message "+label;
+    setMemberName(b,"Message "+label);
     b.onclick=()=>{
       if(thread!==source||!b.isConnected||!memberContact.label(id,person.name))return;
       const back=returnHistory===source,problem=openMemberContact(id,false);
@@ -2791,8 +2801,8 @@ function drawReports(id){
   const shown=$("reports").querySelectorAll("button");
   if(shown.length===reports.length&&reports.every((p,i)=>shown[i].dataset.report===p.id)){
     reports.forEach((p,i)=>{
-      const b=shown[i],label=rosterContact(p);
-      if(b.textContent!==label)b.textContent=label;
+      const b=shown[i];
+      setMemberName(b,rosterContact(p));
       b.onclick=e=>openRelatedMember(id,p.id,p.name,false,!e.detail);
     });
     return;
@@ -2801,7 +2811,7 @@ function drawReports(id){
   if(reports.length){
     $("reports").append(node("h3","","Direct reports"));
     for(const m of reports) {
-      const b=node("button","sub",rosterContact(m));
+      const b=setMemberName(node("button","sub"),rosterContact(m));
       b.dataset.report=m.id;
       b.onclick=e=>openRelatedMember(id,m.id,m.name,false,!e.detail);
       $("reports").append(b);
@@ -3056,7 +3066,7 @@ function drawMessages(list,auth=session){
       voice.select(voiceAllowed()?{...person,avatar,voiceProvider,voiceTransport:list.voice_transport}:null);
     memberStatus();
   }
-  const people=paused.length>2?paused.length+" members":paused.map(memberName).join(" and ");
+  const people=paused.length>2?paused.length+" members":paused.map(memberCaption).join(" and ");
   const note=paused.length?"Chat replies from "+people+" are paused."+
     " Check the existing reply history separately from current agent activity.":"";
   if($("reply-hold").textContent!==note)text("reply-hold",note);
@@ -3145,7 +3155,7 @@ function drawMessages(list,auth=session){
 }
 
 function showWaiting({label,remaining}){
-  const copy="Waiting for "+[...remaining].map(memberName).join(", ")+".";
+  const copy="Waiting for "+[...remaining].map(memberCaption).join(", ")+".";
   if(label.data!==copy)label.data=copy;
 }
 function editedReply(previous,current,responders){
@@ -3678,7 +3688,7 @@ $("send").onsubmit=e=>{
       const refused=!request.uncertain&&e.status>=400&&e.status<500&&e.status!==408;
       if(!valid()){
         if(retired)return;
-        const name=roster.get(member)?.name||"the previous conversation";
+        const name=memberDisplayName(roster.get(member)?.name||"the previous conversation");
         const warning=refused?"The message to "+name+" was not sent.":
           "Could not confirm the message to "+name+". Check that conversation before retrying.";
         deliveryNotice(warning);

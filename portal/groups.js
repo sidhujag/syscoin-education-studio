@@ -1,4 +1,4 @@
-import { $, node, text, memberRole, memberDisambiguators, matchesMember, elementPlacement, watchReaderScroll } from "./ui.js";
+import { $, node, text, setMemberName, memberRole, memberDisambiguators, matchesMember, elementPlacement, watchReaderScroll } from "./ui.js";
 
 export function groups({api,opened,refresh,state,allowed,session,updated=refresh,confirmPeople}){
   const dialog=$("group-picker"),search=$("group-find"),title=$("group-name");
@@ -28,7 +28,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
       const row=node("div","contact"),remove=node("button","sub","Remove");
       remove.type="button";remove.ariaLabel="Remove "+p.name;
       remove.onclick=()=>{if(remove.isConnected)savePerson(p);};
-      row.append(node("strong","copy",p.name),remove);
+      row.append(setMemberName(node("strong","copy"),p.name),remove);
       return row;
     });
     roster.replaceChildren(...(rows.length?rows:[node("small","","No people added yet.")]));
@@ -195,7 +195,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
       pick.type="checkbox";pick.checked=selected.has(p.id);
       const detail=labels.get(p.id),current=group?.members.includes(p.id);
       pick.ariaLabel=[p.name,detail].filter(Boolean).join(", ");
-      copy.append(node("strong","",p.name),node("small","",current&&mode==="add"?
+      copy.append(setMemberName(node("strong"),p.name),node("small","",current&&mode==="add"?
         ["Already here · add team",detail].filter(Boolean).join(" · "):detail||memberRole(p)));
       label.append(pick,copy);row.append(label);
       if(reports.has(p.id)){

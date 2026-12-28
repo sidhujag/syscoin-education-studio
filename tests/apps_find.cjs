@@ -1507,17 +1507,26 @@ for(const width of [320,1180])for(const mode of ["role","same role","variation"]
   const second={...first,id:"sam-2",name:secondName,...(sameRole?{}:{role:"Reviewer"})};
   state.members.push(second);rows.push({...hit,id:second.id,title:secondName,evidence:[],description:second.role});
   const prior=calls.length;await p.clock.fastForward(16000);
-  const label1=sameRole?"Sam Ray · sam":"Sam Ray · Engineering · Engineering",label2=secondName+" · "+(sameRole?"sam-2":"Reviewer · Engineering");
+  const label1=sameRole?"Sam Ray · sam":"Sam Ray · Engineering · Engineering";
+  const suffix=sameRole?" · sam-2":" · Reviewer · Engineering",label2=secondName+suffix;
   const direct1=button("Message "+label1),direct2=button("Message "+label2);
-  await direct1.waitFor();assert.ok(await oldNode.evaluate(el=>el.isConnected&&el.ariaLabel!=="Message Sam Ray"));
+  await direct1.waitFor();assert.ok(await direct1.evaluate((el,original)=>el===original,oldNode));
   assert.equal(calls.length,prior,"Passive roster label change requires no new discovery read");
   await find();await direct2.waitFor();assert.ok(await direct1.isVisible());
-  for(const [label,id] of [[label1,"sam"],[label2,"sam-2"]]){
-    const labels=await panel.locator(".ap-row[data-return-key]").evaluateAll((rows,id)=>rows.filter(r=>r.dataset.returnKey===JSON.stringify(["person",id])).map(r=>r.querySelector("strong").textContent),id);
-    assert.deepEqual(labels,[label]);
+  // Keep the authored name for contact checks, including the unsupported
+  // variation selector that can hide a letter in the rendered label.
+  for(const [label,visible,id] of [[label1,label1,"sam"],[label2,"Sam Ray"+suffix,second.id]]){
+    const labels=await panel.locator(".ap-row[data-return-key]").evaluateAll((rows,id)=>rows
+      .filter(r=>r.dataset.returnKey===JSON.stringify(["person",id])).map(r=>{
+        const name=r.querySelector("strong"),action=r.parentElement.querySelector("button[data-contact]");
+        return {visible:name.innerText,title:name.title,id:action.dataset.contact,aria:action.ariaLabel};
+      }),id);
+    assert.deepEqual(labels,[{visible,title:visible===label?"":label,id,aria:"Message "+label}]);
   }
   await direct2.focus();await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
-  assert.equal(await p.textContent("#person"),secondName);
+  assert.equal(await p.innerText("#person"),"Sam Ray");
+  assert.equal(await p.getAttribute("#person","title"),mode==="variation"?secondName:null);
+  assert.equal(await p.innerText("#chat-member-key"),second.id);
   assert.deepEqual(calls.filter(d=>d.action==="discover"&&d.query==="sam-2").at(-1),{action:"discover",query:"sam-2",kinds:["person"],cursor:0});
   assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
   assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));

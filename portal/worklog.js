@@ -1,4 +1,4 @@
-import { $, node, text, channelLabel, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement } from "./ui.js";
+import { preventRepeatedActivation, $, node, text, channelLabel, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -95,7 +95,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     if(!taskList.hidden&&current()&&page?.item&&page.parent&&!linking)load(page.parent,false,page.anchor);
   };
   let suspended,pendingReturn;
-  const display=(names,key)=>names?.[key]||name(key)||key;
+  const display=(names,key)=>memberDisplayName(names?.[key]||name(key)||key);
   const embedded=root.id==="directory-work";
   const scroller=embedded?document.scrollingElement:root;
   const searchBar=node("form","task-search"),taskQuery=node("input");
@@ -316,7 +316,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     const who=here.parent.filter;
     if(!who)return "All tasks";
     const person=contact.label(who,name(who));
-    return person?"Tasks with "+person:"Member tasks";
+    return person?"Tasks with "+memberDisplayName(person):"Member tasks";
   }
   function backButton(here){
     return action(backCaption(here),()=>{
@@ -392,8 +392,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   // A recorded name alone never grants a current contact.
   function contactLabel(b,label){
     b.ariaLabel=b.title="Message "+label;
-    if(team)b.replaceChildren(pathIcon("M20 11a8 8 0 0 1-8 8H7l-4 2 1.5-5A8 8 0 1 1 20 11ZM8 11h.01M12 11h.01M16 11h.01"),node("bdi","",label));
-    else b.textContent=label;
+    if(team)b.replaceChildren(pathIcon("M20 11a8 8 0 0 1-8 8H7l-4 2 1.5-5A8 8 0 1 1 20 11ZM8 11h.01M12 11h.01M16 11h.01"),node("bdi","",memberDisplayName(label)));
+    else b.textContent=memberDisplayName(label);
   }
   function memberFacts(card,names){
     const notice=node("small","contact-status");notice.setAttribute("role","status");
@@ -458,9 +458,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     for(const entry of root.querySelectorAll("[data-work-contact-member]")){
       const b=entry.querySelector("button");if(!b)continue;
       const {workContactMember:id,workContactName:expected}=entry.dataset,label=contact.label(id,expected);
-      if(label){if(b.textContent!==label)contactLabel(b,label);continue;}
+      if(label){if(b.title!=="Message "+label)contactLabel(b,label);continue;}
       const at=document.activeElement===b?anchor(b):null;
-      entry.textContent=expected;signature="";
+      entry.textContent=memberDisplayName(expected);signature="";
       if(at)position(root,at,false);
     }
     // A label above the exact focused contact can reflow it too. Capture
@@ -652,7 +652,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     for(const item of data.items.slice(Math.max(0,start-5),start+1)){
       const post=node("article","task-update");
       post.classList.toggle("task-target",item.id===m.id);
-      post.append(node("strong","",item.member_id==="owner"?"You":(data.names?.[item.member_id]||name(item.member_id))),
+      post.append(node("strong","",item.member_id==="owner"?"You":display(data.names,item.member_id)),
         node("small","",new Date(item.created_at*1000).toLocaleString()),
         node("p","task-copy",item.held?"Message on hold":item.body));
       if(team&&item.id===m.id)box.append(post);
@@ -965,16 +965,22 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     if(check)action.onmousedown=e=>{if(e.button===0&&document.activeElement===action)e.preventDefault();};
     action.checkpoint=checkpoint;action.revision=revision;action.check=check;
     action.ariaDisabled=String(disabled);
-    action.onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
+    action.onkeydown=preventRepeatedActivation;
     if(previous&&previous===document.activeElement)focusStatus();
     status.replaceChildren(label,action);
   }
+  // A tap can land on a button that already has keyboard focus.
+  let keyboardReply=false;
+  submit.onclick=e=>{keyboardReply=!e.detail;};
   function controls(){
     const checking=pending&&!sending;
     const review=reviewed!=null&&reviewed.revision!==group?.revision;
     const waiting=!ready()||!group||!page||page.group.revision!==group.revision;
     const closed=page?.root.held||!hasRecipients();
     input.readOnly=!!pending||waiting||closed;
+    // Disabling the focused button can send the next Tab out of the dialog.
+    // The read-only draft keeps Retry one Tab away if delivery is uncertain.
+    if(sending&&keyboardReply&&document.activeElement===submit)input.focus({preventScroll:true});
     const size=messageSize(input.value);
     submit.disabled=!!sending||!!checkHistory||!checking&&(input.readOnly||archived()||size.over||!input.value.trim());
     const label=checking?"Retry":review?"Review":"Reply";
@@ -1134,7 +1140,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       const target=messageAt(log,focus);
       if(target)focusMessage(target,follow);
       else status.textContent="This reply is no longer available.";
-    }else if(end)log.scrollTop=log.scrollHeight;
+    }else if(end&&(!restore||!log.contains(document.activeElement)))log.scrollTop=log.scrollHeight;
     else if(restore)restore();
     else log.scrollTop=0;
     edited?.();
@@ -1162,7 +1168,12 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   async function load(before=cursor,focus,end=false){
     if(!current()||checkHistory)return;
     if(!page&&!reload)notice="";
-    if(before!==cursor){suspend();cursor=before;}
+    if(before!==cursor){
+      // A reply can finish while the reader is using an older page.
+      // Keep keyboard focus in the log when those actions are removed.
+      if(log.contains(document.activeElement))log.focus({preventScroll:true});
+      suspend();cursor=before;
+    }
     if(focus!==undefined){
       requestedReply=focus?{id:focus,follow:true}:null;
       motion.reset();
@@ -1274,8 +1285,9 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     if(sent!==pending)return;
     pending=reviewed=null;sending=false;input.value="";mentions.clear();fit();
     receipt.event=saved.event_id;notice=receipt;controls();settled();
-    if(!cursor&&page?.items.some(item=>item.id===saved.event_id))log.scrollTop=log.scrollHeight;
-    else load(null,null,true);
+    if(!cursor&&page?.items.some(item=>item.id===saved.event_id)){
+      if(!log.contains(document.activeElement))log.scrollTop=log.scrollHeight;
+    }else load(null,null,true);
     posted();
   };
   log.onscroll=seen;
@@ -1344,7 +1356,7 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
       review.dataset.key=key;
       if(key!==assigned)review.append(title,node("br"));
       review.title="Open task · "+title;
-      review.append(label(outcome)+" by "+name(reviewer)+" · ",time(at,data.as_of));
+      review.append(label(outcome)+" by "+memberDisplayName(name(reviewer))+" · ",time(at,data.as_of));
       box.append(review);
     }
     if(work.contributions){
@@ -1355,7 +1367,7 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
   }
   if(assessment){
     const decision={advance:"Advancement",continue:"Continue",support:"Support",escalate:"Escalated",waiting:"Waiting"};
-    line("Last manager review · "+decision[assessment.outcome]+" · "+name(assessment.manager)+" · ",time(assessment.at,data.as_of));
+    line("Last manager review · "+decision[assessment.outcome]+" · "+memberDisplayName(name(assessment.manager))+" · ",time(assessment.at,data.as_of));
   }
   if(advances)line(count(advances,"verified advancement"));
   if(reassessment)line(reassessment+" awaiting reassessment");
@@ -1594,7 +1606,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     const scope=person?"Tasks with "+(workContact?.label(person,who)||who):"All tasks";
     if(action.title===scope)return;
     action.title=action.ariaLabel=scope;
-    action.querySelector("span").textContent=scope;
+    action.querySelector("span").textContent=memberDisplayName(scope);
   }
   function begin(){
     identity=thread()||"";

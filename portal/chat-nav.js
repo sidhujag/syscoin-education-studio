@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, channelLabel, showProgress, memberRole, memberDisambiguators, channelDisambiguators, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus } from "./ui.js";
+import { $, node, text, channelLabel, showProgress, memberRole, memberDisambiguators, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -135,12 +135,12 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       mark.setAttribute("width","19");mark.setAttribute("height","19");
       b.append(mark);b.title=[detail?authoredDisplayName(row.title):row.title,detail].filter(Boolean).join(" · ");
     }
-    const channelName=!person&&detail?authoredDisplayName(row.title):row.title;
+    const channelName=person?memberDisplayName(row.title):detail?authoredDisplayName(row.title):row.title;
     const name=node("span","rail-name",channelName);
     if(!person)name.dir="auto";
     if(detail){
       const copy=node("span","rail-contact-name");
-      const identity=node("small","rail-contact-detail",detail);if(!person)identity.dir="ltr";
+      const identity=node("small","rail-contact-detail",person?memberDisplayName(detail):detail);if(!person)identity.dir="ltr";
       copy.append(name,identity);b.append(copy);
     }else b.append(name);
     const unread=counts.get(row.thread),count=unread>99?"99+":unread;
@@ -207,7 +207,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
         const b=node("button","inbox-entry"),copy=node("span","copy");
         b.type="button";b.dataset.inbox=row.thread;
         if(!recent)b.dataset.head=row.id;
-        copy.append(node("strong","",title),node("small","",info));
+        copy.append(setMemberName(node("strong"),title),node("small","",memberDisplayName(info)));
         b.append(face(person||{name:sender,id:row.sender}),copy);
         b.onclick=e=>{
           if(!current()||thread()||!b.isConnected||blocked(switchReason))return;

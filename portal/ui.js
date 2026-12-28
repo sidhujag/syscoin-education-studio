@@ -1,5 +1,12 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
+// Enter activates on keydown. A repeated Space can arm a new button
+// for activation on keyup, even if the press began on a different one.
+export function preventRepeatedActivation(e){
+  if(e.target.tagName!=="BUTTON")return;
+  if((e.key==="Enter"&&e.repeat)||(e.key===" "&&(e.repeat||e.target.disabled)))e.preventDefault();
+}
+
 // Replacing a live status can briefly empty its row. WebKit may clamp
 // the reader to that shorter height before the new text appears.
 export function statusText(el,value){
@@ -8,9 +15,31 @@ export function statusText(el,value){
   if(value&&label instanceof Text&&!label.nextSibling)label.data=value;
   else el.textContent=value;
 }
+// A nonmodal side panel can close while the user is typing elsewhere.
+// Some browsers move focus back to its old launcher even in that case.
+// Keep the current selection, which may have changed since the panel opened.
+export function closeDialog(box,opener){
+  if(!box.open)return;
+  const current=document.activeElement;
+  const outside=current&&current!==document.body&&!box.contains(current)&&!box.matches(":modal");
+  const field=outside?current:opener;
+  const range=field?.selectionStart==null?null:[field.selectionStart,field.selectionEnd,field.selectionDirection];
+  box.close();
+  if(outside&&current.isConnected&&document.activeElement!==current)current.focus({preventScroll:true});
+  if(range&&document.activeElement===field)field.setSelectionRange(...range);
+}
+
 // Down can arrive during the search delay. Follow only that read and only
 // while the reader stays in the field without starting another interaction.
-export function searchResultFocus(field,firstResult,pendingRead){
+export function searchResultFocus(field,firstResult,pendingRead,titleSelector){
+  function focusResult(result){
+    // A card can be taller than the reader. Reveal its name once, without
+    // letting a delayed native focus scroll bring the card's top back.
+    const title=titleSelector&&result.querySelector(titleSelector);
+    result.focus({preventScroll:!!title});
+    if(title&&document.activeElement===result&&!elementPlacement(title)?.full)
+      title.scrollIntoView({block:"start",inline:"nearest",behavior:"instant"});
+  }
   let wanted;
   const cancel=()=>{wanted=null;};
   for(const type of ["blur","input","pointerdown","compositionstart"])field.addEventListener(type,cancel);
@@ -19,7 +48,7 @@ export function searchResultFocus(field,firstResult,pendingRead){
     if(e.key!=="ArrowDown"||e.defaultPrevented||e.isComposing||e.keyCode===229||
        e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
     const first=firstResult();
-    if(first){e.preventDefault();first.focus();}
+    if(first){e.preventDefault();focusResult(first);}
     else{
       wanted=pendingRead();
       if(wanted)e.preventDefault();
@@ -28,7 +57,8 @@ export function searchResultFocus(field,firstResult,pendingRead){
   return {cancel,loaded(request){
     if(wanted!==request)return;
     cancel();
-    if(document.activeElement===field)firstResult()?.focus();
+    const first=document.activeElement===field&&firstResult();
+    if(first)focusResult(first);
   }};
 }
 
@@ -371,7 +401,7 @@ export function graphemePrefix(text,count){
 }
 export const displayMark=name=>graphemePrefix(name,1).toUpperCase();
 export function avatarInitials(name){
-  const [first,second]=name.trim().split(/\s+/u,2);
+  const [first,second]=memberDisplayName(name).trim().split(/\s+/u,2);
   const letters=second?graphemePrefix(first,1)+graphemePrefix(second,1):graphemePrefix(first,2);
   return graphemePrefix(letters.toUpperCase(),2);
 }
@@ -459,6 +489,19 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),rese
 // and decomposed script text can be meaningful. Omit only a wholly blank
 // visual name when an exact identity is available beside it.
 export const authoredDisplayName=text=>visibleName(text)?text:"";
+// A selector after a non-emoji base can hide its letter in WebKit.
+// Keep the shaping run intact and ignore only unsupported VS16 here.
+// Never apply this projection to a draft, mention binding or lookup.
+export const memberDisplayName=name=>name.replace(/(\P{Emoji})\ufe0f+/gu,"$1");
+// For a plain label with no other tooltip, retain the full authored value
+// on the element if its presentation differs. Clear it on reuse.
+export function setMemberName(el,name){
+  const display=memberDisplayName(name);
+  if(el.textContent!==display)el.textContent=display;
+  if(name!==display)el.title=name;
+  else el.removeAttribute("title");
+  return el;
+}
 export const channelLabel=title=>title&&!title.startsWith("#")?"#"+title:title;
 // Only the currently authorized title list is available, not its hidden or
 // off-page channels. A visible collision gets the exact existing room ID.
@@ -471,6 +514,14 @@ export const channelDisambiguators=channels=>identitySuffixes(channels,c=>c.titl
 // word-order differences. Match the apostrophe aliases in client_roster._name_key
 // without rewriting an independent member's displayed name or a channel query.
 const memberSearchText=value=>value.normalize("NFKD").replace(/[‘’‛ʼʻ]/gu,"'").replace(/\p{M}/gu,"").toLowerCase();
+// Reserve the final mention labels across the whole channel before the
+// picker filters them. A member's name can itself contain another's suffix.
+export function mentionChoices(people){
+  const marks=identitySuffixes(people,p=>memberSearchText(visibleName(p.name)),p=>p.id);
+  return people.map(({id,name})=>({
+    id,name,marked:marks.has(id),label:"@"+line(memberDisplayName(name),marks.get(id))
+  }));
+}
 export function matchesMember(p,term){
   if(term.trim()===p.id)return true;
   const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
@@ -492,7 +543,7 @@ export function memberLookup(input,members){
   const people=()=>members()??null;
   const validate=()=>{
     const value=input.value,person=people()?.get(value);
-    const label=person?line("Selected",person.name,memberRole(person)):"";
+    const label=person?line("Selected",memberDisplayName(person.name),memberRole(person)):"";
     if(selected.textContent!==label)selected.textContent=label;
     selected.hidden=!label;
     input.setCustomValidity(value&&!person?"Choose a current member from the matches.":"");
@@ -535,7 +586,7 @@ export function memberLookup(input,members){
     shown=signature;
     options=matches.map((person,i)=>{
       const option=node("div","ap-member-option");
-      option.append(node("strong","",person.name),node("span","",line(memberRole(person),person.id)));
+      option.append(setMemberName(node("strong"),person.name),node("span","",line(memberRole(person),person.id)));
       option.dataset.member=person.id;
       option.id=list.id+"-"+i;option.setAttribute("role","option");option.setAttribute("aria-selected","false");
       option.onpointerdown=e=>e.preventDefault();option.onclick=()=>select(person);

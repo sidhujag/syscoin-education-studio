@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft} from "./chat.js";
-import {avatarHue,avatarInitials,node,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
+import {preventRepeatedActivation,avatarHue,avatarInitials,memberDisplayName,setMemberName,mentionChoices,line,node,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
 
 const paths={
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -152,6 +152,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   // Keep a single handoff until the original scroll settles or a new
   // gesture, pane, control or destination supersedes it.
   let wheel,landing;
+  // A page scroll can start over the masthead or directory as well as
+  // the conversation, and move the page before resize and scroll arrive.
+  function trackWheel(event){
+    followPendingFeed(document.activeElement);
+    if(!event.ctrlKey&&event.deltaY)wheel=AbortSignal.timeout(500);
+  }
   function releaseJump(){
     wheel=null;
     landing?.events.abort();landing=null;
@@ -241,6 +247,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     return identity?[authoredDisplayName(g.title),identity].filter(Boolean).join(" · "):g.title;
   };
   const member=id=>overview?.members.find(m=>m.id===id);
+  // Use the whole authorized directory for collisions, even in a filtered
+  // list or a channel with only one of two equally named members.
+  let directoryNames=new Map();
+  function memberLabels(guests=[],reserved=[]){
+    const people=[owner,...overview.members,...guests];
+    const marks=identitySuffixes(people,p=>p.name,p=>p.id,{reserved});
+    return new Map(people.map(p=>[p.id,{label:line(p.name,marks.get(p.id)),suffix:marks.get(p.id)}]));
+  }
+  const workerNames=task=>task.workers.map(id=>directoryNames.get(id)?.label);
   const portraits=portraitPicker({api,refresh,members:()=>overview.members,person:id=>
     session()&&overview?.id===id?{id,name:overview.name,human:true,portrait:overview.portrait}:null});
   const task=key=>overview?.tasks?.find(t=>t.key===key);
@@ -350,7 +365,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       },video?"still":"picture");
       const idle=[...toggle.childNodes];
       toggle.onfocus=()=>{reader=followPreview(toggle,feed,frame);};
-      toggle.onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
+      toggle.onkeydown=preventRepeatedActivation;
       toggle.setAttribute("aria-label",alt);toggle.setAttribute("aria-expanded","false");strip.append(toggle);
     });
     box.append(strip,frame,note);return box;
@@ -382,13 +397,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     apps()?.workspace(null);
     ++epoch;++readNumber;
     closePreview();document.removeEventListener("visibilitychange",checkPreview);
-    main=detail=overview=directoryVersion=null;stack=[];menu=false;pages=[];wanted=[];
+    main=detail=overview=directoryVersion=null;directoryNames.clear();stack=[];menu=false;pages=[];wanted=[];
     drafts.clear();checkingDrafts=false;input.value="";
     for(const el of [root,base,side,identity,list,notice])el.replaceChildren();
     window.removeEventListener("beforeunload",warning);
     compact.removeEventListener("change",layout);
     root.removeEventListener("focusin",trackBox);
     window.removeEventListener("scroll",trackBox);
+    window.removeEventListener("wheel",trackWheel);
     window.removeEventListener("resize",fitBox);
     activeBox=null;
     watchComposers();mast.disconnect();directoryReader.close();
@@ -498,18 +514,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       focusNavigation(base.querySelector("#ph-current"),!!reveal);
     return pending;
   }
-  function memberButton(person){
+  function memberButton(person,names=directoryNames){
     const b=button("ph-member","",()=>inspect(info("person",person.id)));
     b.dataset.anchor="member:"+person.id;
     const copy=node("span","ph-text");
-    copy.append(node("strong","",person.name),node("small","",person.role||"Agent"));
+    const detail=line(person.role||"Agent",names.get(person.id).suffix);
+    copy.append(setMemberName(node("strong"),person.name),node("small","",memberDisplayName(detail)));
     b.append(face(person.name,person.id,person.portrait),copy);
     return b;
   }
   function taskButton(item){
     const b=button("ph-task","",()=>inspect({...info("task"),key:item.key}));
     b.dataset.anchor="task:"+item.key;
-    const names=item.workers.map(id=>member(id)?.name).filter(Boolean);
+    const names=workerNames(item).filter(Boolean).map(memberDisplayName);
     b.append(node("span","ph-label",taskState(item.state)),node("strong","",item.title),
       node("small","",names.join(", ")||noListedMembers));
     return b;
@@ -537,8 +554,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // The same account owns this launcher, including while the dialog is open.
     if(old&&editable){
       const name=identity.querySelector(".ph-text strong");
-      if(name.textContent!==overview.name){
-        name.textContent=overview.name;
+      if((name.title||name.textContent)!==overview.name){
+        setMemberName(name,overview.name);
         old.firstChild.textContent=avatarInitials(overview.name);
         if(reveal)focusNavigation(old);
       }
@@ -546,7 +563,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       return;
     }
     const me=node("div","ph-text");
-    me.append(node("strong","",overview.name),node("small","",session()?.role==="viewer"?"Workspace viewer":"Channel guest"));
+    me.append(setMemberName(node("strong"),overview.name),node("small","",session()?.role==="viewer"?"Workspace viewer":"Channel guest"));
     // The drawer's Back button survives changes to the displayed profile.
     let mine=face(overview.name,overview.id,overview.portrait);
     if(editable){
@@ -568,10 +585,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const channels=overview.channels.filter(g=>match(g.title)),members=overview.members.filter(p=>matchesMember(p,term));
     const channelLabels=channelDisambiguators(overview.channels);
     const tasks=q?(overview.tasks||[]).filter(t=>match(t.title,t.state,taskState(t.state))):[];
-    // Unmatched records cannot change a filtered list. Include the names of
+    // A filtered-out namesake can affect a visible label. Include names of
     // workers on matching tasks even when those members are themselves hidden.
-    const current=JSON.stringify([overview.name,overview.portrait,channels.map(g=>[g.id,channelName(g,channelLabels)]),members,
-      q?tasks.map(t=>[t,t.workers.map(id=>member(id)?.name)]):overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
+    const current=JSON.stringify([overview.name,overview.portrait,channels.map(g=>[g.id,channelName(g,channelLabels)]),members.map(p=>[p,directoryNames.get(p.id)]),
+      q?tasks.map(t=>[t,workerNames(t)]):overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
     if(current===directoryVersion)return;
     directoryVersion=current;
     myProfile();
@@ -599,7 +616,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(main.id===g.id)b.setAttribute("aria-current","page");
       return b;
     }));
-    section("Members",members.map(memberButton));
+    section("Members",members.map(p=>memberButton(p)));
     if(q)section("Tasks",tasks.map(taskButton));
     if(!rows.length)rows.push(node("p","ph-empty",q?(pages.length||overview.before?"No matches on this page.":"No matches"):"No channels or members to show."));
     if(q&&(pages.length||overview.before))rows.push(taskPager(true));
@@ -615,12 +632,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const {el,type,id,key}=this;
     const person=member(id),item=task(key),group=type==="people"&&main?.room;
     const visible=(overview.tasks||[]).filter(t=>type==="tasks"||t.workers.includes(id));
+    const channelNames=group&&memberLabels(group.people);
     // An unrelated roster change should leave a detail panel intact.
     // All channel titles can affect the labels of linked discussions.
     const signature=JSON.stringify(type==="person"?
-      [person,visible.map(t=>[t,t.workers.map(id=>member(id)?.name)]),pages,overview.before]:
-      type==="people"?[group,group?.members.map(member),overview.owner_portrait,overview.portrait]:
-      type==="task"?[item,item?.workers.map(member),overview.channels.map(g=>[g.id,g.title])]:
+      [person,directoryNames.get(id),visible.map(t=>[t,workerNames(t)]),pages,overview.before]:
+      type==="people"?[group,group?.members.map(member),group&&[owner,...group.people,...group.members.map(member)]
+        .map(p=>channelNames.get(p?.id)),overview.owner_portrait,overview.portrait]:
+      type==="task"?[item,item?.workers.map(member),item&&workerNames(item),overview.channels.map(g=>[g.id,g.title])]:
       [visible,overview.members,pages,overview.before]);
     if(this.version===signature)return;
     this.version=signature;
@@ -637,14 +656,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       head=heading("Tasks",paged?"Public tasks · Page "+(pages.length+1):count(visible.length,"public task"));
       append(visible.map(taskButton),paged?"No tasks on this page.":"No public tasks to show yet.");
     }else if(type==="person"&&person){
-      head=heading(person.name,["Agent",person.role].filter(Boolean).join(" · "),true);
+      const label=memberDisplayName(directoryNames.get(id).label);
+      head=heading(label,["Agent",person.role].filter(Boolean).join(" · "),true);
       head.lastChild.before(face(person.name,person.id,person.portrait));
       content.append(node("h3","ph-label","Public tasks"));
-      append(visible.map(taskButton),paged?"No tasks for "+person.name+" on this page.":"No public tasks for "+person.name+".");
+      append(visible.map(taskButton),paged?"No tasks for "+label+" on this page.":"No public tasks for "+label+".");
     }else if(type==="task"&&item){
       head=heading("Task",taskState(item.state),true);
       content.append(node("h3","ph-title",item.title),node("h3","ph-label","Task members"));
-      append(item.workers.map(member).filter(Boolean).map(memberButton),noListedMembers);
+      append(item.workers.map(member).filter(Boolean).map(p=>memberButton(p)),noListedMembers);
       const labels=channelDisambiguators(overview.channels),discussions=[];
       for(const link of item.links||[]){
         const room=overview.channels.find(g=>link.thread==="group:"+g.id);
@@ -659,8 +679,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
     }else if(group){
       head=heading("People","#"+group.title,true);
-      for(const p of [owner,...group.people])content.append(humanRow(p));
-      for(const who of group.members)if(member(who))content.append(memberButton(member(who)));
+      for(const p of [owner,...group.people])content.append(humanRow(p,channelNames));
+      for(const who of group.members)if(member(who))content.append(memberButton(member(who),channelNames));
     }else{
       head=heading("Details","",true);
       content.append(node("p","ph-empty","This item is no longer available."));
@@ -741,9 +761,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(id===overview.id)return overview.portrait;
     return member(id)?.portrait||room?.people.find(p=>p.id===id)?.portrait;
   }
-  function humanRow(p){
+  function humanRow(p,names){
     const row=node("div","ph-member");
-    row.append(face(p.name,p.id,portrait(p.id,main.room)),node("strong","",p.name),node("small","",p.id===overview.id?"You":"Human"));
+    const detail=line(p.id===overview.id?"You":"Human",names.get(p.id).suffix);
+    row.append(face(p.name,p.id,portrait(p.id,main.room)),setMemberName(node("strong"),p.name),node("small","",detail));
     return row;
   }
 
@@ -784,7 +805,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const entry={el,id,thread,type:"chat",update,sync,stopResume,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
     entry.watch=fields=>{write.watch(fields);fields.set(note,fitPendingFeed);};
-    let snapshot,appRevision,headerVersion,position,serial=0,items=[],before,loading,people={},drawn=new Map();
+    let snapshot,appRevision,headerVersion,position,serial=0,items=[],before,loading,people={},labels,drawn=new Map();
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
     const memberCount=()=>1+entry.room.members.length+entry.room.people.length;
     function identifyHeading(header){
@@ -829,7 +850,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(entry.room)write.sync();
     }
     function name(who){
-      return who===overview.id?overview.name:member(who)?.name||people[who]||(who==="owner"?"Owner":"Past member");
+      return memberDisplayName(labels.get(who)?.label||people[who]||"Past member");
     }
     // A new reply can move its launcher from the header to the end of
     // the post. Only the same action on the same destination may inherit
@@ -963,18 +984,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       pendingFocus(feed,note);
     });
     feed.addEventListener("blur",()=>pendingFeeds.delete(feed));
-    // A wheel can move the page before resize and scroll are delivered together.
-    el.addEventListener("wheel",event=>{
-      followPendingFeed(document.activeElement);
-      // Bound a wheel with no scrollend just as in watchReaderScroll.
-      if(!event.ctrlKey&&event.deltaY)wheel=AbortSignal.timeout(500);
-    },{passive:true});
     function render(page,older,version){
       checkResume();
       const action=rememberPostAction();
       const save=position?.feed||older&&resume?.restore||rememberPosition(feed);
       if(older)stopResume();
       entry.room=page.group;entry.root=page.root?.id;people={...people,...page.names};
+      labels=memberLabels(page.group.people);
       refreshHeading();
       if(older){
         items=page.items.concat(items);before=page.before;
@@ -1038,7 +1054,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // confirms this room. A refusal or mismatched page cancels the return.
       if(!recheck)position=null;
       else if(entry.room&&el.getClientRects().length)position=write.pause(feed);
-      ++serial;loading=snapshot=entry.room=null;items=[];before=null;people={};
+      ++serial;loading=snapshot=entry.room=labels=null;items=[];before=null;people={};
       drawn.clear();feed.replaceChildren();note.replaceChildren();write.reset();
       refreshHeading();
     }
@@ -1129,6 +1145,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     box.append(mention,draft,counter,send);
     let option=0,key,implicit,discarding;
     const agents=()=>panel.room.members.map(member).filter(Boolean);
+    // Reserve the last approved labels for this draft. If a person leaves
+    // the directory their replacement cannot silently reuse that label.
+    function recipients(previous){
+      const {people}=panel.room,labels=memberLabels(people,previous);
+      return [owner,...people,...agents()].map(p=>[p.id,labels.get(p.id).label]);
+    }
     const mentions=mentionDraft(draft,()=>agents().map(a=>a.id),id=>member(id)?.name||"");
     const message=node("span","ph-prompt");
     // Keep both ends of a long recipient list in view. At its boundary a
@@ -1202,7 +1224,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     function save(){
       if(!draft.value)forget(key);
       else{
-        const saved=drafts.get(key)||{revision:panel.room.revision};
+        const saved=drafts.get(key)||{revision:panel.room.revision,audience:recipients()};
         drafts.set(key,{...saved,body:draft.value,mentions:mentions.snapshot(),error:"",standalone:false});
         window.addEventListener("beforeunload",warning);
       }
@@ -1262,11 +1284,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const offered=target();
       if(!offered||(!explicit&&offered.typed===undefined))return;
       const origin=explicit?null:offered;
-      for(const agent of agents()){
+      for(const agent of mentionChoices(agents())){
         const name=normalize(agent.name);
         if(!matches(name,offered.query))continue;
-        const duplicate=agents().filter(a=>normalize(a.name)===name).length>1;
-        const pick=button("ph-pick","@"+agent.name+(duplicate?" · "+agent.id:""),()=>{
+        const pick=button("ph-pick",agent.label,()=>{
           // The caret can move without an input event while the picker is open.
           const current=target();
           if(!current||!ownsCaret(origin,current)||!matches(name,current.query)||!agents().some(a=>a.id===agent.id&&a.name===agent.name))return dismiss();
@@ -1298,7 +1319,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // A held Enter can follow focus from a decision or a mention into the
     // draft. Only a fresh key press may activate the next control.
     el.addEventListener("keydown",e=>{
-      if(e.key==="Enter"&&e.repeat&&!e.isComposing&&e.keyCode!==229)e.preventDefault();
+      if(e.isComposing||e.keyCode===229)return;
+      if(e.target.tagName==="BUTTON")preventRepeatedActivation(e);
+      else if(e.key==="Enter"&&e.repeat)e.preventDefault();
     },true);
     // Tab can reset a textarea's selection to zero in WebKit. Restore
     // only the same unedited draft on that keyboard step.
@@ -1368,10 +1391,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           action("Refresh",()=>refresh()));
       }else if(changed){
         dismiss();
-        const names=[owner,...group.people,...agents()].map(p=>p.name);
+        const audience=recipients(item.audience),names=audience.map(([,label])=>memberDisplayName(label));
         const approve=action("Use current audience",e=>{
           if(item!==drafts.get(key)||panel.room!==group)return;
-          item.review=item.staleAudience=false;item.revision=group.revision;sync();
+          item.review=item.staleAudience=false;item.revision=group.revision;item.audience=audience;sync();
           if(!e.detail||document.activeElement===draft)restoreRowFocus(draft,true);
         });
         // Retain an active selection through a click or tap. Focusing an
@@ -1386,7 +1409,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
             note.textContent=item.error+" Finish your existing channel draft first.";
             return;
           }
-          drafts.set(target,{body:item.body,revision:item.revision,mentions:item.mentions});
+          drafts.set(target,{body:item.body,revision:item.revision,mentions:item.mentions,audience:item.audience});
           forget(key);
           choose(main.id===panel.id?main:chat(panel.id),e);
           main.sync();
@@ -1457,6 +1480,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       compact.addEventListener("change",layout);
       root.addEventListener("focusin",trackBox);
       window.addEventListener("scroll",trackBox);
+      window.addEventListener("wheel",trackWheel,{passive:true});
       window.addEventListener("resize",fitBox);
       document.addEventListener("visibilitychange",checkPreview);
       for(const el of document.querySelectorAll("body > header,#alert"))mast.observe(el);
@@ -1477,7 +1501,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(serial!==readNumber||!isCurrent(visit))return;
     if(overview&&next.id!==overview.id){clear();return refresh();}
     notice.replaceChildren();space.hidden=false;
-    overview=next;pages=path;
+    overview=next;pages=path;directoryNames=memberLabels();
     apps()?.workspace({space,sidebar,side,list});
     // If a channel disappears, no stale posts, queued sends or thread previews survive.
     for(const key of drafts.keys())if(!channel(Number(key.split(":")[0])))forget(key);

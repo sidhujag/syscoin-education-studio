@@ -296,6 +296,8 @@ export function sizeChat({resize}){
     if(autoFull())setSize(Math.min(innerWidth*.92,1460),Math.min(innerHeight*.9,920));
   }
   function change(grip,{w,h},dx,dy){
+    // Arrow keys and drags move the visible edge in physical coordinates.
+    if(getComputedStyle(grip).direction==="rtl")dx=-dx;
     if(grip===bar){
       const width=clamp(w-dx,minSide,maxSide())+"px";
       if(modal.dataset.side==="knowledge")modal.style.setProperty("--knowledge-width",width);

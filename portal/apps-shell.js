@@ -1,4 +1,4 @@
-import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, watchReaderScroll, ownedReader, displayMark, focusChatReader } from "./ui.js";
+import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, watchReaderScroll, ownedReader, displayMark, focusChatReader, closeDialog } from "./ui.js";
 import { appSource, createApps } from "./apps.js";
 
 // Loaded only for an authenticated session with Apps. The generic panel
@@ -492,7 +492,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const focus=returnTo;
     const restore=full()||root.contains(document.activeElement)||document.activeElement===document.body;
     returnTo=active=null;
-    preserve(()=>{root.close();document.body.append(root);});
+    preserve(()=>{closeDialog(root,focus);document.body.append(root);});
     if(restore&&!leaving&&alive()){
       const fallback=guest?guest.space.querySelector(".apps-add"):chat.open?$("draft"):directory;
       const target=focus?.getClientRects().length?focus:fallback;

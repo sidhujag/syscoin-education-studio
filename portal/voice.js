@@ -1,4 +1,4 @@
-import { $, text } from "./ui.js";
+import { preventRepeatedActivation, $, text } from "./ui.js";
 import { callMedia, canShareVideo, callButton } from "./call-media.js";
 import * as turn from "./turn.js";
 import { parsePresentation } from "./stage.js";
@@ -29,9 +29,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
   const launcher=()=>caller.clientWidth?caller:$("chat-tools");
   // Starting or ending a call hands focus to another action before keyup.
   // Each button needs a fresh press, including the compact launcher.
-  for(const control of [caller,$("chat-tools"),bar])control.addEventListener("keydown",e=>{
-    if(e.key==="Enter"&&e.repeat&&e.target.matches("button"))e.preventDefault();
-  });
+  for(const control of [caller,$("chat-tools"),bar])control.addEventListener("keydown",preventRepeatedActivation);
   const openChat=()=>$("detail").open;
   const callFocused=()=>openChat()&&bar.contains(document.activeElement);
   // The Live event can precede the negotiated answer. Never offer capture

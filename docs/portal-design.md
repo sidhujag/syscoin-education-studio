@@ -24,9 +24,19 @@ Use [Impeccable](https://github.com/pbakaus/impeccable)'s critique/audit distinc
 
 ## Reproduce Team and Chats
 
+Check the same person's name in People, the Chats list, the conversation and its Tasks button. Include a non-emoji letter followed by U+FE0F, joined Arabic, a combining accent and an emoji keycap. Verify the letters on screen as well as the exact name in the source. Opening Tasks should show the same name and filter by that person's ID. Keep an unsent draft throughout.
+
+In a channel, use two members with the same name. Give a third member the name plus the second member's displayed ID suffix. Check that all three mention choices remain distinct in the owner and participant views. Pick each by touch or keyboard. Verify the original text and exact recipient ID in the submitted message. Rename a member while the list is open and check that an old choice cannot replace the draft.
+
 Use both writing directions and enlarge the text using the browser’s own text sizing. Rotate the phone. Check that Home and the adjacent actions each have room to read and tap. In a short thread, focus Reply immediately after rotating. Check the center and edges of the button. Its label, the draft and the exit must stay usable.
 
 In a channel and a thread, start a draft and change the audience. Hold a pointer on Review, approve the change using the keyboard, then release the pointer. No post should appear. A fresh action should send once. With a long wrapped mention, use Page Down and Page Up to read every line before selecting. Selection alone should leave the draft unsent.
+
+Repeat with the keyboard in both owner and participant Chats. Hold Space, approve with Enter, move to Send, let Space repeat and release it. Check that the draft is intact and the recipient has no new message. Try again after a lost reply receipt. Moving to Retry and releasing a held key must make no request. A new press should recover the original receipt. Verify the saved message count as well as the number of attempts.
+
+In Profile with enlarged text, attach a good photo and a damaged one, then choose an unsupported file. Read both errors, open Emoji, pick a later item and remove the failed photo. Check the edges of Preview, Remove and Send in a short window. Confirm that only a deliberate Send delivers the caption and the surviving photo. Repeat after rotating while a channel decision needs confirmation. Check that the focused action remains readable unless you scrolled away.
+
+With only a damaged photo at 320 × 180 and 320 × 240, check double and triple text in both directions. Try a monospace font. The whole warning should fit, including with Emoji open. Tap twice near the lower edge of the same ×. Keep the caption and check that the second tap cannot choose a file, insert an emoji or send a message.
 
 In participant Chats, make the list fail to load. Focus Try again, scroll to the heading, then allow a passive retry. The page should stay where you left it. On an explicit retry, check that keyboard focus follows the list and that the draft survives.
 

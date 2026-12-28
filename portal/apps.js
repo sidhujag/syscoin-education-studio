@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -1505,7 +1505,7 @@ export function createApps(host){
     },cls);
     function updateLabel(){
       const label=host.memberLabel?.(id,member.name)||member.name;
-      if(labelNode&&labelNode.textContent!==label)labelNode.textContent=label;
+      if(labelNode)setMemberName(labelNode,label);
       if(!profile)direct.ariaLabel="Message "+label;
     }
     updateLabel();
@@ -1628,7 +1628,7 @@ export function createApps(host){
       if(item.example)main.append(node("p","ap-reading",item.example));
       if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
       const author=["method","tool","note"].includes(kind)&&contactMember(item.author);
-      if(author)main.append(...contactAction(author.id,token,{source:item,title:"Message "+author.name}));
+      if(author)main.append(...contactAction(author.id,token,{source:item,title:"Message "+memberDisplayName(author.name)}));
       if(host.openReference)action("Open in Knowledge",()=>host.openReference(id));
       return;
     }

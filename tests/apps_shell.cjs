@@ -1541,6 +1541,24 @@ test("Owner thread has a separate Apps destination and returns to the original t
   assert.ok(await p.isVisible("#side-discussion"));assert.deepEqual(writes,[]);
 });
 
+for(const role of ["owner","participant"])
+test("A docked app leaves the "+role+" draft selection active on Escape",async t=>{
+  const {p,dm,pick,writes,requests}=await mount(t,{role});
+  const owner=role==="owner";if(owner)await dm();
+  const draft=p.locator(owner?"#draft":".ph-main textarea");
+  await draft.fill("Use red");await pick(owner?"#send":".ph-main");
+  await p.waitForSelector(".apps-host[open]:not(:modal)");
+  await draft.click();await p.keyboard.press("End");
+  for(let i=0;i<3;i++)await p.keyboard.press("Shift+ArrowLeft");
+  const selection=()=>draft.evaluate(el=>[el===document.activeElement,el.selectionStart,el.selectionEnd,el.selectionDirection]);
+  assert.deepEqual(await selection(),[true,4,7,"backward"]);
+  await p.keyboard.press("Escape");
+  assert.deepEqual(await selection(),[true,4,7,"backward"]);
+  await p.keyboard.type("blue");assert.equal(await draft.inputValue(),"Use blue");
+  assert.ok(await p.isHidden(".apps-host"));assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(r=>["call","vote","share"].includes(r.action)));
+});
+
 test("A docked panel yields to newer typing, Escape leaves the quote and caret alone",async t=>{
   const {p,dm,pick,writes,state}=await mount(t);
   await dm();

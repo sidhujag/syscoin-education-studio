@@ -1,4 +1,4 @@
-import { $, node, pathIcon, showProgress, elementPlacement, focusChatReader, watchFocusedReader } from "./ui.js";
+import { preventRepeatedActivation, $, node, pathIcon, showProgress, elementPlacement, focusChatReader, watchFocusedReader } from "./ui.js";
 
 const chunk=256*1024, maxBytes=24*1024*1024;
 const formats=new Set(["image/jpeg","image/png","image/webp","image/gif","video/mp4","video/webm","video/quicktime",
@@ -278,7 +278,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
   // Enter may move focus here from the blocked draft. A held key must
   // not remove a file or open the chooser at its new focus.
   $("send").addEventListener("keydown",e=>{
-    if(e.key==="Enter"&&e.repeat&&(e.target===removeFailed||e.target===launcher()||strip.contains(e.target)))e.preventDefault();
+    if(e.target===removeFailed||e.target===launcher()||strip.contains(e.target))preventRepeatedActivation(e);
   });
   removeFailed.onclick=()=>{
     // Keep the cleared target free until the user picks new files or
@@ -352,7 +352,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     const picture=!audio&&!video;
     if(picture){
       button.classList.add("photo-preview");
-      button.onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
+      button.onkeydown=preventRepeatedActivation;
     }
     const open=readOnly?"":"Open";
     const image=node("img"),label=node("span","",audio?"▶ Audio":video?(readOnly?"▶":"▶ Play"):open);
@@ -390,7 +390,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     // delivery receipt can be waiting for confirmation at the same time.
     const status=node("small","remove-status");
     status.setAttribute("role","status");
-    remove.onkeydown=event=>{if(event.key==="Enter"&&event.repeat)event.preventDefault();};
+    remove.onkeydown=preventRepeatedActivation;
     remove.onclick=async()=>{
       if(!valid()||remove.ariaDisabled==="true")return;
       if(!confirm("Remove this attachment from Studio? The message and previous replies will stay."))return;

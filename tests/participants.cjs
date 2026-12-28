@@ -4,6 +4,9 @@ const assert=require("node:assert/strict");
 const path=require("node:path");
 const {chromium}=require("playwright-core");
 const origin="https://studio.example.invalid";
+// Move the caret within an editor. Home and End still scroll list readers.
+const lineStartKey=process.platform==="darwin"?"Meta+ArrowLeft":"Home";
+const lineEndKey=process.platform==="darwin"?"Meta+ArrowRight":"End";
 let browser,server;
 before(async()=>{
   server=await chromium.launchServer({executablePath:process.env.CHROME_PATH});
@@ -275,6 +278,29 @@ for(const width of [320,750,751,1180])test("Participant composer · holding Ente
   await p.keyboard.press(width<=750?"Control+Enter":"Enter");
   await p.waitForFunction(()=>document.querySelector(".ph-main textarea").value==="");
   assert.deepEqual((await posts()).map(r=>[r.body,r.revision]),[[text,3]]);
+});
+
+for(const review of [true,false])
+test("Participant composer · a held Space cannot send after "+(review?"review":"a transient failure"),async t=>{
+  const p=await mount(t,1180),draft=typed(p,"Message #Release planning");
+  const send=button(p,"Send message"),posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await draft.fill("Check the delivery time");
+  if(review){
+    await p.evaluate(async()=>{fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;await home.refresh("chat");});
+    await button(p,"Use current audience").focus();
+  }else{
+    await p.evaluate(()=>fixture.timeoutBeforePost=true);await send.focus();
+  }
+  await p.keyboard.down("Space");await p.keyboard.press("Enter");
+  const action=review?send:button(p,"Retry same message");
+  await action.waitFor();await nextAction(p);
+  assert.ok(await action.evaluate(el=>el===document.activeElement));
+  await p.keyboard.down("Space");await p.keyboard.up("Space");
+  assert.equal((await posts()).length,review?0:1);
+  assert.equal(await draft.inputValue(),"Check the delivery time");
+  await p.keyboard.press("Space");await p.waitForFunction(()=>!document.querySelector(".ph-main textarea").value);
+  const writes=await posts();assert.equal(writes.length,review?1:2);
+  if(review)assert.equal(writes[0].revision,3);else assert.deepEqual(writes[1],writes[0]);
 });
 
 test("Participant composer · a held mention selection cannot also send",async t=>{
@@ -716,9 +742,10 @@ test("Participant composer · a quick jump from the header keeps the last recipi
   assert.equal(await draft.inputValue(),"Check the support schedule.");await noParticipantWrites(p);
 });
 
-for(const key of [null,"Enter","Space"])
-test("Participant composer · a quick jump keeps the "+(key?"draft visible after "+key:"approval button visible"),async t=>{
-  const p=await mount(t,568,"UTC",{height:key?180:210}),main=p.locator(".ph-main");
+for(const [key,width,height] of [[null,568,210],["Enter",568,180],["Space",568,180],["Enter",982,240]])
+test("Participant composer · a quick jump keeps the "+(key?"draft visible after "+key:"approval button visible")+
+    (width>750?" following a masthead scroll":""),async t=>{
+  const p=await mount(t,width,"UTC",{height}),main=p.locator(".ph-main");
   const draft=main.locator("textarea"),decision=button(main,"Use current audience"),text="The west door opens at eight.";
   await draft.fill(text);
   await p.evaluate(async()=>{
@@ -727,6 +754,7 @@ test("Participant composer · a quick jump keeps the "+(key?"draft visible after
   });
   await decision.waitFor();
   await main.locator(".ph-feed").evaluate(el=>{el.focus();scrollTo(0,20);});
+  if(width>750)assert.ok(await p.evaluate(()=>!!document.elementFromPoint(100,20).closest("header")));
   await p.mouse.move(100,20);await p.mouse.wheel(0,-640);await p.waitForFunction(()=>scrollY===0);
   await nextAction(p);await p.keyboard.press("Enter");await nextAction(p);
   if(key)await p.keyboard.press(key);
@@ -1009,11 +1037,9 @@ test("Participant composer · Home and End keep the focused recipient list in vi
   }
   await nextAction(p);assert.ok(await approve.evaluate(el=>el===document.activeElement));
   await p.keyboard.press("Enter");
-  // In a macOS text field Command+Left/Right moves to the line boundaries.
-  const mac=process.platform==="darwin";
-  await p.keyboard.press(mac?"Meta+ArrowLeft":"Home");
+  await p.keyboard.press(lineStartKey);
   assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.selectionStart===0));
-  await p.keyboard.press(mac?"Meta+ArrowRight":"End");
+  await p.keyboard.press(lineEndKey);
   assert.equal(await draft.evaluate(el=>el.selectionStart),text.length);
   assert.equal(await draft.inputValue(),text);await noParticipantWrites(p);
 });
@@ -1582,7 +1608,9 @@ for(const width of [320,390,1180]){
 
 for(const width of [320,1180])test("Tab chooses a highlighted mention and otherwise moves focus at "+width,async t=>{
   const p=await mount(t,width),draft=typed(p,"Message #Release planning");
-  await draft.fill("Don't ship this build.");await draft.press("Home");await p.keyboard.type("@");
+  await draft.fill("Don't ship this build.");await draft.press(lineStartKey);
+  assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[0,0]);
+  await p.keyboard.type("@");
   await draft.press("ArrowDown");await draft.press("Tab");
   assert.equal(await draft.inputValue(),"@Kai Lee Don't ship this build.");
   assert.ok(await draft.evaluate(e=>document.activeElement===e));
@@ -1598,9 +1626,9 @@ for(const width of [320,1180])for(const mode of ["caret","selection","pointer","
   const p=await mount(t,width),draft=typed(p,"Message #Release planning"),text="Please review @An";
   await draft.fill("Please review ");await p.keyboard.type("@An");await button(p,"@Ana Cruz").waitFor();
   assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[text.length,text.length]);
-  if(mode==="selection")await p.keyboard.press("Shift+Home");
+  if(mode==="selection")await p.keyboard.press("Shift+"+lineStartKey);
   else if(mode==="pointer")await draft.click({position:{x:2,y:11}});
-  else if(["caret","escape","newline"].includes(mode))await p.keyboard.press("Home");
+  else if(["caret","escape","newline"].includes(mode))await p.keyboard.press(lineStartKey);
   if(!["Tab","Enter"].includes(mode))assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[0,mode==="selection"?text.length:0]);
   if(mode==="escape")await p.keyboard.press("Escape");
   await p.keyboard.press(["Enter","newline"].includes(mode)?"Enter":"Tab");
@@ -1608,6 +1636,72 @@ for(const width of [320,1180])for(const mode of ["caret","selection","pointer","
   const chosen=["Tab","Enter"].includes(mode);
   assert.deepEqual(after,{value:chosen?"Please review @Ana Cruz ":mode==="newline"?"\n"+text:text,focused:chosen||mode==="newline",open:false});
   assert.equal(await p.evaluate(()=>fixture.calls.some(c=>c.op==="channel-post")),false);
+});
+
+for(const width of [320,1180])test("Participant audience · same-name replacements are explicit before approval at "+width,async t=>{
+  const p=await mount(t,width),draft=typed(p,"Message #Release planning");
+  await p.evaluate(async()=>{
+    const [first,second]=fixture.info.members;
+    first.name="Sam";second.name="Sam\uFE0F";first.role=second.role="Analyst";
+    fixture.groupMembers=["ana"];fixture.info.channels[0].revision++;await home.refresh();
+  });
+  await draft.fill("Review a draft.");
+  if(width>500){
+    const members=p.locator(".ph-list .ph-member");
+    assert.deepEqual(await members.locator("strong").allTextContents(),["Sam","Sam"]);
+    assert.deepEqual(await members.locator("small").allTextContents(),["Analyst · ana","Analyst · kai"]);
+  }
+  for(const members of [["ana","kai"],["kai"],["ana"]]){
+    await p.evaluate(async ids=>{
+      fixture.groupMembers=ids;fixture.info.channels[0].revision++;await home.refresh();
+    },members);
+    const action=button(p,"Use current audience");await action.waitFor();
+    const prompt=await p.locator(".ph-prompt:visible").innerText();
+    for(const id of ["ana","kai"])assert.equal(prompt.includes("Sam · "+id),members.includes(id),prompt);
+    if(width===320)await action.tap();else await action.press("Enter");
+    assert.equal(await draft.inputValue(),"Review a draft.");
+    assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+  }
+});
+
+test("Participant audience · a replacement cannot reuse a departed recipient’s name",async t=>{
+  const p=await mount(t,1180),draft=typed(p,"Message #Release planning");
+  await p.evaluate(async()=>{
+    fixture.info.members=[{id:"first",name:"Kim",role:"Designer"}];
+    fixture.groupMembers=["first"];fixture.info.channels[0].revision++;await home.refresh();
+  });
+  await draft.fill("Still editing.");
+  await p.evaluate(async()=>{
+    fixture.info.members=[{id:"second",name:"Kim",role:"Designer"}];
+    fixture.groupMembers=["second"];fixture.info.channels[0].revision++;await home.refresh();
+  });
+  const approve=button(p,"Use current audience");await approve.waitFor();
+  const note=await p.locator(".ph-prompt:visible").innerText();
+  assert.match(note,/Kim · second/);assert.doesNotMatch(note,/first/);
+  await approve.press("Enter");assert.equal(await draft.inputValue(),"Still editing.");
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});
+
+test("Participant mentions · an authored name cannot occupy another recipient’s suffix",async t=>{
+  const p=await mount(t,1180),draft=typed(p,"Message #Release planning");
+  await p.evaluate(async()=>{
+    fixture.groupMembers=["eng","dev-1","dev-2"];
+    const names=["Sam","Sam\uFE0F","Sam · dev-1"];
+    fixture.info.members.push(...fixture.groupMembers.map((id,i)=>({id,name:names[i],role:"Analyst"})));
+    fixture.info.channels[0].revision++;await home.refresh();
+  });
+  for(const [index,name] of [[1,"Sam\uFE0F"],[2,"Sam · dev-1"]]){
+    await draft.fill("@Sam");
+    assert.deepEqual(await p.locator(".ph-pick:visible").allTextContents(),
+      ["@Sam · eng","@Sam · dev-1","@Sam · dev-1 · dev-2"]);
+    for(let i=0;i<index;i++)await draft.press("ArrowDown");
+    await draft.press("Tab");assert.equal(await draft.inputValue(),"@"+name+" ");
+    await p.keyboard.type("Review.");await button(p,"Send message").click();
+    await p.waitForFunction(()=>!home.hasDraft());
+  }
+  const posts=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  assert.deepEqual(posts.map(b=>[b.body,b.mentions]),[
+    ["@Sam\uFE0F Review.",["dev-1"]],["@Sam · dev-1 Review.",["dev-2"]]]);
 });
 
 for(const width of [320,1180])test("Selected agent mention uses the exact ID and receipt at "+width,async t=>{

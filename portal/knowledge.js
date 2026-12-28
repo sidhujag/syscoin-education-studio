@@ -1,4 +1,4 @@
-import { $, node, text, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus } from "./ui.js";
+import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog } from "./ui.js";
 
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
@@ -45,7 +45,7 @@ function badge(item){
 function facts(item){
   const official=item.scope==="Public guide";
   const date=calendarDate(item.timestamp,official);
-  const box=node("span","kb-meta",line(item.byline,official?(date?"Checked "+date:"Check date unknown"):date));
+  const box=node("span","kb-meta",line(item.byline&&memberDisplayName(item.byline),official?(date?"Checked "+date:"Check date unknown"):date));
   if(item.timestamp&&!official)box.title=new Date(item.timestamp*1000).toLocaleString();
   return box;
 }
@@ -203,17 +203,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     resetDetail();list.replaceChildren();
     status.textContent="";more.hidden=first.hidden=counts.hidden=true;before="";target=null;anchor=undefined;cursors=[];
   }
-  function closeBox(){
-    // Native close can return focus to a text field without restoring its
-    // editing selection. Capture it now, after any edits or citation insertion.
-    const field=returnFocus;
-    const range=field?.selectionStart!=null?[field.selectionStart,field.selectionEnd,field.selectionDirection]:null;
-    box.close();
-    if(range&&document.activeElement===field)field.setSelectionRange(...range);
-  }
   function close(focus=true,replace=false){
     reset();search.value="";
-    if(box.open)closeBox();
+    closeDialog(box,returnFocus);
     if(isDocked()){
       home.append(box);
       if(!replace)dismiss();
@@ -227,7 +219,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(!isDocked())return;
     const focused=document.activeElement;
     const move=()=>{
-      closeBox();home.append(box);dismiss();box.showModal();
+      closeDialog(box,returnFocus);home.append(box);dismiss();box.showModal();
       if(box.contains(focused))focused.focus({preventScroll:true});
     };
     if(readerTransfer?.target===focused)readerTransfer.move(move);else move();
@@ -296,7 +288,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(label){
       const current=()=>valid()&&key===item.key&&intro.isConnected;
       const eligible=()=>current()&&contact.label(item.author,item.byline,sourceVersion);
-      const message=button("Message "+label,async()=>{
+      const message=button("Message "+memberDisplayName(label),async()=>{
         if(!eligible()||message.disabled||message.hidden)return;
         const focused=document.activeElement===message,reader=ownedReader(message,{port:detail,current});
         const transfer=reader&&{target:feedback,move:reader.relocate};
@@ -348,8 +340,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           const name=eligible(),focused=document.activeElement===message;
           const visible=focused&&reader?.reveal()&&elementPlacement(message)?.full;
           if(name){
-            if(message.textContent!=="Message "+name){
-              message.textContent="Message "+name;
+            const caption="Message "+memberDisplayName(name);
+            if(message.textContent!==caption){
+              message.textContent=caption;
               if(visible)revealAuthor(message);
             }
             return;
@@ -660,7 +653,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const resultFocus=searchResultFocus(search,firstResult,()=>{
     if(timer)load();
     return read;
-  });
+  },"strong");
   search.onkeydown=e=>{
     if(e.isComposing||e.keyCode===229)return;
     if(e.key==="Enter"){e.preventDefault();const b=firstResult();if(b)b.click();else load();}

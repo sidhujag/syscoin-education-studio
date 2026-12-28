@@ -1,6 +1,6 @@
 // One current projection. The owner task reader and decision prompt retain
 // authority over exact evidence, conversations and any subsequent action.
-import {$,button,departmentName,elementPlacement,line,localTimestamp,node,pathIcon,showProgress,taskLabel,watchReaderScroll} from "./ui.js";
+import {$,button,departmentName,elementPlacement,line,localTimestamp,memberDisplayName,node,pathIcon,showProgress,taskLabel,watchReaderScroll} from "./ui.js";
 
 const lanes={
   ready:["Ready","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z"],
@@ -172,7 +172,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const b=action("",()=>task(item.key,b),"team-card");
     b.dataset.taskKey=item.key;b.setAttribute("aria-haspopup","dialog");
     const title=copy("strong","team-objective",item.title);
-    const note=copy("span","team-progress",reason(item,who));
+    const note=copy("span","team-progress",reason(item,id=>memberDisplayName(who(id))));
     title.title=title.textContent;note.title=note.textContent;
     const summary=node("span","team-update");
     summary.append(note);
@@ -186,9 +186,9 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const worker=node("span","team-owner");
     const description=owners.join(", ")+(total>owners.length?" and "+(total-owners.length)+" more":"");
     const owner=node("b");
-    owner.append(copy("bdi","",owners[0]||"Unassigned"));
+    owner.append(copy("bdi","",memberDisplayName(owners[0]||"Unassigned")));
     if(total>2)owner.append(" +"+(total-1));
-    else if(owners.length===2)owner.append(" ",copy("bdi","","& "+owners[1]));
+    else if(owners.length===2)owner.append(" ",copy("bdi","","& "+memberDisplayName(owners[1])));
     if(description)owner.title=description;
     worker.append(faces,owner);
     const meta=node("span","team-meta");
@@ -216,7 +216,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     b.setAttribute("aria-haspopup","dialog");
     if(lead)b.append(avatar(lead));
     const by=node("span","decision-who");
-    const text=node("b"),name=copy("bdi","decision-name",label);
+    const text=node("b"),name=copy("bdi","decision-name",memberDisplayName(label));
     name.title=label;
     text.append(name," needs your decision");
     by.append(text,node("span","",line(lead&&departmentName(lead.sector),elapsed(item.updated_at))));

@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, button, answerWithSources, memberRole, memberIdentity, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
+import { preventRepeatedActivation, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, mentionChoices, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -116,7 +116,7 @@ export function roleGuidance(api,member){
 }
 
 function initials(name){
-  return name.trim().split(/\s+/u).slice(0,2).map(word=>graphemePrefix(word,1)).join("");
+  return memberDisplayName(name).trim().split(/\s+/u).slice(0,2).map(word=>graphemePrefix(word,1)).join("");
 }
 
 function sender(article,id,name){
@@ -290,9 +290,7 @@ function watchComposer(port,focused){
 export function trackDraft(input,pane,send,review){
   // A focused submit button handles Enter independently of the textarea.
   // Wait for a fresh press after reviewing recipients or a failed send.
-  send.addEventListener("keydown",e=>{
-    if(e.key==="Enter"&&e.repeat)e.preventDefault();
-  });
+  send.addEventListener("keydown",preventRepeatedActivation);
   const section=input.form.parentElement;
   const draft=draftReader(input);
   // A picker or the conversation may temporarily own keyboard focus.
@@ -300,10 +298,10 @@ export function trackDraft(input,pane,send,review){
   new ResizeObserver(draft.resize).observe(input);
   let target,outer,frame;
   const focused=()=>document.activeElement===target?target:null;
-  function reveal(){
+  function reveal(field=target||input){
     // Dialogs may return focus without scrolling. Measure the outer pane,
     // since a thumbnail strip can be exactly as tall as its buttons.
-    const field=target||input,box=elementPlacement(field.form||field);
+    const box=elementPlacement(field.form||field);
     if(!box||!field.getClientRects().length)return;
     const {clip}=box,room=clip.bottom-clip.top;
     let {top,bottom}=field.getBoundingClientRect();
@@ -313,6 +311,7 @@ export function trackDraft(input,pane,send,review){
       const start=Math.min(top,r.top),end=Math.max(bottom,r.bottom);
       if(end-start<=room){top=start;bottom=end;}
     }
+    const refusal=section.querySelector(".file-rejection");
     // Keep the edit, Send and an active file error together before making
     // room for thumbnails. A file chooser can return to + or to the draft.
     if(field===input||field.closest(".composer-bar,#attachments")){
@@ -325,7 +324,8 @@ export function trackDraft(input,pane,send,review){
         warning.style.setProperty("--warning-room",Math.floor(height-1)+"px");
         include(warning);
       }
-      include(section.querySelector(".file-rejection"));
+      include(refusal);
+      if(refusal)include(section.querySelector("#file-warning"));
     }
     if(field===input){
       include(input.form);
@@ -333,7 +333,7 @@ export function trackDraft(input,pane,send,review){
     }
     // Leave room for the focus outline where it fits. A warning that
     // already fills the remaining space takes priority over the gap.
-    const gap=field===input?0:Math.max(0,Math.min(5,Math.floor((room-(bottom-top))/2)));
+    const gap=field===input&&!refusal?0:Math.max(0,Math.min(5,Math.floor((room-(bottom-top))/2)));
     if(bottom-top>room||field===input&&bottom>=clip.bottom)
       pane.scrollTop+=(top+bottom-clip.top-clip.bottom)/2;
     else if(top-gap<clip.top)pane.scrollTop-=Math.ceil(clip.top-top+gap);
@@ -395,7 +395,7 @@ export function trackDraft(input,pane,send,review){
   });
   input.addEventListener("input",()=>{draft.edit();watch(input);});
   section.addEventListener("focusout",e=>{if(e.target===target)stop();});
-  return {stop,reveal,schedule,edit:draft.edit,park:draft.park,reset(){stop();draft.reset();}};
+  return {stop,reveal,schedule,fitNow,edit:draft.edit,park:draft.park,reset(){stop();draft.reset();}};
 }
 
 // Match the server's Unicode character limit. Native maxlength clips pasted
@@ -566,19 +566,20 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
     const end=input.selectionStart,match=input.value.slice(0,end).match(/(?:^|[\s(,¿¡«“])@([\p{L}\p{M}\d'’.-]*(?: [\p{L}\p{M}'’.-]+)?)$/u);
     if(!match)return;
     const query=normalized(match[1]),start=end-match[1].length;
-    for(const id of current.filter(id=>normalized(author(id)).split(" ").some(w=>w.startsWith(query))||
-                                       normalized(author(id)).startsWith(query)).slice(0,8)){
-      const label=author(id),duplicates=current.filter(k=>normalized(author(k))===normalized(label)).length>1;
-      if(normalized(label)===query&&!duplicates&&!slots.length)continue;
+    const options=mentionChoices(current.map(id=>({id,name:author(id)})));
+    for(const option of options.filter(p=>normalized(p.name).split(" ").some(w=>w.startsWith(query))||
+                                          normalized(p.name).startsWith(query)).slice(0,8)){
+      const {id,name:label}=option;
+      if(normalized(label)===query&&!option.marked&&!slots.length)continue;
       if(slots.some(t=>t.start===start-1&&t.end===end))continue;
-      const button=node("button","","@"+label+(duplicates?" · "+id:""));
+      const button=node("button","",option.label);
       button.type="button";button.id=menu.id+"-option-"+menu.children.length;
       button.setAttribute("role","option");
       button.onmousedown=e=>e.preventDefault();
       button.onclick=()=>{
         if(menu.hidden||button.parentElement!==menu)return;
         if(!elementPlacement(input)?.visible||!placeOption(button,false)){unplaced();warn();return;}
-        if(!ready()||!members().includes(id)||input.selectionStart!==end||input.selectionEnd!==end)return dismiss();
+        if(!ready()||!members().includes(id)||author(id)!==label||input.selectionStart!==end||input.selectionEnd!==end)return dismiss();
         const rest=input.value.slice(end);
         const length=label.length-match[1].length;
         const suffix=query&&length>0&&normalized(match[1]+rest.slice(0,length))===normalized(label)&&
@@ -774,15 +775,15 @@ export function checkChannelButton(run,cls){
 }
 
 // After a channel read, browsers can redirect a tap over empty space
-// to a nearby write and rewrite its click coordinates. WebKit can even
+// to a nearby button and rewrite its click coordinates. WebKit can even
 // dispatch the original touch to the empty space, so listen on the dialog.
 function guardChannelActions(dialog){
-  const writes="#group-status button:not(.channel-check),.discussion-restore,#discussion-send,#post,#audience";
-  const at=event=>document.elementFromPoint(event.clientX,event.clientY)?.closest(writes);
+  const actions="#group-status button,[data-side=profile] #side-close,.discussion-restore,#discussion-send,#post,#audience";
+  const at=event=>document.elementFromPoint(event.clientX,event.clientY)?.closest(actions);
   let press=null;
   dialog.addEventListener("pointerdown",event=>{
     if(!event.isPrimary||event.button!==0)return;
-    const touch=event.pointerType==="touch",button=touch?at(event):event.target.closest(writes);
+    const touch=event.pointerType==="touch",button=touch?at(event):event.target.closest(actions);
     press={id:event.pointerId,touch,start:button?.matches(":enabled:not([aria-disabled=true])")?button:null,
       action:button?.textContent};
   },true);
@@ -806,7 +807,7 @@ function guardChannelActions(dialog){
     if(!press)return;
     if(!event.detail)return cancel();
     if(event.type==="mousedown"&&!press.touch)return;
-    const contact=press,button=event.target.closest(writes);
+    const contact=press,button=event.target.closest(actions);
     if(event.type==="click")press=null;
     if(button&&(contact.start!==button||contact.end!==button||contact.action!==button.textContent)){
       event.preventDefault();
@@ -849,7 +850,10 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     changed(){
       showQuestion();previewPost();
       // Place the warning before a disappearing thumbnail can reset the chat scroll.
-      if(!$("failed-file").hidden&&$("attachments").hidden)fitDraft();
+      if(!$("failed-file").hidden&&$("attachments").hidden){
+        fitDraft();
+        editor.fitNow();
+      }
     },
     locked:()=>!active?.owner||input.readOnly||busy()||$("send").hidden});
   const viewer=mediaViewer(api,refresh,{removed});
@@ -936,11 +940,12 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(!active?.owner||!input.clientWidth){measured=null;return;}
     const style=getComputedStyle(input),failure=$("failed-file");
     if(!failure.hidden&&$("attachments").hidden){
-      // Budget two warning lines and a caption beside full-size controls.
-      // Measure the proposed row, independent of the current wrapping.
+      // Reserve two compact lines, or one wide line and touch clearance.
+      // Use the container's line height so opening the picker or moving
+      // the label to its own row cannot change this sizing decision.
       const clear=!input.readOnly&&$("quote").hidden&&$("draft-size").hidden&&$("audience").hidden&&
         !$("receipt").offsetHeight&&!$("reply-hold").offsetHeight;
-      const warning=2*parseFloat(getComputedStyle($("file-warning")).lineHeight);
+      const warning=2*parseFloat(getComputedStyle(failure).lineHeight);
       const line=Number(style.getPropertyValue("--file-caption-line"));
       const caption=parseFloat(style.fontSize)*line;
       const target=$("remove-failed").offsetHeight;
@@ -950,7 +955,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }
     const width=input.offsetWidth,padding=style.paddingTop;
     const font=style.fontSize+" "+style.fontFamily,wrap=style.whiteSpace;
-    const placeholder=active.group?"Message #"+active.title:"Message "+active.title.split(" ")[0]+"…";
+    const placeholder=active.group?"Message #"+active.title:"Message "+memberDisplayName(active.title.split(" ")[0])+"…";
     if(measured&&measured.width===width&&measured.padding===padding&&measured.font===font&&measured.wrap===wrap&&
        measured.placeholder===placeholder&&measured.value===input.value)return;
     measured={width,padding,font,wrap,placeholder,value:input.value};
@@ -1067,7 +1072,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   }
   function quote(item,display=author){
     const block=node("span","quoted");
-    block.append(node("strong","",display(item.member_id)),node("span","",item.body));
+    block.append(setMemberName(node("strong"),display(item.member_id)),node("span","",item.body));
     return block;
   }
   function reply(item,focus=true){
@@ -1134,7 +1139,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   // Keep a complete identity when the compact heading runs out of room.
   function fitProfile(channelTitle){
     const heading=$("person"),detail=$("profile-name");
-    const name=active?.dm&&heading.scrollWidth>heading.clientWidth?active.title:"";
+    const name=active?.dm&&heading.scrollWidth>heading.clientWidth?memberDisplayName(active.title):"";
     if(detail.textContent!==name)detail.textContent=name;
     if(active?.group){
       const title=$("profile-channel"),reader=$("person-more");
@@ -1172,7 +1177,9 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     active={title,group,owner,independent,channel,identity,dm:owner&&person&&!group};
     media.setMode(channel?"channel":"none");
     $("attach").hidden=!media.available();
-    text("person",title);text("sector",sub);$("sector").removeAttribute("title");
+    if(person&&!group)setMemberName($("person"),title);
+    else{text("person",title);$("person").removeAttribute("title");}
+    text("sector",sub);$("sector").removeAttribute("title");
     identifyContact(identity);
     paintPortrait($("chat-avatar"),null);
     text("chat-avatar",group?"#":avatarInitials(title));
@@ -1295,7 +1302,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const who=display(item.member_id);
     if(container===box)sender(article,item.member_id,who);
     const byline=node("span","message-byline");
-    byline.append(node("strong","",who+(item.simulated?" · Reader exercise":"")),stamp);
+    byline.append(setMemberName(node("strong"),who+(item.simulated?" · Reader exercise":"")),stamp);
     head.append(byline);
     const human=item.member_id?.startsWith("human-")&&item.subject==="Human participant: "+who;
     if(human)byline.append(node("small","","Human"));
@@ -1460,7 +1467,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
           excerpt.dataset.threadRoot=discussion.root;
           sender(excerpt,discussion.member_id,name);
           const head=node("div","message-head");
-          head.append(node("strong","",name));
+          head.append(setMemberName(node("strong"),name));
           excerpt.append(head,node("p","thread-excerpt",discussion.body));
         }
         threadLink(excerpt,discussion.root,discussion);
@@ -1478,8 +1485,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     // A marker is ordered after the last post visible when membership changed.
     // It is never a selectable reply target or a separate unread message.
     for(const change of [...changes].reverse()){
-      const who=author(change.actor),others=change.members.filter(id=>id!==change.actor);
-      const names=others.map(author).join(", ");
+      const who=memberDisplayName(author(change.actor)),others=change.members.filter(id=>id!==change.actor);
+      const names=others.map(id=>memberDisplayName(author(id))).join(", ");
       const verb=change.action==="created"?"created the channel"+(names?" with "+names:""):
         change.action==="left"?"left the channel":change.action==="removed"?
         (names?"removed "+names:"left the channel"):(names?"added "+names:"joined the channel");
@@ -1543,7 +1550,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       // A quote pins its exact event, including across a lost send receipt.
       // Rebinding it to a newer edit would silently create a second delivery.
       const byline=$("quote").querySelector("strong");
-      if(byline)byline.textContent=author(target.member_id)+" · Earlier version";
+      if(byline)byline.textContent=memberDisplayName(author(target.member_id))+" · Earlier version";
     }
   }
   function capture(){
@@ -1650,7 +1657,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const phase=speaking===selected?"Speaking":p?.live?.map(job=>job.label).join(" · ");
     if(p&&p.name!==active.title){
       active.title=p.name;
-      text("person",p.name);text("chat-avatar",avatarInitials(p.name));
+      setMemberName($("person"),p.name);text("chat-avatar",avatarInitials(p.name));
       fitDraft();
     }
     if(p)$("chat-avatar").dataset.hue=avatarHue(selected);
@@ -1673,5 +1680,6 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(row&&tray.scrollTop!==row)tray.scrollTop=row;
   }
   return {reset,begin,channelIdentity,draw,renderPost,validTags,capture,addCitation,hasDraft,plainDraft,restorePlain,resize,presence,page,showDelivery,previews,previewPost,focusComposer,closePickers,
+          revealComposer:()=>editor.reveal(input),
           speaker:id=>{speaking=id;}};
 }

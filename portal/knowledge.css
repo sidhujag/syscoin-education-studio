@@ -17,7 +17,7 @@
   #detail[data-side=knowledge]>.chat-head{grid-area:head}
   #detail[data-side=knowledge] #chat-body{display:contents}
   #detail[data-side=knowledge] #chat-main{grid-area:body}
-  #detail[data-side=knowledge] #chat-side{grid-area:knowledge;width:100%;max-width:none;min-width:0;background:#131e1b;border-left:1px solid #293632}
+  #detail[data-side=knowledge] #chat-side{grid-area:knowledge;width:100%;max-width:none;min-width:0;background:#131e1b;border-inline-start:1px solid #293632}
 }
 #detail[data-side=knowledge] .side-head{display:none}
 #side-knowledge{flex:1;min-height:0;display:flex;flex-direction:column}
@@ -54,7 +54,8 @@
 #knowledge #knowledge-back{font-size:14px;padding:6px 8px;line-height:1.3;border-radius:9px;margin-left:-6px;color:var(--accent)}
 #knowledge .kb-top button:hover,#knowledge .kb-row button:hover,#knowledge-issues:hover{background:#ffffff0f}
 #knowledge .kb-body{display:flex;flex:1;min-height:0}
-.kb-browser{display:flex;flex-direction:column;flex:1;min-height:0}
+/* In a short modal or dock the controls can scroll above the results. */
+.kb-browser{display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .kb-query{padding:16px 18px 0;border-bottom:1px solid var(--line)}
 .kb-query label{display:flex;align-items:center;gap:9px;padding:0 10px;color:var(--sub);background:#101815;border:1px solid #374942;border-radius:10px}
 @media not (forced-colors:active){
@@ -70,16 +71,7 @@
 #knowledge-counts{display:flex;align-items:center;justify-content:space-between;gap:5px;flex:none;min-height:50px;padding:0 18px;font-size:12px;color:var(--sub)}
 #knowledge-issues{font:500 12px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:none;color:var(--amber);border:0;padding:8px 5px;display:flex;gap:5px;align-items:center}
 #knowledge-results,#knowledge-detail{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
-#knowledge-results{padding:0 18px 20px}
-/* In a short, text-enlarged standalone browser, keep enough space to
-   read a result, including alternates beside a selected reference.
-   The controls may scroll above that nested result pane. */
-#knowledge[open]:modal .kb-browser{
-  overflow:auto;overscroll-behavior:contain;scrollbar-width:thin
-}
-#knowledge[open]:modal #knowledge-results{
-  min-height:min(4em,65dvh);overscroll-behavior-y:auto
-}
+#knowledge-results{padding:0 18px 20px;min-height:min(4em,65dvh);overscroll-behavior-y:auto}
 #knowledge-list{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
 #knowledge .kb-entry{
   display:flex;flex-direction:column;align-items:stretch;padding:14px 15px 3px;white-space:normal;

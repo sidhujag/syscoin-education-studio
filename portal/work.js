@@ -380,7 +380,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
   const validId=value=>Number.isSafeInteger(value)&&value>0;
   function close(){
     if(current){
-      current.answerReader?.close();
+      current.controlReader?.close();
       current.dialog.close();current.dialog.remove();current=null;
     }
   }
@@ -419,12 +419,17 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       // for this exact lead, preserving the question, answer and request.
       const label=memberName(lead_id);
       if(!label)return false;
-      if(label!==who)author.textContent=recipient.textContent=who=label;
+      if(label!==who){
+        author.textContent=recipient.textContent=who=label;
+        // A longer label can wrap above the focused control without
+        // changing the size of the dialog itself.
+        item.controlReader?.resize();
+      }
       return true;
     },stale(){
       drafts.delete(id);
       item.changed=true;
-      item.answerReader?.close();
+      item.controlReader?.close();
       const retiring=content.contains(document.activeElement)||document.activeElement===send;
       content.replaceChildren();
       input.value="";input.disabled=true;
@@ -467,6 +472,17 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     status.setAttribute("role","status");
     buttons.append(later,send);form.append(content,status,buttons);dialog.append(form);
     document.body.append(dialog);dialog.showModal();later.focus();
+    function watchControl(control){
+      item.controlReader?.close();
+      item.controlReader=ownedReader(control,{port:dialog,current:live});
+      item.controlReader?.follow();
+    }
+    // While a read is pending, Tab can already have reached Later.
+    // Preserve that newer focus when the question fills the dialog.
+    form.addEventListener("focusin",({target})=>{
+      if(!item.changed&&target.matches(":is(summary,button):focus-visible")&&target!==retry)
+        watchControl(target);
+    });
     check(inbox,cards);
     async function read(trigger){
       if(!live()||item.changed||!ready()||trigger&&!trigger.isConnected)return;
@@ -532,15 +548,11 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       // Native focus may expose just the first caret in a short dialog.
       // A retry already owns its handoff. Only a new focus should reveal
       // the field unconditionally, then let the reader scroll away.
-      function watchAnswer(){
-        item.answerReader?.close();
-        item.answerReader=ownedReader(input,{port:dialog,current:live});
-        item.answerReader?.follow();
-      }
-      if(document.activeElement===input)watchAnswer();
+      if(document.activeElement===input)watchControl(input);
+      else item.controlReader?.resize();
       input.onfocus=()=>{
         input.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-        watchAnswer();
+        watchControl(input);
       };
       // A deliberate return to the parked status cannot reacquire the old
       // keyboard handoff. Keep that current focus meaningful instead.

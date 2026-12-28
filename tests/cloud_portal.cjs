@@ -2312,6 +2312,43 @@ for(const width of [320,1180])test("Owner decision recipient · private answer a
   assert.deepEqual(posts,[posts[0],posts[0]]);
 });
 
+for(const mode of ["recipient label","retried question"])
+test("Owner decision reading · focused control stays visible after a longer "+mode,async t=>{
+  const {p,open,handlers,detail,dialog,posts}=await decisionFixture(t,320);
+  const retry=mode==="retried question",original=handlers.briefing,held=Promise.withResolvers(),waiting=Promise.withResolvers();
+  let reads=0;t.after(()=>held.resolve(detail));
+  handlers.briefing=(...args)=>{
+    if(args[3].get("item")!=="decision:13")return original(...args);
+    reads++;
+    if(!retry)return detail;
+    if(reads===1)return {status:503,error:"Try again."};
+    waiting.resolve();return held.promise;
+  };
+  await p.setViewportSize({width:320,height:236});await p.emulateMedia({reducedMotion:"reduce"});
+  await open("/#activity");await p.locator("#open-inbox").press("Enter");
+  await p.locator("#inbox-items button").first().press("Enter");
+  const field=dialog.getByRole("textbox"),later=dialog.getByRole("button",{name:"Later"});
+  const visible=async control=>{
+    await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    assert.ok(await control.evaluate(async el=>el===document.activeElement&&(await import("/ui.js")).elementPlacement(el)?.full));
+  };
+  if(retry){
+    await dialog.getByRole("button",{name:"Retry",exact:true}).press("Enter");await waiting.promise;
+    await nextAction(p);await visible(later);
+    held.resolve(detail);await field.waitFor();await visible(later);
+  }else{
+    await field.waitFor();await nextAction(p);await nextAction(p);await visible(field);
+    await p.keyboard.type("Keep private.");await p.keyboard.press("Shift+ArrowLeft");
+    Object.assign(handlers.snapshot().members.find(m=>m.id==="dev-1"),{name:"Sam",role:"Developer"});
+    await p.clock.fastForward(16000);
+    await dialog.getByRole("textbox",{name:"Your answer to Sam · Lead · Engineering",exact:true}).waitFor();
+    await visible(field);
+    assert.deepEqual(await field.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd]),["Keep private.",12,13]);
+  }
+  await p.keyboard.press("Escape");await dialog.waitFor({state:"detached"});
+  assert.equal(reads,retry?2:1);assert.deepEqual(posts,[]);
+});
+
 test("Owner decision recipient · a namesake changes the label in place and a removed lead closes submission",async t=>{
   const {p,open,handlers,posts,dialog}=await decisionFixture(t,390);
   const roster=handlers.snapshot().members,other=roster.find(m=>m.id==="dev-1");

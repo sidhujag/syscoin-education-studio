@@ -10,9 +10,10 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
     border-inline-end:1px solid #293632;
   }
   body:has(#participant-home:not([hidden]))>header:not(:has(nav:not([hidden]))) .mast{
-    min-height:63px;width:100%;gap:4px;padding-inline:12px 9px;flex-wrap:wrap;
+    /* Keep room for the focus outline when enlarged text fills a row. */
+    min-height:63px;width:100%;gap:6px 4px;padding-block:6px;padding-inline:12px 9px;flex-wrap:wrap;
   }
-  body:has(#participant-home:not([hidden])) .brand{font-size:14px;gap:3px;flex-wrap:wrap;max-width:100%;line-height:1.25}
+  body:has(#participant-home:not([hidden])) .brand{font-size:14px;gap:3px;flex-wrap:wrap;max-width:100%}
   body:has(#participant-home:not([hidden])) .brand img{width:21px;height:21px;margin:0}
   body:has(#participant-home:not([hidden])) #profile .quiet{font-size:13px;padding-inline:4px;max-width:100%;overflow-wrap:anywhere}
   body:has(#participant-home:not([hidden]))>header:not(:has(nav:not([hidden]))) #profile{max-width:100%}

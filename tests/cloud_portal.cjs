@@ -38082,6 +38082,60 @@ test("Team Work · supervisor focus after assignment with "+mode+" at "+width,as
   assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });
 
+for(const width of [320,1180])for(const mode of ["supervisor","both renamed","creator only"])
+test("Team contact convergence · roster catches up to unchanged task names · "+mode+" at "+width,async t=>{
+  const {p,ready,board,cards,members,data,handlers,reads,posts}=await boardDesk(t,width);
+  const item=cards.find(c=>c.key==="peer:35"),single=mode==="creator only";
+  if(single)Object.assign(item,{creator:"coordinator",supervisor:""});
+  await pauseBeforeOpen(p,2);await ready();
+  // The detail already knows the new names. Only the roster will change.
+  data.names.coordinator="Aster West";
+  if(mode==="both renamed")data.names.marketing="Will North";
+  const worklog=handlers.worklog,messages=handlers.messages,details=[],targets=[];
+  handlers.worklog=(...args)=>{
+    const body=worklog(...args);
+    if(args[3].get("item")===item.key)details.push(JSON.stringify(body));
+    return body;
+  };
+  handlers.messages=(id,...args)=>{targets.push(id);return messages(id,...args);};
+  await board.locator('[data-task-key="peer:35"]').press("Enter");
+  const dialog=p.locator("#team-task"),facts=dialog.locator(".task-responsible"),roles=dialog.locator("details.task-roles");
+  const back=dialog.locator("#team-task-close"),refresh=dialog.locator(".task-refresh");
+  const visibleFocus=async el=>el===document.activeElement&&(await import("/ui.js")).elementPlacement(el)?.full;
+  await facts.waitFor();
+  if(mode==="supervisor"){
+    assert.equal(await facts.locator("dt").last().innerText(),"Ask creator");
+    const fallback=facts.getByRole("button",{name:"Message Will",exact:true});
+    await fallback.focus();await fallback.scrollIntoViewIfNeeded();
+    assert.ok(await fallback.evaluate(visibleFocus));
+    assert.equal(await roles.evaluate(el=>el.open),false);
+  }else{
+    assert.equal(await dialog.locator(".task-contact").count(),0);
+    await back.focus();
+  }
+  for(const member of members)member.name=data.names[member.id];
+  const recovered=facts.getByRole("button",{name:"Message Aster West",exact:true});
+  await p.clock.fastForward(5200);await recovered.waitFor();
+  await dialog.locator("#team-task-work:not([aria-busy])").waitFor();
+  assert.equal(await facts.locator("dt").last().innerText(),single?"Ask creator":"Ask supervisor");
+  assert.equal(await facts.locator(".task-contact").count(),1);
+  if(mode==="supervisor"){
+    assert.equal(await roles.evaluate(el=>el.open),false);
+    assert.equal(await roles.locator('button[aria-label="Message Will"]').count(),1);
+    assert.ok(await roles.locator("summary").evaluate(visibleFocus)||await refresh.evaluate(visibleFocus));
+  }else assert.ok(await back.evaluate(visibleFocus));
+  const count=details.length;
+  await refresh.press("Enter");
+  await dialog.locator("#team-task-work:not([aria-busy])").waitFor();
+  assert.ok(details.length>count);assert.equal(new Set(details).size,1);
+  assert.ok(await recovered.isVisible());
+  assert.ok(!reads.some(op=>["messages","conversation"].includes(op)));
+  assert.deepEqual(targets,[]);
+  await recovered.press("Enter");await p.waitForSelector("#messages:has-text('Hello from coordinator')");
+  assert.deepEqual(targets,["coordinator"]);assert.equal(await p.inputValue("#draft"),"");
+  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+
 test("Team Work · a short touch tablet keeps the blocked owner visible",async t=>{
   const {p,board,ready,posts}=await boardDesk(t,390);
   await ready();await p.setViewportSize({width:820,height:360});

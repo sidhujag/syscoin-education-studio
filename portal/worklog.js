@@ -484,7 +484,16 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     if(team)b.replaceChildren(pathIcon("M20 11a8 8 0 0 1-8 8H7l-4 2 1.5-5A8 8 0 1 1 20 11ZM8 11h.01M12 11h.01M16 11h.01"),node("bdi","",memberDisplayName(label)));
     else b.textContent=memberDisplayName(label);
   }
-  function memberFacts(card,names){
+  function taskContacts(card,names){
+    const labels=new Map();
+    if(!contact||card.historical||card.closed)return labels;
+    for(const id of new Set([...responsibleMembers(card),card.creator,card.supervisor])){
+      const expected=id&&names?.[id],label=expected&&contact.label(id,expected);
+      if(label)labels.set(id,label);
+    }
+    return labels;
+  }
+  function memberFacts(card,names,contacts){
     const notice=node("small","contact-status");notice.setAttribute("role","status");
     const people=(role,ids)=>{
       if(!ids.length)return role==="responsible"?"No assignee":"";
@@ -492,7 +501,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       const content=document.createDocumentFragment();
       ids.forEach((id,i)=>{
         if(i&&!team)content.append(", ");
-        const expected=names?.[id],label=expected&&contact.label(id,expected);
+        const expected=names?.[id],label=contacts.get(id);
         if(!label){content.append(team?node("span","",display(names,id)):display(names,id));return;}
         const entry=node("span");entry.dataset.workContactMember=id;entry.dataset.workContactName=expected;
         const b=action("",()=>{
@@ -619,7 +628,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     for(const value of list.querySelectorAll("dd"))value.dir="auto";
     return list;
   }
-  function detail(box,data){
+  function detail(box,data,contacts){
     const {card,names,now,links}=data;
     if(card.key!==page.item)throw Error();
     const nav=heading(box);
@@ -634,7 +643,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       meta.append(status(card));refresh.before(meta);box.append(headingText);
     }else box.append(title(card,now),headingText,status(card));
     currentProgress(box,data);
-    box.append(...memberFacts(card,names));
+    box.append(...memberFacts(card,names,contacts));
     if(card.historical)box.append(node("p","task-caption","Previous coordination · record retained. Start fresh work with a current assignment."));
     let summary=data.summary;
     // Older case descriptions include the same next step after the criteria.
@@ -824,7 +833,12 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         page.item?query({item:page.item,before:page.events?.at(-1),linked_before:page.links?.at(-1),
           outputs_before:page.outputs?.at(-1)}):query({member:page.filter,before:page.path.at(-1),search:page.search}),false,cycle.signal);
       if(!valid())return;
-      const {now:observed,...projection}=data,mark=JSON.stringify(projection);
+      const {now:observed,...projection}=data;
+      // The task and roster refresh independently. A name can start matching
+      // while the task stays unchanged, including when it had no links yet.
+      // Label changes on existing contacts are handled in place by refreshContacts.
+      const contacts=!m&&page.item?taskContacts(data.card,data.names):null;
+      const mark=JSON.stringify(contacts?[projection,[...contacts.keys()]]:projection);
       lastRead=Date.now();
       if(mark===signature&&previous===page){
         // A clock-only read has new labels, not a new page or focus target.
@@ -837,7 +851,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       const box=node("div","task-page");
       let grid;
       if(m)discussion(box,data);
-      else if(page.item)detail(box,data);
+      else if(page.item)detail(box,data,contacts);
       else grid=list(box,data);
       const top=root.scrollTop,focus=document.activeElement;
       const active=quiet&&root.contains(focus)&&focus.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focus):null;

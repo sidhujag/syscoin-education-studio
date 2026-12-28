@@ -113,6 +113,12 @@ class OwnerCPUInventory(TestCase):
         self.assertIn(self.old_job,[r["id"] for r in initial["compute"]["jobs"]])
         self.assertIn(self.current_job,[r["id"] for r in initial["compute"]["jobs"]])
         stale,boundary,future,last=self.history()
+        # Compare deliberately dropped and rebuilt indexes over the same
+        # synthetic heap. Remove obsolete HOT versions before all large
+        # samples so an unrelated old snapshot cannot hide a rebuilt index.
+        with self.i.db(True) as db:
+            db.execute("CLUSTER org_peer_cpu_grants USING org_peer_cpu_grants_pkey")
+            db.execute("ANALYZE org_peer_cpu_grants,org_peer_cpu_jobs")
 
         def check(packet):
             grants=packet["compute"]["grants"]
@@ -160,7 +166,18 @@ class OwnerCPUInventory(TestCase):
         final,final_work=self.owner()
         self.assertEqual(final,current)
         self.assertLess(final_work,legacy_work)
+        self.actor_scopes(final,physical=True)
         self.i.service.swarm.org_api_request.assert_not_called()
 
     def test_owner_cpu_report_seeks_exact_recent_and_unexpired_grants(self):
-        self.exercise()
+        from tests.pg_fixture import pg_pool
+        import psycopg
+        # A real, unrelated assigned transaction can outlive the synthetic
+        # fixture even in another lane on this PostgreSQL cluster.
+        with pg_pool() as pressure, psycopg.connect(pressure.fixture_dsn) as holder:
+            holder.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            self.assertIsNotNone(holder.execute("SELECT pg_current_xact_id()").fetchone()[0])
+            try:
+                self.exercise()
+            finally:
+                holder.rollback()

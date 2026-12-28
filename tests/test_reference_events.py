@@ -34,6 +34,39 @@ class LocalObservations(TestCase):
     def post(self,room,body):
         return self.act("group_message",group_id=room,revision=1,body=body)["event_id"]
 
+    def test_history_and_observation_recall_keep_literal_identifiers(self):
+        from studio import agent_observation_turn as attention, agent_recall
+        key=self.agent.remember("IT budget.")
+        dm=self.dm("IT support budget.")
+        room=self.room()
+        http=self.post(room,"HTTP transport guidance.")
+        unrelated=self.dm("Unrelated recent garden update.")
+        self.assertEqual(agent_messages.catch_up(self.agent,self.team.exchange),"caught_up")
+        self.assertEqual([row["id"] for row in self.agent.recall("IT")],[key])
+        actor=type(self.agent)(self.agent.path)
+        with actor.store() as db:
+            by_event={x["source_id"]:x["id"] for x in attention.observations(db,actor,["studio_chat"])}
+            self.assertCountEqual(by_event,[dm,http,unrelated])
+            it=actor.history("IT")["personal"]["items"]
+            h=actor.history("HTTP")["personal"]["items"]
+            selector=dict(query="IT",cursor="",open=[])
+            result,pin=agent_recall.capture_page(db,actor,selector)
+            self.assertCountEqual([x["id"] for x in it],[key,by_event[dm]])
+            self.assertEqual([x["id"] for x in h],[by_event[http]])
+            dm_row=next(x for x in it if x["id"]==by_event[dm])
+            self.assertEqual((dm_row["audience"],dm_row["direction"]),("direct","incoming"))
+            self.assertEqual((h[0]["audience"],h[0]["direction"]),("group","incoming"))
+            self.assertCountEqual([x["id"] for x in result["items"]],[key,by_event[dm]])
+            self.assertEqual(agent_recall.restore_page(db,actor,selector,pin),result)
+            self.assertEqual(actor.history("the")["personal"]["items"],[])
+            self.assertEqual(actor.history("HTTPS")["personal"]["items"],[])
+            get=lambda query:[x["source_id"] for x in attention.observations(db,actor,["studio_chat"],query)]
+            self.assertEqual(get("IT"),[dm])
+            self.assertEqual(get("HTTP"),[http])
+            self.assertEqual(get("the"),[])
+            self.assertEqual(get("HTTPS"),[])
+            self.assertCountEqual(get(""),[dm,http,unrelated])
+
     def test_restart_exact_local_copies_and_recall_without_semantic_ack(self):
         ids=[]
         room=self.room()

@@ -48,6 +48,19 @@ def _identifier_words(text):
             yield from (word for word in _words(token) if len(word)<=64)
 
 
+def _query_words(text):
+    """Literal conversational terms plus explicitly written identifiers."""
+    primary = set(_terms(text))
+    identifiers = set(_identifier_words(text)) - primary
+    return (primary, identifiers) if primary else (identifiers, set())
+
+
+def _match_score(words, primary, identifiers=()):
+    """Explicit identifiers break relevance ties, not replace a useful match."""
+    matched = len(primary & words)
+    return matched * (len(identifiers) + 1) + len(words.intersection(identifiers)) if matched else 0
+
+
 _JOIN = re.compile(r"\b(?:correction[.!]|correcci[oó]n[.!]|(?:mr|mrs|ms|dr|prof|sr|sra|dra|e\.g|i\.e)\.)$",re.I)
 _DATE_UNIT = re.compile(r"\b(?:jan|ene|feb|mar|apr|abr|may|jun|jul|aug|ago|sep|sept|oct|nov|dec|dic|"
                         r"approx|aprox|no|n[uú]m)\.$",re.I)

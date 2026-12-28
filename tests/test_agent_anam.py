@@ -167,6 +167,34 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r["content"] for r in self.requests[1]["input"]],
                          ["I marked it [warm].", "[Voice draft, playback unconfirmed] " + speech, "Yes."])
 
+    async def test_interrupted_output_omits_unfinished_direction_only(self):
+        import anam
+        await self.start()
+        for kind in ("stream", "complete", "cue-only", "empty"):
+            with self.subTest(kind=kind):
+                self.replies.append(["[wa", "rm] Hello [wing] [cu", "rious] later"])
+                await self.hear("Keep [warm] and [cu", key=kind)
+                caller = await self.wait_for(agent_call_memory.INPUT_COMPLETE)
+                self.assertEqual(caller.delta, "Keep [warm] and [cu")
+                await self.wait_for("response.event")
+                talk = self.live.stream.correlation_id
+                if kind == "stream":
+                    for i, part in enumerate(("[wa", "rm] Hello [wing] [cu")):
+                        await self.session.data("speechText", message_id=kind, role="persona",
+                            content=part, content_index=i, end_of_speech=bool(i),
+                            interrupted=bool(i), utterance_id=talk)
+                else:
+                    text = {"cue-only":"[wa", "empty":""}.get(kind, "[warm] Hello [wing] [cu")
+                    await self.session.client._emit(anam.AnamEvent.MESSAGE_RECEIVED,
+                        anam.Message("persona::"+kind, anam.MessageRole.ASSISTANT, text,
+                            interrupted=True, utterances=[anam.MessageUtterance(talk, text)]))
+                self.assertIsNone(self.live.stream)
+                if kind in ("stream", "complete"):
+                    observed = await asyncio.wait_for(self.live.recv(), 1)
+                    self.assertEqual((observed.type, observed.delta),
+                                     (agent_call_memory.OUTPUT_INTERRUPTED, "Hello [wing]"))
+                self.assertTrue(self.live.queue.empty())
+
     async def test_new_speaker_invalidates_previous_draft_and_duplicate(self):
         await self.start()
         self.replies.extend([["old"],["current"]])
@@ -204,6 +232,45 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await self.session.words("answer","Will stop",role="persona", interrupted=True)
         self.assertNotIn("Will stop", str(self.live.history))
         self.assertEqual((await self.session.mic.get())[1],dict(sample_rate=24000,num_channels=1))
+
+    async def test_second_interrupt_does_not_need_a_renderer_packet(self):
+        from tests.anam_local import Talk
+        await self.start()
+        self.replies.extend([["First."], ["Second.", " Tail.", tool()], ["Third."]])
+        await self.hear()
+        await self.wait_for("response.event")
+
+        async def onset():
+            with patch.object(self.live.near.detector, "is_speech", return_value=True):
+                for _ in range(3):
+                    await self.live.input(b"\x00\x23" * 480)
+
+        await onset()
+        with patch.object(self.live.near.detector, "is_speech", return_value=False):
+            await self.live.input(bytes(960))
+        entered, release = asyncio.Event(), asyncio.Event()
+        send = Talk.send
+
+        async def hold(talk, *args, **kwargs):
+            await send(talk, *args, **kwargs)
+            entered.set()
+            await release.wait()
+
+        # The microphone has gone quiet and a new turn has started. There
+        # has been no incoming renderer audio to clear the previous drain.
+        with patch.object(Talk, "send", hold):
+            await self.hear(key="second")
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                await onset()
+            finally:
+                release.set()
+            await until(self.live.reply.done)
+        self.assertEqual(self.session.interrupt.await_count, 2)
+        self.assertFalse(self.live.calls)
+        await self.hear(key="third")
+        await asyncio.wait_for(self.live.reply, 2)
+        self.assertEqual([s.sent for s in self.session.speech], [["First."], ["Second."], ["Third."]])
 
     async def test_provider_interruption_stops_active_model_before_separate_signal(self):
         import anam
@@ -283,6 +350,80 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("Larch initial",str(self.live.history))
                     invoke.assert_awaited_once()
 
+    async def test_camera_start_and_stop_use_approved_call_result(self):
+        await self.start()
+        self.replies.extend([[tool()], ["Hello."], [tool("t1",False)],["Off."]])
+        self.session.frame()
+        await until(self.session.picture.empty)
+        self.assertTrue(await self.media_empty())
+        for i, active in enumerate((True, False)):
+            await self.hear("Can we change the view?",str(i))
+            while True:
+                event = (await self.wait_for("response.event")).event
+                if event["type"]=="response.output_item.done":
+                    break
+            self.assertEqual(event["item"]["call_id"],f"t{i}")
+            self.assertIs(self.live.camera,not active)
+            await self.live.send(dict(type="response.item.create",item=dict(type="function_call_output",
+                call_id=f"t{i}", output=json.dumps(dict(visual="camera",visual_order=i+1)))))
+            await self.live.send(dict(type="response.create"))
+            await until(lambda: len(self.session.speech)==i+1)
+            self.assertIs(self.live.camera,active)
+            self.session.frame(i+1)
+            await until(self.session.picture.empty)
+            if active:
+                frame = await self.wait_for("session.output_video.delta")
+                self.assertTrue(client_media._jpeg(frame.delta))
+        self.assertEqual(self.session.client.connect_async.await_count,1)
+        self.assertEqual(len(self.requests),4)
+
+    async def test_local_speech_retires_reply_waiting_for_view(self):
+        await self.caller_first(view=True)
+
+    async def test_local_speech_retires_reply_waiting_for_context(self):
+        await self.caller_first(view=False)
+
+    async def test_local_speech_retires_admitted_reply_but_keeps_its_usage(self):
+        await self.interrupt_generation(recognized=False)
+
+    async def test_replacement_can_finish_before_superseded_usage_arrives(self):
+        await self.interrupt_generation(recognized=True)
+
+    async def test_only_a_current_request_failure_can_close_the_call(self):
+        await self.start()
+        self.replies.append(["The current answer."])
+        started, drop, ready, respond = (asyncio.Event() for _ in range(4))
+        create = self.text.responses.create
+
+        async def pending(**options):
+            if not started.is_set():
+                started.set()
+                await drop.wait()
+                raise TimeoutError()
+            ready.set()
+            await respond.wait()
+            return await create(**options)
+
+        with patch.object(self.text.responses, "create", pending):
+            self.live.answer()
+            opening = self.live.reply
+            await asyncio.wait_for(started.wait(), 2)
+            await self.hear()
+            await asyncio.wait_for(ready.wait(), 2)
+            drop.set()
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(opening, 2)
+            self.assertFalse(self.live.closing)
+            respond.set()
+            await asyncio.wait_for(self.live.reply, 2)
+        self.assertEqual([s.sent for s in self.session.speech], [["The current answer."]])
+        self.assertEqual((await self.wait_for("response.event")).event["response"]["id"], "response-1")
+        self.assertTrue(await self.media_empty())
+        with patch.object(self.text.responses, "create", side_effect=TimeoutError):
+            await self.hear(key="new")
+            await until(lambda: self.live.closing)
+        self.assertEqual((await self.wait_for("session.closed")).reason, "connection_lost")
+
     async def test_retired_action_cannot_fail_validation_on_the_next_turn(self):
         await self.start()
         self.replies.extend([[dict(tool(), name="unavailable")], ["Current."], [dict(tool(), name="unavailable")]])
@@ -357,17 +498,131 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         finally:
             await relay._discard_native()
 
-    async def test_interruption_before_camera_receipt_cannot_enable_video(self):
+    async def interrupt_generation(self, *, recognized):
         await self.start()
-        self.replies.append([tool()])
-        await self.hear()
-        await until(lambda:self.live.tool_current("t0"))
-        await self.session.data("userSpeechStarted")
-        result = dict(type="function_call_output", call_id="t0", output='{"visual":"camera","visual_order":1}')
-        self.assertIs(await self.live.send(dict(type="response.item.create", item=result)), False)
-        self.assertNotIn("t0", self.live.calls)
-        self.assertFalse(self.live.camera)
-        self.assertNotIn("function_call_output", str(self.live.history))
+        self.replies.extend([["Opening.", tool()], ["Next answer."]])
+        admitted, release = asyncio.Event(), asyncio.Event()
+        create = self.text.responses.create
+
+        async def delayed(**options):
+            stream = await create(**options)
+            if not admitted.is_set():
+                admitted.set()
+                await release.wait()
+            return stream
+
+        with patch.object(self.text.responses, "create", delayed):
+            self.live.answer()
+            opening = self.live.reply
+            try:
+                await asyncio.wait_for(admitted.wait(), 2)
+                with patch.object(self.live.near.detector, "is_speech", return_value=True):
+                    for _ in range(2):
+                        await self.live.input(b"\x00\x23" * 480)
+                self.assertIsNotNone(self.live.onset)
+                self.assertIsNone(self.live.heard)
+                if recognized:
+                    await self.hear("My question.")
+                    await asyncio.wait_for(self.live.reply, 2)
+            finally:
+                release.set()
+            await asyncio.wait_for(opening, 2)
+
+        if not recognized:
+            self.assertFalse(self.session.speech)
+            await self.hear("My question.")
+            await asyncio.wait_for(self.live.reply, 2)
+        self.assertFalse(self.live.calls)
+        receipts = [(await self.wait_for("response.event")).event["response"] for _ in range(2)]
+        self.assertEqual({row["id"]:row["usage"]["input_tokens"] for row in receipts},
+                         {"response-1":84, "response-2":84})
+        self.assertEqual([stream.sent for stream in self.session.speech], [["Next answer."]])
+        self.assertEqual(len(self.requests), 2)
+        self.assertNotIn("Opening.", str(self.live.history))
+
+    async def caller_first(self, *, view):
+        import numpy
+        started, release = Event(), Event()
+
+        def wait():
+            started.set()
+            return release.wait(3)
+
+        async def picture():
+            if view:
+                await asyncio.to_thread(wait)
+
+        def context(query, ids):
+            if not view:
+                wait()
+            return "", set()
+
+        self.live.speaker = NS(view=picture)
+        self.live.private_input_context = context
+        await self.start()
+        self.replies.extend([["The answer."], ["Unexpected second request."]])
+        self.live.answer()
+        opening = self.live.reply
+        try:
+            self.assertTrue(await asyncio.to_thread(started.wait, 2))
+            # Two 20 ms microphone frames arrive before Anam's speech callback.
+            pcm = (numpy.sin(numpy.arange(960)*.061) * 13000).astype("<i2").tobytes()
+            for frame in (pcm[:960], pcm[960:]):
+                await self.live.input(frame)
+                self.assertEqual(self.session.mic.get_nowait()[0], frame)
+            self.assertIsNotNone(self.live.onset)
+            self.assertIsNone(self.live.heard)
+        finally:
+            release.set()
+        await until(opening.done)
+        self.assertEqual(self.requests, [])
+        self.assertFalse(self.session.speech)
+        self.session.interrupt.assert_not_called()
+        await self.hear("My question.")
+        # Recognition can complete before the local VAD releases its tail.
+        # A trailing quiet packet is not a second caller turn.
+        response = self.live.reply
+        await self.live.input(bytes(960))
+        await until(response.done)
+        self.assertFalse(response.cancelled())
+        await self.wait_for("response.event")
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.requests[0]["input"], [dict(role="user",content="My question.")])
+        self.assertEqual([s.sent for s in self.session.speech], [["The answer."]])
+
+    async def test_interrupt_retires_a_tool_waiting_for_context(self):
+        await self.start()
+        started, release = Event(), Event()
+        def context(query, seen):
+            started.set()
+            release.wait(5)
+            return ""
+
+        grant = NS(api_key="synthetic", context="private", media=MEDIA, current=lambda:True,
+                   live_context=context, live_tool=Mock(), settle=Mock())
+        relay = agent_live_sdk._Relay(grant, self.live, asyncio.Queue().put, {"present_steps"},
+                                     self.session.session_id, worker=object())
+        self.replies.extend([[tool()], ["Okay."]])
+        refresh = asyncio.create_task(relay.refresh_context())
+        reader = asyncio.create_task(relay.outgoing())
+        try:
+            self.assertTrue(await asyncio.to_thread(started.wait, 2))
+            self.live.answer()
+            await until(lambda:"t0" in relay.pending)
+            await self.hear("Leave it off.")
+            await until(lambda:len(self.requests) == 2)
+            release.set()
+            await refresh
+            await until(lambda:"t0" not in relay.pending)
+            grant.live_tool.assert_not_called()
+            self.assertNotIn("t0", self.live.calls)
+            self.assertFalse(self.live.camera)
+            self.assertFalse(reader.done())
+        finally:
+            release.set()
+            reader.cancel()
+            refresh.cancel()
+            await asyncio.gather(reader, refresh, return_exceptions=True)
 
     async def test_reused_id_cannot_revive_a_queued_camera_request(self):
         await self.camera_replacement(queued=True)
@@ -540,32 +795,17 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(relay.pending or relay.ready)
         self.assertNotIn("function_call_output", str(self.live.history))
 
-    async def test_camera_start_and_stop_use_approved_call_result(self):
+    async def test_interruption_before_camera_receipt_cannot_enable_video(self):
         await self.start()
-        self.replies.extend([[tool()], ["Hello."], [tool("t1",False)],["Off."]])
-        self.session.frame()
-        await until(self.session.picture.empty)
-        self.assertTrue(await self.media_empty())
-        for i, active in enumerate((True, False)):
-            await self.hear("Can we change the view?",str(i))
-            while True:
-                event = (await self.wait_for("response.event")).event
-                if event["type"]=="response.output_item.done":
-                    break
-            self.assertEqual(event["item"]["call_id"],f"t{i}")
-            self.assertIs(self.live.camera,not active)
-            await self.live.send(dict(type="response.item.create",item=dict(type="function_call_output",
-                call_id=f"t{i}", output=json.dumps(dict(visual="camera",visual_order=i+1)))))
-            await self.live.send(dict(type="response.create"))
-            await until(lambda: len(self.session.speech)==i+1)
-            self.assertIs(self.live.camera,active)
-            self.session.frame(i+1)
-            await until(self.session.picture.empty)
-            if active:
-                frame = await self.wait_for("session.output_video.delta")
-                self.assertTrue(client_media._jpeg(frame.delta))
-        self.assertEqual(self.session.client.connect_async.await_count,1)
-        self.assertEqual(len(self.requests),4)
+        self.replies.append([tool()])
+        await self.hear()
+        await until(lambda:self.live.tool_current("t0"))
+        await self.session.data("userSpeechStarted")
+        result = dict(type="function_call_output", call_id="t0", output='{"visual":"camera","visual_order":1}')
+        self.assertIs(await self.live.send(dict(type="response.item.create", item=result)), False)
+        self.assertNotIn("t0", self.live.calls)
+        self.assertFalse(self.live.camera)
+        self.assertNotIn("function_call_output", str(self.live.history))
 
     async def test_fresh_renderer_request_rechecks_exact_private_tool_result(self):
         await self.start()

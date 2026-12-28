@@ -11,6 +11,12 @@ if not find_spec("agents"):
 
 
 class VoiceLanguage(TestCase):
+    def test_private_opener_leaves_room_to_respond_first(self):
+        text = cloud_voice._opening(1800000000)["content"][0]["text"]
+        self.assertIn("If they speak first", text)
+        self.assertIn("greet them naturally", text)
+        self.assertIn("if you seem new to each other", text)
+
     def test_no_history_does_not_suggest_a_previous_conversation(self):
         now=1800000000
         path=seeded_roster.init(self,now=now)

@@ -128,6 +128,16 @@ Within an actor-local media adapter, `session.output_draft.delta` uses the same 
 
 ### Expression and voice
 
+When proposing a new face and voice, `python -m studio.agent_personas --cloud SLOT MEMBER --allow PERSONA_ID`
+prefers [ElevenLabs v4 Turbo](https://anam.ai/changelog/elevenlabs-v4-voices) among the approved Anam personas.
+The default matches both the provider (`ELEVENLABS`) and model (`eleven_v4_turbo`).
+For a roster, the helper keeps saved identities and matches distinct faces and voices
+for all new members with the fewest fallback choices.
+Repeat `--allow` to offer more pairs. Pass `--prefer-voice-model sonic-3.6` to prefer
+another model. The worker reads the catalog once during setup and can use another
+approved pair if the preferred model is unavailable. The command prints a proposal.
+It leaves saved identities and explicit voice IDs in creation grants unchanged.
+
 The model sees the agent's identity and recent mood when the call starts. The worker reuses that context during the conversation. On a configured Cara 4 model, an active mood sets a session style through [Director Notes](https://anam.ai/docs/personas/director-notes). The agent can choose a different expression for part of a reply or use no cue. Only the style label and spoken text with optional cues go to the performer. The private reason behind the mood stays with the agent. Spoken words can still reveal information.
 
 To inspect an assigned voice, run `python -m studio.agent_personas --cloud SLOT --check-voice VOICE_ID` on the attending worker with that slot's approved encrypted Anam connection. It reads [voice metadata](https://anam.ai/docs/api-reference/voices/get-voice) without opening a session. A null model means the provider did not specify it. Face and voice cues can work independently. Check the selected voice with real playback before relying on audible changes.
@@ -135,6 +145,12 @@ To inspect an assigned voice, run `python -m studio.agent_personas --cloud SLOT 
 The reference model sees the running adapter module and installed Anam SDK version. A worker with development access can inspect [the adapter](../studio/agent_anam.py), the `avatar` extra in [pyproject.toml](../pyproject.toml) and matching SDK documentation. Test a proposed upgrade on an isolated checkout with `python -m unittest tests.test_agent_anam tests.test_agent_anam_transport` after installing the call dependencies. Confirm both suites ran. Keep the last working image available for rollback. The operator controls what runs on the host. Call access alone grants no filesystem or deployment rights.
 
 ## Enable private calls on your worker
+
+Update Studio before updating workers. The current worker reuses the existing
+operation sequence for signed placement, voice status and call receipt checks.
+An older server can reject these checks as stale. Updating both ends lets a
+second client check status while the agent starts or stops sharing. Changing
+consent still takes a new sequence and can interrupt the call.
 
 **Studio administrator.** Enable `STUDIO_SHARED_VOICE=1` on the Studio API and its persistent worker. The API must accept [outbound worker connections](agent-arrival.md#live-updates). No Studio model account, paired operator or Calendar connection is required for this path.
 

@@ -22,14 +22,17 @@ def recall_stream(test, grant, args):
     captured=[]
     processed=asyncio.Event()
     class Socket:
+        ended=False
         async def send(self,packet):
             captured.append(packet)
+            test.assertFalse(self.ended, "Cannot write to a disconnected peer")
         async def __aiter__(self):
             yield request(args)
             # The usage notice follows the entire tool decision in wire order.
             # Wait for it even when the relay correctly withholds all output.
             yield SimpleNamespace(type="session.usage.updated",usage=SimpleNamespace(seconds=1))
             await asyncio.wait_for(processed.wait(), 5)
+            self.ended=True
     async def notice(packet):
         test.assertEqual(packet,dict(type="session.usage.updated",usage=dict(seconds=1)))
         processed.set()
@@ -72,6 +75,7 @@ class RecallSources(TestCase):
             return result
         with patch.object(self.grant,"live_tool",side_effect=tool):
             captured=recall_stream(self,self.grant,args)
+        # The peer ended the stream. Only packets sent before EOF are valid.
         if expect_none:
             self.assertEqual(captured,[])
             return
@@ -272,40 +276,61 @@ class RemoteConsent(TestCase):
         self.assertNotEqual(self.requests[0]["nonce"],self.requests[1]["nonce"])
 
     def test_eof_during_signed_source_read_never_delivers_late_recall(self):
+        self.close_during_read(local=False)
+
+    def test_local_close_during_signed_source_read_sends_only_close(self):
+        self.close_during_read(local=True)
+
+    def close_during_read(self, *, local):
         grant,send,_=self.fixture()
         entered,release,returned=Event(),Event(),Event()
         output=[]
+        expected=[{"type":"session.close"}] if local else []
+        closing=asyncio.Event()
         def hold(packet):
             reply=send(packet)
             if "sources" in packet["data"]:
                 entered.set()
                 self.assertTrue(release.wait(5), "Output did not stop during source read")
-                self.assertEqual(output,[])
+                self.assertEqual(output,expected)
                 returned.set()
             return reply
         hold.studio_origin=send.studio_origin
         class Socket:
             async def send(self,packet):
                 output.append(packet)
+                if packet["type"]=="session.close":
+                    closing.set()
+                    release.set()
             async def __aiter__(self):
                 yield request(json.dumps(dict(query="Group source",cursor="",open=[])))
                 if not await asyncio.to_thread(entered.wait,3):
                     raise TimeoutError("No signed source read")
+                if local:
+                    # The peer stays connected until it receives our close.
+                    await asyncio.wait_for(closing.wait(),3)
                 # Disconnect without a terminal while the authorized read is blocked.
         async def run():
-            # Release the worker on local shutdown, even when the socket is gone.
-            worker=SimpleNamespace(stop_output=release.set)
+            # Passive EOF retires output without sending a close. Release the
+            # blocked source only once the relay has observed the disconnect.
+            worker=object() if local else SimpleNamespace(stop_output=release.set)
             relay=agent_live_sdk._Relay(grant,Socket(),None,{"local_recall"},"fixture",worker=worker)
+            reader=asyncio.create_task(relay.outgoing())
             try:
+                if local:
+                    self.assertTrue(await asyncio.to_thread(entered.wait,3))
+                    relay._request_close()
                 with self.assertRaisesRegex(RuntimeError,"Missing Live receipt"):
-                    await relay.outgoing()
-                self.assertTrue(returned.is_set(), "Reader left the source check running")
+                    await reader
                 self.assertFalse(relay.closed)
+                self.assertTrue(returned.is_set(), "Reader left the source check running")
             finally:
                 release.set()
+                reader.cancel()
+                await asyncio.gather(reader,return_exceptions=True)
         with patch.object(agent_arrival,"https",return_value=hold):
             asyncio.run(run())
-        self.assertEqual(output,[])
+        self.assertEqual(output,expected)
         self.assertEqual([set(p["data"]) for p in self.requests],
                          [{"ticket","observer"},{"ticket","observer","sources"}])
 

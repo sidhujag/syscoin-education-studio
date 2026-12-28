@@ -362,8 +362,8 @@ class MeetPair(IsolatedAsyncioTestCase):
             self.assertIn("Which finding", requests[1][0]["input"][0]["content"])
             self.assertNotIn("Ask the other reviewer", str(requests[1]))
             # Same function ID cannot issue another invitation or trigger a second response.
-            await agents[0]._event("response.output_item.done", item=question())
-            await agents[0]._event("response.completed", response=dict(id="following", usage={}))
+            await agents[0]._event("response.output_item.done", origin_turn=agents[0].turn, item=question())
+            await agents[0]._event("response.completed", origin_turn=agents[0].turn, response=dict(id="following", usage={}))
             await until(lambda: any(b.get("responses") and b["responses"][0]["id"]=="following" for b in batches))
             self.assertEqual([len(rows) for rows in requests], [2, 1])
             self.assertFalse(right.speech)

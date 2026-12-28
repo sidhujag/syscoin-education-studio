@@ -138,7 +138,7 @@ class EndedObserver(IsolatedAsyncioTestCase):
                 entered.set()
                 if not release.wait(5):
                     raise TimeoutError("Signed response not released")
-        observer=asyncio.create_task(self.finish(hold,[10,11,11],closed=True))
+        observer=asyncio.create_task(self.finish(hold,[10,10],closed=True))
         try:
             self.assertTrue(await asyncio.to_thread(entered.wait,3))
             status=await asyncio.to_thread(wire.voice,self.agent,self.send)
@@ -148,13 +148,14 @@ class EndedObserver(IsolatedAsyncioTestCase):
             await observer
 
     async def test_continuous_supersession_stops_after_three_reads(self):
-        await self.finish(lambda reply:wire.voice(self.agent,self.send),[10,11,11,12,12,13],closed=False)
+        # A lost work poll allocates a new serial. Status reads leave it alone.
+        await self.finish(lambda reply:wire._request(self.agent,"poll",{},""),[10,11,12],closed=False)
 
     async def test_withdrawal_and_renewal_never_rearm_the_ticket(self):
         def renew(reply):
             wire.voice(self.agent,self.send,enabled=False)
             wire.voice(self.agent,self.send,enabled=True)
-        await self.finish(renew,[10,11,12,13,14],closed=False)
+        await self.finish(renew,[10,10,11,11,12],closed=False)
         self.assertTrue(self.enabled)
         self.assertEqual(self.revision,3)
 
@@ -170,7 +171,7 @@ class EndedObserver(IsolatedAsyncioTestCase):
                     wire.voice(self.agent,lose,enabled=False)
                 except OSError:
                     pass
-        await self.finish(withdraw,[10,11,12,12],closed=False)
+        await self.finish(withdraw,[10,10,11,11],closed=False)
         self.assertFalse(self.enabled)
 
     async def test_pause_and_resume_while_authorized_reply_is_in_flight(self):
@@ -218,8 +219,8 @@ class EndedObserver(IsolatedAsyncioTestCase):
         with self.agent.store() as db:
             self.assertEqual([r[0] for r in db.execute("SELECT state FROM agent_live_calls ORDER BY rowid")],
                              ["open","open"])
-            self.assertEqual(wire._link(db)["serial"],12)
-        self.assertEqual([p["serial"] for p in self.requests],[11,12])
+            self.assertEqual(wire._link(db)["serial"],11)
+        self.assertEqual([p["serial"] for p in self.requests],[11,11])
         self.assertEqual(self.requests[0]["data"]["ticket"],second.ticket)
 
     async def test_withheld_discovery_requires_a_new_authorized_read(self):

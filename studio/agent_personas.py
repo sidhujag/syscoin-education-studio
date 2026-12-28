@@ -5,9 +5,13 @@ their tools, instructions, voices' samples and other private configuration.
 Session creation always uses the worker's own instructions and authority.
 """
 import argparse
+from collections import deque
 import json
 
 from . import client_live
+
+DEFAULT_VOICE_MODEL = "eleven_v4_turbo"
+DEFAULT_VOICE_PROVIDER = "elevenlabs"
 
 
 def _read(path, *, key, before_send=None, **params):
@@ -45,7 +49,36 @@ def available(*, key):
     raise ValueError("Could not load the entire persona inventory.")
 
 
-def assign(members, inventory, *, saved=None, allowed=None):
+def _match(choices, count):
+    """Find distinct pairs with the fewest fallbacks, including reassignments."""
+    pairs, owners = {}, {}
+    for _ in range(count):
+        # An augmenting path adds one pair. Charge for each fallback it
+        # uses and refund the cost of each existing match it replaces.
+        cost = {face: 0 for face in choices if face not in pairs}
+        queue, via = deque(cost), {}
+        while queue:
+            face = queue.popleft()
+            for voice, (price, _) in choices[face].items():
+                total = cost[face] + price
+                if voice in via and via[voice][0] <= total:
+                    continue
+                via[voice] = (total, face)
+                if voice in owners:
+                    other = owners[voice]
+                    cost[other] = total - choices[other][voice][0]
+                    queue.append(other)
+        voice = min((v for v in via if v not in owners), key=lambda v:via[v][0], default=None)
+        if voice is None:
+            raise ValueError("Not enough distinct approved faces and voices. No assignments changed.")
+        while voice is not None:
+            face = via[voice][1]
+            owners[voice] = face
+            pairs[face], voice = voice, pairs.get(face)
+    return [choices[face][voice][1] for face, voice in pairs.items()]
+
+
+def assign(members, inventory, *, saved=None, allowed=None, preferred_model=DEFAULT_VOICE_MODEL):
     """Keep existing selections. Pair new members deterministically from approved identities."""
     slots = dict(saved or {})
     pending = sorted(set(members) - slots.keys())
@@ -55,7 +88,7 @@ def assign(members, inventory, *, saved=None, allowed=None):
         avatar, voice = row.get("avatar"), row.get("voice")
         if avatar and voice:
             faces[avatar["id"]] = (avatar.get("displayName") or avatar["id"]).strip().casefold()
-            voices[voice["id"]] = (voice.get("provider"), voice.get("providerVoiceId") or voice["id"])
+            voices[voice["id"]] = ((voice.get("provider") or "").casefold(), voice.get("providerVoiceId") or voice["id"])
     try:
         used_faces = {faces[item["avatar_id"]] for item in slots.values()}
         used_voices = {voices[item["voice_id"]] for item in slots.values()}
@@ -75,34 +108,21 @@ def assign(members, inventory, *, saved=None, allowed=None):
             options = dict(avatar_id=avatar, voice_id=voice)
             if model := row["avatar"].get("activeVersion"):
                 options["avatar_model"] = model
-            choices.setdefault(faces[avatar], {})[voices[voice]] = options
-
-    # Pair by identity rather than taking the first option and needlessly
-    # exhausting a voice another member could have used.
-    pairs = {}
-    def take(face, seen):
-        for voice, pair in choices[face].items():
-            if voice in seen:
-                continue
-            seen.add(voice)
-            if voice not in pairs or take(pairs[voice][0], seen):
-                pairs[voice] = (face, pair)
-                return True
-        return False
-
-    for face in choices:
-        if len(pairs) == len(pending):
-            break
-        take(face, set())
-    if len(pairs) < len(pending):
-        raise ValueError("Not enough distinct approved faces and voices. No assignments changed.")
-    slots.update((name, pair) for name, (_, pair) in zip(pending, pairs.values()))
+            identity = voices[voice]
+            preferred = (row["voice"].get("providerModelId") == preferred_model and
+                         (preferred_model != DEFAULT_VOICE_MODEL or identity[0] == DEFAULT_VOICE_PROVIDER))
+            candidates = choices.setdefault(faces[avatar], {})
+            if identity not in candidates or preferred:
+                candidates[identity] = (int(not preferred), options)
+    slots.update(zip(pending, _match(choices, len(pending))))
     return client_live.profiles(json.dumps(slots))
 
 
 def main():
     parser = argparse.ArgumentParser(description="Prepare call identities without starting a session.")
     parser.add_argument("--cloud", required=True, help="Encrypted personal slot owning the renderer")
+    parser.add_argument("--prefer-voice-model", default=DEFAULT_VOICE_MODEL, metavar="MODEL",
+                        help="Prefer this Anam voice model for new pairs (default: %(default)s).")
     parser.add_argument("members", nargs="*", help="This slot’s Studio member ID")
     scope = parser.add_mutually_exclusive_group(required=True)
     scope.add_argument("--check-voice", metavar="ID", help="Show the provider and model of one Anam voice.")
@@ -138,7 +158,8 @@ def main():
         if len(approved)>1:
             parser.error("Review this slot's already approved public identities before proposing a new pair.")
         previous={args.members[0]:approved[0]} if approved else {}
-        result = assign(args.members, available(key=account.key), saved=previous, allowed=args.allow)
+        result = assign(args.members, available(key=account.key), saved=previous, allowed=args.allow,
+                        preferred_model=args.prefer_voice_model)
     except ValueError as error:
         parser.error(str(error))
     except Exception:

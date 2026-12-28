@@ -980,20 +980,26 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   function fitDraft(){
     const main=$("chat-main"),strip=$("attachments"),failure=$("failed-file");
     if(!active?.owner||!input.clientWidth){
-      main.style.removeProperty("--caption-size");measured=null;return;
+      main.style.removeProperty("--caption-size");main.style.removeProperty("--file-label-size");
+      measured=null;return;
     }
     const style=getComputedStyle(input);
     // The caption can have its own text zoom. Keep its reservation current
     // through removal until the next attachment selection.
     const reserve=strip.hidden&&(!failure.hidden||strip.classList.contains("keep-space"));
     main.style.setProperty("--caption-size",reserve?style.fontSize:"");
+    // A locally enlarged warning can require a second row for the buttons.
+    const label=reserve?parseFloat(getComputedStyle($("file-warning")).fontSize):0;
+    const enlarged=reserve&&label>parseFloat(getComputedStyle(main).fontSize);
+    main.style.setProperty("--file-label-size",enlarged?label+"px":"");
     if(!failure.hidden&&strip.hidden){
       // Reserve two compact lines, or one wide line and touch clearance.
-      // Use the container's line height so opening the picker or moving
-      // the label to its own row cannot change this sizing decision.
+      // Use the row’s line spacing at the label’s text size. Opening
+      // the picker or wrapping the label must not change this decision.
       const clear=!input.readOnly&&$("quote").hidden&&$("draft-size").hidden&&$("audience").hidden&&
         !$("receipt").offsetHeight&&!$("reply-hold").offsetHeight;
-      const warning=2*parseFloat(getComputedStyle(failure).lineHeight);
+      const row=getComputedStyle(failure);
+      const warning=2*parseFloat(row.lineHeight)*Math.max(1,label/parseFloat(row.fontSize));
       const line=Number(style.getPropertyValue("--file-caption-line"));
       const caption=parseFloat(style.fontSize)*line;
       const target=$("remove-failed").offsetHeight;

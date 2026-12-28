@@ -607,23 +607,89 @@ export function mentionPreview(list){
   return {clear,show};
 }
 
+// Keep a grapheme run that distinguishes this word from the other
+// possibilities in the same position. For matching IDs the only
+// difference may be the position of a repeated digit.
+function mentionClip(word,alternatives){
+  const value=wordKey(word),peers=alternatives.filter(p=>p&&p!==value);
+  const split=text=>displaySegmenter?[...displaySegmenter.segment(text)].map(c=>c.segment):[...text];
+  const chars=split(word),rows=peers.map(split),keys=chars.map(wordKey);
+  const first=keys.findIndex((key,i)=>rows.some(row=>row[i]!==key));
+  const last=keys.findLastIndex((key,i)=>rows.some(row=>row[i]!==key));
+  return size=>{
+    if(chars.length<=size)return word;
+    const head=chars.slice(0,size).join("");
+    if(!peers.some(p=>p.startsWith(wordKey(head))))return head+"…";
+    const tail=chars.slice(-size).join("");
+    if(!peers.some(p=>p.endsWith(wordKey(tail))))return tail;
+    if(first>=0&&last-first<size){
+      const start=Math.min(first,chars.length-size);
+      return chars.slice(start,start+size).join("")+(start+size<chars.length?"…":"");
+    }
+    for(let i=1;i+size<chars.length;i++){
+      const part=chars.slice(i,i+size).join("");
+      if(!peers.some(p=>p.includes(wordKey(part))))return part+"…";
+    }
+    // More than one position can matter, e.g. one peer differs at the
+    // beginning and another only at the end of an otherwise identical ID.
+    if(first>=0&&last-first>=size){
+      const end=last-Math.floor(size/2)+1,start=first+Math.ceil(size/2);
+      if(rows.every(row=>keys.slice(first,start).some((k,i)=>k!==row[first+i])||
+        keys.slice(end,last+1).some((k,i)=>k!==row[end+i])))
+        return chars.slice(first,start).join("")+"…"+chars.slice(end,last+1).join("");
+    }
+    return "";
+  };
+}
+
+// Treat the words of a compound surname like other name parts. Keep
+// the matched word intact, along with any ID used to resolve a tie.
+function mentionParts(row,prefix){
+  const choice=mentionRows.get(row),words=[];
+  let match;
+  for(const word of mentionWords(row)){
+    if(match===undefined&&wordKey(word).startsWith(prefix)){
+      match=words.length;
+      words.push(word);
+    }else{
+      const parts=nameSegments&&word!==choice.id&&/\p{P}/u.test(word)&&
+        [...nameSegments.segment(word)].filter(s=>s.isWordLike).map(s=>s.segment);
+      if(parts?.length>1)words.push(...parts);
+      else words.push(word);
+    }
+  }
+  return {words,match:match??0};
+}
+
 // Compare words in order from the end. Two people may have both
 // surnames in common but use them in a different order.
-function mentionDetail(list,option,words,match){
-  const others=[...list.children].filter(row=>row!==option).map(row=>mentionWords(row).map(wordKey));
-  const title=wordKey(words[match]);
-  let peers=others.filter(peer=>peer.includes(title));
+function mentionDetail(list,option,prefix){
+  const {words,match}=mentionParts(option,prefix),title=words[match];
+  const otherTitles=[],others=[];
+  for(const row of list.children){
+    if(row===option)continue;
+    const parts=mentionParts(row,prefix);
+    const keys=parts.words.map(wordKey);
+    others.push(keys);otherTitles.push(keys[parts.match]);
+  }
+  const key=wordKey(title);
+  let peers=others.filter((_,i)=>otherTitles[i]===key);
+  const unique=peers.length===0;
   const detail=[];
   for(let i=words.length-1;i>=0&&peers.length;i--){
     if(i===match||words[i]==="·")continue;
     const same=peers.filter(peer=>peer.at(i-words.length)===wordKey(words[i]));
     if(same.length===peers.length)continue;
     detail.unshift(i);
-    // Preserve the ordering of a shared pair of surnames.
     peers=detail.length===1?peers.filter(peer=>peer.includes(wordKey(words[i]))):same;
   }
-  if(!detail.length&&words.length>1)detail.push(match?0:words.length-1);
-  return {detail,others};
+  if(!detail.length&&!peers.length&&words.length>1)detail.push(match?0:words.length-1);
+  // The match itself can be what distinguishes two people. Do not
+  // abbreviate it to their shared prefix to make a surname fit.
+  let length=Math.max(3,prefix.length),short=graphemePrefix(title,length);
+  while(short!==title&&otherTitles.some(other=>other!==key&&other.startsWith(wordKey(short))))
+    short=graphemePrefix(title,++length);
+  return {words,match,title,short,detail,others,otherTitles,unique};
 }
 
 // A person may match on a middle name even when they're the only result.
@@ -643,10 +709,9 @@ function revealMention(list,option,query,resize=false){
   // A tall row cannot snap to its center and show its beginning too.
   // Disable snapping even if a preview won't fit.
   if(getComputedStyle(list).scrollSnapType!=="none")list.style.scrollSnapType="none";
-  const words=mentionWords(option),prefix=wordKey(query).split(" ")[0];
-  const match=Math.max(0,words.findIndex(word=>wordKey(word).startsWith(prefix)));
+  const prefix=wordKey(query).split(" ")[0];
+  const {words,match,title,short,detail,others,otherTitles,unique}=mentionDetail(list,option,prefix);
   if(!match&&list.childElementCount===1){prior?.remove();return;}
-  const title=words[match],{detail,others}=mentionDetail(list,option,words,match);
   const preview=prior||node("span","mention-preview");
   preview.ariaHidden="true";
   if(!prior)option.prepend(preview);
@@ -655,7 +720,7 @@ function revealMention(list,option,query,resize=false){
     const text=positions.map((i,n)=>{
       const gap=n===0?"":positions[n-1]===i-1?" ":compact?"…":" … ";
       return gap+(i===match?word:parts[detail.indexOf(i)]);
-    }).join("");
+    }).join("").replace(/…{2,}/g,"…");
     preview.textContent="@"+text;
     if(preview.scrollWidth<=preview.clientWidth)return true;
     if(!compact)return false;
@@ -663,64 +728,53 @@ function revealMention(list,option,query,resize=false){
     preview.textContent=text;
     return preview.scrollWidth<=preview.clientWidth;
   }
-  const names=detail.map(i=>words[i]),short=graphemePrefix(title,Math.max(3,prefix.length));
-  const choice=mentionRows.get(option);
-  function present(){
-    if(!names.length)return false;
-    if(fits(title,names))return true;
-    if(choice.marked&&names.length===1&&names[0]===choice.id){
-      // The ID can differ only in the middle. Always retain that difference.
-      const other=others.flat().join(" ");
-      for(const word of new Set([title,short])){
-        for(let size=4;size;size--){
-          for(let end=choice.id.length;end>=size;end--){
-            const piece=choice.id.slice(end-size,end);
-            if(other.includes(wordKey(piece)))continue;
-            if(fits(word,[piece+(end<choice.id.length?"…":"")]))return true;
-            break;
-          }
-        }
-      }
-      return false;
+  // Measure the actual available line. When possible, keep the whole
+  // matching word and abbreviate only the other parts of the name.
+  const names=detail.map(i=>words[i]);
+  function bestFit(limit,show){
+    let low=Math.min(3,limit),high=limit+1;
+    // A repeated sequence can require more than three letters to identify.
+    let fits=show(low);
+    while(fits===undefined&&low<limit)fits=show(++low);
+    if(!fits)return false;
+    while(low+1<high){
+      const size=(low+high)>>1;
+      if(show(size))low=size;
+      else high=size;
     }
-    if(fits(short,names,true))return true;
-    // In a long compound word the entire distinguishing part can fit.
-    const parts=names.map((name,n)=>{
-      if(!nameSegments)return name;
-      const last=[...nameSegments.segment(name)].findLast(item=>item.isWordLike);
-      return last?.index&&!others.some(row=>row.at(detail[n]-words.length)?.endsWith(wordKey(last.segment)))?
-        last.segment:name;
-    });
-    if(parts.some((name,i)=>name!==names[i])&&(fits(title,parts)||fits(short,parts,true)))return true;
-    // Keep readable beginnings unless they are shared. For a shared
-    // beginning keep the part that differs, at whole grapheme boundaries.
-    const abbrev=detail.map((i,n)=>{
-      const name=parts[n],value=wordKey(name);
-      const peers=others.map(row=>row.at(i-words.length)).filter(p=>p&&p!==value);
-      const chars=displaySegmenter?[...displaySegmenter.segment(name)].map(c=>c.segment):[...name];
-      return size=>{
-        if(chars.length<=size)return name;
-        const start=chars.slice(0,size).join("");
-        if(!peers.some(peer=>peer.startsWith(wordKey(start))))return start+"…";
-        const end=chars.slice(-size).join("");
-        if(!peers.some(peer=>peer.endsWith(wordKey(end))))return end;
-        for(let n=1;n+size<chars.length;n++){
-          const part=chars.slice(n,n+size).join("");
-          if(!peers.some(peer=>peer.includes(wordKey(part))))return part+"…";
-        }
-        return start+"…";
-      };
-    });
-    const abbreviated=size=>abbrev.map(cut=>cut(size));
+    return show(low);
+  }
+  function present(){
+    if(names.length&&fits(title,names))return true;
+    if(unique&&others.length){
+      preview.textContent=(match?"… ":"@")+title+(match<words.length-1?" …":"");
+      if(preview.scrollWidth<=preview.clientWidth)return true;
+    }
+    // A single long word may need both its beginning and its distinct
+    // ending. Revisit the authored text if only punctuation differs.
+    if(!names.length||unique&&others.length){
+      const label=row=>mentionRows.get(row).label.slice(1);
+      const text=unique?title:label(option);
+      const peers=unique?otherTitles:[...list.children].map(row=>wordKey(label(row)));
+      const different=mentionClip(text,peers);
+      const initial=graphemePrefix(title,Math.max(3,prefix.length));
+      if(bestFit(text.length,size=>{
+        const piece=different(size);
+        if(!piece)return;
+        const part=piece.startsWith(initial)?piece:initial+"…"+piece;
+        preview.textContent="@"+part;
+        return preview.scrollWidth<=preview.clientWidth;
+      }))return true;
+    }
+    if(!names.length)return false;
+    if(fits(title,names,true)||short!==title&&fits(short,names,true))return true;
+    const clips=detail.map(i=>mentionClip(words[i],others.map(row=>row.at(i-words.length))));
+    const limit=Math.max(...names.map(name=>name.length));
     for(const word of new Set([title,short])){
-      let low=3,high=Math.max(...names.map(name=>name.length));
-      if(!fits(word,abbreviated(low),true))continue;
-      while(low+1<high){
-        const mid=(low+high)>>1;
-        if(fits(word,abbreviated(mid),true))low=mid;
-        else high=mid;
-      }
-      return fits(word,abbreviated(low),true);
+      if(bestFit(limit,size=>{
+        const parts=clips.map(clip=>clip(size));
+        if(!parts.includes(""))return fits(word,parts,true);
+      }))return true;
     }
     return false;
   }

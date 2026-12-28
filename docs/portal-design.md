@@ -36,11 +36,13 @@ In Find, press Message twice on the same person while the lookup is pending. Che
 
 In Profile, hold Space on View tasks while a first assignment arrives. Repeat with a replacement task that has the same title. Keep the action readable. Releasing a press should open only its original destination if it stayed current. Use a fresh press to open the new task. Repeat with a pointer, enlarged text and a short window. Check the full tap targets for Close, Resize and the task action before touching any of them.
 
+Fail a task read, Tab to Retry and shorten the window to 118 px. Check both ends of the focused button before pressing it. In Link to task, hold Enter or Space on a result while a refresh changes its revision. Repeat when it becomes historical. Releasing the key must leave the post unlinked. If the result is unavailable, check that Refresh has focus and still works.
+
 Check the same person's name in People, the Chats list, the conversation and its Tasks button. Include a non-emoji letter followed by U+FE0F, joined Arabic, a combining accent and an emoji keycap. Verify the letters on screen as well as the exact name in the source. Opening Tasks should show the same name and filter by that person's ID. Keep an unsent draft throughout.
 
 In a channel, use two members with the same name. Give a third member the name plus the second member's displayed ID suffix. Check that all three mention choices remain distinct in the owner and participant views. Pick each by touch or keyboard. Verify the original text and exact recipient ID in the submitted message. Rename a member while the list is open and check that an old choice cannot replace the draft.
 
-At 320 × 180 with double text size, try two long names that differ only at the end. Repeat with different middle names and with identical names whose IDs share both ends. Check that the first highlight and each arrow selection show what matched and what distinguishes the person together. Scroll the full name with Page Up and Page Down without changing the recipient. Rotate to a taller screen and make sure a name that fits appears only once.
+At 320 × 180 with double text size, try two long names that differ only at the end. Repeat with first or middle names that share a prefix, a compound surname with the same words in a different order and identical names whose IDs share both ends. Check that the first highlight and each arrow selection show what matched and what distinguishes the person together. Scroll the full name with Page Up and Page Down without changing the recipient. Rotate to a taller screen and make sure a name that fits appears only once.
 
 Use both writing directions and enlarge the text using the browser’s own text sizing. Rotate the phone. Check that Home and the adjacent actions each have room to read and tap. In a short thread, focus Reply immediately after rotating. Check the center and edges of the button. Its label, the draft and the exit must stay usable.
 
@@ -56,7 +58,13 @@ With only a damaged photo at 320 × 180 and 320 × 240, check double and triple 
 
 In participant Chats, make the list fail to load. Focus Try again, scroll to the heading, then allow a passive retry. The page should stay where you left it. On an explicit retry, check that keyboard focus follows the list and that the draft survives.
 
+Type during the last part of a scroll, let a membership check finish and type the next letter. Repeat in a thread. Then select text, scroll back to read during the check and rotate through a taller viewport. Typing must leave the selection intact until you return to the field. If a lost receipt has left focus on Retry, check that the same pending request keeps focus. A different action must require a new press.
+
+At triple text size, type a capital M beside a failed photo. Check the full letter before and after removal, including when only the editor or the warning is enlarged. Try a second tap at both edges of the old ×. One Tab from Attach should return to the caption. Open Emoji and check the tops of the warning letters and the full first row of choices before selecting one.
+
 For a simulated call, interrupt a pending camera request with a new request. Check that only the current result can change the picture. During a network handoff, deliver a confirmed duration and an interruption together. Check the duration, the interruption message and the absence of a second call. Repeat without a final duration and check for the unconfirmed message.
+
+Shorten a simulated audio call to 320 × 118 while connecting and while speaking. Repeat at 320 × 180 with a long name. Tap the center of Mute and check the microphone state. End the call without scrolling or tabbing first. Verify one end request and an intact draft.
 
 Use a clean copy of the candidate and a fresh evidence directory. Install the cloud and tools dependencies, Node with `playwright-core` and matching Chromium. Set `STUDIO_TEST_PG_URL` to a disposable PostgreSQL 19 instance on loopback. Give the test role permission to create schemas. The [native workspace fixture](../tests/native_pg_fixture.py) uses the [loopback test pool](../tests/pg_fixture.py) to create and drop an isolated schema. Record the actual server version with the results. Keep test output outside the checkout.
 

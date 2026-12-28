@@ -98,6 +98,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   const display=(names,key)=>memberDisplayName(names?.[key]||name(key)||key);
   const embedded=root.id==="directory-work";
   const scroller=embedded?document.scrollingElement:root;
+  // A held key must not activate a replacement control after a refresh.
+  root.addEventListener("keydown",preventRepeatedActivation);
   const searchBar=node("form","task-search"),taskQuery=node("input");
   taskQuery.type="search";taskQuery.placeholder="Title or ID";taskQuery.ariaLabel="Search tasks by title or ID";
   taskQuery.maxLength=100;taskQuery.autocomplete="off";
@@ -156,6 +158,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       if(!keepAnchor)scroller.scrollTop=reading.scroll;
       return;
     }
+    revealControl(el);
+  }
+  function revealControl(el){
     if(!fullyVisible(el)){
       el.scrollIntoView({block:"nearest",behavior:"instant"});
       const r=el.getBoundingClientRect(),b=readingBounds();
@@ -212,7 +217,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     }
     const row=at&&Array.from(box.querySelectorAll(".task-card,.task-conversation,[data-work-control]")).find(el=>
       at.key?el.dataset.key===at.key:at.source?el.dataset.source===at.source:at.action&&el.dataset.workControl===at.action);
-    if(row){
+    if(row&&!row.disabled){
       if(at.reading&&reveal){
         if(at.reading.fullyVisible)scroller.scrollTop+=offset(row)-at.y;
         const keepAnchor=at.reading.offscreen&&!!at.article;
@@ -228,9 +233,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       if(reveal&&(y>=height||y+row.offsetHeight<=0))row.scrollIntoView({block:"nearest",behavior:"instant"});
       return;
     }
-    if(at?.action||team&&at?.source){
-      // Removed or changed controls are not interchangeable. Keep one safe
-      // way to continue reading rather than selecting another action.
+    if(at?.key||at?.action||team&&at?.source){
+      // A historical result can keep its key but stop accepting links.
+      // Use the same safe fallback as a removed control.
       const safe=box.querySelector(".task-refresh");
       if(safe){
         if(at.reading&&reveal)focusReading(safe,at.reading);
@@ -359,12 +364,15 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       const block=page.search&&label.getBoundingClientRect().height>bottom-top?"end":"start";
       label.scrollIntoView({block,inline:"nearest",behavior:"instant"});
     }
+    if(!page.search)return reveal();
     // Complete native focus positioning before tracking reader motion.
     // WebKit can otherwise scroll the card after the first layout sample.
-    if(page.search)target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    followReading(target,label,reveal);
+  }
+  function followReading(target,label=target,reveal=()=>revealControl(target)){
     reveal();
-    if(!page.search)return;
-    const grid=target.parentElement,events=embedded?document:root;
+    const container=target.parentElement,events=embedded?document:root;
     const focused=()=>current()&&document.activeElement===target?target:null;
     // A viewport change can also clamp the old scroll offset. A scrollbar
     // movement in an unchanged layout belongs to the reader instead.
@@ -384,7 +392,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       reveal();motion.reset();prior=layout();
     }
     readingIds.set(target,owned);
-    size.observe(root);size.observe(label);size.observe(grid);
+    size.observe(root);size.observe(label);size.observe(container);
     window.addEventListener("resize",follow);
     target.addEventListener("blur",stop,{once:true});
   }
@@ -807,9 +815,14 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         const actions=node("div","buttons task-error-actions");actions.append(retry);if(back)actions.append(back);
         render(...(warning?[node("p","task-warning",warning)]:[]),node("p","task-caption",message),actions);
         resultNotice="Could not search tasks. Use Retry to check the same query.";
-        if(searchBar.contains(document.activeElement))return;
         if(owned)focusControl(back&&focus.dataset.workControl===back.dataset.workControl?back:retry,reveal);
-        else if(!firstIndex&&!quiet&&ownsFocus(document.activeElement))position(actions,null,focusPage);
+        // Preserve a passive reader's position above. Follow fresh keyboard
+        // focus on the recovery controls through reflow until the reader moves.
+        actions.addEventListener("focusin",({target})=>{
+          if(target.matches("button:focus-visible"))followReading(target);
+        });
+        if(!firstIndex&&!quiet&&!searchBar.contains(document.activeElement)&&ownsFocus(document.activeElement))
+          position(actions,null,focusPage);
       }
     }finally{
       if(valid()){

@@ -40,8 +40,9 @@ spoken experience remains local.
 During a private call, the worker can send a long context update in several
 pieces. If it temporarily loses access to the verification service after a
 piece was sent, it keeps only the unsent part until the next context check
-in that call. It checks the call, permissions and original sources again.
-A newer update, a refusal or a second failure discards the remainder.
+in that call. The worker checks for newer information before continuing
+and verifies the call, permissions and original sources again. A newer
+update, a refusal or an incomplete check discards the unsent part.
 The worker never repeats a piece it tried to send, even if delivery is
 uncertain. This recovery applies only to context updates.
 

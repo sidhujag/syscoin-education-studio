@@ -1955,7 +1955,19 @@ function profileAction(){
   const action=document.activeElement;
   return action===$("profile-work")||$("group-status").contains(action)?action:null;
 }
+// End belongs to the profile, including a repeat at its last row. Keep
+// that edge through reflow until the reader moves or focus leaves.
+let profileEnd=false;
+profileWork.addEventListener("keydown",event=>{
+  if(!event.isTrusted||event.defaultPrevented||event.altKey||event.key!=="End")return;
+  event.preventDefault();
+  profileEnd=true;
+  channelReader.scrollTop=channelReader.scrollHeight;
+});
+profileWork.addEventListener("blur",()=>profileEnd=false);
+channelReader.addEventListener("pointerdown",()=>profileEnd=false);
 const channelMotion=watchReaderScroll({
+  accepts:()=>{profileEnd=false;return true;},
   events:channelReader,
   focused:profileAction,
   position:()=>channelReader.scrollTop,
@@ -1965,7 +1977,8 @@ const channelMotion=watchReaderScroll({
 // row. Follow keyboard focus until the reader scrolls somewhere else.
 function followChannelAction(){
   const action=profileAction();
-  if(action?.matches(":focus-visible")&&!channelMotion.focused())
+  if(profileEnd&&action===profileWork)channelReader.scrollTop=channelReader.scrollHeight;
+  else if(action?.matches(":focus-visible")&&!channelMotion.focused())
     revealChannelAction(action);
 }
 // A fast rotation can clamp the scroll offset in an intermediate layout

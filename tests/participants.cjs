@@ -683,6 +683,86 @@ for(const thread of [false,true])test("Participant composer · rotation during a
   await noParticipantWrites(p);
 });
 
+for(const thread of [false,true])for(const read of [false,true])
+test("Participant composer · membership remembers "+(read?"reading before rotation":"an edit before the scroll ends")+
+  " in a "+(thread?"thread":"channel"),async t=>{
+  const p=await mount(t,320,"UTC",{height:240});
+  if(thread)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const panel=p.locator(thread?".ph-side":".ph-main"),draft=panel.locator("textarea"),feed=panel.locator(".ph-feed");
+  const settle=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await draft.fill("Review 27");await p.keyboard.press("Shift+ArrowLeft");await p.keyboard.press("Shift+ArrowLeft");
+  await p.evaluate(()=>scrollTo(0,document.scrollingElement.scrollHeight));await settle();
+  await draft.evaluate((el,{thread,read})=>new Promise(done=>{
+    function check(){
+      fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;
+      fixture.wait=true;fixture.waitForThread=thread;fixture.refreshing=home.refresh("chat");done();
+    }
+    if(read)return check();
+    // Insert during an unfinished page scroll. Its last frame can still
+    // arrive after the list takes focus for the membership check.
+    window.addEventListener("scroll",()=>{
+      el.setRangeText("q",el.selectionStart,el.selectionEnd,"end");
+      el.dispatchEvent(new InputEvent("input",{bubbles:true,inputType:"insertText",data:"q"}));
+      check();
+    },{once:true});
+    scrollTo(0,0);
+  }),{thread,read});
+  await p.waitForFunction(()=>fixture.release);
+  assert.ok(await feed.evaluate(el=>el===document.activeElement&&scrollY>0));
+  assert.ok(await draft.isHidden());assert.equal(await draft.inputValue(),"");
+  await p.evaluate(()=>scrollTo(0,0));await settle();
+  if(read){
+    // A taller viewport clamps the independent range after the reader
+    // has intentionally moved away. The draft must stay inactive.
+    await p.setViewportSize({width:390,height:600});await settle();
+    await p.setViewportSize({width:320,height:180});await settle();
+  }
+  await p.evaluate(async thread=>{
+    fixture.release();await fixture.refreshing;
+    fixture.add(1,83,"kai","Incoming update",thread?40:undefined);await home.refresh("chat");
+  },thread);
+  await button(panel,"Use current audience").waitFor();
+  assert.ok(await button(panel,"Send message").isDisabled());
+  if(read)assert.ok(await feed.evaluate(el=>el===document.activeElement&&scrollY===0));
+  else assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().bottom<=innerHeight));
+  await p.keyboard.press("z");assert.equal(await draft.inputValue(),read?"Review 27":"Review qz");
+  await noParticipantWrites(p);
+});
+
+for(const [thread,confirm] of [[false,false],[true,false],[false,true]])
+test("Participant composer · membership "+(confirm?"retires a discard decision":
+  "keeps Retry on the same "+(thread?"reply":"message")),async t=>{
+  const p=await mount(t,320,"UTC",{height:180});
+  if(thread)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const panel=p.locator(thread?".ph-side":".ph-main"),draft=panel.locator("textarea"),feed=panel.locator(".ph-feed");
+  const retry=button(panel,"Retry same message"),active=el=>el===document.activeElement;
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await draft.fill("Gate 27");await p.evaluate(()=>fixture.lost=true);
+  await p.keyboard.press("Control+Enter");await retry.waitFor();
+  await p.keyboard.press("Tab");assert.ok(await retry.evaluate(active));
+  if(confirm){
+    await button(panel,"Dismiss").press("Enter");
+    assert.ok(await button(panel,"Cancel").evaluate(active));
+  }
+  await p.evaluate(thread=>{
+    fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;
+    fixture.wait=true;fixture.waitForThread=thread;fixture.refreshing=home.refresh("chat");
+  },thread);
+  await p.waitForFunction(()=>fixture.release);
+  assert.equal(await retry.count(),0);assert.equal(await draft.inputValue(),"");
+  await p.keyboard.down("Enter");
+  await p.evaluate(async()=>{fixture.release();await fixture.refreshing;});
+  await retry.waitFor();assert.ok(await (confirm?feed:retry).evaluate(active));
+  // A held key from the list cannot activate the rebuilt action.
+  await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  assert.equal((await posts()).length,1);assert.equal(await draft.inputValue(),"Gate 27");
+  if(confirm)return;
+  await p.keyboard.press("Enter");await p.waitForFunction(()=>!home.hasDraft());
+  const sent=await posts();
+  assert.equal(sent.length,2);assert.deepEqual(sent[1],sent[0]);
+  assert.equal(await p.evaluate(()=>fixture.saved.size),1);
+});
+
 for(const move of ["search","read","switch"])test("Participant composer · no return after "+move+" during a membership check",async t=>{
   const p=await mount(t,move==="read"?320:1180,undefined,{height:240}),draft=typed(p,"Message #Release planning");
   await draft.fill("Keep my place.");
@@ -1903,6 +1983,31 @@ test("Participant audience · a replacement cannot reuse a departed recipient’
   assert.match(note,/Kim · second/);assert.doesNotMatch(note,/first/);
   await approve.press("Enter");assert.equal(await draft.inputValue(),"Still editing.");
   assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});
+
+test("Participant mentions · reversed parts of a compound surname in a reply",async t=>{
+  const p=await mount(t,320,"UTC",{height:180});
+  const order=[["Paz","Sol"],["Sol","Paz"]];
+  const people=order.map(([a,b],i)=>({id:"coast-"+i,name:"Maya De-La-Cruz-De-La-"+a+"-De-La-"+b+"-De-La-Cruz",role:"Writer"}));
+  await p.evaluate(async list=>{
+    fixture.groupMembers=list.map(m=>m.id);fixture.info.members.push(...list);
+    fixture.info.channels[0].revision++;await home.refresh();
+    document.styleSheets[0].insertRule(".ph-pick{font:28px monospace!important;letter-spacing:.03em}");
+  },people);
+  await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const panel=p.locator(".ph-side"),draft=panel.locator("textarea");
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await draft.fill("@May");
+  for(const [i,person] of people.entries()){
+    if(i)await draft.press("ArrowDown");
+    const selected=panel.getByRole("button",{name:"@"+person.name,exact:true});
+    const visible=await visibleMention(selected);
+    assert.match(await selected.getAttribute("class"),/ph-selected/);
+    assert.ok(visible.replace(/[^a-z]/gi,"").includes(order[i].join(""))&&visible.includes("May"),visible);
+  }
+  await draft.press("Enter");assert.equal(await draft.inputValue(),"@"+people[1].name+" ");assert.deepEqual(await posts(),[]);
+  await p.keyboard.type("Review");await button(panel,"Send message").press("Enter");await p.waitForFunction(()=>!home.hasDraft());
+  assert.deepEqual((await posts()).map(b=>[b.mentions,b.reply_to]),[[[people[1].id],40]]);
 });
 
 for(const thread of [false,true])test("Participant mentions · overlapping surnames after zoom in "+(thread?"a reply":"a channel"),async t=>{

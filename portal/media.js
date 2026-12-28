@@ -295,7 +295,13 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
   $("chat").addEventListener("pointerdown",e=>{touch=e.pointerType==="touch";});
   $("chat").addEventListener("mousedown",e=>{
     if(e.button||!strip.classList.contains("keep-space")||!bar.contains(document.activeElement))return;
-    if(e.target===bar||e.target===strip||touch&&e.target.classList.contains("file-rejection"))e.preventDefault();
+    if(e.target===attach.form||e.target===bar||e.target===strip||touch&&e.target.classList.contains("file-rejection"))
+      e.preventDefault();
+  });
+  // Give a cleared, otherwise empty row back to the editor once the
+  // user returns to it. A remaining refusal still needs the shared row.
+  $("draft").addEventListener("focus",()=>{
+    if(strip.hidden&&failed.hidden&&!$("receipt").querySelector(".file-rejection"))strip.classList.remove("keep-space");
   });
   removeFailed.onclick=()=>{
     // Leave the cleared target inert beside surviving photos or a

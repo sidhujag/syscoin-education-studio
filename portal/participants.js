@@ -157,6 +157,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   // A page scroll can start over the masthead or directory as well as
   // the conversation, and move the page before resize and scroll arrive.
   function trackWheel(event){
+    followsDraft(document.activeElement);
     followPendingFeed(document.activeElement);
     if(!event.ctrlKey&&event.deltaY)wheel=coast();
   }
@@ -200,6 +201,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(target.tagName!=="TEXTAREA"&&(up&&target.scrollTop<=0||down&&target.scrollTop+target.clientHeight>=target.scrollHeight))releaseJump();
     },{signal:options.signal});
     gesture.addEventListener("abort",releaseJump,options);
+    // A list holding the keyboard during a read follows the page in
+    // trackBox. Do not pull that empty list into view.
+    if(target===composer)return;
     document.addEventListener("scroll",()=>{
       const active=document.activeElement;
       if(!composer.contains(active))return;
@@ -218,10 +222,27 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   // Preserve a visible composer through rotation. Scrolling back to read
   // the conversation while the draft has focus opts out.
   const viewport=node("div","ph-viewport");
+  // A membership check parks the keyboard on the list. Follow only the
+  // wheel motion that accompanied the last edit. Remember a later reader
+  // scroll even if rotation then clamps both offsets to the same value.
+  const parkedDrafts=new WeakSet();
+  function samePage(top){
+    // The page can reach its new end before the independent range
+    // catches up. Only accept a clamp to the actual page boundary.
+    return top===scrollY||Math.min(top,Math.max(0,document.scrollingElement.scrollHeight-innerHeight))===scrollY;
+  }
+  function followsDraft(feed){
+    if(!parkedDrafts.has(feed))return false;
+    if(landing?.composer===feed||samePage(viewport.scrollTop)){
+      viewport.scrollTop=scrollY;return true;
+    }
+    parkedDrafts.delete(feed);return false;
+  }
   let activeBox,boxScroll;
   function trackBox(event){
     boxScroll=scrollY;
     const field=document.activeElement;
+    followsDraft(field);
     if(pendingFeeds.has(field))followPendingFeed(field);
     const draft=root.contains(field)&&field.matches(".ph-box textarea");
     activeBox=draft&&fullyVisible(field)?field.parentElement:null;
@@ -485,12 +506,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const pendingFeeds=new WeakMap();
   function followPendingFeed(feed){
     const pending=pendingFeeds.get(feed),top=pending?.top;
-    if(typeof top==="number"&&top!==scrollY){
-      // Rotation can shorten the page and clamp its scroll position.
-      // Any other motion releases the handoff until the next focus.
-      const end=Math.max(0,document.scrollingElement.scrollHeight-innerHeight);
-      pending.top=Math.min(top,end)===scrollY?scrollY:null;
-    }
+    if(typeof top==="number"&&top!==scrollY)pending.top=samePage(top)?scrollY:null;
     return pending?.top===scrollY;
   }
   // An empty list can fill the screen. Keep its status and the start of
@@ -1005,7 +1021,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(note.contains(relatedTarget)&&pendingFeeds.has(relatedTarget)&&!followPendingFeed(relatedTarget))return;
       pendingFocus(feed,note);
     });
-    feed.addEventListener("blur",()=>pendingFeeds.delete(feed));
+    feed.addEventListener("blur",()=>{
+      pendingFeeds.delete(feed);parkedDrafts.delete(feed);
+      if(landing?.composer===feed)releaseJump();
+    });
     function render(page,older,version){
       checkResume();
       const action=rememberPostAction();
@@ -1214,6 +1233,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const back=note.querySelector(".ph-options button:last-child");
       if(back)restoreRowFocus(back,true);
     }
+    function sameAction(a,b){
+      return a.textContent===b.textContent&&a.ariaLabel===b.ariaLabel&&a.disabled===b.disabled;
+    }
     function promptAction(text,...actions){
       // Keep focus and the reader's position through unrelated arrivals.
       // The latest draft and room checks still belong to the new handlers.
@@ -1221,10 +1243,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const same=typeof text==="string"?previous?.textContent===text:
         previous?.contains(reviewList)&&reviewList.isEqualNode(text);
       if(same&&row?.childElementCount===actions.length&&
-         actions.every((el,i)=>{
-           const prior=row.children[i];
-           return prior.textContent===el.textContent&&prior.ariaLabel===el.ariaLabel&&prior.disabled===el.disabled;
-         })){
+         actions.every((el,i)=>sameAction(row.children[i],el))){
         actions.forEach((el,i)=>row.children[i].onclick=el.onclick);
         return;
       }
@@ -1267,15 +1286,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // The message list stays mounted while access is checked. Leaving it,
       // even briefly, ends the keyboard handoff.
       const gesture=landing?.composer===el?landing.gesture:null;
-      let focus=[draft,skip].find(field=>field===document.activeElement&&(gesture||fullyVisible(field)));
-      // During the check the page and the independent range can clamp
-      // together on rotation. Only a reader scroll separates them.
-      if(focus)viewport.scrollTop=scrollY;
-      const following=()=>focus&&document.activeElement===feed&&scrollY===viewport.scrollTop&&!document.hidden;
+      const active=document.activeElement,decision=note.contains(active),request=item?.request;
+      const owns=active===draft||active===skip||decision;
+      const focus=owns&&(gesture||fullyVisible(active));
+      const following=()=>focus&&document.activeElement===feed&&!document.hidden&&followsDraft(feed);
       // A clipped editor is also about to disappear. Keep Tab in the
       // conversation without returning to a field the reader scrolled away.
-      if(focus||document.activeElement===draft)feed.focus({preventScroll:true});
-      if(focus)feed.addEventListener("blur",()=>focus=null,{once:true});
+      if(owns)feed.focus({preventScroll:true});
+      if(focus){
+        viewport.scrollTop=scrollY;parkedDrafts.add(feed);
+        if(gesture){releaseJump();holdJump(feed,feed,gesture);}
+      }
       return {
         feed:rememberPosition(feed,{requireAnchor:true}),
         reveal(status){
@@ -1292,7 +1313,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           if(document.activeElement!==draft&&caret?.isCollapsed&&caret.anchorNode===box&&box.childNodes[caret.anchorOffset]===draft)
             caret.removeAllRanges();
           if(!draft.disabled)draft.setSelectionRange(...selection);
-          if(following()&&focus.isConnected&&!focus.disabled)jumpTo(focus,el,gesture);
+          if(following()){
+            // Restore only the same action on the same unresolved request.
+            // A replacement in the same slot must never inherit focus.
+            let target=active;
+            if(decision)target=request&&item.request===request?
+              [...note.querySelectorAll("button")].find(button=>sameAction(active,button)):null;
+            if(target?.isConnected&&!target.disabled)
+              jumpTo(target,el,landing?.composer===feed?landing.gesture:null);
+          }
           if(!draft.disabled)restore();
         }
       };

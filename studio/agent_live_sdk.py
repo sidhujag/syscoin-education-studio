@@ -1549,7 +1549,7 @@ class _Relay:
         # This does not acknowledge a source until actual provider dispatch.
         reused=self._context_read is not None
         if not reused:
-            seen={} if renderer else dict(self.context_seen)
+            seen={} if renderer else agent_call_memory.ContextPins(self.context_seen)
             self._context_read=(asyncio.create_task(self._signed(
                 self.grant.live_context,"",seen)),seen)
         task,seen=self._context_read
@@ -1588,7 +1588,7 @@ class _Relay:
                   if stamp!="withdrawn" and self.context_seen.get(ident)!=stamp}
         else:
             self._context_read=None
-            if tail is None:
+            if tail is None or seen.incomplete:
                 return
             raw,pins,original=tail
             if not original<=sources or not pins.items()<=seen.items():

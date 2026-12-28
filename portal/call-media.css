@@ -76,6 +76,8 @@
 }
 @container chat (max-height:560px){
   #detail #call-bar.live{max-height:62%}
+  /* Let a long status yield room before it pushes the controls out. */
+  #detail #call-bar.live #call-status{flex-shrink:1;min-height:1lh;overflow:auto}
 }
 @container chat (max-width:540px) and (max-height:540px){
   /* Let the draft keep its lines. A short viewport needs the participants
@@ -115,6 +117,22 @@
     flex:auto;max-width:none
   }
   #call-visual :is(.call-room :is(canvas,video),.call-preview video){height:100%;min-height:0;max-height:100%}
+}
+
+/* Keep a full row for the active call buttons. The status scrolls
+   beside them, or follows them when sharing tools need the whole row. */
+@container chat (max-height:280px){
+  #detail #chat-main #call-bar:has(#mute:not([hidden])){
+    display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:minmax(46px,1fr);
+    align-items:center;min-height:47px;padding-block:0;
+    & >*{grid-column:1/-1}
+    & #call-tools{grid-row:1}
+    & #call-tools button:focus-visible{outline-offset:-3px}
+    &:has(#call-screen[hidden]){
+      & #call-tools{grid-column:2}
+      & #call-status{grid-area:1/1;max-height:100%}
+    }
+  }
 }
 
 #meet-video{margin-top:6px;font-size:14px}

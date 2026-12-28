@@ -439,6 +439,11 @@ def shared_context_visible(grant,pins):
     return visible
 
 
+class ContextPins(dict):
+    """Per-read pins. An interrupted sweep cannot confirm that nothing changed."""
+    incomplete=False
+
+
 def live_context(grant,query="",seen=None):
     """One bounded private observation view for the actor-owned call brain.
 
@@ -447,6 +452,8 @@ def live_context(grant,query="",seen=None):
     sources. All shared text reaches the worker via one ordinary signed stream.
     """
     from . import agent_arrival as wire, agent_messages, agent_observation_turn as attention
+    if isinstance(seen,ContextPins):
+        seen.incomplete=True
     if grant.context!="private" or not getattr(grant,"media",None) and not getattr(grant,"worker_media",False):
         return ""
     agent=grant._agent
@@ -459,14 +466,15 @@ def live_context(grant,query="",seen=None):
         if not allowed or not grant.observer_current():
             return ""
         _,approved=allowed
+        complete=True
         transport=wire.https(grant._cfg.origin)
         if any(s in approved for s in ("studio_chat","studio_callbacks")):
             # Ordinary signed event replay owns its cursor and persisted copy.
             # No separate queue, provider action, or event disposition.
             try:
-                agent_messages.catch_up(agent,transport)
+                complete=agent_messages.catch_up(agent,transport) not in ("off","more")
             except (OSError,ValueError,wire.Superseded):
-                pass
+                complete=False
         with agent.store() as db:
             if approval(db)!=allowed:
                 return ""
@@ -514,7 +522,7 @@ def live_context(grant,query="",seen=None):
             try:
                 page=agent_messages.events(agent,transport,after=older-1,limit=20)
             except (OSError,ValueError,wire.Superseded):
-                pass  # Unverified older key stays pending; newest page still usable.
+                complete=False  # Still consider current items from the newest page.
             else:
                 pages.append((older-1,page))
                 fresh_by_id.update({e["id"]:e for e in page["events"]})
@@ -560,6 +568,8 @@ def live_context(grant,query="",seen=None):
                     else:
                         valid=False if event is not None or verified_absent(item["source_id"]) else None
                     if valid is not True:
+                        if valid is None:
+                            complete=False
                         if valid is False and already and isinstance(seen,dict) and seen[key]!="withdrawn":
                             withdrawn.append(key)
                         continue
@@ -580,7 +590,11 @@ def live_context(grant,query="",seen=None):
             for key in prior:
                 if key in checked:
                     seen[key]=seen.pop(key)
-        if not (selected or withdrawn) or not grant.current():
+        if not (selected or withdrawn):
+            if isinstance(seen,ContextPins):
+                seen.incomplete=not complete
+            return ""
+        if not grant.current():
             return ""
         with agent.store() as db:
             if approval(db)!=allowed:

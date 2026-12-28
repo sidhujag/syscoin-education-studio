@@ -320,6 +320,10 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   /* Leave room for one enlarged draft line and the decision. Keep the
      recipient list scrollable in whole lines on a short screen. */
   #participant-home .ph-prompt{max-height:round(nearest,25dvh,1lh)}
+  #participant-home .ph-prompt:has(.recipient-list){
+    line-height:1.4;line-height:round(up,1.4em,1px);
+    max-height:max(2lh,25dvh);max-height:max(2lh,round(nearest,25dvh,1lh));
+  }
   #participant-home .ph-compose .ph-notice:has(.ph-prompt){padding-block:0;margin-bottom:0}
   #participant-home .ph-compose:has(.ph-options){padding-block:0 env(safe-area-inset-bottom)}
   #participant-home .ph-notice:has(.ph-options)~.ph-box{padding-block:0}

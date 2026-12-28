@@ -1405,7 +1405,7 @@ test("Participant composer · retired retry and discard controls cannot act on a
   const sent=await posts();assert.equal(sent.length,3);assert.deepEqual(sent[1],sent[2]);assert.equal(await p.evaluate(()=>fixture.saved.size),2);
 });
 
-for(const [width,height] of [[320,180],[390,720]])for(const path of ["retry","cancel","forget","audience","mention"])
+for(const [width,height] of [[320,180],[390,720]])for(const path of ["retry","cancel","forget","audience","mention",...(height===180?["audience enlarged"]:[])])
 test("Participant composer · new post during "+path+" "+height,async t=>{
   const p=await mount(t,width,"UTC",{height}),draft=typed(p,"Message #Release planning");
   const text="Could you check both pictures and let me know which one to send?";
@@ -1432,11 +1432,23 @@ test("Participant composer · new post during "+path+" "+height,async t=>{
     const rect=await entry.boundingBox();await p.touchscreen.tap(rect.x+rect.width/2,rect.y+rect.height-1);
     assert.equal((await draft.inputValue()).trim(),text+" @Ana Cruz");assert.deepEqual(await posts(),[]);return;
   }
-  if(path==="audience"){
+  if(path==="audience"||path==="audience enlarged"){
     await p.evaluate(async()=>{
       fixture.people.push(...Array.from({length:32},(_,i)=>({...fixture.joined,id:"guest"+i,name:"Reviewer "+(i+1)})));
       fixture.info.channels[0].revision++;await home.refresh("chat");
     });
+    if(path==="audience enlarged"){
+      const g=await p.locator('.ph-compose .ph-prompt').evaluate(async el=>{
+        el.style.fontSize=2*parseFloat(getComputedStyle(el).fontSize)+"px";
+        await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+        const rect=e=>{const r=e.getBoundingClientRect();return [r.top,r.bottom,r.left,r.right];};
+        const range=document.createRange();range.selectNodeContents(el.firstChild);
+        const header=[...range.getClientRects()].map(r=>[r.top,r.bottom]);
+        const names=[...el.querySelectorAll('[role=listitem] bdi')].slice(0,4).map(n=>{range.selectNodeContents(n);return {name:n.textContent,rects:[...range.getClientRects()].map(r=>[r.top,r.bottom])};});
+        const style=getComputedStyle(el),b=el.getBoundingClientRect();
+        return {header,names,rect:rect(el),font:style.fontSize,line:style.lineHeight,max:style.maxHeight,ch:el.clientHeight,sh:el.scrollHeight,st:el.scrollTop,decision:rect(el.parentElement.querySelector('button')),visible:names.some(n=>n.rects.some(([top,bottom])=>top>=Math.max(b.top,0)-1&&bottom<=Math.min(b.bottom,innerHeight)+1))};
+      });console.log('AUDIENCE_2X '+JSON.stringify(g));assert.ok(g.visible,JSON.stringify(g));
+    }
     const current=await reach("Use current audience");
     assert.ok(await button(p,"Send message").isDisabled());
     const list=p.locator(".ph-compose .ph-prompt");

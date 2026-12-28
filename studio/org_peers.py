@@ -87,14 +87,15 @@ def _entry_state(state, present, target, parent):
     return state
 
 
-def _tool_review(db, item, author, details, state, previous):
+def _tool_review(db, item, author, details, state, previous, *, review_path=None):
     if state in ("pending", "checked") and "replaces" in details:
         if not previous or previous["state"] != "active":
             state = "held"
     review = None
     if state in ("pending", "checked", "active"):
         try:
-            review = methods.status(db, item, author, details, state)
+            review = (methods.status(db, item, author, details, state, review_path=review_path)
+                      if review_path else methods.status(db, item, author, details, state))
         except ValueError:
             state = "held"
     return state, review
@@ -199,6 +200,15 @@ class Board:
                 SELECT id FROM org_peer_entries WHERE goal=%(goal)s AND kind='evidence'
                 AND target IN (SELECT id FROM outputs))"""
         hidden = []
+        # A read-only Board owns one exact transaction snapshot. Reused
+        # author routes are facts within this read, never cached authority
+        # for a writer, another Board, or a later transaction.
+        review_paths = {}
+        def read_review_path(db, author):
+            if author not in review_paths:
+                review_paths[author] = org_tool_review.path(db, author)
+            return review_paths[author]
+        review_path = read_review_path if scope.db.repeatable_snapshot else None
         # Only opportunities can be reserved. A null key avoids a claim
         # index lookup for every contribution and evidence row in a branch.
         for row in scope.db.execute(f"""{prefix}SELECT e.*, c.actor claimant,c."grant" claim_grant,c.lease,c.until
@@ -230,7 +240,8 @@ class Board:
             state = _entry_state(state, present, target, parent)
             review = None
             if d.get("format")=="tool" and row["audience"]=="studio":
-                state, review = _tool_review(scope.db, item, author, d, state, self.records.get(d.get("replaces")))
+                state, review = _tool_review(scope.db, item, author, d, state, self.records.get(d.get("replaces")),
+                                             review_path=review_path)
                 # Publication changes the shared history. A private review
                 # or its cancellation must not change anyone's assignment.
                 if state!="active" and not methods.published(scope.db,item,d):

@@ -1,15 +1,19 @@
 """Owner Work projection on the native, isolated PostgreSQL test workspace."""
 
+from collections import Counter
 from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_activity, org_cases, org_coordination, org_decisions, org_knowledge
+from studio import org_peer_access, org_peers, org_tool_review
 from studio import org_peer_tasks, org_projects, org_store as store, org_team_board, org_worklog
 from studio.peer_participation import unknown_progress
 from tests import historical_hosted_receipts as archive, test_org_cases as cases
 from tests import test_org_projects as projects, test_peer_tasks as tasks
 from tests.native_pg_metrics import trace_statements
 from tests.borrowed_fixture import setup_fixture
+from tests.independent_fixtures import current, place
+from tests.test_agent_peer_tools import echo
 from tests.test_peer_records import need, recipe
 
 
@@ -36,6 +40,70 @@ class PeerBoard(TestCase):
         with store.database(self.p.path) as db:
             self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0], "on")
             return board(db, self.p.now, **options)
+
+    def test_repeated_tool_authors_share_only_one_board_snapshot(self):
+        t, p = self.t, self.p
+        cam, ada = t.cam.sync()["actor"], t.ada.sync()["actor"]
+        roots, authors = [], {}
+
+        def submit(client, title):
+            root = t.post(t.ada, dict(need(), title=title))
+            roots.append(root)
+            item = t.post(client, dict(recipe(root), format="tool", artifact=echo()))
+            authors[item] = client.sync()["actor"]
+            return item
+
+        for name, client in (("Dan", t.dan), ("Bob", t.bob)):
+            for index in range(2):
+                submit(client, f"{name} tool {index}")
+
+        def read(db, *, snapshot):
+            level = db.execute("SHOW transaction_isolation").fetchone()[0]
+            self.assertEqual(level, "repeatable read" if snapshot else "read committed")
+            scope = org_peer_access.Scope(db, p.now, "owner", owner=True, read_only=not db.write)
+            with patch.object(org_tool_review, "path", wraps=org_tool_review.path) as paths:
+                projection = org_peers.Board(scope, opportunities=roots, task_order=True)
+            calls = Counter(call.args[1] for call in paths.call_args_list)
+            expected = Counter(set(authors.values()) if snapshot else authors.values())
+            self.assertEqual(calls, expected)
+            return {key: projection.records[key] for key in authors if key in projection.records}
+
+        with store.database(p.path) as db:
+            first = read(db, snapshot=True)
+            # A second board, even on this same connection, resolves its own routes.
+            self.assertEqual(read(db, snapshot=True), first)
+        self.assertEqual(set(first), set(authors))
+        for key, actor in authors.items():
+            self.assertEqual(first[key]["state"], "pending")
+            self.assertEqual(first[key]["review"]["awaiting"], cam if actor == self.dan else ada)
+        with p.path.pool.portal_read(), store.database(p.path) as db:
+            self.assertEqual(read(db, snapshot=True), first)
+        with p.db() as db:
+            self.assertEqual(read(db, snapshot=False), first)
+        with store.database(p.path, current_media=True) as db:
+            self.assertEqual(read(db, snapshot=False), first)
+        with p.path.pool.connection() as pg:
+            pg.execute("SELECT 1")
+            with store.database(p.path) as db:
+                self.assertEqual(read(db, snapshot=False), first)
+
+        # A genuine reporting change invalidates the old requests. Only a
+        # fresh submission can offer the new manager a review.
+        chart = t.aster.placements()
+        plan = current(chart["packet"])
+        plan["Dan"] = place(plan["Dan"]["application"], plan["Ada"]["application"],
+                            "engineering", role="Writer")
+        t.aster.place(chart, dict(placements=list(plan.values())), operation="change-review-line")
+        new = submit(t.dan, "New reporting line")
+        with store.database(p.path) as db:
+            moved = read(db, snapshot=True)
+        self.assertEqual(moved[new]["review"]["awaiting"], ada)
+        for key, original in first.items():
+            if authors[key] == self.bob:
+                self.assertEqual(moved[key], original)
+            elif key in moved:
+                self.assertEqual(moved[key]["state"], "held")
+                self.assertFalse(moved[key].get("review"))
 
     def one(self, name, state):
         result = self.read()

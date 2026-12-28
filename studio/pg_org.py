@@ -118,9 +118,12 @@ def relation_kinds(connection, *names):
 
 class Database:
     """Scoped connection; statements use psycopg's native SQL and parameters."""
-    def __init__(self, pg, *, write=False, vectors=None, scoped=False):
+    def __init__(self, pg, *, write=False, vectors=None, scoped=False, repeatable_snapshot=False):
         self._pg, self.write, self.vectors = pg, write, vectors
         self.scoped = scoped
+        # Only the workspace entry point that establishes an independent
+        # REPEATABLE READ READ ONLY transaction can enable snapshot caches.
+        self.repeatable_snapshot = bool(repeatable_snapshot and not write)
         self._valid = True
 
     def _check(self):

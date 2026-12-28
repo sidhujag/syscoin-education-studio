@@ -4155,6 +4155,51 @@ test("App settings · a short panel keeps form actions in reading order · "+rol
   assert.deepEqual(writes,[]);
 });
 
+for(const role of ["owner","participant"])
+test("App settings · reopening after close and withdrawal restores the small panel · "+role,async t=>{
+  const {p,user,requests,writes}=await mount(t,{role,width:568,height:320});
+  const panel=p.locator(".apps-host"),find=button(p,"Find & apps");
+  const summary=panel.locator(".ap-settings summary");
+  const inline=button(panel.locator(".ap-scroll > .ap-bar"),"Run privately");
+  const pinned=button(panel.locator(".ap-panel > .ap-bar"),"Run privately");
+  async function open(){
+    if(role==="participant"&&!await find.isVisible())await p.locator(".ph-main button.ph-mobile").press("Enter");
+    await find.press("Enter");await panel.locator(".ap-row").first().press("Enter");
+    await pinned.waitFor();assert.equal(await panel.count(),1);
+    for(let i=0;i<14&&!await summary.evaluate(el=>el===document.activeElement);i++)await nextAction(p);
+    assert.ok(await touchTarget(p,".apps-host .ap-settings summary:focus"));
+    await resizeViewport(p,568,153);await inline.waitFor();
+    assert.ok(await touchTarget(p,".apps-host .ap-settings summary:focus"));
+  }
+  await open();
+  await button(panel,"Close Apps").press("Enter");await panel.waitFor({state:"hidden"});
+  await resizeViewport(p,568,320);await open();
+  user.apps=false;await p.clock.fastForward(6500);await panel.waitFor({state:"detached"});
+  await resizeViewport(p,568,320);user.apps=true;await p.clock.fastForward(6500);
+  await panel.waitFor({state:"attached"});await open();
+  await resizeViewport(p,568,320);await pinned.waitFor();
+  await p.keyboard.press("Enter");await inline.waitFor();
+  await p.keyboard.press("Enter");await pinned.waitFor();
+  // Shrink while Space is held. Returning to a fractional input at the
+  // exact fit boundary must neither run the operation nor clip an edge.
+  const build=panel.locator(".ap-form input").first();
+  await build.fill("908");
+  for(let i=0;i<6&&!await pinned.evaluate(el=>el===document.activeElement);i++)await nextAction(p);
+  assert.ok(await touchTarget(p,".apps-host .ap-bar .ap-primary:focus"));
+  await p.keyboard.down("Space");await resizeViewport(p,568,156);
+  assert.ok(await touchTarget(p,".apps-host .ap-bar .ap-primary:focus"));
+  await nextAction(p,true);await p.keyboard.up("Space");
+  await inline.waitFor();assert.ok(await touchTarget(p,".apps-host .ap-form input:focus"));
+  assert.equal(await build.inputValue(),"908");
+  assert.ok(await build.evaluate(el=>{
+    const b=el.getBoundingClientRect(),x=b.x+b.width/2;
+    return Array.from({length:Math.floor(b.height)},(_,i)=>i+.5)
+      .every(y=>el.contains(document.elementFromPoint(x,b.y+y)));
+  }));
+  assert.ok(requests.every(d=>["catalog","tools","describe","shared"].includes(d.action)));
+  assert.deepEqual(writes,[]);
+});
+
 test("App settings · Access & updates stays visible after keyboard collapse and rotation",async t=>{
   const {p,requests,writes}=await mount(t,{role:"participant",width:320,height:180});
   const panel=p.locator(".apps-host"),summary=panel.locator(".ap-settings summary");

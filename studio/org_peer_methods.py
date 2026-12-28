@@ -54,7 +54,7 @@ def published(db, entry, data):
         (key(entry), data.get("version"), digest(data))).fetchone() is not None
 
 
-def status(db, entry, author, data, state):
+def status(db, entry, author, data, state, *, review_path=None):
     """A post has a different immutable ID for every version, including forks."""
     if not data.get("artifact_digest"):
         raise ValueError("Submit this version for management review.")
@@ -71,14 +71,15 @@ def status(db, entry, author, data, state):
         result, proof = json.loads(trial[0]), trial[1]
         if (agent_wasm.digest(result)!=proof or result["digest"]!=checksum or not result["ok"]
                 or result["passed"]!=result["total"] or result["total"]<2
-                or trial[2]!=org_tool_review.path(db,author)[0]):
+                or trial[2]!=(review_path or org_tool_review.path)(db,author)[0]):
             raise ValueError("The review evidence changed.")
         check = {k:result[k] for k in ("passed","total","module_sha256","ok")}
     votes = db.execute("""SELECT actor,decision FROM agent_tool_decisions
         WHERE tool=%s AND version=%s AND digest=%s AND evidence=%s
         AND decision IN ('approve','endorse') ORDER BY id""",
         (ident,version,checksum,proof)).fetchall()
-    pending = org_tool_review.remaining(db,"peer",entry,version,author,checksum,votes)
+    pending = org_tool_review.remaining(db,"peer",entry,version,author,checksum,votes,
+                                        review_path=review_path)
     if state == "active":
         if pending or votes[-1][1]!="approve":
             raise ValueError("Missing final approval.")

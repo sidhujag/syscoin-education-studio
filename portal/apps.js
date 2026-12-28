@@ -652,7 +652,9 @@ export function createApps(host){
     if(!box||!frame.clientHeight||bar.contains(document.activeElement))return;
     const room=frame.clientHeight-top.offsetHeight-tabs.offsetHeight-bar.offsetHeight;
     const controls=main.querySelectorAll(".ap-settings summary,.ap-form :is(input,select,textarea,button)");
-    const pane=box.open||Array.from(controls).some(el=>el.offsetHeight>room)?body:frame;
+    // A fractional field origin can span one more row than its CSS height.
+    // At an exact fit an integral scroll offset can clip either edge.
+    const pane=box.open||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
     if(bar.parentElement!==pane){
       pane.append(bar);
       settingsReader?.resize();
@@ -663,12 +665,19 @@ export function createApps(host){
     footerFrame=requestAnimationFrame(()=>{footerFrame=undefined;placeFormActions();});
   }
   const formSizes=new ResizeObserver(scheduleFormLayout);
-  for(const el of [frame,top,tabs,main,bar])formSizes.observe(el);
+  const formOpen=new MutationObserver(placeFormActions);
   // Reparenting a button during a key press would discard its focus.
   bar.addEventListener("focusout",scheduleFormLayout);
   let settingsReader,movingSettings=false;
   function stopSettingsReader(){
     settingsReader?.close();settingsReader=null;
+  }
+  function stopSettings(){
+    stopSettingsReader();
+    formSizes.disconnect();
+    formOpen.disconnect();
+    if(footerFrame!==undefined)cancelAnimationFrame(footerFrame);
+    footerFrame=undefined;
   }
   body.addEventListener("focusout",()=>{if(!movingSettings)stopSettingsReader();});
   body.addEventListener("focusin",({target})=>{
@@ -721,7 +730,7 @@ export function createApps(host){
   }
   function close(){
     if(!stack.length)return;
-    stopSettingsReader();
+    stopSettings();
     stack.forEach(dropResponse);
     stopMatchFocus();stopProvider();
     finishCheck(true);
@@ -789,7 +798,7 @@ export function createApps(host){
   }
   function visibility(){
     if(document.hidden){
-      stopMatchFocus();stopProvider();
+      stopSettings();stopMatchFocus();stopProvider();
       if(current()?.kind==="provider")current().opened=false;
       remember();serial++;clearTimeout(timer);reloadSearch=null;main.replaceChildren();tabs.replaceChildren();bar.replaceChildren();return;
     }
@@ -1137,7 +1146,7 @@ export function createApps(host){
     paint(true,replace,{headerFocus,refusal});
   }
   function paint(returning=false,focus=true,{headerFocus,refusal}={}){
-    stopSettingsReader();
+    stopSettings();
     stopMatchFocus();stopProvider();
     if(current()?.expired)return back();
     const token=++serial,v=current();
@@ -1934,8 +1943,10 @@ export function createApps(host){
   }
   function settings(app){
     const box=node("details","ap-settings"),access=app.permissions;
+    // The shell can host several workspaces. Observe only this open view.
+    for(const el of [frame,top,tabs,main,bar])formSizes.observe(el);
     // A queued toggle event may arrive after Tab has already reached Run.
-    new MutationObserver(placeFormActions).observe(box,{attributes:true,attributeFilter:["open"]});
+    formOpen.observe(box,{attributes:true,attributeFilter:["open"]});
     box.append(node("summary","","Access & updates"),hint(app.native?
       access.invoke?"Private views are for you. Review each change before confirming.":"You can’t use this app right now.":line(
         access.invoke?"Run privately":"No run permission",
@@ -2233,6 +2244,10 @@ export function createApps(host){
     }
     if(!run)return;
     bar.append(actions,note);
+    // Place a late action before first paint. The size observer handles
+    // later changes, but otherwise the footer can cover the focused field
+    // for a frame while the operation description arrives.
+    placeFormActions();
     const returned=current().returned;
     delete current().returned;
     const previous=calls.get(key)??(returned?.key===key&&returned);

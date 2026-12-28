@@ -138,7 +138,7 @@ class Workspace:
                 if current_media:
                     pg_org.fence(pg,"events",shared=True)
                 local.org_scope = write
-                db = pg_org.Database(pg, write=write, scoped=scoped,
+                db = pg_org.Database(pg, write=write, scoped=scoped, repeatable_snapshot=snapshot,
                                      vectors=pg_vectors.Store(pg) if self.pgvector else None)
                 watched = None
                 try:

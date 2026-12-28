@@ -710,6 +710,11 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  &:not(:has(~ #receipt .file-rejection)){
   order:1;font-size:max(1em,var(--caption-size,1em),var(--file-label-size,1em))
  }
+ @container chat (height > 540px){
+  @container conversation (max-width:max(370px,10em)){
+   &:not(:has(~ #receipt .file-rejection)):has(#attachments[hidden]){padding-inline:0}
+  }
+ }
  & ~ #receipt .file-rejection{min-height:44px;margin-block:8px 1px;margin-inline:-12px 95px}
  /* Leave room for one picker row above two lines of warning text,
     including when the controls fit beside the caption. */
@@ -860,11 +865,13 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
        size cannot tell us how much height its picker needs. Reserve
        the two text lines, fixed controls and the editor’s 2px focus halo. */
     @container conversation (height < max(4em,2.56em + 68px)) or (width >= 9em){
-     &:has(#emoji-tray:not([hidden])){grid-template-columns:minmax(0,1fr) 92px 44px 44px}
+     &:has(#emoji-tray:not([hidden])){grid-template-columns:minmax(0,1fr) calc(2 * 44px + 20px) 44px 44px}
      /* The picker can use the gap above the draft without moving Remove toward Attach. */
      & #emoji-tray{grid-area:2/2;position:static;width:auto;margin-inline:-2px;padding-inline-start:0;
       margin-block-start:calc(-1 * var(--touch-space));
+      grid-template-columns:repeat(auto-fit,minmax(44px,1fr));
       --emoji-row:max(46px,1em + 4px);line-height:1}
+     & #emoji-tray button::first-line{font-size:min(1em,var(--emoji-row) / 1.3,35px)}
     }
    }
   }

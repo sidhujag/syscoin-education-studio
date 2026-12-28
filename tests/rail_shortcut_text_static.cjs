@@ -5,19 +5,26 @@ const css=fs.readFileSync(path.resolve(__dirname,"../portal/style.css"),"utf8");
 const markup=fs.readFileSync(path.resolve(__dirname,"../portal/index.html"),"utf8");
 const begin=markup.indexOf('<div id="rail-shortcuts">'),end=markup.indexOf("</aside>",begin);
 assert.ok(begin>=0&&end>begin);
+const find=markup.slice(markup.indexOf('<div class="rail-find">'),markup.indexOf('<div class="rail-scroll"'));
 const shortcuts=markup.slice(begin,end);
+// On macOS, Option-Tab includes buttons in WebKit's keyboard traversal.
+const nextAction=(p,reverse=false)=>p.keyboard.press(
+  (process.platform==="darwin"&&p.context().browser().browserType().name()==="webkit"?"Alt+":"")+(reverse?"Shift+":"")+"Tab");
 const ids=["rail-inbox","rail-tasks","rail-knowledge","rail-history"],names=["Inbox","Tasks","Knowledge","History"];
 let browser;before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 for(const [width,height] of [[320,760],[568,760],[860,760],[960,760],[1180,760],[320,480],[568,320],[860,480],[960,480],[1180,480]])for(const scale of [1,2])for(const forcedColors of ["none","active"])
   test(`Rail shortcuts ${width}x${height} text ${scale}x ${forcedColors}`,async t=>{
     const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",forcedColors});
     t.after(()=>p.close());const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
-    await p.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><dialog id="detail" class="'+(width<860?"rail-only":"with-rail")+'" open><aside id="chat-rail" aria-label="Chats">'+shortcuts+'</aside><div class="chat-head"></div><section id="chat-body"></section></dialog>');
+    await p.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><dialog id="detail" class="'+(width<860?"rail-only":"with-rail")+'"><aside id="chat-rail" aria-label="Chats">'+find+shortcuts+'</aside><div class="chat-head"></div><section id="chat-body"></section></dialog>');
     await p.evaluate(scale=>{
       const count=document.querySelector("#rail-count");count.hidden=false;count.textContent="99+";
       const nodes=[...document.querySelectorAll("#rail-shortcuts button,#rail-shortcuts span")];
       for(const [n,size] of nodes.map(n=>[n,parseFloat(getComputedStyle(n).fontSize)]))n.style.setProperty("font-size",size*scale+"px","important");
     },scale);
+    // Open Chats at its search field, then reach the shortcuts using the keyboard.
+    await p.locator("#detail").evaluate(dialog=>dialog.showModal());
+    assert.ok(await p.locator("#rail-search").evaluate(el=>el===document.activeElement));
     const geometry=el=>{
       const box=el.getBoundingClientRect(),rail=el.closest("#chat-rail").getBoundingClientRect(),label=el.querySelector("span"),badge=el.querySelector(".count");
       const glyphs=node=>{const range=new Range();range.selectNodeContents(node);return [...range.getClientRects()].filter(r=>r.width>0&&r.height>0).map(r=>({
@@ -31,13 +38,13 @@ for(const [width,height] of [[320,760],[568,760],[860,760],[960,760],[1180,760],
     for(const [i,id] of ids.entries()){
       const b=p.locator("#"+id);assert.ok(await b.getAttribute("title"));
       assert.ok((await b.ariaSnapshot()).toLowerCase().includes(names[i].toLowerCase()));
-      await p.keyboard.press("Tab");const g=await b.evaluate(geometry);
+      await nextAction(p);const g=await b.evaluate(geometry);
       assert.ok(g.whole&&g.focused&&g.outline!=="none",JSON.stringify({id,g}));
       assert.equal(g.hidden,height<=500);
       if(!g.hidden)assert.ok(g.label.length&&g.label.every(r=>r.full&&r.hit),JSON.stringify({id,g}));
       if(id==="rail-inbox")assert.ok(g.badge.length&&g.badge.every(r=>r.full&&r.hit),JSON.stringify({id,g}));
     }
-    await p.keyboard.press("Shift+Tab");assert.ok(await p.locator("#rail-knowledge").evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+    await nextAction(p,true);assert.ok(await p.locator("#rail-knowledge").evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
     assert.deepEqual(requests,[]);
   });
 

@@ -563,11 +563,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       }
     }:null;
     if(transfer)readerTransfer={target:status,move:transfer};
+    // A native resize can still reveal the focused element after undocking.
+    // Keep the status and its scroll guard through that layout before handoff.
+    const settling=()=>transferring&&request===read&&valid()&&ownsFocus();
     try{
       const known=new Set([...list.querySelectorAll("[data-item]")].map(b=>b.dataset.item)),rows=[];
       let data;
       for(let i=0;i<(saved?.path?.length||1);i++){
         data=await get(params,request);
+        if(settling())await new Promise(requestAnimationFrame);
         if(!valid()||request!==read||request.signal.aborted)return;
         const page=cursors.push(params.before||"")-1;
         for(const item of data.items){
@@ -609,10 +613,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(saved.key)inspect(saved.key,cards.find(b=>b.dataset.item===saved.key),saved.anchor);
       }
     }catch(e){
+      const invalidated=[403,409].includes(e.status);
+      if(!invalidated&&settling())await new Promise(requestAnimationFrame);
       if(!valid()||request!==read||request.signal.aborted)return;
       const preservePosition=preserveViewport();
       const handoff=ownsFocus();
-      if([403,409].includes(e.status)){
+      if(invalidated){
         // A changed library removes the results, details and their controls,
         // including any result reached while this page was pending.
         const focused=document.activeElement;

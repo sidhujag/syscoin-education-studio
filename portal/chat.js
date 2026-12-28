@@ -986,7 +986,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const style=getComputedStyle(input);
     // The caption can have its own text zoom. Keep its reservation current
     // through removal until the next attachment selection.
-    const reserve=strip.hidden&&(!failure.hidden||strip.classList.contains("keep-space"));
+    const reserve=!failure.hidden||strip.classList.contains("keep-space");
     main.style.setProperty("--caption-size",reserve?style.fontSize:"");
     // A locally enlarged warning can require a second row for the buttons.
     const label=reserve?parseFloat(getComputedStyle($("file-warning")).fontSize):0;
@@ -1049,8 +1049,12 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   const pane=$("chat"),space=new ResizeObserver(scheduleFit);
   for(const el of [input,pane,$("receipt"),$("draft-size"),$("file-warning")])space.observe(el);
   input.addEventListener("focus",fitDraft);
-  // Choose the warning that fits before measuring the focused composer.
-  window.addEventListener("resize",media.fitRejection);
+  // The open picker owns focus while the normal draft follower waits.
+  // Fit it with the warning before paint so a tap cannot meet a moving row.
+  window.addEventListener("resize",()=>{
+    media.fitRejection();
+    fitEmoji();
+  });
   const editor=trackDraft(input,pane,$("post"),$("audience"));
   function resize(){
     const size=messageSize(input.value);
@@ -1316,12 +1320,15 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   $("detail").addEventListener("keyup",e=>{
     const saved=tabEntry;
     tabEntry=null;
-    if(saved&&e.key==="Tab"&&e.target===input&&active===saved.visit&&input.value===saved.value&&!input.selectionEnd)
+    if(saved&&e.key==="Tab"&&e.target===input&&active===saved.visit&&input.value===saved.value&&!input.selectionEnd){
       input.setSelectionRange(saved.start,saved.end,saved.direction);
+      saved.restore();
+    }
   });
   $("detail").addEventListener("keydown",e=>{
     tabEntry=e.key==="Tab"&&!e.defaultPrevented&&e.target!==input&&input.selectionEnd?
-      {visit:active,value:input.value,start:input.selectionStart,end:input.selectionEnd,direction:input.selectionDirection}:null;
+      {visit:active,value:input.value,start:input.selectionStart,end:input.selectionEnd,
+        direction:input.selectionDirection,restore:editor.park()}:null;
     if(e.key==="Escape"&&e.target.closest("#chat-rail")){
       if(!$("rail-search").value&&!$("rail-toggle").hidden){
         e.preventDefault();$("rail-toggle").click();

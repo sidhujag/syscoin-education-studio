@@ -70,12 +70,15 @@ def active_source(db, alias=""):
     return "org_members"+(" "+alias if alias else "")
 
 
-def coordinator(db):
+def coordinator(db, *, active_members=None):
     """Resolve the current coordinator by role; historical actors keep their IDs."""
-    roots = db.execute("SELECT id FROM org_members WHERE active=1 AND rank='coordinator'").fetchall()
+    if active_members is None:
+        roots = [row[0] for row in db.execute("SELECT id FROM org_members WHERE active=1 AND rank='coordinator'")]
+    else:
+        roots = [row["id"] for row in active_members if row["rank"] == "coordinator"]
     if len(roots) != 1:
         raise ValueError("The reporting root needs review.")
-    return roots[0][0]
+    return roots[0]
 
 
 def install(db):

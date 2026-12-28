@@ -149,7 +149,16 @@ class Board:
         self.feedback, self._validations = {}, {}
         self._stale_authors = set()
         self._drafts = set()
-        if not access.installed(scope.db):
+        if opportunities is not None and descendants is None:
+            # Resolve both relations in this workspace with one catalog read.
+            # A matching name elsewhere cannot index a branch in this schema.
+            relations = {row[0]:row[1] for row in scope.db.execute("""SELECT relname,relkind
+                FROM pg_catalog.pg_class
+                WHERE relnamespace=to_regnamespace(quote_ident(current_schema()))
+                AND relname IN ('org_peer_entries','org_peer_references')""")}
+            if relations.get("org_peer_entries") not in ("r","p"):
+                return
+        elif not access.installed(scope.db):
             return
         # Work summaries need whole branches, including superseded versions.
         # Reference search needs only active public versions, their original
@@ -162,7 +171,7 @@ class Board:
             branch = "AND e.id = ANY(%(entries)s::bigint[])"
         elif opportunities is not None:
             params["roots"] = list(opportunities)
-            if not scope.db.execute("SELECT to_regclass('org_peer_references') IS NOT NULL").fetchone()[0]:
+            if relations.get("org_peer_references") != "i":
                 # With no target index, read the current goal once rather
                 # than scanning the same archive for each branch level.
                 prefix = "WITH goal_entries AS MATERIALIZED (SELECT * FROM org_peer_entries WHERE goal=%(goal)s) "

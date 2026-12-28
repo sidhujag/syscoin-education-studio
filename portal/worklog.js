@@ -206,9 +206,15 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     const r=el.getBoundingClientRect(),area=embedded?{top:0,bottom:innerHeight}:root.getBoundingClientRect();
     return r.height>0&&r.top>=Math.max(0,area.top)&&r.bottom<=Math.min(innerHeight,area.bottom);
   }
+  function followControl({target}){
+    if(target.matches("button:focus-visible"))followReading(target);
+  }
   function focusControl(el,reveal){
-    if(reveal)focusReading(el,{fullyVisible:true});
-    else el.focus({preventScroll:true});
+    el.focus({preventScroll:true});
+    if(!reveal||document.activeElement!==el)return;
+    // Restored recovery actions can move again when the pane reflows.
+    if(el.matches(":focus-visible"))followReading(el);
+    else revealControl(el);
   }
   function position(box,at,focusPage,reveal=true){
     if(!root.getClientRects().length)return;
@@ -740,7 +746,16 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     page=next;busy=true;
     if(!quiet){
       searchStatus.textContent="";
-      render(showProgress(node("p","task-caption"),"Loading…","Still loading…"));
+      // Keep a keyboard action in this pane while its button is replaced.
+      // Otherwise a held Space can start scrolling the document mid-read.
+      const park=root.contains(origin)&&!searchBar.contains(origin)&&origin.matches("button:focus-visible");
+      const progress=showProgress(node("p","task-caption"),"Loading…","Still loading…");
+      render(progress);
+      if(park&&document.activeElement===document.body){
+        progress.tabIndex=-1;
+        progress.onkeydown=e=>{if(e.repeat&&e.key===" "&&!e.isComposing&&e.keyCode!==229)e.preventDefault();};
+        focusControl(progress,true);origin=progress;
+      }
       signature="";
       pendingReturn=team&&next.item&&at?{page:next,at,target:document.activeElement}:null;
     }
@@ -800,6 +815,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       }
       // Restore the reader's position first. Subsequent keyboard focus can
       // enter the grid from either side, including filters and pagination.
+      box.querySelector(".task-refresh")?.addEventListener("focus",followControl);
       grid?.addEventListener("focusin",({target})=>{
         if(target.matches(".task-card:focus-visible"))followTask(target);
       });
@@ -809,7 +825,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         const message=e.status?e.message:"Couldn’t refresh this view.",mark="error:"+message;
         if(quiet&&previous===page&&signature===mark)return;
         signature=mark;
-        const focus=document.activeElement,owned=quiet&&root.contains(focus)&&!searchBar.contains(focus),reveal=owned&&inView(focus);
+        const focus=document.activeElement,owned=quiet&&root.contains(focus)&&!searchBar.contains(focus);
+        // A keyboard-selected task can be taller than its pane.
+        const reveal=owned&&(inView(focus)||readingIds.get(focus)?.());
         const retry=action("Retry",()=>load(next,false,at),"retry");
         const back=team&&next.message?null:next.parent?backButton(next):action("Tasks",()=>{selection=null;load(home());},"tasks");
         const actions=node("div","buttons task-error-actions");actions.append(retry);if(back)actions.append(back);
@@ -818,9 +836,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         if(owned)focusControl(back&&focus.dataset.workControl===back.dataset.workControl?back:retry,reveal);
         // Preserve a passive reader's position above. Follow fresh keyboard
         // focus on the recovery controls through reflow until the reader moves.
-        actions.addEventListener("focusin",({target})=>{
-          if(target.matches("button:focus-visible"))followReading(target);
-        });
+        actions.addEventListener("focusin",followControl);
         if(!firstIndex&&!quiet&&!searchBar.contains(document.activeElement)&&ownsFocus(document.activeElement))
           position(actions,null,focusPage);
       }

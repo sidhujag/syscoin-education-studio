@@ -17,8 +17,11 @@ before(async()=>{
 // explicitly instead of letting a stuck Chromium shutdown block the gate.
 after(async()=>{if(server)await server.kill();});
 
-async function mount(t,width,timezoneId,{height=760,passiveDirectory=false}={}){
-  const page=await browser.newPage({viewport:{width,height},isMobile:width<500,hasTouch:width<500,
+async function mount(t,width,timezoneId,{height=760,passiveDirectory=false,mouse=false}={}){
+  // WebKit only accepts a native wheel on a desktop page. Keep the same
+  // narrow viewport and touch capability for these mouse inputs.
+  const mobile=width<500&&!(mouse&&browser.browserType().name()==="webkit");
+  const page=await browser.newPage({viewport:{width,height},isMobile:mobile,hasTouch:width<500,
     offline:true,serviceWorkers:"block",timezoneId});
   const errors=[];
   page.on("pageerror",e=>errors.push(e.message));
@@ -164,7 +167,7 @@ for(const [width,height] of [[320,340],[568,340],[1180,340]])for(const [scale,fo
   const b=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
   const r=b(el),list=b(el.closest(".ph-list")),side=b(el.closest(".ph-sidebar")),s=getComputedStyle(el),count=el.querySelector(".ph-count"), cs=getComputedStyle(count);
   const label=[...el.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim());const range=document.createRange();range.selectNodeContents(label);const g=range.getBoundingClientRect(),cb=b(count);
-  const textStyle=n=>({fg:n.color,bg:n.backgroundColor,fontWeight:n.fontWeight,border:n.borderColor,decoration:n.textDecorationLine,decorationColor:n.textDecorationColor,outline:n.outline,outlineOffset:n.outlineOffset});
+  const textStyle=n=>({fg:n.color,bg:n.backgroundColor,fontWeight:n.fontWeight,border:n.borderColor,decoration:n.textDecorationLine,decorationColor:n.textDecorationColor,outline:n.outline,outlineStyle:n.outlineStyle,outlineWidth:n.outlineWidth,outlineOffset:n.outlineOffset});
   const before=getComputedStyle(el,":before"),after=getComputedStyle(el,":after");
   return {r,list,side,label:label.textContent,count:count.textContent,current:el.getAttribute("aria-current"),style:textStyle(s),countStyle:textStyle(cs),
    labelRange:{left:g.left,right:g.right,top:g.top,bottom:g.bottom},countRect:cb,focus:document.activeElement===el,focusVisible:el.matches(":focus-visible"),
@@ -174,19 +177,40 @@ for(const [width,height] of [[320,340],[568,340],[1180,340]])for(const [scale,fo
    after:{content:after.content,width:after.width,border:after.border,position:after.position,background:after.backgroundColor}};
  });
  const initial=await measure();assert.ok(!initial.focus);
- await search.focus();await p.keyboard.press("Tab");const focused=await measure();
+ await search.click();assert.ok(await search.evaluate(e=>e===document.activeElement));
+ await nextAction(p);const focused=await measure();
  assert.ok(focused.focus&&focused.focusVisible&&focused.hit,JSON.stringify(focused));assert.equal(focused.current,"page");
  if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,"participant-current-"+width+"x"+height+"-text"+scale+"-"+forced+"-"+scheme+".png")});
- await p.keyboard.press("Shift+Tab");assert.ok(await search.evaluate(e=>e===document.activeElement));
+ await nextAction(p,true);assert.ok(await search.evaluate(e=>e===document.activeElement));
  assert.equal(await row.getAttribute("aria-current"),"page");assert.equal(await p.locator("#ph-current").textContent(),"Tasks");
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
  if(process.env.STUDIO_PASS53_GEOMETRY)console.log("PASS53-CURRENT "+JSON.stringify({width,height,scale,forced,scheme,initial,focused}));
  assert.ok([initial,focused].every(m=>m.label==="Tasks"&&m.count==="1"&&m.hit&&m.labelHit&&m.countHit&&m.root===m.viewport&&m.r.left>=0&&m.r.right<=width&&m.r.top>=0&&m.r.bottom<=height&&m.r.top>=m.side.top&&m.r.bottom<=m.side.bottom&&m.labelRange.left>=m.r.left&&m.labelRange.right<=m.r.right&&m.countRect.right<=m.r.right),JSON.stringify({initial,focused}));
  assert.deepEqual(initial.r,focused.r);
- assert.match(focused.style.outline,/solid 2px$/);
+ assert.equal(focused.style.outlineStyle,"solid");assert.equal(focused.style.outlineWidth,"2px");
  if(forced==="active"){
-  const marker=m=>m.before.content==='""'&&m.before.position==="absolute"&&m.before.inlineStart==="4px"&&m.before.blockStart==="9px"&&m.before.blockEnd==="9px"&&m.before.borderInlineStartWidth==="3px"&&m.before.borderInlineStartStyle==="solid"&&m.before.borderInlineStartColor===(scheme==="light"?"rgb(0, 0, 0)":"rgb(255, 255, 255)")&&m.before.pointerEvents==="none";
+  // WebKit can retain Studio's dark system colors with a light OS preference.
+  // Require the actual ButtonText ink in both states, with contrast against the row.
+  const ink=await row.evaluate((el,scheme)=>{
+    if(!matchMedia("(forced-colors: active) and (prefers-color-scheme: "+scheme+")").matches)return null;
+    const probe=document.createElement("span");
+    probe.style.cssText="position:absolute;forced-color-adjust:none;color:ButtonText";
+    el.append(probe);const value=getComputedStyle(probe).color;probe.remove();return value;
+  },scheme);
+  const channels=css=>css.match(/[\d.]+/g).map(Number);
+  const luminance=rgb=>{
+    const [r,g,b]=rgb.map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
+    return .2126*r+.7152*g+.0722*b;
+  };
+  const marker=m=>m.before.content==='""'&&m.before.position==="absolute"&&m.before.inlineStart==="4px"&&m.before.blockStart==="9px"&&m.before.blockEnd==="9px"&&m.before.borderInlineStartWidth==="3px"&&m.before.borderInlineStartStyle==="solid"&&m.before.borderInlineStartColor===ink&&m.before.pointerEvents==="none";
   assert.ok(marker(initial)&&marker(focused),"Current-page marker must remain visible separately from native focus in system colors");
+  // macOS can supply translucent system ink. Composite it over the opaque row.
+  const fg=channels(ink),alpha=fg[3]??1;
+  for(const m of [initial,focused]){
+    const bg=channels(m.style.bg);assert.equal(bg[3]??1,1);
+    const a=luminance(bg.map((v,i)=>fg[i]*alpha+v*(1-alpha))),b=luminance(bg);
+    assert.ok((Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=3,JSON.stringify({ink,bg:m.style.bg}));
+  }
 
  }else assert.equal(initial.before.content,"none");
 });
@@ -243,6 +267,23 @@ for(const width of [320,390,1280]){
     assert.equal(await p.locator("#participant-home").getByText(/human-1|Direct message|Settings/).count(),0);
   });
 }
+
+test("Participant navigation · opening a thread keeps the channel in place when the post wraps",async t=>{
+  const p=await mount(t,1280),feed=p.locator(".ph-main .ph-feed"),row=feed.locator('[data-message="40"]');
+  const draft=typed(p,"Message #Release planning");await draft.fill("An unsent thought");
+  // Leave room for the message on one line until the thread takes some width.
+  await row.locator(".ph-body").evaluate(el=>{
+    el.style.font="14px/1.5 monospace";el.style.letterSpacing=".03em";
+  });
+  const position=await feed.evaluate(el=>el.scrollTop=el.scrollHeight-el.clientHeight-90);
+  const before=await row.boundingBox();
+  await row.locator(".ph-reply").press("Enter");await typed(p,"Reply in thread").waitFor();
+  assert.ok((await row.boundingBox()).height>before.height);
+  assert.ok(Math.abs(await feed.evaluate(el=>el.scrollTop)-position)<=1);
+  await button(p,"Back").press("Enter");
+  assert.ok(Math.abs(await feed.evaluate(el=>el.scrollTop)-position)<=1);
+  assert.equal(await draft.inputValue(),"An unsent thought");await noParticipantWrites(p);
+});
 
 for(const width of [320,1180])test("Participant composer · pointer approval keeps an active draft at "+width,async t=>{
   const p=await mount(t,width,"UTC",{height:width===320?210:620}),draft=typed(p,"Message #Release planning");
@@ -1415,6 +1456,12 @@ test("Participant composer · new post during "+path+" "+height,async t=>{
       assert.ok(lines.length&&lines.every(Boolean),"Show complete recipient lines above the decision");
     };
     await checkNames();
+    if(height===180){
+      // A wider font can put the introduction on both available lines.
+      await list.evaluate(el=>el.style.fontFamily="monospace");
+      await checkNames();
+      await list.evaluate(el=>el.style.removeProperty("font-family"));
+    }
     await list.evaluate(el=>el.scrollTop=el.scrollHeight);const previous=await list.evaluate(el=>el.scrollTop);
     assert.ok(previous>0);
     await current.focus();await refresh();
@@ -1658,6 +1705,27 @@ test("Chat polling reads only changed visible content and ignores revoked or sta
   assert.equal(await p.locator("#participant-home").textContent(),"");
 });
 
+for(const size of [42,160])test("Participant history · the next Tab stays with the returned messages at "+size,async t=>{
+  const p=await mount(t,1180),pane=p.locator(".ph-main"),feed=pane.locator(".ph-feed");
+  await p.evaluate(async size=>{
+    for(let i=43;i<=size;i++)fixture.add(1,i,"kai","Team log "+i);
+    await home.refresh();
+  },size);
+  const earlier=button(pane,"Earlier messages"),first=feed.locator('[data-message="'+(size-39)+'"]');
+  await earlier.focus();await earlier.evaluate(el=>el.scrollIntoView({block:"nearest",behavior:"instant"}));
+  const top=()=>first.evaluate(el=>el.getBoundingClientRect().top-el.closest(".ph-feed").getBoundingClientRect().top);
+  const before=await top();assert.ok(before>0&&before<await feed.evaluate(el=>el.clientHeight));
+  await p.keyboard.press("Enter");
+  await feed.locator('[data-message="'+Math.max(1,size-79)+'"]').waitFor();
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  assert.ok(await feed.evaluate(el=>el===document.activeElement));
+  await nextAction(p);
+  assert.ok(await feed.locator(".ph-skip").evaluate(el=>el===document.activeElement));
+  const after=await top();
+  assert.ok(Math.abs(after-before)<=1,JSON.stringify({before,after}));
+  await noParticipantWrites(p);
+});
+
 for(const mode of ["channel","thread","two pages","arrival","scroll","focus","navigation","membership","second change","boundary","denied","retry"])
 test("Participant history · resume earlier reading after a membership check · "+mode,async t=>{
   const thread=["thread","denied","retry"].includes(mode);
@@ -1753,6 +1821,18 @@ test("Participant history · resume earlier reading after a membership check · 
   }
   assert.equal((await pages()).length,deep||mode==="retry"?2:1);
   assert.equal(await cue.count(),0);
+  if(mode==="arrival"||mode==="boundary"){
+    // WebKit can reveal the previous focus after the page has rendered.
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    assert.ok(await feed.evaluate(el=>el===document.activeElement));
+    if(mode==="arrival"){
+      const settled=await reading();
+      assert.equal(settled.id,before.id);
+      assert.ok(Math.abs(settled.offset-before.offset)<=1);
+    }
+    await nextAction(p);
+    assert.ok(await feed.locator(".ph-skip").evaluate(el=>el===document.activeElement));
+  }
   await noParticipantWrites(p);
 });
 
@@ -1871,8 +1951,12 @@ for(const width of [320,390,1180]){
     const p=await mount(t,width),draft=typed(p,"Message #Release planning"),text="Is it ready?";
     for(const right of [true,false]){
       await draft.fill(text);
-      const box=await draft.boundingBox();
-      const move=end=>p.mouse.click(box.x+(end?box.width-3:2),box.y+11);
+      // Hit the middle of the text line. On touch layouts the first
+      // eleven pixels can be padding, where a click selects the start.
+      const move=async end=>{
+        const box=await draft.boundingBox();
+        await p.mouse.click(box.x+(end?box.width-3:2),box.y+box.height/2);
+      };
       await move(!right);
       assert.equal(await draft.evaluate(el=>el.selectionStart),right?0:text.length);
       await button(p,"Mention an agent").click();
@@ -2010,6 +2094,42 @@ test("Participant mentions · reversed parts of a compound surname in a reply",a
   assert.deepEqual((await posts()).map(b=>[b.mentions,b.reply_to]),[[[people[1].id],40]]);
 });
 
+for(const [query,first,second,third] of [
+  ["Fer",["Luna","Reis"],["Mora","Paz"],["Cruz","Costa"]],
+  ["Ferreira",["Montemayor","Montesinos"],["Villarreal","Villalobos"],[]]
+])test("Participant mentions · visible surname combinations after zoom for @"+query,async t=>{
+  const p=await mount(t,320,"UTC",{height:180});
+  const endings=first.flatMap(a=>second.flatMap(b=>(third.length?third:[""]).map(c=>[a,b,c].filter(Boolean))));
+  const people=endings.map((parts,i)=>({id:"reader-"+i,name:"Ana Maria Ferreira de Lima "+parts.join(" "),role:"Writer"}));
+  await p.evaluate(async list=>{
+    fixture.groupMembers=list.map(m=>m.id);fixture.info.members.push(...list);
+    fixture.info.channels[0].revision++;await home.refresh();
+  },people);
+  await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const panel=p.locator(".ph-side"),draft=panel.locator("textarea");
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await draft.fill("@"+query);
+  await panel.evaluate(async el=>{
+    const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  });
+  const labels=new Set();
+  for(const [i,person] of people.entries()){
+    if(i)await draft.press("ArrowDown");
+    const selected=panel.getByRole("button",{name:"@"+person.name,exact:true});
+    const shown=await visibleMention(selected);
+    assert.match(await selected.getAttribute("class"),/ph-selected/);
+    assert.ok(shown.includes(query),shown);
+    const letters=shown.replace(/[^a-z]/gi,"");
+    assert.ok(!labels.has(letters),shown);labels.add(letters);
+    assert.equal(await draft.inputValue(),"@"+query);
+  }
+  await draft.press("Enter");assert.equal(await draft.inputValue(),"@"+people.at(-1).name+" ");assert.deepEqual(await posts(),[]);
+  await p.keyboard.type("Review");await button(panel,"Send message").press("Enter");await p.waitForFunction(()=>!home.hasDraft());
+  assert.deepEqual((await posts()).map(b=>[b.mentions,b.reply_to]),[[[people.at(-1).id],40]]);
+});
+
 for(const thread of [false,true])test("Participant mentions · overlapping surnames after zoom in "+(thread?"a reply":"a channel"),async t=>{
   const p=await mount(t,320,"UTC",{height:180});
   const endings=["Ruiz Paz","Paz Ruiz","Ruiz Sol","Sol Ruiz"];
@@ -2140,13 +2260,28 @@ test("An open picker cannot replace a selection, a different name or a following
 });
 
 test("Long insertions and text drops remain editable and cannot send a shortened draft",async t=>{
-  const p=await mount(t,390),draft=typed(p,"Message #Release planning");
+  const p=await mount(t,390,undefined,{mouse:true}),draft=typed(p,"Message #Release planning");
   const over="🔎".repeat(1197)+"TAIL";
-  const cdp=await p.context().newCDPSession(p);
+  const cdp=browser.browserType().name()==="chromium"?await p.context().newCDPSession(p):null;
   for(const drop of [false,true]){
     await draft.fill("");
     assert.equal(await draft.evaluate(el=>el.maxLength),-1);
-    if(drop){
+    if(drop&&!cdp){
+      // The WebKit driver has no CDP. Drag real plain text into the
+      // editor and verify the native drop as well as its exact value.
+      await draft.evaluate((el,text)=>{
+        const source=document.createElement("div");
+        source.id="drag-text";source.draggable=true;source.textContent="Drag text";
+        source.style.cssText="position:fixed;inset:24px auto auto 24px;z-index:100";
+        source.ondragstart=e=>e.dataTransfer.setData("text/plain",text);
+        el.addEventListener("drop",e=>{if(e.isTrusted)source.dataset.dropped="yes";},{once:true});
+        document.body.append(source);
+      },over);
+      const source=p.locator("#drag-text");
+      await source.dragTo(draft,{targetPosition:{x:10,y:10}});
+      assert.equal(await source.getAttribute("data-dropped"),"yes");
+      await source.evaluate(el=>el.remove());
+    }else if(drop){
       const box=await draft.boundingBox();
       const data={items:[{mimeType:"text/plain",data:over}],dragOperationsMask:1};
       for(const type of ["dragEnter","dragOver","drop"])
@@ -3581,7 +3716,7 @@ for(const [width,height,scale] of [
 
 for(const [width,height] of [[320,220],[568,220],[1180,220],[320,340],[1180,340],[320,760],[1180,760]])
 test("Pass40 passive participant directory wheel reaches the last readable role at "+width+"x"+height,async t=>{
-  const p=await mount(t,width,undefined,{height,passiveDirectory:true});
+  const p=await mount(t,width,undefined,{height,passiveDirectory:true,mouse:true});
   await menu(p,width);
   const sidebar=p.locator(".ph-sidebar");
   await sidebar.evaluate(el=>{

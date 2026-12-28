@@ -418,8 +418,16 @@ class Grant:
                 return False
             # A fresh renderer request has not exposed this cache yet. Reopen
             # the exact local observations, not just the source category.
-            return not pins or {item["id"]:item["body_stamp"] for item in
-                attention.open_ids(db,self._agent,list(pins))}==pins
+            if pins and {item["id"]:item["body_stamp"] for item in
+                    attention.open_ids(db,self._agent,list(pins))}!=pins:
+                return False
+            if isinstance(pins,agent_call_memory.ContextPins) and pins.recent is not None:
+                # Reuse this last local check after the signed proof. A new
+                # observation can arrive without changing any original pin.
+                current=attention.observations(db,self._agent,authority[1],limit=12,
+                    exclude_ticket=self._record.get("ticket"))
+                return pins.recent==(authority,{item["id"]:item["body_stamp"] for item in current})
+            return True
 
     def context_fresh(self,pins):
         """True authorizes this fragment. None means the proof was temporarily unavailable."""

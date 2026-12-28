@@ -25,7 +25,8 @@ export function engineeringPanel({api,access,notice}){
     return heading;
   }
   function revealFocused(target){
-    target.scrollIntoView({block:"nearest",behavior:"instant"});
+    const heading=target===sectionHeading||target===emptyHeading;
+    target.scrollIntoView({block:heading&&!inView(target)?"center":"nearest",behavior:"instant"});
     // Nearest scrolling can round a viewport edge to a whole CSS pixel.
     // Correct only the subpixel residue on the focus we meant to reveal.
     const correct=()=>{

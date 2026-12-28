@@ -119,18 +119,23 @@
   #call-visual :is(.call-room :is(canvas,video),.call-preview video){height:100%;min-height:0;max-height:100%}
 }
 
-/* Keep a full row for the active call buttons. The status scrolls
-   beside them, or follows them when sharing tools need the whole row. */
+/* Reserve the buttons' row from microphone permission through hangup.
+   The status follows them when sharing tools need the full width. */
 @container chat (max-height:280px){
-  #detail #chat-main #call-bar:has(#mute:not([hidden])){
+  #detail #chat-main #call-bar:has(#hangup:not([hidden])){
     display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:minmax(46px,1fr);
+    /* Give the call and sharing notices room for all their lines. */
+    grid-auto-rows:max-content;
     align-items:center;min-height:47px;padding-block:0;
+    &:not(.live){max-height:62%;overflow:auto}
     & >*{grid-column:1/-1}
     & #call-tools{grid-row:1}
     & #call-tools button:focus-visible{outline-offset:-3px}
+    /* Separate the controls from the transcript's touch targets. */
+    & + #chat{padding-block-start:8px}
     &:has(#call-screen[hidden]){
       & #call-tools{grid-column:2}
-      & #call-status{grid-area:1/1;max-height:100%}
+      & #call-status{grid-area:1/1;min-height:0;max-height:100%;overflow:auto}
     }
   }
 }

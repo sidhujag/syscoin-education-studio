@@ -183,6 +183,12 @@ class Database:
             WHERE c.relnamespace=to_regnamespace(quote_ident(current_schema()))
             AND c.relname=%s AND c.relkind IN ('r','p')""",(name,)).fetchone())
 
+    def existing_tables(self, *names):
+        """Resolve a projection's optional tables together. DDL can change the next projection."""
+        return {row[0] for row in self.execute("""SELECT relname FROM pg_catalog.pg_class
+            WHERE relnamespace=to_regnamespace(quote_ident(current_schema()))
+            AND relname=ANY(%s::name[]) AND relkind IN ('r','p')""", (list(names),))}
+
 
 # PostgreSQL's durable revision is a wake hint only. A transaction changing
 # rows advances it once; an actual no-op UPDATE and a rolled back savepoint

@@ -742,6 +742,54 @@ class Shutdown(IsolatedAsyncioTestCase):
         self.assertEqual(saved,[({"seconds":3},False)])
         self.assertEqual(self.ends,[("s1",False)])
 
+    async def test_close_keeps_the_pending_renderer_decision_with_its_caption(self):
+        for local in (False,True):
+            for allowed in (True,False):
+                with self.subTest(local=local,allowed=allowed):
+                    started=asyncio.Event()
+                    closing=asyncio.Event()
+                    stopped=threading.Event()
+                    loop=asyncio.get_running_loop()
+                    saved=[]; receipts=[]
+                    def current():
+                        if stopped.is_set():
+                            return True  # A later grant cannot replace the original check.
+                        loop.call_soon_threadsafe(started.set)
+                        if not stopped.wait(3):
+                            raise TimeoutError("Caption admission blocked the media stop")
+                        return allowed
+                    def caption(n):
+                        return Event(type=agent_call_memory.OUTPUT_PROVIDER,event_id=str(n),
+                                     start_ms=n,end_ms=n+1,delta="speech")
+                    class Socket:
+                        async def __aiter__(inner):
+                            yield caption(1)
+                            await (closing if local else started).wait()
+                            yield caption(2)
+                            yield terminal(7,local_output=caption(3))
+                        async def send(inner,event):
+                            self.assertEqual(event,{"type":"session.close"})
+                            closing.set()
+                    async def receive():
+                        await started.wait()
+                        return {"type":"session.close"}
+                    async def notify(event):
+                        self.assertEqual(event["type"],"session.closed")
+                    self.grant.media={"renderer":"local"}
+                    self.grant.current=current
+                    self.grant.remember_captions=lambda sid,rows,**kw:saved.extend(rows)
+                    self.grant.settle=lambda usage,final:receipts.append((usage,final))
+                    relay=agent_live_sdk._Relay(self.grant,Socket(),notify,set(),"s1",worker=Event(stop_output=stopped.set))
+                    relay.authorized=asyncio.Event().wait
+                    try:
+                        await asyncio.wait_for(relay.pump(receive if local else asyncio.Queue().get),4)
+                    finally:
+                        stopped.set()
+                        await relay.finish_observer()
+                    self.assertEqual(receipts,[({"seconds":7},True)])
+                    self.assertEqual(saved,[vars(caption(i)) for i in (1,2,3)] if allowed else [])
+                    self.assertEqual(self.ends[-1],("s1",allowed))
+
     async def test_full_caption_queue_does_not_block_final_usage(self):
         def caption(n):
             return Event(type=agent_call_memory.OUTPUT_PROVIDER,event_id=f"spoken-{n}",start_ms=n,end_ms=n+1,delta="speech")

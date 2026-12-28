@@ -331,6 +331,27 @@ class Repairs(TestCase):
             self.assertEqual(standing(db),(2,0))
             self.assertFalse(db.execute("SELECT 1 FROM org_calculation_replays").fetchone())
 
+    def test_repair_cards_resolve_the_current_workspace_tables_on_each_read(self):
+        with store.database(self.path,write=True) as db:
+            failed=save(db,ok=False)
+            work=save(db,failed,FIXED,capture=False)
+            historical_check(db,work,failed)
+            def cards():
+                return org_repairs.cards(db,ACTOR)
+            original=cards()
+            self.assertEqual([(c["work"],c["status"]) for c in original],[(work,"checked")])
+            with db.transaction(force_rollback=True):
+                db.execute("ALTER TABLE org_calculation_replays RENAME TO parked_replays")
+                self.assertEqual(cards(),original)
+                db.execute("ALTER TABLE org_calculation_checks RENAME TO parked_checks")
+                db.execute("CREATE TEMP TABLE org_calculation_checks (id bigint) ON COMMIT DROP")
+                card,=cards()
+                self.assertEqual((card["work"],card["status"],card["can_check"]),(work,"unconfirmed",False))
+                self.assertFalse(org_repairs.proof(db,work,ACTOR))
+                db.execute("ALTER TABLE org_simulated_work RENAME TO parked_simulated")
+                self.assertEqual(cards(),[])
+            self.assertEqual(cards(),original)
+
     def test_stale_preflight_cannot_certify_a_different_revision(self):
         with store.database(self.path,write=True) as db:
             failed=save(db,ok=False)

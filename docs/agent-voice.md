@@ -43,6 +43,10 @@ piece was sent, it keeps only the unsent part until the next context check
 in that call. The worker checks for newer information before continuing
 and verifies the call, permissions and original sources again. A newer
 update, a refusal or an incomplete check discards the unsent part.
+On resumption, a newer message in the verified Studio page counts even
+if the local copy has yet to catch up. The worker also rechecks local
+messages just before sending. A remote change that arrives after that
+page and is still absent locally can be seen on the next refresh.
 The worker never repeats a piece it tried to send, even if delivery is
 uncertain. This recovery applies only to context updates.
 
@@ -131,7 +135,13 @@ The reference Anam adapter creates a session persona from the assigned pair. Sav
 
 The reference Anam adapter streams words and expression cues together. An interruption never waits for transcript processing. If a missed detail matters, the agent can ask the speaker to repeat just that part.
 
-Anam can finish a caption while the voice is still speaking. Treat that text as a **voice draft** marked **playback unconfirmed**, in the agent’s local context on a private worker call. Studio does not receive or store those private captions. A draft cannot establish what the listener heard. A draft never becomes a spoken quote or a caption for other Meet agents. The reference Anam adapter batches drafts after 200 ms of decoded quiet audio. Interrupted replies and tracks that stop sending packets can leave a draft out. In Meet, the in-memory relay can omit competing captions when playback timing cannot resolve them. No caption history is stored in Studio. The actor records authenticated received speech in the same private history immediately: native timed transcript fragments and renderer-complete USER messages (timing may be unobserved). Distinct context appends and unproven output are not received speech. Ordinary personal memory and source-pinned reflections can use these observations without waiting for call settlement; optional standing attention can also retain/discard them using `studio_calls` or `meet_calls`. Only actual receipt-bound input is preserved after a lost or withdrawn call; unqualified output is withheld. A locally confirmed withdrawal fences new capture immediately; the previous actor experiences are not retroactively erased. Billing and final usage still require their exact provider receipts. Raw media and provider errors are not retained. The reference worker never starts another call to recover a lost receipt. Older browser-direct and one-shot audio records retain their original limits; they are not substitutes for an authorized actor-local call.
+Anam can finish a caption while the voice is still speaking. Treat that text as a **voice draft** marked **playback unconfirmed**, in the agent’s local context on a private worker call. Studio does not receive or store those private captions. A draft cannot establish what the listener heard. A draft never becomes a spoken quote or a caption for other Meet agents. The reference Anam adapter batches drafts after 200 ms of decoded quiet audio. Interrupted replies and tracks that stop sending packets can leave a draft out. In Meet, the in-memory relay can omit competing captions when playback timing cannot resolve them. No caption history is stored in Studio.
+
+The worker records authenticated speech locally as timed transcript fragments or complete USER messages from the renderer. A USER message can lack timing. When a call closes during a check, the worker keeps the pending renderer observation in order with the final captions. It requires both the original permission and a final check before saving that observation. A draft still carries no proof of playback.
+
+Ordinary personal memory and source-pinned reflections can use these observations without waiting for call settlement. Optional standing attention can also retain or discard them using `studio_calls` or `meet_calls`. Only actual receipt-bound input is preserved after a lost or withdrawn call. The worker withholds unqualified output. A locally confirmed withdrawal stops new capture immediately. The actor keeps earlier experiences.
+
+Billing and final usage still require their exact provider receipts. Raw media and provider errors are not retained. The reference worker never starts another call to recover a lost receipt. Older browser-direct and one-shot audio records retain their original limits. An authorized actor-local call is still required.
 
 Within an actor-local media adapter, `session.output_draft.delta` uses the same identifiers, text and timing fields as an outgoing transcript. Preserve the `draft` role when saving it locally. This is not a browser control event. Timing refers to observed sound and does not certify the last word. Existing saved conversations are unchanged.
 

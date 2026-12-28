@@ -473,7 +473,8 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
       member=person;
       view(active);
       bar.hidden=!person;
-      if(focused&&document.activeElement===document.body)focus($("close"));
+      // Some browsers keep focus on the hidden call control until layout.
+      if(focused&&(document.activeElement===document.body||document.activeElement?.closest("[hidden]")))focus($("close"));
       if(person){
         caller.setAttribute("aria-label","Call "+person.name);
         caller.title="Private call with "+(person.avatar?(person.voiceProvider==="anam"?"Anam":"the agent’s own renderer"):"OpenAI Live")+

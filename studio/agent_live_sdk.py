@@ -356,7 +356,7 @@ class _Relay:
         self.caption_writer=False
         self._closing_captions=[]
         self._caption_tail=[]
-        self._input_check=None
+        self._caption_check=None
         self._remote_end=False
         self._overrun=False
         self._interrupted=False
@@ -378,19 +378,20 @@ class _Relay:
             return None  # Context echoes are not received speech.
         return data
 
-    async def _caption(self,data,*,incoming=False):
+    async def _caption(self,data,*,incoming=False,renderer=False):
         if self.captions is None or self.draining or self.authority_lost:
             return
         observed=int(time.time())
         # The incoming writer has its own lifetime. Only a provider read
         # can own the reader's interruptible wait.
         current=await asyncio.to_thread(self._current) if incoming else await self._permission()
-        if (not incoming and self._remote_end and self.caption_writer and not self.authority_lost
-                and data["type"] in _CALLER):
-            # A remote end can interrupt the wait, not the check itself.
-            # A later grant cannot substitute for the original decision.
+        if (not incoming and self.draining and self.caption_writer and not self.authority_lost
+                and (renderer or self._remote_end and data["type"] in _CALLER)):
+            # A close can interrupt the wait, not the check itself. Keep
+            # this observation ahead of the buffered tail and require its
+            # original decision as well as the final grant.
             if current is None and self._admitted:
-                self._input_check=self._admitted[0]
+                self._caption_check=self._admitted[0]
             elif not current:
                 self._lose_authority()
                 return False
@@ -429,7 +430,7 @@ class _Relay:
             if self.caption_writer and not self.authority_lost:
                 self._caption_tail.append((int(time.time()),data))
         else:
-            await self._caption(data)
+            await self._caption(data,renderer=True)
 
     async def _remember(self):
         while True:
@@ -620,7 +621,7 @@ class _Relay:
                 if self._caption_tail and not self.authority_lost:
                     # Input already on the wire before a remote hang-up and
                     # final renderer observations share one bounded check.
-                    if ((self._input_check and not await asyncio.shield(self._input_check))
+                    if ((self._caption_check and not await asyncio.shield(self._caption_check))
                             or not await self._local_current()):
                         self._lose_authority()
                     # A withdrawal or cancellation can arrive during the
@@ -1185,7 +1186,8 @@ class _Relay:
                 capture=dict(data)
                 if kind=="session.output_transcript.delta":
                     capture["type"]=client_live.OUTPUT_DRAFT  # No local playback proof.
-                if await self._caption(capture) is False:
+                renderer=kind==client_live.OUTPUT_DRAFT and bool(getattr(self.grant,"media",None))
+                if await self._caption(capture,renderer=renderer) is False:
                     continue
                 if self.worker is not None:
                     continue
@@ -1550,6 +1552,8 @@ class _Relay:
         reused=self._context_read is not None
         if not reused:
             seen={} if renderer else agent_call_memory.ContextPins(self.context_seen)
+            if not renderer:
+                seen.resuming=tail is not None
             self._context_read=(asyncio.create_task(self._signed(
                 self.grant.live_context,"",seen)),seen)
         task,seen=self._context_read
@@ -1582,6 +1586,7 @@ class _Relay:
         # New observations or withdrawals take precedence. Only an uninterrupted
         # call can continue an unattempted suffix on the next ordinary wake.
         sources={ident.partition(":")[0] for ident in seen}
+        resume=None
         if context:
             raw=context.encode()
             pins={ident:stamp for ident,stamp in seen.items()
@@ -1593,9 +1598,13 @@ class _Relay:
             raw,pins,original=tail
             if not original<=sources or not pins.items()<=seen.items():
                 return
+            resume=agent_call_memory.ContextPins(pins)
+            resume.recent=seen.recent
         shared={ident:stamp for ident,stamp in pins.items()
                 if ident.partition(":")[0] in ("studio_chat","studio_callbacks")}
         attempted=not context
+        def current():
+            return self._current() and (resume is None or self.grant.context_access(sources,pins=resume))
         while raw:
             if not self._can_deliver() or not await asyncio.to_thread(self.grant.context_access,sources,pins=pins):
                 self._context_read=None
@@ -1614,12 +1623,12 @@ class _Relay:
                             and self._can_deliver()):
                         self._context_tail=raw,pins,sources
                     return
-                # Local observations can also change during the signed read.
-                if not await asyncio.to_thread(self.grant.context_access,sources,pins=pins):
+                # On resume the final check below also compares recent input.
+                if context and not await asyncio.to_thread(self.grant.context_access,sources,pins=pins):
                     self._context_read=None
                     return
             part=raw[:client_live.HINT_BYTES].decode(errors="ignore")
-            if not self._can_deliver() or not await asyncio.to_thread(self._current) or not self._can_deliver():
+            if not self._can_deliver() or not await asyncio.to_thread(current) or not self._can_deliver():
                 self._context_read=None
                 return
             if not attempted:

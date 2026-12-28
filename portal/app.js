@@ -886,7 +886,12 @@ function personCard(p,cls="",depth=0){
   if(card.phase)b.dataset.phase=card.phase;
   b.append(avatar(p),body);
   if(compact)b.append(activity);
-  b.onclick=e=>{inspect(card.id);if(!e.detail&&owner())chat.focusComposer();};
+  b.onclick=e=>{
+    // A pointer needn't focus a button. Remember the card that opened the dialog.
+    b.focus({preventScroll:true});
+    inspect(card.id);
+    if(!e.detail&&owner())chat.focusComposer();
+  };
   if(compact&&!card.assignment){
     const row=node("div","directory-contact");
     // A missing shared-task headline says nothing about projects or cases.
@@ -1955,19 +1960,28 @@ function profileAction(){
   const action=document.activeElement;
   return action===$("profile-work")||$("group-status").contains(action)?action:null;
 }
-// End belongs to the profile, including a repeat at its last row. Keep
-// that edge through reflow until the reader moves or focus leaves.
-let profileEnd=false;
+// Keep a selected edge through reflow until the reader moves or focus leaves.
+let profileEdge=null;
+function showProfileEdge(){
+  channelReader.scrollTop=profileEdge==="End"?channelReader.scrollHeight:0;
+}
 profileWork.addEventListener("keydown",event=>{
-  if(!event.isTrusted||event.defaultPrevented||event.altKey||event.key!=="End")return;
-  event.preventDefault();
-  profileEnd=true;
-  channelReader.scrollTop=channelReader.scrollHeight;
+  if(!event.isTrusted||event.defaultPrevented||event.altKey)return;
+  if(event.key==="Home"||event.key==="End"){
+    event.preventDefault();
+    profileEdge=event.key;
+    showProfileEdge();
+    channelMotion.reset();
+  }else if(profileEdge&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey){
+    // WebKit can scroll the outer chat when the profile cannot go farther.
+    const down=profileEdge==="End";
+    if((event.key===(down?"ArrowDown":"ArrowUp")||event.key===(down?"PageDown":"PageUp"))&&
+        !channelMotion.focused())event.preventDefault();
+  }
 });
-profileWork.addEventListener("blur",()=>profileEnd=false);
-channelReader.addEventListener("pointerdown",()=>profileEnd=false);
+profileWork.addEventListener("blur",()=>profileEdge=null);
+channelReader.addEventListener("pointerdown",()=>profileEdge=null);
 const channelMotion=watchReaderScroll({
-  accepts:()=>{profileEnd=false;return true;},
   events:channelReader,
   focused:profileAction,
   position:()=>channelReader.scrollTop,
@@ -1977,9 +1991,9 @@ const channelMotion=watchReaderScroll({
 // row. Follow keyboard focus until the reader scrolls somewhere else.
 function followChannelAction(){
   const action=profileAction();
-  if(profileEnd&&action===profileWork)channelReader.scrollTop=channelReader.scrollHeight;
-  else if(action?.matches(":focus-visible")&&!channelMotion.focused())
-    revealChannelAction(action);
+  if(!action||channelMotion.focused())return;
+  if(profileEdge&&action===profileWork)showProfileEdge();
+  else if(action.matches(":focus-visible"))revealChannelAction(action);
 }
 // A fast rotation can clamp the scroll offset in an intermediate layout
 // and return to the same dimensions before ResizeObserver runs.
@@ -2044,7 +2058,7 @@ function groupStatus(group,paused){
   if(labels.length)$("sector").textContent+=" · "+labels.join(" · ");
   const waiting=s.waiting?.filter(id=>!paused.includes(id)).map(memberCaption).join(", ");
   const info=[waiting?"Waiting for "+waiting+".":"",s.reason,
-    !s.concluded&&s.agreed?s.agreed+" of "+s.total+" agreed to conclude.":""].filter(Boolean).join(" ");
+    !s.concluded&&s.agreed?s.agreed+" of "+s.total+" agreed to end this channel.":""].filter(Boolean).join(" ");
   const signature=JSON.stringify([group.id,group.revision,s,info,!!messageCursor]);
   if(box.dataset.key===signature&&box.childNodes.length)return;
   // Restore and Archive replace each other. Focus the labelled panel so
@@ -2068,6 +2082,7 @@ function groupStatus(group,paused){
     button.type="button";
     button.dataset.channelAction=action;
     if(action==="restore_group")button.dataset.restore="";
+    if(action==="conclude_group")button.title="Agree to end this channel";
     button.onclick=()=>{
       if(!current()||button.ariaDisabled==="true")return;
       rememberPress(button);
@@ -2075,7 +2090,7 @@ function groupStatus(group,paused){
     };
     actions.append(button);
   }
-  if(s.can_agree)option("conclude_group","Agree to conclude");
+  if(s.can_agree)option("conclude_group","Agree to end");
   if(s.archived)option("restore_group","Restore channel");
   else if(s.can_archive!==false)option("archive_group","Archive channel");
   if(!actions.childElementCount)return;
@@ -2760,6 +2775,14 @@ function profileAssignment(task){
   }
 }
 function memberStatus(){
+  // Keep visible reports in place when the description or task above them
+  // changes while the reader is scrolling away from the focused shortcut.
+  const reports=$("reports"),at=document.activeElement===profileWork&&channelMotion.focused()&&elementPlacement(reports);
+  updateMemberStatus();
+  const shift=at?.visible?reports.getBoundingClientRect().top-at.rect.top:0;
+  if(shift)channelReader.scrollTop+=shift;
+}
+function updateMemberStatus(){
   const p=roster.get(selected);
   portraits.show(p);
   $("profile-methods").hidden=!(apps&&owner()&&!thread&&p);
@@ -3379,7 +3402,7 @@ function returnWorkRetry(owned,target){
 }
 async function refresh(verified,overview=false,signal,skipMessages=false){
   if(retired||document.hidden)return;
-  let pending=true,sharedScroll;
+  let pending=true,sharedScroll,retainAction;
   const seq=++refreshNumber, v=version, member=selected;
   const archiveReader=owner()&&view==="engineering"?issues.watchReading():null;
   const contactReader=owner()?(rail.watchContacts()||teamReader.watchContacts()||
@@ -3426,6 +3449,9 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
         (historyOpen()&&chatPage>1?"&page="+chatPage:"")+(projectPage>1||historyOpen()&&chatPage>1?"&project_page="+projectPage:"")):null,early]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(!currentSession(user))return;
+    // A new goal or pause notice can move the focused launcher before
+    // the board itself refreshes. Sample reader intent before rendering.
+    if(teamEnabled)retainAction=board.retainAction();
     const scrollFocus=sharedScroll?.focused();
     const archiveFocus=archiveReader?.focused();
     stream.start();
@@ -3481,6 +3507,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
   }catch(e){
     if(seq!==refreshNumber||v!==version||retired)return;
     if(e.status===403&&currentUser){clean();location.reload();return;}
+    if(teamEnabled)retainAction??=board.retainAction();
     board.cancel();
     if(owner())inbox.stale();
     if(taskDialog.open)teamReader.offline();
@@ -3508,6 +3535,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     sharedScroll?.close();contactReader?.close();findReader?.close();
     pending=false;
     if(seq===refreshNumber&&!retired){
+      retainAction?.();
       if(member)chat.showDelivery();
       const slower=stream.live()&&view!=="settings"&&view!=="engineering";
       if(!overview)tick=setTimeout(refresh,slower?(member?7000:12000):member?3500:5000);
@@ -3583,8 +3611,8 @@ function navigate(verified){
     else if(enteringWork&&trigger===$("workspace-work")||returningFromWork){
       const launcher=$(returningFromWork?"workspace-work":"work-back");
       launcher.focus({preventScroll:true});
-      if(teamEnabled&&!elementPlacement(launcher)?.full)
-        launcher.scrollIntoView({block:"nearest",behavior:"instant"});
+      // A fully visible button can still have its focus outline offscreen.
+      if(teamEnabled)launcher.scrollIntoView({block:"nearest",behavior:"instant"});
     }
     else if(trigger?.getClientRects().length)trigger.focus({preventScroll:true});
     else if(traversingWork&&document.activeElement===document.body&&state){
@@ -3619,6 +3647,11 @@ $("profile-methods").onclick=()=>{
   if(owner()&&!thread&&p)apps?.find($("profile-methods"),p.id,p.name);
 };
 window.addEventListener("hashchange",navigate);
+// WebKit may scroll just the caret into view. Reveal the field on a
+// direct focus move, leaving passive recovery from a removed row alone.
+$("find").onfocus=({target,relatedTarget})=>{
+  if(relatedTarget?.getClientRects().length)target.scrollIntoView({block:"nearest",behavior:"instant"});
+};
 $("find").oninput=directory;
 $("team-work").onclick=()=>{
   if(!operatingRoster()||view!=="team")return;

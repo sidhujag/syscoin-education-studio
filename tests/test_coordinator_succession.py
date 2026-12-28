@@ -5,6 +5,21 @@ from tests.native_pg_fixture import native_workspace,reopen_workspace
 
 
 class FreshRoot(TestCase):
+    def test_first_seat_lookup_in_a_writer_uses_the_current_root(self):
+        from studio import org_peer_access
+        workspace=self.enterContext(native_workspace(now=1000))
+        with org_store.database(workspace,write=True) as db:
+            root=org_roster.coordinator(db)
+            # An owner may inspect seats in a transaction that also changes the team.
+            scope=org_peer_access.Scope(db,1001,"owner",owner=True,read_only=True)
+            with db.transaction(force_rollback=True):
+                db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id=%s",(1001,root))
+                with self.assertRaisesRegex(ValueError,"reporting root"):
+                    scope.seat(root)
+        with org_store.database(workspace) as db:
+            current=org_peer_access.Scope(db,1002,"owner",owner=True,read_only=True)
+            self.assertEqual(current.seat(root).rank,"coordinator")
+
     def test_native_root_identity_and_history_survive_cold_reopen(self):
         workspace=self.enterContext(native_workspace())
         with org_store.database(workspace,write=True) as db:
@@ -257,9 +272,28 @@ class SuccessionAuthority(TestCase):
             admin(action='access',preview=status['access']['preview'],enabled=True,goal=team.goal)
             with self.assertRaises(HTTPStatusError): team.founder.work.placements()
             self.assertFalse(read(new,thread)['items'])
+            from studio import org_peer_access
+            from tests.native_pg_metrics import trace_statements
+            with team.db() as db:
+                retired=tuple(db.execute("""SELECT a.member,s.previous_key FROM org_founder_successions s
+                    JOIN org_arrivals a ON a.id=s.previous WHERE s.state='placed'""").fetchone())
+                with trace_statements() as current_reads:
+                    scope=org_peer_access.Scope(db,team.now,'owner',owner=True,read_only=True)
+                    self.assertEqual(scope.seat(actor).rank,'coordinator')
+                self.assertFalse(any('FROM org_founder_successions' in q for q in current_reads))
+                with trace_statements() as historic_reads:
+                    self.assertTrue(scope.retired_root_history(*retired))
+                    self.assertFalse(scope.retired_root_history(actor,retired[1]))
+                self.assertEqual(sum('FROM org_founder_successions' in q for q in historic_reads),1)
             with team.db(True) as db:
                 self.assertEqual(org_roster.coordinator(db),actor)
                 self.assertEqual(db.execute("SELECT count(*) FROM org_founder_successions WHERE state='placed'").fetchone()[0],1)
+                frozen=org_peer_access.Scope(db,team.now,'owner',owner=True,read_only=True)
+                with db.transaction(force_rollback=True):
+                    db.execute("ALTER TABLE org_founder_successions RENAME TO old_successions")
+                    self.assertTrue(frozen.retired_root_history(*retired))
+                    fresh=org_peer_access.Scope(db,team.now,'owner',owner=True,read_only=True)
+                    self.assertFalse(fresh.retired_root_history(*retired))
                 self.assertIn(event,[i['id'] for i in org_task_threads.linked(db,team.now,a,key)['items']])
                 self.assertIn(event,[i['id'] for i in org_task_threads.linked(db,team.now,'owner',key)['items']])
                 later=org_store.event(db,team.now,a,'handoff','New report','The new sample passed.',peer=b)

@@ -288,15 +288,18 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
   $("send").addEventListener("keydown",e=>{
     if(e.target===removeFailed||e.target===launcher()||strip.contains(e.target))preventRepeatedActivation(e);
   });
-  // A second tap can hit a gap or the remaining warning after reflow.
-  // Cancel only the focus change from mousedown, leaving touch scrolling
-  // and mouse text selection on the warning intact.
-  let touch=false;
-  $("chat").addEventListener("pointerdown",e=>{touch=e.pointerType==="touch";});
+  // Touch adjustment can redirect a tap in the cleared gap to a nearby
+  // message. Check the actual contact before the browser moves its click.
+  let touch;
+  $("chat").addEventListener("pointerdown",e=>{
+    touch=e.pointerType==="touch"?[e.clientX,e.clientY]:null;
+  });
   $("chat").addEventListener("mousedown",e=>{
     if(e.button||!strip.classList.contains("keep-space")||!bar.contains(document.activeElement))return;
-    if(e.target===attach.form||e.target===bar||e.target===strip||touch&&e.target.classList.contains("file-rejection"))
-      e.preventDefault();
+    const hit=touch?document.elementFromPoint(...touch):e.target;
+    const warning=touch&&$("receipt").querySelector(".file-rejection");
+    if(hit===attach.form||hit===bar||hit===strip||touch&&hit===e.currentTarget||
+       warning&&(hit===warning||hit===$("receipt")))e.preventDefault();
   });
   // Give a cleared, otherwise empty row back to the editor once the
   // user returns to it. A remaining refusal still needs the shared row.

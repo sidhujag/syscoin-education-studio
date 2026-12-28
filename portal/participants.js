@@ -523,7 +523,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   function layout(){
     if(!overview)return;
     const feed=base.querySelector(".ph-feed");
-    const restore=feed?.getClientRects().length&&side.hidden===!!detail?rememberPosition(feed):null;
+    // Opening a detail moves focus into it. Keep the channel anchored to
+    // its first visible post even if the old launcher moves as text wraps.
+    const restore=feed?.getClientRects().length&&side.hidden===!!detail?rememberPosition(feed,{requireAnchor:!!detail}):null;
     if(!compact.matches)menu=false;
     sidebar.hidden=compact.matches&&!menu;
     base.hidden=compact.matches&&(menu||!!detail);
@@ -1029,6 +1031,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       checkResume();
       const action=rememberPostAction();
       const save=position?.feed||older&&resume?.restore||rememberPosition(feed);
+      const pager=older&&drawn.get("older")?.row;
+      const paging=pager&&pager===document.activeElement&&(resume||fullyVisible(pager,feed));
       if(older)stopResume();
       entry.room=page.group;entry.root=page.root?.id;people={...people,...page.names};
       labels=memberLabels(page.group.people);
@@ -1083,6 +1087,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         drawn.get("older").row.before(cue);
         feed.scrollTop+=cue.getBoundingClientRect().top-feed.getBoundingClientRect().top;
         resume={restore:save,top:feed.scrollTop};
+      }else if(paging&&!fullyVisible(pager,feed)){
+        // Native focus scrolling can reveal the old pager after a page
+        // arrives. Keep the restored position and the next Tab in the feed.
+        feed.focus({preventScroll:true});
       }
       action?.();
       position?.draft();position=null;
@@ -1250,7 +1258,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(typeof text==="string")message.textContent=text;
       else{
         reviewList.replaceChildren(...text.childNodes);
-        message.replaceChildren("Members changed. Review the recipients.",reviewList);
+        message.replaceChildren("Members changed. Review names.",reviewList);
       }
       const buttons=node("div","ph-options");
       buttons.append(...actions);

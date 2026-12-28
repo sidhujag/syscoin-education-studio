@@ -54,8 +54,8 @@
 .team-operating #roster-query .search{width:auto;flex:1;max-width:340px}
 .team-operating #find{border-radius:9px;padding-inline:12px}
 #directory.team-operating #filters{margin:0;gap:4px;overflow:visible;padding:0;flex-wrap:wrap}
-#directory.team-operating #filters:has(select){width:min(50%,260px);flex:none}
-#directory.team-operating #filters select{width:100%;min-height:46px;padding:6px 8px;font-size:16px;text-overflow:ellipsis}
+#directory.team-operating #filters:has(select){width:min(50%,260px);flex:none;min-height:46px;align-items:stretch}
+#directory.team-operating #filters select{width:100%;padding:6px 8px;font-size:16px;text-overflow:ellipsis;contain:paint}
 #directory.team-operating .directory-results{gap:8px;flex-wrap:nowrap;margin:-4px 0 8px}
 #directory.team-operating #directory-clear{min-height:44px;color:var(--mint);flex:none}
 #directory.team-operating #department-purpose{margin:0 0 8px;font-size:14px}
@@ -70,9 +70,9 @@
 #team-all .quiet{font-size:13px;padding:6px 4px;min-height:40px}
 #team-all #board-times{margin-inline-start:auto;color:var(--muted);font-size:12px;order:2}
 #team-all:has(#board-times[hidden]) #team-sharing{margin-inline-start:auto}
-/* The board maintains the reader's position while Retry has focus.
-   Native anchoring on the directory grid can clip it during a refresh. */
-#directory.team-operating:has(.board-retry:focus){overflow-anchor:none}
+/* While a board control has focus, the board preserves the reading
+   position itself. Native anchoring can shift the same row twice. */
+html:has(#team-board:focus-within){overflow-anchor:none}
 #board-status{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 0 16px}
 #board-status p,.board-retry{color:#ffcb7e}
 #board-status .board-retry{border-color:var(--hair)}
@@ -323,6 +323,19 @@
   .team-operating #ask-aster>span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
   @media(max-width:619px){
     #directory.team-operating{column-gap:4px}
+    /* Let the coordinator share the goal row so that the three tabs
+       and activity portraits can share the next one. */
+    #workspace #directory.team-operating{
+      grid-template-columns:fit-content(52%) minmax(0,1fr) fit-content(28%);
+      #workspace-goal{grid-column:1/3}
+      #team-chat{grid-area:1/3;max-width:28vw}
+      #team-working{grid-column:2/-1;justify-self:end}
+      /* Keep the first row occupied even without a goal. Otherwise
+         the board auto-places ahead of the tabs. */
+      &:has(#workspace-goal[hidden]) #team-working{grid-area:1/1/2/3;justify-self:start}
+    }
+    #team-board:has(#board-questions:not(:empty)) .lane-heading{padding-inline:0}
+    #team-board #board-questions .board-decision{--inset:6px}
     .team-operating #team-working,.team-operating #ask-aster{font-size:12px;gap:4px}
     #directory.team-operating .roster-mode button{font-size:13px}
     .team-operating #workspace-goal p{font-size:18px}
@@ -367,8 +380,12 @@
   .team-overview #nav button{font-size:13px;padding-inline:7px}
   @media(max-width:619px){
     .team-overview .brand{font-size:14px}
-    .team-overview .brand img{margin-inline-end:0;width:16px;height:16px}
+    .team-overview .brand img{margin-inline:0;width:16px;height:16px}
     .team-overview #nav button{letter-spacing:-.02em;padding-inline:2px}
+    /* Wrap the label inside its target before moving Settings to a new row. */
+    .team-overview #nav .apps-directory{
+      flex:1 1 min-content;white-space:normal;line-height:1.15;padding-inline:0;justify-content:center;text-align:center;
+    }
     .team-overview #account{line-height:1.2}
     .team-overview #logout{padding-inline:4px}
   }

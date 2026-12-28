@@ -257,11 +257,14 @@ def event_ids(ids):
     return sorted(ids)
 
 
+def event_source(item):
+    return "studio_callbacks" if item.get("coordination",{}).get("type")=="card.response" else "studio_chat"
+
+
 def event_body_stamp(scope,item):
     """A shared projection pin independent of the worker's observation time."""
     from . import agent_observation_turn as attention
-    source="studio_callbacks" if item.get("coordination",{}).get("type")=="card.response" else "studio_chat"
-    return attention._item(source,scope,item["id"],item,0)["body_stamp"]
+    return attention._item(event_source(item),scope,item["id"],item,0)["body_stamp"]
 
 
 def event_stamps(agent,transport,ids):
@@ -725,12 +728,13 @@ def replay_binding(db,agent):
             *(link[k] for k in ("workspace","reference","id","member"))) if link else None
 
 
-def catch_up(agent,transport=None,*,expected=None):
+def catch_up(agent,transport=None,caught_up=None,*,expected=None):
     """Bound each automatic sweep; commit and advance the cursor together.
 
     Persist authorized inputs independently of optional consideration. The
     local store enforces its own capacity; a failed transaction cannot
-    acknowledge data it did not durably retain.
+    acknowledge data it did not durably retain. Only a finished sweep
+    reports its verified event position to an optional local observer.
     """
     with agent.store() as db:
         scope=_scope(db)
@@ -776,6 +780,8 @@ def catch_up(agent,transport=None,*,expected=None):
                 _store_observations(db,scope,page["events"],replay=True)
                 _acknowledge_events(db,page["cursor"])
         if not page["more"]:
+            if caught_up is not None:
+                caught_up(pin["through"])
             return "caught_up"
     return "more"
 

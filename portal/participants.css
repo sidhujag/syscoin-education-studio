@@ -262,7 +262,9 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-options button:first-child{background:#1b2723}
 #participant-home .ph-choices{
   position:absolute;bottom:100%;left:var(--ph-gutter);right:var(--ph-gutter);
-  max-height:max(56px,1.4em + 26px,28dvh);overflow:auto;padding:5px;border:1px solid #456956;border-radius:12px;
+  /* Give a long match two lines at double type even when only the
+     choices are enlarged. Leave the draft accessible on short screens. */
+  max-height:max(clamp(56px,40dvh,72px),1.4em + 26px,28dvh);overflow:auto;padding:5px;border:1px solid #456956;border-radius:12px;
   background:var(--surface);box-shadow:0 10px 24px #030c094d;
 }
 #participant-home .ph-pick{display:flex;width:100%;justify-content:start;min-height:44px}

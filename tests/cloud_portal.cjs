@@ -12,6 +12,9 @@ const lineStartKey=process.platform==="darwin"?"Meta+ArrowLeft":"Home";
 // On macOS, Option-Tab includes buttons in WebKit's keyboard traversal.
 const nextAction=(p,reverse=false)=>p.keyboard.press(
   (process.platform==="darwin"&&p.context().browser().browserType().name()==="webkit"?"Alt+":"")+(reverse?"Shift+":"")+"Tab");
+// A zero-duration arrow press can cancel the browser's native scroll
+// before its first frame. Each caller also verifies real displacement.
+const scrollUp=p=>p.keyboard.press("ArrowUp",{delay:100});
 async function chooseMessageAction(p,id,name){
   const row=p.locator('#messages article[data-message="'+id+'"]');
   await row.getByRole("button",{name:"More actions for message "+id,exact:true}).click();
@@ -106,8 +109,10 @@ after(async()=>{
   await within(closing,"Isolated browser cleanup did not finish");
 });
 
-async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativeClock=false}={}){
-  const p=await engine.newPage({viewport:{width,height:760},isMobile:width<500,hasTouch:width<500,
+async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativeClock=false,wheel=false}={}){
+  // WebKit accepts a real wheel only in desktop mode. Keep touch and the narrow viewport.
+  const mobile=width<500&&!(wheel&&engine.browserType().name()==="webkit");
+  const p=await engine.newPage({viewport:{width,height:760},isMobile:mobile,hasTouch:width<500,
     offline:true,serviceWorkers:"block",timezoneId});
   p.setDefaultTimeout(4000);
   // Playwright Clock rewrites Event.timeStamp on first access. Input-order
@@ -3525,6 +3530,18 @@ for(const width of [320,1180])test("Team hierarchy · wide and deep reporting wi
   await p.waitForSelector('#branches [data-report-branch="deep"]',{state:"detached"});
   await disclosure("lead-0").click();await p.waitForSelector('#branches [data-member="deeper"]');
   assert.equal(await p.locator('#branches [data-member="deeper"]').count(),1);
+  // A fresh roster can replace the card while its conversation opens.
+  const original=await member("deeper").elementHandle();
+  roster[1].name="Updated lead";
+  if(width===320)await member("deeper").tap();
+  else{
+    await disclosure("lead-0").focus();await nextAction(p);
+    await p.keyboard.press("Enter");
+  }
+  await p.waitForSelector('#person:text-is("Senior individual contributor")');
+  await p.waitForFunction(el=>!el.isConnected,original);
+  await p.keyboard.press("Escape");await p.waitForSelector("#detail",{state:"hidden"});
+  assert.ok(await member("deeper").evaluate(el=>document.activeElement===el));
   await p.click("#team-people");
   assert.match(await p.locator("#people [data-member=deeper] .person-structure").textContent(),/Reports to Lead 0/);
   assert.deepEqual(posts,[]);
@@ -5253,7 +5270,8 @@ for(const width of [320,1180])test("Review keyboard · failed read reveals fully
 });
 
 for(const width of [320,1180])for(const [mode,motion] of [...["removed","failed"].flatMap(mode=>["stationary","wheel return","wheel small","modified end","modified boundary","modified canceled"].map(motion=>[mode,motion])),...["latest wheel","newer focus","boundary","key","forced color wheel"].map(motion=>["failed",motion])])test("Pass60 Review pager genuine reader "+width+" "+mode+" "+motion,async t=>{
- const {p,open,data,job,handlers,requests,posts}=await engineering(t,{width});await p.setViewportSize({width,height:420});
+ const wheel=motion.includes("wheel")||motion==="boundary"||motion==="newer focus";
+ const {p,open,data,job,handlers,requests,posts}=await engineering(t,{width,wheel});await p.setViewportSize({width,height:420});
  const title=motion==="forced color wheel"?"Tested engineering work and evidence":"Historical tested engineering work. Review the exact patch, build checks and independent test evidence before deciding.";
  data.jobs=Array.from({length:12},(_,i)=>({...job,id:100-i,case_id:100-i,title}));data.before=89;
  await open("/#engineering");await pauseAfterSetup(p);
@@ -5274,10 +5292,10 @@ for(const width of [320,1180])for(const [mode,motion] of [...["removed","failed"
  assert.ok(before.focused&&before.top>=0&&before.bottom<=before.h&&before.heading<0&&before.marker,JSON.stringify(before));
  const held=Promise.withResolvers(),started=Promise.withResolvers(),read=handlers.engineering;handlers.engineering=(...args)=>{read(...args);started.resolve();return held.promise;};t.after(()=>held.resolve(data));
  const count=requests.length;await p.clock.fastForward(5100);await started.promise;
- // On desktop macOS Chromium both Ctrl+End and Meta+End deliver a
- // trusted keydown without an edge scroll. Use its native plain End;
- // the other platforms retain the original modified gesture.
- const edgeChord=process.platform==="darwin"?"End":"Control+End";
+ // On macOS and in WebKit, Ctrl+End can deliver a trusted keydown
+ // without moving. Require the real scroll with plain End there.
+ const plainEnd=process.platform==="darwin"||(motion==="modified end"&&p.context().browser().browserType().name()==="webkit");
+ const edgeChord=plainEnd?"End":"Control+End";
  if(motion.startsWith("modified ")){
    await pager.evaluate(el=>{
      window.reviewEdgeEvent=null;
@@ -5290,7 +5308,16 @@ for(const width of [320,1180])for(const [mode,motion] of [...["removed","failed"
    if(motion==="modified canceled")await pager.evaluate(el=>el.addEventListener("keydown",e=>{if(e.key==="End")e.preventDefault();}));
    await p.keyboard.press(edgeChord);await p.clock.runFor(400);await p.waitForTimeout(100);assert.equal((await geometry()).y,before.y);
  }
- else if(motion==="key"||motion==="modified end"){await p.keyboard.press(motion==="key"?"ArrowUp":edgeChord);await p.clock.runFor(400);await p.waitForFunction(({y,down})=>down?scrollY>y:scrollY<y,{y:before.y,down:motion==="modified end"});for(let i=0,last=(await geometry()).y,settled=0;i<12&&settled<3;i++){await p.clock.runFor(100);await p.waitForTimeout(100);const y=(await geometry()).y;settled=y===last?settled+1:0;last=y;}}
+ else if(motion==="key"||motion==="modified end"){
+   if(motion==="key")await scrollUp(p);
+   else await p.keyboard.press(edgeChord);
+   await p.clock.runFor(400);
+   await p.waitForFunction(({y,down})=>down?scrollY>y:scrollY<y,{y:before.y,down:motion==="modified end"});
+   for(let i=0,last=(await geometry()).y,settled=0;i<12&&settled<3;i++){
+     await p.clock.runFor(100);await p.waitForTimeout(100);
+     const y=(await geometry()).y;settled=y===last?settled+1:0;last=y;
+   }
+ }
  else if(motion!=="stationary"){
    await p.mouse.move(width/2,180);await p.mouse.wheel(0,motion==="wheel small"?-60:-25);await p.waitForFunction(y=>scrollY<y,before.y);await p.waitForTimeout(80);
    if(motion==="wheel return"){await p.mouse.wheel(0,before.y-(await geometry()).y+6);await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,before.y);await p.waitForTimeout(80);}
@@ -5305,12 +5332,21 @@ for(const width of [320,1180])for(const [mode,motion] of [...["removed","failed"
  held.resolve(mode==="removed"?{...data,before:null}:{status:503,error:"Synthetic read failure"});
  if(mode==="removed")await pager.waitFor({state:"hidden"});else await p.waitForSelector("#"+pagerID+":disabled");
  await p.clock.fastForward(32);
- const after=await p.evaluate(id=>{const h=document.querySelector("#engineering-board h2"),r=h.getBoundingClientRect(),m=[...document.querySelectorAll("#job-list button")].find(e=>e.textContent===id);return {y:scrollY,max:document.documentElement.scrollHeight-innerHeight,heading:[r.top,r.bottom],h:innerHeight,focused:document.activeElement===h,newer:document.activeElement===document.querySelector("#job-list button:last-child"),markerTop:m?.getBoundingClientRect().top,reveals:archiveReveals};},chosen.marker.id);
+ const after=await p.evaluate(id=>{
+   const h=document.querySelector("#engineering-board h2"),r=h.getBoundingClientRect(),style=getComputedStyle(h);
+   const ring=Math.max(0,parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset));
+   const m=[...document.querySelectorAll("#job-list button")].find(e=>e.textContent===id);
+   return {y:scrollY,max:document.documentElement.scrollHeight-innerHeight,heading:[r.top,r.bottom],ring,h:innerHeight,
+     focused:document.activeElement===h,newer:document.activeElement===document.querySelector("#job-list button:last-child"),
+     markerTop:m?.getBoundingClientRect().top,reveals:archiveReveals};
+ },chosen.marker.id);
  console.log("REVIEW_PAGER_READER",JSON.stringify({width,mode,motion,before,chosen,after}));
  if(motion==="newer focus")assert.ok(after.newer);else assert.ok(after.focused);assert.equal(requests.length,count+1);assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
  // Removing the last-page pager can shorten the scrollport. Keep the exact
  // surviving marker apart from its unavoidable native end clamp.
- if(["boundary","stationary","modified boundary","modified canceled"].includes(motion))assert.ok(after.heading[0]>=-1&&after.heading[1]<=after.h+1,JSON.stringify(after));
+ if(["boundary","stationary","modified boundary","modified canceled"].includes(motion)){
+   assert.ok(after.heading[0]>=after.ring&&after.heading[1]+after.ring<=after.h,JSON.stringify(after));
+ }
  else{assert.deepEqual(after.reveals,[]);const clamp=mode==="removed"?Math.max(0,chosen.y-after.max):0;if(mode==="removed")assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1,JSON.stringify({chosen,after}));assert.ok(Math.abs(after.markerTop-chosen.marker.top-clamp)<=1,JSON.stringify({chosen,after}));}
 });
 
@@ -6622,6 +6658,49 @@ test("Live call keyboard · held Enter on "+control+" cannot activate the next c
   assert.deepEqual(posts,[]);
 });
 
+test("Live call · End call stays fully reachable while connecting on a short screen",async t=>{
+  const f=await portal(t,{width:320}),{p,user,handlers,posts}=f;
+  user.conversations=true;
+  handlers.snapshot().members[0].name="山田あかり(ユーザーエクスペリエンス部門・国際プロダクト調査・品質保証およびサービス改善担当)";
+  await p.setViewportSize({width:320,height:118});
+  await liveCall(t,320,true,true,{keyboardCall:true,compactCall:true},f);
+  let release;
+  const held=new Promise(resolve=>{release=resolve;}),voice=handlers.voice;
+  handlers.voice=async body=>{
+    if(body.action==="start")await held;
+    return voice(body);
+  };
+  const start=p.waitForRequest(r=>r.url().includes("op=voice")&&r.postDataJSON()?.action==="start");
+  await p.evaluate(()=>allowMic());await start;
+  const end=await composerTarget(p,"#hangup");
+  const done=p.waitForResponse(r=>r.url().includes("op=voice")&&r.request().postDataJSON()?.action==="end");
+  await p.touchscreen.tap(end.x,end.y);
+  assert.equal(await p.evaluate(()=>audioTrace.stops),1);
+  release();await done;
+  assert.deepEqual(posts.map(x=>x.body.action),["prepare","start","end"]);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft");
+});
+
+test("Live call · the lower edge of Mute and End call stays clear of the transcript",async t=>{
+  const f=await portal(t,{width:320}),{p,user,posts}=f;
+  user.conversations=true;
+  await p.setViewportSize({width:320,height:180});
+  await liveCall(t,320,true,true,{keyboardCall:true,compactCall:true},f);
+  await p.evaluate(()=>allowMic());await p.waitForSelector("#mute");
+  await p.setViewportSize({width:320,height:118});
+  await p.clock.runFor(160);
+  for(const id of ["#mute","#hangup"]){
+    const {x,y,h}=await composerTarget(p,id);
+    await p.touchscreen.tap(x,y+h/2-4);
+    if(id==="#mute")assert.equal(await p.evaluate(()=>audioTrace.track.enabled),false);
+  }
+  assert.equal(await p.evaluate(()=>audioTrace.stops),1);
+  const done=p.waitForResponse(r=>r.url().includes("op=voice")&&r.request().postDataJSON()?.action==="end");
+  await p.evaluate(()=>emitLive({type:"session.closed",reason:"close_requested",usage:{seconds:7}}));await done;
+  assert.deepEqual(posts.map(x=>x.body.action),["prepare","start","end"]);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft");
+});
+
 for(const mode of ["pending","active","long name"])
 test("Live call keyboard · Mute and End call on a short screen · "+mode,async t=>{
   const f=await portal(t,{width:320}),{p,user,handlers,posts}=f;
@@ -6788,6 +6867,25 @@ for(const width of [320,1180]){
     await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:2}}));await ended;
     await p.waitForFunction(()=>audioTrace.closed);
     assert.equal(await p.evaluate(()=>audioTrace.requests),1);
+    assert.deepEqual(posts.filter(x=>x.op==="voice"&&x.body.action!=="update").map(x=>x.body.action),["prepare","start","end"]);
+  });
+  for(const late of [false,true])test("Live call keyboard · withdrawal preserves newer draft focus "+width+(late?" after a late receipt":""),async t=>{
+    const {p,posts,handlers}=await liveCall(t,width,false,true);
+    await p.waitForSelector("#mute");await p.focus("#hangup");
+    await p.waitForSelector("#hangup:focus");await p.fill("#draft","Keep this newer draft");
+    await p.waitForSelector("#draft:focus");
+    handlers.messages=member=>({member,voice:false,items:[]});await p.clock.fastForward(4100);
+    await p.waitForSelector("#call-bar",{state:"hidden"});
+    assert.ok(await p.isVisible("#draft:focus"));assert.ok(await p.isHidden("#call"));
+    assert.equal(await p.evaluate(()=>audioTrace.stops),1);
+    const ended=p.waitForResponse(r=>r.url().includes("op=voice")&&r.request().postDataJSON()?.action==="end");
+    const receipt=()=>p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:2}}));
+    if(late)await p.clock.fastForward(1600);else await receipt();
+    assert.equal((await ended).request().postDataJSON().confirmed,!late);
+    if(late)await receipt();
+    await p.waitForFunction(()=>audioTrace.closed);
+    assert.ok(await p.isVisible("#draft:focus"));assert.equal(await p.inputValue("#draft"),"Keep this newer draft");
+    assert.equal(await p.evaluate(()=>audioTrace.requests),1);assert.equal(await p.evaluate(()=>audioTrace.stops),1);
     assert.deepEqual(posts.filter(x=>x.op==="voice"&&x.body.action!=="update").map(x=>x.body.action),["prepare","start","end"]);
   });
   test("Live call connection · a deliberate mute survives relay recovery "+width,async t=>{
@@ -7169,7 +7267,7 @@ test("Closing the member before microphone consent cannot make a paid call",asyn
 // local Live channel let the test time permissions, sessions and disconnects.
 let cameraBrowser;
 after(()=>cameraBrowser?.close());
-async function screenCall(t,{width=390,mode="",motion,duration=1800}={}){
+async function screenCall(t,{width=390,mode="",motion,duration=1800,displayName}={}){
   if(mode.startsWith("camera"))cameraBrowser??=await chromium.launch({executablePath:process.env.CHROME_PATH,
     args:["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream"]});
   const fixture=await portal(t,{width,engine:mode.startsWith("camera")?cameraBrowser:browser});
@@ -7186,6 +7284,7 @@ async function screenCall(t,{width=390,mode="",motion,duration=1800}={}){
     handlers.snapshot().members[0].portrait="p01";
     await p.context().grantPermissions(["camera"],{origin});
   }
+  if(displayName)handlers.snapshot().members[0].name=displayName;
   user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
   handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",items:[]});
   await p.addInitScript(mode=>{
@@ -7381,6 +7480,29 @@ async function screenCall(t,{width=390,mode="",motion,duration=1800}={}){
   }
   return {...fixture,share,failed};
 }
+
+test("Private video · a long call status leaves the sharing notice readable",async t=>{
+  const displayName="山田あかり(ユーザーエクスペリエンス部門・国際プロダクト調査・品質保証およびサービス改善担当)";
+  const {p,share}=await screenCall(t,{width:320,displayName});
+  await share.tap();await p.waitForSelector("#screen-status:has-text('Mute only stops audio')");
+  await p.setViewportSize({width:320,height:240});
+  const placement=await p.evaluate(()=>{
+    const bar=document.querySelector("#call-bar"),status=document.querySelector("#call-status");
+    const note=document.querySelector("#screen-status"),text=el=>{
+      const range=new Range();range.selectNodeContents(el);return range.getBoundingClientRect();
+    };
+    for(const el of [status,note])el.style.fontSize=3*parseFloat(getComputedStyle(el).fontSize)+"px";
+    const box=bar.getBoundingClientRect(),first=text(status),second=text(note);
+    bar.scrollTop=bar.scrollHeight;
+    const end=text(note);bar.scrollTop=0;
+    return [first.top>=box.top,first.bottom<=second.top,end.bottom<=box.bottom+1];
+  });
+  assert.deepEqual(placement,[true,true,true]);
+  const end=await composerTarget(p,"#hangup");
+  await p.touchscreen.tap(end.x,end.y);
+  await p.waitForFunction(()=>[probe.audio(),...probe.tracks].every(t=>t.readyState==="ended"));
+  await p.evaluate(()=>probe.channel.onmessage({data:JSON.stringify({type:"session.closed",usage:{seconds:7}})}));
+});
 
 for(const width of [320,1180])test("Private call · keeps the same caller past half an hour at "+width,async t=>{
   const {p,posts}=await screenCall(t,{width,duration:3540});
@@ -9213,7 +9335,7 @@ test("Profile actions · the focused check stays readable beside a taller decisi
   };
   handlers.conversation=(...args)=>posts.length&&++reads===1?{status:503,error:"Unavailable"}:read(...args);
   const check=p.getByRole("button",{name:"Check latest channel messages"});
-  await readableChannelAction(p.getByRole("button",{name:"Agree to conclude"}));
+  await readableChannelAction(p.getByRole("button",{name:"Agree to end",exact:true}));
   await p.keyboard.press("Enter");await check.waitFor();
   await p.keyboard.press("Tab");await readableChannelAction(check);
   await p.keyboard.press("Tab");await p.keyboard.press("Shift+Tab");await readableChannelAction(check);
@@ -9263,7 +9385,7 @@ test("Profile actions · Check latest accepts a tap beside the reader scrollbar"
   await p.evaluate(()=>document.documentElement.dir="rtl");
   await p.locator("#detail,#detail *").evaluateAll(nodes=>nodes.forEach(el=>el.style.fontFamily="monospace"));
   await p.setViewportSize({width:501,height:118});
-  const agree=p.getByRole("button",{name:"Agree to conclude"});
+  const agree=p.getByRole("button",{name:"Agree to end",exact:true});
   await readableChannelAction(agree);
   await p.keyboard.press("Enter");
   const check=p.getByRole("button",{name:"Check latest channel messages"});
@@ -9343,7 +9465,7 @@ test("Profile actions · a long decision fits above the keyboard without losing 
   await enter();await p.fill("#draft","Follow up tomorrow");
   if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
   await enlargedChannelProfile(p,320,180,"monospace");
-  const vote=p.getByRole("button",{name:"Agree to conclude"});
+  const vote=p.getByRole("button",{name:"Agree to end",exact:true});
   await vote.focus();await p.clock.runFor(100);
   assert.ok(await vote.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
   await p.keyboard.press("Escape");await p.focus("#draft");await p.clock.runFor(100);
@@ -18312,6 +18434,38 @@ for(const width of [320,1180])for(const mode of ["declined write","lost add conf
  assert.equal(reads.filter(op=>op==="worklog").length,count+(mode==="readback failure"?2:1));
  console.log("TASK_LINK_RECOVERY",JSON.stringify({width,mode,readbacks,posts:posts.length-n}));
 });
+for(const [height,dir] of [[118,"ltr"],[180,"rtl"]])
+test("Work task search · touch filters and Cancel stay reachable in "+dir,async t=>{
+  const {p,kept,posts,handlers}=await taskChat(t,320),work=handlers.worklog,members=[];
+  handlers.worklog=(...args)=>{const data=work(...args);members.push(data.member);return data;};
+  await chooseMessageAction(p,83,"Link to task…");
+  const panel=p.locator("#side-work"),bar=panel.locator(".task-filter"),chosen=bar.locator('[aria-pressed="true"]');
+  await bar.waitFor();await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  await p.setViewportSize({width:320,height});await taskSearchLayout(panel);
+  const visit=async(label,reverse=false)=>{
+    await nextAction(p,reverse);
+    const focused=bar.locator("button:focus-visible");assert.equal(await focused.innerText(),label);
+    assert.ok(await focused.evaluate(async el=>{
+      const {rect,clip}=(await import("/ui.js")).elementPlacement(el),style=getComputedStyle(el);
+      const pad=parseFloat(style.outlineOffset)+parseFloat(style.outlineWidth);
+      return rect.top-pad>=clip.top-.5&&rect.bottom+pad<=clip.bottom+.5;
+    }));
+    return composerTarget(p,"#side-work .task-filter button:focus-visible");
+  };
+  await panel.locator(".task-refresh").focus();
+  await visit("This member");await visit("Everyone");await visit("Cancel");
+  const all=await visit("Everyone",true);await p.touchscreen.tap(all.x,all.y+20);
+  await chosen.filter({hasText:"Everyone"}).waitFor();
+  await panel.locator(".task-refresh").focus();
+  const member=await visit("This member");await p.touchscreen.tap(member.x-20,member.y);
+  await chosen.filter({hasText:"This member"}).waitFor();
+  await panel.locator(".task-refresh").focus();await visit("This member");await visit("Everyone");
+  const cancel=await visit("Cancel");await p.touchscreen.tap(cancel.x,cancel.y-20);
+  await bar.getByText("Cancel").waitFor({state:"detached"});await panel.locator(".task-card").waitFor();
+  assert.equal(await panel.locator(".task-choose").count(),0);
+  assert.deepEqual(members,["eng","","eng","eng"]);assert.deepEqual(posts,[]);await kept();
+});
+
 test("Pass27 task linkage coarse touch controls remain whole and exact",async t=>{
  const {p,kept,posts}=await taskChat(t,320);await p.setViewportSize({width:320,height:340});
  await p.click(".linked-task");const scope=p.locator("#side-work"),unlink=scope.locator(".task-unlink");await unlink.waitFor();
@@ -20324,8 +20478,8 @@ test("Actor call · final lifecycle settles independently of normal DM",async t=
   assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.type)),["session.close"]);
 });
 
-async function channelFixture(t,width,live=false){
-  const setup=live?await streamPortal(t,{width}):await portal(t,{width});
+async function channelFixture(t,width,live=false,options={}){
+  const setup=live?await streamPortal(t,{width,...options}):await portal(t,{width,...options});
   const {user,handlers,p,open}=setup;
   const group={id:4,title:"Launch",revision:2,members:["eng","dev-1"]};
   const post=(id,member_id,body)=>({id,member_id,body,created_at:now-360+id});
@@ -23354,6 +23508,51 @@ async function assertRelocatedKnowledgeReader(box,chosen,relocated,field="result
   }
   return offset!==marker.offset;
 }
+
+for(const retry of [false,true])
+test("Knowledge dock paging transfer · first modal frame during "+(retry?"Retry":"More"),async t=>{
+  const {p,handlers,item,posts}=await libraryDesk(t,1180,false,{nativeClock:true});
+  const held=Promise.withResolvers(),started=Promise.withResolvers(),pages=[];
+  const previous=Array.from({length:20},(_,i)=>({...item,key:"tool:"+(i+1),kind:"tool",title:"Saved source "+(i+1),summary:"Review notes"}));
+  t.after(()=>held.resolve());
+  handlers.knowledge=async(_member,before)=>{
+    pages.push(before||"first");
+    if(!before)return {items:previous,before:"next",total:21,disputed:0};
+    if(retry&&pages.length===2)return {status:503,error:"Try again later"};
+    started.resolve();await held.promise;return {items:[item],before:"",total:21,disputed:0};
+  };
+  await p.setViewportSize({width:1180,height:456});
+  await p.fill("#draft","Leave this draft");await p.click("#top-knowledge");
+  const more=p.locator("#knowledge-more");await more.waitFor();await more.press("Enter");
+  if(retry)await p.locator("#knowledge-status button").press("Enter");
+  await within(started.promise,"The next page of Knowledge did not start");
+  const results=p.locator("#knowledge-results");
+  const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await paint();
+  const bounds=await results.boundingBox();await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+  const bottom=await results.evaluate(el=>{
+    el.addEventListener("scrollend",()=>window.readerSettled=true,{once:true});return el.scrollTop;
+  });
+  await p.mouse.wheel(0,-248);
+  await p.waitForFunction(y=>window.readerSettled&&document.querySelector("#knowledge-results").scrollTop<y,bottom);
+  const marker=()=>results.evaluate(el=>{
+    const top=el.getBoundingClientRect().top+el.clientTop;
+    const row=[...el.querySelectorAll(".kb-entry")].find(r=>r.getBoundingClientRect().bottom>top);
+    return {key:row.querySelector("[data-item]").dataset.item,offset:row.getBoundingClientRect().top-top};
+  });
+  const chosen=await marker();
+  await p.exposeFunction("finishKnowledgePage",()=>held.resolve());
+  await p.evaluate(()=>requestAnimationFrame(function release(){
+    if(document.querySelector("#knowledge:modal"))window.finishKnowledgePage();
+    else requestAnimationFrame(release);
+  }));
+  await p.setViewportSize({width:320,height:340});
+  await p.waitForSelector('[data-item="method:2"]:focus');await paint();
+  const after=await marker();
+  assert.equal(after.key,chosen.key);assert.ok(Math.abs(after.offset-chosen.offset)<=1);
+  assert.deepEqual(pages,retry?["first","next","next"]:["first","next"]);
+  assert.equal(await p.inputValue("#draft"),"Leave this draft");assert.deepEqual(posts,[]);
+});
 
 for(const input of ["Enter","click"])test("Knowledge dock paging transfer · native settled wheel after "+input,async t=>{
   // WebKit can reveal the pending status after the first native paint.
@@ -30014,14 +30213,18 @@ for(const width of [320,1180])for(const mode of ["passive","return","same","move
     await p.locator("#team-task-close").press("Enter");await p.waitForSelector("#team-task",{state:"hidden"});
   }else assert.equal(reads.filter(op=>op==="worklog").length,workReads);
   const target=mode==="same"?task:mode==="moved"?p.locator("#find"):person;
-  const result=await target.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:document.activeElement===el,visible:el.matches(":focus-visible"),top:r.top,bottom:r.bottom,
-    hits:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  const result=await target.evaluate(el=>{
+    const r=el.getBoundingClientRect(),style=getComputedStyle(el);
+    return {focus:document.activeElement===el,visible:el.matches(":focus-visible"),top:r.top,bottom:r.bottom,
+      ring:Math.max(0,parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset)),
+      hits:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  });
   assert.ok(result.focus,JSON.stringify(result));
   assert.ok(result.visible,JSON.stringify(result));
   if(chosen){
     const after=await reading();
     assert.ok(result.bottom<=0&&Math.abs(after.y-chosen.y)<2&&Math.abs(after.bottom-chosen.bottom)<2);
-  }else assert.ok(result.top>=0&&result.bottom<=340&&result.hits,JSON.stringify(result));
+  }else assert.ok(result.top>=result.ring&&result.bottom+result.ring<=340&&result.hits,JSON.stringify(result));
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(posts,[]);
 });
@@ -31550,6 +31753,12 @@ test("Thread mention · retain the highlighted recipient through "+(keyboard?"ke
   },short);
   else await p.setViewportSize({width:320,height:short?180:600});
   await p.waitForSelector((short?".chat-head":".side-head")+" #side-close");
+  // Keep the reply border and the panel covering the transcript aligned.
+  const edges=await p.locator("#discussion-mentions").evaluate(el=>{
+    const menu=el.getBoundingClientRect(),reply=el.parentElement.getBoundingClientRect();
+    return [menu.left-reply.left,menu.right-reply.right];
+  });
+  assert.ok(edges.every(d=>Math.abs(d)<.5),JSON.stringify(edges));
   assert.equal(await input.getAttribute("aria-activedescendant"),id);
   assert.ok(await input.evaluate(e=>e===document.activeElement&&e.value==="@Cristina"&&e.selectionStart===9&&e.selectionEnd===9));
  }
@@ -31628,6 +31837,33 @@ test("Wrapped mention · the visible "+kind+" distinguishes people who share a p
  await p.keyboard.type("Review.");await p.locator("#post").press("Enter");
  await p.waitForFunction(()=>!document.getElementById("draft").value);
  assert.deepEqual(posts.map(({body})=>[body.mentions,body.body]),[[[people[1].id],"@"+people[1].name+" Review."]]);
+});
+
+test("Wrapped mention · reordered names stay distinct when zooming an open picker",async t=>{
+ const {visibleMention}=require("./support/draft_reader.cjs");
+ const {p,state,enter,posts}=await channelFixture(t,320,false,{nativeClock:true});
+ const order=["Luz Sol Paz","Paz Sol Luz","Sol Luz Paz","Paz Luz Sol"];
+ const people=order.map((s,i)=>({id:"human-"+String(i+1).repeat(32),name:"Maya Célestine de los Ángeles "+s}));
+ state.group.people=people;
+ await p.setViewportSize({width:320,height:180});await enter();
+ const draft=p.locator("#draft"),menu=p.locator("#mentions");
+ await draft.fill("@May");
+ await menu.getByRole("option").first().evaluate(async el=>{
+   const size=parseFloat(getComputedStyle(el).fontSize)*2;
+   document.styleSheets[0].insertRule("#mentions button{font:"+size+"px monospace!important;letter-spacing:.03em}");
+   await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ });
+ for(const [i,person] of people.entries()){
+   if(i)await draft.press("ArrowDown");
+   const choice=menu.getByRole("option",{name:"@"+person.name,exact:true});
+   const visible=await visibleMention(choice);
+   assert.equal(await draft.getAttribute("aria-activedescendant"),await choice.getAttribute("id"));
+   assert.ok(visible.includes("May")&&visible.replace(/[^a-z]/gi,"").includes(order[i].replaceAll(" ","")),visible);
+ }
+ await draft.press("Enter");assert.equal(await draft.inputValue(),"@"+people.at(-1).name+" ");assert.deepEqual(posts,[]);
+ await p.keyboard.type("Review.");await p.locator("#post").press("Enter");
+ await p.waitForFunction(()=>!document.getElementById("draft").value);
+ assert.deepEqual(posts.map(({body})=>body.mentions),[[people.at(-1).id]]);
 });
 
 test("Wrapped mention · a middle word and the distinct part of an ID survive together",async t=>{
@@ -32145,7 +32381,12 @@ test("Team filters · preserve department, focus and working scope across a resi
  const snapshot=handlers.snapshot,departments=[];
  handlers.snapshot=()=>({...snapshot(),departments});
  await ready();await p.locator("#team-working").press("Enter");
- await menu.focus();await menu.press("ArrowDown");await menu.press("ArrowDown");
+ // Native selects differ on whether arrow navigation commits a choice.
+ await menu.focus();await menu.press("E");
+ assert.ok(await menu.evaluate(el=>{
+   const r=el.getBoundingClientRect();
+   return r.height>=44&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+ }));
  assert.equal(await menu.inputValue(),"engineering");
  assert.equal(await count.innerText(),"Engineering · Working · 2 of 10");
  await captureTeam(p,"team-filtered-320");
@@ -32164,6 +32405,7 @@ test("Team filters · preserve department, focus and working scope across a resi
  await p.clock.fastForward(5200);await menu.waitFor();
  assert.ok(await menu.evaluate(el=>el===document.activeElement&&el.value==="engineering"));
  await menu.selectOption(name);
+ assert.ok(await fits());
  await p.setViewportSize({width:320,height:640});await search.fill("Mina");
  assert.match(await count.innerText(),/Vacant.*Working · 0 of 10/);
  assert.equal(await p.innerText("#people"),"No members in this department yet.");
@@ -34457,6 +34699,51 @@ test("Work task search · holding "+key+" through a "+(historical?"withdrawn":"r
   await kept();
 });
 
+for(const [action,dir,reading,refocus] of [
+  ["retry","ltr"],["refresh","rtl"],["refresh","ltr",false,true],["retry","rtl",true],
+])
+test("Work task search · restored "+action+" after resize preserves "+(reading?"manual reading":"keyboard focus")+" "+dir,async t=>{
+  const {p,handlers,card,posts,kept}=await taskChat(t,320),work=handlers.worklog,queries=[];
+  const selected={...card,key:"peer:35"},started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  handlers.worklog=async(...args)=>{
+    const data=work(...args),search=args[3].get("search");
+    if(!search)return data;
+    queries.push(search);
+    if(queries.length===2){
+      started.resolve();await release.promise;
+      if(action==="retry")return {status:503,error:"No task status right now. Try again in a moment."};
+      return {...data,search,items:[{...selected,historical:true}],before:""};
+    }
+    return {...data,search,items:[selected],before:""};
+  };
+  await chooseMessageAction(p,83,"Link to task…");await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const panel=p.locator("#side-work"),field=panel.getByRole("searchbox"),row=panel.locator('[data-key="peer:35"]');
+  await p.setViewportSize({width:320,height:action==="refresh"?180:340});
+  await field.fill(selected.key);await field.press("Enter");await row.waitFor();
+  const old=await row.elementHandle();
+  await panel.locator(".task-refresh").press("Enter");await started.promise;
+  await panel.getByRole("button",{name:"Cancel",exact:true}).focus();await nextAction(p);
+  assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement));
+  release.resolve();await p.waitForFunction(el=>!el.isConnected,old);await taskSearchLayout(panel);
+  const target="#side-work [data-work-control="+action+"]:focus-visible";
+  await composerTarget(p,target);
+  if(refocus){await nextAction(p);await nextAction(p,true);await composerTarget(p,target);}
+  if(reading){
+    await p.setViewportSize({width:320,height:180});await taskSearchLayout(panel);
+    assert.ok(await panel.evaluate(el=>el.scrollTop>0));
+    await p.keyboard.press("Home");await p.waitForFunction(()=>document.querySelector("#side-work").scrollTop===0);
+  }
+  await p.setViewportSize({width:320,height:reading?124:118});await taskSearchLayout(panel);
+  if(reading){
+    assert.equal(await panel.evaluate(el=>el.scrollTop),0);assert.equal(await p.locator(target).count(),1);
+    await nextAction(p);await nextAction(p,true);
+  }
+  const {x,y}=await composerTarget(p,target);assert.deepEqual(queries,[selected.key,selected.key]);
+  await p.touchscreen.tap(x,y);await panel.locator(".task-card:enabled").waitFor();
+  assert.deepEqual(queries,[selected.key,selected.key,selected.key]);assert.deepEqual(posts,[]);await kept();
+});
+
 // Fixture animation frames can both run before the panel has resized.
 function taskSearchLayout(panel){
   return panel.evaluate(el=>new Promise(done=>{
@@ -36203,7 +36490,7 @@ for(const width of [320,1180])for(const mode of ["sound enabled","manual failure
  await p.waitForFunction(()=>audioTrace.plays.length===1);await p.evaluate(()=>audioTrace.plays[0].reject(Error("Autoplay blocked")));
  await hear.waitFor();
  if(mode==="manual failure"||mode==="stale recovery")await p.emulateMedia({forcedColors:"active",reducedMotion:"reduce"});
- await p.focus("#hangup");await p.keyboard.press("Shift+Tab");await p.keyboard.press("Shift+Tab");
+ await p.focus("#hangup");await nextAction(p,true);await nextAction(p,true);
  const usable=target=>target.evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&el.matches(":focus-visible")&&!el.hidden&&!el.disabled&&r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
  assert.ok(await usable(hear));
  const prior=posts.length;
@@ -36227,7 +36514,7 @@ for(const width of [320,1180])for(const mode of ["sound enabled","manual failure
      await p.evaluate(()=>audioTrace.plays[1].resolve());await p.evaluate(()=>new Promise(requestAnimationFrame));
      assert.ok(await hear.isVisible());assert.ok(await usable(mute));
      assert.equal(await p.evaluate(()=>audioTrace.track.enabled),true);
-     await p.keyboard.press("Shift+Tab");assert.ok(await usable(hear));await p.keyboard.press("Enter");
+     await nextAction(p,true);assert.ok(await usable(hear));await p.keyboard.press("Enter");
      await p.waitForFunction(()=>audioTrace.plays.length===4);await p.evaluate(()=>audioTrace.plays[3].resolve());
    }else await p.evaluate(()=>audioTrace.plays[1].reject(Error("Stale autoplay")));
  }else if(mode==="closed call"){
@@ -37023,8 +37310,8 @@ test("Chats landing · a second decision stays reachable on resize and cannot in
 
 // This owner desk ties authorized task ids, decision revisions and a real
 // roster together. The signed HTTP round-trip is in test_team_board_live.py.
-async function boardDesk(t,width){
-  const f=await chatDesk(t,width),{p,user,handlers}=f;
+async function boardDesk(t,width,options){
+  const f=await chatDesk(t,width,options),{p,user,handlers}=f;
   Object.assign(user,{team_board:true,apps:true});
   handlers.apps=body=>{
     assert.equal(body.action,"catalog");
@@ -37130,7 +37417,9 @@ test("Team Work · decision, blocker, ownership and task in the first view at "+
   assert.equal(await issue.locator(".team-owner b").innerText(),"Mina");
   assert.match(await board.locator('[data-lane="review"] .team-progress').innerText(),/Waiting for Nia/);
   assert.match(await board.locator('[data-lane="ready"]').innerText(),/Accepted. No update yet/);
-  assert.match(await board.locator('[data-lane="working"]').innerText(),/Sam & Alex Reed/);
+  // WebKit drops the space between separately wrapped names in innerText.
+  const shared=board.locator('[data-lane="working"]').getByRole("button",{name:/Sam & Alex Reed/});
+  assert.deepEqual(await shared.locator(".team-owner bdi:visible").allInnerTexts(),["Sam","& Alex Reed"]);
   const geometry=await p.evaluate(()=>{
     const rect=s=>document.querySelector(s).getBoundingClientRect();
     const overlaps=(a,b)=>a.top<b.bottom&&a.bottom>b.top&&a.left<b.right&&a.right>b.left;
@@ -37350,15 +37639,86 @@ for(const width of [320,1180])test("Team Work · full history and Back to Team k
   await p.setViewportSize({width,height:width===320?540:620});
   await ready();
   const visible=async selector=>p.locator(selector).evaluate(el=>{
-    const r=el.getBoundingClientRect();
-    return el===document.activeElement&&r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    const r=el.getBoundingClientRect(),style=getComputedStyle(el);
+    const edge=Math.min(r.top,r.left,innerHeight-r.bottom,innerWidth-r.right);
+    const outline=parseFloat(style.outlineWidth);
+    return el===document.activeElement&&el.matches(":focus-visible")&&outline>0&&
+      edge>=Math.max(0,outline+parseFloat(style.outlineOffset))&&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
   });
   const all=p.locator("#workspace-work");await all.focus();
   await all.press("Enter");await p.waitForSelector("#activity #task-directory[open] .task-card");
   assert.ok(await visible("#work-back"),"Work return control");
   await p.locator("#work-back").press("Enter");await p.waitForSelector("#team-board .team-card");
   assert.ok(await visible("#workspace-work"),"Team origin");
+  await nextAction(p);
+  assert.ok(await visible("#team-sharing"),"Next Team action");
+  await nextAction(p,true);
+  assert.ok(await visible("#workspace-work"),"Back to Team origin");
   assert.ok(!reads.includes("messages"));
+});
+
+// Back renders the cached Team first. The authorized snapshot and the
+// board can each move the footer before the return trip is complete.
+for(const [width,mode] of [[320,"stay"],[1180,"wheel return"],[1180,"refocus"]])
+test("Team Work · delayed Back keeps the reader's place after "+mode,async t=>{
+  const {p,ready,handlers,shared_work,data,posts}=await boardDesk(t,width);
+  await p.setViewportSize({width,height:width===320?540:620});await ready();
+  const origin=p.locator("#workspace-work");
+  await origin.press("Enter");await p.waitForSelector("#activity #task-directory[open] .task-card");
+  const release=Promise.withResolvers(),read=handlers["team-board"];
+  t.after(()=>release.resolve());
+  shared_work.enabled=false;
+  handlers["team-board"]=async(...args)=>{await release.promise;return read(...args);};
+  await p.locator("#work-back").press("Enter");
+  await p.waitForSelector("#work-paused:visible");await p.waitForSelector('#team-board[aria-busy="true"]');
+  const position=()=>origin.evaluate(el=>{
+    const r=el.getBoundingClientRect(),s=getComputedStyle(el);
+    return {focused:el===document.activeElement,y:scrollY,
+      visible:Math.min(r.top,innerHeight-r.bottom)>=parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset)&&
+        el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};
+  });
+  const before=await position();
+  assert.ok(before.focused&&before.visible,JSON.stringify(before));
+  if(mode!=="stay"){
+    await p.mouse.move(650,310);await boardWheel(p,-before.y);await boardWheel(p,before.y);
+    if(mode==="refocus"){await nextAction(p);await nextAction(p,true);}
+    assert.ok((await position()).focused);
+  }
+  const done=data.lanes.find(l=>l.id==="done");
+  done.items.unshift({...done.items[0],key:"peer:567",title:"Check release notes"});done.count++;
+  release.resolve();await p.waitForSelector('[data-task-key="peer:567"]');
+  const after=await position();
+  assert.ok(after.focused);
+  if(mode==="wheel return")assert.ok(Math.abs(after.y-before.y)<=1,JSON.stringify({before,after}));
+  else assert.ok(after.visible,JSON.stringify(after));
+  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
+for(const op of ["snapshot","team-board"])
+test("Team Work · Back keeps its focus through "+op+" failure and recovery",async t=>{
+  const {p,ready,handlers,shared_work,posts}=await boardDesk(t,1180);
+  await p.setViewportSize({width:1180,height:620});await ready();
+  const origin=p.locator("#workspace-work"),read=handlers[op];
+  const visible=()=>origin.evaluate(el=>{
+    const r=el.getBoundingClientRect(),s=getComputedStyle(el);
+    return el===document.activeElement&&Math.min(r.top,innerHeight-r.bottom)>=parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset)&&
+      el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  });
+  await origin.press("Enter");await p.waitForSelector("#activity #task-directory[open] .task-card");
+  const warning=op==="snapshot"?"#alert[data-offline]":"#team-board .board-retry";
+  handlers[op]=()=>({status:503,error:"Synthetic outage"});
+  await p.locator("#work-back").press("Enter");await p.waitForSelector(warning);
+  assert.ok(await visible(),"Failed read");
+  handlers[op]=read;
+  await p.clock.fastForward(5200);await p.waitForSelector(warning,{state:"hidden"});
+  await p.waitForSelector("#team-board:not([aria-busy])");
+  assert.ok(await visible(),"Recovery");
+  shared_work.goal="Check the current accessibility report for every department, verify the screenshots and confirm the release details with the team.";
+  await p.clock.fastForward(5200);await p.getByText(shared_work.goal,{exact:true}).waitFor();
+  await p.waitForSelector("#team-board:not([aria-busy])");
+  assert.ok(await visible(),"Updated shared goal");
+  assert.ok(posts.every(post=>post.op==="apps"));
 });
 
 test("Team Work · a long department leaves the blocker and owner first in landscape",async t=>{
@@ -38121,8 +38481,8 @@ for(const [width,height,scale,maximized,compact] of [
 });
 
 // Native Tab focus can stay behind while a wheel or trackpad reader moves on.
-async function teamReaderDesk(t,width,height,paged=false){
-  const f=await boardDesk(t,width),{p,board,data,cards,ready,handlers,reads,posts}=f;
+async function teamReaderDesk(t,width,height,paged=false,options){
+  const f=await boardDesk(t,width,options),{p,board,data,cards,ready,handlers,reads,posts}=f;
   await p.setViewportSize({width,height});await pauseBeforeOpen(p,2);
   const lane=id=>data.lanes.find(g=>g.id===id);
   for(const id of ["ready","review","done"]){
@@ -38168,9 +38528,7 @@ async function teamReaderDesk(t,width,height,paged=false){
     return {at:scrollY,focus:a.dataset.taskKey||a.dataset.boardAction||a.id,top:b.top,bottom:b.bottom,visible};
   });
   const wheel=async delta=>{
-    const at=await p.evaluate(()=>scrollY);
-    await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,delta);
-    await p.waitForFunction(y=>scrollY!==y,at,{polling:20});
+    await p.mouse.move(width/2,height/2);await boardWheel(p,delta);
     return screen();
   };
   const move=()=>{
@@ -38198,7 +38556,7 @@ function sameBoardReader(before,after){
 }
 for(const [width,height] of [[320,360],[568,300],[1180,340]]){
   test("Team reader · wheel away from a focused card at "+width+"x"+height,async t=>{
-    const {p,hold,refresh,wheel,screen,move,lane,cards,time}=await teamReaderDesk(t,width,height);
+    const {p,hold,refresh,wheel,screen,move,lane,cards,time}=await teamReaderDesk(t,width,height,false,{wheel:true});
     const release=await hold(()=>p.clock.fastForward(5200));
     const away=await wheel(width<820?700:400);
     assert.ok(away.bottom<0&&away.visible.length);
@@ -38227,7 +38585,7 @@ for(const [width,height] of [[320,360],[568,300],[1180,340]]){
     assert.equal((await screen()).focus,"peer:32");
   });
   test("Team reader · delayed page respects wheel intent at "+width+"x"+height,async t=>{
-    const {p,board,screen,hold,wheel,pages}=await teamReaderDesk(t,width,height,true);
+    const {p,board,screen,hold,wheel,pages}=await teamReaderDesk(t,width,height,true,{wheel:true});
     const next=board.locator('[data-board-action="ready-next"]');
     await next.press("Enter");await board.locator('[data-task-key="peer:123"]:focus').waitFor();
     await next.focus();await next.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
@@ -38280,7 +38638,7 @@ test("Team reader · midnight retires the page cursor but keeps open work until 
 
 for(const [width,height,other] of [[320,360,1180],[568,300,1180],[1180,340,320]])
 test("Team reader · resize keeps a visible target in view without reclaiming focus after a wheel at "+width,async t=>{
-  const {p,wheel,screen}=await teamReaderDesk(t,width,height);
+  const {p,wheel,screen}=await teamReaderDesk(t,width,height,false,{wheel:true});
   const resize=async size=>{
     await p.setViewportSize({width:size,height});
     await p.waitForSelector('#board-lanes .team-lane:first-child[data-lane="'+(size<820?"attention":"ready")+'"]');
@@ -38299,7 +38657,7 @@ test("Team reader · resize keeps a visible target in view without reclaiming fo
 
 for(const [width,height,scale] of [[568,568,2],[620,240,3]])for(const moved of [false,true])
 test("Team reader · rotate a tall decision at "+scale+"× after "+(moved?"scrolling away":"Tab"),async t=>{
-  const {p,ready,board,posts,cards}=await boardDesk(t,390);
+  const {p,ready,board,posts,cards}=await boardDesk(t,390,{wheel:moved});
   await p.setViewportSize({width,height:240});await ready();
   const button=board.locator(".board-decision").first();
   // Use a stylesheet so the enlarged type survives a full redraw.
@@ -38324,7 +38682,7 @@ test("Team reader · rotate a tall decision at "+scale+"× after "+(moved?"scrol
   const start=await measure();
   assert.ok(start.focused&&start.height>240&&start.shown>0,JSON.stringify(start));
   if(moved){
-    await p.mouse.move(180,120);await p.mouse.wheel(0,Math.ceil(start.bottom)+240);
+    await p.mouse.move(180,120);await boardWheel(p,Math.ceil(start.bottom)+240);
     await p.waitForFunction(()=>document.activeElement.getBoundingClientRect().bottom<0);
   }
   const check=async()=>{
@@ -38911,8 +39269,8 @@ test("Team Work · one snapshot per page turn supersedes an older poll",async t=
   assert.ok(posts.every(post=>post.op==="apps"));
 });
 
-async function turningBoard(t,width,{signedOut=false}={}){
-  const f=await boardDesk(t,width),{p,board,data,handlers,ready,cards}=f;
+async function turningBoard(t,width,{signedOut=false,wheel=false}={}){
+  const f=await boardDesk(t,width,{wheel}),{p,board,data,handlers,ready,cards}=f;
   await pauseBeforeOpen(p,2);
   const zone=board.locator('[data-lane="ready"]');
   const next=zone.locator('[data-board-action="ready-next"]'),previous=zone.locator('[data-board-action="ready-previous"]');
@@ -38947,6 +39305,35 @@ async function turningBoard(t,width,{signedOut=false}={}){
   });
   return {...f,zone,next,previous,retry,press,requests,failures,entries,visible,settle};
 }
+
+test("Team Work · a page activated before its focus scroll reaches Retry and the new task",async t=>{
+  const {p,next,retry,board,requests,failures,settle}=await turningBoard(t,320);
+  await p.setViewportSize({width:320,height:360});
+  // Focus can precede the platform's scroll to the button. Keep those
+  // events separate so a fast response exercises that order on every engine.
+  const activate=async button=>{
+    assert.ok(await button.evaluate(el=>{
+      scrollTo({top:0,behavior:"instant"});
+      if(el.getBoundingClientRect().top<innerHeight)scrollTo({top:document.scrollingElement.scrollHeight,behavior:"instant"});
+      el.focus({preventScroll:true});
+      const r=el.getBoundingClientRect();
+      return document.activeElement===el&&(r.bottom<=0||r.top>=innerHeight);
+    }));
+    await p.keyboard.press("Enter");await settle();
+  };
+  const reached=button=>button.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return document.activeElement===el&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  });
+  failures.push(503);
+  await activate(next);
+  assert.ok(await reached(retry));
+  await activate(retry);
+  assert.ok(await reached(board.locator('[data-task-key="peer:4"]')));
+  await activate(next);
+  assert.ok(await reached(board.locator('[data-task-key="peer:16"]')));
+  assert.deepEqual(requests,["peer:3","peer:3","peer:15"]);
+});
 
 for(const width of [320,1180])test("Team Work · Retry keeps the exact earlier or later page at "+width,async t=>{
   const {board,next,previous,retry,press,requests,failures,entries,visible,zone}=await turningBoard(t,width);
@@ -39283,8 +39670,18 @@ test("Team Work · a failed page brings Retry into reach for "+input,async t=>{
   await captureTeam(p,"turn-recovered-"+input);
 });
 
+// A wheel can move the pager past the viewport while the page is still
+// scrolling. Sample the reading position after the full gesture.
+async function boardWheel(p,delta){
+  const {start,end}=await p.evaluate(()=>({start:scrollY,end:document.scrollingElement.scrollHeight-innerHeight}));
+  const target=Math.max(0,Math.min(start+delta,end));
+  assert.notEqual(target,start,"The wheel must move the reader");
+  await p.mouse.wheel(0,delta);
+  await p.waitForFunction(y=>Math.abs(scrollY-y)<1,target,{polling:20});
+}
+
 for(const mode of ["wheel","wheel return","refocus"])test("Team Work · delayed page failure respects "+mode,async t=>{
-  const {p,board,failures,next,retry,handlers,settle}=await turningBoard(t,320);
+  const {p,board,failures,next,retry,handlers,settle}=await turningBoard(t,320,{wheel:mode.startsWith("wheel")});
   await p.setViewportSize({width:320,height:360});
   const release=Promise.withResolvers(),original=handlers["team-board"];
   handlers["team-board"]=async(...args)=>{await release.promise;return original(...args);};
@@ -39292,10 +39689,10 @@ for(const mode of ["wheel","wheel return","refocus"])test("Team Work · delayed 
   await next.focus();await next.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
   await p.keyboard.press("Enter");await p.waitForSelector('#team-board[aria-busy="true"]');
   if(mode.startsWith("wheel")){
-    await p.mouse.move(166,180);await p.mouse.wheel(0,-560);
+    await p.mouse.move(166,180);await boardWheel(p,-560);
     await p.waitForFunction(()=>document.activeElement.getBoundingClientRect().top>innerHeight,null,{polling:20});
     if(mode==="wheel return"){
-      await p.mouse.wheel(0,560);
+      await boardWheel(p,560);
       await p.waitForFunction(()=>document.activeElement.getBoundingClientRect().bottom<innerHeight,null,{polling:20});
     }
   }else await p.keyboard.press("Shift+Tab");
@@ -39705,7 +40102,7 @@ test("Team visibility · an uncancellable read cannot replace fresh work or an o
 
 for(const [width,height] of [[320,360],[568,300],[1180,340]])for(const where of ["visible","clipped","refocused"])
 test("Team return · wheel away and back with "+where+" task at "+width,async t=>{
-  const {p,board,screen,wheel,hold,move,task}=await teamReaderDesk(t,width,height);
+  const {p,board,screen,wheel,hold,move,task}=await teamReaderDesk(t,width,height,false,{wheel:true});
   const start=await screen(),release=await hold(()=>p.clock.fastForward(5200));
   const away=await wheel(width<820?700:400);
   assert.ok(away.bottom<0);
@@ -39785,7 +40182,7 @@ test("Profile task shortcut · keyboard, history and draft at "+width+"×"+heigh
 });
 
 test("Team return · a refreshed task button retains reader intent through a resize",async t=>{
-  const {p,cards,task,refresh,wheel,screen}=await teamReaderDesk(t,568,300);
+  const {p,cards,task,refresh,wheel,screen}=await teamReaderDesk(t,568,300,false,{wheel:true});
   const before=await screen(),away=await wheel(700);
   await wheel(before.at-away.at);
   const prior=await task.elementHandle();
@@ -39799,8 +40196,8 @@ test("Team return · a refreshed task button retains reader intent through a res
   assert.equal(current.at,parked.at);
 });
 
-async function linkedTaskThread(t,width,height,previews=false){
-  const {p,open,handlers,user,state,posts}=await channelFixture(t,width);
+async function linkedTaskThread(t,width,height,previews=false,options){
+  const {p,open,handlers,user,state,posts}=await channelFixture(t,width,false,options);
   user.conversations=true;
   if(previews)user.channel_previews=true;
   const card={key:"peer:31",title:"Verify the image",updated:now-44,state:"working",closed:false,
@@ -40634,9 +41031,12 @@ for(const profile of [false,true])test("Team tasks · growing a photo caption ke
   await draft.focus();await p.keyboard.insertText(caption);
   await p.setViewportSize({width:320,height:180});await p.clock.runFor(120);
   await p.keyboard.insertText("Thanks.");await p.clock.runFor(120);
-  await p.setViewportSize({width:320,height:profile?541:650});await p.clock.runFor(160);
-  // Native viewport changes can arrive after the page clock advances.
-  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await p.setViewportSize({width:320,height:profile?541:650});
+  // The page clock can run animation frames before WebKit delivers the resize.
+  await draft.evaluate(el=>new Promise(done=>{
+    const observer=new ResizeObserver(()=>{observer.disconnect();done();});observer.observe(el);
+  }));
+  await p.clock.runFor(160);
   const visible=async()=>{
     await chatTargets(p,["#close","#person","#draft","#post"]);await composerTarget(p,"#post");
     assert.equal(await p.locator("#detail").evaluate(el=>el.scrollTop),0);
@@ -40654,7 +41054,7 @@ for(const profile of [false,true])test("Team tasks · growing a photo caption ke
 
 for(const [width,height,reading,photo,rtl] of [[320,180,false],[568,180,false],[320,240,true],[320,240,false],[320,180,false,true],[320,180,false,true,true]])
 test("Team tasks · focused draft after linked history resize at "+width+"×"+height+(reading?" while reading":"")+(photo?" with a photo":"")+(rtl?" RTL":""),async t=>{
-  const {p,posts,close}=await linkedTaskThread(t,320,650,true);
+  const {p,posts,close}=await linkedTaskThread(t,320,650,true,{wheel:reading});
   await close.press("Enter");await p.waitForSelector("#side-discussion",{state:"hidden"});
   if(rtl)await p.evaluate(()=>document.documentElement.dir="rtl");
   if(photo){
@@ -41026,6 +41426,7 @@ test("Team Work · Tab to Retry during automatic recovery of page "+offset+" at 
   requests.length=0;failures.push(503);
   const cursor=entries[offset-1].key;
   await press(next);await retry.waitFor();
+  assert.ok(await retry.evaluate(el=>el===document.activeElement));
   await p.keyboard.press("Tab");
   assert.equal(await p.evaluate(()=>document.activeElement.dataset.decisionId),"13");
   const held=Promise.withResolvers(),arrived=Promise.withResolvers(),original=handlers["team-board"];
@@ -41047,7 +41448,7 @@ test("Team Work · Tab to Retry during automatic recovery of page "+offset+" at 
   }));
 });
 
-for(const mode of ["keyboard","wheel","wheel return"])
+for(const mode of ["keyboard","wheel","wheel return","long wheel"])
 test("Team Work · resize before Next receives the scroll event, "+mode,async t=>{
   const {p,next,press,requests,handlers,visible,settle}=await turningBoard(t,1180);
   await p.setViewportSize({width:1180,height:400});
@@ -41059,7 +41460,7 @@ test("Team Work · resize before Next receives the scroll event, "+mode,async t=
   // WebKit can focus an offscreen pager, center it, then deliver the old
   // scroll event too late for resize. Keep the geometry and input native.
   assert.ok(await next.evaluate(el=>{
-    window.addEventListener("scroll",event=>{
+    for(const type of ["scroll","scrollend"])window.addEventListener(type,event=>{
       if(innerWidth===1180)event.stopImmediatePropagation();
     },true);
     if(el.getBoundingClientRect().top<=innerHeight)return false;
@@ -41073,7 +41474,7 @@ test("Team Work · resize before Next receives the scroll event, "+mode,async t=
     let reading;
     if(mode!=="keyboard"){
       const y=await p.evaluate(()=>scrollY);
-      await p.mouse.move(160,180);await p.mouse.wheel(0,-360);
+      await p.mouse.move(160,180);await boardWheel(p,mode==="long wheel"?-1200:-360);
       await p.waitForFunction(()=>document.activeElement.getBoundingClientRect().top>innerHeight,null,{polling:20});
       if(mode==="wheel return"){
         await p.mouse.wheel(0,360);
@@ -41645,6 +42046,33 @@ test("Chat resize · Shared tabs remain beside Close in a short reader",async t=
   await p.tap("#side-close");assert.equal(await p.inputValue("#draft"),"Keep this draft ");assert.deepEqual(posts,[]);
 });
 
+test("Private profile · a changed task error keeps Retry visible and the held key inside Tasks",async t=>{
+  const {p,start,handlers,posts}=await chatDesk(t,320),work=handlers.worklog,reads=[];
+  const release=Promise.withResolvers();t.after(()=>release.resolve());
+  handlers.worklog=async(...args)=>{
+    reads.push(args[3].get("item"));
+    if(reads.length===1)return {status:503,error:"Task temporarily unavailable"};
+    if(reads.length===2)return "drop";
+    await release.promise;return work(...args);
+  };
+  await start();await p.click("#rail-dms [data-thread='dm:eng']");await p.waitForSelector("#messages article");
+  await p.fill("#draft","For Sam");await p.setViewportSize({width:390,height:340});
+  await p.locator("#profile-toggle").press("Enter");await p.locator("#profile-work").press("Enter");
+  const panel=p.locator("#side-work"),retry="#side-work [data-work-control=retry]:focus-visible";
+  const first=await p.locator(retry).elementHandle();
+  await p.clock.fastForward(18000);await p.waitForFunction(el=>!el.isConnected,first);
+  await composerTarget(p,retry);await p.setViewportSize({width:320,height:118});await taskSearchLayout(panel);
+  await composerTarget(p,retry);await p.keyboard.down("Space");await p.keyboard.press("Enter");
+  await p.waitForSelector("#side-work[aria-busy=true]");
+  await p.evaluate(()=>document.addEventListener("keydown",e=>{
+    window.heldTaskSpace=e.repeat&&e.defaultPrevented&&document.querySelector("#side-work").contains(e.target);
+  },{once:true}));
+  await p.keyboard.down("Space");assert.ok(await p.evaluate(()=>window.heldTaskSpace));
+  await p.keyboard.up("Space");release.resolve();await panel.locator(".task-title").waitFor();
+  assert.deepEqual(reads,["peer:31","peer:31","peer:31"]);assert.deepEqual(posts,[]);
+  assert.equal(await p.inputValue("#draft"),"For Sam");
+});
+
 test("Private profile · failed assignment keeps Retry visible through a shorter reader",async t=>{
   const {p,start,handlers,posts}=await chatDesk(t,320),work=handlers.worklog,reads=[];
   handlers.worklog=(...args)=>{
@@ -41689,12 +42117,27 @@ for(const reading of [false,true])test("Private profile · first assignment resp
   assert.equal(await p.inputValue("#draft"),"Ask Aster");assert.deepEqual(posts,[]);
 });
 
-for(const [width,height,scale] of [[320,180,1],[390,280,3]])
-test("Private profile · End keeps the final report visible after rotation at "+width,async t=>{
-  const {p,posts,handlers,enlarge}=await emojiProfile(t,width,height,true,false);
+test("Private profile · a short report name has a full touch target",async t=>{
+  const {p,start,aster,handlers,posts}=await chatDesk(t,320);
+  handlers.snapshot().members.find(m=>m.id==="eng").name="I";
+  await start();await p.locator(aster).press("Enter");await p.waitForSelector("#messages article");
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#reports [data-report=eng]");
+  const {x,y}=await composerTarget(p,"#reports [data-report=eng]");
+  await p.touchscreen.tap(x-19,y);await p.waitForSelector("#messages:has-text('Hello from eng')");
+  assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale,input] of [
+  [320,180,1],[390,280,3],[390,280,3,"ArrowDown"],[390,280,3,"PageDown"],[860,118,3,"wheel"]
+])
+test("Private profile · End keeps the final report visible after rotation at "+width+(input?" with "+input:""),async t=>{
+  const {p,posts,handlers,enlarge}=await emojiProfile(t,width,height,true,false,input==="wheel"?{width}:undefined);
   await enlarge(scale);await p.focus("#side-close");
   for(let i=0;i<12&&!await p.locator("#profile-work:focus").count();i++)await nextAction(p);
+  const reader=p.locator("#person-more");
   const edge=async()=>{
+    // The virtual frames can precede WebKit's native resize and scroll clamp.
+    await taskSearchLayout(reader);
     await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
     assert.ok(await p.locator("#reports button").last().evaluate(el=>{
       const pane=el.closest("#person-more"),r=el.getBoundingClientRect();
@@ -41705,6 +42148,16 @@ test("Private profile · End keeps the final report visible after rotation at "+
   };
   await p.keyboard.press("End");
   await p.waitForFunction(()=>{const e=document.querySelector("#person-more");return e.scrollTop>=e.scrollHeight-e.clientHeight-1;});
+  if(input){
+    await edge();
+    if(input==="wheel"){
+      const r=await reader.boundingBox();
+      await reader.evaluate(el=>el.addEventListener("wheel",e=>window.profileWheel=e.isTrusted,{once:true,passive:true}));
+      await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,80);
+      await p.waitForFunction(()=>window.profileWheel);
+    }else await p.keyboard.press(input);
+    await edge();
+  }
   const member=handlers.snapshot().members.find(m=>m.id==="coordinator");
   member.assignment={key:"peer:31",title:"Choose a source",at:now,active:true};
   await p.clock.fastForward(6500);await p.getByRole("button",{name:"View assigned task",exact:true}).waitFor();
@@ -41712,9 +42165,32 @@ test("Private profile · End keeps the final report visible after rotation at "+
   await p.setViewportSize({width:501,height:241});await edge();
   await p.setViewportSize({width,height});await edge();
   await p.keyboard.press("Home");await p.waitForFunction(()=>document.querySelector("#person-more").scrollTop===0);
-  await p.setViewportSize({width:501,height:241});
+  await p.setViewportSize({width:501,height:241});await taskSearchLayout(reader);
   await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
-  assert.equal(await p.locator("#person-more").evaluate(el=>el.scrollTop),0);assert.deepEqual(posts,[]);
+  assert.equal(await reader.evaluate(el=>el.scrollTop),0);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft ");assert.deepEqual(posts,[]);
+});
+
+test("Private profile · reading above End keeps the same report through assignment",async t=>{
+  const {p,posts,handlers,enlarge}=await emojiProfile(t,390,280,true,false);
+  await enlarge(3);await p.focus("#side-close");
+  for(let i=0;i<12&&!await p.locator("#profile-work:focus").count();i++)await nextAction(p);
+  const pane=p.locator("#person-more"),report=p.locator("#reports [data-report=eng]");
+  const offset=()=>report.evaluate(el=>el.getBoundingClientRect().top-el.closest("#person-more").getBoundingClientRect().top);
+  await p.keyboard.press("End");await taskSearchLayout(pane);
+  await pane.evaluate(el=>{
+    window.profileSettled=!("onscrollend" in el);
+    el.addEventListener("scrollend",()=>{window.profileSettled=el.scrollHeight-el.clientHeight-el.scrollTop>3;});
+  });
+  await scrollUp(p);
+  await p.waitForFunction(()=>{const e=document.querySelector("#person-more");return window.profileSettled&&e.scrollHeight-e.clientHeight-e.scrollTop>3;});
+  const before=await offset();
+  handlers.snapshot().members.find(m=>m.id==="coordinator").assignment={key:"peer:31",title:"Choose a source",at:now,active:true};
+  await p.clock.fastForward(6500);await p.getByRole("button",{name:"View assigned task",exact:true}).waitFor();
+  await taskSearchLayout(pane);const after=await offset();
+  assert.ok(Math.abs(before-after)<=1,JSON.stringify({before,after}));
+  assert.ok(await p.locator("#profile-work:focus").count());
+  assert.equal(await p.inputValue("#draft"),"Keep this draft ");assert.deepEqual(posts,[]);
 });
 
 for(const dir of ["rtl","ltr"])
@@ -42188,6 +42664,50 @@ for(const height of [180,361])test("Chats profile · returning from Emoji after 
   assert.ok(await p.isVisible("#side-close"));assert.deepEqual(posts,[]);
 });
 
+test("Chats profile · shrinking the viewport keeps Send and the failed photo’s Remove target visible with Emoji open",async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,500,260,false,false,{nativeClock:true});
+  await enlarge(3,"#detail,#detail *",'"Liberation Mono",monospace');
+  const draft=p.locator("#draft"),text="Board review 9";
+  await draft.fill(text);
+  await p.setInputFiles("#files",{name:"bad.png",mimeType:"image/png",buffer:Buffer.from("damaged")});
+  await p.waitForSelector("#remove-failed");
+  await draft.evaluate(el=>el.setSelectionRange(6,12,"backward"));
+  const launch=await composerTarget(p,"#emoji");
+  await p.touchscreen.tap(launch.x,launch.y);await p.waitForSelector("#emoji-tray");
+  await p.evaluate(async()=>{
+    const {elementPlacement}=await import("/ui.js");
+    // Finish the picker’s own layout before changing the viewport.
+    for(let i=0;i<4;i++)await new Promise(requestAnimationFrame);
+    // The browser can report the new size before it dispatches resize.
+    // Sample the first frame after that event and keep the same tap point.
+    const sample=window.pickerSample={frames:[]};
+    addEventListener("resize",()=>{
+      const controls=["#remove-failed","#post","#emoji","#draft","#emoji-tray button:first-child"];
+      const read=()=>{
+        const missed=controls.filter(selector=>{
+          const el=document.querySelector(selector),box=elementPlacement(el);
+          if(!box?.full)return true;
+          const r=box.rect,x=r.left+r.width/2,y=r.top+r.height/2;
+          if(selector==="#remove-failed")sample.point??=[x,Math.floor(r.bottom-4)];
+          return ![y-21.5,y,y+21.5].every(at=>el.contains(document.elementFromPoint(x,at)));
+        });
+        sample.frames.push(missed);
+        if(sample.frames.length<4)requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+    },{once:true});
+  });
+  await p.setViewportSize({width:500,height:240});
+  await p.waitForFunction(()=>window.pickerSample.frames.length===4);
+  const {frames,point}=await p.evaluate(()=>window.pickerSample);
+  assert.deepEqual(frames,[[],[],[],[]]);
+  assert.ok(await p.isVisible("#emoji:focus"));
+  assert.equal(await draft.inputValue(),text);
+  assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[6,12,"backward"]);
+  await p.touchscreen.tap(...point);await p.waitForSelector("#remove-failed",{state:"hidden"});
+  assert.equal(await draft.inputValue(),text);assert.deepEqual(posts,[]);
+});
+
 test("Chats profile · resizing an open emoji tray keeps the last choice and Send in view",async t=>{
   const {p,posts,handlers,enlarge}=await emojiProfile(t,320,240,true,false);await enlarge();
   const choices=p.locator("#emoji-tray button");
@@ -42221,7 +42741,7 @@ for(const [height,leave,scroll,smaller] of [
   [210,true,true,180],[208,true,true,200],[208,false,true,200],[210,false,true,180]
 ])
 test("Chats profile · resizing an open emoji tray respects "+(leave?"Profile":"Emoji")+" with "+(scroll?"wheel":"no movement")+" at "+height,async t=>{
-  const {p,posts,enlarge}=await emojiProfile(t,320,height,false,true);await enlarge();
+  const {p,posts,enlarge}=await emojiProfile(t,320,height,false,true,{nativeClock:true,wheel:scroll});await enlarge();
   const draft=p.locator("#draft"),chat=p.locator("#chat");
   await draft.evaluate(el=>el.setSelectionRange(2,6,"backward"));
   await p.locator("#emoji").press("Enter");
@@ -42819,6 +43339,112 @@ test("Chats profile · the edge of Close remains tappable above a photo "+dir,as
   assert.ok(await p.isVisible("#attachments img[src]"));assert.deepEqual(posts,[]);
 });
 
+test("Chats profile · a locally enlarged caption stays readable as the open picker moves above the warning",async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,540,false,false);
+  await p.evaluate(()=>document.documentElement.dir="rtl");
+  await enlarge(3,"#send *","monospace");
+  await p.fill("#draft","MM");
+  await p.setInputFiles("#files",{name:"broken.png",mimeType:"image/png",buffer:Buffer.from("bad")});
+  await p.waitForSelector("#remove-failed");await p.clock.runFor(120);
+  await p.tap("#emoji");await p.waitForSelector("#emoji-tray");
+  for(const height of [540,541,540]){
+    await p.setViewportSize({width:320,height});
+    await p.locator("#send").evaluate(el=>new Promise(done=>{
+      const observer=new ResizeObserver(()=>{observer.disconnect();done();});observer.observe(el);
+    }));
+    await p.clock.runFor(160);
+    for(const control of ["#draft","#emoji-tray button:first-child","#remove-failed","#post"])await composerTarget(p,control);
+    assert.ok(await p.locator("#draft").evaluate(el=>{
+      const s=getComputedStyle(el),ctx=document.createElement("canvas").getContext("2d");
+      ctx.font=s.fontSize+" "+s.fontFamily;
+      return el.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight)>=ctx.measureText(el.value).width;
+    }),"Two letters fit without sideways scrolling");
+  }
+  await p.keyboard.press("Escape");assert.equal(await p.inputValue("#draft"),"MM");assert.deepEqual(posts,[]);
+});
+
+test("Chats profile · an enlarged warning keeps the second Remove tap clear of the selected caption",async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,240,false,false);
+  await p.evaluate(()=>document.documentElement.dir="rtl");
+  // Lock the form to its original size before enlarging only the warning.
+  await enlarge(1,undefined,"monospace");await enlarge(3,"#file-warning");
+  const draft=p.locator("#draft");await draft.fill("Road 26");
+  await p.setInputFiles("#files",{name:"broken.png",mimeType:"image/png",buffer:Buffer.from("bad")});
+  await p.waitForSelector("#remove-failed");await p.clock.runFor(120);
+  await p.tap("#emoji");await p.waitForSelector("#emoji-tray");
+  await p.setViewportSize({width:320,height:180});await p.clock.runFor(180);
+  await p.keyboard.press("Escape");await p.clock.runFor(180);
+  await draft.evaluate(el=>el.setSelectionRange(5,7,"backward"));
+  const {x,y}=await composerTarget(p,"#remove-failed");
+  await composerTarget(p,"#draft");
+  await p.touchscreen.tap(x+18,y-18);await p.waitForSelector("#remove-failed",{state:"hidden"});
+  await p.touchscreen.tap(x+19,y-19);await p.clock.runFor(120);
+  await nextAction(p);await composerTarget(p,"#draft:focus");
+  await p.keyboard.type("5");assert.equal(await draft.inputValue(),"Road 5");assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,photo,reject] of [[320,180,true,false],[320,180,true,true],[501,252,false,true]])
+test("Chats profile · the first warning line clears the pane and picker at "+width+"×"+height+(reject?" with a rejection":""),async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,640,false,photo);
+  if(width===320)await p.evaluate(()=>document.documentElement.dir="rtl");
+  await enlarge(3,width===320?"#send,#send *":undefined,'"Liberation Mono",monospace');
+  await p.fill("#draft","M");
+  await p.setInputFiles("#files",{name:"broken.png",mimeType:"image/png",buffer:Buffer.from("bad")});
+  await p.waitForSelector("#remove-failed");
+  if(reject){
+    await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("text")});
+    await p.waitForSelector(".file-rejection");
+  }
+  await p.focus("#draft");await p.setViewportSize({width,height});
+  await p.locator("#draft").evaluate(el=>new Promise(done=>{
+    const observer=new ResizeObserver(()=>{observer.disconnect();done();});observer.observe(el);
+  }));
+  const check=async()=>{
+    await p.clock.runFor(180);
+    for(const control of ["#draft","#remove-failed","#emoji","#post"])await composerTarget(p,control);
+    assert.ok(await p.locator("#file-warning").evaluate(async el=>{
+      const {rect,clip}=(await import("/ui.js")).elementPlacement(el),s=getComputedStyle(el);
+      const tray=document.querySelector("#emoji-tray").getBoundingClientRect();
+      const first=rect.top+parseFloat(s.paddingBlockStart)+(parseFloat(s.lineHeight)-parseFloat(s.fontSize))/2;
+      return first>=clip.top-.5&&(rect.left>=tray.right||rect.right<=tray.left||first>=tray.bottom-.5);
+    }),"The warning has room for ascenders");
+  };
+  await check();await p.tap("#emoji");await p.waitForSelector("#emoji-tray");
+  await check();await p.keyboard.press("Escape");await check();
+  assert.equal(await p.inputValue("#draft"),"M");assert.deepEqual(posts,[]);
+});
+
+test("Chats profile · a locally enlarged warning keeps both lines and each remaining Remove visible",async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,502,240,false,true);
+  await p.evaluate(()=>document.documentElement.dir="rtl");
+  await enlarge(3,"#file-warning","monospace");await pasteMedia(p);
+  await p.waitForSelector("#attachments .thumb:nth-child(2) img[src]");
+  await p.fill("#draft","Road 26");
+  await p.setInputFiles("#files",{name:"broken.png",mimeType:"image/png",buffer:Buffer.from("bad")});
+  await p.waitForSelector("#remove-failed");
+  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("text")});
+  await p.waitForSelector(".file-rejection");await p.focus("#draft");await p.clock.runFor(150);
+  const legible=async()=>{
+    assert.ok(await p.locator("#file-warning").evaluate(el=>{
+      const range=new Range();range.selectNodeContents(el);
+      const lines=[...range.getClientRects()].filter(r=>r.width>0);
+      return lines.length===2&&lines[1].top-lines[0].top>=parseFloat(getComputedStyle(el).fontSize)*5/6;
+    }),"The warning needs two distinct lines at its own text size");
+  };
+  await legible();await p.tap("#emoji");await p.waitForSelector("#emoji-tray");await p.clock.runFor(150);
+  await legible();
+  const {x,y}=await composerTarget(p,"#remove-failed");
+  await p.touchscreen.tap(x,y);await p.waitForSelector("#remove-failed",{state:"hidden"});await p.clock.runFor(150);
+  await p.locator("#draft").focus();
+  // Check the entire focused target, including the far edge of a snapped strip.
+  for(const index of [2,1]){
+    const control="#file-previews .thumb:nth-child("+index+") .remove:focus";
+    for(let i=0;i<6&&!await p.isVisible(control);i++)await nextAction(p,true);
+    await p.clock.runFor(150);await composerTarget(p,control);
+  }
+  assert.equal(await p.inputValue("#draft"),"Road 26");assert.deepEqual(posts,[]);
+});
+
 for(const [width,height,scope] of [[320,180,"#send *"],[501,240,"#file-warning"]])
 test("Chats profile · a typed letter stays readable through failed photo removal at "+width+"×"+height,async t=>{
   const {p,posts,enlarge}=await emojiProfile(t,width,height,false,false);
@@ -42843,10 +43469,10 @@ test("Chats profile · a typed letter stays readable through failed photo remova
   await p.touchscreen.tap(x,y);await p.waitForSelector("#remove-failed",{state:"hidden"});await check();
 });
 
-for(const [width,height,scale,picker,offset] of [[320,180,1,false,19],[320,180,3,true,0],[320,180,3,false,-19],[501,240,3,false,0]])
-test("Chats profile · repeating Remove on a lone failure returns to the selection at "+width+" "+scale+"×"+(picker?" with Emoji":""),async t=>{
+for(const [width,height,scale,picker,offset,dx=0] of [[320,180,1,false,19],[320,180,3,true,0],[320,180,3,false,-19],[501,240,3,false,0],[390,844,null,false,-20,-20]])
+test("Chats profile · repeating Remove on a lone failure returns to the selection at "+width+" "+(scale||1)+"×"+(picker?" with Emoji":""),async t=>{
   const {p,posts,enlarge}=await emojiProfile(t,width,height,false,false);
-  await enlarge(scale,width===501?"#file-warning":"#send *","monospace");
+  if(scale)await enlarge(scale,width===501?"#file-warning":"#send *","monospace");
   const draft=p.locator("#draft"),caption="Photo for query";
   await draft.fill(caption);
   await p.setInputFiles("#files",{name:"broken.png",mimeType:"image/png",buffer:Buffer.from("bad")});
@@ -42855,13 +43481,38 @@ test("Chats profile · repeating Remove on a lone failure returns to the selecti
   if(picker){await p.tap("#emoji");await p.waitForSelector("#emoji-tray");await p.clock.runFor(120);}
   const {x,y}=await composerTarget(p,"#remove-failed");
   let opened=0;p.on("filechooser",()=>opened++);
-  await p.touchscreen.tap(x,y+offset);await p.waitForSelector("#remove-failed",{state:"hidden"});await p.clock.runFor(120);
-  await p.touchscreen.tap(x,y+offset);await p.clock.runFor(120);
+  await p.touchscreen.tap(x+dx,y+offset);await p.waitForSelector("#remove-failed",{state:"hidden"});await p.clock.runFor(120);
+  await p.touchscreen.tap(x+dx,y+offset);await p.clock.runFor(120);
   assert.equal(opened,0);assert.ok(await p.isVisible("#attach:focus"));
   await p.keyboard.press("Tab");await p.clock.runFor(120);await composerTarget(p,"#draft:focus");
   assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection,
     getComputedStyle(el.parentElement,"::before").content]),[2,6,"backward","none"]);
   await p.keyboard.type("!");assert.equal(await draft.inputValue(),"Ph!for query");assert.deepEqual(posts,[]);
+});
+
+test("Chats profile · Tab keeps the selected caption line visible after removing a damaged photo",async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,539,false,true,{nativeClock:true});
+  const draft=p.locator("#draft"),caption=[..."ABCDEFGHIJKLMNOPQRSTUVWX"].join("\n");
+  await draft.fill(caption);await enlarge(3);
+  await p.setInputFiles("#files",{name:"broken.png",mimeType:"image/png",buffer:Buffer.from("bad")});
+  await p.waitForSelector("#remove-failed");await draft.focus();
+  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("text")});
+  await p.waitForSelector(".file-rejection");
+  await draft.press("ArrowUp");await draft.press("Shift+ArrowLeft");
+  const read=()=>draft.evaluate(el=>{
+    const style=getComputedStyle(el),top=el.scrollTop-parseFloat(style.paddingTop);
+    const i=Math.floor((top+el.clientHeight/2)/parseFloat(style.lineHeight));
+    return [el.value.split("\n")[i],el.value.slice(el.selectionStart,el.selectionEnd),el.selectionDirection];
+  });
+  await p.tap("#remove-failed");await p.waitForSelector("#attach:focus");
+  // WebKit may scroll the temporary zero caret into view before Tab is released.
+  const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await paint();assert.deepEqual(await read(),["W","W","backward"]);
+  await p.keyboard.down("Tab");await paint();await p.keyboard.up("Tab");await paint();
+  assert.ok(await p.isVisible("#draft:focus"));
+  assert.deepEqual(await read(),["W","W","backward"]);
+  await p.keyboard.type("!");assert.equal(await draft.inputValue(),caption.replace("W","!"));
+  assert.deepEqual(posts,[]);
 });
 
 for(const [height,dir,width=320,descendants=false] of [[180,"ltr"],[240,"rtl"],[240,"ltr",480],[240,"rtl",480],[240,"ltr",568],[240,"rtl",501,true]])
@@ -43442,6 +44093,36 @@ test("Team Work · landscape shows the blocker and owner before scrolling at "+w
   }));
 });
 
+for(const [width,dir,goal] of [[480,"rtl",true],[488,"ltr",false]])
+test("Team Work · landscape keeps activity and actions visible at "+width+" "+dir,async t=>{
+  const {p,ready,board,cards,members,question,posts,shared_work}=await boardDesk(t,390);
+  await p.setViewportSize({width,height:300});
+  members[0].name="Coordinator Lead";question.question="Can we share the preview?";
+  if(!goal)Object.assign(shared_work,{goal:"",explicit:false});
+  await ready();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  assert.equal(await p.isVisible("#workspace-goal"),goal);
+  assert.equal(await p.locator("#team-working .avatar").count(),3);
+  const task=board.locator('[data-lane="attention"] .team-card'),decision=board.locator(".board-decision");
+  for(const el of [p.locator("#team-work"),p.locator("#team-working"),decision.locator(".decision-prompt"),decision.locator(".decision-review"),
+    task.locator(".team-progress"),task.locator(".team-owner")]){
+    assert.ok(await el.evaluate(e=>{
+      const r=e.getBoundingClientRect();
+      return r.top>=0&&r.bottom<=innerHeight&&e.scrollWidth<=e.clientWidth+1&&e.scrollHeight<=e.clientHeight+1&&
+        e.closest("button").contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }),await el.innerText());
+  }
+  const title=await task.locator(".team-objective").boundingBox();
+  await p.touchscreen.tap(title.x+title.width/2,title.y+title.height/2);
+  await p.waitForSelector("#team-task .task-title:focus");
+  assert.equal(await p.innerText("#team-task .task-title"),cards[1].title);
+  await p.keyboard.press("Escape");assert.ok(await task.evaluate(el=>el===document.activeElement));
+  await decision.press("Enter");
+  await p.getByRole("dialog",{name:"Owner decision"}).getByRole("button",{name:"Later"}).click();
+  assert.ok(await decision.evaluate(el=>el===document.activeElement));
+  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
 for(const [width,height,touch] of [[320,180,false],[320,240,true],[1180,410,false]])
 test("Team tasks · closing a linked thread reveals its source after refresh at "+width+"×"+height,async t=>{
   const {p,posts,close,back}=await linkedTaskThread(t,width,height,true);
@@ -43717,6 +44398,27 @@ test("Profile reading · status, assignment and destination with a draft at "+wi
   assert.ok(group?state.title==="Wallet beta":state.title.endsWith("Check the wallet upgrade"));
   await p.locator("#side-close").press("Enter");
   assert.ok(await p.isVisible("#profile-toggle:focus"));assert.equal(await p.inputValue("#draft"),"Keep writing");
+  assert.deepEqual(posts,[]);
+});
+
+test("Profile reading · the assigned task is ready to tap beside the chat on a short phone",async t=>{
+  const {p,start,posts}=await chatDesk(t,320);
+  await p.setViewportSize({width:320,height:340});
+  await start();await p.locator('#rail-dms [data-thread="dm:eng"]').press("Enter");
+  await p.waitForSelector("#messages article");await p.fill("#draft","Keep writing");
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  await taskSearchLayout(p.locator("#person-more"));
+  // Check the initial view before a locator action could scroll the button into view.
+  const {x,y}=await composerTarget(p,"#profile-work");
+  await composerTarget(p,"#side-close");await composerTarget(p,"#draft");
+  assert.ok(await p.locator("#profile-work").evaluate(el=>{
+    const box=el.getBoundingClientRect(),range=new Range();range.selectNodeContents(el);
+    return document.querySelector("#messages").clientHeight>=44&&
+      [...range.getClientRects()].every(r=>r.left>=box.left+8&&r.right<=box.right-8&&r.top>=box.top&&r.bottom<=box.bottom);
+  }));
+  await p.touchscreen.tap(x,y);
+  await p.waitForSelector("#side-work .task-title:has-text('Check the wallet upgrade')");
+  await p.tap("#side-close");assert.equal(await p.inputValue("#draft"),"Keep writing");
   assert.deepEqual(posts,[]);
 });
 
@@ -44208,7 +44910,12 @@ test("Team visibility · enlarged account, task and both clocks are readable at 
         return;
       }
       const range=new Range(),walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
-      if(el.innerText.trim()!==expected||el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1)errors.push([expected,el.innerText]);
+      // A line break between isolated owner names can eat the separating
+      // space in WebKit's innerText. Check both names and the actual source.
+      const owners=el.querySelectorAll(":scope > bdi");
+      const text=owners.length>1?[...owners].map(e=>e.innerText).join(" "):el.innerText.trim();
+      if(text!==expected||owners.length>1&&el.textContent!==expected||
+         el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1)errors.push([expected,text,el.textContent]);
       for(let n=walker.nextNode();n;n=walker.nextNode()){
         if(!n.parentElement.getClientRects().length)continue;
         for(const {index,0:char} of n.data.matchAll(/\S/gu)){
@@ -44231,6 +44938,8 @@ test("Team visibility · enlarged account, task and both clocks are readable at 
     return errors;
   },{email:user.email,role:user.role});
   assert.deepEqual(failures,[]);
+  for(const name of [/Alex Chen & Jamie Reed/,/王明 & 李华/])
+    assert.equal(await p.locator("#team-board").getByRole("button",{name}).count(),1);
 });
 
 for(const width of [320,390])test("Channel history · restoring the reader also shows the photo and caption at "+width,async t=>{
@@ -45084,7 +45793,7 @@ test("Profile actions · Tab follows the visible order after a failed check, vot
   await pauseBeforeOpen(p,2);await enter();
   const profile=p.locator("#group-status");
   if(!await profile.isVisible())await p.locator("#profile-toggle").press("Enter");
-  const vote=profile.getByRole("button",{name:"Agree to conclude"});
+  const vote=profile.getByRole("button",{name:"Agree to end",exact:true});
   const restore=profile.getByRole("button",{name:"Restore channel"});
   if(voted){
     handlers.group=()=>{
@@ -45122,7 +45831,7 @@ test("Profile actions · lost agreement and failed read, "+recovery+(delayed?" a
   await pauseBeforeOpen(p,2);await enter();
   const profile=p.locator("#group-status");
   if(!await profile.isVisible())await p.locator("#profile-toggle").press("Enter");
-  const vote=profile.getByRole("button",{name:"Agree to conclude"});
+  const vote=profile.getByRole("button",{name:"Agree to end",exact:true});
   const check=profile.getByRole("button",{name:"Check latest channel messages"});
   const restore=profile.getByRole("button",{name:"Restore channel"});
   const read=handlers.conversation,before=group.status;
@@ -45174,7 +45883,7 @@ test("Profile actions · repeated agreement tap in "+(archived?"an archived":"an
   await pauseBeforeOpen(p,2);await enter();
   if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
   if(!tall)await enlargedChannelProfile(p,501,240,"monospace");
-  const profile=p.locator("#group-status"),vote=profile.getByRole("button",{name:"Agree to conclude"});
+  const profile=p.locator("#group-status"),vote=profile.getByRole("button",{name:"Agree to end",exact:true});
   const next=profile.getByRole("button",{name:archived?"Restore channel":"Archive channel"});
   await vote.focus();
   const box=await vote.boundingBox(),tap=()=>p.touchscreen.tap(box.x+box.width/2,box.y+box.height/2);

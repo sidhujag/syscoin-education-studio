@@ -442,6 +442,8 @@ def shared_context_visible(grant,pins):
 class ContextPins(dict):
     """Per-read pins. An interrupted sweep cannot confirm that nothing changed."""
     incomplete=False
+    resuming=False
+    recent=None
 
 
 def live_context(grant,query="",seen=None):
@@ -467,12 +469,16 @@ def live_context(grant,query="",seen=None):
             return ""
         _,approved=allowed
         complete=True
+        through=[]
+        resuming=isinstance(seen,ContextPins) and seen.resuming
         transport=wire.https(grant._cfg.origin)
         if any(s in approved for s in ("studio_chat","studio_callbacks")):
             # Ordinary signed event replay owns its cursor and persisted copy.
             # No separate queue, provider action, or event disposition.
             try:
-                complete=agent_messages.catch_up(agent,transport) not in ("off","more")
+                status=(agent_messages.catch_up(agent,transport,through.append) if resuming else
+                        agent_messages.catch_up(agent,transport))
+                complete=status not in ("off","more")
             except (OSError,ValueError,wire.Superseded):
                 complete=False
         with agent.store() as db:
@@ -544,6 +550,7 @@ def live_context(grant,query="",seen=None):
             payload={k:v for k,v in body.items() if k not in ("reply_allowed","reply_purpose")}
             size=len(encode(payload).encode())
             if not already and (len(selected)>=8 or size>budget):
+                complete=False
                 continue
             if item["source"] in ("studio_chat","studio_callbacks"):
                 # Reopen the exact signed event under current audience rules.
@@ -591,6 +598,15 @@ def live_context(grant,query="",seen=None):
                 if key in checked:
                     seen[key]=seen.pop(key)
         if not (selected or withdrawn):
+            if resuming and complete:
+                # A signed page can be ahead of the completed sweep. Leave
+                # arriving input for normal replay, never use it as context here.
+                if pages:
+                    last=max(through or shared)
+                    if pages[0][1]["more"] or any(event["id"]>last and agent_messages.event_source(event) in approved
+                                                for event in fresh_by_id.values()):
+                        return ""
+                seen.recent=allowed,{item["id"]:item["body_stamp"] for item in recent}
             if isinstance(seen,ContextPins):
                 seen.incomplete=not complete
             return ""

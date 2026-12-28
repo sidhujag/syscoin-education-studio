@@ -68,7 +68,8 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     pages.clear();pendingTurn=null;
   }
   const focused=()=>root.contains(document.activeElement)?document.activeElement:null;
-  const motion=watchReaderScroll({events:document,scrollEvents:window,focused,
+  const focusedAction=()=>document.activeElement?.closest("#team-all button,#work-back");
+  const motion=watchReaderScroll({events:document,scrollEvents:window,focused:()=>focused()||focusedAction(),
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
   // Keep keyboard and screen-reader order in step with the visual order
   // when a window narrows, including while a task is open.
@@ -104,7 +105,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     // Keep it in view across reflow until the reader scrolls elsewhere.
     reading.visible=el&&!moved&&elementPlacement(el)?.visible;
   }
-  window.addEventListener("scroll",rememberLayout,{passive:true});
+  // Record the same document scroll as watchReaderScroll, before another
+  // listener can change the layout. Ignore nested readers.
+  window.addEventListener("scroll",event=>{
+    if(event.target===document)rememberLayout();
+  },{capture:true,passive:true});
   // A passive wheel can arrive after the compositor has moved the page.
   document.addEventListener("wheel",rememberLayout,{capture:true,passive:true});
   window.addEventListener("scrollend",rememberLayout,{passive:true});
@@ -113,7 +118,18 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   root.addEventListener("keyup",event=>{if(event.key==="Tab")rememberLayout();});
   function align(el,top){
     const delta=el.getBoundingClientRect().top-top;
-    if(Math.abs(delta)>.5)scrollBy({top:delta,behavior:"instant"});
+    // Reflow can align twice as the lanes stack. Avoid compounding fractional scroll truncation.
+    if(Math.abs(delta)>.5)scrollBy({top:Math.round(delta),behavior:"instant"});
+  }
+  // These controls survive both the route snapshot and the later board
+  // redraw. Follow a fully visible action only while its reader stays put.
+  function retainAction(){
+    const el=focusedAction();
+    if(!el||motion.snapshot()===el)return;
+    const before=elementPlacement(el);
+    if(before?.full)return ()=>{
+      if(focusedAction()===el&&el.getClientRects().length)align(el,before.rect.top);
+    };
   }
   function reflow(){
     // A wheel can move the page before the old layout reports scrolling.
@@ -316,6 +332,8 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   // Match native controls by their stable identities, never their old index.
   // Restore an intentionally clipped keyboard position as well as a visible one.
   function maintain(draw,move){
+    const retain=retainAction();
+    if(retain){draw();retain();return;}
     const prior=focused();
     const focus=marker(prior),place=elementPlacement(prior);
     const lane=prior?.closest("[data-lane]")?.dataset.lane;
@@ -410,9 +428,14 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   }
   async function refresh(change=null,retry=false){
     if(!visible()||document.hidden)return;
-    // The browser can scroll a focused pager into view before it delivers
-    // the scroll event. Capture the visible position at activation.
-    if(change||retry){motion.reset();carried=null;remember();}
+    // A keyboard activation can arrive before the browser reveals the
+    // focused control. Establish the starting point now. Any subsequent
+    // reader movement or focus change still takes precedence.
+    if(change||retry){
+      const origin=focused();
+      if(origin&&!elementPlacement(origin)?.visible)origin.scrollIntoView({block:"nearest",behavior:"instant"});
+      motion.reset();carried=null;remember();
+    }
     const bounds=localDay(now());
     if(day&&day!==bounds){
       // Yesterday's completions and every continuation cursor expire
@@ -523,5 +546,5 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       }
     }
   }
-  return {refresh,cancel,clear,draw};
+  return {refresh,cancel,clear,draw,retainAction};
 }

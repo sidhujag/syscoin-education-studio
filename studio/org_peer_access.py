@@ -60,12 +60,13 @@ def _roster_projection(db, actors=None):
     non-placed arrivals alike, select the latest row before interpreting its
     state, sponsorship or operator. All facts belong to this native statement.
     """
+    tables = db.existing_tables("org_peer_operators", "org_peer_positions")
     operator = ("""(SELECT operator FROM org_peer_operators
                     WHERE identity=a.identity LIMIT 1)"""
-                if installed(db,"org_peer_operators") else "NULL::text")
+                if "org_peer_operators" in tables else "NULL::text")
     revision = ("""(SELECT revision FROM org_peer_positions
                     WHERE actor=m.id LIMIT 1)"""
-                if installed(db,"org_peer_positions") else "NULL::bigint")
+                if "org_peer_positions" in tables else "NULL::bigint")
     fields = ("id","name","rank","role","parent_id","sector","created_at")
     members, placed, changes, readers = {}, [], {}, set()
     if actors is None:
@@ -157,9 +158,14 @@ class Scope:
         # The signed status projection is deliberately restricted to the
         # current reporting lineage and cannot issue a board grant.
         self.narrow = narrow = _lineage is not None
-        self._retired_roots = (set(map(tuple,db.execute("""SELECT a.member,s.previous_key
-            FROM org_founder_successions s JOIN org_arrivals a ON a.id=s.previous
-            WHERE s.state='placed'"""))) if not narrow and installed(db,"org_founder_successions") else set())
+        # A writer can change the roster after constructing this scope. Freeze
+        # historical attribution with it. Reads have a repeatable snapshot and
+        # current work normally never needs the succession history.
+        self._retired_roots = None
+        if narrow:
+            self._retired_roots = set()
+        elif db.write:
+            self._retired_roots = self._retired_history()
         # Every seat and executable grant uses only the current active
         # roster. Historical attribution is explicit above; placement stamps
         # bind their full revision ledger separately in the placement caller.
@@ -190,8 +196,10 @@ class Scope:
 
     @cached_property
     def _coordinator(self):
-        # The validated reporting root belongs to this transaction's roster.
-        return org_roster.coordinator(self.db)
+        # A full read snapshot already contains every active member. A
+        # partial lineage cannot establish that the root is unique.
+        active = None if self.narrow or self.db.write else self._members.values()
+        return org_roster.coordinator(self.db, active_members=active)
 
     def seat(self, actor):
         if actor in self._seats:
@@ -278,8 +286,17 @@ class Scope:
                     keys.add(cursor)
         return key in self._historical_keys[actor]
 
+    def _retired_history(self):
+        if not installed(self.db, "org_founder_successions"):
+            return set()
+        return set(map(tuple,self.db.execute("""SELECT a.member,s.previous_key
+            FROM org_founder_successions s JOIN org_arrivals a ON a.id=s.previous
+            WHERE s.state='placed'""")))
+
     def retired_root_history(self, actor, key):
         """Public/audience-bound historical attribution only, no root authority."""
+        if self._retired_roots is None:
+            self._retired_roots = self._retired_history()
         return (actor,key) in self._retired_roots
 
     def history_permits(self, circle):

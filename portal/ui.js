@@ -693,7 +693,7 @@ function mentionDetail(list,option,prefix){
 }
 
 // A person may match on a middle name even when they're the only result.
-// Keep that word and the part that tells the choices apart on one line.
+// Keep that word and the parts that tell the choices apart in view.
 function revealMention(list,option,query,resize=false){
   if(!option)return;
   const label=option.lastChild,height=list.clientHeight,range=new Range();
@@ -704,7 +704,10 @@ function revealMention(list,option,query,resize=false){
   if(resize){
     // A reader can be further down the name or browsing other options.
     const rect=(prior||option).getBoundingClientRect();
-    if(rect.bottom<=top||rect.top<top-1||rect.top>=top+height)return;
+    // Zoom can snap a previously short name to the middle before the
+    // first preview is measured. Paging disables snapping explicitly.
+    const snapped=!prior&&rect.top<top&&rect.bottom>top+height&&getComputedStyle(list).scrollSnapType!=="none";
+    if(!snapped&&(rect.bottom<=top||rect.top<top-1||rect.top>=top+height))return;
   }
   // A tall row cannot snap to its center and show its beginning too.
   // Disable snapping even if a preview won't fit.
@@ -717,12 +720,19 @@ function revealMention(list,option,query,resize=false){
   if(!prior)option.prepend(preview);
   const positions=[...detail,match].sort((a,b)=>a-b);
   function fits(word,parts,compact=false){
+    preview.classList.remove("wrapped");
     const text=positions.map((i,n)=>{
       const gap=n===0?"":positions[n-1]===i-1?" ":compact?"…":" … ";
       return gap+(i===match?word:parts[detail.indexOf(i)]);
     }).join("").replace(/…{2,}/g,"…");
     preview.textContent="@"+text;
     if(preview.scrollWidth<=preview.clientWidth)return true;
+    // Keep complete words on multiple lines when there is room.
+    // Keep the whole preview inside the list, including rounding slack.
+    preview.classList.add("wrapped");
+    if(compact)preview.textContent="@"+text.replace(/…(?=\S)/gu,"… ");
+    if(preview.scrollWidth<=preview.clientWidth&&preview.getBoundingClientRect().height+1<=height)return true;
+    preview.classList.remove("wrapped");
     if(!compact)return false;
     // Keep more of the actual name before abbreviating two surnames.
     preview.textContent=text;
@@ -746,6 +756,7 @@ function revealMention(list,option,query,resize=false){
   }
   function present(){
     if(names.length&&fits(title,names))return true;
+    if(!names.length)preview.classList.remove("wrapped");
     if(unique&&others.length){
       preview.textContent=(match?"… ":"@")+title+(match<words.length-1?" …":"");
       if(preview.scrollWidth<=preview.clientWidth)return true;

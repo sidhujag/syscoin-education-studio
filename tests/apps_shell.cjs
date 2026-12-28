@@ -388,6 +388,32 @@ test("Attachment keyboard · a locally enlarged caption stays readable through f
   assert.equal(await p.locator("#attachments img").count(),1);assert.deepEqual(writes,[]);
 });
 
+for(const [apps,good,dir,inset] of [[true,false,"ltr",4],[false,true,"rtl",4],[false,false,"ltr",2]])
+test("Attachment keyboard · repeating Remove beside a refusal preserves the caption with Apps "+(apps?"on":"off")+" at "+inset+"px",async t=>{
+  const {p,dm,writes}=await mount(t,{apps,width:320,height:610});await dm();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  const draft=p.locator("#draft");await draft.fill("Road 26");
+  if(good)await choosePhoto(p,apps);
+  await choosePhoto(p,apps,true);await enlargeComposerText(p,3,"#send");
+  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("note")});
+  await p.waitForSelector(".file-rejection");await draft.focus();
+  await draft.evaluate(el=>el.setSelectionRange(5,7,"backward"));
+  await p.setViewportSize({width:320,height:240});
+  await p.tap("#emoji");await p.waitForSelector("#emoji-tray");
+  await p.setViewportSize({width:320,height:180});
+  assert.ok(await touchTarget(p,"#remove-failed"));
+  const r=await p.locator("#remove-failed").boundingBox();
+  const tap=()=>p.touchscreen.tap(r.x+(dir==="ltr"?4:r.width-4),r.y+inset);
+  await tap();await p.waitForSelector("#remove-failed",{state:"hidden"});
+  await tap();
+  assert.ok(await p.isVisible(apps?"#send .apps-add:focus":"#attach:focus"));
+  await p.keyboard.press("Tab");assert.ok(await touchTarget(p,"#draft:focus"));
+  await p.keyboard.type("5");assert.equal(await draft.inputValue(),"Road 5");
+  assert.equal(await p.locator("#attachments img[src]").count(),good?1:0);
+  assert.deepEqual(writes,[]);
+});
+
 test("Attachment keyboard · zooming after a refusal leaves the draft and reason clear of Apps",async t=>{
   const {p,dm,writes}=await mount(t,{width:320,height:240});await dm();
   await p.fill("#draft","Road 26");await choosePhoto(p,true,true);

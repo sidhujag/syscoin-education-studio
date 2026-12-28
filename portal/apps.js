@@ -1862,7 +1862,9 @@ export function createApps(host){
         if(pos.top<area.bottom&&pos.bottom>area.top)info.scrollIntoView({block:"nearest"});
       }
     }
-    reveal();
+    // Activation moves focus to the status before the browser necessarily
+    // reveals the button. Show it now. Later updates respect scrolling away.
+    if(onStatus())info.scrollIntoView({block:"nearest",behavior:"instant"});
     try{
       const guard=fromCard&&values.enabled?{from_event:fromCard.event}:{};
       const preference=app.preference_stamp?{preference_stamp:app.preference_stamp}:{};

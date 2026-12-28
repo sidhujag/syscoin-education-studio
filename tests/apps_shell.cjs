@@ -1053,7 +1053,9 @@ test("Apps chooser · reading an earlier result survives a return to the same na
   const reading=await visibleResults(menu);
   assert.ok(reading.length&&!reading.includes(key));
   for(const size of [{width:1210,height:810},small]){
-    await p.setViewportSize(size);await p.waitForTimeout(250);
+    // WebKit may expose new dimensions before delivering the resize.
+    // Wait for that event, then check the rows without polling for a match.
+    await resizeViewport(p,size.width,size.height);
     const rows=await visibleResults(menu);
     assert.ok(rows.some(id=>reading.includes(id))&&!rows.includes(key));
     assert.equal(await selected.getAttribute("data-app"),key);

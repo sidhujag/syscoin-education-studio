@@ -634,6 +634,9 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 /* Text-only zoom changes the content box even when the field is capped. */
 :is(#draft,#discussion-draft){background:none;resize:none;padding:9px .125em;min-height:calc(1lh + 18px);border:0;border-radius:0;line-height:max(22px,1.15em);
  flex:1;field-sizing:content;outline:0;max-height:min(138px,21dvh);overflow-y:auto;scrollbar-width:thin}
+/* Keep page keys inside the focused caption. Chained scrolling can
+   otherwise move the editor and Send after typing resumes. */
+#draft:focus.in-scroll-pane{overscroll-behavior-y:contain}
 :is(#draft,#discussion-draft)::placeholder{color:#95a99f;opacity:1}
 #failed-file:not([hidden])+#attach{display:none}
 #failed-file{display:flex;align-items:center;align-self:center;color:#ffccac;background:#462c20;border-radius:10px;
@@ -656,7 +659,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  & :is(#follow-up,#mentions){grid-column:1/-1}
  @container conversation (width >= 420px){
   & .apps-add{grid-row:3;grid-column:1;align-self:end}
-  &:has(.apps-add) #draft{margin-inline-start:48px}
+  &:has(.apps-add):not(:has(~ #receipt .file-rejection)) #draft{margin-inline-start:48px}
  }
  & #failed-file{grid-area:2/2/3/-1;margin-block:0;padding-inline:0;justify-content:flex-start}
  @container chat (max-height:280px){
@@ -674,44 +677,56 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  /* Picking an emoji temporarily uses the thumbnail's space. */
  &:has(#emoji-tray:not([hidden])) #attachments{visibility:hidden}
  & #emoji-tray{grid-area:2/1;position:static;width:min(100%,416px);padding-inline-start:0}
- /* On a short pane a second, distinct refusal needs a line below the
-    editor. While picking an emoji, keep the tray beside the warning. */
- @container conversation (height < max(154px,6em)){
-  &:has(~ #receipt .file-rejection):has(#emoji-tray[hidden]){
-   /* Leave room between Remove and the Attach button that replaces
-      it. Allow long words to widen the warning itself. */
-   & #failed-file{flex-basis:auto;line-height:min(1em,var(--file-error-line));min-width:calc(2 * (44px + var(--touch-space)))}
-   & #file-warning{max-width:max(56px,2.55em)}
-   & #remove-failed{order:0}
-  }
- }
 }
 /* Two lines per error, leaving space for the editor edge, a gap and the
    focus outline. Resolve the length against the actual conversation pane. */
-#detail #chat:has(#receipt .file-rejection){container-type:size;--file-error-line:max(.75em,(100cqh - 14px)/4)}
-@container conversation (height < max(154px,6em)){
- #detail #send:has(~ #receipt .file-rejection):has(#attachments.keep-space,#failed-file:not([hidden])) #attachments{
-  margin-block-end:var(--touch-space)}
- /* Keep the rows steady through removal. A repeat tap should land
-    between Attach and the draft, clear of surviving photos. */
- #detail #send:has(#attachments:not([hidden])):has(#attachments.keep-space,#failed-file:not([hidden])):has(#emoji-tray[hidden]):has(~ #receipt .file-rejection){
-  container:failed-draft / inline-size;
-  display:block;min-width:0;padding:0 2px;width:calc(100% + 12px);margin-inline:-12px 0;
-  & .composer-bar{display:flex;flex-wrap:nowrap}
-  & #post{margin:0}
-  & ~ #receipt .file-rejection{min-height:44px;margin-block:8px 1px;margin-inline:-12px 95px}
-  /* Let Emoji and Send share the rejection row when local text
-     leaves too little room for a readable line in the draft. */
-  @container failed-draft (width < 10em){
-   & :is(#post,#emoji){position:absolute;top:calc(100% + 9px);margin:0}
-   & #post{inset-inline-end:0}
-   & #emoji{inset-inline-end:var(--file-slot)}
-   /* The old warning slot can show how many previews survived. */
-   & #attachments.keep-space ~ .composer-bar:has(#failed-file[hidden])::after{
-    content:attr(data-kept);direction:ltr;white-space:nowrap;flex:none;min-width:max(72px,4em);font-size:.75em;line-height:1.15;
-    align-self:center;color:var(--muted);text-align:center}
-   & #failed-file[hidden] ~ #draft{order:1;border-inline-start:1px solid var(--hair)}
+#detail #chat:has(#receipt .file-rejection){container-type:size;--compact-errors:1;--file-error-line:max(.75em,(100cqh - 14px)/4)}
+/* Keep the rows steady through removal. A repeat tap should land
+   between Attach and the draft, clear of surviving photos. */
+#detail #send:has(#attachments.keep-space,#failed-file:not([hidden])):is(
+ :has(~ #receipt .file-rejection),:has(#attachments[hidden]):has(#failed-file:not(.own-row))){
+ container:failed-draft / inline-size;
+ display:block;min-width:0;padding:0 .125em;width:calc(100% + 12px);margin-inline:-12px 0;
+ & #attachments{margin-block-end:var(--touch-space)}
+ & .composer-bar{display:flex;flex-wrap:nowrap}
+ & #failed-file{order:-1;flex-basis:auto;padding-inline:0;margin-block:0;
+  min-width:calc(2 * (44px + var(--touch-space)))}
+ &:has(~ #receipt .file-rejection) #failed-file{line-height:min(1em,var(--file-error-line))}
+ & #file-warning{min-width:min-content;max-width:max(56px,2.55em);overflow-wrap:normal;flex:1;text-align:center}
+ /* Reserve space for tall letters where the first line can meet the
+    top edge. An open picker already keeps the warning away from it. */
+ &:has(~ #receipt .file-rejection):has(#emoji-tray[hidden]) #file-warning{padding-block-start:max(0px,.5em - .5lh)}
+ & #remove-failed{order:0}
+ & #draft{margin-block:0;line-height:clamp(1.125em,44px,1.375em)}
+ /* Open the picker in place of the previews. With none staged,
+    allow for the picker being larger than the text in the log. */
+ &:has(~ #receipt .file-rejection):has(#attachments[hidden]):has(#emoji-tray:not([hidden])){padding-block-start:.25em}
+ & #emoji-tray{position:absolute;bottom:100%;--emoji-rows:1;--emoji-row:max(46px,1em + 4px);line-height:1}
+ & #post{margin:0}
+ /* An explanation above the draft can disappear without moving Send. */
+ &:not(:has(~ #receipt .file-rejection)){order:1}
+ & ~ #receipt .file-rejection{min-height:44px;margin-block:8px 1px;margin-inline:-12px 95px}
+ /* Let Emoji and Send share the rejection row when local text
+    leaves too little room for a readable line in the draft. */
+ @container failed-draft (width < 10.5em){
+  &:not(:has(~ #receipt .file-rejection)) .composer-bar{
+   padding-block-end:calc(44px + 9px);
+   & :is(#post,#emoji){top:auto;bottom:0}
   }
+  & :is(#post,#emoji){position:absolute;top:calc(100% + 9px);margin:0}
+  &:has(#emoji-tray:not([hidden])) :is(#post,#emoji){top:auto;bottom:100%}
+  & #emoji-tray{width:calc(100% - 95px);inset-inline:0 auto}
+  & #post{inset-inline-end:0}
+  & #emoji{inset-inline-end:var(--file-slot)}
+ }
+ /* Replace the warning with the count wherever it shares the row
+    with the draft, even when Emoji and Send also fit beside it. */
+ & #attachments.keep-space ~ .composer-bar:has(#failed-file[hidden]){
+  & :is(#attach,.apps-add){order:-1}
+  &::before{
+   content:attr(data-kept);direction:ltr;white-space:nowrap;flex:none;min-width:calc(max(72px,4em) + var(--touch-space));font-size:.75em;line-height:1.15;
+   align-self:center;color:var(--muted);text-align:center}
+  & #draft{border-inline-start:1px solid var(--hair)}
  }
 }
 /* Keep the count and preview explanation in reach while the photos scroll. */
@@ -761,7 +776,11 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 @container chat (max-height:540px){
  /* Measure the composer itself. Its text can be enlarged independently
     of the conversation, even beside an open Profile. */
- #detail #send:has(#attachments[hidden]):has(#failed-file.own-row:not([hidden])){container:failed-draft / inline-size}
+ #detail #send:has(#attachments[hidden]):has(#failed-file.own-row:not([hidden])){
+  container:failed-draft / inline-size;
+  /* The warning already uses the space available for a second row. */
+  & #emoji-tray{--emoji-rows:1}
+ }
  @container failed-draft (max-width:max(370px,10em)){
   #detail #send:has(#attachments[hidden]) .composer-bar:has(#failed-file.own-row:not([hidden])){
    display:grid;grid-template-columns:minmax(0,1fr) 44px 44px;gap:0 4px;align-items:center;
@@ -774,10 +793,10 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
    @container failed-draft (width >= 9em){
     /* Line up Remove with the draft below, clear of both launchers. */
     & #failed-file{grid-area:1/1/2/-1;margin-inline-start:calc(44px + var(--touch-space))}
-    /* One enlarged choice and the scrollbar share this end of the row. */
-    --picker-width:78px;
-    &:has(#emoji-tray:not([hidden])) #failed-file{margin-inline-end:calc(var(--picker-width) + var(--file-gap))}
-    & #emoji-tray{grid-area:1/2/2/-1;position:static;width:var(--picker-width);justify-self:end;padding-inline-start:0}
+    /* Give the enlarged glyph and the scrollbar both button columns
+       and their leading gap. The warning uses the rest. */
+    &:has(#emoji-tray:not([hidden])) #failed-file{grid-column-end:2}
+    & #emoji-tray{grid-area:1/2/2/-1;position:static;width:calc(100% + 4px);justify-self:end;padding-inline-start:0}
    }
    /* When the warning needs the whole row, leave touch clearance
       above Attach instead. Keep the picker beside its own button
@@ -803,9 +822,10 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #detail #send #post[aria-disabled=true]{color:#b1c1bb;background-color:#36463f;cursor:not-allowed;transition:none}
 @container chat (max-height:540px){
  #failed-file{margin-block:-4px}
- #detail #receipt .preview-error{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+ #detail #chat{--compact-errors:1}
 }
-@container conversation (max-height:540px){
+@container conversation style(--compact-errors:1){
+ #detail #receipt .preview-error{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
  /* Use the room left by the profile, including when it sits beside the
     chat. Give the current refusal the full line below Send before older
     delivery information and the character count. */
@@ -824,6 +844,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 /* Use the local status type. Budget two lines at 1.2 and another
    0.2em to keep the edge of the focused composer in view. */
 .mention-warning{display:block;color:#eccb85;line-height:1.2;font-size:min(1em,max(15px,var(--warning-room,2.6em)/2.6))}
+.mention-preview{display:block;white-space:nowrap;pointer-events:none;margin-block:max(2px,var(--mention-center) - .5lh)}
 .mention-inline{display:none}
 /* Use the space below the actual header. Reserve a 44px control
    plus its instruction, or two enlarged lines with their gaps.
@@ -1563,6 +1584,12 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #detail .task-shortcut{white-space:pre-line;line-height:1.55;text-align:left}
 @media(min-width:860px){
  #detail.with-rail{--rail-width:222px}
+ /* Leave room for enlarged text. The narrow rail keeps the labelled magnifier
+    when its hint would run under the native clear control. */
+ #rail-search{height:max(40px,1.3em)}
+ @container chat-list (width < 5.5lh){
+  #rail-search::placeholder{opacity:0}
+ }
  #detail[open].with-rail:not(.view-only){display:grid;grid-template-columns:var(--rail-width) minmax(0,1fr);
   grid-template-rows:auto minmax(0,1fr);grid-template-areas:"rail head" "rail body";
   width:min(96vw,1130px);height:clamp(3em,92dvh,960px)}
@@ -2046,7 +2073,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail:not(.view-only)[data-side=profile] #chat-side{flex-direction:row-reverse;flex:0 1 clamp(56px,24cqh,78px);max-height:50%}
  #detail[data-side=profile] #chat-side:has(#profile-work:not([hidden])){flex-basis:clamp(56px,max(24cqh,2.5em),78px)}
  /* Give the task its inline space while leaving the reader scrollbar clear. */
- #detail #chat-side #profile-work{padding:2px;outline-offset:-2px}
+ #detail #chat-side #profile-work{padding:2px;outline-offset:-2px;scroll-margin-block:0}
  #detail[data-side=profile] #person-more:has(#profile-work:not([hidden])){padding-inline:4px 14px}
  #detail[data-side=profile] #person-more{flex:1;min-width:0}
  #detail[data-side=profile] #chat-side .side-head{padding:0 4px;border-bottom:0}
@@ -2319,7 +2346,12 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
    flex-basis:min(50cqw,356px)}
  }
  #detail:not(.view-only)[data-side=profile] #chat-side:has(:is(#group-status,#profile-work):not([hidden])){
-  container:short-profile / size;display:grid;grid-template:auto minmax(0,1fr) / minmax(0,1fr)
+  container:short-side / size;display:grid;grid-template:auto minmax(0,1fr) / minmax(0,1fr)
+ }
+}
+@container chat (max-height:540px){
+ #detail:not(.view-only):is([data-side=work],[data-side=shared]) #chat-side{
+  container:short-side / size;display:grid;grid-template:auto minmax(0,1fr) / minmax(0,1fr)
  }
 }
 /* The compact heading has no subtitle. Leave room for a complete
@@ -2330,14 +2362,16 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 }
 /* If the heading and an action cannot each fit one enlarged line or a
    touch target, put Close beside the reader as on a short phone. */
-@container short-profile (height < max(96px,3em)){
- #detail[data-side=profile] #chat-side .side-head{
+@container short-side (height < max(96px,3em)){
+ #detail:not(.view-only) #chat-side .side-head{
   grid-area:1/2/-1;container:none;padding:0 2px;border-bottom:0}
- #detail[data-side=profile] #person-more{grid-area:1/1/-1;padding-block:0}
+ #detail #person-more{grid-area:1/1/-1;padding-block:0}
+ #detail #chat-side :is(#side-work,#side-shared){grid-area:1/1/-1;padding-block:6px}
+ #detail .thread-shelf{margin-top:0}
  #detail #chat-side #profile-work{padding:2px;outline-offset:-2px}
  #detail[data-side=profile] #chat-side #person-more:has(#profile-work:not([hidden])){padding-inline:4px 14px}
  #detail[data-side=profile] #group-status button{padding-inline:0;hyphens:auto}
- #detail[data-side=profile] #side-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ #detail #side-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
  /* Leave both resize handles clear of the controls. */
  @media(min-width:860px){
   #detail[data-side=profile] #person-more{margin-inline-start:8px}
@@ -2367,6 +2401,10 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 
 /* Fine adjustments stay local to the open page. Full screen keeps its own size. */
 @media(min-width:860px){
+ /* Give both the heading and the reader a touch row with focus margins.
+    Keep the same width limit before and after using the resize grip. */
+ #detail[open]:not(.maximized,.rail-only,.board-only,.view-only,[data-side=knowledge]){
+  max-width:97vw;min-height:min(96dvh,max(2 * 56px,3em))}
  #detail[open].sized:not(.maximized,.rail-only,.board-only,.view-only){
   width:min(97vw,var(--chat-width));height:var(--chat-height);min-width:calc(var(--rail,0px) + 500px)}
  #detail[open].sized.with-rail{--rail:var(--rail-width,222px)}
@@ -2380,7 +2418,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   & #chat-side :is(#person-more,#side-work,#side-shared){padding-inline:10px 26px}
   &[data-side=discussion] .discussion-compose{margin-inline-end:26px}
   &[open]:has(#chat-side[hidden]) #chat{padding-inline-end:clamp(26px,1.6vw,28px)}
-  @container short-profile (height >= max(96px,3em)){
+  @container short-side (height >= max(96px,3em)){
    &[data-side=profile] #chat-side #person-more{padding-inline-end:26px}
   }
  }
@@ -2410,6 +2448,11 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 
 #rail-board:empty,#rail-board:not(:empty)+#rail-summary{display:none}
 #rail-summary{flex:1;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;overflow-anchor:none;padding:0 24px 24px}
+/* Keep room to read a focused inbox entry when its heading would fill the pane. */
+@container chat (height < 9em){
+ #rail-start:has(#rail-board:empty){overflow:auto;overscroll-behavior:contain;overflow-anchor:none}
+ #rail-summary{flex:none;overflow:visible}
+}
 #rail-summary h4{margin:24px 0 8px;font-size:13px;color:var(--muted);font-weight:500}
 #rail-summary p{margin-top:16px}
 #rail-priority p{padding:8px;font-size:14px}

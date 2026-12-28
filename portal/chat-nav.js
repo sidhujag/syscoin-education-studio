@@ -97,7 +97,9 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   function focusList(keyboard){
     // A tap should reveal the available chats without a software keyboard.
     const touch=phone.matches&&!keyboard&&matchMedia("(pointer:coarse)").matches;
-    if(phone.matches)rail.scrollTop=0;
+    // The outer rail also scrolls on short desktops. Reveal the new focus
+    // without moving the list of conversations inside it.
+    rail.scrollTop=0;
     (touch?exit:query).focus({preventScroll:true});
   }
   function toggleList(value,keyboard=false){
@@ -209,6 +211,11 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
         if(!recent)b.dataset.head=row.id;
         copy.append(setMemberName(node("strong"),title),node("small","",memberDisplayName(info)));
         b.append(face(person||{name:sender,id:row.sender}),copy);
+        b.onfocus=()=>{
+          const name=copy.firstElementChild;
+          if(summary.contains(b)&&b.matches(":focus-visible")&&!elementPlacement(name)?.full)
+            name.scrollIntoView({block:"nearest"});
+        };
         b.onclick=e=>{
           if(!current()||thread()||!b.isConnected||blocked(switchReason))return;
           if(recent)choose(row,!e.detail);
@@ -264,11 +271,12 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
         }else line("Choose a channel or person to start a conversation.","p");
       }
     }
-    const anchor=!narrow&&summary.scrollTop&&desired.find(el=>previous.has(rowKeys.get(el))&&elementPlacement(el)?.visible);
+    const reader=start.scrollTop?start:summary;
+    const anchor=!narrow&&reader.scrollTop&&desired.find(el=>previous.has(rowKeys.get(el))&&elementPlacement(el)?.visible);
     const top=anchor&&anchor.getBoundingClientRect().top;
     (narrow?summary:priority).replaceChildren();
     reconcile(target,desired);
-    if(anchor)summary.scrollTop+=anchor.getBoundingClientRect().top-top;
+    if(anchor)reader.scrollTop+=anchor.getBoundingClientRect().top-top;
     if(owned){
       // A changed label or phone layout can replace the button. Recover
       // only the same event, never a new decision for the same thread.
@@ -467,7 +475,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     showList=true;hidden=false;
     modal.classList.remove("view-only");
     modal.setAttribute("aria-labelledby","rail-title");
-    modal.showModal();layout();draw();
+    modal.showModal();layout();draw();start.scrollTop=0;
     // The native modal opened while the rail was hidden; explicitly move
     // focus inside its visible content without opening a keyboard on tap.
     focusList(!e.detail);

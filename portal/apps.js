@@ -1456,7 +1456,9 @@ export function createApps(host){
     const member=contactMember(id);
     if(!member||labelNode&&labelNode.textContent!==member.name)return [];
     const eligible=()=>contactMember(id)?.name===member.name;
-    const info=status(),direct=button(title||(profile?"Open profile":"Message"),async()=>{
+    let pressedWhileDisabled=false;
+    const info=status(),direct=button(title||(profile?"Open profile":"Message"),async e=>{
+      if(e.detail&&pressedWhileDisabled)return;
       if(!live(token)||!direct.isConnected||direct.disabled||direct.hidden)return;
       if(!eligible()){check();return;}
       const current=()=>live(token)&&direct.isConnected&&!direct.hidden;
@@ -1513,6 +1515,13 @@ export function createApps(host){
     updateLabel();
     direct.dataset.returnKey=(profile?"profile:":"message:")+id;
     direct.dataset.contact=id;
+    // A second press can blur the pending status. It can also click a
+    // re-enabled button if the read fails before the pointer comes up.
+    direct.onpointerdown=e=>{
+      if(!e.isPrimary||e.button!==0)return;
+      pressedWhileDisabled=direct.disabled;
+      if(pressedWhileDisabled)e.preventDefault();
+    };
     // The status may fall below a short pane even when the original
     // control was completely visible. Move only its own scrollport.
     function revealStatus(pane){

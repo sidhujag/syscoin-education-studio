@@ -3,6 +3,15 @@ export const text = (id,value) => { $(id).textContent=value; };
 // Enter acts immediately. WebKit can keep a Space press armed across
 // blur and refocus, even when another action ran in between.
 const heldSpace=new WeakSet();
+// A shortcut can keep the same label and focus while its destination
+// changes. A press belongs to the action shown when it began.
+const destinations=new WeakMap();
+export function setButtonDestination(button,key){
+  if(destinations.get(button)?.key===key)return;
+  destinations.set(button,{key});
+  heldSpace.delete(button);
+}
+export const buttonAction=button=>destinations.get(button)??button?.textContent;
 function cancelSpace(){heldSpace.delete(this);}
 function releaseSpace(e){
   if(e.key===" "&&!e.isComposing&&e.keyCode!==229&&!heldSpace.delete(this))e.preventDefault();
@@ -51,11 +60,16 @@ export function closeDialog(box,opener){
 // while the reader stays in the field without starting another interaction.
 export function searchResultFocus(field,firstResult,pendingRead,titleSelector){
   function focusResult(result){
-    // A card can be taller than the reader. Reveal its name once, without
-    // letting a delayed native focus scroll bring the card's top back.
+    // Reveal the whole result when it fits. On taller cards keep the title in
+    // view without a delayed native focus scroll moving it back out.
     const title=titleSelector&&result.querySelector(titleSelector);
     result.focus({preventScroll:!!title});
-    if(title&&document.activeElement===result&&!elementPlacement(title)?.full)
+    if(!title||document.activeElement!==result)return;
+    const box=elementPlacement(result);
+    if(!box||box.full)return;
+    if(box.rect.height<=box.clip.bottom-box.clip.top)
+      result.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    else if(!elementPlacement(title)?.full)
       title.scrollIntoView({block:"start",inline:"nearest",behavior:"instant"});
   }
   let wanted;
@@ -554,6 +568,60 @@ export function mentionChoices(people){
   return people.map(({id,name})=>({
     id,name,marked:marks.has(id),label:"@"+line(memberDisplayName(name),marks.get(id))
   }));
+}
+// Keep the matching word and the part that tells people apart together
+// when the full label spans several pages. The rest of the row is still
+// the full, accessible label, readable with a touch, wheel or Page keys.
+export function revealMention(list,option,query,resize=false){
+  if(!option||list.childElementCount<2)return;
+  const label=option.lastChild,height=list.clientHeight,range=new Range();
+  range.selectNodeContents(label);
+  const prior=option.firstElementChild;
+  if(!height||range.getBoundingClientRect().height<=height+.5){prior?.remove();return;}
+  const top=list.getBoundingClientRect().top+list.clientTop;
+  if(resize){
+    // A reader can be further down the name or browsing other options.
+    const rect=(prior||option).getBoundingClientRect();
+    if(rect.bottom<=top||rect.top<top-1||rect.top>=top+height)return;
+  }
+  const parts=row=>row.lastChild.data.slice(1).trim().split(/\s+/u);
+  const words=parts(option),key=s=>memberSearchText(visibleName(s));
+  const prefix=key(query).split(" ")[0],matched=Math.max(0,words.findIndex(word=>key(word).startsWith(prefix)));
+  const title=words[matched],peers=[...list.children].filter(row=>row!==option).map(row=>parts(row).map(key));
+  const preview=prior||node("span","mention-preview");
+  preview.ariaHidden="true";
+  if(!prior)option.prepend(preview);
+  function present(word){
+    const start=key(word),similar=peers.filter(peer=>peer.some(s=>s.startsWith(start)));
+    const index=words.findLastIndex((part,i)=>i!==matched&&part!=="·"&&!similar.some(peer=>peer.includes(key(part))));
+    if(index<0)return false;
+    function fits(detail){
+      preview.textContent="@"+(matched<index?word+" … "+detail:detail+" … "+word);
+      return preview.scrollWidth<=preview.clientWidth;
+    }
+    const detail=words[index];
+    if(fits(detail))return true;
+    // Long IDs can share both ends. Show only a fragment that distinguishes
+    // this person from all the other matches. Reserve each omitted end.
+    if(!/^[\w.-]{5,}$/.test(detail))return false;
+    const other=similar.flat().join(" ");
+    for(let size=4;size;size--){
+      for(let end=detail.length;end>=size;end--){
+        const piece=detail.slice(end-size,end);
+        if(other.includes(key(piece)))continue;
+        if(fits(piece+(end<detail.length?"…":"")))return true;
+        break;
+      }
+    }
+    return false;
+  }
+  if(!present(title)&&!present(graphemePrefix(title,Math.max(3,prefix.length)))){
+    preview.remove();return;
+  }
+  preview.style.setProperty("--mention-center",height/2+"px");
+  if(getComputedStyle(list).scrollSnapType!=="none")list.style.scrollSnapType="none";
+  const rect=preview.getBoundingClientRect();
+  list.scrollTop+=Math.round(rect.top-top+(rect.height-height)/2);
 }
 export function matchesMember(p,term){
   if(term.trim()===p.id)return true;

@@ -28,15 +28,19 @@ When a channel action loses its response, hold Space on Restore or Agree while S
 
 Give ten people the same first name. Choose the last match from a channel and a thread. Check the submitted recipient ID. Change the audience to two members whose names include commas or middle dots. Verify that each name has a distinct boundary in the review and that the last name remains reachable after enlarging the text. Approving the list must leave the draft unsent.
 
-In Tasks, submit a search and press Down during the read. Check that the first eligible match gets focus. Use Tab and Shift+Tab between tasks with identical titles and read each exact ID before linking. Repeat after editing the query or moving focus. Leave the caret where the user put it. Keep modified arrows and input method composition available to the editor. In Knowledge, repeat with a failed search and a failed More request. Activate Try again by keyboard and read the selected title at 320 × 180.
+In Tasks, submit a search and press Down during the read. The first eligible match should get focus. Use Tab and Shift+Tab between tasks with identical titles. Read each exact ID before linking, then rotate the phone and check the ID again. Repeat after editing the query or moving focus. Leave the caret where the user put it. Keep modified arrows and input method composition available to the editor.
 
-In Find, press Message on a person while the search still has focus. After a delayed lookup, check which chat opened. Repeat after deliberately focusing a different control during the lookup. Keep that new focus.
+In Knowledge, retry a failed search and a failed More request by keyboard. The whole selected result should be visible when it fits. At 320 × 180, check that the title of an oversized result is readable. Scroll away during the read and verify that the page stays put.
 
-Open Profile and enlarge the text. Check the full tap targets for Close, Resize and View tasks before touching any of them. With good and failed photos staged, try an unsupported file, type a caption and remove the failed file. Check the warning, caret and edges of the remaining Remove button at adjacent heights. Repeat with Emoji open and with right-to-left text.
+In Find, press Message twice on the same person while the lookup is pending. Check that one chat opens. Delay a failed response until the second press. Releasing it should leave the error and a working retry. Repeat after moving to a different control and check that it keeps focus.
+
+In Profile, hold Space on View tasks while a first assignment arrives. Repeat with a replacement task that has the same title. Keep the action readable. Releasing a press should open only its original destination if it stayed current. Use a fresh press to open the new task. Repeat with a pointer, enlarged text and a short window. Check the full tap targets for Close, Resize and the task action before touching any of them.
 
 Check the same person's name in People, the Chats list, the conversation and its Tasks button. Include a non-emoji letter followed by U+FE0F, joined Arabic, a combining accent and an emoji keycap. Verify the letters on screen as well as the exact name in the source. Opening Tasks should show the same name and filter by that person's ID. Keep an unsent draft throughout.
 
 In a channel, use two members with the same name. Give a third member the name plus the second member's displayed ID suffix. Check that all three mention choices remain distinct in the owner and participant views. Pick each by touch or keyboard. Verify the original text and exact recipient ID in the submitted message. Rename a member while the list is open and check that an old choice cannot replace the draft.
+
+At 320 × 180 with double text size, try two long names that differ only at the end. Repeat with different middle names and with identical names whose IDs share both ends. Check that the first highlight and each arrow selection show what matched and what distinguishes the person together. Scroll the full name with Page Up and Page Down without changing the recipient. Rotate to a taller screen and make sure a name that fits appears only once.
 
 Use both writing directions and enlarge the text using the browser’s own text sizing. Rotate the phone. Check that Home and the adjacent actions each have room to read and tap. In a short thread, focus Reply immediately after rotating. Check the center and edges of the button. Its label, the draft and the exit must stay usable.
 
@@ -44,7 +48,9 @@ In a channel and a thread, start a draft and change the audience. Hold a pointer
 
 Repeat with the keyboard in both owner and participant Chats. Hold Space, approve with Enter, move to Send, let Space repeat and release it. Check that the draft is intact and the recipient has no new message. Try again after a lost reply receipt. Moving to Retry and releasing a held key must make no request. A new press should recover the original receipt. Verify the saved message count as well as the number of attempts.
 
-In Profile with enlarged text, attach a good photo and a damaged one, then choose an unsupported file. Read both errors, open Emoji, pick a later item and remove the failed photo. Check the edges of Preview, Remove and Send in a short window. Confirm that only a deliberate Send delivers the caption and the surviving photo. Repeat after rotating while a channel decision needs confirmation. Check that the focused action remains readable unless you scrolled away.
+In Profile, type a caption, attach three good photos and a damaged one, then choose an unsupported file. Read both errors, open Emoji and pick a later item. Select a word in the caption and tap the failed photo’s Remove twice near its lower edge. Check the selection before typing. The second tap must leave the caption, photos and conversation untouched. Use the keyboard to remove a different photo and add a new one. Check the edges of Preview, Remove and Send, then verify the exact text and files delivered after Send.
+
+Rotate with the last line of a long draft in view. Check the line before typing and again after an edit or paste. Repeat in a thread, then while reading an earlier passage. Check that scrolling wins until you resume editing. Repeat with a channel decision waiting and make sure the focused action stays readable unless you scrolled away.
 
 With only a damaged photo at 320 × 180 and 320 × 240, check double and triple text in both directions. Try a monospace font. The whole warning should fit, including with Emoji open. Tap twice near the lower edge of the same ×. Keep the caption and check that the second tap cannot choose a file, insert an emoji or send a message.
 

@@ -43,4 +43,24 @@ async function readMiddle(draft){
   }));
   return rememberPassage(draft);
 }
-module.exports={rememberPassage,readMiddle};
+// Compare the text a reader can see with the full accessible name.
+// A scrollable label may have several complete lines outside the menu.
+async function visibleMention(option){
+  return option.evaluate(el=>{
+    const menu=el.parentElement,rect=menu.getBoundingClientRect();
+    const left=rect.left+menu.clientLeft,top=rect.top+menu.clientTop;
+    const walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),range=new Range();
+    let shown="";
+    for(let n;n=walk.nextNode();){
+      for(let i=0;i<n.length;i++){
+        range.setStart(n,i);range.setEnd(n,i+1);
+        const r=range.getBoundingClientRect();
+        if(r.width&&r.height&&r.top>=top-.5&&r.bottom<=top+menu.clientHeight+.5&&
+           r.left>=left-.5&&r.right<=left+menu.clientWidth+.5&&
+           el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))shown+=n.data[i];
+      }
+    }
+    return shown;
+  });
+}
+module.exports={rememberPassage,readMiddle,visibleMention};

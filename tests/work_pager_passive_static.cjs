@@ -14,7 +14,9 @@ const common=["node","showProgress","watchReaderScroll"].map(n=>extract(ui,n)).j
 const helpers=["visibleWorkRead","focusWorkRead"].map(n=>extract(work,n)).join("\n");
 const group=work.slice(work.indexOf("const initiativeActions=new WeakMap()"),work.indexOf("function initiative(item,")).replaceAll("export function","function");
 const handlers=app.slice(app.indexOf('$("project-back").onclick=()=>changeProjectPage('),app.indexOf("function changePage(next){"));
-const code=common+"\n"+group+"\n"+helpers+`
+const display=ui.match(/^export (const memberDisplayName=.*)$/m)[1];
+const caption=app.match(/^function memberCaption\(.*$/m)[0];
+const code=[common,display,caption,group,helpers].join("\n")+`
 const $=id=>document.getElementById(id),text=(id,value)=>$(id).textContent=value;
 const never=()=>{throw Error("No external or task action is allowed in a static fixture.");};
 let projectPage=1,maxWork=6,version=0,revealProjects=false,briefing=null,briefingCoordinator,workProjection,returningWork;

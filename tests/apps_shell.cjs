@@ -228,11 +228,11 @@ test("Attachment keyboard · failure after moving to "+target+" at "+width,async
   assert.equal(await p.inputValue("#draft"),"Keep the caption");assert.deepEqual(writes,[]);
 });
 
-async function doubleComposerText(p){
-  await p.locator("#detail,#detail *").evaluateAll(els=>{
+async function enlargeComposerText(p,scale=2){
+  await p.locator("#detail,#detail *").evaluateAll((els,scale)=>{
     const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
-    els.forEach((el,i)=>{el.style.fontSize=2*sizes[i]+"px";el.style.fontFamily="monospace";});
-  });
+    els.forEach((el,i)=>{el.style.fontSize=scale*sizes[i]+"px";el.style.fontFamily="monospace";});
+  },scale);
 }
 async function touchTarget(p,selector){
   return p.locator(selector).evaluate(async el=>{
@@ -249,7 +249,7 @@ test("Attachment keyboard · doubled text and mixed photos with Apps "+(apps?"on
   await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
   await p.fill("#draft","Check photo");
   await choosePhoto(p,apps);await choosePhoto(p,apps,true);
-  await doubleComposerText(p);
+  await enlargeComposerText(p);
   for(const height of [670,541,240,180]){
     await p.setViewportSize({width:320,height});await p.keyboard.insertText(".");
     for(const selector of [".thumb .remove","#remove-failed","#post","#draft","#preview-access"])
@@ -260,6 +260,103 @@ test("Attachment keyboard · doubled text and mixed photos with Apps "+(apps?"on
   await p.locator("#remove-failed").tap();await p.waitForSelector("#failed-file",{state:"hidden"});
   assert.ok(await touchTarget(p,apps?"#send .apps-add":"#attach"));
   assert.equal(await p.inputValue("#draft"),"Check photo....");assert.deepEqual(writes,[]);
+});
+
+test("Owner draft reader · typing during a page scroll keeps the edited line visible",async t=>{
+  const {p,dm,writes}=await mount(t,{width:320,height:240});await dm();
+  const draft=p.locator("#draft");
+  const text=Array.from({length:20},(_,i)=>String(i)).join("\n");
+  await draft.fill(text);await p.keyboard.type(".");
+  await p.keyboard.press("PageUp");await p.keyboard.type("K");
+  // Page Up can move the caret or scroll the textarea, depending on the platform.
+  const result=await draft.evaluate(async el=>{
+    let last=el.scrollTop,stable=0;
+    for(let i=0;i<120&&stable<8;i++){
+      await new Promise(done=>requestAnimationFrame(done));
+      stable=last===el.scrollTop?stable+1:0;last=el.scrollTop;
+    }
+    const style=getComputedStyle(el),line=parseFloat(style.lineHeight);
+    const row=el.value.slice(0,el.selectionStart).split("\n").length-1;
+    const y=parseFloat(style.paddingTop)+(row+.5)*line-el.scrollTop;
+    return {active:document.activeElement===el,stable,caret:el.selectionStart,
+      text:el.value,visible:y>=0&&y<=el.clientHeight,scrollable:el.clientHeight<el.scrollHeight};
+  });
+  assert.ok(result.active&&result.scrollable&&result.stable===8&&result.visible);
+  assert.equal(result.caret,result.text.indexOf("K")+1);
+  assert.equal(result.text.replace("K",""),text+".");assert.deepEqual(writes,[]);
+});
+
+test("Attachment keyboard · a page key does not scroll the active caption out of view",async t=>{
+  const {p,dm,writes}=await mount(t,{width:320,height:610});await dm();
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  const draft=p.locator("#draft");
+  await draft.fill("C");await choosePhoto(p,true);await choosePhoto(p,true,true);
+  await enlargeComposerText(p,3);
+  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("notes")});
+  await p.waitForSelector(".file-rejection");
+  for(const height of [539,540,541])await p.setViewportSize({width:320,height});
+  await p.locator("#remove-failed").focus();await p.keyboard.press("Tab");
+  assert.ok(await draft.evaluate(el=>document.activeElement===el));
+  await p.keyboard.press("PageUp");await p.keyboard.type("K");
+  // Native scrolling can continue past the next character.
+  assert.ok(await p.locator("#chat").evaluate(async el=>{
+    let last=el.scrollTop,stable=0;
+    for(let i=0;i<120&&stable<8;i++){
+      await new Promise(done=>requestAnimationFrame(done));
+      stable=last===el.scrollTop?stable+1:0;last=el.scrollTop;
+    }
+    return stable===8;
+  }),"Chat scroll settled");
+  for(const selector of ["#draft:focus","#remove-failed","#post"])assert.ok(await touchTarget(p,selector),selector);
+  assert.match(await draft.inputValue(),/^(CK|KC)$/);assert.deepEqual(writes,[]);
+});
+
+for(const [width,height,dir,scale,empty,center] of [[320,180,"rtl",3,true],[340,239,"ltr",2.25,true],
+  [480,900,"ltr",3,true,true],[320,650,"rtl",1,false]])
+test("Attachment keyboard · clearing a failed photo leaves the caption editable at "+width+"×"+height,async t=>{
+  const {p,dm,writes}=await mount(t,{width,height:Math.max(240,height)});await dm();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const draft=p.locator("#draft");
+  await draft.fill("Road 26");await enlargeComposerText(p,scale);
+  await choosePhoto(p,true,true);
+  if(empty){
+    await p.setInputFiles("#files",{name:"empty.png",mimeType:"image/png",buffer:Buffer.alloc(0)});
+    await p.waitForSelector(".file-rejection");
+  }
+  await p.setViewportSize({width,height});await draft.focus();
+  const readable=()=>draft.evaluate(el=>{
+    const s=getComputedStyle(el),ctx=document.createElement("canvas").getContext("2d");
+    ctx.font=s.fontSize+" "+s.fontFamily;
+    const space=el.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight);
+    return space>=2*ctx.measureText("M").width;
+  });
+  assert.ok(await touchTarget(p,"#remove-failed"));assert.ok(await readable());
+  const r=await p.locator("#remove-failed").boundingBox();
+  const x=center?r.width/2:dir==="rtl"?r.width-4:4;
+  const tap=()=>p.touchscreen.tap(Math.floor(r.x+x),Math.floor(r.y+(center?r.height/2:4)));
+  await tap();await p.waitForSelector("#remove-failed",{state:"hidden"});await tap();
+  assert.equal(await p.isVisible(".apps-chooser[open],.apps-host[open]"),false);
+  await draft.focus();await p.keyboard.type("!");
+  assert.equal(await draft.inputValue(),"Road 26!");assert.ok(await readable());
+  await choosePhoto(p,true);assert.equal(await p.isVisible(".file-rejection"),false);
+  assert.equal(await draft.inputValue(),"Road 26!");assert.deepEqual(writes,[]);
+});
+
+test("Attachment keyboard · zooming after a refusal leaves the draft and reason clear of Apps",async t=>{
+  const {p,dm,writes}=await mount(t,{width:320,height:240});await dm();
+  await p.fill("#draft","Road 26");await choosePhoto(p,true,true);
+  await p.setInputFiles("#files",{name:"empty.png",mimeType:"image/png",buffer:Buffer.alloc(0)});
+  const reason=p.locator(".file-rejection");await reason.waitFor();
+  await p.setViewportSize({width:318,height:180});await p.focus("#draft");
+  await enlargeComposerText(p,3);
+  assert.ok(await touchTarget(p,"#draft"));
+  await p.setViewportSize({width:480,height:900});
+  assert.ok(await touchTarget(p,"#send .apps-add"));
+  assert.ok(await reason.evaluate(el=>{
+    const r=el.getBoundingClientRect(),plus=document.querySelector("#send .apps-add").getBoundingClientRect();
+    return el.contains(document.elementFromPoint(plus.x+plus.width/2,r.y+r.height/2));
+  }));
+  assert.equal(await p.inputValue("#draft"),"Road 26");assert.deepEqual(writes,[]);
 });
 
 for(const route of ["draft","quote","photo","preview"])
@@ -285,7 +382,7 @@ for(const close of ["Escape","outside","panel","file picker"])
 test("Attachment keyboard · shrinking an open Apps chooser returns to a reachable launcher via "+close,async t=>{
   const {p,dm,writes}=await mount(t,{width:320,height:240});await dm();
   await p.fill("#draft","Keep this private.");await choosePhoto(p,true);
-  if(close==="Escape")await doubleComposerText(p);
+  if(close==="Escape")await enlargeComposerText(p);
   const launch="#send .apps-add";
   await p.locator(launch).tap();await p.waitForSelector(".apps-chooser[open]");
   if(close==="panel"){

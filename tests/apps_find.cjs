@@ -303,6 +303,46 @@ for(const width of [320,1180])test("Find · a pointer Message follows the chosen
   assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
 });
 
+for(const [width,failure] of [[320,false],[1180,false],[1180,true]])test("Find · pressing Message again during a lookup at "+width+(failure?" with a failure before release":""),async t=>{
+  const {p,panel,button,directory,find,state,calls}=await mount(t,width,640);
+  const reads=[];
+  p.on("request",r=>{
+    const q=new URL(r.url()).searchParams;
+    if(q.get("op")==="messages")reads.push(q.get("member"));
+  });
+  await directory();await find();
+  const direct=button("Message Sam Ray"),exact=d=>d.action==="discover"&&d.query==="sam";
+  const point=await direct.evaluate(el=>{
+    const r=el.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2];
+  });
+  // Repeat at the same coordinates even while the native button is disabled.
+  const press=()=>width===320?p.touchscreen.tap(...point):p.mouse.click(...point);
+  let release;
+  const pending=new Promise(resolve=>release=resolve);
+  state.hook=d=>exact(d)?pending:null;
+  try{
+    await press();
+    const status=panel.getByRole("status").filter({hasText:/opening/i});await status.waitFor();
+    assert.ok(await direct.isDisabled());
+    if(failure){
+      await p.mouse.down();release({syntheticReadFailure:true});
+      await panel.getByText(/Couldn’t load this right now/).waitFor();
+      await p.mouse.up();
+      assert.ok(await direct.evaluate(el=>!el.disabled&&el===document.activeElement));
+    }else{
+      await press();
+      assert.ok(await status.evaluate(el=>el===document.activeElement));
+    }
+    assert.deepEqual(reads,[]);
+  }finally{release();}
+  if(failure){state.hook=null;await p.keyboard.press("Space");}
+  await p.waitForSelector("#messages article");
+  assert.equal(calls.filter(exact).length,failure?2:1);
+  assert.deepEqual(reads,["sam"]);
+  assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
+  assert.ok(!await panel.isVisible());
+});
+
 test("A person opens the owner profile without sending, and respects a newer draft",async t=>{
   const {p,directory,find,pick,button,calls}=await mount(t,1320,856);
   await directory();await find();await pick("Sam Ray").click();

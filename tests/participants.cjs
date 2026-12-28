@@ -395,7 +395,7 @@ test("Participant composer · only mounted drafts are observed through navigatio
   await p.evaluate(()=>fixture.logout());await check(0);
 });
 
-const {rememberPassage,readMiddle}=require("./support/draft_reader.cjs");
+const {rememberPassage,readMiddle,visibleMention}=require("./support/draft_reader.cjs");
 for(const [width,height,grow] of [[320,230],[390,320],[390,680,true]])for(const mode of ["reading","caret","selection"])
 test("Participant composer · rewrap a scrolled draft after "+mode+" at "+width+(grow?" with larger type":""),async t=>{
   const p=await mount(t,grow?width:1180,"UTC",grow?{height}:{}),draft=typed(p,"Message #Release planning");
@@ -445,6 +445,120 @@ test("Participant composer · rewrap a scrolled draft after "+mode+" at "+width+
     await p.keyboard.insertText("X");
     assert.equal(await draft.inputValue(),text.slice(0,start)+"X"+text.slice(end));
   }
+  await noParticipantWrites(p);
+});
+
+for(const reply of [false,true])
+test("Participant composer · rapid rotation retains the focused "+(reply?"reply":"message")+" line",async t=>{
+  const p=await mount(t,390,"UTC",{height:680});
+  if(reply)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const draft=p.locator(reply?".ph-side textarea":".ph-main textarea");
+  const body="Please check the new notes before the next meeting. ".repeat(16);
+  await p.setViewportSize({width:501,height:240});
+  await draft.fill(body);
+  await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+  const settle=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  const end=async()=>assert.ok(await draft.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return document.activeElement===el&&el.selectionStart===el.value.length&&
+      r.top>=0&&r.bottom<=innerHeight&&el.scrollHeight-el.clientHeight-el.scrollTop<=1;
+  }));
+  await settle();await end();
+  const rotate=async()=>{
+    for(const [width,height] of [[500,240],[501,680],[500,240],[501,240]])await p.setViewportSize({width,height});
+    await settle();await end();
+  };
+  await rotate();
+  // A tall, wide intermediate layout can clamp both the page and the
+  // inner draft scroll before either observer sees a changed size.
+  const clamped=await draft.evaluate(el=>{
+    const before=el.scrollTop,min=el.style.minWidth;
+    el.style.minWidth="150vw";
+    const moved=el.scrollTop<before;
+    el.style.minWidth=min;
+    scrollTo(0,0);
+    window.dispatchEvent(new Event("resize"));
+    return moved;
+  });
+  assert.ok(clamped);await settle();await end();
+  // Scrolling only the page to read earlier messages still opts out.
+  await p.evaluate(()=>{scrollTo(0,0);window.dispatchEvent(new Event("resize"));});
+  await settle();assert.equal(await p.evaluate(()=>scrollY),0);
+  // A new edit, including one without a keydown, resumes composing.
+  await draft.fill("Road 26");
+  await p.evaluate(()=>scrollTo(0,0));await settle();
+  assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=innerHeight));
+  await p.keyboard.insertText("!");
+  await settle();await end();assert.equal(await draft.inputValue(),"Road 26!");
+  // A single line has no internal scroll offset to reveal a page clamp.
+  await rotate();
+  await p.evaluate(()=>{scrollTo(0,0);window.dispatchEvent(new Event("resize"));});
+  await settle();assert.equal(await p.evaluate(()=>scrollY),0);
+  await noParticipantWrites(p);
+});
+
+for(const reply of [false,true])
+test("Participant composer · a short "+(reply?"reply":"message")+" follows rotation but leaves the reader alone",async t=>{
+  const p=await mount(t,568,"UTC",{height:680});
+  if(reply)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const draft=p.locator(reply?".ph-side textarea":".ph-main textarea");
+  const settle=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  const resize=async dimensions=>{
+    for(const [width,height] of dimensions)await p.setViewportSize({width,height});
+    await settle();
+  };
+  await resize([[500,224]]);
+  await draft.fill("Ready to review");
+  await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+  await settle();
+  const visible=()=>draft.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return el===document.activeElement&&el.selectionStart===el.value.length&&el.clientHeight===el.scrollHeight&&
+      r.top>=0&&r.bottom<=innerHeight&&document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===el;
+  });
+  assert.ok(await visible());
+  // The page can lose its offset even though a short field has no scroll of its own.
+  for(const stop of [[435,700],[860,760]]){
+    await resize([[420,198],stop,[390,180],[500,224]]);
+    assert.ok(await visible());
+  }
+  const edge=await draft.evaluate(el=>el.closest(".ph-compose").getBoundingClientRect().bottom-4);
+  await p.mouse.move(4,edge);await p.mouse.wheel(0,-400);
+  await p.waitForFunction(()=>scrollY===0);
+  await resize([[390,180],[500,224]]);
+  assert.equal(await p.evaluate(()=>scrollY),0);
+  await p.keyboard.insertText("!");await settle();
+  assert.ok(await visible());assert.equal(await draft.inputValue(),"Ready to review!");
+  await noParticipantWrites(p);
+});
+
+for(const reply of [false,true])
+test("Participant composer · a "+(reply?"reply":"message")+" edit during a page scroll keeps its line",async t=>{
+  const p=await mount(t,568,"UTC",{height:205});
+  if(reply)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const draft=p.locator(reply?".ph-side textarea":".ph-main textarea");
+  const settle=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await draft.fill("Review");
+  await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));await settle();
+  // A page scroll may reach a focused field without a wheel event.
+  // Let the same edit race an unfinished scroll and follow a settled one.
+  for(const phase of ["scrollend","scroll"]){
+    await draft.evaluate((el,phase)=>new Promise(done=>{
+      window.addEventListener(phase,()=>{
+        el.setRangeText("!",el.selectionStart,el.selectionEnd,"end");
+        el.dispatchEvent(new InputEvent("input",{bubbles:true,inputType:"insertText",data:"!"}));
+        requestAnimationFrame(()=>{scrollTo(0,0);done();});
+      },{once:true});
+      scrollTo(0,0);
+    }),phase);
+    await settle();
+    if(phase==="scrollend"){
+      assert.equal(await p.evaluate(()=>scrollY),0);
+      await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));await settle();
+    }
+  }
+  assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().bottom<=innerHeight));
+  assert.equal(await draft.inputValue(),"Review!!");
   await noParticipantWrites(p);
 });
 
@@ -1154,18 +1268,28 @@ test("Participant composer · new post during "+path+" "+height,async t=>{
     const current=await reach("Use current audience");
     assert.ok(await button(p,"Send message").isDisabled());
     const list=p.locator(".ph-compose .ph-prompt");
-    const lines=await list.evaluate(el=>{
-      const range=document.createRange(),box=el.getBoundingClientRect();
-      range.selectNodeContents(el);
-      return Array.from(range.getClientRects()).filter(r=>r.bottom>box.top&&r.top<box.bottom)
-        .map(r=>r.top>=box.top-1&&r.bottom<=box.bottom+1);
-    });
-    assert.ok(lines.length&&lines.every(Boolean),"Show complete recipient lines above the decision");
+    const recipients=["Owner","Marie Weber",...Array.from({length:32},(_,i)=>"Reviewer "+(i+1)),"Ana Cruz","Kai Lee"];
+    const checkNames=async()=>{
+      assert.deepEqual(await list.getByRole("listitem").allTextContents(),recipients);
+      // Only measure the name text. The list itself extends past both
+      // edges of the reading area while someone scrolls through it.
+      const lines=await list.evaluate(el=>{
+        const range=document.createRange(),box=el.getBoundingClientRect();
+        return Array.from(el.querySelectorAll("[role=listitem] bdi")).flatMap(name=>{
+          range.selectNodeContents(name);
+          return Array.from(range.getClientRects()).filter(r=>r.bottom>box.top&&r.top<box.bottom)
+            .map(r=>r.top>=box.top-1&&r.bottom<=box.bottom+1);
+        });
+      });
+      assert.ok(lines.length&&lines.every(Boolean),"Show complete recipient lines above the decision");
+    };
+    await checkNames();
     await list.evaluate(el=>el.scrollTop=el.scrollHeight);const previous=await list.evaluate(el=>el.scrollTop);
     assert.ok(previous>0);
     await current.focus();await refresh();
     assert.ok(await current.evaluate(el=>el===document.activeElement));
     assert.equal(await list.evaluate(el=>el.scrollTop),previous);
+    await checkNames();
     await p.keyboard.press("Enter");assert.equal(await draft.inputValue(),text);
     assert.ok(await draft.evaluate(el=>el===document.activeElement));
     assert.deepEqual(await posts(),[]);assert.ok(await button(p,"Send message").isEnabled());
@@ -1728,6 +1852,51 @@ test("Participant audience · a replacement cannot reuse a departed recipient’
   assert.match(note,/Kim · second/);assert.doesNotMatch(note,/first/);
   await approve.press("Enter");assert.equal(await draft.inputValue(),"Still editing.");
   assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});
+
+for(const thread of [false,true])test("Participant mentions · Page keys reveal the selected name in a "+(thread?"thread":"channel"),async t=>{
+  const p=await mount(t,320,"UTC",{height:180});
+  const names=["Lima","Silva"].map(last=>"Isabella Maria Ferreira de Almeida Carvalho "+last);
+  await p.evaluate(async names=>{
+    fixture.groupMembers=["north","south"];
+    fixture.info.members.push(...names.map((name,i)=>({name,id:fixture.groupMembers[i],role:"Analyst"})));
+    fixture.info.channels[0].revision++;await home.refresh();
+  },names);
+  if(thread)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const panel=p.locator(thread?".ph-side":".ph-main"),draft=panel.locator("textarea");
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await draft.fill("@Is");
+  await panel.locator(".ph-pick").first().evaluate(el=>{
+    const size=parseFloat(getComputedStyle(el).fontSize)*2;
+    document.styleSheets[0].insertRule(".ph-pick{font-size:"+size+"px!important}");
+  });
+  await p.keyboard.type("a");
+  const selected=panel.locator(".ph-selected");
+  for(const [i,last] of ["Lima","Silva"].entries()){
+    if(i)await p.keyboard.press("ArrowDown");
+    const visible=await visibleMention(selected);
+    assert.ok(visible.includes("Isabella")&&visible.includes(last),visible);
+    assert.equal(await panel.getByRole("button",{name:"@"+names[i],exact:true}).getAttribute("class"),await selected.getAttribute("class"));
+  }
+  const lines=()=>selected.evaluate(el=>{
+    const menu=el.parentElement,top=menu.getBoundingClientRect().top+menu.clientTop;
+    const range=new Range();range.selectNodeContents(el);
+    return [...range.getClientRects()].map(r=>r.top>=top-.5&&r.bottom<=top+menu.clientHeight+.5&&
+      el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)));
+  });
+  for(const key of ["PageDown","PageUp"]){
+    const seen=await lines();assert.ok(seen.includes(false));
+    for(let i=0;i<seen.length;i++){
+      await p.keyboard.press(key);
+      (await lines()).forEach((visible,j)=>seen[j]||=visible);
+    }
+    assert.ok(seen.every(Boolean),key+" must expose every line of the name");
+    assert.equal(await selected.evaluate(el=>el.lastChild.data),"@"+names[1]);
+    assert.deepEqual(await draft.evaluate(el=>[document.activeElement===el,el.value,el.selectionStart,el.selectionEnd]),[true,"@Isa",4,4]);
+  }
+  await p.keyboard.press("Enter");assert.equal(await draft.inputValue(),"@"+names[1]+" ");assert.deepEqual(await posts(),[]);
+  await p.keyboard.type("Review");await button(panel,"Send message").press("Enter");await p.waitForFunction(()=>!home.hasDraft());
+  assert.deepEqual((await posts()).map(b=>[b.body,b.mentions,b.reply_to||null]),[["@"+names[1]+" Review",["south"],thread?40:null]]);
 });
 
 test("Participant mentions · an authored name cannot occupy another recipient’s suffix",async t=>{

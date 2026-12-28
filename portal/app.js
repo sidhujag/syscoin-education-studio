@@ -1,4 +1,4 @@
-import { preventRepeatedActivation, setAriaDisabled, $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
+import { preventRepeatedActivation, setAriaDisabled, setButtonDestination, $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -501,9 +501,12 @@ function updateNotices(){
   $("alert").hidden=!$("workspace-notice").hasChildNodes()&&!$("alert").querySelector(".delivery-notice");
 }
 function notice(value=""){text("workspace-notice",value);updateNotices();}
+let signOutReader;
 function revealNoticeFocus(){
   const button=document.activeElement,panel=$("alert"),retry=$("logout");
   if(panel.contains(retry)&&(panel.contains(button)||retry.hidden&&button===document.body)){
+    // A reader may have scrolled back to the start of a tall warning.
+    if(signOutReader?.focused())return;
     // Keep the status and its retry together after rotation or text enlargement.
     const target=button===retry&&panel.offsetHeight>innerHeight?button:panel;
     target.scrollIntoView({block:"nearest",behavior:"instant"});
@@ -1943,21 +1946,26 @@ function revealChannelAction(target){
   const at=elementPlacement(target);
   if(!at||at.full)return;
   // Centering a tall action can leave two partial lines in a short reader.
-  const block=at.rect.height>at.clip.bottom-at.clip.top?"start":"nearest";
+  const block=at.rect.height>at.clip.bottom-at.clip.top?"start":
+    target===$("profile-work")?"center":"nearest";
   target.scrollIntoView({block,inline:"nearest",behavior:"instant"});
 }
 const channelReader=$("person-more");
+function profileAction(){
+  const action=document.activeElement;
+  return action===$("profile-work")||$("group-status").contains(action)?action:null;
+}
 const channelMotion=watchReaderScroll({
   events:channelReader,
-  focused:()=>$("group-status").contains(document.activeElement)?document.activeElement:null,
+  focused:profileAction,
   position:()=>channelReader.scrollTop,
   limit:()=>Math.max(0,channelReader.scrollHeight-channelReader.clientHeight)
 });
 // A narrower profile or a new status can move a focused action a whole
 // row. Follow keyboard focus until the reader scrolls somewhere else.
 function followChannelAction(){
-  const action=document.activeElement;
-  if($("group-status").contains(action)&&action.matches(":focus-visible")&&!channelMotion.focused())
+  const action=profileAction();
+  if(action?.matches(":focus-visible")&&!channelMotion.focused())
     revealChannelAction(action);
 }
 // A fast rotation can clamp the scroll offset in an intermediate layout
@@ -1968,6 +1976,9 @@ window.visualViewport?.addEventListener("resize",followChannelAction);
 const channelSize=new ResizeObserver(followChannelAction);
 channelSize.observe(channelReader);
 channelSize.observe($("group-status"));
+channelSize.observe($("profile-work"));
+// A new assignment can move the shortcut without changing its size.
+channelSize.observe($("profile-assignment"));
 function keepChannelActionVisible(){
   // A wheel or touch scroll can leave focus on a button far below the
   // names being read. Check its position before changing the note or list.
@@ -2704,6 +2715,7 @@ function profileAssignment(task){
   const summary=task?(task.active?"Assigned":"Last task")+" · "+elapsed(task.at)+"\n"+task.title:"";
   const label=task?(task.active?"View assigned task":"View last task"):"View tasks";
   if($("profile-assignment").textContent!==summary)text("profile-assignment",summary);
+  setButtonDestination($("profile-work"),JSON.stringify([selected,task?.key,label]));
   if($("profile-work").textContent!==label)text("profile-work",label);
 }
 function memberStatus(){
@@ -3729,6 +3741,13 @@ $("logout").onclick=async()=>{
   if(tools.busy()||((tools.hasDraft()||chat.hasDraft()||plainDrafts.size||participant?.hasDraft()||hosting.hasDraft())&&!confirm("Discard your draft and sign out?")))return;
   clean();
   const retry=$("logout"),panel=$("alert");
+  if(!signOutReader){
+    signOutReader=watchReaderScroll({events:document,scrollEvents:window,
+      focused:()=>panel.contains(document.activeElement)?document.activeElement:null,
+      position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+    // A fast rotation can clamp scroll without changing the final layout size.
+    window.visualViewport?.addEventListener("resize",revealNoticeFocus);
+  }
   text("account","");
   retry.hidden=true;
   panel.append(retry);

@@ -543,6 +543,17 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
                 offset>=restored.clipHeight-1?restored.clipHeight-1:offset;
               scroll.scrollTop+=restored.offset-visibleOffset;
             }
+            // WebKit can reveal the refocused status after showModal returns.
+            // Keep the transferred reading point through that first paint.
+            if(!elementPlacement(status)?.full){
+              const place=sample();
+              requestAnimationFrame(()=>{
+                if(request!==read||!valid()||!ownsFocus()||viewport()!==place.layout||
+                   reader.focused()||!elementPlacement(status)?.full)return;
+                browser.scrollTop=place.browser;scroll.scrollTop=place.results;
+                prior=sample();
+              });
+            }
           }else if(!elementPlacement(status)?.full)status.scrollIntoView({block:"nearest",behavior:"instant"});
           prior=sample();
         }
@@ -564,9 +575,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(!before||known.has(saved?.key))break;
         params.before=before;
       }
-      const preservePosition=preserveViewport();
+      const retained=preserveViewport()&&sample();
       const revealStatus=firstRetry&&!pagingFocus&&document.activeElement===status&&
-        elementPlacement(status)?.full&&!preservePosition;
+        elementPlacement(status)?.full&&!retained;
       first.hidden=!cursors[0];
       list.append(...rows);
       const cards=rows.map(row=>row.querySelector("[data-item]"));
@@ -581,8 +592,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         data.total>0&&(initial||before)?"No results on this page.":term?"No matches. Try a shorter search.":empty;
       if(handoff){
         const next=cards[0]||(!more.hidden?more:list.querySelector(".kb-entry:last-child .kb-card"))||search;
-        if(preservePosition)next.focus({preventScroll:true});
-        else resultFocus.focus(next);
+        if(retained){
+          // Clearing a focused status can clamp the old scroll range before
+          // WebKit lays out the new rows. Keep the reader's chosen offsets.
+          next.focus({preventScroll:true});
+          browser.scrollTop=retained.browser;scroll.scrollTop=retained.results;
+        }else resultFocus.focus(next);
       }else if(revealStatus&&readingStatus&&!elementPlacement(status)?.full)
         status.scrollIntoView({block:"nearest",behavior:"instant"});
       resultFocus.loaded(request);

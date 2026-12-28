@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { preventRepeatedActivation, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, mentionChoices, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
+import { preventRepeatedActivation, buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, mentionChoices, revealMention, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -197,6 +197,25 @@ function measureDraft(value,style,visit){
 
 export function draftReader(input){
   let layout,reading,top;
+  // A page key can keep scrolling past the next edit. The edit can
+  // itself emit scrollend before the keyboard animation finishes.
+  let pageKey,following;
+  function stopFollowing(){
+    pageKey=null;following?.close();following=null;
+  }
+  input.addEventListener("keydown",e=>{
+    if(e.isTrusted&&["PageUp","PageDown","Home","End"].includes(e.key)){
+      stopFollowing();
+      if(input.scrollHeight>input.clientHeight)pageKey=e;
+    }
+  });
+  input.addEventListener("blur",stopFollowing);
+  input.addEventListener("pointerdown",stopFollowing);
+  input.addEventListener("scrollend",()=>{
+    if(!following)return;
+    if(following.focused()||document.activeElement!==input)return stopFollowing();
+    reading=null;fit();
+  });
   const activeEnd=()=>input.selectionDirection==="backward"?input.selectionStart:input.selectionEnd;
   function changed(){
     return !layout||layout.width!==input.clientWidth||layout.height!==input.clientHeight||
@@ -259,9 +278,20 @@ export function draftReader(input){
     else if(y-line/2<top||y+line/2>top+height)input.scrollTop=Math.round(y-height/2);
     top=input.scrollTop;
   }
-  function reset(){reading=layout=null;}
-  function resize(){if(layout&&changed())fit();}
+  function reset(){stopFollowing();reading=layout=null;}
+  // Rapid reflow can restore the dimensions between observer samples
+  // but leave a different scroll offset. An intentional scroll updates top.
+  function resize(){
+    if(!layout||!changed()&&top===input.scrollTop)return;
+    const clamped=input.scrollTop<Math.min(top,input.scrollHeight-input.clientHeight);
+    fit();
+    return clamped;
+  }
   function edit(){
+    if(pageKey&&!pageKey.defaultPrevented&&document.activeElement===input){
+      following=watchComposer(input,()=>document.activeElement===input?input:null);
+      pageKey=null;
+    }
     const follow=reading||changed();
     reading=null;
     if(follow&&document.activeElement===input)fit();
@@ -361,6 +391,11 @@ export function trackDraft(input,pane,send,review){
     if(frame!==undefined)cancelAnimationFrame(frame);
     fit();
   }
+  function viewport(event){
+    if(focused()===input)draft.resize();
+    if(event.currentTarget===window)fitNow();
+    else schedule();
+  }
   const resize=new ResizeObserver(fitNow);
   function watch(el){
     if(document.activeElement!==el)return;
@@ -373,16 +408,16 @@ export function trackDraft(input,pane,send,review){
       for(const part of [el,pane,...section.children])resize.observe(part);
       // A keyboard can open and close between two ResizeObserver samples.
       // The pane can return to its original size with its scroll reset.
-      window.addEventListener("resize",fitNow);
+      window.addEventListener("resize",viewport);
       // A quick rotation can clamp the chat scroll and return to the
       // same window size. Only the visual viewport may report the change.
-      window.visualViewport?.addEventListener("resize",schedule);
+      window.visualViewport?.addEventListener("resize",viewport);
     }else outer.reset();
     schedule();
   }
   function stop(){
-    window.removeEventListener("resize",fitNow);
-    window.visualViewport?.removeEventListener("resize",schedule);
+    window.removeEventListener("resize",viewport);
+    window.visualViewport?.removeEventListener("resize",viewport);
     resize.disconnect();outer?.close();outer=target=null;
     if(frame!==undefined)cancelAnimationFrame(frame);
     frame=undefined;
@@ -479,10 +514,14 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
     status.prepend(warning);input.before(inline);
   }
   const draft=mentionDraft(input,members,author);
-  let choice=0;
+  let choice=0,prefix;
   const normalized=s=>s.normalize("NFKD").replace(/\p{M}/gu,"").replace(/[‘’‛ʼʻ]/gu,"'").toLowerCase().replace(/\s+/gu," ");
   let placementEvents=null,shift=0,lost=null;
-  const fitting=new ResizeObserver(fit);
+  const fitting=new ResizeObserver(entries=>{
+    if(fit()&&entries.some(entry=>entry.target===menu))requestAnimationFrame(()=>{
+      if(!menu.hidden)revealMention(menu,menu.children[choice],prefix,true);
+    });
+  });
   function unplaced(){
     const pending=document.activeElement===input&&menu.children.length?
       {value:input.value,start:input.selectionStart,end:input.selectionEnd}:null;
@@ -553,11 +592,13 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
   }
   function highlight(i){
     menu.style.removeProperty("scroll-snap-type");
+    menu.querySelector(".mention-preview")?.remove();
     choice=(i+menu.children.length)%menu.children.length;
     [...menu.children].forEach((b,index)=>b.setAttribute("aria-selected",String(index===choice)));
     const button=menu.children[choice];
     input.setAttribute("aria-activedescendant",button.id);
-    return fit();
+    if(!fit())return false;
+    revealMention(menu,button,prefix);return true;
   }
   function suggest(){
     dismiss();const slots=draft.snapshot();
@@ -594,7 +635,7 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
       menu.append(button);
     }
     if(!menu.children.length)return;
-    beforeShow();menu.hidden=false;
+    prefix=query;beforeShow();menu.hidden=false;
     input.setAttribute("aria-controls",menu.id);if(highlight(0))watchPlacement();
   }
   function key(e){
@@ -779,15 +820,15 @@ export function checkChannelButton(run,cls){
 // After a channel read, browsers can redirect a tap over empty space
 // to a nearby button and rewrite its click coordinates. WebKit can even
 // dispatch the original touch to the empty space, so listen on the dialog.
-function guardChannelActions(dialog){
-  const actions="#group-status button,[data-side=profile] #side-close,.discussion-restore,#discussion-send,#post,#audience";
+function guardChatActions(dialog){
+  const actions="#profile-work,#group-status button,[data-side=profile] #side-close,.discussion-restore,#discussion-send,#post,#audience";
   const at=event=>document.elementFromPoint(event.clientX,event.clientY)?.closest(actions);
   let press=null;
   dialog.addEventListener("pointerdown",event=>{
     if(!event.isPrimary||event.button!==0)return;
     const touch=event.pointerType==="touch",button=touch?at(event):event.target.closest(actions);
     press={id:event.pointerId,touch,start:button?.matches(":enabled:not([aria-disabled=true])")?button:null,
-      action:button?.textContent};
+      action:buttonAction(button)};
   },true);
   dialog.addEventListener("pointerup",event=>{
     if(!event.isPrimary||event.button!==0)return;
@@ -811,7 +852,7 @@ function guardChannelActions(dialog){
     if(event.type==="mousedown"&&!press.touch)return;
     const contact=press,button=event.target.closest(actions);
     if(event.type==="click")press=null;
-    if(button&&(contact.start!==button||contact.end!==button||contact.action!==button.textContent)){
+    if(button&&(contact.start!==button||contact.end!==button||contact.action!==buttonAction(button))){
       event.preventDefault();
       event.stopImmediatePropagation();
     }
@@ -836,7 +877,7 @@ export function messageAction(article,item,icon,first=false){
 
 export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,apps,canRemoveFile}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
-  guardChannelActions($("detail"));
+  guardChatActions($("detail"));
   const hint=value=>text("receipt",value);
   // Independent prompts can clear themselves without clearing a delivery
   // result or another active warning.
@@ -955,6 +996,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       const required=Math.max(target,warning)+Math.max(target,caption);
       failure.classList.toggle("own-row",clear&&2*caption>target&&pane.clientHeight-frame>=required);
     }
+    // Keep native Home and End when the chat already fits.
+    input.classList.toggle("in-scroll-pane",pane.scrollHeight>pane.clientHeight);
     const width=input.offsetWidth,padding=style.paddingTop;
     const font=style.fontSize+" "+style.fontFamily,wrap=style.whiteSpace;
     const placeholder=active.group?"Message #"+active.title:"Message "+memberDisplayName(active.title.split(" ")[0])+"…";

@@ -15,7 +15,7 @@
 #rail-scroll .apps-nav button,#participant-home .apps-nav button{width:100%}
 #participant-home .apps-nav{flex:none;max-height:28%;overflow:auto;margin:0 13px;scrollbar-width:thin}
 #participant-home .ph-box .apps-add,#detail .apps-add{
- display:inline-grid;place-items:center;flex:none;width:44px;height:44px;margin-block:-2px;
+ display:inline-grid;grid-template:100% / 100%;place-items:center;overflow:clip;flex:none;width:44px;height:44px;margin-block:-2px;
  border:0;background:transparent;padding:0;color:#a2b4ac;font:400 26px/1 system-ui}
 @media (any-pointer:coarse){
  #participant-home .ph-box .apps-add{margin-block:0}

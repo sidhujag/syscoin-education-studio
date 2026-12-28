@@ -223,6 +223,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       }
       if(reveal)scroller.scrollTop+=offset(row)-at.y;
       row.focus({preventScroll:true});
+      if(at.followId&&document.activeElement===row)return followTask(row);
       const y=offset(row),height=embedded?innerHeight:root.clientHeight;
       if(reveal&&(y>=height||y+row.offsetHeight<=0))row.scrollIntoView({block:"nearest",behavior:"instant"});
       return;
@@ -346,6 +347,43 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     box.append(row);
     return row;
   }
+  const readingIds=new WeakMap();
+  // A keyboard-selected task can outgrow the pane. Keep its distinguishing
+  // suffix visible through reflow until the reader moves away.
+  function followTask(target){
+    const label=target.querySelector(page.search?".task-byline span":"strong");
+    function reveal(){
+      if(fullyVisible(label))return;
+      const {top,bottom}=readingBounds();
+      const block=page.search&&label.getBoundingClientRect().height>bottom-top?"end":"start";
+      label.scrollIntoView({block,inline:"nearest",behavior:"instant"});
+    }
+    reveal();
+    if(!page.search)return;
+    const grid=target.parentElement,events=embedded?document:root;
+    const focused=()=>current()&&document.activeElement===target?target:null;
+    // A viewport change can also clamp the old scroll offset. A scrollbar
+    // movement in an unchanged layout belongs to the reader instead.
+    const layout=()=>[scroller.clientWidth,scroller.clientHeight,scroller.scrollHeight].join();
+    let prior; // Native focus can center the card before the first layout sample.
+    const motion=watchReaderScroll({events,scrollEvents:embedded?window:root,focused,
+      position:()=>scroller.scrollTop,limit:()=>Math.max(0,scroller.scrollHeight-scroller.clientHeight),
+      sampled:scroll=>{if(scroll&&layout()===prior)stop();}});
+    const size=new ResizeObserver(follow);
+    const owned=()=>focused()&&!motion.focused();
+    function stop(){
+      motion.close();size.disconnect();readingIds.delete(target);
+      window.removeEventListener("resize",follow);
+    }
+    function follow(){
+      if(!owned())return stop();
+      reveal();motion.reset();prior=layout();
+    }
+    readingIds.set(target,owned);
+    size.observe(root);size.observe(label);size.observe(grid);
+    window.addEventListener("resize",follow);
+    target.addEventListener("blur",stop,{once:true});
+  }
   function list(box,data){
     if(page.filter!==data.member||(page.search||"")!==(data.search||""))throw Error();
     heading(box,selection?"Choose a task":page.filter?"Tasks with "+display(data.names,page.filter):"All tasks");
@@ -365,16 +403,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     if(!data.items.length)box.append(node("p","task-empty",page.search?"No matching tasks. Try a shorter title or exact ID.":
       filter&&!page.path.length&&!data.before?"No assignments or submissions recorded yet.":"No tasks on this page."));
     const grid=node("div","task-cards");
-    // A centered tall card can hide the task ID. Keep it in view as
-    // keyboard users compare results, including the distinguishing suffix.
     grid.addEventListener("focusin",({target,relatedTarget})=>{
       if(relatedTarget!==taskQuery&&!grid.contains(relatedTarget))return;
-      if(!target.matches(".task-card:focus-visible"))return;
-      const label=target.querySelector(page.search?".task-byline span":"strong");
-      if(fullyVisible(label))return;
-      const {top,bottom}=readingBounds();
-      const block=page.search&&label.getBoundingClientRect().height>bottom-top?"end":"start";
-      label.scrollIntoView({block,inline:"nearest",behavior:"instant"});
+      if(target.matches(".task-card:focus-visible"))followTask(target);
     });
     for(const card of data.items){
       const item=button(null,()=>selection?link(card,selection,true,anchor(item),item):
@@ -743,6 +774,10 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       else list(box,data);
       const top=root.scrollTop,focus=document.activeElement;
       const active=quiet&&root.contains(focus)&&focus.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focus):null;
+      if(active?.key&&page.search){
+        if(readingIds.get(focus)?.())active.followId=true;
+        else active.reading={fullyVisible:false,scroll:scroller.scrollTop};
+      }
       // Recover Retry, Tasks or Back without revealing deliberately offscreen
       // focus from the failed view. Explicit navigation keeps its usual reveal.
       const reveal=!active||!signature.startsWith("error:")||inView(focus);
@@ -1599,6 +1634,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     if(modal.classList.contains("view-only"))return;
     if(panel===key)closePanel();else setPanel(key);
   };
+  $("profile-work").onkeydown=preventRepeatedActivation;
   $("profile-work").onclick=()=>setPanel("work",assignment?.(person)?.key||"");
   function reset(keepSize=false){
     undock();

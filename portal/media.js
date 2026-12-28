@@ -93,7 +93,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
   access.onblur=event=>{
     if(!event.relatedTarget&&!access.clientWidth)queueMicrotask(returnFromNotice);
   };
-  const failed=$("failed-file"),removeFailed=$("remove-failed");
+  const failed=$("failed-file"),removeFailed=$("remove-failed"),bar=failed.parentElement;
   const previews=$("file-previews"),cross=pathIcon("M6 6l12 12M18 6 6 18");
   removeFailed.replaceChildren(cross);
   // Native Tab can leave just a sliver of the newly focused photo in view.
@@ -121,6 +121,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
   }
   function paint(){
     const errors=entries.filter(f=>f.failed);
+    const cleared=!failed.hidden&&!errors.length;
     failed.hidden=!errors.length;
     if(errors.length){
       $("file-warning").textContent=errors.length===1?"File failed":errors.length+" failed";
@@ -146,9 +147,10 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
         remove.type="button";remove.ariaLabel="Remove "+entry.file.name;
         remove.onclick=()=>{
           if(!canRemoveFile(entry.id))return;
-          const focused=document.activeElement===remove;
+          // A tap can focus the chat dialog instead of the button.
+          const active=document.activeElement;
           discard([entry]);
-          if(focused)focusAttachment();
+          if(active===remove||active===$("detail"))focusAttachment();
         };
         frame.append(entry.mime.startsWith("audio/")?node("b","audio-file","Audio"):image,remove);
         if(entry.file.type.startsWith("video"))frame.append(node("span","","▶"));
@@ -160,7 +162,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     }
     for(const frame of strip.querySelectorAll(".thumb"))if(!keep.has(frame))frame.remove();
     strip.hidden=!keep.size;
-    if(strip.hidden)strip.classList.remove("keep-space");
+    if(strip.hidden&&!cleared)strip.classList.remove("keep-space");
     notice.textContent=mode==="channel"?
       "People in this channel and tagged agents with preview access can see images or silent video stills. Originals stay in Studio.":
       available()?"This agent can receive image previews and silent video stills only. Originals stay in Studio.":
@@ -168,7 +170,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     const scope=available()?"Previews only":"No access";
     access.querySelector("span").textContent=scope;
     $("file-count").textContent=keep.size>1?String(keep.size):"";
-    failed.parentElement.dataset.kept=countLabel(keep.size,"file");
+    bar.dataset.kept=countLabel(keep.size,"file");
     access.ariaLabel=scope+" · Preview access"+(keep.size>1?" · "+keep.size+" attachments":"");
     $("preview-description").textContent=notice.textContent;
     if(strip.hidden&&details.open)details.close();
@@ -217,6 +219,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
   function reject(reason,short=reason){
     // A direct paste, drop or selection failed before staging. Reveal just
     // this feedback now, without following later reads or stealing focus.
+    if(!entries.length)strip.classList.remove("keep-space");
     const label=feedback(reason);
     label.className="file-rejection";
     rejection=short===reason?null:{label,short};
@@ -282,9 +285,15 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
   $("send").addEventListener("keydown",e=>{
     if(e.target===removeFailed||e.target===launcher()||strip.contains(e.target))preventRepeatedActivation(e);
   });
+  // A second tap on the cleared space can restart Tab at the top of the
+  // dialog. Keep focus in the composer and leave touch scrolling alone.
+  bar.addEventListener("mousedown",event=>{
+    if(!event.button&&event.target===bar&&strip.classList.contains("keep-space")&&bar.contains(document.activeElement))
+      event.preventDefault();
+  });
   removeFailed.onclick=()=>{
-    // Keep the cleared target free until the user picks new files or
-    // the strip empties. A repeat tap must not remove a surviving photo.
+    // Leave the cleared target inert beside surviving photos or a
+    // separate refusal. A second touch must not select the caption.
     strip.classList.add("keep-space");
     discard(entries.filter(f=>f.failed));
     focusAttachment();

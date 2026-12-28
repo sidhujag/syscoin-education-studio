@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft} from "./chat.js";
-import {preventRepeatedActivation,avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionChoices,line,node,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
+import {preventRepeatedActivation,avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionChoices,revealMention,pageListOption,line,node,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
 
 const paths={
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -151,15 +151,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   // A wheel gesture can coast past a keyboard jump to the composer.
   // Keep a single handoff until the original scroll settles or a new
   // gesture, pane, control or destination supersedes it.
-  let wheel,landing;
+  let wheel,landing,scrolling;
+  const coast=()=>AbortSignal.timeout(500);
+  function scrollEnded(){scrolling=null;}
   // A page scroll can start over the masthead or directory as well as
   // the conversation, and move the page before resize and scroll arrive.
   function trackWheel(event){
     followPendingFeed(document.activeElement);
-    if(!event.ctrlKey&&event.deltaY)wheel=AbortSignal.timeout(500);
+    if(!event.ctrlKey&&event.deltaY)wheel=coast();
   }
   function releaseJump(){
-    wheel=null;
+    wheel=scrolling=null;
     landing?.events.abort();landing=null;
   }
   function checkJump(composer){
@@ -172,6 +174,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   function jumpTo(target,composer,gesture=wheel){
     restoreRowFocus(target,true);
+    holdJump(target,composer,gesture);
+  }
+  function holdJump(target,composer,gesture=wheel){
     if(landing||!gesture||gesture.aborted||document.activeElement!==target)return;
     const events=new AbortController();landing={composer,events,gesture};
     const options={capture:true,passive:true,signal:events.signal};
@@ -195,9 +200,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     gesture.addEventListener("abort",releaseJump,options);
     document.addEventListener("scroll",()=>{
       const active=document.activeElement;
-      if(!composer.contains(active)||elementPlacement(active)?.full)return;
+      if(!composer.contains(active))return;
+      const control=active.matches(".ph-box textarea")?active.parentElement:active;
+      if(elementPlacement(control)?.full)return;
       // Keep the current target visible while the original wheel is still coasting.
-      active.scrollIntoView({block:"nearest",behavior:"instant"});
+      control.scrollIntoView({block:"nearest",behavior:"instant"});
     },{signal:options.signal});
   }
   function watchComposers(...panels){
@@ -208,15 +215,26 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   // Preserve a visible composer through rotation. Scrolling back to read
   // the conversation while the draft has focus opts out.
+  const viewport=node("div","ph-viewport");
   let activeBox,boxScroll;
-  function trackBox(){
+  function trackBox(event){
     boxScroll=scrollY;
     const field=document.activeElement;
     if(pendingFeeds.has(field))followPendingFeed(field);
-    activeBox=root.contains(field)&&field.matches(".ph-box textarea")&&fullyVisible(field)?field.parentElement:null;
+    const draft=root.contains(field)&&field.matches(".ph-box textarea");
+    activeBox=draft&&fullyVisible(field)?field.parentElement:null;
+    if(activeBox)viewport.scrollTop=boxScroll;
+    // Scrolling can hide the focused draft before a wheel event arrives.
+    // A finished page scroll carries no motion into a later edit.
+    if(event&&"onscrollend" in document)
+      scrolling=event.type==="scroll"&&draft&&!activeBox?field:null;
   }
+  function fitField(){return fields.get(document.activeElement)?.();}
   function fitBox(){
-    if(activeBox?.contains(document.activeElement)&&scrollY>=boxScroll&&!fullyVisible(activeBox))
+    // A taller intermediate viewport can clamp both scroll positions
+    // before the next resize event. A page scroll alone still opts out.
+    const clamped=fitField()||activeBox&&viewport.scrollTop<Math.min(boxScroll,viewport.scrollHeight-viewport.clientHeight);
+    if(activeBox?.contains(document.activeElement)&&(scrollY>=boxScroll||clamped)&&!fullyVisible(activeBox))
       activeBox.scrollIntoView({block:"nearest",behavior:"instant"});
     // The viewport can grow and shrink before one resize event. Keep
     // its upward clamp unless the reader already released the handoff.
@@ -404,8 +422,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     compact.removeEventListener("change",layout);
     root.removeEventListener("focusin",trackBox);
     window.removeEventListener("scroll",trackBox);
+    document.removeEventListener("scrollend",scrollEnded);
     window.removeEventListener("wheel",trackWheel);
     window.removeEventListener("resize",fitBox);
+    window.visualViewport?.removeEventListener("resize",fitField);
     activeBox=null;
     watchComposers();mast.disconnect();directoryReader.close();
   }
@@ -1220,6 +1240,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     function watch(fields){
       // Text zoom can add lines without resizing the capped scrollport.
       fields.set(message,fitPrompt);fields.set(reviewList,fitPrompt);fields.set(draft,reader.resize);
+      // Removing a preview when the name now fits can shrink the menu.
+      // Do that outside the resize observer's measurement pass.
+      fields.set(choices,()=>{
+        if(!choices.hidden)requestAnimationFrame(()=>{
+          if(!choices.hidden)revealMention(choices,choices.children[option],target()?.query||"",true);
+        });
+      });
     }
     function resize(){
       const top=draft.scrollTop;
@@ -1313,7 +1340,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         choices.append(pick);
       }
       choices.hidden=!choices.childElementCount;
-      if(!choices.hidden){implicit=origin;choices.firstChild.classList.add("ph-selected");}
+      if(!choices.hidden){
+        implicit=origin;choices.firstChild.classList.add("ph-selected");
+        revealMention(choices,choices.firstChild,offered.query);
+      }
     }
     draft.onclick=draft.onselect=recheck;
     draft.onbeforeinput=e=>mentions.before(e);
@@ -1321,6 +1351,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       mentions.update();save();offer();
       // The counter can narrow the field after the browser reveals the caret.
       reader.edit();
+      // A paste or keyboard suggestion can edit without a keydown that
+      // brings the composer back into view after scrolling or rotation.
+      if(document.activeElement===draft){
+        if(!fullyVisible(box))box.scrollIntoView({block:"nearest",behavior:"instant"});
+        holdJump(draft,el,scrolling===draft?coast():wheel);
+      }
     };
     draft.onblur=e=>{if(!choices.contains(e.relatedTarget))dismiss();};
     // A held Enter can follow focus from a decision or a mention into the
@@ -1352,12 +1388,22 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         if(e.key==="Escape"){dismiss();return;}
         if(["ArrowUp","ArrowDown"].includes(e.key)){
           e.preventDefault();
+          choices.querySelector(".mention-preview")?.remove();
           choices.children[option].classList.remove("ph-selected");
           option=(option+(e.key==="ArrowUp"?-1:1)+choices.childElementCount)%choices.childElementCount;
           const selected=choices.children[option];selected.classList.add("ph-selected");
-          selected.scrollIntoView({block:"nearest"});return;
+          selected.scrollIntoView({block:"nearest"});
+          revealMention(choices,selected,target()?.query||"");return;
         }
         const pick=choices.querySelector(".ph-selected");
+        if(pick&&!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&["PageDown","PageUp"].includes(e.key)&&
+           pick.getBoundingClientRect().height>choices.clientHeight){
+          // Read a wrapped name without moving the caret or changing the recipient.
+          e.preventDefault();
+          if(!fullyVisible(choices))choices.scrollIntoView({block:"start",behavior:"instant"});
+          const label=new Range();label.selectNodeContents(pick);
+          pageListOption(choices,pick,e.key==="PageDown"?1:-1,label);return;
+        }
         const tab=e.key==="Tab"&&!e.altKey&&!e.ctrlKey&&!e.metaKey;
         if(pick&&!e.shiftKey&&(e.key==="Enter"||tab)){e.preventDefault();pick.click();return;}
       }
@@ -1482,13 +1528,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(!session()){clear();return;}
     const serial=++readNumber,visit=epoch;
     if(!space.isConnected){
-      root.append(notice,space);
+      root.append(notice,space,viewport);
       showProgress(notice,"Loading workspace…","Still loading workspace…");space.hidden=true;
       compact.addEventListener("change",layout);
       root.addEventListener("focusin",trackBox);
       window.addEventListener("scroll",trackBox);
+      document.addEventListener("scrollend",scrollEnded);
       window.addEventListener("wheel",trackWheel,{passive:true});
       window.addEventListener("resize",fitBox);
+      window.visualViewport?.addEventListener("resize",fitField);
       document.addEventListener("visibilitychange",checkPreview);
       for(const el of document.querySelectorAll("body > header,#alert"))mast.observe(el);
       fit();

@@ -2896,7 +2896,7 @@ export function createApps(host){
     const actions=div("choices"),editor=div("inline"),notice=status(),buttons=[];
     const readerPort=()=>notice.closest(".ap-scroll,#messages,.discussion-list,.ph-feed");
     const receiptOwner=Symbol();
-    let sent=c.sent===true,editing=null;
+    let sent=c.sent===true,editing=null,submitted=null;
     if(interactive)box.append(actions,editor,notice);
     if(!full){
       const open=button("Open",e=>openCard(c,false,e.currentTarget),"ap-open");
@@ -2986,6 +2986,13 @@ export function createApps(host){
     }
     function render(attempt,item,error){
       const job=votes.get(c.event),prior=document.activeElement;
+      // A retry can come from either copy of the card. Only the original
+      // editor may recover a rejected answer, and only for this request.
+      if(submitted&&submitted.body===attempt?.body&&(!job||job.done)){
+        if(attempt.correctable&&mounted()&&c.can_respond&&!host.origin(slot).readOnly&&c.stamp===attempt.body.stamp)
+          editing=submitted.editor;
+        submitted=null;
+      }
       const parked=receiptReader?.notice===notice&&receiptReader.job===attempt?receiptReader:null;
       function draw(){
         const blocked=!!job&&!job.done;
@@ -3072,10 +3079,10 @@ export function createApps(host){
       const focused=document.activeElement;
       if(focused===notice||focused===readerPort()||focused===control.closest("dialog"))
         control.focus({preventScroll:true});
-      // Keep the submitted fields only for this attempt. A hidden or
-      // replacement panel must never hydrate from an in-flight answer.
-      const submitted=!retry&&editing;
-      if(submitted){
+      // Keep the detached editor local until the original request settles.
+      // A replacement panel cannot hydrate fields from an unresolved send.
+      if(!retry&&editing){
+        submitted={body,editor:editing};
         if(view)delete view.responseDraft;
         editing=null;
       }
@@ -3092,8 +3099,7 @@ export function createApps(host){
         if(votes.get(c.event)!==job||entry!==session)return;
         job.pending=false;
         if(definite(e))votes.delete(c.event);
-        if(submitted&&[400,422].includes(e?.status)&&mounted()&&c.can_respond&&body.stamp===c.stamp)
-          editing=submitted;
+        job.correctable=[400,422].includes(e?.status);
         updateVotes(job,null,definite(e)&&mounted()?message(e):"");
       }finally{releaseReceiptReader(job);}
     }

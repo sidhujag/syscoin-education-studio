@@ -2667,6 +2667,47 @@ for(const width of [390,1180])test("Private response · returning from People ke
   assert.equal(await draft.inputValue(),"Separate chat draft");assert.deepEqual(writes,[]);
 });
 
+for(const [width,code,visit] of [[390,400,false],[390,400,true],[390,422,false],[1180,422,true]])
+test("Private response · refused retry keeps the answer for correction · "+code+(visit?" after People":"")+" at "+width,async t=>{
+  const {p,card,history,channel,writes}=await mount(t,{role:"participant",width,height:width<600?720:760});
+  const main=p.locator(".ph-main"),side=p.locator(".ph-side"),row=main.locator('.ph-feed [data-message="39"]');
+  await row.locator(".ap-card").waitFor();signedPrivateCard(card,history);
+  card.audience="#Infrastructure · 3 people";
+  card.actions=[{id:"review",label:"Review timing",inputSchema:{type:"object",additionalProperties:false,
+    properties:{note:{type:"string",title:"Your note"}},required:["note"]}}];
+  channel.app_revision++;await p.clock.fastForward(6100);
+  const draft=main.locator("textarea"),note=row.getByLabel("Your note",{exact:true});
+  const send=button(row,"Send privately"),retry=button(row,"Retry same response"),attempts=[];
+  const refusal=code===400?"Invalid Studio request. Check the fields and limits.":"Please review this timing.";
+  const value=code===400?"Monday review for the examples chapter, line join1_example.":"Tuesday review";
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="respond")return route.fallback();
+    attempts.push(body);
+    if(attempts.length===1)return route.abort("failed");
+    if(attempts.length===2)return route.fulfill({status:code,json:{error:refusal}});
+    return route.fulfill({json:{event:card.event,submitted:true}});
+  });
+  await draft.fill("Separate chat draft");await button(row,"Review timing").press("Enter");
+  await note.fill(value);await send.press("Enter");await retry.waitFor();
+  if(visit){
+    await main.locator(".ph-head .ph-people").click();
+    await button(side,"Back").click();await side.waitFor({state:"hidden"});
+  }
+  assert.equal(attempts.length,1);await retry.press("Enter");
+  await row.getByText(refusal,{exact:true}).waitFor();
+  assert.equal(attempts.length,2);assert.deepEqual(attempts[1],attempts[0]);
+  assert.equal(await draft.inputValue(),"Separate chat draft");
+  assert.equal(await note.inputValue(),value);assert.ok(await note.isEditable());
+  const revised="Monday review revised";
+  await note.fill(revised);await send.press("Enter");
+  await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.deepEqual(attempts.map(b=>[b.event,b.stamp,b.button,b.values]),
+    [value,value,revised].map(note=>[card.event,card.stamp,"review",{note}]));
+  assert.notEqual(attempts[0].request_id,attempts[2].request_id);
+  assert.equal(await draft.inputValue(),"Separate chat draft");assert.deepEqual(writes,[]);
+});
+
 for(const readback of [false,true])
 test("Private response · retry keeps the other answer separate until an explicit second send"+(readback?" after refresh":""),async t=>{
   const {p,dm,card,history,requests,writes,state,channel}=await mount(t);

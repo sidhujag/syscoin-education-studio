@@ -304,6 +304,8 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
   // Give a cleared, otherwise empty row back to the editor once the
   // user returns to it. A remaining refusal still needs the shared row.
   $("draft").addEventListener("focus",()=>{
+    removeFailed.form.style.removeProperty("--removed-edge");
+    strip.classList.remove("pair-start","pair-end","flush");
     if(strip.hidden&&failed.hidden&&!$("receipt").querySelector(".file-rejection"))strip.classList.remove("keep-space");
   });
   removeFailed.onclick=()=>{
@@ -311,10 +313,31 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     // separate refusal. A second touch must not select the caption.
     // A wide composer can keep Remove beside the draft even when there
     // is height for a separate row. Preserve the space it actually used.
-    if(strip.hidden&&removeFailed.getBoundingClientRect().bottom>$("draft").getBoundingClientRect().top)
-      failed.classList.remove("own-row");
+    const place=elementPlacement(removeFailed);
+    if(!place)return;
+    const {rect,clip}=place,field=$("draft").getBoundingClientRect();
+    const inline=rect.bottom>field.top;
+    // Scrolling up to Remove can leave the next row below the fold. Keep
+    // the old button's column clear when focus brings that row back.
+    const gap=parseFloat(getComputedStyle(bar).getPropertyValue("--touch-space"));
+    const shifted=!inline&&clip.bottom-rect.bottom<Math.max(field.height,rect.height)+gap;
+    // A local typeface can make the warning wider than the retained file count.
+    bar.style.setProperty("--cleared-label-width",inline?$("file-warning").getBoundingClientRect().width+"px":"");
+    if(strip.hidden&&inline)failed.classList.remove("own-row");
     strip.classList.add("keep-space");
     discard(entries.filter(f=>f.failed));
+    // A lone failure leaves its gap at the start. Among photos it was
+    // between Preview and the trailing controls. Measure the restored bar.
+    const box=bar.getBoundingClientRect(),ltr=getComputedStyle(bar).direction==="ltr";
+    const edge=strip.hidden===ltr?rect.right-box.left:box.right-rect.left;
+    // Pair Emoji with Send when there is no room for two buttons past
+    // the gap. Use the leading inset if needed to keep two on each row.
+    const photos=!strip.hidden&&shifted;
+    const paired=photos&&edge<3*rect.width+gap&&box.width-edge>=2*rect.width-gap;
+    strip.classList.toggle("pair-start",paired);
+    strip.classList.toggle("pair-end",photos&&!paired);
+    strip.classList.toggle("flush",paired&&box.width-edge<2*rect.width+gap);
+    removeFailed.form.style.setProperty("--removed-edge",shifted||!inline&&!strip.hidden?edge+"px":"");
     focusAttachment();
   };
   attach.onclick=()=>{if(!locked()&&available())input.click();};

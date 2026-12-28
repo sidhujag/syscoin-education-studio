@@ -871,7 +871,9 @@ export function createApps(host){
         // A response can move the form to its receipt during the lookup.
         v=current();
         if(definite(e))forget(app);
+        const refusal=v.preferenceRefusal?.token===serial?v.preferenceRefusal.info:null;
         const token=++serial;
+        const previous=document.activeElement,follow=document.hasFocus()&&host.root.contains(previous);
         bar.replaceChildren();
         top.querySelectorAll(".ap-pin,.ap-pin+[role=status]").forEach(node=>node.remove());
         const {submission}=v;
@@ -883,6 +885,8 @@ export function createApps(host){
           if(error&&live(token))notice.textContent=declined;
         };
         main.replaceChildren(notice,button("Browse apps",()=>push({kind:"directory",title:"Apps"},true)));
+        if(refusal&&refusal.textContent!==notice.textContent)main.prepend(refusal);
+        if(follow&&document.activeElement===document.body){notice.tabIndex=-1;notice.focus();}
         return;
       }
     }
@@ -902,7 +906,8 @@ export function createApps(host){
     // A refused preference follows only this exact opening through its readback.
     const refusal=v.preferenceRefusal?.token===serial?v.preferenceRefusal.info:null;
     delete v.preferenceRefusal;
-    paint(true,undefined,refusal);
+    if(v.app?.id)repaintAccess(refusal);
+    else paint(true);
   }
   function manageControl(allowed){
     if(!host.owner||current()?.kind!=="directory"||!live(serial))return;
@@ -1060,7 +1065,15 @@ export function createApps(host){
       }
     }
   }
-  function paint(returning=false,focus=true,refusal){
+  function repaintAccess(refusal){
+    // Rebuild only the focus we are replacing. A native Tab may have
+    // reached a persistent panel, the chat, or the browser itself.
+    const active=document.activeElement;
+    const replace=document.hasFocus()&&[top,tabs,main,bar].some(box=>box!==active&&box.contains(active));
+    const headerFocus=top.contains(active)?active.dataset.panelControl:null;
+    paint(true,replace,{headerFocus,refusal});
+  }
+  function paint(returning=false,focus=true,{headerFocus,refusal}={}){
     stopMatchFocus();stopProvider();
     if(current()?.expired)return back();
     const token=++serial,v=current();
@@ -1072,7 +1085,7 @@ export function createApps(host){
     // The outgoing heading or button can still own focus until it is detached.
     // Wait for the receipt control, then leave any newly focused input alone.
     const recover=focus&&!returning&&v.kind==="result";
-    const headerFocus=refusal&&returning&&top.contains(document.activeElement)?document.activeElement.dataset.panelControl:null;
+    const followRefusal=focus&&refusal&&document.activeElement===refusal&&elementPlacement(refusal)?.full;
     clearTimeout(timer);reloadSearch=null;main.replaceChildren();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
     const title=node("h2","ap-heading",v.title);
     title.tabIndex=-1;title.title=v.title;
@@ -1128,7 +1141,14 @@ export function createApps(host){
         // Only reopen the freshly authorized view. Retain no old JSON.
         const details=v.jsonOpen&&main.querySelector(".ap-json");
         if(details){details.open=true;details.ontoggle?.();}
-        body.scrollTop=v.scroll||0;
+        // The permission notice can move from expanded settings to the
+        // top of the refreshed app. Preserve it only while the reader
+        // follows it, including a scroll made during the tool lookup.
+        if(!refusal||!body.scrollTop){
+          body.scrollTop=v.scroll||0;
+          if(followRefusal&&document.activeElement===title&&!elementPlacement(refusal)?.full)
+            refusal.scrollIntoView({block:"nearest",behavior:"instant"});
+        }
         if(v.focus&&document.activeElement===title){
           const control=Array.from(frame.querySelectorAll("[data-return-key]")).find(b=>b.dataset.returnKey===v.focus);
           control?.focus({preventScroll:true});
@@ -1743,13 +1763,21 @@ export function createApps(host){
     const view=current(),{observed,fromCard}=view;
     main.querySelector(".ap-preference-refusal")?.remove();
     const matches=()=>Object.keys(values).every(key=>app[key]===values[key]);
-    control.disabled=true;
     const info=progressInStatus(status(),"Saving…","Still saving. Please wait…");
     if(control.nextElementSibling?.getAttribute("role")==="status")control.nextElementSibling.remove();
     control.after(info);
+    // Disabling the focused button first drops the keyboard position.
+    // Keep Tab anchored here until the user chooses another destination.
+    // WebKit can leave focus on the surrounding dialog after a tap.
+    if(document.hasFocus()&&(document.activeElement===control||document.activeElement===host.root)){
+      info.tabIndex=-1;info.focus({preventScroll:true});
+    }
+    control.disabled=true;
+    let removeInfo=false;
+    const onStatus=()=>document.hasFocus()&&document.activeElement===info;
     function reveal(){
       // Only follow a control the user is still interacting with.
-      if(main.contains(control)&&[control,document.body].includes(document.activeElement)){
+      if(main.contains(control)&&onStatus()){
         const area=body.getBoundingClientRect(),pos=control.getBoundingClientRect();
         if(pos.top<area.bottom&&pos.bottom>area.top)info.scrollIntoView({block:"nearest"});
       }
@@ -1776,7 +1804,7 @@ export function createApps(host){
       if("pinned" in values){
         app.pinned=item.pinned;
         syncPreferences(app);
-        info.remove();
+        removeInfo=true;
       }else if("subscribed" in values){
         app.subscribed=item.subscribed;
         syncPreferences(app);
@@ -1784,7 +1812,7 @@ export function createApps(host){
           "Following new changes privately.":"Following shared updates.";
       }else{
         if(!reconcile)Object.assign(app,item);
-        paint(true);
+        repaintAccess();
       }
     }catch(e){
       if(entry!==session)return;
@@ -1819,7 +1847,7 @@ export function createApps(host){
         else catalog().catch(()=>{});
         if("enabled" in values)host.changed?.(null);
         if(live(token)&&matches()){
-          info.remove();return;
+          removeInfo=true;return;
         }
       }
       if(!live(token))return;
@@ -1827,7 +1855,8 @@ export function createApps(host){
       reveal();
     }finally{
       control.disabled=false;
-      if(live(token)&&document.activeElement===document.body)control.focus({preventScroll:true});
+      if(live(token)&&onStatus())control.focus({preventScroll:true});
+      if(removeInfo)info.remove();
     }
   }
   function settings(app){
@@ -1918,7 +1947,7 @@ export function createApps(host){
       main.append(button(v.fromCard.mode==="form"?"Back to form":v.fromCard.mode==="live"?"Back to poll":"Back to snapshot",back,"ap-primary"));
       return;
     }
-    if(a.description)main.append(hint(a.description));
+    if(a.description)main.append(node("p","ap-hint ap-description",a.description));
     if(!a.enabled){
       const enable=button("Enable app",()=>preference(a,{enabled:true},enable),"ap-primary");
       const native=a.off_label?"Enabling this app won’t restore expired approvals. Request fresh approval before using it again.":
@@ -2861,20 +2890,23 @@ export function createApps(host){
       }
       if(editing?.draft.size&&editing.fields.form.isConnected){
         notice.textContent="Finish or cancel this response before choosing another.";
-        if(document.activeElement===trigger)focus(editing.cancel);
+        // Reveal the warning and its action together. If both cannot fit,
+        // keep Cancel in reach. A tap need not focus the choice in WebKit.
+        notice.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+        focus(editing.cancel);
         return;
       }
       if(job?.done)votes.delete(c.event);
-      notice.textContent="";
+      notice.style.minHeight="";notice.textContent="";
       if(!restoredDraft)dropResponse(view);
       const draft=restoredDraft||new Map(),fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
-        draft,values=>{
+        draft,(values,run)=>{
           if(!fields.form.isConnected||!mounted())return;
           // Match the signed response bound before removing the editable form.
           if(new TextEncoder().encode(JSON.stringify(values)).length>2000){
             notice.textContent="Choose a smaller answer.";return;
           }
-          send({action:"respond",event:c.event,stamp:c.stamp,button:action.id,values,request_id:id()});
+          send(run,{action:"respond",event:c.event,stamp:c.stamp,button:action.id,values,request_id:id()});
         },null,{author:c.author,again:sent});
       labelAction(fields.form.firstElementChild,action);
       const cancel=button("Cancel",()=>{
@@ -2898,38 +2930,62 @@ export function createApps(host){
         }
         if(job.done)sent=true;
         dropResponse(view);editing=null;editor.replaceChildren();
-        notice.textContent=job.done?"Sent privately.":job.pending?"Sending privately…":"Delivery unconfirmed.";
-        let retry;
-        if(!job.done&&!job.pending){
-          retry=button("Retry same response",()=>send(job.body,job),"ap-link");notice.append(" ",retry);
+        if(job.done||job.pending){
+          notice.textContent=job.done?"Sent privately.":"Sending privately…";
+          return notice;
         }
-        return retry||notice;
+        const retry=button("Retry",e=>send(e.currentTarget,job.body,job),"ap-link");
+        retry.ariaLabel=retry.title="Retry same response";
+        notice.replaceChildren(node("bdi","","Delivery unconfirmed.")," ",retry);
+        return retry;
       }
       if(parked){
         // This exact attempt owns the receipt only until its first blur.
-        parked.reader.beforeApply();parked.reader.handoff(draw());
+        parked.reader.beforeApply();
+        // Replacing a pending notice can temporarily shorten the reader.
+        // If focus should stay put, keep the same reading position too.
+        const top=parked.port.scrollTop;
+        parked.reader.handoff(draw(),()=>{parked.port.scrollTop=top;});
         releaseReceiptReader(attempt);return;
       }
       if(job===attempt&&job?.pending&&attempt.body.stamp===c.stamp&&mounted()&&
          (editor.contains(prior)||prior!==notice&&notice.contains(prior))){
-        const hold={job:attempt,notice};
         const port=notice.closest(".ap-scroll,#messages,.discussion-list,.ph-feed")||document.scrollingElement;
-        const reader=ownedReader(prior,{port,current:()=>receiptReader===hold&&mounted()});
+        const hold={job:attempt,notice,port};
+        const contact=prior.matches("button:not(:focus-visible)")&&elementPlacement(prior);
+        const reader=ownedReader(prior,{port,revealOrigin:contact?.visible,current:()=>receiptReader===hold&&mounted(),
+          onResize:()=>{notice.style.minHeight="";}});
         if(reader){
           releaseReceiptReader();hold.reader=reader;receiptReader=hold;
           // The first status is empty and hidden. Populate it while the
           // editor still owns focus. A Retry already has a visible status:
           // park before replacing its focused child.
+          const edge=contact?.visible?Math.max(contact.rect.top,contact.clip.top):null;
+          // Reserve room for outward rounding when a fractional line box
+          // would otherwise fill the reader to both edges.
+          notice.style.minHeight=edge===null?"":Math.max(0,Math.min(contact.rect.bottom,contact.clip.bottom-1)-edge)+"px";
           if(!notice.textContent)notice.textContent="Sending privately…";
-          reader.park(notice,draw);return;
+          reader.park(notice,()=>{
+            draw();
+            // Keep the visible part of a tapped button under its receipt
+            // so a second tap cannot hit Open as the form shrinks.
+            if(edge!==null&&document.activeElement===notice){
+              const delta=notice.getBoundingClientRect().top-edge;
+              if(delta<0)port.scrollTop+=Math.round(delta);
+            }
+          });return;
         }
       }
       draw();
     }
-    async function send(body,retry){
+    async function send(control,body,retry){
       const prior=votes.get(c.event),context=host.origin(slot);
       if(!mounted()||context.readOnly||(retry?prior!==retry||retry.pending:!!prior))return;
       if(!retry&&(!c.can_respond||body.stamp!==c.stamp))return;
+      // A WebKit tap can focus the surrounding dialog or receipt. Let this
+      // activation start the normal handoff before replacing its button.
+      const focused=document.activeElement;
+      if(focused===notice||focused===control.closest("dialog"))control.focus({preventScroll:true});
       const job={pending:true,body};
       votes.set(c.event,job);updateVotes(job);
       try{

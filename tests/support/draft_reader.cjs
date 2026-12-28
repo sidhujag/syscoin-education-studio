@@ -1,5 +1,28 @@
 const assert=require("node:assert/strict");
 
+// On macOS, Option-Tab includes buttons in WebKit's keyboard traversal.
+const nextAction=(p,reverse=false)=>p.keyboard.press(
+  (process.platform==="darwin"&&p.context().browser().browserType().name()==="webkit"?"Alt+":"")+(reverse?"Shift+":"")+"Tab");
+
+// A zero-duration arrow press can cancel the browser's native scroll
+// before its first frame. Each caller also verifies real displacement.
+const scrollUp=p=>p.keyboard.press("ArrowUp",{delay:100});
+
+// A paused WebKit clock can produce frames in the new viewport before
+// delivering resize. Wait for that event at the requested dimensions.
+async function resizeViewport(p,width,height){
+  await p.evaluate(({width,height})=>{
+    window.viewportChanged=false;
+    addEventListener("resize",function resized(){
+      if(innerWidth!==width||innerHeight!==height)return;
+      removeEventListener("resize",resized);
+      window.viewportChanged=true;
+    });
+  },{width,height});
+  await p.setViewportSize({width,height});
+  await p.waitForFunction(()=>window.viewportChanged);
+}
+
 // A fixed scrollTop can show a different passage after wrapping. Compare
 // word offsets, including repeated words. Use native textarea wrapping
 // independently of the composer's measurement and verify the copy fits.
@@ -117,4 +140,68 @@ async function chooseCrowdedMention(draft,list,people,role){
   await draft.press("ArrowDown");await draft.press("ArrowDown");await draft.press("Enter");
   assert.equal(await draft.inputValue(),"@"+people[1].name+" ");
 }
-module.exports={rememberPassage,readMiddle,visibleMention,crowdedMentions,chooseCrowdedMention};
+// The word identifying a choice can precede a shared suffix, or
+// appear in different positions when the names must be abbreviated.
+function movedSurnames(variant){
+  let names=["Jara Maya Duarte Gomes Este Haro","Jara Maya Cruz Este Haro Duarte","Belen Duarte Maya Jara Haro Farias"];
+  if(variant==="abbreviated")names=["Ana Maya AlbuquerqueMontenegroSilva Ruiz","Ana Maya Ruiz AlbuquerqueMontenegroCosta"];
+  if(variant==="overlapping")names.push("Jara Maya Gomes Cruz Haro Duarte");
+  if(variant==="repeated"){
+    const base="Lina Maya Albuquerque Costa Silva Ramos Dias Oliveira";
+    names=[base,base.replace("Costa","Castro"),base.replace("Silva","Sousa"),base.replace("Ramos","Reyes"),
+      base.replace("Dias","Diaz"),base.replace("Oliveira","Rios")];
+    names.push(...names.slice(0,2).map(name=>name.replace("Maya","Mayra")));
+  }
+  return names.map((name,i)=>({id:"human-"+(i+3).toString(16).repeat(32),name,role:"Writer"}));
+}
+async function chooseMovedSurname(draft,list,people,role,rtl){
+  await list.evaluate((el,rtl)=>{
+    if(rtl)document.documentElement.dir="rtl";
+    document.styleSheets[0].insertRule(".ph-pick,#mentions button{font-size:28px!important;font-family:monospace!important}");
+  },rtl);
+  await draft.fill("@May");
+  const seen=new Set(),normalize=s=>s.normalize("NFKC").replace(/[^\p{L}\p{N}]/gu,"").toLowerCase();
+  for(const [i,person] of people.entries()){
+    if(i)await draft.press("ArrowDown");
+    const option=list.getByRole(role,{name:"@"+person.name,exact:true});
+    assert.ok(await option.evaluate(el=>el.matches(".ph-selected,[aria-selected=true]")));
+    const shown=await visibleMention(option),key=normalize(shown);
+    const preview=await option.evaluate(el=>{
+      const p=el.querySelector(".mention-preview");
+      return p&&{text:p.textContent,hidden:p.getAttribute("aria-hidden")};
+    });
+    const label=preview?normalize(preview.text):key;
+    if(preview)assert.equal(preview.hidden,"true");
+    const match=person.name.split(" ").find(word=>word.startsWith("May")).toLowerCase();
+    assert.ok(key.includes(label)&&label.includes(match)&&label.length>match.length&&!seen.has(key)&&!seen.has(label),shown);
+    seen.add(key);seen.add(label);assert.equal(await draft.inputValue(),"@May");
+  }
+  await draft.press("Enter");assert.equal(await draft.inputValue(),"@"+people.at(-1).name+" ");
+}
+// Shift can come up before Tab. The next character should replace the
+// original selection even when native traversal has reset the textarea.
+async function reverseTabEdit(p,draft){
+  await draft.fill("Road 26");
+  await p.keyboard.press("Shift+ArrowLeft");await p.keyboard.press("Shift+ArrowLeft");
+  const selection=()=>draft.evaluate(el=>[el===document.activeElement,el.selectionStart,el.selectionEnd,el.selectionDirection]);
+  assert.deepEqual(await selection(),[true,5,7,"backward"]);
+  await nextAction(p);
+  assert.equal((await selection())[0],false);
+  await p.keyboard.down("Shift");await p.keyboard.down("Tab");
+  await p.keyboard.up("Shift");await p.keyboard.up("Tab");
+  assert.deepEqual(await selection(),[true,5,7,"backward"]);
+  await p.keyboard.type("53");
+  assert.equal(await draft.inputValue(),"Road 53");
+}
+
+async function heldMentionTab(p,draft,label){
+  await p.keyboard.down("Tab");await p.keyboard.down("Tab");await p.keyboard.up("Tab");
+  assert.equal(await draft.inputValue(),label+" ");
+  // If the repeat moved to Send, even a leading space could post the mention.
+  await p.keyboard.type(" Check");
+  assert.equal(await draft.inputValue(),label+"  Check");
+  assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  await nextAction(p);
+  assert.ok(await draft.evaluate(el=>el!==document.activeElement));
+}
+module.exports={nextAction,resizeViewport,scrollUp,heldMentionTab,reverseTabEdit,movedSurnames,chooseMovedSurname,rememberPassage,readMiddle,visibleMention,crowdedMentions,chooseCrowdedMention};

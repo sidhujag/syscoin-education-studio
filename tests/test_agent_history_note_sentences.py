@@ -63,6 +63,41 @@ class NoteLocale:
         a.export(archive)
         clone=Agent.restore(self.location("clone"),archive)
         self.assertEqual(clone.history("CopperTrail0"),a.history("CopperTrail0"))
+    def test_identifier_search_finds_complete_note_sentences_across_paragraphs(self):
+        a=Agent.create(self.location("notes"),"Reader")
+        start="IT budget approved。"
+        text=start+"Neutral background。"*70+"\nUnrelated small sentence."
+        key=a.remember(text)
+        for query in ("IT budget","it budget","it_budget"):
+            with self.subTest(query=query):
+                page=a.history(query)["personal"]
+                self.assertEqual([r["id"] for r in page["items"]],[key])
+                row=page["items"][0]
+                self.assertTrue(page["truncated"] and row["excerpt"])
+                self.assertTrue(row["text"].startswith(start))
+                self.assertLessEqual(len(row["text"].encode()),1000)
+        self.assertEqual(a.recall("IT budget")[0]["text"],text)
+
+    def test_stronger_note_excerpt_preserves_the_previous_selected_view(self):
+        a=Agent.create(self.location("notes"),"Reader")
+        strong="『US cargo 確認済み！？』"
+        weak="Cargo update."
+        key=a.remember(strong+"別の話題。"*90+"\n"+weak)
+        selector=dict(query="US cargo",cursor="",open=[])
+        with a.store() as db:
+            found,pin=agent_recall.capture_page(db,a,selector)
+            row,=found["items"]
+            self.assertEqual(row["id"],key)
+            self.assertIn(strong,row["text"])
+            self.assertEqual(agent_recall.restore_page(db,a,selector,pin),found)
+            # The previous identifier rule chose the only short line.
+            old,prior=agent_recall.capture_page(db,a,dict(selector,query="us cargo"))
+            self.assertEqual(old["items"][0]["text"],weak)
+            prior.update(binding=pin["binding"],ranking=4)
+            self.assertEqual(agent_recall.restore_page(db,a,selector,prior),old)
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,a,selector,dict(pin,view=prior["view"]))
+
     def test_prior_visible_and_unpunctuated_whole_sentence_behavior_stays(self):
         a=Agent.create(self.location("notes"),"Reader")
         # Existing visible ASCII matched sentence followed by an indivisible

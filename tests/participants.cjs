@@ -436,7 +436,7 @@ test("Participant composer · only mounted drafts are observed through navigatio
   await p.evaluate(()=>fixture.logout());await check(0);
 });
 
-const {rememberPassage,readMiddle,visibleMention}=require("./support/draft_reader.cjs");
+const {rememberPassage,readMiddle,visibleMention,reverseTabEdit}=require("./support/draft_reader.cjs");
 for(const [width,height,grow] of [[320,230],[390,320],[390,680,true]])for(const mode of ["reading","caret","selection"])
 test("Participant composer · rewrap a scrolled draft after "+mode+" at "+width+(grow?" with larger type":""),async t=>{
   const p=await mount(t,grow?width:1180,"UTC",grow?{height}:{}),draft=typed(p,"Message #Release planning");
@@ -920,9 +920,25 @@ for(const refused of [false,true])test("Participant composer · a "+(refused?"re
   assert.ok(await button(side,"Send message").isDisabled());await noParticipantWrites(p);
 });
 
-// On macOS, Option-Tab includes buttons in WebKit's keyboard traversal.
-const nextAction=(p,reverse=false)=>p.keyboard.press(
-  (process.platform==="darwin"&&p.context().browser().browserType().name()==="webkit"?"Alt+":"")+(reverse?"Shift+":"")+"Tab");
+const {nextAction}=require("./support/draft_reader.cjs");
+for(const reply of [false,true])
+test("Participant composer · held Tab chooses a mention without leaving the "+(reply?"reply":"message"),async t=>{
+  const {heldMentionTab}=require("./support/draft_reader.cjs");
+  const p=await mount(t,390);
+  if(reply)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const draft=p.locator(reply?".ph-side textarea":".ph-main textarea");
+  await draft.fill("@An");await button(p,"@Ana Cruz").waitFor();
+  await heldMentionTab(p,draft,"@Ana Cruz");await noParticipantWrites(p);
+});
+
+for(const reply of [false,true])
+test("Participant composer · release Shift before Tab on return to a "+(reply?"reply":"message"),async t=>{
+  const p=await mount(t,390);
+  if(reply)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const draft=p.locator(reply?".ph-side textarea":".ph-main textarea");
+  await reverseTabEdit(p,draft);await noParticipantWrites(p);
+});
+
 for(const [width,height] of [[320,180],[390,720],[1180,800]])
 test("Participant composer · skip the feed to the live recipients or draft at "+width,async t=>{
   const p=await mount(t,width,"UTC",{height}),draft=typed(p,"Message #Release planning");
@@ -1408,6 +1424,36 @@ test("Participant composer · retired retry and discard controls cannot act on a
   const sent=await posts();assert.equal(sent.length,3);assert.deepEqual(sent[1],sent[2]);assert.equal(await p.evaluate(()=>fixture.saved.size),2);
 });
 
+for(const height of [118,180])
+test("Participant composer · touch approval leaves Send in reach at "+height,async t=>{
+  const p=await mount(t,320,"UTC",{height}),main=p.locator(".ph-main"),draft=main.locator("textarea");
+  const list=main.locator(".ph-prompt"),approve=button(main,"Use current audience"),send=button(main,"Send message");
+  const text="Please check both release pictures before the weekly report.";
+  await draft.fill(text);await p.keyboard.press("Shift+ArrowLeft");
+  await p.evaluate(async()=>{
+    fixture.people.push(...Array.from({length:32},(_,i)=>({...fixture.joined,id:"guest"+i,name:"Reviewer "+(i+1)})));
+    fixture.info.channels[0].revision++;await home.refresh("chat");
+  });
+  await main.locator(".ph-compose").evaluate(el=>{
+    const all=[el,...el.querySelectorAll("*")].filter(e=>!e.closest(".recipient-list"));
+    const sizes=all.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    all.forEach((e,i)=>{e.style.fontSize=2*sizes[i]+"px";e.style.fontFamily="monospace";});
+  });
+  for(let i=0;i<3;i++)await nextAction(p,true);
+  assert.ok(await list.evaluate(e=>e===document.activeElement));
+  await p.keyboard.press("End");await nextAction(p);
+  await p.evaluate(async()=>{fixture.add(1,102,"kai","New message");await home.refresh("chat");});
+  assert.ok(await approve.evaluate(e=>e===document.activeElement));assert.ok(await send.isDisabled());
+  const b=await approve.boundingBox();await p.touchscreen.tap(b.x+b.width/2,b.y+b.height/2);
+  await noParticipantWrites(p);assert.ok(await send.isEnabled());
+  assert.deepEqual(await draft.evaluate(e=>[e===document.activeElement,e.selectionStart,e.selectionEnd,e.selectionDirection]),
+    [false,text.length-1,text.length,"backward"]);
+  const r=await send.boundingBox();
+  assert.ok(r.height>=44&&r.width>=44&&r.y>=0&&r.y+r.height<=height,"Show all of Send without focusing the editor");
+  await p.touchscreen.tap(r.x+r.width/2,r.y+r.height-1);
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>[c.body.body,c.body.revision])),[[text,3]]);
+});
+
 for(const [width,height] of [[320,180],[390,720]])for(const path of ["retry","cancel","forget","audience","audience enlarged","mention"])
 test("Participant composer · new post during "+path+" "+height,async t=>{
   const p=await mount(t,width,"UTC",{height}),draft=typed(p,"Message #Release planning");
@@ -1728,6 +1774,112 @@ test("Chat polling reads only changed visible content and ignores revoked or sta
   assert.equal(await p.getByText("Late message").count(),0);
   await p.evaluate(()=>fixture.logout());
   assert.equal(await p.locator("#participant-home").textContent(),"");
+});
+
+for(const height of [180,540])test("Participant history · touch the edges of message actions at 320×"+height,async t=>{
+  const p=await mount(t,320,"UTC",{height}),main=p.locator(".ph-main"),feed=main.locator(".ph-feed");
+  const draft=main.locator("textarea"),side=p.locator(".ph-side"),text="Save this draft.";
+  if(height===540)await p.evaluate(async()=>{
+    document.documentElement.dir="rtl";
+    fixture.info.members.find(m=>m.id==="kai").name="K";
+    await home.refresh();
+  });
+  await draft.fill(text);
+  for(const [selector,root] of [
+    ['[data-message="42"] button.ph-author',0],
+    ['[data-message="42"] .ph-meta .ph-reply',42],
+    ['[data-message="40"] .ph-message>.ph-reply',40],
+    ['[data-message="41"] button.ph-quote',40],
+    ['[data-message="41"] .ph-message>.ph-reply',40],[".ph-older",null]
+  ]){
+    const target=feed.locator(selector);
+    const hit=await target.evaluate(async el=>{
+      el.scrollIntoView({block:"center",behavior:"instant"});
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+      const owns=(x,y)=>el.contains(document.elementFromPoint(x,y));
+      const full=Array.from({length:44},(_,i)=>i-21.5).every(d=>owns(x+d,y)&&owns(x,y+d));
+      return {x,y,full,icon:!!el.closest(".ph-meta")&&!!el.querySelector("svg")};
+    });
+    assert.ok(hit.full,selector);
+    await p.touchscreen.tap(hit.x+(hit.icon?20:0),hit.y+(hit.icon?0:20));
+    if(root===null)await feed.locator('[data-message="1"]').waitFor();
+    else{
+      if(root){
+        await side.locator("textarea").waitFor();
+        assert.equal(await p.evaluate(()=>new URLSearchParams(fixture.calls.filter(c=>c.op==="channel-read").at(-1).query).get("root")),String(root));
+      }else await side.getByText(height===540?"K":"Kai Lee",{exact:true}).first().waitFor();
+      await button(side,"Back").tap();await draft.waitFor();
+    }
+    assert.equal(await draft.inputValue(),text);
+  }
+  await noParticipantWrites(p);
+});
+
+for(const later of [false,true])
+test("Participant composer · a wrapped review shortcut stays above the history edge"+(later?" after focus":""),async t=>{
+  const p=await mount(t,320,"UTC",{height:180}),main=p.locator(".ph-main"),feed=main.locator(".ph-feed");
+  const draft=main.locator("textarea"),text="Review the dates before sending.";
+  await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+  await draft.fill(text);
+  await p.evaluate(async()=>{
+    fixture.people.push(...Array.from({length:32},(_,i)=>({...fixture.joined,id:"reader"+i,name:"Reviewer "+i})));
+    fixture.info.channels[0].revision++;await home.refresh("chat");
+  });
+  const list=main.locator(".ph-prompt"),approve=button(main,"Use current audience"),skip=button(main,"Review recipients");
+  await approve.waitFor();
+  const enlarge=el=>{el.style.fontSize="28px";el.style.fontFamily="monospace";};
+  for(const item of [list,approve])await item.evaluate(enlarge);
+  if(!later)await skip.evaluate(enlarge);
+  // A wrapped decision must leave the change and the first name visible
+  // before the reader moves focus or scrolls the recipient list.
+  assert.ok(await list.evaluate(el=>{
+    const box=el.getBoundingClientRect(),range=new Range();
+    return [el.firstChild,el.querySelector("[role=listitem] bdi")].every(node=>{
+      range.selectNodeContents(node);
+      const r=range.getBoundingClientRect();
+      return r.height>0&&r.top>=Math.max(0,box.top)&&r.bottom<=Math.min(innerHeight,box.bottom)&&
+        r.left>=Math.max(0,box.left)&&r.right<=Math.min(innerWidth,box.right);
+    });
+  }));
+  await feed.evaluate(el=>{el.scrollTop=el.scrollHeight/2;el.focus();});
+  await nextAction(p);
+  if(later)await skip.evaluate(enlarge);
+  const point=await skip.evaluate(async el=>{
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const b=el.getBoundingClientRect(),x=b.x+b.width/2,y=b.bottom-2;
+    return {x,y,full:el===document.activeElement&&b.top>=0&&b.bottom<=innerHeight&&
+      el.contains(document.elementFromPoint(x,b.top+2))&&el.contains(document.elementFromPoint(x,y))};
+  });
+  assert.ok(point.full);
+  const history=await feed.evaluate(el=>el.scrollTop);
+  await p.touchscreen.tap(point.x,point.y);
+  assert.ok(await list.evaluate(el=>el===document.activeElement));
+  assert.ok(Math.abs(await feed.evaluate(el=>el.scrollTop)-history)<=1);
+  // Cross the change of layout at End, then while reading a middle name.
+  const resize=async height=>{
+    await p.setViewportSize({width:320,height});
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  };
+  const visible=async name=>list.getByText(name,{exact:true}).evaluate(el=>{
+    const box=el.closest(".ph-prompt").getBoundingClientRect(),range=new Range();
+    range.selectNodeContents(el);
+    const r=range.getBoundingClientRect();
+    return r.top>=Math.max(0,box.top)&&r.bottom<=Math.min(innerHeight,box.bottom);
+  });
+  await p.keyboard.press("End");
+  for(const height of [205,180]){await resize(height);assert.ok(await visible("Kai Lee"));}
+  await list.getByText("Reviewer 12",{exact:true}).evaluate(el=>{
+    const box=el.closest(".ph-prompt");
+    box.scrollTop+=el.getBoundingClientRect().top-box.getBoundingClientRect().top;
+  });
+  await resize(180);
+  for(const height of [540,180]){await resize(height);assert.ok(await visible("Reviewer 12"));}
+  await p.evaluate(()=>scrollTo(0,0));await resize(180);
+  await resize(205);await resize(180);
+  assert.equal(await p.evaluate(()=>scrollY),0);
+  assert.equal(await draft.inputValue(),text);assert.ok(await button(main,"Send message").isDisabled());
+  await noParticipantWrites(p);
 });
 
 for(const size of [42,160])test("Participant history · the next Tab stays with the returned messages at "+size,async t=>{
@@ -2155,6 +2307,21 @@ test("Participant audience · a replacement cannot reuse a departed recipient’
   assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
 });
 
+for(const variant of ["abbreviated","shared","overlapping","repeated"])test("Participant mentions · "+variant+" surnames stay distinct after reordering",async t=>{
+  const {movedSurnames,chooseMovedSurname}=require("./support/draft_reader.cjs");
+  const p=await mount(t,320,"UTC",{height:180}),people=movedSurnames(variant).reverse();
+  await p.evaluate(async list=>{
+    fixture.groupMembers=list.map(m=>m.id);fixture.info.members.push(...list);
+    fixture.info.channels[0].revision++;await home.refresh();
+  },people);
+  const panel=p.locator(".ph-main"),draft=panel.locator("textarea");
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await chooseMovedSurname(draft,panel.locator(".ph-choices"),people,"button",variant==="overlapping");
+  assert.deepEqual(await posts(),[]);
+  await p.keyboard.type("Review");await button(panel,"Send message").press("Enter");await p.waitForFunction(()=>!home.hasDraft());
+  assert.deepEqual((await posts()).map(b=>[b.body,b.mentions]),[["@"+people.at(-1).name+" Review",[people.at(-1).id]]]);
+});
+
 for(const same of [true,false])test("Participant mentions · "+(same?"similar IDs":"shared surnames")+" stay distinct in enlarged choices",async t=>{
   const {crowdedMentions,chooseCrowdedMention}=require("./support/draft_reader.cjs");
   const p=await mount(t,320,"UTC",{height:180}),people=crowdedMentions(same);
@@ -2168,6 +2335,44 @@ for(const same of [true,false])test("Participant mentions · "+(same?"similar ID
   assert.deepEqual(await posts(),[]);
   await p.keyboard.type("Review");await button(panel,"Send message").press("Enter");await p.waitForFunction(()=>!home.hasDraft());
   assert.deepEqual((await posts()).map(b=>b.mentions),[[people[1].id]]);
+});
+
+for(const [thread,mixed] of [[false,false],[true,false],[false,true]])
+test("Participant mentions · the first and next names stay readable "+(mixed?"with mixed ID lengths":thread?"above a short reply":"above a short draft"),async t=>{
+  const {crowdedMentions,visibleMention}=require("./support/draft_reader.cjs");
+  const p=await mount(t,320,"UTC",{height:mixed?180:118}),people=crowdedMentions(true);
+  if(mixed){
+    people.length=5;
+    people[4].id="member-11111111111141118111112111111111";
+  }
+  await p.evaluate(async ({people,thread})=>{
+    fixture.groupMembers=people.map(m=>m.id);fixture.info.members.push(...people);
+    fixture.info.channels[0].revision++;await home.refresh();
+    document.documentElement.dir=thread?"rtl":"ltr";
+    document.styleSheets[0].insertRule(".ph-pick{font-size:28px!important;font-family:monospace!important}");
+  },{people,thread});
+  if(thread)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const panel=p.locator(thread?".ph-side":".ph-main"),draft=panel.locator("textarea");
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await draft.tap();await p.keyboard.type("@Fer");
+  const shown=new Set();
+  for(const [i,person] of people.entries()){
+    if(i)await draft.press("ArrowDown");
+    const row=panel.getByRole("button",{name:"@"+person.name+" · "+person.id,exact:true});
+    assert.match(await row.getAttribute("class"),/ph-selected/);
+    const text=await visibleMention(row),letters=text.replace(/[^a-z0-9]/gi,"");
+    assert.ok(letters.includes("Fer")&&/\d/.test(letters)&&!shown.has(letters),text);
+    shown.add(letters);
+    assert.ok(await row.evaluate(async el=>{
+      const {elementPlacement}=await import("/ui.js");
+      const {rect,clip}=elementPlacement(el),field=elementPlacement(document.activeElement);
+      return Math.min(rect.bottom,clip.bottom)-Math.max(rect.top,clip.top)>=44&&field.full&&field.rect.height>=44;
+    }));
+  }
+  await draft.press("ArrowDown");await draft.press("ArrowDown");await draft.press("Enter");
+  assert.equal(await draft.inputValue(),"@"+people[1].name+" ");assert.deepEqual(await posts(),[]);
+  await p.keyboard.type("Read");await button(panel,"Send message").press("Enter");await p.waitForFunction(()=>!home.hasDraft());
+  assert.deepEqual((await posts()).map(b=>[b.mentions,b.reply_to||null]),[[[people[1].id],thread?40:null]]);
 });
 
 test("Participant mentions · reversed parts of a compound surname in a reply",async t=>{
@@ -3224,7 +3429,7 @@ for(const width of [320,568])test("Participant navigation · incoming posts keep
   const copy="I can check the inbound schedule.";
   await editor.click();await p.keyboard.type(copy);
   const chosen=main.locator('[data-message="42"] '+(width===320?".ph-reply":".ph-author"));
-  for(let i=0;i<5&&!await chosen.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+  for(let i=0;i<5&&!await chosen.evaluate(e=>e===document.activeElement);i++)await nextAction(p,true);
   const check=()=>chosen.evaluate(async el=>{
     const {elementPlacement}=await import("/ui.js");
     await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
@@ -3255,7 +3460,7 @@ for(const away of [false,true])test("Participant navigation · a new post "+(awa
   const feed=main.locator(".ph-feed"),reply=feed.locator('[data-message="42"] .ph-reply');
   await editor.fill("Check the names");
   if(away){
-    for(let i=0;i<5&&!await reply.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+    for(let i=0;i<5&&!await reply.evaluate(el=>el===document.activeElement);i++)await nextAction(p,true);
     assert.ok(await reply.evaluate(el=>el===document.activeElement));
     await p.keyboard.press("Home");
     await p.waitForFunction(()=>document.querySelector(".ph-main .ph-feed").scrollTop===0);
@@ -3280,7 +3485,7 @@ test("Participant navigation · the first reply keeps its thread and a retired m
   const p=await mount(t,320,"UTC",{height:180}),main=p.locator(".ph-main"),editor=main.locator("textarea");
   const action=main.locator('[data-message="42"] .ph-reply');
   await editor.fill("Check this on Monday");
-  for(let i=0;i<5&&!await action.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+  for(let i=0;i<5&&!await action.evaluate(e=>e===document.activeElement);i++)await nextAction(p,true);
   assert.ok(await action.evaluate(e=>e===document.activeElement));
   await p.evaluate(async()=>{
     fixture.add(1,43,"ana","I can help.",42);

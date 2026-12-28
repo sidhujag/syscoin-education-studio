@@ -60,6 +60,15 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     rememberApp(app);
     panel.open(app,launcher);
   }
+  // Native focus can leave a partially visible shortcut clipped. Keep a
+  // pressed target still and respect the reader's scroll on catalog refresh.
+  let restoringPin=false;
+  function revealPin(pin){
+    pin.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
+  nav.addEventListener("focusin",({target})=>{
+    if(!restoringPin&&target.matches(".apps-pin:not(:active)"))revealPin(target);
+  });
   function pins(items){
     if(!alive())return;
     const key=JSON.stringify(items);
@@ -94,7 +103,10 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     if(focused){
       const next=focused.isConnected?focused:directory;
       if(next.getClientRects().length){
-        if(document.activeElement!==next)next.focus({preventScroll:true});
+        if(document.activeElement!==next){
+          restoringPin=true;
+          try{next.focus({preventScroll:true});}finally{restoringPin=false;}
+        }
         if(prior?.visible){
           const now=elementPlacement(next);
           const displaced=now&&["left","right","top","bottom"].some(edge=>
@@ -102,7 +114,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
           // A reader may intentionally leave even a sliver of the focused
           // shortcut in view. Unrelated refreshes must not realign it.
           if(now&&!now.full&&(next!==focused||prior.full||displaced))
-            next.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+            revealPin(next);
         }
       }
     }
@@ -138,21 +150,39 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     if($("remove-failed").clientWidth)$("remove-failed").focus();
     else if(!$("send").clientWidth)focusChatReader();
   }
-  // A short viewport can leave the chat composer below the fold.
   // Only reveal a launcher that actually regained focus on dismissal.
-  function revealLauncher(plus){
-    if(!plus?.matches(".apps-add")||plus!==document.activeElement)return;
-    const place=elementPlacement(plus);
+  function revealLauncher(launcher){
+    if(!launcher||launcher!==document.activeElement)return;
+    const place=elementPlacement(launcher);
     if(!place||place.full)return;
-    const composer=plus.closest(".ph-compose");
-    const target=composer&&composer.offsetHeight<=place.clip.bottom-place.clip.top?composer:plus;
+    const composer=launcher.closest(".ph-compose");
+    const target=composer&&composer.offsetHeight<=place.clip.bottom-place.clip.top?composer:launcher;
     target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
+  // WebKit can tab backwards into a previous modal. Cover it only while
+  // the new modal is open, then release it before restoring the launcher.
+  const covered=new WeakMap();
+  function showLayer(box,launcher){
+    const prior=launcher?.closest("dialog:modal");
+    box.showModal();
+    if(prior&&!prior.inert){
+      covered.set(box,prior);
+      prior.inert=true;
+    }
+  }
+  function closeLayer(box,launcher){
+    const prior=covered.get(box);
+    if(prior){
+      covered.delete(box);
+      prior.inert=false;
+    }
+    closeDialog(box,launcher);
   }
   function dismiss(restore=false){
     if(!picker)return;
     const {plus,scope}=picker;
     clearTimeout(picker.timer);picker.stopReading?.();picker.motion?.close();plus.setAttribute("aria-expanded","false");
-    picker=null;menu.close();menu.replaceChildren();
+    picker=null;closeLayer(menu,plus);menu.replaceChildren();
     recoverLauncher(plus);
     if(restore&&current(scope))revealLauncher(plus);
   }
@@ -183,7 +213,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     plus.focus({preventScroll:true});
     // Start at Attach or the dialog itself. Adding Search after opening
     // avoids summoning a touch keyboard or focusing a distant footer.
-    menu.showModal();
+    showLayer(menu,plus);
     menu.append(search,list,browse,shared);
     if(findFirst)search.focus({preventScroll:true});
     position();
@@ -460,44 +490,59 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const restore=Array.from(logs).filter(box=>box.clientHeight).map(rememberPosition);
     fn();for(const reset of restore)reset();
   }
-  function dock(){
+  function dockTarget(){
     if(!active?.destination||expanded)return null;
-    if(guest)return innerWidth>1030&&guest.side.hidden&&guest.space;
+    if(guest)return guest.side.hidden&&guest.space;
     if(!chat.open||chat.dataset.side||chat.classList.contains("rail-only"))return null;
-    return innerWidth>=1000&&chat;
+    return chat;
   }
-  function layout(){
+  function layout(event){
     if(!active)return;
-    const host=dock(),modal=!host;
+    const modal=!dockTarget()||(guest?innerWidth<=1030:innerWidth<1000);
     root.classList.toggle("apps-expanded",expanded);
     if(root.open&&modal===full())return;
-    const focus=root.contains(document.activeElement)?document.activeElement:null;
+    // While a modal covers the conversation, preserve a fully visible card
+    // launcher. A docked panel leaves the chat free for independent reading.
+    const launcher=returnTo?.launcher;
+    if(launcher?.closest(".apps-inline"))returnTo.reveal=modal&&elementPlacement(launcher)?.full;
+    // Reopening a dock after another dialog closes must leave focus at
+    // that dialog’s return target.
+    const keep=root.contains(document.activeElement)||!modal&&event?.type==="close";
+    const focus=keep?document.activeElement:null;
     panel.relocateReceipt(focus,()=>preserve(()=>{
-      root.close();
+      closeLayer(root);
       // A modal can enter the top layer from its own conversation. Keep its
       // parent stable so resizing never reloads an open provider document.
       const parent=active.destination&&(guest?.space||chat.open&&chat)||document.body;
       if(root.parentNode!==parent)parent.append(root);
-      if(modal)root.showModal();else root.show();
+      // A dock can lose its space while the reader is in a newer dialog.
+      // Keep the form mounted and let that dialog finish first.
+      const above=Array.from(document.querySelectorAll("dialog:modal")).find(box=>
+        !box.contains(root)&&!box.contains(launcher));
+      if(above){above.addEventListener("close",layout,{once:true});return;}
+      if(modal)showLayer(root,launcher);else root.show();
       focus?.focus({preventScroll:true});
       if(focus?.contentWindow)focus.contentWindow.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-focus"},"*");
       position();
     }));
   }
   function show(wide,launcher){
-    if(launcher){returnTo=launcher;active=origin(launcher);}
+    if(launcher){returnTo={launcher};active=origin(launcher);}
     expanded=wide;layout();
   }
   function hide(){
-    const focus=returnTo;
+    const {launcher:focus,reveal}=returnTo||{};
     const restore=full()||root.contains(document.activeElement)||document.activeElement===document.body;
     returnTo=active=null;
-    preserve(()=>{closeDialog(root,focus);document.body.append(root);});
+    preserve(()=>{closeLayer(root,focus);document.body.append(root);});
     if(restore&&!leaving&&alive()){
       const fallback=guest?guest.space.querySelector(".apps-add"):chat.open?$("draft"):directory;
       const target=focus?.getClientRects().length?focus:fallback;
       if(owner&&chat.open&&!target?.clientWidth)focusChatReader();
-      else{target?.focus({preventScroll:true});revealLauncher(target);}
+      else{
+        target?.focus({preventScroll:true});
+        if(target?.matches(".apps-add")||reveal&&target===focus)revealLauncher(target);
+      }
     }
   }
   function leave(){
@@ -511,7 +556,9 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     }
     if(picker&&!current(picker.scope))dismiss();
     if(active&&!current(active))leave();
-    if(active&&!full()&&!dock())leave();
+    // A narrower chat can hide the rail before the window resize arrives.
+    // Keep the same app mounted for the switch from dock to dialog.
+    if(active&&!full()&&!dockTarget())leave();
     placeNav();
   }
   function resize(){layout();position();}

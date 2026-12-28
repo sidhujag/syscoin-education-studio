@@ -121,7 +121,7 @@
 .ap-copy small{margin-top:3px}
 .ap-identity strong{font-size:19px;letter-spacing:-.025em}
 .ap-identity .ap-mark{width:44px;height:44px;font-size:20px;border-radius:13px}
-.ap-identity+.ap-hint{margin-top:-6px}
+.ap-identity+.ap-description{margin-top:-6px}
 .ap-between,.ap-foot{justify-content:space-between;gap:8px}
 .ap-between{flex-wrap:wrap;border-block:1px solid var(--ap-line);padding-block:4px}
 .ap-between:has(.ap-settings[open]){display:block}
@@ -331,11 +331,32 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
 .ap-inline{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);border-top:1px solid var(--ap-line);padding-top:12px}
 .ap-inline .ap-form{grid-template-columns:minmax(0,1fr);gap:10px}
 .ap-inline .ap-field{min-width:0}
-/* Keep the local draft warning within the focused Cancel's reading window.
-   This only affects an open inline editor with a nonempty status next to it. */
-.ap-card>.ap-choices+.ap-inline:has(+[role=status]:not(:empty))>.ap-btn.ap-link{
-  scroll-margin-block-end:min(5em,70dvh)
+/* Keep Retry on the opposite side from Send after the form closes.
+   The action row can use the card inset for long or enlarged labels. */
+.ap-card{--ap-action-inset:clamp(-12px,14px - 1em,0px)}
+.ap-choices+.ap-inline:has(>.ap-primary),.ap-card>.ap-inline+[role=status]:has(.ap-link){
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:10px;
 }
+.ap-choices+.ap-inline>.ap-form{grid-column:1/-1}
+.ap-card>.ap-inline+[role=status]{align-content:center;line-height:1.35}
+.ap-card>.ap-inline+[role=status]:has(.ap-link){margin-inline:var(--ap-action-inset);column-gap:6px}
+:is(#participant-home,.ap-card) .ap-choices+.ap-inline>.ap-primary{
+  margin-inline-start:var(--ap-action-inset);padding:0 2px;line-height:1.25;
+}
+:is(#participant-home,.ap-card) .ap-choices+.ap-inline>.ap-link,
+:is(#participant-home,.ap-card) .ap-inline+[role=status]>.ap-btn.ap-link{min-width:44px;padding-inline:0;font-weight:500}
+/* Leave space for touch correction when both secondary labels are short. */
+:is(#participant-home,.ap-card) .ap-choices+.ap-inline>.ap-link{
+  /* Grid sizes the auto track after subtracting the inset. Give the label
+     that space back so enlarged words keep their last letters. */
+  min-width:56px;max-width:calc(100% - var(--ap-action-inset));margin-inline-end:var(--ap-action-inset);
+}
+/* The two actions share one row. Leave room for the focus ring when
+   scrolling to the draft warning, even when Send wraps. */
+.ap-card>.ap-choices+.ap-inline:has(+[role=status]:not(:empty))>.ap-btn.ap-link{
+  align-self:stretch;scroll-margin-block:4px;
+}
+.ap-card>.ap-choices+.ap-inline:not(:empty)+[role=status]:not(:empty){line-height:1.25;scroll-margin-block-end:2px}
 .ap-card .ap-foot:has([aria-expanded]){flex-wrap:wrap;gap:6px}
 :is(#participant-home,.ap-card) .ap-btn.ap-open{
   flex:none;white-space:nowrap;color:var(--ap-accent);background:#1b382c;border-color:#3c6956;
@@ -374,7 +395,7 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
 }
 @container app (max-height:420px){
   .ap-content{gap:8px}
-  .ap-content:has(>.ap-form) .ap-identity+.ap-hint{display:none}
+  .ap-content:has(>.ap-form)>.ap-description{display:none}
   .ap-content:has(>.ap-form) .ap-identity .ap-mark{display:none}
   .ap-content:has(>.ap-form) .ap-identity .ap-copy{display:flex;align-items:baseline;gap:8px}
   .ap-content:has(>.ap-form) .ap-identity strong{font-size:14px}

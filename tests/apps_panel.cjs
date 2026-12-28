@@ -1448,11 +1448,13 @@ for(const [width,height,scale] of [[320,340,2],[568,300,2],[1180,844,1],[1180,34
 });
 
 
-for(const [width,height,scale] of [
+for(const [width,height,scale,dir] of [
   [320,340,1],[568,300,1],[1180,844,1],[320,340,2],[390,340,2],
-  [568,300,2],[1180,340,2],[320,220,2],[568,220,2]
-])for(const guest of [false,true])test("Pass32 local editor · warning and Cancel co-visible at "+width+"x"+height+" text="+scale+" guest="+guest,async t=>{
+  [568,300,2],[1180,340,2],[320,220,2],[568,220,2],
+  [320,180,2,"rtl"],[568,180,2,"rtl"]
+])for(const guest of [false,true])test("Pass32 local editor · warning and Cancel co-visible at "+width+"x"+height+" text="+scale+" guest="+guest+(dir?" "+dir:""),async t=>{
  const p=await mount(t,width,height,{guest});
+ if(dir)await p.evaluate(dir=>document.documentElement.dir=dir,dir);
  await p.evaluate(guest=>{
    if(!guest){fx.ctx.destination={thread:"owner:ada",root:0};fx.ctx.label="Ada";}
    const reply=(id,label)=>({id,label,inputSchema:{type:"object",additionalProperties:false,
@@ -1506,6 +1508,10 @@ for(const [width,height,scale] of [
  assert.ok(message.lines.length&&message.lines.every(r=>r.top>=0&&r.bottom<=height&&r.left>=0&&r.right<=width&&r.hit),
    "The whole competing-choice explanation must be readable alongside Cancel without extra scrolling: "+JSON.stringify(message));
  assert.ok(control.focus&&control.hit&&control.top>=0&&control.bottom<=height,"The actual Cancel control must be fully visible and focused: "+JSON.stringify(control));
+ assert.ok(await cancel.evaluate(el=>{
+   const r=document.createRange();r.selectNodeContents(el);
+   return new Set([...r.getClientRects()].map(line=>line.top)).size===1;
+ }),"The secondary action keeps its label on one line at enlarged text sizes.");
  assert.ok(await p.locator("#chat .ap-card").evaluate(e=>e.scrollWidth<=e.clientWidth+1));
  assert.deepEqual(await p.evaluate(()=>({calls:fx.calls,writes:fx.writes.size})),{calls:[],writes:0});
  await cancel.press("Enter");

@@ -196,7 +196,7 @@ function measureDraft(value,style,visit){
 }
 
 export function draftReader(input){
-  let layout,reading,top;
+  let layout,reading,top,tabEntry;
   // A page key can keep scrolling past the next edit. The edit can
   // itself emit scrollend before the keyboard animation finishes.
   let pageKey,following;
@@ -278,7 +278,7 @@ export function draftReader(input){
     else if(y-line/2<top||y+line/2>top+height)input.scrollTop=Math.round(y-height/2);
     top=input.scrollTop;
   }
-  function reset(){stopFollowing();reading=layout=null;}
+  function reset(){stopFollowing();reading=layout=tabEntry=null;}
   // Rapid reflow can restore the dimensions between observer samples
   // but leave a different scroll offset. An intentional scroll updates top.
   function resize(){
@@ -307,9 +307,44 @@ export function draftReader(input){
       resize();
     };
   }
+  // WebKit can move a textarea's selection to zero even after focusin.
+  // Resume on the next turn, or before an earlier key reaches the draft.
+  // Releasing a modifier before Tab must preserve the same selection.
+  function keepTabSelection(panel,current){
+    let usedTab=false;
+    const cancel=()=>{tabEntry=null;};
+    function resume(){
+      const saved=tabEntry;
+      cancel();
+      if(saved&&document.activeElement===input&&!input.selectionEnd&&
+          current()===saved.visit&&input.value===saved.value){
+        input.setSelectionRange(...saved.range);
+        saved.restore();
+      }
+    }
+    panel.addEventListener("pointerdown",cancel,true);
+    input.addEventListener("blur",()=>{cancel();usedTab=false;});
+    input.addEventListener("keydown",resume,true);
+    panel.addEventListener("keyup",e=>{if(e.key==="Tab")usedTab=false;resume();});
+    panel.addEventListener("keydown",e=>{
+      cancel();
+      if(e.key!=="Tab")return;
+      if(e.target===input){
+        // A Tab that chose a mention must not also move focus to Send
+        // when the key repeats after the choices close.
+        if(e.repeat&&usedTab)e.preventDefault();
+        usedTab=e.defaultPrevented;
+        return;
+      }
+      if(e.defaultPrevented||!input.selectionEnd)return;
+      const saved=tabEntry={visit:current(),value:input.value,restore:park(),
+        range:[input.selectionStart,input.selectionEnd,input.selectionDirection]};
+      setTimeout(()=>{if(tabEntry===saved)resume();});
+    });
+  }
   // WebKit restores the previous selection after dispatching focus.
   input.addEventListener("focus",()=>{if(!layout)remember();});
-  return {resize,reset,edit,park};
+  return {resize,reset,edit,park,keepTabSelection};
 }
 function watchComposer(port,focused,accepts){
   return watchReaderScroll({events:port,focused,accepts,
@@ -432,7 +467,8 @@ export function trackDraft(input,pane,send,review){
   });
   input.addEventListener("input",()=>{draft.edit();watch(input);});
   section.addEventListener("focusout",e=>{if(e.target===target)stop();});
-  return {stop,reveal,schedule,fitNow,edit:draft.edit,park:draft.park,reset(){stop();draft.reset();}};
+  return {stop,reveal,schedule,fitNow,edit:draft.edit,park:draft.park,
+    keepTabSelection:draft.keepTabSelection,reset(){stop();draft.reset();}};
 }
 
 // Match the server's Unicode character limit. Native maxlength clips pasted
@@ -1237,7 +1273,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     $("quote").hidden=true;$("quote").replaceChildren();
     $("person-more").hidden=true;$("manage-group").hidden=true;
     text("profile-channel","");text("profile-name","");
-    measured=restoreScroll=tabEntry=null;
+    measured=restoreScroll=null;
     input.value="";input.placeholder="Message…";mentions.clear();input.style.removeProperty("height");
     $("draft-size").hidden=true;
     $("post").title="Send";$("attach").hidden=true;
@@ -1280,22 +1316,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       if(!e.repeat&&!busy()&&!$("post").disabled)$("send").requestSubmit($("post"));
     }
   };
-  // WebKit moves the caret to zero after focusin when tabbing back into
-  // the draft. Only restore an unchanged draft on that same keyboard step.
-  let tabEntry;
-  $("detail").addEventListener("pointerdown",()=>{tabEntry=null;},true);
-  $("detail").addEventListener("keyup",e=>{
-    const saved=tabEntry;
-    tabEntry=null;
-    if(saved&&e.key==="Tab"&&e.target===input&&active===saved.visit&&input.value===saved.value&&!input.selectionEnd){
-      input.setSelectionRange(saved.start,saved.end,saved.direction);
-      saved.restore();
-    }
-  });
+  editor.keepTabSelection($("detail"),()=>active);
   $("detail").addEventListener("keydown",e=>{
-    tabEntry=e.key==="Tab"&&!e.defaultPrevented&&e.target!==input&&input.selectionEnd?
-      {visit:active,value:input.value,start:input.selectionStart,end:input.selectionEnd,
-        direction:input.selectionDirection,restore:editor.park()}:null;
     if(e.key==="Escape"&&e.target.closest("#chat-rail")){
       if(!$("rail-search").value&&!$("rail-toggle").hidden){
         e.preventDefault();$("rail-toggle").click();

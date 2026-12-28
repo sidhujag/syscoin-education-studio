@@ -1407,9 +1407,13 @@ function render(scrollFocus=null){
   if(enabled&&view==="team"&&savedGoal)$("workspace-goal-link").title=savedGoal;
   else $("workspace-goal-link").removeAttribute("title");
   pause.hidden=!outside||onboarding||!sharedPaused()||!(view==="team"||compact);
-  if(!pause.hidden&&compact!==$("sync").parentNode.contains(pause)){
-    if(compact)$("sync").after(pause);else $("team").before(pause);
-    pause.querySelector("a").textContent=compact?"Shared work paused · Settings":"Settings";
+  const nextToGoal=enabled&&view==="team"&&savedGoal;
+  const noticeHost=compact?$("sync").parentNode:nextToGoal?$("workspace-goal"):$("workspace");
+  if(!pause.hidden&&pause.parentNode!==noticeHost){
+    if(compact)$("sync").after(pause);
+    else if(nextToGoal)noticeHost.prepend(pause);
+    else $("team").before(pause);
+    pause.querySelector("a").textContent=compact||nextToGoal?"Shared work paused · Settings":"Settings";
   }
   if($("working-label").textContent!=="Working now")text("working-label","Working now");
   const activeMembers=state.members.filter(workingNow);
@@ -2780,7 +2784,11 @@ function memberStatus(){
   // Keep visible reports in place when the description or task above them
   // changes while the reader is scrolling away from the focused shortcut.
   const reports=$("reports"),at=document.activeElement===profileWork&&channelMotion.focused()&&elementPlacement(reports);
+  // A calendar or call update can push a visible disclosure out of view.
+  const action=profileAction();
+  const follow=action?.matches("summary:focus-visible")&&elementPlacement(action)?.full;
   updateMemberStatus();
+  if(follow&&document.activeElement===action)followChannelAction();
   const shift=at?.visible?reports.getBoundingClientRect().top-at.rect.top:0;
   if(shift)channelReader.scrollTop+=shift;
 }
@@ -2794,7 +2802,7 @@ function updateMemberStatus(){
   if(!owner()||retired||memberDetails?.member!==p.id)return clearSchedule();
   calendarTag(p.independent?memberDetails.calendarTag:"");
   $("member-voice-note").hidden=false;
-  text("member-voice-note",memberDetails.voiceUnavailable?
+  statusText($("member-voice-note"),memberDetails.voiceUnavailable?
     "Private calls unavailable. Messages still work."+ (meetAllowed()?" Meet has its own connection.":" Check the agent’s voice connection and Studio’s relay setup."):memberDetails.avatar&&voiceAllowed()?
     (memberDetails.voiceProvider==="anam"?"Anam":"The agent’s own renderer")+
       " handles call audio and the agent’s video. Studio does not save call transcripts. The agent or its providers may retain call media. Calls can incur charges.":
@@ -2806,10 +2814,10 @@ function updateMemberStatus(){
   const now=state.now;
   const [invitation,meet]=invitationDetails(memberDetails.calendar,now,stamp,memberDetails.hasMeet);
   $("member-meet").hidden=!meet||!meetAllowed();
-  text("member-meet",meetAllowed()?meet:"");
+  statusText($("member-meet"),meetAllowed()?meet:"");
   meetVideo.show(session.voice?p:null,meetAllowed());
   $("member-calendar").hidden=!invitation;
-  text("member-calendar",invitation);
+  statusText($("member-calendar"),invitation);
 
 }
 // The reporting line is a contact path, not a new permission. Both directions

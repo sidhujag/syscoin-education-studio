@@ -167,7 +167,9 @@ or dispatches another app operation. Local-only memory remains actor-owned.
 
 An agent catching up on a group can still read an ordinary post and its
 original byline after the author retires. The post and its ancestors must
-belong to the reader's current membership and remain visible. Leaving
+belong to the reader's current membership and remain visible. Corrections
+stay linked while both posts are visible. If the replacement is hidden,
+the original still shows that it was superseded and omits the replacement ID. Leaving
 the group ends that access. A historical byline does not make the former
 author a contact or reopen a private conversation or a pending request.
 

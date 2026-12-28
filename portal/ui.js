@@ -331,7 +331,7 @@ export function watchFocusedReader(focused,{port=document.scrollingElement,curre
 
 // Own one pending keyboard handoff, not the operation or its authority.
 // Capture before disabling the launcher; sample before applying the response.
-export function ownedReader(origin,{port=document.scrollingElement,current=()=>true,revealOrigin,
+export function ownedReader(origin,{port=document.scrollingElement,current=()=>true,revealOrigin,onResize,
   revealHeight=(_el,placement)=>placement.clip.bottom-placement.clip.top}={}){
   if(document.activeElement!==origin)return null;
   const placement=elementPlacement(origin);
@@ -361,13 +361,19 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
     // The same viewport's raw offset can be scrollbar motion. A new viewport
     // can instead reflow/clamp the held status; never erase real reader motion.
     if(reader.focused()||!resized&&(next.position!==prior.position||next.x!==prior.x||next.y!==prior.y))moved=true;
-    if(showResize&&resized&&reveal()&&!elementPlacement(target)?.full){show(target);reader.reset();}
+    if(showResize&&resized&&reveal()){
+      onResize?.();
+      if(!elementPlacement(target)?.full){show(target);reader.reset();}
+    }
     prior=sample();
   }
   function close(){
     if(closed)return;
-    closed=true;guard.abort();reader?.close();
+    closed=true;guard.abort();reader?.close();size.disconnect();
   }
+  // The pane can finish resizing after both viewport events, for
+  // example when the chat rail collapses around a pending reply.
+  const size=new ResizeObserver(()=>observe());
   return {
     park(status,setup){
       if(document.activeElement!==origin||!current()){owned=false;setup();close();return;}
@@ -379,6 +385,7 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
       if(reveal()&&!elementPlacement(target)?.full)show(target);
       prior=sample();
       reader=watchReaderScroll({events,scrollEvents,focused:()=>active()?target:null,position,limit});
+      size.observe(port);
       scrollEvents.addEventListener("scroll",observe,options);
       window.addEventListener("resize",observe,options);
       window.visualViewport?.addEventListener("resize",observe,options);
@@ -693,17 +700,18 @@ function mentionID(list,choice){
   const name=wordKey(choice.name);
   const ids=Array.from(list.children,row=>mentionRows.get(row))
     .filter(peer=>wordKey(peer.name)===name).map(peer=>peer.id);
-  if(ids.length<2||ids.some(id=>id.length!==choice.id.length))return;
+  if(ids.length<2)return;
   let count=1,part="",keys=ids.map(()=>"");
   for(let i=0;i<choice.id.length;i++){
-    const next=keys.map((key,j)=>key+ids[j][i]),groups=new Set(next).size;
+    // A shorter ID contributes no more characters once it ends.
+    const next=keys.map((key,j)=>key+ids[j].charAt(i)),groups=new Set(next).size;
     if(groups===count){
       if(part&&!part.endsWith("…"))part+="…";
     }else{
       part+=choice.id[i];count=groups;keys=next;
     }
   }
-  return "ID "+part;
+  if(part)return "ID "+part;
 }
 
 // Treat the words of a compound surname like other name parts. Keep
@@ -737,24 +745,28 @@ function mentionDetail(list,option,prefix){
     others.push(keys);otherTitles.push(keys[parts.match]);
   }
   const key=wordKey(title);
-  let peers=others.filter((_,i)=>otherTitles[i]===key);
+  // Different matching words already separate their groups. A surname
+  // can identify one person within this group even if another uses it.
+  const group=others.filter((_,i)=>otherTitles[i]===key);
+  let peers=group;
   const unique=peers.length===0;
   const frequency=new Map();
-  for(const row of [words.map(wordKey),...others])for(const word of new Set(row))
+  for(const row of [words.map(wordKey),...group])for(const word of new Set(row))
     frequency.set(word,(frequency.get(word)||0)+1);
+  // A unique word only helps the reader if we actually show it.
+  const distinct=words.findLastIndex((word,i)=>i!==match&&word!=="·"&&frequency.get(wordKey(word))===1);
   const detail=[];
-  for(let i=words.length-1;i>=0&&peers.length;i--){
+  if(!unique&&distinct>=0)detail.push(distinct);
+  else for(let i=words.length-1;i>=0&&peers.length;i--){
     if(i===match||words[i]==="·")continue;
     const same=peers.filter(peer=>peer.at(i-words.length)===wordKey(words[i]));
     if(same.length===peers.length)continue;
-    // One word unique to this choice is clearer than a row of initials.
-    if(frequency.get(wordKey(words[i]))===1)detail.length=0;
     detail.unshift(i);
     peers=detail.length===1?peers.filter(peer=>peer.includes(wordKey(words[i]))):same;
   }
   // When every other match has a word of its own, this one can show
   // a readable pair instead of shrinking a long list of shared names.
-  if(detail.length>2&&others.every(row=>row.some(key=>frequency.get(key)===1)))detail.length=2;
+  if(detail.length>2&&group.every(row=>row.some(word=>word!=="·"&&frequency.get(word)===1)))detail.length=2;
   if(!detail.length&&!peers.length&&words.length>1)detail.push(match?0:words.length-1);
   // The match itself can be what distinguishes two people. Do not
   // abbreviate it to their shared prefix to make a surname fit.
@@ -857,7 +869,11 @@ function revealMention(list,option,query,reading=false){
     }
     if(!names.length)return false;
     if(fits(title,names,true)||short!==title&&fits(short,names,true))return true;
-    const clips=detail.map(i=>mentionClip(words[i],others.map(row=>row.at(i-words.length))));
+    // A single distinguishing word can move within a name. Its
+    // abbreviation must still distinguish it in the other positions.
+    const choice=mentionRows.get(option);
+    const clips=detail.map(i=>mentionClip(words[i],detail.length===1&&!choice.marked?
+      others.flat():others.map(row=>row.at(i-words.length))));
     const limit=Math.max(...names.map(name=>name.length));
     for(const word of new Set([title,short])){
       if(bestFit(limit,size=>{
@@ -865,7 +881,6 @@ function revealMention(list,option,query,reading=false){
         if(!parts.includes(""))return fits(word,parts,true);
       }))return true;
     }
-    const choice=mentionRows.get(option);
     if(choice.marked&&names.length===1&&names[0]===choice.id){
       const id=mentionID(list,choice);
       if(id&&(fits(title,[id])||fits(short,[id])))return true;

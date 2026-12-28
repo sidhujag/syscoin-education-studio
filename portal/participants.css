@@ -266,7 +266,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   position:absolute;bottom:100%;left:var(--ph-gutter);right:var(--ph-gutter);
   /* Give a long match two lines at double type even when only the
      choices are enlarged. Leave the draft accessible on short screens. */
-  max-height:max(clamp(56px,40dvh,72px),1.4em + 26px,28dvh);overflow:auto;padding:5px;border:1px solid #456956;border-radius:12px;
+  max-height:max(72px,1.4em + 26px,28dvh);overflow:auto;padding:5px;border:1px solid #456956;border-radius:12px;
   background:var(--surface);box-shadow:0 10px 24px #030c094d;
 }
 #participant-home .ph-pick{display:flex;width:100%;justify-content:start;min-height:44px}
@@ -300,6 +300,9 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-content{padding:12px}
 }
 @media (any-pointer:coarse){
+  #participant-home .ph-feed :is(.ph-older,.ph-reply,button.ph-author,button.ph-quote){min-width:44px;min-height:44px}
+  #participant-home .ph-meta:has(.ph-reply){min-height:44px;padding-right:48px}
+  #participant-home .ph-meta .ph-reply{top:0;right:0}
   #participant-home :is(.ph-head>button,.ph-identity>.ph-mobile){min-height:44px;min-width:44px}
   /* Oversized channel details can scroll before they push the composer out. */
   #participant-home .ph-chat>.ph-head{flex-shrink:1;align-items:safe center;overflow:auto}
@@ -311,12 +314,20 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-chat>.ph-notice>button{
     flex:none;min-width:44px;min-height:44px;max-width:50%;scroll-margin-block:1lh;
   }
+  #participant-home .ph-feed:has(.ph-skip:focus){min-height:calc(var(--ph-skip-height,44px) + 2px)}
   #participant-home .ph-box .ph-control{min-width:44px;min-height:44px}
   #participant-home .ph-box textarea{--field-height:44px;min-width:44px}
 }
 @media (max-height:520px){
   #participant-home .ph-visibility{display:none}
   #participant-home .ph-box textarea{max-height:64px}
+}
+/* Reserve the two-line picker and an editable draft. The ordinary
+   64px editor plus its borders and padding can use another 102px. */
+@media (max-height:174px){
+  #participant-home .ph-compose:has(.ph-choices:not([hidden])){padding-block:0 env(safe-area-inset-bottom)}
+  #participant-home .ph-choices:not([hidden])~.ph-box{padding-block:0}
+  #participant-home .ph-choices:not([hidden])~.ph-box textarea{max-height:44px;padding:0 .125em}
 }
 @media (max-height:240px){
   #participant-home .ph-prompt{max-height:round(nearest,25dvh,1lh)}
@@ -333,4 +344,18 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   /* Keep two ordinary lines. Scale the side inset with the type so
      the editor also measures a font change at its capped height. */
   #participant-home .ph-notice:has(.ph-options)~.ph-box textarea{max-height:44px;padding:0 .125em}
+}
+/* If a full-width decision may wrap on a short screen, give it a column
+   alongside the reader when each can still fit a word. */
+@media (max-height:204px){
+  #participant-home .ph-compose .ph-notice:has(.recipient-list){
+    container:audience / inline-size;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+    column-gap:4px;padding-inline:4px;
+    &>*{grid-column:1/-1}
+    @container audience (17ch <= width < 200dvh){
+      &>*{grid-column:auto}
+      & .ph-prompt{min-height:clamp(2lh,round(down,100dvh - 50px,1lh),3lh)}
+      & button{padding-inline:2px;width:100%}
+    }
+  }
 }

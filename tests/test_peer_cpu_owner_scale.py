@@ -79,6 +79,10 @@ class OwnerCPUInventory(TestCase):
 
     def history(self):
         with self.i.db(True) as db:
+            # Clear versions from approving and revoking the sample grants before
+            # adding history. An older transaction can otherwise make PostgreSQL
+            # defer both rebuilt indexes even though the grants are identical.
+            db.execute("CLUSTER org_peer_cpu_grants USING org_peer_cpu_grants_pkey")
             row=dict(db.execute("SELECT * FROM org_peer_cpu_grants WHERE id=%s",(self.old,)).fetchone())
             columns=[key for key in row if key!="id"]
             insert="INSERT INTO org_peer_cpu_grants("+",".join(columns)+") VALUES("+",".join("%s" for _ in columns)+")"

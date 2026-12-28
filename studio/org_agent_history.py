@@ -286,7 +286,8 @@ def _items(db, now, params, names, terms, *, annotate=True):
             if not terms or _matches(terms, item["name"], item["title"], row["subject"], item["text"]):
                 projected.append(item)
         if annotate:
-            org_chat_sources.annotate(db,now,actor,projected,committed=params.get("replay",False))
+            org_chat_sources.annotate(db,now,actor,projected,committed=params.get("replay",False),
+                                      retain_authors=True)
         yield from projected
 
 
@@ -724,7 +725,7 @@ def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
                   if sender=="owner" else org_chat.pair(actor,sender))
         visible[key] = dict(id=key,at=at,kind=kind,thread=thread,sender=sender,
                             name=names.get(sender,sender),title=mail["subject"],text=mail["body"])
-    org_chat_sources.annotate(db,now,actor,list(visible.values()),committed=True)
+    org_chat_sources.annotate(db,now,actor,list(visible.values()),committed=True,retain_authors=True)
     from . import org_coord_events
     visible.update((item["id"],item) for item in org_coord_events.items(db,now,applicant,after,limit,scope=scope,ids=ids))
     from . import org_interactive

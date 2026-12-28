@@ -245,7 +245,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     followsDraft(field);
     if(pendingFeeds.has(field))followPendingFeed(field);
     const draft=root.contains(field)&&field.matches(".ph-box textarea");
-    activeBox=draft&&fullyVisible(field)?field.parentElement:null;
+    // A layout change alone must not rearm a prompt the reader left.
+    const prompt=(event||activeBox===field)&&root.contains(field)&&field.matches(".ph-prompt");
+    activeBox=(draft||prompt)&&fullyVisible(field)?(draft?field.parentElement:field):null;
     if(activeBox)viewport.scrollTop=boxScroll;
     // Scrolling can hide the focused draft before a wheel event arrives.
     // A finished page scroll carries no motion into a later edit.
@@ -1208,6 +1210,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     const mentions=mentionDraft(draft,()=>agents().map(a=>a.id),id=>member(id)?.name||"");
     const message=node("span","ph-prompt"),reviewList=recipientList([]);
+    let place;
     // Keep both ends of a long recipient list in view. At its boundary a
     // native Home or End can scroll the page away from the focused reader.
     message.onkeydown=e=>{
@@ -1215,6 +1218,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
          (e.key!=="Home"&&e.key!=="End")||message.scrollHeight<=message.clientHeight)return;
       e.preventDefault();
       message.scrollTop=e.key==="Home"?0:message.scrollHeight;
+      place=e.key==="End"?{top:message.scrollTop,end:true}:null;
       if(!fullyVisible(message))message.scrollIntoView({block:"nearest",behavior:"instant"});
     };
     // Skip the message actions, never a pending decision. Resolve the
@@ -1227,8 +1231,29 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const shortcut=node("div","ph-shortcut");
     shortcut.append(skip);
     note.tabIndex=-1;
+    // Reflow can move a name to a different line or clamp the old scroll
+    // before ResizeObserver runs. Keep the reader's name or End position.
+    let layout;
+    const size=()=>[message.clientWidth,message.clientHeight,message.scrollHeight].join();
+    message.onscroll=()=>{
+      if(!reviewList.isConnected||layout!==size()||message.scrollTop===place?.top)return;
+      const top=message.scrollTop;
+      if(!top){place=null;return;}
+      if(top+message.clientHeight>=message.scrollHeight-1){place={top,end:true};return;}
+      const edge=message.getBoundingClientRect().top;
+      for(const row of reviewList.children){
+        const box=row.getBoundingClientRect();
+        if(box.bottom>edge+1){place={top,row,offset:box.top-edge};break;}
+      }
+    };
     function fitPrompt(){
       message.tabIndex=message.scrollHeight>message.clientHeight?0:-1;
+      if(!reviewList.isConnected||!message.clientHeight||layout===size())return;
+      layout=size();
+      if(!place)return;
+      if(place.end)message.scrollTop=message.scrollHeight;
+      else message.scrollTop+=place.row.getBoundingClientRect().top-message.getBoundingClientRect().top-place.offset;
+      place.top=message.scrollTop;
     }
     function action(label,click,description=label){
       const item=drafts.get(key),request=item?.request;
@@ -1260,6 +1285,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         actions.forEach((el,i)=>row.children[i].onclick=el.onclick);
         return;
       }
+      place=layout=null;
       if(typeof text==="string")message.textContent=text;
       else{
         reviewList.replaceChildren(...text.childNodes);
@@ -1274,6 +1300,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const reader=draftReader(draft);
     function watch(fields){
       // Text zoom can add lines without resizing the capped scrollport.
+      // A focus-only shortcut can wrap when the reader enlarges text.
+      fields.set(skip,()=>{
+        const reveal=document.activeElement===skip&&fullyVisible(skip);
+        shortcut.parentElement?.style.setProperty("--ph-skip-height",Math.ceil(skip.getBoundingClientRect().height)+"px");
+        // The larger feed can move the focused shortcut above the screen.
+        if(reveal&&!fullyVisible(skip))skip.scrollIntoView({block:"nearest",behavior:"instant"});
+      });
       fields.set(message,fitPrompt);fields.set(reviewList,fitPrompt);fields.set(draft,reader.resize);
     }
     function resize(){
@@ -1407,20 +1440,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(e.target.tagName==="BUTTON")preventRepeatedActivation(e);
       else if(e.key==="Enter"&&e.repeat)e.preventDefault();
     },true);
-    // Tab can reset a textarea's selection to zero in WebKit. Restore
-    // only the same unedited draft on that keyboard step.
-    let tabEntry;
-    panel.el.addEventListener("pointerdown",()=>tabEntry=null,true);
-    panel.el.addEventListener("keydown",event=>{
-      tabEntry=event.key==="Tab"&&!event.defaultPrevented&&event.target!==draft&&draft.selectionEnd?
-        {item:drafts.get(key),range:[draft.selectionStart,draft.selectionEnd,draft.selectionDirection]}:null;
-    });
-    panel.el.addEventListener("keyup",event=>{
-      const saved=tabEntry;
-      tabEntry=null;
-      if(saved&&event.key==="Tab"&&event.target===draft&&saved.item===drafts.get(key)&&!draft.selectionEnd)
-        draft.setSelectionRange(...saved.range);
-    });
+    reader.keepTabSelection(panel.el,()=>drafts.get(key));
     draft.onkeydown=e=>{
       if(e.defaultPrevented||e.isComposing||e.keyCode===229)return;
       recheck();
@@ -1500,6 +1520,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           if(item!==drafts.get(key)||panel.room!==group)return;
           item.review=item.staleAudience=false;item.revision=group.revision;item.audience=audience;sync();
           if(!e.detail||document.activeElement===draft)restoreRowFocus(draft,true);
+          // A tap can retire the review while the newly enabled Send is
+          // below the screen. Reveal it without opening the keyboard.
+          else if(!send.disabled&&[document.body,note].includes(document.activeElement)&&!fullyVisible(send))
+            box.scrollIntoView({block:"nearest",behavior:"instant"});
         });
         // Retain an active selection through a click or tap. Focusing an
         // inactive editor here could instead open a reader's keyboard.

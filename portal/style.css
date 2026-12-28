@@ -118,6 +118,8 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 .directory-results{gap:6px;margin:-7px 0 10px;flex-wrap:wrap}
 .directory-results p{font-size:13px;font-variant-numeric:tabular-nums}
 @media(any-pointer:coarse){
+ #directory #filters button{min-width:44px;min-height:44px}
+ body:has(#team:not([hidden])) .mast :is(.brand,#nav button,#logout){min-height:44px}
  .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a{min-height:44px}
  .workspace-goal{align-items:center}
  .workspace-goal a{display:inline-flex;align-items:center}
@@ -772,7 +774,9 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  & #attachments.keep-space ~ .composer-bar:has(#failed-file[hidden]){
   & :is(#attach,.apps-add){order:-1}
   &::before{
-   content:var(--cleared-file,attr(data-kept));direction:ltr;white-space:nowrap;flex:none;min-width:calc(max(72px,4em) + var(--touch-space));font-size:max(.75em,.75 * var(--file-label-size,0px));line-height:1.15;
+   content:var(--cleared-file,attr(data-kept));direction:ltr;white-space:nowrap;flex:none;
+   min-width:calc(max(72px,4em,var(--cleared-label-width,0px)) + var(--touch-space));
+   font-size:max(.75em,.75 * var(--file-label-size,0px));line-height:1.15;
    align-self:center;color:var(--muted);text-align:center}
   & #draft{border-inline-start:1px solid var(--hair)}
  }
@@ -781,6 +785,27 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
    strip. A repeat tap should miss both the history and the caption. */
 #detail #send:not(:has(~ #receipt .file-rejection)){
  & #attachments.keep-space{box-sizing:content-box;min-height:var(--cleared-row)}
+ /* Leave the old Remove column empty. Use the side with room for
+    two actions, keeping the editor and the remaining photos visible. */
+ &:has(#emoji-tray[hidden]):has(#attachments.keep-space:not([hidden]):is(.pair-start,.pair-end)){
+  --space:calc(100% - var(--removed-edge) - var(--touch-space));
+  display:grid;align-items:center;column-gap:var(--file-gap);
+  grid-template:"quote quote quote quote" auto "photos . preview add" var(--cleared-row)
+    "draft . emoji post" auto / max(44px,var(--space)) 1fr 44px 44px;
+  &:has(.pair-start){
+   grid-template:"quote quote quote quote" auto "photos preview . emoji" var(--cleared-row)
+    "add draft . post" auto / 44px max(44px,var(--space) - var(--file-slot)) 1fr 44px;
+  }
+  &:has(.flush){margin-inline-start:calc(-1 * var(--touch-space));padding-inline-start:0}
+  & :is(.composer-bar,#attachments){display:contents}
+  & #quote{grid-area:quote}
+  & #file-previews{grid-area:photos;margin-inline:-1px}
+  & #preview-access{grid-area:preview;width:44px;justify-self:start}
+  & :is(#attach,.apps-add){grid-area:add;margin:0}
+  & #draft{grid-area:draft}
+  & #emoji{grid-area:emoji}
+  & #post{grid-area:post;margin:0}
+ }
  /* A lone failure can leave the transcript under a second tap. Keep
     its place until the editor regains focus, including a separate row. */
  @container chat (max-height:540px){
@@ -789,6 +814,16 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
    & .composer-bar::before{min-height:calc(2 * var(--file-label-size));align-content:center}
    &:has(#failed-file.own-row){
     padding-block-start:var(--cleared-row);
+    /* Share the cleared line with Attach if scrolling would put it or
+       the caption under a second tap. */
+    @container style(--removed-edge){
+     & .composer-bar{
+      padding-inline-start:calc(var(--removed-edge) + var(--touch-space));
+      & :is(#attach,.apps-add){
+       position:absolute;bottom:calc(100% + var(--touch-space));inset-inline-end:0;margin:0
+      }
+     }
+    }
     & .composer-bar::before{content:var(--cleared-file);position:absolute;bottom:calc(100% + var(--touch-space));
      inset-inline:0;min-height:44px;text-align:center;color:var(--muted);font-size:.75em}
    }
@@ -827,7 +862,8 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
   /* Whole-pixel scrolling can otherwise cut a fraction off the last
      keyboard target. Leave room at both ends of the snap range. */
   & #file-previews{margin-inline:-1px calc(var(--touch-space) - 1px);padding-inline:1px}
-  & #preview-access{justify-self:end;width:calc(2 * var(--file-slot) - var(--touch-space))}
+  & #preview-access{justify-self:end;width:calc(2 * var(--file-slot) - var(--touch-space));
+   max-width:max(44px,var(--removed-edge) - 44px - var(--touch-space))}
  }
 }
 @container conversation (max-width:max(370px,10em)){
@@ -1378,7 +1414,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-caption,.task-empty,.task-warning{margin:12px 0;font-size:13px}
 .task-warning{color:#ffd4a5}
 .task-filter>button,.task-error-actions>button{outline-offset:-2px}
-@media(any-pointer:coarse){.task-filter>button,.task-error-actions>button,#side-work :is(.task-unlink,.task-refresh){min-height:44px;min-width:44px}}
+@media(any-pointer:coarse){.task-filter>button,.task-error-actions>button,.task-nav>button,#side-work .task-unlink{min-height:44px;min-width:44px}}
 .task-facts{display:grid;grid-template-columns:fit-content(45%) minmax(0,1fr);gap:4px 16px;margin:16px 0;font-size:13px;container:task-facts / inline-size}
 .task-facts dt{color:var(--muted);min-width:0;overflow-wrap:anywhere}
 .task-facts dd{margin:0;min-width:0;overflow-wrap:anywhere}
@@ -2051,6 +2087,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  /* A keyboard action needs a full target and its outline even when the
     editor fills the pane. */
  #detail #messages:has(:focus-visible){flex:1 0 58px;scroll-padding-block:5px}
+ /* The reader centers a tall photo on return from the viewer. Keep
+    its action visible even when the bottom of the tile is clipped. */
+ .photo-preview:focus span{inset-block:0;margin-block:auto;height:fit-content}
  /* Preserve the same two lines when a failed preview becomes a warning. */
  #detail #chat:has(#emoji-tray:not([hidden])) #messages{min-height:clamp(58px,calc(2lh + 4px),75px)}
  #detail #chat:has(#follow-up:not([hidden])) #messages{min-height:1lh}
@@ -2198,10 +2237,11 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail #chat-side #profile-work{padding:2px;outline-offset:-2px;scroll-margin-block:0}
  #detail[data-side=profile] #person-more:has(#profile-work:not([hidden])){padding-inline:4px 14px}
  #detail[data-side=profile] #person-more{flex:1;min-width:0}
- /* Keep the focused profile row reachable above a tall caption. Give
-    wrapping disclosures the full reader while navigating their contents. */
+ /* Reserve the full reader for wrapping summaries and multi-line edits.
+    Keep chat actions in reach when a single row can show the control. */
  #detail[data-side=profile] #chat-side:has(:focus-visible){min-height:max(45px,1.4em)}
- #detail[data-side=profile] #chat-side:has(details :focus-visible){min-height:100%}
+ #detail[data-side=profile] #chat-side:has(details :focus-visible){min-height:min(100%,max(58px,3.5em))}
+ #detail[data-side=profile] #chat-side:has(details :is(summary,textarea):focus-visible){min-height:100%}
  #detail[data-side=profile] #chat-side .side-head{padding:0 4px;border-bottom:0}
  /* Phones have no side grip. Give the decisions that space and keep
     a pixel between the reader and Close for rounded hit tests. */

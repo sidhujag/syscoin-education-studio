@@ -67,13 +67,14 @@ class Recall(TestCase):
             first,pin=agent_recall.capture_page(db,cold,selector)
             self.assertEqual([r["id"] for r in first["items"]],[key,*newer[::-1][:5]])
             self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),first)
-            self.assertTrue(first["cursor"].startswith("mem4_"))
+            self.assertTrue(first["cursor"].startswith("mem5_"))
             selector["cursor"]=first["cursor"]
             second,pin=agent_recall.capture_page(db,cold,selector)
             self.assertEqual([r["id"] for r in second["items"]],[newer[0]])
             self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),second)
-            with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
-                agent_recall.page(db,"IT budget",agent=cold,cursor="mem3_"+first["cursor"][5:])
+            for prefix in ("mem3_","mem4_"):
+                with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
+                    agent_recall.page(db,"IT budget",agent=cold,cursor=prefix+first["cursor"][5:])
 
     def test_explicit_identifier_excerpt_pins_same_source(self):
         a=self.agent

@@ -392,21 +392,29 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     // Focus can center the card before the first layout sample. If the
     // reader instead scrolls it out of view, even before the scroll event,
     // neither the first sample nor a replacement should bring it back.
-    let prior,shown=scroller.scrollTop;
+    const sample=()=>({layout:layout(),top:scroller.scrollTop,end:scroller.scrollHeight,height:innerHeight});
+    let shown=sample(),ready=false;
     const limit=()=>Math.max(0,scroller.scrollHeight-scroller.clientHeight);
     const motion=watchReaderScroll({events,scrollEvents:embedded?window:root,focused,
       position:()=>scroller.scrollTop,limit,
-      sampled:scroll=>{if(scroll&&layout()===prior)stop();}});
+      sampled:scroll=>{if(scroll&&ready&&layout()===shown.layout)stop();}});
     const size=new ResizeObserver(follow);
-    const owned=()=>focused()&&!motion.focused()&&
-      (scroller.scrollTop===Math.min(shown,limit())||!readingFocus(target).offscreen);
+    const owned=()=>{
+      if(!focused()||motion.focused())return false;
+      const top=scroller.scrollTop;
+      if(top===shown.top||!readingFocus(target).offscreen)return true;
+      // Reflow can clamp the offset before the header and wrapping settle.
+      // A jump farther from the end than either viewport is a reader move.
+      return top<shown.top&&layout()!==shown.layout&&
+        Math.min(shown.end,scroller.scrollHeight)-top<=Math.max(shown.height,innerHeight);
+    };
     function stop(){
       motion.close();size.disconnect();readingIds.delete(target);
       window.removeEventListener("resize",follow);
     }
     function follow(){
       if(!owned())return stop();
-      reveal();motion.reset();prior=layout();shown=scroller.scrollTop;
+      reveal();motion.reset();shown=sample();ready=true;
     }
     readingIds.set(target,owned);
     size.observe(root);size.observe(label);size.observe(container);
@@ -778,6 +786,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       at=returning.at;quiet=false;
       returning.target.addEventListener("blur",()=>{pendingReturn=null;},{once:true,signal:cycle.signal});
     }
+    // Check before rendering either outcome. Removing a focused loading
+    // message can itself fire blur and cancel the pending return.
     const ownsFocus=focus=>returning?pendingReturn===returning&&focus===returning.target&&document.hasFocus():
       focus===origin||focus===document.body;
     root.setAttribute("aria-busy","true");
@@ -817,13 +827,14 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       }
       // Recover Retry, Tasks or Back without revealing deliberately offscreen
       // focus from the failed view. Explicit navigation keeps its usual reveal.
+      const restore=quiet||ownsFocus(focus);
       const reveal=!active||!signature.startsWith("error:")||inView(focus);
       render(...(warning?[node("p","task-warning",warning)]:[]),box);
       if(!m&&!page.item)resultNotice=data.items.length?count(data.items.length,"matching task")+" on this page.":
         "No tasks matched this search.";
       if(!searchBar.contains(document.activeElement)){
         if(quiet&&!active)root.scrollTop=top;
-        else if(!firstIndex&&(quiet||ownsFocus(focus)))position(box,active||at,focusPage,reveal);
+        else if(!firstIndex&&restore)position(box,active||at,focusPage,reveal);
       }
       // Restore the reader's position first. Follow new keyboard visits to
       // detail actions, including the linked discussion and its Back button.
@@ -839,6 +850,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         if(quiet&&previous===page&&signature===mark)return;
         signature=mark;
         const focus=document.activeElement,owned=quiet&&root.contains(focus)&&!searchBar.contains(focus);
+        const restore=!quiet&&ownsFocus(focus);
         // A keyboard-selected task can be taller than its pane.
         const reveal=owned&&(inView(focus)||readingIds.get(focus)?.());
         const retry=action("Retry",()=>load(next,false,at),"retry");
@@ -850,8 +862,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         // Preserve a passive reader's position above. Follow fresh keyboard
         // focus on the recovery controls through reflow until the reader moves.
         actions.addEventListener("focusin",followControl);
-        if(!firstIndex&&!quiet&&!searchBar.contains(document.activeElement)&&ownsFocus(document.activeElement))
-          position(actions,null,focusPage);
+        if(!firstIndex&&restore&&!searchBar.contains(document.activeElement))
+          position(actions,null,focusPage||!!returning);
       }
     }finally{
       if(valid()){
@@ -951,7 +963,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   if(!CSS.supports("field-sizing: content"))new ResizeObserver(fit).observe(input);
   // With a short window, native focus can leave part of Reply below the
   // outer thread pane. Keep the focused control and its ring in reach.
-  trackDraft(input,pane,submit);
+  trackDraft(input,pane,submit).keepTabSelection(pane,()=>root);
   const revealForm=()=>form.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   form.addEventListener("focusin",({target})=>{
     // Release the reserved space on re-entry to the draft. Keep Reply

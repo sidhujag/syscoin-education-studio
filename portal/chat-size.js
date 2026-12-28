@@ -67,7 +67,7 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     // the final pane layout. Keep that new bottom distinct from a scroll up.
     if(box.clientHeight&&(!changed()||end&&atEnd()&&!mediaControl(focusedControl())))save();
   },{passive:true});
-  let photoWasVisible;
+  let photoOrigin;
   function revealPhoto(target,placement=elementPlacement(target)){
     if(placement&&!placement.full)box.scrollTop+=controlOffset(target,placement);
   }
@@ -96,7 +96,8 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     if(mediaOnly&&!mediaControl(target))return;
     // The inactive reader can reflow while its image is open. Follow only
     // the launcher the browser actually returned to when the viewer closed.
-    if(photoWasVisible&&target.matches(".photo-preview")&&relatedTarget?.closest("#photo-view"))revealPhoto(target);
+    if(target===photoOrigin&&relatedTarget?.closest("#photo-view"))revealPhoto(target);
+    photoOrigin=null;
     keepFocus=target!==box&&inView(target);
     // Text zoom can reflow messages after the pane has settled.
     article=navigation?target:target.closest("article");
@@ -112,8 +113,11 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     if(e.key==="Tab"&&e.target===focusedControl()){tabbed=e.target;save();}
   });
   box.addEventListener("focusout",({target})=>{
-    // Retain the same visibility rule through a cached open and Close.
-    photoWasVisible=target.matches(".photo-preview")&&inView(target);
+    // Losing keyboard focus can shrink the pane before focusout runs.
+    // Preserve the launcher's last visible position only if the reader
+    // hasn't moved since that measurement.
+    photoOrigin=target.matches(".photo-preview")&&
+      (inView(target)||keepFocus&&box.scrollTop===top&&paneResized())?target:null;
     if(article)resize.unobserve(article);
     article=articleHeight=tabbed=undefined;
   });
@@ -123,6 +127,9 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     // hide its trigger, closing the menu while the reader is using it.
     const active=focusedControl(),file=mediaControl(active);
     if(active?.closest(":popover-open"))return save();
+    // A replacement status can already be in view. Following the old
+    // bottom here would scroll it out of a short reader.
+    if(active?.matches("[role=status]")&&inView(active))return save();
     const row=anchor&&Array.from(box.children).find(n=>id(n)===anchor);
     const rect=(row||(mediaOnly?article:null))?.getBoundingClientRect(),edge=box.getBoundingClientRect().top;
     // Native anchoring can move the log while keeping the same message

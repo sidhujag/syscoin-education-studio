@@ -11,6 +11,7 @@ from . import agent_store, client_terms
 
 _BUDGET = 9000
 _FIELD = 1000
+_IDENTIFIER_RANKING = 5
 _NOTE_STOPS = "。！？।॥؟"
 _NOTE_TERMINATORS = re.compile(rf"[{_NOTE_STOPS}]+")
 # Match explicit credential assignments, including those shorter than the
@@ -326,18 +327,22 @@ def _note_sentences(text):
         yield text[start:]
 
 
-def _snippet(text, terms, identifiers=(), *, direct_note=False):
+def _snippet(text, terms, identifiers=(), *, direct_note=False, legacy_excerpt=False):
     if len(text.encode()) <= _FIELD:
         return text
     # Keep qualifications, abbreviations, signs and quantities intact. Include
     # adjacent sentences, especially short amendments following a matched fact.
     parts = [s.strip() for line in text.splitlines() for s in client_terms._sentences(line) if s.strip()]
     excerpt = _excerpt(parts, terms, identifiers)
-    if direct_note and not excerpt and any(stop in text for stop in _NOTE_STOPS):
-        # Only recover a previously omitted, single-field note. Do not
-        # reinterpret an already visible excerpt or a multi-field receipt.
+    if (direct_note and (not excerpt or identifiers and not legacy_excerpt)
+            and any(stop in text for stop in _NOTE_STOPS)):
+        # Skipping an oversized paragraph can leave a weaker line. Compare
+        # complete, readable excerpts and keep the original on ties.
         parts = [piece.strip() for part in parts for piece in _note_sentences(part) if piece.strip()]
-        excerpt = _excerpt(parts, terms, identifiers)
+        candidate = _excerpt(parts, terms, identifiers)
+        if not excerpt or (client_terms._match_score(candidate, terms, identifiers)
+                           > client_terms._match_score(excerpt, terms, identifiers)):
+            return candidate
     return excerpt
 
 
@@ -364,8 +369,10 @@ def _excerpt(parts, terms, identifiers=()):
     return excerpt
 
 
-def _snippets(source, fields, terms, identifiers=()):
-    return tuple(_snippet(field, terms, identifiers=identifiers, direct_note=source in ("note", "transferred note")) for field in fields)
+def _snippets(source, fields, terms, identifiers=(), *, legacy_excerpt=False):
+    direct = source in ("note", "transferred note")
+    return tuple(_snippet(field, terms, identifiers=identifiers, direct_note=direct,
+                          legacy_excerpt=legacy_excerpt) for field in fields)
 
 
 def _record(key, source, at, parts, meta):
@@ -519,7 +526,7 @@ def capture_page(db,agent,selector):
         labels=sorted({key for row in found["items"] for key in _presentation_fields(row) if key in row}))
     # A single page has no next cursor to record its excerpt rules.
     if any(row.get("excerpt") for row in found["items"]) and client_terms._query_words(selector["query"])[1]:
-        pin["ranking"]=4
+        pin["ranking"]=_IDENTIFIER_RANKING
     return found,pin
 
 
@@ -528,7 +535,8 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
     selection(selector)
     required={"binding","rows","truncated","cursor"}
     if (not isinstance(pin,dict) or not required<=pin.keys() or pin.keys()-required-{"view","labels","ranking"}
-            or "ranking" in pin and (type(pin["ranking"]) is not int or pin["ranking"]!=4 or "view" not in pin)
+            or "ranking" in pin and (type(pin["ranking"]) is not int
+                                     or pin["ranking"] not in (4,_IDENTIFIER_RANKING) or "view" not in pin)
             or pin["binding"]!=_history_binding(db,selector["query"],"")
             or type(pin["truncated"])is not bool or type(pin["cursor"])is not str
             or not isinstance(pin["rows"],list) or len(pin["rows"])>6):
@@ -566,7 +574,8 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
             terms,identifiers=_terms(selector["query"]),set()
         by_id={}
         for key,source,at,_,fields,meta in _sources(db,selector["query"],len(ids),agent,only=set(ids)):
-            parts=_snippets(source,fields,terms,identifiers)
+            # Version 4 split note sentences only when the first excerpt was empty.
+            parts=_snippets(source,fields,terms,identifiers,legacy_excerpt=pin.get("ranking")==4)
             if not any(parts):
                 raise ValueError("A selected local memory changed.")
             record=_record(key,source,at,parts,meta)
@@ -630,7 +639,7 @@ def _before(binding,cursor,*,legacy=False,version=3):
         return None
     try:
         if (type(cursor)is not str or len(cursor)>900
-                or not re.fullmatch(r"mem[1234]_[A-Za-z0-9_-]+",cursor)
+                or not re.fullmatch(r"mem[12345]_[A-Za-z0-9_-]+",cursor)
                 or not legacy and not cursor.startswith(f"mem{version}_")):
             raise ValueError
         raw=cursor[5:]
@@ -655,7 +664,7 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
         raise ValueError("Use a text query and a positive result limit.")
     query = query.strip()
     terms,identifiers = client_terms._query_words(query)
-    version = 4 if identifiers else 3
+    version = _IDENTIFIER_RANKING if identifiers else 3
     result = dict(items=[], truncated=False)
     binding=_history_binding(db,query,exclude)
     before=_before(binding,cursor,version=version)

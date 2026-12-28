@@ -645,21 +645,16 @@ export function createApps(host){
   body.append(main);frame.append(top,tabs,body,bar);host.root.replaceChildren(frame);
   // With settings open the form actions share this scrollport. Keep a
   // keyboard user's current control visible through rotation and collapse.
-  let settingsReader,settingsFrame;
+  let settingsReader,movingSettings=false;
   function stopSettingsReader(){
-    if(settingsFrame!==undefined)cancelAnimationFrame(settingsFrame);
-    settingsFrame=undefined;settingsReader?.close();settingsReader=null;
+    settingsReader?.close();settingsReader=null;
   }
-  body.addEventListener("focusout",stopSettingsReader);
+  body.addEventListener("focusout",()=>{if(!movingSettings)stopSettingsReader();});
   body.addEventListener("focusin",({target})=>{
-    if(!target.closest(".ap-settings,.ap-form,.ap-bar")||!main.querySelector(".ap-settings"))return;
-    // Native Tab scrolling may finish after focusin.
-    settingsFrame=requestAnimationFrame(()=>{
-      settingsFrame=undefined;
-      if(!target.matches(":focus-visible")||!body.contains(target))return;
-      settingsReader=ownedReader(target,{port:body,revealOrigin:true,current:()=>body.contains(target)});
-      settingsReader?.follow();
-    });
+    if(movingSettings||!target.matches(":focus-visible")||
+       !target.closest(".ap-settings,.ap-form,.ap-bar")||!main.querySelector(".ap-settings"))return;
+    settingsReader=ownedReader(target,{port:body,revealOrigin:true,current:()=>body.contains(target)});
+    settingsReader?.follow();
   });
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
   const cards=new Map(),contactChecks=new WeakMap(),questions=new Map();
@@ -1925,7 +1920,12 @@ export function createApps(host){
     new MutationObserver(()=>{
       if(!main.contains(box))return;
       const pane=box.open?body:frame;
-      if(bar.parentElement!==pane)pane.append(bar);
+      if(bar.parentElement!==pane){
+        pane.append(bar);
+        // The disclosure can move its footer during a resize delivery.
+        // Measure after the move, once the scrollport has its final height.
+        settingsReader?.resize();
+      }
     }).observe(box,{attributes:true,attributeFilter:["open"]});
     box.append(node("summary","","Access & updates"),hint(app.native?
       access.invoke?"Private views are for you. Review each change before confirming.":"You can’t use this app right now.":line(
@@ -3292,8 +3292,18 @@ export function createApps(host){
     }
   }
   return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,
-    relocateReceipt(focus,setup){
-      return receiptReader&&receiptReader.notice===focus?receiptReader.reader.relocate(setup):setup();
+    tracksSettings:field=>!!settingsReader&&body.contains(field)&&field===document.activeElement,
+    relocateFocus(focus,setup){
+      if(receiptReader&&receiptReader.notice===focus)return receiptReader.reader.relocate(setup);
+      if(!settingsReader||!body.contains(focus))return setup();
+      // The dialog briefly blurs on a dock change. Preserve the current
+      // reader only for the synchronous transfer of this same control.
+      movingSettings=true;
+      try{return settingsReader.relocate(setup);}
+      finally{
+        movingSettings=false;
+        if(document.activeElement!==focus)stopSettingsReader();
+      }
     },
     watchContacts(){
       const focused=document.activeElement;

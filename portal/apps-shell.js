@@ -471,7 +471,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     // Resizing doesn't fire focusin again. Bring just the active field
     // back above the fixed actions without disturbing the underlying chat.
     const field=document.activeElement;
-    if(root.open&&root.contains(field)&&field.matches("input,textarea,select")){
+    if(root.open&&root.contains(field)&&field.matches("input,textarea,select")&&!panel.tracksSettings(field)){
       field.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     }
     if(!picker)return;
@@ -548,7 +548,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     // that dialog’s return target.
     const keep=root.contains(document.activeElement)||!modal&&event?.type==="close";
     const focus=keep?document.activeElement:null;
-    panel.relocateReceipt(focus,()=>preserve(()=>{
+    panel.relocateFocus(focus,()=>preserve(()=>{
       closeLayer(root);
       // A modal can enter the top layer from its own conversation. Keep its
       // parent stable so resizing never reloads an open provider document.

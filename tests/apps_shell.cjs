@@ -4133,6 +4133,45 @@ test("App settings · Run privately after rotation · "+role+" "+width+"×"+heig
   assert.ok(!requests.some(d=>["preferences","share","respond","vote"].includes(d.action)));
 });
 
+for(const role of ["owner","participant"])for(const width of [880,1180])for(const read of [false,true])
+test("Apps dock · Run privately across layout changes · "+role+" from "+width+(read?" reading":" focused"),async t=>{
+  const {p,dm,requests,writes}=await mount(t,{role,width,height:350});
+  const owner=role==="owner";if(owner)await dm();
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),panel=p.locator(".apps-host");
+  await draft.fill("Keep this draft.");
+  await p.locator(owner?"#send .apps-add":".ph-main .apps-add").press("Enter");
+  await p.locator(".apps-result").first().press("Enter");
+  const build=panel.locator(".ap-form input").first(),pane=panel.locator(".ap-scroll");
+  const run=await button(panel,"Run privately").elementHandle();
+  const focused=()=>run.evaluate(el=>el===document.activeElement);
+  const actions=()=>requests.filter(d=>["preferences","call","share","respond","vote"].includes(d.action));
+  const check=async (size,away)=>{
+    assert.equal(await touchTarget(p,".apps-host .ap-bar .ap-primary:focus"),!away);
+    assert.ok(await focused());assert.equal(await panel.evaluate(el=>el.matches(":modal")),size===880);
+    if(away){
+      assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+      assert.ok(await run.evaluate(el=>el.getBoundingClientRect().top>=el.closest(".ap-scroll").getBoundingClientRect().bottom));
+    }
+    assert.equal(await build.inputValue(),"245");assert.deepEqual(actions(),[]);
+  };
+  await panel.locator(".ap-settings summary").press("Enter");await build.fill("245");
+  for(let i=0;i<6&&!await focused();i++)await nextAction(p);
+  await check(width,false);
+  if(read){
+    const box=await pane.boundingBox();assert.ok(await pane.evaluate(el=>el.scrollTop>0));
+    await p.mouse.move(box.x+box.width/3,box.y+38);await p.mouse.wheel(0,-1800);
+    await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").scrollTop===0);
+    await check(width,true);
+  }
+  for(const size of [width===880?1180:880,width]){
+    await resizeViewport(p,size,350);await check(size,read);
+  }
+  if(read){await nextAction(p,true);await nextAction(p);await check(width,false);}
+  await p.keyboard.press("Enter");await panel.locator(".ap-answer").waitFor();
+  assert.deepEqual(actions().map(d=>[d.action,d.app,d.tool,d.arguments]),[["call","lab","check",{build:"245"}]]);
+  assert.equal(await draft.inputValue(),"Keep this draft.");assert.deepEqual(writes,[]);
+});
+
 for(const [role,width,field,action,inverse] of [
   ["owner",320,"pinned","Pin app","Unpin app"],
   ["participant",1180,"subscribed","Follow updates","Unfollow updates"]

@@ -365,6 +365,7 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
     window.visualViewport?.width,window.visualViewport?.height].join(":");
   const guard=new AbortController(),options={passive:true,signal:guard.signal};
   let target,reader,prior,owned=true,moved=false,ready=false,closed=false,relocating=false;
+  let initialFrame,transferFrame,readingPosition;
   const reveal=()=>!moved&&(revealOrigin??placement.full);
   const active=()=>owned&&current()&&document.activeElement===target;
   const sample=()=>({position:position(),layout:layout(),x:window.visualViewport?.offsetLeft,y:window.visualViewport?.offsetTop});
@@ -380,11 +381,16 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
   }
   function observe(showResize=true){
     if(relocating||!active()||ready)return;
+    if(readingPosition!==undefined){
+      if(reader.focused())readingPosition=undefined;
+      else if(position()!==readingPosition)port.scrollTop=readingPosition;
+    }
     const next=sample(),resized=next.layout!==prior.layout;
     // The same viewport's raw offset can be scrollbar motion. A new viewport
     // can instead reflow/clamp the held status; never erase real reader motion.
-    if(reader.focused()||!resized&&(next.position!==prior.position||next.x!==prior.x||next.y!==prior.y))moved=true;
-    if(showResize&&resized&&reveal()){
+    if(reader.focused()||initialFrame===undefined&&!resized&&
+       (next.position!==prior.position||next.x!==prior.x||next.y!==prior.y))moved=true;
+    if(showResize&&initialFrame===undefined&&resized&&reveal()){
       onResize?.();
       if(!elementPlacement(target)?.full){show(target);reader.reset();}
     }
@@ -392,6 +398,8 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
   }
   function close(){
     if(closed)return;
+    if(initialFrame!==undefined)cancelAnimationFrame(initialFrame);
+    if(transferFrame!==undefined)cancelAnimationFrame(transferFrame);
     closed=true;guard.abort();reader?.close();size.disconnect();
   }
   // The pane can finish resizing after both viewport events, for
@@ -403,17 +411,29 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
     target.addEventListener("blur",()=>{if(!relocating){owned=false;close();}},{signal:guard.signal});
     setup?.();
     if(!active()){close();return;}
-    if(reveal()&&!elementPlacement(target)?.full)show(target);
+    if(initialFrame===undefined&&reveal()&&!elementPlacement(target)?.full)show(target);
     prior=sample();
     reader=watchReaderScroll({events,scrollEvents,focused:()=>active()?target:null,position,limit});
-    size.observe(port);
+    if(initialFrame===undefined)size.observe(port);
     scrollEvents.addEventListener("scroll",observe,options);
     window.addEventListener("resize",observe,options);
     window.visualViewport?.addEventListener("resize",observe,options);
     window.visualViewport?.addEventListener("scroll",observe,options);
   }
   return {
-    follow(){follow(origin);},
+    resize:observe,
+    follow(){
+      // Listen immediately for a real gesture, but let native Tab scrolling
+      // settle before measuring the initial position or revealing the field.
+      initialFrame=requestAnimationFrame(()=>{
+        observe(false);
+        initialFrame=undefined;
+        if(!active()||closed)return;
+        if(reveal()&&!elementPlacement(target)?.full)show(target);
+        prior=sample();
+      });
+      follow(origin);
+    },
     park(status,setup){
       if(document.activeElement!==origin||!current()){owned=false;setup();close();return;}
       status.tabIndex=-1;status.focus({preventScroll:true});
@@ -425,12 +445,25 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
     relocate(setup){
       if(closed||ready||!active())return setup();
       observe(false);relocating=true;
+      if(transferFrame!==undefined)cancelAnimationFrame(transferFrame);
+      readingPosition=moved?position():undefined;
       try{return setup();}
       finally{
         relocating=false;
         if(!active()){owned=false;close();}
         else{
           reader.reset();
+          if(moved){
+            // A dialog can finish scrolling on the paint after it reopens,
+            // even with preventScroll. Yield to any new reader gesture.
+            port.scrollTop=readingPosition;
+            transferFrame=requestAnimationFrame(()=>{
+              transferFrame=requestAnimationFrame(()=>{
+                observe(false);
+                transferFrame=readingPosition=undefined;
+              });
+            });
+          }
           if(reveal()&&!elementPlacement(target)?.full)show(target);
           prior=sample();
         }

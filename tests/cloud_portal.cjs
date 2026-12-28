@@ -5447,13 +5447,21 @@ for(const [width,height] of [[320,340],[1180,420]])for(const mode of ["wheel or 
     await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
     if(mode==="leave and refocus"){await status.click();assert.ok(await status.evaluate(el=>el===document.activeElement));}
   }
-  const prior=await p.evaluate(()=>scrollY);if(mode==="wheel or key")assert.ok(prior<pendingY-20);
+  const priorGeometry=await resourceRefreshGeometry(refresh),prior=priorGeometry.y;
+  if(mode==="wheel or key")assert.ok(prior<pendingY-20);
   held.resolve();await p.waitForSelector("#resource-refresh:enabled");await p.getByText("Synthetic unavailable",{exact:true}).waitFor();
   const after=await resourceRefreshGeometry(refresh),max=await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight);
-  console.log("RESOURCE_REFRESH_CONTEXT",width,mode,JSON.stringify({before,pendingY,prior,after,max}));
+  console.log("RESOURCE_REFRESH_CONTEXT",width,mode,JSON.stringify({before,pendingY,prior,priorGeometry,after,max}));
   if(mode==="newer focus")assert.ok(await outside.evaluate(el=>el===document.activeElement));
   else if(mode==="leave and refocus")assert.ok(await status.evaluate(el=>el===document.activeElement));
-  else assert.ok(after.focus&&Math.abs(after.y-Math.min(prior,max))<=1,JSON.stringify({before,pendingY,prior,after,max}));
+  else {
+    // A status wrapping onto another line can natively anchor the same
+    // clipped button. Preserve its exact visible edge, not an arbitrary y.
+    const sameClip=mode==="clipped"&&priorGeometry.top<0&&priorGeometry.bottom>0&&after.top<0&&after.bottom>0&&
+      Math.abs(after.top-priorGeometry.top)<1&&Math.abs(after.bottom-priorGeometry.bottom)<1;
+    assert.ok(after.focus&&(Math.abs(after.y-Math.min(prior,max))<=1||sameClip),
+      JSON.stringify({before,pendingY,prior,priorGeometry,after,max}));
+  }
   assert.deepEqual(await p.evaluate(()=>resourceReveals),[]);assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
 });
 
@@ -33342,9 +33350,10 @@ for(const width of [320,1180])for(const [id,mode] of [
     el.focus({preventScroll:true});
   },mode==="clipped");
   const snapshot=()=>p.evaluate(id=>{
-    const d=document.getElementById(id),a=document.activeElement,r=d.getBoundingClientRect(),f=a.getBoundingClientRect();
+    const d=document.getElementById(id),a=document.activeElement,r=d.getBoundingClientRect(),f=a.getBoundingClientRect(),
+      service=document.getElementById("service-health").getBoundingClientRect();
     return {y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,focus:a.id||a.tagName,
-      control:[r.top,r.bottom],active:[f.top,f.bottom],
+      control:[r.top,r.bottom],active:[f.top,f.bottom],service:[service.top,service.bottom],
       refreshTop:document.getElementById("resource-refresh").getBoundingClientRect().top};
   },id);
   const before=await snapshot();
@@ -33422,10 +33431,13 @@ for(const width of [320,1180])for(const [id,mode] of [
     assert.ok(after.active[0]>=0&&after.active[1]<=340);assert.ok(reveals.includes("resource-refresh"));
   }else{
     assert.deepEqual(reveals,[]);
-    // Native scroll anchoring may keep the surviving Refresh marker stable
-    // while its preceding status gains height; this is not forced reveal.
+    // Native scroll anchoring may preserve Refresh while its status wraps,
+    // or preserve the visible services section after PageDown when the
+    // failed inventory removes the resource body above it.
+    const sameService=mode==="key"&&chosen.service[0]<340&&chosen.service[1]>0&&
+      Math.abs(after.service[0]-chosen.service[0])<1&&Math.abs(after.service[1]-chosen.service[1])<1;
     assert.ok(after.y===Math.min(chosen.y,after.max)||
-      Math.abs(after.refreshTop-chosen.refreshTop)<1,JSON.stringify({chosen,after}));
+      Math.abs(after.refreshTop-chosen.refreshTop)<1||sameService,JSON.stringify({chosen,after}));
   }
 });
 

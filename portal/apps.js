@@ -901,8 +901,9 @@ export function createApps(host){
     }
     // A refused preference follows only this exact opening through its readback.
     const refusal=v.preferenceRefusal?.token===serial?v.preferenceRefusal.info:null;
-    delete v.preferenceRefusal;
-    paint(true,!refusal||document.hasFocus()&&host.root.contains(document.activeElement),refusal);
+    const retainFocus=!!refusal||v.preferenceRead?.token===serial;
+    delete v.preferenceRefusal;delete v.preferenceRead;
+    paint(true,!retainFocus||document.hasFocus()&&host.root.contains(document.activeElement),refusal,retainFocus);
   }
   function manageControl(allowed){
     if(!host.owner||current()?.kind!=="directory"||!live(serial))return;
@@ -1751,6 +1752,12 @@ export function createApps(host){
     if(heldFocus){info.tabIndex=-1;info.focus({preventScroll:true});}
     control.disabled=true;
     const ownsInfo=()=>heldFocus&&document.hasFocus()&&document.activeElement===info;
+    const recheckPreference=async()=>{
+      const read={token};
+      if(live(token)&&current()===view)view.preferenceRead=read;
+      try{await currentAccess(token,true);}
+      finally{if(view.preferenceRead===read)delete view.preferenceRead;}
+    };
     const retireInfo=()=>{const follow=ownsInfo();info.remove();if(follow&&live(token)&&control.isConnected){control.disabled=false;control.focus({preventScroll:true});}};
     function reveal(){
       // Only follow a control the user is still interacting with.
@@ -1768,7 +1775,7 @@ export function createApps(host){
       settingsChange++;
       if("enabled" in values)host.changed?.(null);
       const reconcile=!live(token)||observed!==current().observed;
-      if(reconcile&&current()?.app?.id===app.id)await currentAccess(token,true);
+      if(reconcile&&current()?.app?.id===app.id)await recheckPreference();
       else{
         if(!item.enabled)forget(app);
         catalog().catch(()=>{});
@@ -1806,7 +1813,7 @@ export function createApps(host){
           if(view.kind==="app")view.preferenceRefusal={token,info};
         }
         try{
-          if(current()?.app?.id===app.id)await currentAccess(token,true);
+          if(current()?.app?.id===app.id)await recheckPreference();
           else catalog().catch(()=>{});
         }finally{
           if(view.preferenceRefusal?.info===info)delete view.preferenceRefusal;
@@ -1820,7 +1827,7 @@ export function createApps(host){
         // Rechecking a shared post rebuilds its access panel. Carry the
         // notice only to that review, and show it only if still disabled.
         if(fromCard&&values.enabled&&current()?.fromCard===fromCard)current().checkEnable=true;
-        if(current()?.app?.id===app.id)await currentAccess(token,true);
+        if(current()?.app?.id===app.id)await recheckPreference();
         else catalog().catch(()=>{});
         if("enabled" in values)host.changed?.(null);
         if(live(token)&&matches()){

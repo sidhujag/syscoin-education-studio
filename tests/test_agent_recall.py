@@ -138,6 +138,23 @@ class Recall(TestCase):
         row,=self.lookup("IT budget")["items"]
         self.assertEqual((row["id"],row["text"],row["excerpt"]),(key,"Budget approved.",True))
 
+    def test_unicode_identifier_recovers_the_readable_note_after_unrelated_short_span(self):
+        a=self.agent
+        text="IT budget approved。"+"Neutral background。"*70+"\nUnrelated small sentence."
+        key=a.remember(text)
+        for query in ("IT budget","it budget","IT","it_budget","budget"):
+            with self.subTest(query=query),a.store() as db:
+                selector=dict(query=query,cursor="",open=[])
+                found,pin=agent_recall.capture_page(db,a,selector)
+                row,=found["items"]
+                self.assertEqual(row["id"],key)
+                self.assertTrue(row["excerpt"])
+                self.assertIn("IT budget approved。",row["text"])
+                self.assertNotIn("Unrelated small sentence.",row["text"])
+                self.assertLessEqual(len(row["text"].encode()),1000)
+                self.assertEqual(agent_recall.restore_page(db,a,selector,pin),found)
+        self.assertEqual(a.recall("notabudget"),[])
+
     def test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens(self):
         import base64,json
         a=self.agent

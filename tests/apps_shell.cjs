@@ -2753,17 +2753,23 @@ test("A changed app permission retains the exact conflict and newer choice · "+
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote"].includes(d.action)));
 });
 
-for(const role of ["owner","participant"])for(const width of [320,1180])for(const mode of ["wait","Back","Expand app","Close Apps","depart"])
-test("Accepted app preference keeps actual newer focus · "+role+" "+width+" "+mode,async t=>{
+for(const delivery of ["direct","lost"])for(const role of ["owner","participant"])for(const width of [320,1180])for(const mode of ["wait","Back","Expand app","Close Apps","depart"])
+test((delivery==="lost"?"Lost accepted app preference keeps actual newer focus · ":"Accepted app preference keeps actual newer focus · ")+role+" "+width+" "+mode,async t=>{
  const {p,app,state,requests,writes}=await mount(t,{role,width,height:640});app.enabled=false;app.preference_stamp="accepted-grant-current";
  const panel=p.locator(".apps-host"),enable=button(p,"Enable app"),find=button(p,"Find & apps");
  if(role==="participant"&&width===320&&!await find.isVisible())await p.locator(".ph-main button.ph-mobile").press("Enter");
  await find.press("Enter");await panel.locator(".ap-row").first().press("Enter");await enable.waitFor();
  const held=Promise.withResolvers(),started=Promise.withResolvers();const saves=[];t.after(()=>held.resolve());
- state.hook=async d=>{if(d.action!=="preferences")return null;saves.push(d);started.resolve();await held.promise;app.enabled=d.enabled;return {item:app};};
- const response=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().method()==="POST"&&r.request().postDataJSON()?.action==="preferences");
- await enable.focus();await p.keyboard.press("Enter");await started.promise;
- const status=panel.getByRole("status").filter({hasText:"Saving"});await status.waitFor();
+ if(delivery==="lost")await p.route("**/api/studio?op=apps",async route=>{
+   const d=route.request().postDataJSON();
+   if(d.action==="preferences"){saves.push(d);app.enabled=d.enabled;return route.abort("failed");}
+   if(d.action==="catalog"&&d.query===app.id&&saves.length===1){started.resolve(d);await held.promise;}
+   return route.fallback();
+ });else state.hook=async d=>{if(d.action!=="preferences")return null;saves.push(d);started.resolve();await held.promise;app.enabled=d.enabled;return {item:app};};
+ const response=p.waitForResponse(r=>{if(!r.url().includes("op=apps")||r.request().method()!=="POST")return false;const d=r.request().postDataJSON();return delivery==="lost"?d?.action==="catalog"&&d.query===app.id:d?.action==="preferences";});
+ await enable.focus();await p.keyboard.press("Enter");const startedRead=await started.promise;
+ if(delivery==="lost"){assert.equal(startedRead.action,"catalog");assert.equal(startedRead.query,app.id);assert.equal(app.enabled,true);}
+ const status=panel.getByRole("status").filter({hasText:delivery==="lost"?"Checking the current setting":"Saving"});await status.waitFor();
  assert.ok(await status.evaluate(e=>e===document.activeElement&&e.tabIndex===-1&&document.hasFocus()));
  assert.equal(saves.length,1);assert.equal(saves[0].app,app.id);assert.equal(saves[0].revision,app.revision);assert.equal(saves[0].preference_stamp,"accepted-grant-current");assert.equal(saves[0].enabled,true);
  let target;

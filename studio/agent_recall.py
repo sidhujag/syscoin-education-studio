@@ -333,9 +333,11 @@ def _snippet(text, terms, identifiers=(), *, direct_note=False):
     # adjacent sentences, especially short amendments following a matched fact.
     parts = [s.strip() for line in text.splitlines() for s in client_terms._sentences(line) if s.strip()]
     excerpt = _excerpt(parts, terms, identifiers)
-    if direct_note and not excerpt and any(stop in text for stop in _NOTE_STOPS):
-        # Only recover a previously omitted, single-field note. Do not
-        # reinterpret an already visible excerpt or a multi-field receipt.
+    if (direct_note and (not excerpt or terms and not client_terms._match_score(excerpt,terms,identifiers))
+            and any(stop in text for stop in _NOTE_STOPS)):
+        # Recover a previously omitted single-field note, including a short
+        # unrelated span selected after an oversized match was skipped.
+        # Never reinterpret an already ranked excerpt or multi-field receipt.
         parts = [piece.strip() for part in parts for piece in _note_sentences(part) if piece.strip()]
         excerpt = _excerpt(parts, terms, identifiers)
     return excerpt

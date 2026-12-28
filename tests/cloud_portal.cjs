@@ -39842,7 +39842,7 @@ test("Team masthead · the whole Home touch target stays clear through rotation"
   user.email="testing-a-very-long-name-to-cover-the-account-layout@example.invalid";
   await ready();
   const home=p.getByRole("link",{name:"Syscoin Studio",exact:true});
-  for(const [width,height] of [[320,640],[820,360],[568,300],[480,300]]){
+  for(const [width,height] of [[320,640],[390,640],[820,360],[619,300],[568,300],[501,300],[500,300],[480,300]]){
     await p.setViewportSize({width,height});
     // Wait for the board's reading order to follow the new viewport.
     await p.waitForSelector('#board-lanes .team-lane:first-child[data-lane="'+(width<820?"attention":"ready")+'"]');

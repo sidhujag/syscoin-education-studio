@@ -63,6 +63,27 @@ class NoteLocale:
         a.export(archive)
         clone=Agent.restore(self.location("clone"),archive)
         self.assertEqual(clone.history("CopperTrail0"),a.history("CopperTrail0"))
+    def test_identifier_mixed_unicode_and_unrelated_readable_line(self):
+        a=Agent.create(self.location("mixed"),"Reader")
+        cases=(("IT budget","IT budget approved。","Neutral background。"),
+               ("HTTP status","HTTP status verificato！","Dettaglio neutro！"),
+               ("US schedule","US schedule परीक्षण पूरा हुआ।","सामान्य विवरण।"),
+               ("OR branch","OR branch هل اكتمل؟","وصف محايد؟"))
+        for query,chosen,neutral in cases:
+            with self.subTest(query=query):
+                note=chosen+neutral*90+"\nUnrelated small sentence."
+                self.assertGreater(len(note.encode()),1000)
+                key=self.command("mixed","remember",note)["memory"]
+                for q in (query,query.casefold()):
+                    selector=dict(query=q,cursor="",open=[])
+                    with a.store() as db:
+                        found,pin=agent_recall.capture_page(db,a,selector)
+                        row=next((r for r in found["items"] if r["id"]==key),None)
+                        self.assertIsNotNone(row,found);self.assertIn(chosen,row["text"])
+                        self.assertTrue(row["excerpt"]);self.assertLessEqual(len(row["text"].encode()),1000)
+                        self.assertEqual(agent_recall.restore_page(db,a,selector,pin),found)
+                        self.assertEqual(agent_recall.exact_record(db,key,a)["text"],note)
+
     def test_prior_visible_and_unpunctuated_whole_sentence_behavior_stays(self):
         a=Agent.create(self.location("notes"),"Reader")
         # Existing visible ASCII matched sentence followed by an indivisible

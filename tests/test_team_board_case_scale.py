@@ -7,6 +7,7 @@ from studio import org_cases, org_store as store, org_team_board
 from studio.pg_org import Database
 from tests import seeded_roster, test_org_cases as cases
 from tests.native_pg_metrics import plan_blocks, index_exists, is_pure_read
+from tests.native_pg_fixture import reopen_workspace
 
 NOW=1_800_000_000
 START=NOW//store.DAY*store.DAY
@@ -137,17 +138,36 @@ class OwnerCaseScale(unittest.TestCase):
         # the same cards, but revisits the entire retained answered archive.
         with store.database(path,write=True) as db:
             db.execute('DROP INDEX '+INDEX)
-        try:
-            analyze(path)
-            dropped,dp=capture(path)
-            self.assertEqual(dropped,baseline)
-            for route in (0,2):
-                self.assertGreater(plan_blocks(dp[route]),4*plan_blocks(ip[route]))
-        finally:
-            with store.database(path,write=True) as db:
-                db.execute('CREATE INDEX '+INDEX+" ON org_cases(answered_at,id) WHERE status='answered'")
         analyze(path)
-        restored,rp=capture(path)
+        dropped,dp=capture(path)
+        self.assertEqual(dropped,baseline)
+        for route in (0,2):
+            self.assertGreater(plan_blocks(dp[route]),4*plan_blocks(ip[route]))
+        # A cold current native workspace must repair the missing index itself.
+        revision=path.revision()
+        reopened=reopen_workspace(self,path)
+        self.assertEqual(reopened.record_namespace,path.record_namespace)
+        self.assertEqual(reopened.revision(),revision)
+        with store.database(reopened) as db:
+            self.assertTrue(index_exists(db,INDEX))
+            oid=db.execute("SELECT to_regclass(%s)::oid",(INDEX,)).fetchone()[0]
+        analyze(reopened)
+        restored,rp=capture(reopened)
+        # Reopening the already repaired current workspace must not issue DDL.
+        original=Database.execute
+        statements=[]
+        def recorded(db,query,params=None):
+            if isinstance(query,str) and "CREATE INDEX" in query and INDEX in query:
+                statements.append(query)
+            return original(db,query,params)
+        with patch.object(Database,"execute",recorded):
+            again=reopen_workspace(self,reopened)
+        self.assertEqual(statements,[])
+        self.assertEqual(again.record_namespace,path.record_namespace)
+        self.assertEqual(again.revision(),revision)
+        with store.database(again) as db:
+            self.assertEqual(db.execute("SELECT to_regclass(%s)::oid",(INDEX,)).fetchone()[0],oid)
+        self.assertEqual(capture(again)[0],baseline)
         self.assertEqual(restored,baseline)
         for small,large in zip(bp,rp):
             self.assertLessEqual(plan_blocks(large),2*plan_blocks(small)+32)

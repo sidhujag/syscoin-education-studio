@@ -885,6 +885,39 @@ test("Composer · late Apps withdrawal keeps participant focus · "+focus,async 
   assert.deepEqual(writes,[]);assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
 });
 
+for(const close of ["Escape","withdrawal"])
+test("Apps chooser · a rotated participant reply reveals its return control after "+close,async t=>{
+  const {p,user,requests,writes}=await mount(t,{role:"participant",width:390,height:640});
+  const main=p.locator(".ph-main"),draft=p.locator(".ph-side textarea"),menu=p.locator(".apps-chooser");
+  await main.locator("textarea").fill("Keep the channel draft.");
+  await main.locator('[data-message="38"] .ph-reply').click();
+  await draft.fill("Check these plans.");await draft.evaluate(el=>el.setSelectionRange(6,11,"backward"));
+  const selection=()=>draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]);
+  const before=await selection();assert.deepEqual(before,["Check these plans.",6,11,"backward"]);
+  const plus=p.locator(".ph-side .apps-add"),target=close==="Escape"?".ph-side .apps-add":".ph-side .ph-mention";
+  const original=await p.locator(target).elementHandle();
+  const withdraw=async()=>{
+    user.apps=false;await p.clock.fastForward(6500);await plus.waitFor({state:"detached"});
+  };
+  await plus.tap();await menu.locator(".apps-result").first().waitFor();
+  await resizeViewport(p,320,180);await nextAction(p);
+  assert.ok(await touchTarget(p,".apps-chooser .apps-mention:focus"));
+  if(close==="Escape")await p.keyboard.press("Escape");else await withdraw();
+  await menu.waitFor({state:"hidden"});
+  assert.ok(await touchTarget(p,target+":focus"));
+  assert.ok(await original.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(await selection(),before);
+  if(close==="Escape"){
+    // A later withdrawal must respect a reader who already moved on.
+    const feed=p.locator(".ph-side .ph-feed");
+    await feed.focus();await p.evaluate(()=>scrollTo(0,0));await withdraw();
+    assert.ok(await feed.evaluate(el=>el===document.activeElement&&scrollY===0));
+  }
+  assert.deepEqual(await selection(),before);
+  assert.equal(await main.locator("textarea").inputValue(),"Keep the channel draft.");
+  assert.deepEqual(writes,[]);assert.ok(requests.every(r=>r.action==="catalog"));
+});
+
 test("Composer · a phone without Apps keeps the direct mention action",async t=>{
   const {p,requests,writes}=await mount(t,{role:"participant",apps:false,width:320,height:640});
   const main=p.locator(".ph-main"),draft=main.locator("textarea");
@@ -2706,6 +2739,98 @@ test("Private response · refused retry keeps the answer for correction · "+cod
     [value,value,revised].map(note=>[card.event,card.stamp,"review",{note}]));
   assert.notEqual(attempts[0].request_id,attempts[2].request_id);
   assert.equal(await draft.inputValue(),"Separate chat draft");assert.deepEqual(writes,[]);
+});
+
+for(const [change,retry=true] of [
+  ["same"],["receipt"],["503"],["revoked"],["expired"],["stamp"],["question"],["revoked",false],["question",false]
+])test("Private response · Apps reads "+change+" while chat is "+(retry?"retrying":"editing"),async t=>{
+  const {p,dm,card,history,requests,writes}=await mount(t,{width:1180,height:760});
+  signedPrivateCard(card,history);card.sent=false;delete card.actions[0].inputSchema.properties.build.enum;
+  if(change==="expired")card.expires=Math.floor(await p.evaluate(()=>Date.now())/1000)+2;
+  await dm();await p.fill("#draft","Separate chat draft");
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host"),field=row.getByLabel("Build",{exact:true});
+  const value="Review build A before release",stamp=card.stamp,attempts=[],held=Promise.withResolvers();
+  const refusal="Invalid Studio request. Check the fields and limits.";
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action==="shared"&&change==="503")return route.fulfill({status:503,json:{error:"Unavailable"}});
+    if(body.action!=="respond")return route.fallback();
+    if(attempts.push(body)===1)return route.abort("failed");
+    await held.promise;return route.fulfill({status:400,json:{error:refusal}});
+  });
+  await button(row,"Choose build").click();await field.fill(value);
+  if(retry){
+    await button(row,"Send privately").click();
+    const started=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="respond");
+    await button(row,"Retry same response").click();await started;
+  }
+  // Only Apps gets the new projection. Chat has not polled again.
+  if(change==="expired")await p.clock.fastForward(2500);
+  if(change==="expired"||change==="revoked"){card.can_respond=false;card.actions=[];}
+  if(change==="stamp")card.stamp="new-grant";
+  if(change==="question")card.summary="Which build should I publish?";
+  if(change==="receipt")card.sent=true;
+  await button(row,"Open").click();
+  await (change==="503"?button(panel,"Try again"):panel.locator(".ap-card")).waitFor();
+  const retained=["same","receipt","503"].includes(change);
+  const editor=row.locator(".ap-inline input,.ap-inline .ap-primary");
+  if(!retained)assert.equal(await editor.count(),0);
+  if(retry){
+    const result=p.waitForResponse(r=>r.url().endsWith("?op=apps")&&r.request().postDataJSON().action==="respond");
+    held.resolve();await (await result).finished();
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    assert.deepEqual(attempts[1],attempts[0]);
+    const first=attempts[0];
+    assert.deepEqual([first.event,first.stamp,first.button,first.values],[card.event,stamp,"choose",{build:value}]);
+    if(!retained)assert.equal(await editor.count(),0);
+  }
+  assert.equal(await panel.locator(".ap-inline input").count(),0);
+  await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});
+  if(retained){
+    await row.getByText(refusal,{exact:true}).waitFor();
+    assert.equal(await field.inputValue(),value);assert.ok(await field.isEditable());
+    await field.fill("Review build B");assert.ok(await row.locator(".ap-inline .ap-primary").isEnabled());
+  }else assert.equal(await editor.count(),0);
+  assert.equal(attempts.length,retry?2:0);assert.equal(await p.inputValue("#draft"),"Separate chat draft");
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(b=>["respond","vote","call","share"].includes(b.action)));
+});
+
+for(const change of ["missing","stamp","receipt"])
+test("Private response · chat reads "+change+" before Apps finishes checking",async t=>{
+  const {p,dm,card,history,channel,writes}=await mount(t,{width:1180,height:760});
+  signedPrivateCard(card,history);card.sent=false;await dm();
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host");
+  await button(row,"Open").click();await button(panel,"Choose build").click();
+  const field=panel.getByLabel("Build",{exact:true});
+  await field.selectOption({label:"B"});
+  const check=Promise.withResolvers(),refusal=Promise.withResolvers(),attempts=[];
+  const match=(r,action)=>r.url().includes("op=apps")&&r.postDataJSON()?.action===action;
+  t.after(()=>{check.resolve();refusal.resolve();});
+  await p.route("**/api/studio?op=apps",async route=>{
+    const req=route.request();
+    if(match(req,"shared"))await check.promise;
+    if(!match(req,"respond"))return route.fallback();
+    attempts.push(req.postDataJSON());await refusal.promise;
+    return route.fulfill({status:422,json:{error:"Check this selection."}});
+  });
+  const sending=p.waitForRequest(r=>match(r,"respond"));
+  await button(panel,"Send privately").click();await sending;
+  if(change==="missing")delete history.at(-1).app_card;
+  if(change==="stamp")card.stamp="replacement";
+  if(change==="receipt")card.sent=true;
+  history.at(-2).body="New chat update";
+  const pending=p.waitForRequest(r=>match(r,"shared"));
+  channel.app_revision++;await p.clock.fastForward(6600);await pending;
+  await p.locator('#messages [data-message="38"]').getByText("New chat update",{exact:true}).waitFor();
+  const refused=p.waitForResponse(r=>match(r.request(),"respond"));
+  refusal.resolve();await (await refused).finished();
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  if(change==="receipt"){
+    assert.equal(await field.evaluate(el=>el.selectedOptions[0].label),"B");
+    assert.ok(await button(panel,"Send another privately").isEnabled());
+  }else assert.equal(await field.count(),0);
+  assert.equal(attempts.length,1);assert.deepEqual(writes,[]);
 });
 
 for(const readback of [false,true])

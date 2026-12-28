@@ -1497,6 +1497,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const changes=list.group?.changes||[];
     const names=new Set([...next,...list.items.map(i=>i.member_id),...changes.flatMap(c=>[c.actor,...c.members])]);
     const shell=apps();
+    shell?.updateQuestion(list);
     const key=JSON.stringify([list.items,list.directions,allowReply,changes,list.names,Array.from(names,author),!!shell]);
     if(key===signature)return repaintFaces();
     const restore=rememberPosition(box);

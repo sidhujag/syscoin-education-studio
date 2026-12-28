@@ -828,13 +828,11 @@ export function createApps(host){
       try{
         const c=await currentCard(v.card);
         if(!relevant())return;
-        // The current card, not a cached draft, authorizes retaining inputs.
-        if(c&&cards.get(main.querySelector(".ap-slot"))?.refresh?.(c))return;
-        serial++;main.replaceChildren();bar.replaceChildren();
-        if(c)presentCard(v,c);
-        else {dropResponse(v);delete v.projection;main.append(hint("This shared item is no longer available."));}
+        updateInline(v.card,c);
+        refreshQuestion(v,c);
       }catch(e){
         if(!relevant())return;
+        if(cardUnavailable(e))updateInline(v.card,null);
         serial++;dropResponse(v);delete v.projection;bar.replaceChildren();
         main.replaceChildren(hint(message(e)),button("Try again",()=>refresh(),"ap-retry"));
       }
@@ -2610,12 +2608,15 @@ export function createApps(host){
     if(launcher)launch(view,launcher);
     else push(view,justShared);
   }
-  async function currentCard({event,destination,app,revision,mode,tool,version}){
-    const {items}=await host.api({action:"shared",destination,events:[event]});
-    return items.find(row=>row.event===event&&row.app===app&&row.revision===revision&&
+  function sameCard({event,destination,app,revision,mode,tool,version},row){
+    return row?.event===event&&row.app===app&&row.revision===revision&&
       (mode!=="form"&&mode!=="interactive"||row.mode===mode&&
        (mode!=="form"||row.tool===tool&&row.version===version)&&
-       row.destination.thread===destination.thread&&row.destination.root===destination.root));
+       row.destination.thread===destination.thread&&row.destination.root===destination.root);
+  }
+  async function currentCard(card){
+    const {items}=await host.api({action:"shared",destination:card.destination,events:[card.event]});
+    return items.find(row=>sameCard(card,row));
   }
   // Keep invitations distinct from personal directory calls. Studio checks
   // the reference again during discovery and at the dispatch boundary.
@@ -2630,6 +2631,40 @@ export function createApps(host){
   // A private delivery receipt can change independently of the signed
   // question. Every other field must match before keeping an answer.
   function responseProjection({sent,...card}){return JSON.stringify(card);}
+  const cardUnavailable=e=>[401,403,404,409,410].includes(e?.status);
+  // Chat and the Apps reader can learn of a new question at different
+  // times. Apply the first confirmed change to both copies. A receipt
+  // alone must leave each local editor and its selection intact.
+  function updateInline(previous,next){
+    if(previous.mode!=="interactive")return;
+    if(!next)votes.delete(previous.event);
+    for(const slot of cards.keys()){
+      if(!slot.isConnected||slot.dataset.appFull!=="false"||slot.dataset.appEvent!==String(previous.event))continue;
+      if(!next)cards.delete(slot);
+      if(host.paint)host.paint(slot,next);
+      else if(next)card(slot,next);
+      else slot.replaceChildren();
+    }
+  }
+  function refreshQuestion(v,c){
+    if(c&&cards.get(main.querySelector(".ap-slot"))?.refresh?.(c))return;
+    serial++;main.replaceChildren();bar.replaceChildren();
+    if(c)presentCard(v,c);
+    else {
+      votes.delete(v.card.event);dropResponse(v);delete v.projection;
+      main.append(hint("This shared item is no longer available."));
+    }
+  }
+  function updateQuestion({items,root}){
+    const v=current();
+    if(v?.kind!=="card"||v.card.mode!=="interactive"||!live(serial))return;
+    if(!main.querySelector(".ap-slot"))return;
+    const prior=v.card,post=root?.id===prior.event?root:items.find(item=>item.id===prior.event);
+    // An absent page says nothing about an older item. A present message
+    // without its previous interactive card does withdraw that question.
+    if(!post)return;
+    refreshQuestion(v,sameCard(prior,post.app_card)?post.app_card:null);
+  }
   function presentCard(v,c){
     if(c.mode==="interactive"){
       // A hidden full card keeps only its existing local editor map. Never
@@ -2644,8 +2679,14 @@ export function createApps(host){
     card(slot,c,true,v);
   }
   async function detail(v,token){
-    const c=await currentCard(v.card);
+    let c;
+    try{c=await currentCard(v.card);}
+    catch(e){
+      if(live(token)&&cardUnavailable(e))updateInline(v.card,null);
+      throw e;
+    }
     if(!live(token))return;
+    updateInline(v.card,c);
     if(!c){
       dropResponse(v);main.append(hint("This shared item is no longer available."));return;
     }
@@ -2911,6 +2952,10 @@ export function createApps(host){
       b.dataset.returnKey="response:"+action.id;buttons.push(b);actions.append(b);
     }
     const projection=view?.projection??responseProjection(c);
+    // An uncertain send belongs only to its original question. Never offer
+    // its Retry button beside a replacement that reused the event number.
+    const previous=votes.get(c.event);
+    if(previous?.question&&previous.question!==projection)votes.delete(c.event);
     render.refresh=next=>{
       if(!mounted()||projection!==responseProjection(next))return false;
       // This flag confirms a prior answer, never a particular pending
@@ -3086,7 +3131,7 @@ export function createApps(host){
         if(view)delete view.responseDraft;
         editing=null;
       }
-      const job={pending:true,body,owner:receiptOwner};
+      const job={pending:true,body,owner:receiptOwner,question:projection};
       votes.set(c.event,job);updateVotes(job);
       try{
         const result=await host.api(body);
@@ -3110,7 +3155,7 @@ export function createApps(host){
       if(slot.dataset.appEvent===String(job.body.event))render(job,item,error);
     }
   }
-  return {open,find,shared,catalog,card,refresh,active:()=>!!current(),escape,close,clear,
+  return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,
     relocateReceipt(focus,setup){
       return receiptReader&&receiptReader.notice===focus?receiptReader.reader.relocate(setup):setup();
     },

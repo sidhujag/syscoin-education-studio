@@ -1035,6 +1035,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     });
     function render(page,older,version){
       checkResume();
+      apps()?.updateQuestion(page);
       const action=rememberPostAction();
       const save=position?.feed||older&&resume?.restore||rememberPosition(feed);
       const pager=older&&drawn.get("older")?.row;

@@ -43,7 +43,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     return !!now&&now.destination?.thread===o.destination?.thread&&now.destination?.root===o.destination?.root&&
       now.revision===o.revision&&now.readOnly===o.readOnly;
   }
-  const panel=createApps({root,origin,current,show,hide,pins,changed,revision:()=>revision,
+  const panel=createApps({root,origin,current,show,hide,pins,changed,paint,revision:()=>revision,
     owner,knowledge,openReference,openPerson,rememberApp,members,memberLabel,
     api:data=>alive()?api(data):Promise.reject(Error("Session ended."))});
 
@@ -628,13 +628,14 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   }
   function paint(slot,card){
     if(!slot)return;
-    const key=JSON.stringify(card);
+    const key=JSON.stringify(card??null);
     if(projections.get(slot)===key)return;
     projections.set(slot,key);
-    const prior=document.activeElement,owned=slot.contains(prior)&&slot.dataset.appEvent===String(card.event);
-    const focus=owned&&slot.dataset.appStamp===card.stamp&&prior.dataset.returnKey;
+    const prior=document.activeElement,owned=slot.contains(prior)&&slot.dataset.appEvent===String(card?.event);
+    const focus=owned&&slot.dataset.appStamp===card?.stamp&&prior.dataset.returnKey;
     const reveal=owned&&elementPlacement(prior)?.full;
-    panel.card(slot,card);
+    if(card)panel.card(slot,card);
+    else slot.replaceChildren(node("p","",slot.fallback));
     // A changed projection can retire an action or an editor. Never use a
     // button position as identity, or move focus from a different reader.
     if(owned&&!prior.isConnected&&document.activeElement===document.body){
@@ -686,7 +687,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     },
     // A workspace with no preferences yet omits its revision. Keep that
     // first snapshot distinct from a shell that has never had a snapshot.
-    watchContacts:panel.watchContacts,
+    watchContacts:panel.watchContacts,updateQuestion:panel.updateQuestion,
     changed(value=null,reader){
       const stale=revision!==undefined&&revision!==value;
       revision=value;
@@ -707,6 +708,10 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     },
     updateCard(row,card){paint(row.querySelector(".apps-inline"),card);},
     clear(){
+      // Only a closing modal owns a return to its launcher. A reader may
+      // have scrolled away while the launcher itself still had focus.
+      const field=document.activeElement;
+      const launcher=menu.contains(field)?picker?.plus:full()&&root.contains(field)?returnTo?.launcher:null;
       retired=true;observer.disconnect();leave();panel.clear();
       window.removeEventListener("resize",resize);
       window.visualViewport?.removeEventListener("resize",position);
@@ -719,8 +724,10 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
           plus.parentElement.querySelector(".ph-mention");
         plus.remove();
         if(mention&&document.activeElement===document.body&&!mention.hidden&&!mention.disabled&&
-           mention.getClientRects().length&&readContext(sources.get(plus))?.destination)
+           mention.getClientRects().length&&readContext(sources.get(plus))?.destination){
           mention.focus({preventScroll:true});
+          if(plus===launcher)revealLauncher(mention);
+        }
       }
       for(const el of document.querySelectorAll(".apps-inline"))el.replaceWith(node("p","",el.fallback));
     }

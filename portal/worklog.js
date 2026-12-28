@@ -1219,6 +1219,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     const follow=retrying||requestedReply?.follow&&document.activeElement===log&&!motion.snapshot();
     requestedReply=restorePage=reload=null;
     const divider=dividerFor(next);
+    apps()?.updateQuestion(next);
     const author=id=>Object.hasOwn(next.names||{},id)?next.names[id]:name(id);
     const rows=displayPosts([next.root,...next.items]),entries=rows.map(item=>{
       const {discussion,app_card,tasks,...post}=item;

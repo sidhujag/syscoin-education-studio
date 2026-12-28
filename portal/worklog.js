@@ -307,16 +307,17 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     const owned=root.contains(document.activeElement);
     suspend();
     const retry=action("Retry",()=>{if(current()&&root.contains(retry))changed();},"resume");
+    if(suspended)suspended.retry=retry;
     const warning=node("p","task-warning","Couldn’t check your access. Reconnecting…");
     warning.setAttribute("role","status");
     root.replaceChildren(warning,retry);
     if(owned)retry.focus({preventScroll:true});
   }
-  function resume(){
+  function resume(quiet=false){
     if(!suspended||!current())return;
     const saved=suspended;
     member=saved.member;suspended=null;
-    const read=load(saved.page,false,saved.at);
+    const read=load(saved.page,quiet,quiet?null:saved.at);
     if(!saved.page.item)taskQuery.value=saved.query;
     return read;
   }
@@ -793,7 +794,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     // while a linked message is loading or its access check failed.
     if(team&&!!previous?.message!==!!next.message)text("team-task-close",next.message?"‹ Back to task":"‹ Back to Team");
     page=next;busy=true;
-    if(!quiet){
+    // A suspended pane has no page to keep. Retire its offline Retry even
+    // when focus stays outside so a second disconnect cancels this read.
+    if(!quiet||!previous){
       searchStatus.textContent="";
       // Keep a keyboard action in this pane while its button is replaced.
       // Otherwise a held Space can start scrolling the document mid-read.
@@ -963,7 +966,14 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     },
     watchContacts,
     refresh(reader,workChanged=false){
-      if(suspended)return resume();
+      if(suspended){
+        // After an outage only the original Retry can hand focus back.
+        // A hidden tab may resume without Retry. Preserve any choice
+        // outside the pane, independently of explicit returns from chat.
+        const focus=document.activeElement;
+        if(suspended.retry)return resume(focus!==suspended.retry||!document.hasFocus());
+        return resume(!!focus&&focus!==document.body&&!root.contains(focus));
+      }
       refreshContacts(reader);
       if(page&&!selection&&!linking&&(workChanged||!busy&&(team||Date.now()-lastRead>12000)))return load(page,true);
     }

@@ -38136,6 +38136,104 @@ test("Team contact convergence · roster catches up to unchanged task names · "
   assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });
 
+for(const width of [320,1180])for(const mode of ["Back before outage","Shift+Tab","Back during read","unmoved","explicit Retry"])
+test("Team roster recovery · Enter follows "+mode+" at "+width,async t=>{
+  const {p,ready,board,handlers,reads,posts}=await boardDesk(t,width);
+  const snapshot=handlers.snapshot,read=handlers.worklog,messages=handlers.messages,targets=[];
+  handlers.messages=(id,...args)=>{targets.push(id);return messages(id,...args);};
+  await pauseBeforeOpen(p,2);await ready();
+  const tile=board.locator('[data-task-key="peer:35"]'),dialog=p.locator("#team-task");
+  const back=dialog.locator("#team-task-close"),retry=dialog.locator("[data-work-control=resume]");
+  const ask=dialog.locator(".task-responsible").getByRole("button",{name:"Message Aster",exact:true});
+  const focused=async el=>el===document.activeElement&&(await import("/ui.js")).elementPlacement(el)?.full;
+  await tile.press("Enter");await ask.focus();await ask.scrollIntoViewIfNeeded();
+  assert.ok(await ask.evaluate(focused));
+  if(mode==="Back before outage")await back.focus();
+  handlers.snapshot=()=>({status:503,error:"Connection lost"});
+  await p.clock.fastForward(5200);await retry.waitFor();
+  assert.equal(await ask.count(),0);
+  assert.ok(await (mode==="Back before outage"?back:retry).evaluate(focused));
+  if(mode==="Shift+Tab"){
+    await p.keyboard.press("Shift+Tab");
+    assert.ok(await back.evaluate(focused));
+  }
+  const held=Promise.withResolvers();t.after(()=>held.resolve());
+  handlers.worklog=async(...args)=>{
+    if(args[3].get("item")==="peer:35")await held.promise;
+    return read(...args);
+  };
+  handlers.snapshot=snapshot;
+  if(mode==="explicit Retry")await p.keyboard.press("Enter");
+  else await p.clock.fastForward(5200);
+  await dialog.locator('#team-task-work[aria-busy="true"]').waitFor();
+  if(mode==="Back during read")await back.focus();
+  held.resolve();await ask.waitFor();
+  await dialog.locator("#team-task-work:not([aria-busy])").waitFor();
+  assert.deepEqual(targets,[]);assert.ok(!reads.includes("conversation"));
+  const restore=mode==="unmoved"||mode==="explicit Retry";
+  const retained=await (restore?ask:back).evaluate(focused);
+  // Use the actual keyboard target. A locator press would refocus the
+  // expected action and hide a jump from Back to a private conversation.
+  await p.keyboard.press("Enter");
+  assert.ok(retained,"Recovery changed the reader’s chosen action");
+  if(restore){
+    await p.waitForSelector("#messages:has-text('Hello from coordinator')");
+    assert.deepEqual(targets,["coordinator"]);assert.equal(await p.inputValue("#draft"),"");
+  }else{
+    await dialog.waitFor({state:"hidden"});
+    assert.ok(await p.isHidden("#detail"));assert.deepEqual(targets,[]);
+    assert.ok(!reads.some(op=>["messages","conversation"].includes(op)));
+  }
+  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+
+for(const width of [320,1180])test("Team interrupted recovery · a second outage retires the pending task read and preserves Back at "+width,async t=>{
+  const {p,ready,board,handlers,reads,posts}=await boardDesk(t,width);
+  const snapshot=handlers.snapshot,read=handlers.worklog,offline=()=>({status:503,error:"Connection lost"});
+  await pauseBeforeOpen(p,2);await ready();
+  const dialog=p.locator("#team-task"),back=dialog.locator("#team-task-close"),retry=dialog.locator("[data-work-control=resume]");
+  const ask=dialog.locator(".task-responsible").getByRole("button",{name:"Message Aster",exact:true});
+  const focused=async el=>el===document.activeElement&&(await import("/ui.js")).elementPlacement(el)?.full;
+  await board.locator('[data-task-key="peer:35"]').press("Enter");
+  await ask.focus();await ask.scrollIntoViewIfNeeded();assert.ok(await ask.evaluate(focused));
+  handlers.snapshot=offline;await p.clock.fastForward(5200);await retry.waitFor();
+  assert.ok(await retry.evaluate(focused));await p.keyboard.press("Shift+Tab");
+  assert.ok(await back.evaluate(focused));
+
+  const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+  let attempts=0;
+  handlers.worklog=async(...args)=>{
+    const data=read(...args);
+    if(args[3].get("item")!=="peer:35")return data;
+    const first=++attempts===1;
+    if(first){started.resolve();await held.promise;}
+    return {...data,card:{...data.card,title:first?"Obsolete recovery":"Current task"}};
+  };
+  const request=p.waitForRequest(r=>new URL(r.url()).searchParams.get("op")==="worklog");
+  handlers.snapshot=snapshot;await p.clock.fastForward(5200);
+  await within(started.promise,"Recovery did not request the task");
+  const pending=await request,settled=Promise.withResolvers();
+  for(const event of ["requestfinished","requestfailed"])p.on(event,r=>{if(r===pending)settled.resolve();});
+  await p.locator("#alert[data-offline]").waitFor({state:"detached"});
+  await dialog.locator('#team-task-work[aria-busy="true"]').waitFor();
+  // The original Retry can remain visible during a quiet read. Synchronize
+  // on a separate failed snapshot and its applied offline state.
+  const second=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot"&&r.status()===503);
+  handlers.snapshot=offline;await p.clock.fastForward(5200);await (await second).finished();
+  await p.locator("#alert[data-offline]").waitFor({state:"attached"});
+  held.resolve();await within(settled.promise,"Interrupted task request did not settle");
+  await dialog.locator("#team-task-work:not([aria-busy])").waitFor();
+  assert.ok(await retry.isVisible());assert.equal(await dialog.locator(".task-title,.task-contact").count(),0);
+  assert.ok(await back.evaluate(focused));
+  handlers.snapshot=snapshot;await p.clock.fastForward(5200);
+  await dialog.locator(".task-title").filter({hasText:"Current task"}).waitFor();
+  await ask.waitFor();assert.equal(attempts,2);assert.equal(await retry.count(),0);
+  assert.ok(await back.evaluate(focused));await p.keyboard.press("Enter");
+  await dialog.waitFor({state:"hidden"});assert.ok(await p.isHidden("#detail"));
+  assert.ok(!reads.some(op=>["messages","conversation"].includes(op)));
+  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+
 test("Team Work · a short touch tablet keeps the blocked owner visible",async t=>{
   const {p,board,ready,posts}=await boardDesk(t,390);
   await ready();await p.setViewportSize({width:820,height:360});

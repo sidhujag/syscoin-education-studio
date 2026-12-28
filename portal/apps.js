@@ -1148,7 +1148,7 @@ export function createApps(host){
     // Lists show progress alongside the search field.
     if(!["directory","shared","updates","results"].includes(v.kind))
       main.append(showProgress(loading,"Loading…","Still loading…"));
-    const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:()=>appPage(v,token,refusal),
+    const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:()=>appPage(v,token,refusal,loading),
       tool:()=>toolPage(v,token,inlineArgs,loading),
       results:history,result:receipt,preview:preview,card:detail,provider:providerPage,managed,install};
     Promise.resolve().then(()=>live(token)&&render[v.kind](v,token)).catch(e=>{
@@ -1935,7 +1935,7 @@ export function createApps(host){
     box.append(disable);
     return box;
   }
-  async function appPage(v,token,refusal){
+  async function appPage(v,token,refusal,loading){
     if(v.fromCard&&!v.app.enabled){
       // An installation can still allow a different operation. Check the
       // shared event itself before offering to enable it for this one.
@@ -2003,7 +2003,9 @@ export function createApps(host){
     const historyTitle=a.native?"My receipts":"My results";
     const historyButton=button(historyTitle,()=>push({kind:"results",title:historyTitle,app:a}),"ap-link");
     historyButton.dataset.returnKey="results";
-    main.append(div("between",a.permissions.invoke?historyButton:hint("Personal settings"),settings(a)));
+    // Settings are usable while operations load. Keep progress below them
+    // so its removal cannot move a button during a press.
+    main.append(div("between",a.permissions.invoke?historyButton:hint("Personal settings"),settings(a)),loading);
     if(!a.permissions.invoke){
       main.append(hint("You can’t run operations on this installation."));
       return;

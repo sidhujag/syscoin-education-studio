@@ -3980,6 +3980,31 @@ test("One app preference per key press · "+role+" "+action+" "+result+" "+key,a
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
 });
 
+for(const pending of ["tools","describe"])
+test("App settings · Follow stays under the pointer while loading "+pending,async t=>{
+  const {p,app,state,requests,writes}=await mount(t,{role:"participant",width:1180,height:640});
+  const panel=p.locator(".apps-host"),follow=button(panel,"Follow updates");
+  const held=Promise.withResolvers();t.after(()=>held.resolve());
+  app.preference_stamp="reviewed";
+  state.hook=async d=>{
+    if(d.action===pending)await held.promise;
+    if(d.action==="preferences"){app.subscribed=d.subscribed;return {item:app};}
+  };
+  const saves=()=>requests.filter(d=>d.action==="preferences");
+  const loading=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action===pending);
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  await loading;await panel.locator(".ap-settings summary").press("Enter");await follow.focus();
+  const {x,y,width,height}=await follow.boundingBox(),point=[x+width/2,y+height/2];
+  const hit=()=>follow.evaluate((el,[x,y])=>el.contains(document.elementFromPoint(x,y)),point);
+  await p.mouse.move(...point);assert.ok(await hit());await p.mouse.down();
+  held.resolve();await panel.locator(".ap-form").waitFor();
+  assert.deepEqual(saves(),[]);assert.ok(await hit(),"Follow moved away from the held press");
+  await p.mouse.up();await button(panel,"Unfollow updates").waitFor();
+  assert.deepEqual(saves(),[{action:"preferences",app:app.id,revision:app.revision,
+    preference_stamp:"reviewed",subscribed:true}]);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
+});
+
 for(const [role,width,field,action,inverse] of [
   ["owner",320,"pinned","Pin app","Unpin app"],
   ["participant",1180,"subscribed","Follow updates","Unfollow updates"]

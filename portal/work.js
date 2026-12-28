@@ -380,6 +380,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
   const validId=value=>Number.isSafeInteger(value)&&value>0;
   function close(){
     if(current){
+      current.answerReader?.close();
       current.dialog.close();current.dialog.remove();current=null;
     }
   }
@@ -423,6 +424,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     },stale(){
       drafts.delete(id);
       item.changed=true;
+      item.answerReader?.close();
       const retiring=content.contains(document.activeElement)||document.activeElement===send;
       content.replaceChildren();
       input.value="";input.disabled=true;
@@ -527,6 +529,19 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       if(!trigger&&document.activeElement===later&&dialog.scrollHeight>dialog.clientHeight)
         question.focus({preventScroll:true});
       reader?.handoff(input);
+      // Native focus may expose just the first caret in a short dialog.
+      // A retry already owns its handoff. Only a new focus should reveal
+      // the field unconditionally, then let the reader scroll away.
+      function watchAnswer(){
+        item.answerReader?.close();
+        item.answerReader=ownedReader(input,{port:dialog,current:live});
+        item.answerReader?.follow();
+      }
+      if(document.activeElement===input)watchAnswer();
+      input.onfocus=()=>{
+        input.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+        watchAnswer();
+      };
       // A deliberate return to the parked status cannot reacquire the old
       // keyboard handoff. Keep that current focus meaningful instead.
       if(document.activeElement===status){

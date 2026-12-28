@@ -38352,6 +38352,33 @@ test("Team Work · decision, blocker, ownership and task in the first view at "+
   assert.ok(posts.every(post=>post.op==="apps"));
 });
 
+for(const [width,height] of [[568,300],[320,236],[390,360]])
+test("Team Work · keyboard shows the complete decision field at "+width+"x"+height,async t=>{
+  const {p,board,ready,reads,posts}=await boardDesk(t,width);
+  await p.setViewportSize({width,height});await p.emulateMedia({reducedMotion:"reduce"});
+  await ready();
+  const origin=board.locator(".board-decision"),dialog=p.getByRole("dialog",{name:"Owner decision"});
+  await origin.press("Enter");
+  const field=dialog.getByRole("textbox"),later=dialog.getByRole("button",{name:"Later"});
+  const send=dialog.getByRole("button",{name:"Send decision"});
+  const visible=target=>target.evaluate(async el=>{
+    const r=el.getBoundingClientRect();
+    return el===document.activeElement&&(await import("/ui.js")).elementPlacement(el)?.full&&
+      el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  });
+  await field.waitFor();
+  assert.ok(await dialog.locator("h2").evaluate(el=>el===document.activeElement));
+  await nextAction(p);await nextAction(p);
+  assert.ok(await visible(field));
+  await p.keyboard.type("Wait for the Android test.");
+  await nextAction(p);assert.ok(await visible(later));
+  await nextAction(p);assert.ok(await visible(send));
+  await p.keyboard.press("Escape");await dialog.waitFor({state:"detached"});
+  assert.ok(await origin.evaluate(el=>el===document.activeElement));
+  assert.ok(!reads.some(op=>["messages","conversation"].includes(op)));
+  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
 test("Team Work · slow and denied reads, retry, stale recovery and capability removal",async t=>{
   const {p,user,open,board,handlers,reads,posts}=await boardDesk(t,1180);
   const original=handlers["team-board"],delayed=Promise.withResolvers();

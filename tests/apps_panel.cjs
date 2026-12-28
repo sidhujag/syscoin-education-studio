@@ -599,7 +599,9 @@ test("No invoke or follow grant offers no runnable tools, preferences never conf
   assert.deepEqual(await p.evaluate(()=>fx.calls.map(d=>d.action)),["preferences","catalog"]);
 });
 
-test("Returning from details keeps the directory filter, reading position and exact app focus",async t=>{
+for(const input of ["mouse","touch","keyboard"])
+test("Returning from details keeps the directory filter, reading position and exact app focus"+
+    (input==="mouse"?"":" · "+input),async t=>{
   const p=await mount(t,320,568);
   await p.evaluate(()=>{
     fx.hook=d=>d.action==="catalog"?{pins:[],next:null,items:Array.from({length:12},(_,i)=>({
@@ -612,8 +614,9 @@ test("Returning from details keeps the directory filter, reading position and ex
   const pos=await selected.evaluate(row=>{
     row.scrollIntoView({block:"center"});return row.getBoundingClientRect().top;
   });
-  await selected.click();
-  await p.getByText("Team 8",{exact:true}).waitFor();await click(p,"Back");
+  const activate=control=>input==="touch"?control.tap():input==="keyboard"?control.press("Enter"):control.click();
+  await activate(selected);
+  await p.getByText("Team 8",{exact:true}).waitFor();await activate(byName(p,"Back"));
   await selected.waitFor();
   assert.equal(await p.getByLabel("Filter apps").inputValue(),"enabled");
   assert.equal(await p.evaluate(()=>document.activeElement.dataset.returnKey),"app8");

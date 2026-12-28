@@ -1,4 +1,4 @@
-import { preventRepeatedActivation, $, node, countLabel, pathIcon, showProgress, elementPlacement, focusChatReader, watchFocusedReader } from "./ui.js";
+import { $, node, countLabel, pathIcon, showProgress, elementPlacement, focusChatReader, watchFocusedReader } from "./ui.js";
 
 const chunk=256*1024, maxBytes=24*1024*1024;
 const formats=new Set(["image/jpeg","image/png","image/webp","image/gif","video/mp4","video/webm","video/quicktime",
@@ -283,11 +283,6 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     const next=failed.hidden?available()&&launcher():removeFailed;
     (next?.clientWidth&&!next.disabled?next:$("draft")).focus();
   }
-  // Enter may move focus here from the blocked draft. A held key must
-  // not remove a file or open the chooser at its new focus.
-  $("send").addEventListener("keydown",e=>{
-    if(e.target===removeFailed||e.target===launcher()||strip.contains(e.target))preventRepeatedActivation(e);
-  });
   // Touch adjustment can redirect a tap in the cleared gap to a nearby
   // message. Check the actual contact before the browser moves its click.
   let touch;
@@ -321,14 +316,19 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     // the old button's column clear when focus brings that row back.
     const gap=parseFloat(getComputedStyle(bar).getPropertyValue("--touch-space"));
     const shifted=!inline&&clip.bottom-rect.bottom<Math.max(field.height,rect.height)+gap;
-    // A local typeface can make the warning wider than the retained file count.
-    bar.style.setProperty("--cleared-label-width",inline?$("file-warning").getBoundingClientRect().width+"px":"");
     if(strip.hidden&&inline)failed.classList.remove("own-row");
     strip.classList.add("keep-space");
     discard(entries.filter(f=>f.failed));
     // A lone failure leaves its gap at the start. Among photos it was
     // between Preview and the trailing controls. Measure the restored bar.
     const box=bar.getBoundingClientRect(),ltr=getComputedStyle(bar).direction==="ltr";
+    // Apps can share the row with Remove. Reserve the entire gap from
+    // the restored launcher to the far edge of the old button.
+    if(inline){
+      const add=launcher().getBoundingClientRect();
+      const width=ltr?rect.right-add.right:add.left-rect.left;
+      bar.style.setProperty("--cleared-label-width",width+"px");
+    }else bar.style.removeProperty("--cleared-label-width");
     const edge=strip.hidden===ltr?rect.right-box.left:box.right-rect.left;
     // Pair Emoji with Send when there is no room for two buttons past
     // the gap. Use the leading inset if needed to keep two on each row.
@@ -405,7 +405,6 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     const picture=!audio&&!video;
     if(picture){
       button.classList.add("photo-preview");
-      button.onkeydown=preventRepeatedActivation;
     }
     const open=readOnly?"":"Open";
     const image=node("img"),label=node("span","",audio?"▶ Audio":video?(readOnly?"▶":"▶ Play"):open);
@@ -443,7 +442,6 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     // delivery receipt can be waiting for confirmation at the same time.
     const status=node("small","remove-status");
     status.setAttribute("role","status");
-    remove.onkeydown=preventRepeatedActivation;
     remove.onclick=async()=>{
       if(!valid()||remove.ariaDisabled==="true")return;
       if(!confirm("Remove this attachment from Studio? The message and previous replies will stay."))return;

@@ -325,7 +325,9 @@ export function memberInspection(api,member){
       reader?.close();
     }
   }
-  panel.ontoggle=()=>panel.open?read():clear();
+  // The browser can combine a quick close and reopen into one toggle event.
+  // Retire the old report as soon as the disclosure closes.
+  new MutationObserver(()=>panel.open?read():clear()).observe(panel,{attributeFilter:["open"]});
   refresh.onclick=read;
   return {show,reset,clear};
 }

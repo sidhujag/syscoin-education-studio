@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -96,7 +96,12 @@ const progressInStatus=(el,text,slow)=>showProgress(el,text,slow,{announce:false
 const declined="Studio declined this change.";
 const unavailable="This operation is no longer available to you.";
 function row(title,subtitle,run,name){
-  const b=button("",run,"ap-row");
+  const b=button("",event=>{
+    // WebKit may leave focus on the dialog after a click or tap. Give
+    // Back the same row and reading position as a keyboard activation.
+    b.focus({preventScroll:true});
+    return run(event);
+  },"ap-row");
   if(name)b.append(logo(name));
   const copy=node("span","ap-copy");
   copy.append(...labelPair(title,subtitle));
@@ -845,13 +850,13 @@ export function createApps(host){
         }while(before!==settingsChange);
         v=current();
         if(next.revision!==app.revision)throw Object.assign(Error("This installation changed. Open it again from Apps."),{status:409});
-        const sameAccess=next.enabled===app.enabled&&
+        const sameAccess=next.enabled===app.enabled&&next.preference_stamp===app.preference_stamp&&
           ["invoke","present","subscribe"].every(key=>next.permissions[key]===app.permissions[key])&&
           next.view_stamp===(v.viewStamp||app.view_stamp);
         // Cards, forms and their review can share the same app object.
         // One current check covers that opening, including the Back stack.
         for(const page of stack)if(page.app===app)page.observed=change;
-        Object.assign(app,next,{view_stamp:next.view_stamp});
+        Object.assign(app,next,{view_stamp:next.view_stamp,preference_stamp:next.preference_stamp});
         // Pin and Follow can finish independently. Keep a live private
         // answer and an open confirmation in place only under the same grant.
         if(sameAccess&&main.childElementCount&&!(v.fromCard&&!app.enabled)){
@@ -1039,11 +1044,24 @@ export function createApps(host){
     if(live(serial)&&(current().kind==="managed"||current().kind==="install"&&current().target===app))paint();
   }
 
-  function pinControl(app){
-    const pin=toolButton("pin",app.pinned?"Unpin app":"Pin app",()=>preference(app,{pinned:!app.pinned},pin));
-    pin.classList.add("ap-pin");pin.ariaPressed=String(app.pinned);
+  // Pin and Follow stay mounted as independent settings change. Bind
+  // each press to the action shown on that particular control.
+  function showPin(pin,app){
+    setButtonDestination(pin,!!app.pinned);
+    pin.ariaPressed=String(app.pinned);
+    pin.title=pin.ariaLabel=app.pinned?"Unpin app":"Pin app";
     pin.dataset.panelControl=app.pinned?"unpin":"pin";
+  }
+  function pinControl(app){
+    const pin=toolButton("pin","",()=>preference(app,{pinned:!app.pinned},pin));
+    pin.classList.add("ap-pin");showPin(pin,app);
     top.querySelector(".ap-size").before(pin);
+  }
+  function showFollow(follow,app){
+    setButtonDestination(follow,!!app.subscribed);
+    follow.dataset.returnKey=app.subscribed?"unfollow":"follow";
+    const label=app.subscribed?"Unfollow updates":"Follow updates";
+    if(follow.textContent!==label)follow.textContent=label;
   }
   function syncPreferences(app){
     const pin=top.querySelector(".ap-pin"),follow=main.querySelector(".ap-follow");
@@ -1053,16 +1071,11 @@ export function createApps(host){
     }
     if(pin){
       if(pin.ariaPressed!==String(app.pinned))clearNotice(pin);
-      pin.ariaPressed=String(app.pinned);
-      pin.title=pin.ariaLabel=app.pinned?"Unpin app":"Pin app";
-      pin.dataset.panelControl=app.pinned?"unpin":"pin";
+      showPin(pin,app);
     }
     if(follow){
-      const text=app.subscribed?"Unfollow updates":"Follow updates";
-      if(follow.textContent!==text){
-        clearNotice(follow);
-        follow.textContent=text;
-      }
+      if(follow.dataset.returnKey!==(app.subscribed?"unfollow":"follow"))clearNotice(follow);
+      showFollow(follow,app);
     }
   }
   function repaintAccess(refusal){
@@ -1141,6 +1154,12 @@ export function createApps(host){
         // Only reopen the freshly authorized view. Retain no old JSON.
         const details=v.jsonOpen&&main.querySelector(".ap-json");
         if(details){details.open=true;details.ontoggle?.();}
+        // A grant can be renewed with the same permissions. Restore only
+        // a matching action in the newly authorized panel, before scrolling.
+        const control=v.focus&&document.activeElement===title?
+          Array.from(frame.querySelectorAll("[data-return-key]")).find(b=>b.dataset.returnKey===v.focus):null;
+        const section=control?.closest(".ap-settings");
+        if(section)section.open=true;
         // The permission notice can move from expanded settings to the
         // top of the refreshed app. Preserve it only while the reader
         // follows it, including a scroll made during the tool lookup.
@@ -1149,10 +1168,9 @@ export function createApps(host){
           if(followRefusal&&document.activeElement===title&&!elementPlacement(refusal)?.full)
             refusal.scrollIntoView({block:"nearest",behavior:"instant"});
         }
-        if(v.focus&&document.activeElement===title){
-          const control=Array.from(frame.querySelectorAll("[data-return-key]")).find(b=>b.dataset.returnKey===v.focus);
-          control?.focus({preventScroll:true});
-          if(v.caret&&control?.selectionStart!=null)control.setSelectionRange(...v.caret);
+        if(control&&document.activeElement===title){
+          control.focus({preventScroll:true});
+          if(v.caret&&control.selectionStart!=null)control.setSelectionRange(...v.caret);
         }
       }
     });
@@ -1839,7 +1857,10 @@ export function createApps(host){
       // A missing response can mean the preference is already saved. Read
       // the current state, including disabled apps, without a second write.
       if(!definite(e)){
-        if(live(token)){info.textContent="Checking the current setting…";reveal();}
+        if(live(token)){
+          if(control.dataset.returnKey)info.dataset.returnKey=control.dataset.returnKey;
+          info.textContent="Checking the current setting…";reveal();
+        }
         // Rechecking a shared post rebuilds its access panel. Carry the
         // notice only to that review, and show it only if still disabled.
         if(fromCard&&values.enabled&&current()?.fromCard===fromCard)current().checkEnable=true;
@@ -1869,8 +1890,8 @@ export function createApps(host){
     if(access.subscribe){
       box.append(hint(app.native?"See new changes privately in Find & apps → Updates. Following starts now and sends no alerts.":
         "Follow changes to shared items you can see. Find them under Find & apps → Updates."));
-      const follow=button(app.subscribed?"Unfollow updates":"Follow updates",
-        ()=>preference(app,{subscribed:!app.subscribed},follow),"ap-follow");
+      const follow=button("",()=>preference(app,{subscribed:!app.subscribed},follow),"ap-follow");
+      showFollow(follow,app);
       box.append(follow);
     }else if(!app.native)box.append(hint("Following shared updates isn’t available for this app."));
     const wider=app.native&&app.off_label&&app.off_notice;
@@ -1895,6 +1916,7 @@ export function createApps(host){
       disable.replaceWith(review);
       cancel.focus({preventScroll:true});
     },"ap-link");
+    disable.dataset.returnKey="disable";
     box.append(disable);
     return box;
   }
@@ -1950,6 +1972,7 @@ export function createApps(host){
     if(a.description)main.append(node("p","ap-hint ap-description",a.description));
     if(!a.enabled){
       const enable=button("Enable app",()=>preference(a,{enabled:true},enable),"ap-primary");
+      enable.dataset.returnKey="enable";
       const native=a.off_label?"Enabling this app won’t restore expired approvals. Request fresh approval before using it again.":
         a.off_notice||"Your existing permissions still apply. Review changes before confirming.";
       const allowed=a.native?native:a.permissions.invoke?(a.permissions.present?
@@ -2853,6 +2876,7 @@ export function createApps(host){
     const box=div("card",header,resultBody(c),hint(c.audience));
     box.setAttribute("role","group");box.ariaLabel=line(c.name,"Shared by "+c.author);
     const actions=div("choices"),editor=div("inline"),notice=status(),buttons=[];
+    const readerPort=()=>notice.closest(".ap-scroll,#messages,.discussion-list,.ph-feed");
     let sent=c.sent===true,editing=null;
     if(interactive)box.append(actions,editor,notice);
     if(!full){
@@ -2950,7 +2974,7 @@ export function createApps(host){
       }
       if(job===attempt&&job?.pending&&attempt.body.stamp===c.stamp&&mounted()&&
          (editor.contains(prior)||prior!==notice&&notice.contains(prior))){
-        const port=notice.closest(".ap-scroll,#messages,.discussion-list,.ph-feed")||document.scrollingElement;
+        const port=readerPort()||document.scrollingElement;
         const hold={job:attempt,notice,port};
         const contact=prior.matches("button:not(:focus-visible)")&&elementPlacement(prior);
         const reader=ownedReader(prior,{port,revealOrigin:contact?.visible,current:()=>receiptReader===hold&&mounted(),
@@ -2982,10 +3006,11 @@ export function createApps(host){
       const prior=votes.get(c.event),context=host.origin(slot);
       if(!mounted()||context.readOnly||(retry?prior!==retry||retry.pending:!!prior))return;
       if(!retry&&(!c.can_respond||body.stamp!==c.stamp))return;
-      // A WebKit tap can focus the surrounding dialog or receipt. Let this
-      // activation start the normal handoff before replacing its button.
+      // WebKit can focus the surrounding reader, dialog or receipt on tap.
+      // Hand this press to its button before the editor shrinks under it.
       const focused=document.activeElement;
-      if(focused===notice||focused===control.closest("dialog"))control.focus({preventScroll:true});
+      if(focused===notice||focused===readerPort()||focused===control.closest("dialog"))
+        control.focus({preventScroll:true});
       const job={pending:true,body};
       votes.set(c.event,job);updateVotes(job);
       try{

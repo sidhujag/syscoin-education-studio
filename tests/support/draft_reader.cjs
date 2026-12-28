@@ -146,6 +146,8 @@ function movedSurnames(variant){
   let names=["Jara Maya Duarte Gomes Este Haro","Jara Maya Cruz Este Haro Duarte","Belen Duarte Maya Jara Haro Farias"];
   if(variant==="abbreviated")names=["Ana Maya AlbuquerqueMontenegroSilva Ruiz","Ana Maya Ruiz AlbuquerqueMontenegroCosta"];
   if(variant==="overlapping")names.push("Jara Maya Gomes Cruz Haro Duarte");
+  if(variant==="joined")names=["Almeida Santos","Almeida e Santos","Almeida-Santos"].map(
+    surname=>"Maria Emilia Maya "+surname+" Vieira Souza Silva");
   if(variant==="repeated"){
     const base="Lina Maya Albuquerque Costa Silva Ramos Dias Oliveira";
     names=[base,base.replace("Costa","Castro"),base.replace("Silva","Sousa"),base.replace("Ramos","Reyes"),
@@ -160,7 +162,7 @@ async function chooseMovedSurname(draft,list,people,role,rtl){
     document.styleSheets[0].insertRule(".ph-pick,#mentions button{font-size:28px!important;font-family:monospace!important}");
   },rtl);
   await draft.fill("@May");
-  const seen=new Set(),normalize=s=>s.normalize("NFKC").replace(/[^\p{L}\p{N}]/gu,"").toLowerCase();
+  const seen=new Set(),normalize=s=>s.normalize("NFKC").replace(/[^\p{L}\p{N}\p{Pd}]/gu,"").toLowerCase();
   for(const [i,person] of people.entries()){
     if(i)await draft.press("ArrowDown");
     const option=list.getByRole(role,{name:"@"+person.name,exact:true});

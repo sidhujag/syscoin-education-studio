@@ -149,4 +149,4 @@
 #meet-video .row{margin-top:6px;flex-wrap:wrap;gap:8px}
 #meet-video-status{flex:1 0 74px;color:var(--fg)}
 #meet-video button{min-height:44px;padding:8px 12px}
-#meet-video-confirm{display:inline-block;padding-block:11px}
+#meet-video-confirm{display:inline-block;min-height:44px;padding-block:11px;scroll-margin-block:6px}

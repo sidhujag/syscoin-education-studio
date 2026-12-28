@@ -1,4 +1,4 @@
-import { preventRepeatedActivation, setAriaDisabled, setButtonDestination, $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -1396,6 +1396,9 @@ function render(scrollFocus=null){
   if($("members").textContent!==String(roster.size))text("members",roster.size);
   const outside=state.members.some(p=>p.independent);
   const pause=$("work-paused"),compact=view==="activity";
+  // A saved goal can appear or disappear while Settings has keyboard
+  // focus. Capture the link before hiding or moving its parent.
+  const pauseLink=pause.querySelector("a"),keepPause=document.activeElement===pauseLink;
   const enabled=!!operatingRoster();
   teamLayout(enabled);
   const savedGoal=owner()&&!onboarding&&(outside||enabled)&&(view==="team"||compact)&&typeof state.shared_work?.goal==="string"
@@ -1413,7 +1416,9 @@ function render(scrollFocus=null){
     if(compact)$("sync").after(pause);
     else if(nextToGoal)noticeHost.prepend(pause);
     else $("team").before(pause);
-    pause.querySelector("a").textContent=compact||nextToGoal?"Shared work paused · Settings":"Settings";
+    pauseLink.textContent=compact||nextToGoal?"Shared work paused · Settings":"Settings";
+    if(keepPause&&document.activeElement===document.body&&pauseLink.getClientRects().length)
+      pauseLink.focus({preventScroll:true});
   }
   if($("working-label").textContent!=="Working now")text("working-label","Working now");
   const activeMembers=state.members.filter(workingNow);
@@ -1988,9 +1993,16 @@ channelReader.addEventListener("pointerdown",()=>{profileEdge=null;profilePointe
 channelReader.addEventListener("keydown",()=>profilePointer=false);
 const channelMotion=watchReaderScroll({
   events:channelReader,
-  focused:profileAction,
+  focused:()=>profileAction()||profileButton(),
   position:()=>channelReader.scrollTop,
   limit:()=>Math.max(0,channelReader.scrollHeight-channelReader.clientHeight)
+});
+// A tapped disclosure can move while it retains focus. Follow a fresh
+// keyboard activation when it completes, including on Space release.
+channelReader.addEventListener("click",event=>{
+  if(event.detail||event.defaultPrevented||!event.target.matches("summary:focus"))return;
+  channelMotion.reset();
+  revealChannelAction(event.target);
 });
 // A narrower profile or a new status can move a focused action a whole
 // row. Follow keyboard focus until the reader scrolls somewhere else.
@@ -2004,11 +2016,41 @@ function followChannelAction(){
 // and return to the same dimensions before ResizeObserver runs.
 function resizeChannelAction(){
   if(document.activeElement===profileWork)fitProfileWork();
+  else if(profileButton())fitProfileControl(true);
   else followChannelAction();
 }
 window.addEventListener("resize",resizeChannelAction);
 // WebKit can report the final scroll clamp only through the visual viewport.
 window.visualViewport?.addEventListener("resize",resizeChannelAction);
+function profileButton(){
+  const button=document.activeElement;
+  return button?.matches("#person-more details button")?button:null;
+}
+let profileOffset=null;
+function fitProfileControl(resized=false){
+  const button=profileButton(),at=elementPlacement(button);
+  if(!at)return;
+  const side=$("chat-side"),before=channelReader.clientHeight;
+  // A wider panel can move the entire button above the fold and clamp
+  // the old scroll position. Leave a different reader position alone.
+  const follow=at.visible||resized&&profileOffset!==null&&
+    channelReader.scrollTop===Math.min(profileOffset,channelReader.scrollHeight-before);
+  // Keep the border and any stacked heading outside the scrollable row.
+  const height=Math.ceil(at.rect.height+side.offsetHeight-before)+"px";
+  if(side.style.getPropertyValue("--profile-control")!==height)
+    side.style.setProperty("--profile-control",height);
+  if(follow&&(resized||before!==channelReader.clientHeight)&&button.matches(":focus-visible")&&
+     !(profilePointer&&button.matches(":active"))&&!channelMotion.focused())
+    button.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  profileOffset=follow?channelReader.scrollTop:null;
+}
+channelReader.addEventListener("focusin",()=>fitProfileControl());
+// Closing a disclosure hides its actions. Don't treat that alone as
+// a reason to reveal a deliberately offscreen summary.
+const profileControlSize=new ResizeObserver(()=>{
+  if(profileButton())requestAnimationFrame(()=>fitProfileControl());
+});
+for(const button of channelReader.querySelectorAll("details button"))profileControlSize.observe(button);
 const channelSize=new ResizeObserver(()=>{
   followChannelAction();
   // Fit on the next frame because the label can resize the observed button.
@@ -2072,7 +2114,6 @@ function groupStatus(group,paused){
   if(box.contains(document.activeElement))focusChannelDetails();
   box.dataset.key=signature;
   const actions=node("div","buttons");
-  actions.onkeydown=preventRepeatedActivation;
   actions.addEventListener("focusin",({target})=>{
     if(target.matches(":focus-visible"))revealChannelAction(target);
   });
@@ -2176,8 +2217,6 @@ function sameAudience(a,b){
 // The receipt can also contain media feedback or a delivery result. Retire
 // just our instruction when the owner accepts or the review is no longer needed.
 const audienceReview=document.createTextNode("Membership changed. Review the recipients before sending.");
-// Holding Check delivery must not activate the review that replaces it.
-$("audience").onkeydown=preventRepeatedActivation;
 function audienceAction(check){
   const button=$("audience"),subject=check?"delivery":"members";
   if(button.lastElementChild?.textContent===subject)return;
@@ -2416,11 +2455,12 @@ $("work-back").onclick=()=>{
   workReturning=true;moveToView("team",$("work-back"));
 };
 let routeFocus,reviewContext;
-function moveToView(target,trigger){
+function moveToView(target,launcher){
   if(location.hash==="#"+target)return;
-  // Fragment navigation may drop focus before hashchange runs. Retain the
-  // explicit focused launcher for just this transition.
-  routeFocus=trigger&&document.activeElement===trigger?{target,trigger,full:target==="engineering"&&elementPlacement(trigger)?.full}:null;
+  // A click can activate a button without focusing it. Remember the route
+  // separately from the focus that may disappear before hashchange.
+  routeFocus={target,launcher,focused:document.activeElement===launcher,
+    full:target==="engineering"&&elementPlacement(launcher)?.full};
   location.hash=target;
 }
 function returnReviewFocus(context){
@@ -2955,8 +2995,6 @@ function leaveChat(back=true){
   if(view==="activity"&&!briefing&&owner()&&session.briefing)readView();
   board.draw();board.refresh();
 }
-// Close can inherit keyboard focus while the previous action is still held.
-$("close").onkeydown=preventRepeatedActivation;
 $("close").onclick=leaveChat;
 $("detail").oncancel=e=>{e.preventDefault();if(!rail.back()&&!tools.collapse(true))leaveChat();};
 $("activity").addEventListener("click",event=>{
@@ -3556,7 +3594,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
 }
 function navigate(verified){
   let target=location.hash.slice(1);
-  const route=routeFocus?.target===target?routeFocus:null,trigger=route?.trigger;
+  const route=routeFocus?.target===target?routeFocus:null,trigger=route?.focused?route.launcher:null;
   routeFocus=null;
   if(session?.role==="participant"){refresh(session);return;}
   if(!["team","activity"].includes(target)&&!(target==="channels"&&session?.channels)&&
@@ -3572,7 +3610,7 @@ function navigate(verified){
   const returningReview=target==="activity"&&view==="engineering"?reviewContext:null;
   if(target==="engineering"&&view!=="engineering"){
     reviewContext=view==="activity"?{tasks:$("task-directory").open,archive:$("work-archive").open,
-      launcher:trigger===$("engineering-tab"),reveal:route?.full}:null;
+      launcher:route?.launcher===$("engineering-tab"),reveal:route?.full}:null;
   }else if(view==="engineering"&&target!==view)reviewContext=null;
   const outgoingFocus=target!==view&&$(view).contains(prior);
   if(target!=="activity")workIntent=false;

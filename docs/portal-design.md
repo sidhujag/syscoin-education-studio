@@ -24,6 +24,10 @@ Use [Impeccable](https://github.com/pbakaus/impeccable)'s critique/audit distinc
 
 ## Reproduce Team and Chats
 
+Use an isolated headless Linux runner. On a shared workstation, coordinate one browser worker across all suites and reviewers. Run engines in sequence, cap CPU, memory and process count, and verify that the runner exits before starting the next job. This includes signed tests that launch browsers indirectly. A headless flag alone can still create many desktop helper processes on macOS.
+
+Record the engine build, viewport, input mode and fixture revision with each result. Keep the original failures alongside any runner adjustments or new assertions. A desktop wheel at phone width covers that input and layout only. Exercise touch separately.
+
 At 320 × 180, search for the shared middle part of two long names. Check that both the match and the distinguishing text stay visible as text size doubles. Highlight a recipient, scroll the result out of sight and try Enter and Tab. Confirm the selected identity before sending. Change a large audience and read the first and last names alongside an unsent draft.
 
 Scroll a short Profile with a mouse, then press the assigned task without switching to the keyboard first. Its target must stay under the pointer through release. Tab back through attachments after opening and closing the Apps tray. Check every focused control against the real edge of the keyboard and verify that removing a file keeps the draft and selection.

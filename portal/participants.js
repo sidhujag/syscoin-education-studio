@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
-import {draftReader,mentionDraft} from "./chat.js";
-import {preventRepeatedActivation,avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionChoices,mentionButton,mentionPreview,pageListOption,line,node,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
+import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionChoices,mentionButton,mentionPreview,pageListOption,line,node,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
 
 const paths={
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -408,7 +408,6 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       },video?"still":"picture");
       const idle=[...toggle.childNodes];
       toggle.onfocus=()=>{reader=followPreview(toggle,feed,frame);};
-      toggle.onkeydown=preventRepeatedActivation;
       toggle.setAttribute("aria-label",alt);toggle.setAttribute("aria-expanded","false");strip.append(toggle);
     });
     box.append(strip,frame,note);return box;
@@ -1200,7 +1199,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     choices.hidden=true;draft.rows=1;
     el.append(choices,note,box,node("small","ph-visibility","Visible to channel members"));
     box.append(mention,draft,counter,send);
-    let option=0,key,implicit,discarding;
+    // A press begun on disabled Send cannot approve a new audience, even
+    // if the keyboard finishes the review before that pointer comes up.
+    guardChatActions(el,".ph-box .ph-control,.ph-options button");
+    // Keep the audience count in the decision’s space until the next
+    // edit or mention. A second tap there must not move the caret.
+    const reviewed=node("div","ph-reviewed");
+    reviewed.onmousedown=e=>{if(e.button===0)e.preventDefault();};
+    let option=0,key,implicit,discarding,confirmed;
+    function clearReview(){confirmed=undefined;reviewed.remove();}
     const agents=()=>panel.room.members.map(member).filter(Boolean);
     // Reserve the last approved labels for this draft. If a person leaves
     // the directory their replacement cannot silently reuse that label.
@@ -1374,6 +1381,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     function reset(){
       if(landing?.composer===el)releaseJump();
+      clearReview();
       dismiss();reader.reset();discarding=undefined;draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();el.hidden=true;
     }
     function target(){
@@ -1415,6 +1423,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       choices.hidden=!choices.childElementCount;
       if(!choices.hidden){
+        if(confirmed)clearReview();
         implicit=origin;choices.firstChild.classList.add("ph-selected");
         preview.show(choices.firstChild,offered.query);
       }
@@ -1437,8 +1446,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // draft. Only a fresh key press may activate the next control.
     el.addEventListener("keydown",e=>{
       if(e.isComposing||e.keyCode===229)return;
-      if(e.target.tagName==="BUTTON")preventRepeatedActivation(e);
-      else if(e.key==="Enter"&&e.repeat)e.preventDefault();
+      if(e.key==="Enter"&&e.repeat)e.preventDefault();
     },true);
     reader.keepTabSelection(panel.el,()=>drafts.get(key));
     draft.onkeydown=e=>{
@@ -1499,6 +1507,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       draft.placeholder=label;
       draft.setAttribute("aria-label",label);
       counter.textContent=size>1100?String(1200-size):"";
+      if(confirmed&&(confirmed!==item||changed||pending))clearReview();
       if(discarding!==pending||item?.sending)discarding=undefined;
       if(pending){
         dismiss();
@@ -1518,12 +1527,32 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const audience=recipients(item.audience),names=audience.map(([,label])=>memberDisplayName(label));
         const approve=action("Use current audience",e=>{
           if(item!==drafts.get(key)||panel.room!==group)return;
+          const decision=e.detail&&e.currentTarget.getBoundingClientRect();
+          if(decision){
+            confirmed=item;
+            reviewed.textContent="Visible to "+count(names.length,"member");
+            const together=!fullyVisible(send);
+            // When the decision is at the foot of the screen, use
+            // available room above it for the editor and leave the
+            // rest of that row to the count and Send.
+            const above=together&&decision.top>=box.offsetHeight;
+            reviewed.classList.toggle("after-draft",above);
+            const end=above?innerHeight:box.getBoundingClientRect().top;
+            reviewed.style.minHeight=Math.ceil(end-decision.top)+"px";
+            if(together)box.prepend(reviewed);
+            else box.before(reviewed);
+          }
           item.review=item.staleAudience=false;item.revision=group.revision;item.audience=audience;sync();
-          if(!e.detail||document.activeElement===draft)restoreRowFocus(draft,true);
-          // A tap can retire the review while the newly enabled Send is
-          // below the screen. Reveal it without opening the keyboard.
-          else if(!send.disabled&&[document.body,note].includes(document.activeElement)&&!fullyVisible(send))
-            box.scrollIntoView({block:"nearest",behavior:"instant"});
+          if(!decision)restoreRowFocus(draft,true);
+          else if(reviewed.classList.contains("after-draft"))reviewed.scrollIntoView({block:"end",behavior:"instant"});
+          else{
+            // A user may have moved the approval to the bottom of the page.
+            // Retain the part of the decision they could actually touch.
+            const delta=()=>Math.floor(reviewed.getBoundingClientRect().bottom-Math.min(innerHeight,decision.bottom));
+            if(delta()<0)el.closest(".ph-chat").scrollTop+=delta();
+            if(delta()<0)scrollBy({top:delta(),behavior:"instant"});
+            if(!fullyVisible(send))send.scrollIntoView({block:"nearest",behavior:"instant"});
+          }
         });
         // Retain an active selection through a click or tap. Focusing an
         // inactive editor here could instead open a reader's keyboard.
@@ -1599,6 +1628,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     return {el,box,skip:shortcut,sync,reset,watch,pause};
   }
 
+  let retryPane;
   async function refresh(){
     if(!session()){clear();return;}
     const serial=++readNumber,visit=epoch;
@@ -1625,11 +1655,21 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       closePreview();
       if([401,403].includes(error.status)){
         clear();root.append(notice);notice.textContent="This workspace is unavailable.";
-      }else notice.replaceChildren("Couldn’t update your workspace. ",button("ph-inline","Try again",()=>refresh()));
+      }else if(!notice.querySelector("button")){
+        // Keep the same retry through failed polls. The warning takes
+        // space from the panes and can clip a previously visible control.
+        const active=document.activeElement;
+        retryPane=[sidebar,side,base].find(pane=>pane.contains(active));
+        const reveal=retryPane&&elementPlacement(active)?.full;
+        notice.replaceChildren("Couldn’t update your workspace. ",button("ph-inline","Try again",()=>refresh()));
+        if(reveal&&!elementPlacement(active)?.full)active.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      }
       return;
     }
     if(serial!==readNumber||!isCurrent(visit))return;
     if(overview&&next.id!==overview.id){clear();return refresh();}
+    const retryFocused=notice.contains(document.activeElement);
+    const revealRetry=retryFocused&&elementPlacement(document.activeElement)?.full;
     notice.replaceChildren();space.hidden=false;
     overview=next;pages=path;directoryNames=memberLabels();
     apps()?.workspace({space,sidebar,side,list});
@@ -1651,6 +1691,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // The People panel closes before the replacement channel header arrives.
     // Keep focus in its named region unless the reader chooses another target.
     const pending=layout();
+    // The successful read retires Try again. Return only its own focus
+    // to a safe place in the original pane, or a visible one after rotation.
+    if(retryFocused&&document.activeElement===document.body){
+      const pane=[retryPane,side,base,sidebar].find(el=>el?.getClientRects().length);
+      focusNavigation(pane===sidebar?input:pane?.querySelector(".ph-heading h2"),!!revealRetry);
+    }
     if(returnToChannel&&document.activeElement===document.body)base.focus({preventScroll:true});
     await pending;
     if(returnToChannel===main&&serial===readNumber&&isCurrent(visit)&&!detail&&!menu&&document.activeElement===base){

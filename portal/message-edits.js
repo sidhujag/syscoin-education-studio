@@ -1,4 +1,4 @@
-import { preventRepeatedActivation, $, node, text, watchFocusedReader } from "./ui.js";
+import { $, node, text, watchFocusedReader } from "./ui.js";
 
 // Display one bubble per authorized chain, in the first slot on this page.
 // Keep the event IDs for quote jumps and the original thread. Only the server
@@ -215,7 +215,6 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
       controls("Couldn’t check this message. Check again when connected.");
     }
   }
-  save.onkeydown=preventRepeatedActivation;
   $("edit-form").onsubmit=async e=>{
     e.preventDefault();
     const s=active,now=scope();

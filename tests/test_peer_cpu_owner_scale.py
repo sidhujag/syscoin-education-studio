@@ -164,7 +164,15 @@ class OwnerCPUInventory(TestCase):
         final,final_work=self.owner()
         self.assertEqual(final,current)
         self.assertLess(final_work,legacy_work)
+        self.actor_scopes(final,physical=True)
         self.i.service.swarm.org_api_request.assert_not_called()
 
     def test_owner_cpu_report_seeks_exact_recent_and_unexpired_grants(self):
-        self.exercise()
+        from tests.pg_fixture import pg_pool
+        import psycopg
+        # Keep a real unrelated transaction open across setup and both
+        # index rebuilds, as when another test shares this server.
+        with pg_pool() as pressure, psycopg.connect(pressure.fixture_dsn) as holder:
+            holder.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            self.assertIsNotNone(holder.execute("SELECT pg_current_xact_id()").fetchone()[0])
+            self.exercise()

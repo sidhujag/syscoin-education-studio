@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { preventRepeatedActivation, buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, mentionChoices, mentionButton, mentionPreview, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
+import { buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, mentionChoices, mentionButton, mentionPreview, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -353,9 +353,6 @@ function watchComposer(port,focused,accepts){
 // A draft and its surrounding history scroll independently. Honor reading
 // in either one until the owner edits again or moves focus.
 export function trackDraft(input,pane,send,review){
-  // A focused submit button handles Enter independently of the textarea.
-  // Wait for a fresh press after reviewing recipients or a failed send.
-  send.addEventListener("keydown",preventRepeatedActivation);
   const section=input.form.parentElement;
   const draft=draftReader(input);
   // A picker or the conversation may temporarily own keyboard focus.
@@ -820,21 +817,28 @@ export function checkChannelButton(run,cls){
 
 // After a channel read, browsers can redirect a tap over empty space
 // to a nearby button and rewrite its click coordinates. WebKit can even
-// dispatch the original touch to the empty space, so listen on the dialog.
-function guardChatActions(dialog){
-  const actions="#profile-work,#group-status button,[data-side=profile] #side-close,.discussion-restore,#discussion-send,#post,#audience";
+// dispatch the original touch to the empty space, so listen on the container.
+export function guardChatActions(dialog,actions){
   const at=event=>document.elementFromPoint(event.clientX,event.clientY)?.closest(actions);
   let press=null;
-  dialog.addEventListener("pointerdown",event=>{
-    if(!event.isPrimary||event.button!==0)return;
+  function begin(event){
     const touch=event.pointerType==="touch",button=touch?at(event):event.target.closest(actions);
     press={id:event.pointerId,touch,start:button?.matches(":enabled:not([aria-disabled=true])")?button:null,
       action:buttonAction(button)};
+  }
+  dialog.addEventListener("pointerdown",event=>{
+    if(event.isPrimary&&event.button===0)begin(event);
+  },true);
+  // After a native text drop WebKit can deliver the next mouse press
+  // without pointerdown. Capture its start, never replacing a held press.
+  dialog.addEventListener("mousedown",event=>{
+    if(!press&&event.button===0)begin(event);
   },true);
   dialog.addEventListener("pointerup",event=>{
     if(!event.isPrimary||event.button!==0)return;
     // A second pointer can have completed its own click in the meantime.
-    if(press?.id!==event.pointerId)press={touch:event.pointerType==="touch"};
+    const mouse=press&&press.id===undefined&&event.pointerType==="mouse";
+    if(!mouse&&press?.id!==event.pointerId)press={touch:event.pointerType==="touch"};
     press.end=at(event);
   },true);
   // An independent activation can turn Review into Reply while a pointer
@@ -878,7 +882,8 @@ export function messageAction(article,item,icon,first=false){
 
 export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,apps,canRemoveFile}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
-  guardChatActions($("detail"));
+  guardChatActions($("detail"),
+    "#profile-work,#group-status button,[data-side=profile] #side-close,.discussion-restore,#discussion-send,#post,#audience");
   const hint=value=>text("receipt",value);
   // Independent prompts can clear themselves without clearing a delivery
   // result or another active warning.

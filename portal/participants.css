@@ -87,7 +87,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   display:flex;flex-wrap:wrap;gap:3px 8px;justify-content:space-between;flex:none;
   padding:8px;border-top:1px solid var(--hair);
 }
-#participant-home .ph-pages .ph-inline{min-height:36px;text-decoration:none}
+#participant-home .ph-pages .ph-inline{min-height:36px;text-decoration:none;scroll-margin-block:6px}
 #participant-home .ph-label{
   display:block;font-size:12px;font-weight:550;letter-spacing:0;color:var(--muted);
 }
@@ -127,6 +127,9 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
    Keep the feed and composer usable in short views; the complete title
    stays in the workspace row, accessible heading and composer label. */
 #participant-home .ph-chat>.ph-head .ph-heading{min-width:0}
+/* While the message list has focus, keep a changing member count
+   from anchoring the page to a partially visible header button. */
+#participant-home .ph-chat>.ph-head:has(~ .ph-feed:focus){overflow-anchor:none}
 #participant-home .ph-chat>.ph-head h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #participant-home .ph-chat .ph-thread-context{display:flex;align-items:baseline;gap:.35em;min-width:0}
 #participant-home .ph-thread-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -224,7 +227,17 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-box .ph-control:last-child:enabled:hover{background:#cef9df}
 #participant-home .ph-box .ph-control:last-child svg{width:21px;height:21px;stroke-width:2.1}
 #participant-home .ph-visibility{display:block;text-align:center;font-size:12px;padding-top:5px}
-#participant-home .ph-notice:not(:empty)~.ph-visibility{display:none}
+#participant-home .ph-compose:has(.ph-reviewed,.ph-notice:not(:empty)) .ph-visibility{display:none}
+#participant-home .ph-reviewed{
+  display:grid;align-content:center;text-align:center;overflow-wrap:anywhere;
+  padding:4px 8px;font-size:13px;line-height:1.3;color:var(--muted);
+}
+#participant-home .ph-box:has(.ph-reviewed){
+  flex-wrap:wrap;align-items:center;
+  &:has(.after-draft){flex-wrap:wrap-reverse}
+  & .ph-reviewed{order:-2;flex:1 0 calc(100% - 50px)}
+  & .ph-control:last-child{order:-1;width:44px}
+}
 #participant-home .ph-counter{align-self:center;color:var(--ph-warm)}
 #participant-home .ph-counter:empty,#participant-home .ph-notice:empty{display:none}
 #participant-home .ph-notice{
@@ -260,16 +273,22 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-prompt:has(.recipient-list){min-height:2lh}
 }
 #participant-home .ph-options{display:flex;flex:none;gap:4px;align-items:center}
+/* A second tap after approval must clear the newly enabled Send:
+   its 44px target, the editor inset and a gap for touch adjustment. */
+#participant-home .ph-notice:has(.recipient-list) .ph-options{
+  max-width:calc(100% - 68px);margin-inline-end:auto;
+}
 #participant-home .ph-options button{min-height:44px;scroll-margin-block:1px;padding:0 8px;line-height:1.15;text-decoration:none}
 #participant-home .ph-options button:first-child{background:#1b2723}
 #participant-home .ph-choices{
   position:absolute;bottom:100%;left:var(--ph-gutter);right:var(--ph-gutter);
-  /* Give a long match two lines at double type even when only the
-     choices are enlarged. Leave the draft accessible on short screens. */
-  max-height:max(72px,1.4em + 26px,28dvh);overflow:auto;padding:5px;border:1px solid #456956;border-radius:12px;
+  /* The absolute list sits above its composer. Keep space for two
+     enlarged lines but stop at the space left by the actual draft. */
+  max-height:max(46px,min(100dvh - 100%,max(100px,1.4em + 26px,28dvh)));
+  overflow:auto;padding:5px;border:1px solid #456956;border-radius:12px;
   background:var(--surface);box-shadow:0 10px 24px #030c094d;
 }
-#participant-home .ph-pick{display:flex;width:100%;justify-content:start;min-height:44px}
+#participant-home .ph-pick{display:flex;width:100%;justify-content:start;min-height:44px;padding:6px}
 #participant-home .ph-pick:has(.mention-preview){display:block}
 #participant-home .ph-pick+.ph-pick{margin-top:4px}
 #participant-home .ph-selected{color:var(--mint);background:#234135}
@@ -300,6 +319,11 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-content{padding:12px}
 }
 @media (any-pointer:coarse){
+  #participant-home .ph-pages .ph-inline,#participant-home>.ph-notice>button{min-width:44px;min-height:44px}
+  #participant-home>.ph-notice:has(>button){
+    display:flex;align-items:center;gap:8px;padding-block:4px;flex:none;max-height:none;line-height:1.2;
+  }
+  #participant-home>.ph-notice>button{flex:none;max-width:50%}
   #participant-home .ph-feed :is(.ph-older,.ph-reply,button.ph-author,button.ph-quote){min-width:44px;min-height:44px}
   #participant-home .ph-meta:has(.ph-reply){min-height:44px;padding-right:48px}
   #participant-home .ph-meta .ph-reply{top:0;right:0}
@@ -322,12 +346,12 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-visibility{display:none}
   #participant-home .ph-box textarea{max-height:64px}
 }
-/* Reserve the two-line picker and an editable draft. The ordinary
-   64px editor plus its borders and padding can use another 102px. */
-@media (max-height:174px){
+/* Remove spare padding first. Let the draft use up to 64px after
+   the two-line picker and the editor borders. */
+@media (max-height:204px){
   #participant-home .ph-compose:has(.ph-choices:not([hidden])){padding-block:0 env(safe-area-inset-bottom)}
   #participant-home .ph-choices:not([hidden])~.ph-box{padding-block:0}
-  #participant-home .ph-choices:not([hidden])~.ph-box textarea{max-height:44px;padding:0 .125em}
+  #participant-home .ph-choices:not([hidden])~.ph-box textarea{max-height:clamp(44px,100dvh - 102px,64px);padding:0 .125em}
 }
 @media (max-height:240px){
   #participant-home .ph-prompt{max-height:round(nearest,25dvh,1lh)}
@@ -339,23 +363,22 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 @media (max-height:380px){
   #participant-home .ph-compose .ph-notice:has(.recipient-list){padding-inline:6px}
   #participant-home .ph-compose .ph-notice:has(.ph-prompt){padding-block:0;margin-bottom:0}
-  #participant-home .ph-compose:has(.ph-options){padding-block:0 env(safe-area-inset-bottom)}
-  #participant-home .ph-notice:has(.ph-options)~.ph-box{padding-block:0}
+  #participant-home .ph-compose:has(.ph-options,.ph-reviewed){padding-block:0 env(safe-area-inset-bottom)}
+  #participant-home .ph-compose:has(.ph-options,.ph-reviewed) .ph-box{padding-block:0}
   /* Keep two ordinary lines. Scale the side inset with the type so
      the editor also measures a font change at its capped height. */
-  #participant-home .ph-notice:has(.ph-options)~.ph-box textarea{max-height:44px;padding:0 .125em}
+  #participant-home .ph-compose:has(.ph-options,.ph-reviewed) .ph-box textarea{max-height:44px;padding:0 .125em}
 }
-/* If a full-width decision may wrap on a short screen, give it a column
-   alongside the reader when each can still fit a word. */
+/* Pair the reader and decision only if their actual words fit.
+   Enlarged control text can differ from the surrounding notice. */
 @media (max-height:204px){
   #participant-home .ph-compose .ph-notice:has(.recipient-list){
-    container:audience / inline-size;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
-    column-gap:4px;padding-inline:4px;
-    &>*{grid-column:1/-1}
-    @container audience (17ch <= width < 200dvh){
-      &>*{grid-column:auto}
-      & .ph-prompt{min-height:clamp(2lh,round(down,100dvh - 50px,1lh),3lh)}
-      & button{padding-inline:2px;width:100%}
+    container:audience / inline-size;flex-flow:row-reverse wrap;column-gap:4px;padding-inline:4px;
+    &>*{flex:1 1 100%;min-width:0}
+    @container audience (width < 200dvh){
+      &>*{flex-basis:min-content}
+      & .ph-prompt{overflow-wrap:break-word;min-height:clamp(2lh,round(down,100dvh - 50px,1lh),3lh)}
+      & button{overflow-wrap:break-word;padding-inline:2px;width:100%}
     }
   }
 }

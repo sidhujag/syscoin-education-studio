@@ -498,6 +498,32 @@ test("Attachment keyboard · repeating Remove "+(refusal?"beside a refusal":"on 
   assert.deepEqual(writes,[]);
 });
 
+for(const [width,scale,dir] of [[500,2,"ltr"],[452,2.25,"rtl"]])
+test("Attachment keyboard · repeating inline Remove keeps the selected caption at "+width+" "+dir,async t=>{
+  const {p,dm,writes}=await mount(t,{width:320,height:610});await dm();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  const draft=p.locator("#draft");
+  await draft.fill("Road 26");await choosePhoto(p,true,true);await enlargeComposerText(p,scale,"#send");
+  await draft.focus();await draft.evaluate(el=>el.setSelectionRange(5,7,"backward"));
+  await resizeViewport(p,width,205);await p.clock.runFor(200);
+  const launch="#send .apps-add",remove="#remove-failed";
+  for(const sel of [launch,remove,"#draft","#post"])assert.ok(await touchTarget(p,sel),sel);
+  const r=await p.locator(remove).boundingBox(),tap=()=>p.touchscreen.tap(r.x+r.width/2,r.y+4);
+  await tap();await p.waitForSelector(remove,{state:"hidden"});await p.clock.runFor(145);
+  const field=await draft.boundingBox();
+  assert.ok(dir==="ltr"?field.x>=r.x+r.width:field.x+field.width<=r.x);
+  await tap();await p.clock.runFor(100);
+  for(const sel of [launch+":focus","#draft","#emoji","#post"])assert.ok(await touchTarget(p,sel),sel);
+  // Opening a split pane after removal must leave room to return to the draft.
+  await resizeViewport(p,501,240);await p.clock.runFor(200);
+  for(const sel of [launch+":focus","#draft","#emoji","#post"])assert.ok(await touchTarget(p,sel),sel);
+  await nextAction(p);assert.ok(await touchTarget(p,"#draft:focus"));
+  assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[5,7,"backward"]);
+  await p.keyboard.type("!");assert.equal(await draft.inputValue(),"Road !");
+  assert.deepEqual(writes,[]);
+});
+
 for(const [width,apps,photos=0,corner] of [[320,true],[320,false],[340,true],[320,true,1],[501,true,2,true]])
 test("Attachment keyboard · repeating Remove "+(corner?"in RTL":"after scrolling to it")+" at "+width+" with Apps "+(apps?"on":"off")+(photos?" beside a photo":""),async t=>{
   const {p,dm,writes}=await mount(t,{apps,width:320,height:610});await dm();
@@ -2426,6 +2452,29 @@ function signedPrivateCard(card,history){
       build:{type:"string",title:"Build",enum:["A","B"]}},required:["build"],additionalProperties:false}}]});
   history.at(-1).body="Shared an interactive message.";
 }
+for(const field of [true,false])test("Private response · held Enter cannot submit from "+(field?"a text field":"Send privately"),async t=>{
+  const {p,dm,card,history,requests,writes,state}=await mount(t);signedPrivateCard(card,history);
+  const schema=card.actions[0].inputSchema;
+  // Both forms are valid immediately, including the required string which may be blank.
+  if(field)delete schema.properties.build.enum;
+  else{schema.properties={};schema.required=[];}
+  state.hook=body=>body.action==="respond"?{event:card.event,submitted:true}:undefined;
+  const sent=()=>requests.filter(r=>r.action==="respond");
+  await dm();
+  const row=p.locator('#messages [data-message="39"]');
+  const target=field?row.getByLabel("Build",{exact:true}):button(row,"Send privately");
+  await button(row,"Choose build").focus();await p.keyboard.down("Enter");
+  assert.ok(await target.evaluate(el=>el===document.activeElement));
+  await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  assert.deepEqual(sent(),[]);
+  assert.equal(await target.and(p.locator(":focus")).count(),1);
+  if(field)await p.keyboard.type("Build A");
+  await p.keyboard.press("Enter");
+  await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.deepEqual(sent().map(r=>[r.event,r.stamp,r.button,r.values]),[[39,"signed-private-card","choose",field?{build:"Build A"}:{}]]);
+  assert.deepEqual(writes,[]);
+});
+
 for(const width of [320,1180])test("Agent-authored private DM form uses the ordinary chat response and exact retry at "+width,async t=>{
   const {p,dm,card,history,requests,writes,state}=await mount(t,{width});signedPrivateCard(card,history);
   const delivered=new Map();let lost=true;
@@ -3101,4 +3150,211 @@ test("App permission refusal stays readable through a refresh · "+mode,async t=
   assert.deepEqual(saves.map(b=>b.preference_stamp),["old"]);
   assert.equal(app.enabled,follow);assert.equal(app.subscribed,false);
   assert.deepEqual(writes,[]);assert.ok(!requests.some(b=>["call","share","vote"].includes(b.action)));
+});
+
+for(const [role,width] of [["owner",320],["participant",1180]])
+for(const [field,action,after,result,key="Enter"] of [
+  ["pinned","Pin app","Unpin app","saved"],
+  ["subscribed","Follow updates","Unfollow updates","saved"],
+  ["enabled","Enable app","Enable app","refused"],
+  ["pinned","Pin app","Unpin app","lost reply"],
+  ["subscribed","Follow updates","Unfollow updates","saved","Space"]
+])
+test("One app preference per key press · "+role+" "+action+" "+result+" "+key,async t=>{
+  const {p,app,requests,writes}=await mount(t,{role,width,height:640});
+  const refused=result==="refused",panel=p.locator(".apps-host");
+  app.enabled=!refused;app.preference_stamp="reviewed";
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  if(field==="subscribed")await panel.locator(".ap-settings summary").press("Enter");
+  const first=button(panel,action),next=button(panel,after).and(panel.locator("button:enabled:focus"));
+  const saves=[],held=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    const initial=saves.push(body)===1;
+    if(initial){started.resolve();await held.promise;}
+    if(initial&&refused)return route.fulfill({status:422,json:{error:"Try later."}});
+    app[field]=body[field];
+    if(initial&&result==="lost reply")return route.abort("failed");
+    return route.fulfill({json:{item:app}});
+  });
+  await first.focus();await p.keyboard.down(key);
+  // Space activates on release. Enter can repeat across the save and the
+  // return of focus to the inverse action or to the refused original one.
+  if(key==="Space"){
+    await p.keyboard.down(key);assert.equal(saves.length,0);
+    await p.keyboard.up(key);
+  }
+  await panel.locator('[role="status"]:focus').filter({hasText:/saving/i}).waitFor();
+  await started.promise;
+  if(key==="Enter")await p.keyboard.down(key);
+  assert.equal(saves.length,1);assert.ok(await first.isDisabled());
+  held.resolve();
+  await next.waitFor();
+  if(refused)await panel.getByRole("status").filter({hasText:"Try later."}).waitFor();
+  if(key==="Enter"){await p.keyboard.down(key);await p.keyboard.up(key);}
+  const retained=await next.isVisible();
+  assert.equal(saves.length,1,"Holding the key must not issue a second preference");
+  assert.ok(retained);assert.equal(app[field],!refused);
+  await p.keyboard.press(key);
+  await (refused?button(panel,"Pin app"):first).waitFor();
+  const expected=value=>({action:"preferences",app:app.id,revision:app.revision,preference_stamp:"reviewed",[field]:value});
+  assert.deepEqual(saves,[expected(true),expected(refused)]);assert.equal(app[field],refused);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
+});
+
+for(const [role,width,field,action,inverse] of [
+  ["owner",320,"pinned","Pin app","Unpin app"],
+  ["participant",1180,"subscribed","Follow updates","Unfollow updates"]
+])for(const input of ["Space","mouse"])for(const change of ["unchanged","reversed","returned"])
+test("App preference refresh during press · "+role+" "+input+" "+change,async t=>{
+  const {p,app,channel,state,requests,writes}=await mount(t,{role,width,height:640});
+  const panel=p.locator(".apps-host"),off=button(panel,action),on=button(panel,inverse);
+  app.preference_stamp="reviewed";
+  state.hook=d=>{if(d.action==="preferences"){app[field]=d[field];return {item:app};}};
+  const saves=()=>requests.filter(d=>d.action==="preferences");
+  const save=value=>({action:"preferences",app:app.id,revision:app.revision,preference_stamp:"reviewed",[field]:value});
+  async function refresh(value){
+    const read=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON()?.action==="catalog"&&
+      r.request().postDataJSON().query===app.id);
+    app[field]=value;channel.app_revision++;await p.clock.fastForward(6500);
+    await (await read).finished();await (value?on:off).waitFor();
+  }
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  if(field==="subscribed")await panel.locator(".ap-settings summary").press("Enter");
+  await off.focus();
+  if(input==="mouse"){
+    const box=await off.boundingBox();
+    await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.down();
+  }else await p.keyboard.down("Space");
+  await refresh(change!=="unchanged");
+  // The label can come back without restoring the authority of the old press.
+  if(change==="returned")await refresh(false);
+  assert.deepEqual(saves(),[]);
+  if(input==="mouse")await p.mouse.up();else await p.keyboard.up("Space");
+  if(change==="unchanged")await on.waitFor();
+  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  const expected=change==="unchanged"?[save(true)]:[];
+  assert.deepEqual(saves(),expected,"Only an unchanged action may commit on release");
+  const active=change!=="returned",current=active?on:off;
+  assert.equal(app[field],active);
+  if(input==="mouse")await current.click();else await current.press("Space");
+  await (active?off:on).waitFor();
+  assert.deepEqual(saves(),[...expected,save(!active)]);assert.equal(app[field],!active);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
+});
+
+for(const [role,width] of [["owner",320],["participant",1180]])
+for(const [field,action,after] of [
+  ["enabled","Enable app","Pin app"],
+  ["pinned","Pin app","Unpin app"],
+  ["subscribed","Follow updates","Unfollow updates"]
+])for(const renewed of [false,true])
+test("App grant during Space · "+role+" "+action+(renewed?" · reissued":" · unchanged"),async t=>{
+  const {p,app,channel,state,requests,writes}=await mount(t,{role,width,height:640});
+  const panel=p.locator(".apps-host"),choice=button(panel,action);
+  app.enabled=field!=="enabled";app.preference_stamp="original";
+  state.hook=d=>{if(d.action==="preferences"){app[field]=d[field];return {item:app};}};
+  const saves=()=>requests.filter(d=>d.action==="preferences");
+  const frame=()=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  if(field==="subscribed")await panel.locator(".ap-settings summary").press("Enter");
+  await choice.focus();await p.keyboard.down("Space");
+  const read=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON()?.action==="catalog"&&
+    r.request().postDataJSON().query===app.id);
+  // Reissue exactly the same permissions for the same installation.
+  if(renewed)app.preference_stamp="renewed";
+  channel.app_revision++;await p.clock.fastForward(6500);
+  await (await read).finished();await frame();
+  assert.deepEqual(saves(),[]);
+  await p.keyboard.up("Space");await frame();
+  if(renewed){
+    assert.deepEqual(saves(),[],"The held key belongs to the previous grant");
+    // A fresh press must work without reopening Settings or moving focus.
+    assert.equal(await choice.and(panel.locator("button:focus")).count(),1);
+    await p.keyboard.press("Space");
+  }
+  await button(panel,after).waitFor();
+  assert.deepEqual(saves(),[{action:"preferences",app:app.id,revision:app.revision,
+    preference_stamp:renewed?"renewed":"original",[field]:true}]);
+  assert.equal(app[field],true);assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
+});
+
+for(const [role,width] of [["owner",320],["participant",1180]])for(const renewed of [false,true])
+test("App enable after a dropped reply · held Enter · "+role+(renewed?" · reissued":" · unchanged"),async t=>{
+  const {p,app,requests,writes}=await mount(t,{role,width,height:640});
+  const panel=p.locator(".apps-host"),enable=button(panel,"Enable app");
+  app.enabled=false;app.preference_stamp="original";
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  const saves=[],started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    if(saves.push(body)===1){
+      started.resolve();await release.promise;
+      if(renewed)app.preference_stamp="renewed";
+      return route.abort("failed");
+    }
+    app.enabled=body.enabled;return route.fulfill({json:{item:app}});
+  });
+  await enable.focus();await p.keyboard.down("Enter");await started.promise;
+  const read=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON()?.action==="catalog"&&
+    r.request().postDataJSON().query===app.id);
+  await p.keyboard.down("Enter");release.resolve();await (await read).finished();
+  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  const save=preference_stamp=>({action:"preferences",app:app.id,revision:app.revision,enabled:true,preference_stamp});
+  assert.deepEqual(saves,[save("original")]);assert.equal(app.enabled,false);
+  assert.equal(await enable.and(panel.locator("button:enabled:focus")).count(),1);
+  await p.keyboard.press("Enter");await button(panel,"Pin app").waitFor();
+  assert.deepEqual(saves,[save("original"),save(renewed?"renewed":"original")]);
+  assert.equal(app.enabled,true);assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
+});
+
+for(const [width,height,dir,phase] of [
+  [320,220,"rtl","pending"],[568,180,"ltr","pending"],[320,220,"rtl","lost"],
+  [320,220,"ltr","saved"],[390,640,"ltr","edit"]
+])test("Channel private response · repeat touch at Send · "+phase+" "+width+"×"+height+" "+dir,async t=>{
+  const {p,card,channel,history,state,requests,writes}=await mount(t,{role:"participant",width,height});
+  const row=p.locator('.ph-main .ph-feed [data-message="39"]'),draft=p.locator(".ph-main textarea");
+  await row.locator(".ap-card").waitFor();signedPrivateCard(card,history);
+  card.audience="#Infrastructure • 3 people";channel.app_revision++;await p.clock.fastForward(6100);
+  await row.getByRole("table").waitFor();await draft.fill("Separate chat draft");
+  await p.evaluate(dir=>{
+    document.documentElement.dir=dir;
+    const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/apps.css"));
+    for(const [key,size] of [[".ap-btn",28],[".ap-field",28],["[role=status]",26]])
+      sheet.insertRule(".ap-card "+key+"{font-size:"+size+"px!important}",sheet.cssRules.length);
+  },dir);
+  const send=button(row,"Send privately"),retry=button(row,"Retry same response"),notice=row.locator(".ap-card>[role=status]");
+  const held=Promise.withResolvers(),lost={error:"Synthetic lost reply"},saved={event:card.event,submitted:true};
+  t.after(()=>held.resolve(lost));
+  const attempts=[],started=Promise.withResolvers();
+  state.hook=d=>{if(d.action==="respond"){started.resolve();return attempts.push(d)===1?held.promise:saved;}};
+  await button(row,"Choose build").tap();await row.getByLabel("Build",{exact:true}).selectOption({label:"B"});
+  await send.scrollIntoViewIfNeeded();
+  const box=await send.boundingBox(),tap=()=>p.touchscreen.tap(box.x+box.width/2,box.y+box.height/2);
+  await tap();await started.promise;await notice.getByText("Sending privately…",{exact:true}).waitFor();
+  if(phase==="lost"){held.resolve(lost);await retry.waitFor();}
+  if(phase==="saved"){held.resolve(saved);await notice.getByText("Sent privately.",{exact:true}).waitFor();}
+  const owned=await notice.evaluate(el=>el.contains(document.activeElement));
+  await tap();
+  assert.equal(await p.locator(".apps-host").isVisible(),false);
+  assert.ok(owned);assert.equal(attempts.length,1);
+  if(phase==="saved"){
+    await button(row,"Open").tap();await p.locator(".apps-host").waitFor();
+    await p.keyboard.press("Escape");await p.locator(".apps-host").waitFor({state:"hidden"});
+  }else{
+    if(phase==="edit")await draft.fill("Continuing the draft");
+    held.resolve(lost);await retry.waitFor();
+    if(phase==="edit")assert.ok(await draft.evaluate(el=>el===document.activeElement));
+    await retry.tap();await notice.getByText("Sent privately.",{exact:true}).waitFor();
+    assert.equal(attempts.length,2);assert.deepEqual(attempts[1],attempts[0]);
+  }
+  assert.equal(await draft.inputValue(),phase==="edit"?"Continuing the draft":"Separate chat draft");
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote"].includes(d.action)));
 });

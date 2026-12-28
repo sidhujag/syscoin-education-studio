@@ -1,4 +1,4 @@
-import { preventRepeatedActivation, $, node, text, channelLabel, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, searchResultFocus, setAriaDisabled, recipientLines } from "./ui.js";
+import { $, node, text, channelLabel, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, searchResultFocus, setAriaDisabled, recipientLines } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -98,8 +98,6 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   const display=(names,key)=>memberDisplayName(names?.[key]||name(key)||key);
   const embedded=root.id==="directory-work";
   const scroller=embedded?document.scrollingElement:root;
-  // A held key must not activate a replacement control after a refresh.
-  root.addEventListener("keydown",preventRepeatedActivation);
   const searchBar=node("form","task-search"),taskQuery=node("input");
   taskQuery.type="search";taskQuery.placeholder="Title or ID";taskQuery.ariaLabel="Search tasks by title or ID";
   taskQuery.maxLength=100;taskQuery.autocomplete="off";
@@ -1074,7 +1072,6 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     if(check)action.onmousedown=e=>{if(e.button===0&&document.activeElement===action)e.preventDefault();};
     action.checkpoint=checkpoint;action.revision=revision;action.check=check;
     setAriaDisabled(action,disabled);
-    action.onkeydown=preventRepeatedActivation;
     if(previous&&previous===document.activeElement)focusStatus();
     status.replaceChildren(label,action);
   }
@@ -1695,7 +1692,6 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     if(modal.classList.contains("view-only"))return;
     if(panel===key)closePanel();else setPanel(key);
   };
-  $("profile-work").onkeydown=preventRepeatedActivation;
   $("profile-work").onclick=()=>setPanel("work",assignment?.(person)?.key||"");
   function reset(keepSize=false){
     undock();

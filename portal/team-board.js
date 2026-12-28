@@ -139,6 +139,9 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       const row=reading.rows.find(r=>r.top>=y&&r.bottom<=y+reading.height&&r.top<y+innerHeight)||
         reading.rows.find(r=>r.top<=y&&r.bottom>y);
       if(row?.item.isConnected)align(row.item,row.top-y);
+      // A lane may contain just the focused card. Resize can reset the
+      // document scroll even when there is no other row to align.
+      else if(y!==scrollY)scrollTo({top:y,behavior:"instant"});
     }
     if(vertical!==stacked.matches){vertical=stacked.matches;draw();}
     const current=document.activeElement;

@@ -683,7 +683,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     return read;
   },"strong");
   search.onkeydown=e=>{
-    if(e.isComposing||e.keyCode===229)return;
+    if(e.defaultPrevented||e.isComposing||e.keyCode===229)return;
     if(e.key==="Enter"){e.preventDefault();const b=firstResult();if(b)b.click();else load();}
   };
   more.onclick=()=>load(true);

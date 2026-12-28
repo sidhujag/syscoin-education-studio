@@ -1,4 +1,4 @@
-import { $, text, node, elementPlacement, watchReaderScroll, ownedReader, preventRepeatedActivation } from "./ui.js";
+import { $, text, node, elementPlacement, watchReaderScroll, ownedReader } from "./ui.js";
 import { projectAccounts } from "./public.js";
 
 export function resourcePanel({api,visible,expires,members}){
@@ -30,7 +30,6 @@ export function resourcePanel({api,visible,expires,members}){
     }
     resourceControls();
   }
-  for(const control of [retiredList,removeKey,refresh])control.addEventListener("keydown",preventRepeatedActivation);
   function drawRetired(wait){
     const previous=new Map([...retiredList.children].map(item=>[item.dataset.permission,item]));
     for(const [slot,p] of Object.entries(inventory?.providers||{})){

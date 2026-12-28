@@ -7,7 +7,22 @@ const heldSpace=new WeakSet();
 // changes. A press belongs to the action shown when it began.
 const destinations=new WeakMap();
 export function setButtonDestination(button,key){
-  if(destinations.get(button)?.key===key)return;
+  const previous=destinations.get(button);
+  if(previous?.key===key)return;
+  if(!previous){
+    // A passive refresh can change an action (and even change it back)
+    // between pointerdown and click. A keyboard click has its own press.
+    let pressed;
+    button.addEventListener("pointerdown",e=>{
+      if(e.isPrimary&&e.button===0)pressed=destinations.get(button);
+    });
+    button.addEventListener("click",e=>{
+      if(!e.detail||!pressed)return;
+      const changed=pressed!==destinations.get(button);
+      pressed=null;
+      if(changed){e.preventDefault();e.stopImmediatePropagation();}
+    },true);
+  }
   destinations.set(button,{key});
   heldSpace.delete(button);
 }
@@ -21,9 +36,13 @@ export function setAriaDisabled(button,disabled){
   button.ariaDisabled=String(disabled);
   if(disabled)heldSpace.delete(button);
 }
-export function preventRepeatedActivation(e){
+function preventRepeatedActivation(e){
   const button=e.target;
-  if(button.tagName!=="BUTTON"||e.isComposing||e.keyCode===229)return;
+  if(e.isComposing||e.keyCode===229)return;
+  // A choice can hand focus to a single-line field. A repeat there
+  // must not implicitly submit the form. Leave text editing alone.
+  if(button.tagName==="INPUT"&&e.key==="Enter"&&e.repeat)e.preventDefault();
+  if(button.tagName!=="BUTTON"&&button.tagName!=="SUMMARY")return;
   if(e.key!=="Enter"&&e.key!==" ")return;
   if(e.repeat||button.disabled||button.ariaDisabled==="true")e.preventDefault();
   else if(e.key===" "){
@@ -33,6 +52,10 @@ export function preventRepeatedActivation(e){
     button.addEventListener("keyup",releaseSpace);
   }
 }
+
+// A single key press can move focus between panels, dialogs and forms.
+// Guard the destination even if the first control has already gone.
+globalThis.document?.addEventListener("keydown",preventRepeatedActivation,true);
 
 // Replacing a live status can briefly empty its row. WebKit may clamp
 // the reader to that shorter height before the new text appears.
@@ -696,10 +719,10 @@ function mentionClip(word,alternatives){
 
 // If no short substring identifies a repeated ID, show the same positions
 // for all namesakes. Keep a character only if it separates a remaining tie.
-function mentionID(list,choice){
+function mentionID(list,choice,all=false){
   const name=wordKey(choice.name);
   const ids=Array.from(list.children,row=>mentionRows.get(row))
-    .filter(peer=>wordKey(peer.name)===name).map(peer=>peer.id);
+    .filter(peer=>all||wordKey(peer.name)===name).map(peer=>peer.id);
   if(ids.length<2)return;
   let count=1,part="",keys=ids.map(()=>"");
   for(let i=0;i<choice.id.length;i++){
@@ -750,11 +773,14 @@ function mentionDetail(list,option,prefix){
   const group=others.filter((_,i)=>otherTitles[i]===key);
   let peers=group;
   const unique=peers.length===0;
-  const frequency=new Map();
-  for(const row of [words.map(wordKey),...group])for(const word of new Set(row))
-    frequency.set(word,(frequency.get(word)||0)+1);
+  const keys=words.map(wordKey),common=keys.slice().reverse(),frequency=new Map();
+  for(const row of [keys,...group]){
+    for(const word of new Set(row))frequency.set(word,(frequency.get(word)||0)+1);
+    common.forEach((word,i)=>{if(row.at(-1-i)!==word)common[i]=null;});
+  }
   // A unique word only helps the reader if we actually show it.
-  const distinct=words.findLastIndex((word,i)=>i!==match&&word!=="·"&&frequency.get(wordKey(word))===1);
+  const distinctWord=row=>row.findLastIndex(word=>word!==key&&word!=="·"&&frequency.get(word)===1);
+  const distinct=distinctWord(keys);
   const detail=[];
   if(!unique&&distinct>=0)detail.push(distinct);
   else for(let i=words.length-1;i>=0&&peers.length;i--){
@@ -773,7 +799,24 @@ function mentionDetail(list,option,prefix){
   let length=Math.max(3,prefix.length),short=graphemePrefix(title,length);
   while(short!==title&&otherTitles.some(other=>other!==key&&other.startsWith(wordKey(short))))
     short=graphemePrefix(title,++length);
-  return {words,match,title,short,detail,others,otherTitles,unique};
+  // Check the words a peer can show without fitting every button into
+  // the selected row. Pair the match with a unique word, otherwise
+  // only differing positions. A single letter can include its neighbour.
+  function repeated(text){
+    const letters=s=>s.replace(/[^\p{L}\p{N}]/gu,""),shown=letters(wordKey(text));
+    return others.some((row,i)=>{
+      if(otherTitles[i]===key){
+        const at=distinctWord(row);
+        const parts=row.filter((word,j)=>word===key||(at>=0?j===at:!common[row.length-1-j]));
+        if(parts.length>1&&parts.every(word=>word.length>1))row=parts;
+      }
+      let n=0;
+      const full=letters(row.join(""));
+      for(let j=0;j<full.length&&n<shown.length;j++)if(full[j]===shown[n])n++;
+      return n===shown.length;
+    });
+  }
+  return {words,match,title,short,detail,others,otherTitles,unique,repeated};
 }
 
 // A person may match on a middle name even when they're the only result.
@@ -803,18 +846,32 @@ function revealMention(list,option,query,reading=false){
   // Disable snapping even if a preview won't fit.
   if(getComputedStyle(list).scrollSnapType!=="none")list.style.scrollSnapType="none";
   const prefix=wordKey(query).split(" ")[0];
-  const {words,match,title,short,detail,others,otherTitles,unique}=mentionDetail(list,option,prefix);
-  if(!match&&list.childElementCount===1){prior?.remove();return;}
+  if(list.childElementCount===1&&!mentionParts(option,prefix).match){prior?.remove();return;}
   const preview=prior||node("span","mention-preview");
-  preview.ariaHidden="true";
+  preview.ariaHidden="true";preview.dir="auto";
   if(!prior)option.prepend(preview);
+  if(!fitMention(list,option,prefix,preview,height)){
+    preview.remove();
+    const first=range.getClientRects()[0];
+    if(first&&!reading)list.scrollTop+=Math.floor(first.top-top);
+    return;
+  }
+  preview.style.setProperty("--mention-center",height/2+"px");
+  const rect=preview.getBoundingClientRect();
+  list.scrollTop+=Math.round(rect.top-top+(rect.height-height)/2);
+}
+function fitMention(list,option,prefix,preview,height){
+  const {words,match,title,short,detail,others,otherTitles,unique,repeated}=mentionDetail(list,option,prefix);
   const positions=[...detail,match].sort((a,b)=>a-b);
   function fits(word,parts,compact=false){
-    preview.classList.remove("wrapped");
     const text=positions.map((i,n)=>{
       const gap=n===0?"":positions[n-1]===i-1?" ":compact?"…":" … ";
       return gap+(i===match?word:parts[detail.indexOf(i)]);
     }).join("").replace(/…{2,}/g,"…");
+    return measure(text,compact);
+  }
+  function measure(text,compact=false){
+    preview.classList.remove("wrapped");
     preview.textContent="@"+text;
     if(preview.scrollWidth<=preview.clientWidth)return true;
     // Keep complete words on multiple lines when there is room.
@@ -844,7 +901,44 @@ function revealMention(list,option,query,reading=false){
     }
     return show(low);
   }
+  function reserve(){
+    const choice=mentionRows.get(option),rows=Array.from(list.children,row=>mentionRows.get(row));
+    function show(phrase,before=false){
+      const label=word=>before?phrase+" … "+word:word+" … "+phrase;
+      return measure(label(title))||measure(label(short));
+    }
+    // Prefer the shortest complete phrase with its original separators.
+    const pieces=mentionWords(option),at=pieces.indexOf(title);
+    const peers=rows.filter(peer=>peer!==choice).map(peer=>wordKey(peer.name));
+    if(!choice.marked)for(let n=1;n<pieces.length;n++){
+      for(let i=pieces.length-n;i>=0;i--){
+        if(i<=at&&i+n>at)continue;
+        const phrase=pieces.slice(i,i+n).join(" "),key=wordKey(phrase);
+        if(!peers.some(name=>name.includes(key))&&show(phrase,i<at))return true;
+      }
+    }
+    // Otherwise keep a genuine, unambiguous part of the ID.
+    const id=choice.id;
+    for(let n=3;n<=id.length;n++){
+      const suffix=id.slice(-n);
+      if(rows.some(peer=>peer!==choice&&peer.id.endsWith(suffix)))continue;
+      if(show("ID "+(n<id.length?"…":"")+suffix))return true;
+      break;
+    }
+    const part=mentionID(list,choice,true);
+    if(!part)return false;
+    if(show(part))return true;
+    // Break a long projection only at an actual omission.
+    const text=short+" "+part,mid=Math.ceil(text.length/2);
+    if(text[mid]!=="…"&&text[mid-1]!=="…")return false;
+    preview.classList.add("wrapped");
+    preview.textContent=text.slice(0,mid)+" "+text.slice(mid);
+    return preview.scrollWidth<=preview.clientWidth&&preview.getBoundingClientRect().height+1<=height;
+  }
   function present(){
+    // Show the next word for context when the only difference is one letter.
+    if(names.length===1&&names[0].length===1&&detail[0]+1<words.length&&detail[0]+1!==match&&
+       fits(title,[names[0]+" "+words[detail[0]+1]]))return true;
     if(names.length&&fits(title,names))return true;
     if(!names.length)preview.classList.remove("wrapped");
     if(unique&&others.length){
@@ -869,9 +963,15 @@ function revealMention(list,option,query,reading=false){
     }
     if(!names.length)return false;
     if(fits(title,names,true)||short!==title&&fits(short,names,true))return true;
+    const choice=mentionRows.get(option);
+    // Prefer the distinguishing ID positions over fitting a long
+    // sequence of repeated characters for every ID in the room.
+    if(choice.marked&&names.length===1&&names[0]===choice.id){
+      const id=mentionID(list,choice);
+      if(id&&(fits(title,[id])||fits(short,[id])))return true;
+    }
     // A single distinguishing word can move within a name. Its
     // abbreviation must still distinguish it in the other positions.
-    const choice=mentionRows.get(option);
     const clips=detail.map(i=>mentionClip(words[i],detail.length===1&&!choice.marked?
       others.flat():others.map(row=>row.at(i-words.length))));
     const limit=Math.max(...names.map(name=>name.length));
@@ -881,21 +981,9 @@ function revealMention(list,option,query,reading=false){
         if(!parts.includes(""))return fits(word,parts,true);
       }))return true;
     }
-    if(choice.marked&&names.length===1&&names[0]===choice.id){
-      const id=mentionID(list,choice);
-      if(id&&(fits(title,[id])||fits(short,[id])))return true;
-    }
     return false;
   }
-  if(!present()){
-    preview.remove();
-    const first=range.getClientRects()[0];
-    if(first&&!reading)list.scrollTop+=Math.floor(first.top-top);
-    return;
-  }
-  preview.style.setProperty("--mention-center",height/2+"px");
-  const rect=preview.getBoundingClientRect();
-  list.scrollTop+=Math.round(rect.top-top+(rect.height-height)/2);
+  return present()&&!repeated(preview.textContent)||list.childElementCount>1&&reserve();
 }
 export function matchesMember(p,term){
   if(term.trim()===p.id)return true;
@@ -995,7 +1083,7 @@ export function memberLookup(input,members){
       // without changing the highlighted member or sending the form.
       e.preventDefault();fitPopup();list.scrollIntoView({block:"nearest",inline:"nearest"});
       pageListOption(list,options[index],e.key==="PageDown"?1:-1);
-    }else if(e.key==="Enter"&&!list.hidden&&index>=0){
+    }else if(e.key==="Enter"&&!e.defaultPrevented&&!list.hidden&&index>=0){
       e.preventDefault();options[index].click();revealField();
     }
   });

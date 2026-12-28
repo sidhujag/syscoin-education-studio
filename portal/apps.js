@@ -2967,12 +2967,16 @@ export function createApps(host){
         slot.dataset.appStamp=c.stamp;time.textContent=when(c.updated);
       }
       const job=votes.get(c.event),changed=job&&job.body.stamp!==c.stamp;
+      const disabled=!!job&&(job.pending||!changed);
       for(const [index,b] of options.entries()){
         const selected=c.choice===index;
+        // A press started while saving cannot become a new vote or
+        // withdrawal when the acknowledgement enables this same button.
+        setButtonDestination(b,JSON.stringify([c.stamp,selected,disabled]));
         b.lastChild.textContent=c.counts[index];
         b.ariaPressed=String(selected);
         b.ariaLabel=line(c.choices[index],String(c.counts[index])+" votes",selected?"Withdraw vote":"Vote",source);
-        b.ariaDisabled=String(!!job&&(job.pending||!changed));
+        b.ariaDisabled=String(disabled);
       }
       notice.textContent="";
       if(job?.pending)notice.textContent="Saving vote…";

@@ -1799,6 +1799,56 @@ for(const width of [320,390,880,1320]){
   });
 }
 
+for(const width of [320,1180])for(const index of [0,1])for(const mode of ["pointer","Space"])
+test("Live poll · pending "+mode+" cannot activate choice "+index+" after acknowledgement at "+width,async t=>{
+  const {p,card,state,requests,writes}=await mount(t,{role:"participant",width,height:640});
+  let finish,first=true;
+  state.hook=data=>{
+    if(data.action!=="vote"||!first)return null;
+    first=false;
+    return new Promise(resolve=>finish=()=>{
+      card.choice=data.choice;card.stamp="s2";card.counts=[1,1];card.updated++;
+      resolve({item:structuredClone(card)});
+    });
+  };
+  await p.locator('.ph-main [data-message="39"] .ap-open').click();
+  const reader=p.locator(".apps-host"),options=reader.locator(".ap-choice"),choice=options.nth(index);
+  await options.first().click();await reader.getByText("Saving vote…",{exact:true}).waitFor();
+  assert.equal(await choice.getAttribute("aria-disabled"),"true");
+  await choice.scrollIntoViewIfNeeded();
+  const held=await choice.elementHandle(),r=await choice.boundingBox(),point=[r.x+r.width/2,r.y+r.height/2];
+  const hit=()=>choice.evaluate((el,[x,y])=>el.contains(document.elementFromPoint(x,y)),point);
+  assert.ok(await hit(),"Press begins on the visible pending choice");
+  if(mode==="pointer"){
+    await p.mouse.move(...point);await p.mouse.down();
+  }else{
+    await choice.focus();await p.keyboard.down("Space");
+  }
+  assert.equal(requests.filter(d=>d.action==="vote").length,1);
+  finish();
+  await p.waitForFunction(()=>{const b=document.querySelector(".apps-host .ap-choice");
+    return b.ariaPressed==="true"&&b.ariaDisabled==="false";
+  });
+  assert.ok(await choice.evaluate((el,prior)=>el===prior,held),"Acknowledgement keeps the same button");
+  assert.ok(await hit(),"Release stays on the original choice");
+  if(mode==="pointer")await p.mouse.up();else await p.keyboard.up("Space");
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  const votes=()=>requests.filter(d=>d.action==="vote");
+  assert.equal(votes().length,1,"A pending press cannot authorize another vote");
+  assert.equal(await options.first().getAttribute("aria-pressed"),"true");
+  // A fresh click and a separate Space press still perform their exact actions.
+  await choice.click();
+  await p.waitForFunction(index=>document.querySelectorAll(".apps-host .ap-choice")[index].ariaPressed===String(index===1),index);
+  assert.equal(votes().length,2);assert.equal(votes()[1].choice,index===0?null:1);
+  assert.equal(votes()[1].stamp,"s2");assert.equal(votes()[1].event,39);
+  await choice.press("Space");
+  await p.waitForFunction(index=>document.querySelectorAll(".apps-host .ap-choice")[index].ariaPressed===String(index===0),index);
+  assert.equal(votes().length,3);assert.equal(votes()[2].choice,index===0?0:null);
+  assert.equal(new Set(votes().map(d=>d.request_id)).size,3);
+  assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(d=>["call","share","respond","preferences"].includes(d.action)));
+});
+
 for(const [role,width] of [["participant",320],["participant",390],["viewer",880],["participant",1320]]){
   test("Authorized "+role+" app card, vote, thread and private draft at "+width,async t=>{
     const {p,pick,run,writes,requests}=await mount(t,{role,width});

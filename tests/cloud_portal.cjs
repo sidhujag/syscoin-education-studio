@@ -8936,6 +8936,54 @@ test("Retained provider cleanup remains independently scoped",async t=>{
   assert.ok(await p.isHidden("#retired-mail"));
 });
 
+for(const width of [320,1180])test("Resources · passive Settings refresh keeps the same retired key focus at "+width,async t=>{
+  const {p,inventory,reads,posts}=await resourcesPage(t,{width});
+  inventory.providers.runpod={configured:true,revision:2,retired:true,hint:""};
+  inventory.providers.clore={configured:true,revision:7,retired:true,hint:""};
+  await p.click("#resource-refresh");await p.waitForSelector("#retired-mail");await p.click("#retired-mail summary");
+  await pauseAfterSetup(p);
+  const control=p.locator("#retired-mail-items p").filter({hasText:"clore"}).getByRole("button",{name:"Remove saved key"}),prior=await control.elementHandle();
+  await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const initial=await prior.evaluate(el=>({active:el===document.activeElement,connected:el.isConnected,top:el.getBoundingClientRect().top,y:scrollY}));assert.ok(initial.active&&initial.connected);
+  const count=reads.length,sync=await p.textContent("#sync");
+  await p.clock.fastForward(5200);await p.waitForFunction(s=>document.getElementById("sync").textContent!==s,sync);
+  const after=await prior.evaluate(el=>({active:el===document.activeElement,connected:el.isConnected,top:el.getBoundingClientRect().top,y:scrollY}));
+  console.log("RETIRED_KEY_FOCUS "+JSON.stringify({width,initial,after,reads:reads.slice(count)}));
+  assert.ok(after.active&&after.connected&&!await control.isDisabled(),JSON.stringify({width,initial,after}));
+  assert.ok(Math.abs(after.top-initial.top)<=1,JSON.stringify({initial,after}));
+  assert.ok(reads.slice(count).includes("snapshot"));assert.ok(!reads.slice(count).includes("resources"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["same","revised","removed","failed","moved"])
+test("Resources · retired key focus during passive report "+mode+" at "+width,async t=>{
+  const {p,inventory,reads,posts,handlers}=await resourcesPage(t,{width});
+  inventory.servers.sequencer.configured=true;inventory.providers.runpod={configured:true,revision:2,retired:true,hint:""};
+  inventory.providers.clore={configured:true,revision:7,retired:true,hint:""};
+  await p.click("#resource-refresh");await p.waitForSelector("#retired-mail");await p.click("#retired-mail summary");
+  await pauseAfterSetup(p);
+  const control=p.locator("#retired-mail-items p").filter({hasText:"clore"}).getByRole("button",{name:"Remove saved key"}),prior=await control.elementHandle();
+  await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve({status:503,error:"Fixture closed"}));
+  handlers.resources=()=>{entered.resolve();return release.promise;};
+  const count=reads.filter(x=>x==="resources").length;await p.clock.fastForward(31000);await entered.promise;
+  await p.waitForSelector("#resources > summary:focus");
+  assert.ok(await prior.evaluate(el=>el.disabled));
+  if(mode==="revised")inventory.providers.clore.revision++;
+  if(mode==="removed")delete inventory.providers.clore;
+  if(mode==="moved")await p.focus("#prefs");
+  release.resolve(mode==="failed"?{status:503,error:"Unavailable"}:inventory);
+  await p.waitForSelector("#resource-refresh:enabled");
+  assert.ok(await p.isVisible(mode==="moved"?"#prefs:focus":"#resources > summary:focus"));
+  if(mode==="same"||mode==="moved")assert.ok(await prior.evaluate(el=>el.isConnected&&!el.disabled));
+  if(mode==="removed"||mode==="revised"){
+    assert.ok(await prior.evaluate(el=>!el.isConnected));
+    let dialogs=0;p.on("dialog",d=>{dialogs++;return d.dismiss();});
+    await prior.evaluate(el=>el.click());
+    assert.equal(dialogs,0);
+  }
+  assert.equal(reads.filter(x=>x==="resources").length,count+1);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Retired hosted browser requests remain inert on historical tasks at "+width,async t=>{
   const {p,user,handlers,open,posts}=await portal(t,{width});
   user.briefing=true;
@@ -15784,10 +15832,11 @@ test("Member retirement · manager reports and coordinator never enable a roster
   assert.ok(await p.isHidden("#member-retire"));assert.deepEqual(posts,[]);
 });
 
-async function retirementDesk(t,width){
-  const f=await chatDesk(t,width),{p,user,handlers,config}=f;
+async function retirementDesk(t,width,team=false){
+  const f=await (team?boardDesk(t,width):chatDesk(t,width)),{p,user,handlers,config}=f;
   user.standing=true;
-  const member=handlers.snapshot().members.find(m=>m.id==="eng");member.independent=true;
+  const members=handlers.snapshot().members,member=members.find(m=>m.id==="eng");member.independent=true;
+  if(team)for(const child of members)if(child.manager_id==="eng")child.manager_id="coordinator";
   const offer={member_id:"eng",batch:"batch",version:config.version,reports:0,placement:"c".repeat(64)};
   handlers["member-standing"]=id=>({member:id,as_of:now,...(id==="eng"?{retirement:offer}:{})});
   const open=async()=>{
@@ -15798,6 +15847,27 @@ async function retirementDesk(t,width){
   };
   return {...f,offer,open,retire:p.locator("#member-retire")};
 }
+for(const width of [320,1180])test("Member retirement · Dismiss retains a visible local Team focus at "+width,async t=>{
+  const {p,handlers,config,open,retire,posts}=await retirementDesk(t,width,true);
+  await p.setViewportSize({width,height:340});
+  const members=handlers.snapshot().members,member=members.find(m=>m.id==="eng");
+  let saved,commits=0;
+  handlers.assembly=body=>{assert.equal(body.action,"member_retire");if(saved){assert.deepEqual(body,saved);return {state:"retired",member:"eng",version:config.version};}saved=body;commits++;config.version++;members.splice(members.indexOf(member),1);return "drop";};
+  await open();p.once("dialog",d=>d.accept());await retire.press("Enter");await p.waitForSelector("#member-retirement-note:has-text('unconfirmed')");
+  await p.click("#close");await p.waitForSelector("#detail",{state:"hidden"});
+  const check=p.locator("#retirement-recovery-check");await check.press("Enter");
+  await p.waitForSelector("#retirement-recovery-note:has-text('Retired from workspace')");await p.waitForSelector("#team-board .team-card");
+  assert.ok(await p.locator("#team-board .team-card").count()>=5);
+  const dismiss=p.locator("#retirement-recovery-dismiss");
+  await dismiss.evaluate(el=>{el.scrollIntoView({block:"nearest",behavior:"instant"});el.focus({preventScroll:true});});
+  const before=await p.evaluate(async()=>{const {elementPlacement}=await import("/ui.js");return {y:scrollY,dismiss:elementPlacement(document.activeElement)?.full,launcher:elementPlacement(document.getElementById("workspace-work"))?.visible};});
+  assert.ok(before.dismiss&&!before.launcher,JSON.stringify(before));
+  await p.keyboard.press("Enter");assert.ok(await p.isHidden("#retirement-recovery"));
+  const after=await p.evaluate(async()=>{const el=document.activeElement,{elementPlacement}=await import("/ui.js"),place=elementPlacement(el),r=el.getBoundingClientRect();return {id:el.id,y:scrollY,full:place?.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  console.log("RETIRE_TEAM_FOCUS "+JSON.stringify({width,before,after}));
+  assert.ok(after.full&&after.hit&&after.id==="team-work"&&after.y<=before.y+1,JSON.stringify({before,after}));
+  assert.equal(commits,1);assert.deepEqual(posts.map(row=>[row.op,row.body]),[["apps",{action:"catalog"}],["assembly",saved],["assembly",saved]]);
+});
 test("Member retirement · stale placement requires a new explicit review",async t=>{
   const {p,handlers,config,offer,open,retire,posts}=await retirementDesk(t,320);
   let refused;

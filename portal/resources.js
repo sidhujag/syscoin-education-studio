@@ -12,8 +12,12 @@ export function resourcePanel({api,visible,expires,members}){
     projects.update(inventory?.public);
     resourceControls();
   }
+  const retiredStates=new WeakMap();
   function drawRetired(wait){
-    const box=$("retired-mail"), rows=[];
+    const box=$("retired-mail"),list=$("retired-mail-items"),rows=[];
+    const previous=new Map([...list.children].map(row=>[row.dataset.slot,row]));
+    const active=document.activeElement,focused=active?.closest("#retired-mail-items > p");
+    const reveal=focused&&elementPlacement(active)?.full;
     async function cleanup(payload, question){
       if(wait||requesting||!fresh()||!resourceVisible()||!confirm(question))return;
       const epoch=++resourceEpoch;
@@ -33,14 +37,34 @@ export function resourcePanel({api,visible,expires,members}){
     }
     for(const [slot,p] of Object.entries(inventory?.providers||{})){
       if(!p.retired||!p.configured)continue;
-      const item=node("p",null,slot+" · Retired connection ");
-      const button=node("button",null,"Remove saved key");
+      let item=previous.get(slot);
+      if(!item||retiredStates.get(item)?.revision!==p.revision){
+        item=node("p",null,slot+" · Retired connection ");item.dataset.slot=slot;
+        item.append(node("button",null,"Remove saved key"));
+        retiredStates.set(item,{revision:p.revision});
+      }
+      const button=item.querySelector("button");
       button.disabled=wait;
-      button.onclick=()=>cleanup({action:"remove",slot,revision:p.revision},"Remove the retired saved key for "+slot+"?");
-      item.append(button);rows.push(item);
+      button.onclick=()=>{
+        const current=inventory?.providers?.[slot];
+        if(!button.isConnected||button.disabled||!current?.retired||!current.configured||current.revision!==p.revision)return;
+        cleanup({action:"remove",slot,revision:p.revision},"Remove the retired saved key for "+slot+"?");
+      };
+      rows.push(item);
     }
+    const keep=new Set(rows);
+    for(const child of [...list.children])if(!keep.has(child))child.remove();
+    rows.forEach((row,i)=>{if(list.children[i]!==row)list.insertBefore(row,list.children[i]||null);});
+    const hidingSummary=active===box.querySelector(":scope > summary")&&!rows.length;
     box.hidden=!rows.length;
-    $("retired-mail-items").replaceChildren(...rows);
+    if((focused||hidingSummary)&&resourceVisible()&&[active,document.body].includes(document.activeElement)){
+      const same=keep.has(focused)&&active.isConnected&&!active.disabled&&active.getClientRects().length;
+      if(!same||document.activeElement!==active){
+        const target=same?active:!refresh.disabled&&refresh.getClientRects().length?refresh:$("resources").querySelector("summary");
+        target.focus({preventScroll:true});
+        if((reveal||hidingSummary)&&document.activeElement===target)revealResourceControl(target);
+      }
+    }
   }
   function closeLogin(){
     $("ssh").reset();

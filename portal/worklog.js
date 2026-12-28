@@ -1596,8 +1596,15 @@ export function memberRetirement({api,session,actor,name,ready,change,reauth}){
     const focus=document.activeElement===dismiss;
     result="";paint();
     if(focus){
-      const launcher=$("workspace-work");
-      ($("detail").open?$("profile-toggle"):launcher.hidden?$("work-back"):launcher).focus({preventScroll:true});
+      const available=el=>el&&!el.disabled&&el.getClientRects().length;
+      const launcher=$("workspace-work"),back=$("work-back"),tab=$("team-work");
+      const team=document.body.classList.contains("team-overview");
+      const local=team&&available(tab)&&elementPlacement(tab)?.visible?tab:null;
+      const nav=document.querySelector("#nav [aria-current=page]");
+      const preferred=$("detail").open?[$("profile-toggle"),$("close")]:
+        available(back)?[back,nav,launcher]:team?[local,nav,launcher]:[launcher,nav];
+      const target=preferred.find(available);
+      if(target){target.focus({preventScroll:true});if(!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});}
     }
   };
   // The temporary recovery belongs to the workspace, not behind an open dialog.

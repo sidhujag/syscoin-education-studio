@@ -197,7 +197,9 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-box{
   display:flex;align-items:end;padding:7px;gap:6px;border:1px solid #374942;border-radius:17px;background:#1b2723;
 }
-#participant-home .ph-box:focus-within{border-color:#6cc6a3}
+@media not (forced-colors:active){
+  #participant-home .ph-box:focus-within{border-color:#6cc6a3}
+}
 #participant-home .ph-box textarea{
   --field-height:40px;
   flex:1;resize:none;line-height:max(22px,1.2em);min-height:max(var(--field-height),1lh);max-height:124px;align-self:center;
@@ -232,9 +234,9 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   display:flex;flex-direction:column;max-height:none;
 }
 #participant-home .ph-prompt{
-  min-height:1.75em;margin:2px 0;padding-inline:2px;overflow:auto;line-height:1.75;scrollbar-width:thin;
+  min-height:2em;margin:2px 0;padding-inline:2px;overflow:auto;line-height:2;scrollbar-width:thin;
   /* Leave room for the decision and show whole lines above it. */
-  max-height:max(56px,26dvh - 56px);
+  max-height:max(56px,30dvh - 56px);
 }
 /* Keep the focus stroke clear of accents at either edge of the reader. */
 #participant-home .ph-prompt:focus-visible{outline-offset:0;scroll-margin-block:2px}
@@ -242,7 +244,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 @supports (height:round(nearest,1px,1lh)){
   /* Leave room for tall fallback fonts and align text to whole scroll offsets. */
   #participant-home .ph-prompt{
-    line-height:round(up,1.75em,1px);min-height:1lh;max-height:round(nearest,max(56px,26dvh - 56px),1lh);
+    line-height:round(up,2em,1px);min-height:1lh;max-height:round(nearest,max(56px,30dvh - 56px),1lh);
   }
 }
 #participant-home .ph-options{display:flex;flex:none;gap:4px;align-items:center}
@@ -300,7 +302,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
      recipient list scrollable in whole lines on a short screen. */
   #participant-home .ph-prompt{max-height:round(nearest,25dvh,1lh)}
   #participant-home .ph-compose .ph-notice:has(.ph-prompt){padding-block:0;margin-bottom:0}
-  #participant-home .ph-compose:has(.ph-options){padding-block:0 max(4px,env(safe-area-inset-bottom))}
-  #participant-home .ph-notice:has(.ph-options)~.ph-box{padding-block:2px}
+  #participant-home .ph-compose:has(.ph-options){padding-block:0 env(safe-area-inset-bottom)}
+  #participant-home .ph-notice:has(.ph-options)~.ph-box{padding-block:0}
   #participant-home .ph-notice:has(.ph-options)~.ph-box textarea{max-height:44px;padding-block:0}
 }

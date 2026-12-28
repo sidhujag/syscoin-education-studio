@@ -92,8 +92,9 @@ class Retirement(TestCase):
         public_key=agent_arrival.public_key(person)
         with self.db() as db:
             version=org_store.settings(db)["version"]
+        ordinary_request=uuid4().hex
         owner_event=organization.act(self.service.swarm,dict(action="message",member_id=member,
-            body="A private owner question.",version=version,request_id=uuid4().hex),now=self.now)["event_id"]
+            body="A private owner question.",version=version,request_id=ordinary_request),now=self.now)["event_id"]
 
         offer=self.offer(member)
         self.assertEqual(offer["reports"],0)
@@ -101,7 +102,8 @@ class Retirement(TestCase):
         request=self.request(offer)
         original=self.snapshot()
         for invalid in (dict(request,member_id=other_member),dict(request,placement="0"*64),
-                        dict(request,version=request["version"]-1),dict(request,batch="wrong")):
+                        dict(request,version=request["version"]-1),dict(request,batch="wrong"),
+                        dict(request,request_id=ordinary_request)):
             self.api(invalid,expected=409)
             self.assertEqual(self.snapshot(),original)
         self.service.identity.validate.return_value=SimpleNamespace(role="viewer",email="viewer@example.invalid",
@@ -127,6 +129,11 @@ class Retirement(TestCase):
         self.assertEqual(self.api(request),result)
         self.assertEqual(self.snapshot(),current_state)
         self.api(dict(request,reason="A different request."),expected=409)
+        with self.db() as db:
+            version=org_store.settings(db)["version"]
+        with self.assertRaises(org_store.Conflict):
+            organization.act(self.service.swarm,dict(action="message",member_id=other_member,
+                body="Do not duplicate a retirement receipt.",version=version,request_id=request["request_id"]),now=self.now)
         self.assertEqual(self.snapshot(),current_state)
         self.offer(member,expected=409)
         # The original committed operation is still a historical receipt.

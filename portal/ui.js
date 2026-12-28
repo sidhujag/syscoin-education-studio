@@ -8,6 +8,30 @@ export function statusText(el,value){
   if(value&&label instanceof Text&&!label.nextSibling)label.data=value;
   else el.textContent=value;
 }
+// Down can arrive during the search delay. Follow only that read and only
+// while the reader stays in the field without starting another interaction.
+export function searchResultFocus(field,firstResult,pendingRead){
+  let wanted;
+  const cancel=()=>{wanted=null;};
+  for(const type of ["blur","input","pointerdown","compositionstart"])field.addEventListener(type,cancel);
+  field.addEventListener("keydown",e=>{
+    cancel();
+    if(e.key!=="ArrowDown"||e.defaultPrevented||e.isComposing||e.keyCode===229||
+       e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+    const first=firstResult();
+    if(first){e.preventDefault();first.focus();}
+    else{
+      wanted=pendingRead();
+      if(wanted)e.preventDefault();
+    }
+  });
+  return {cancel,loaded(request){
+    if(wanted!==request)return;
+    cancel();
+    if(document.activeElement===field)firstResult()?.focus();
+  }};
+}
+
 // When a chat control disappears, an open thread may have replaced the
 // channel. Reach its recovery action or reader without entering another draft.
 export function focusChatReader(){

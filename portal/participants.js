@@ -177,18 +177,20 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(!composer.contains(e.relatedTarget))checkJump(composer);
     },options);
     composer.addEventListener("keydown",e=>{
+      // Let the reader handle its own keys before checking for a page scroll.
+      if(e.defaultPrevented)return;
       const target=e.target;
       // Native reading keys can scroll the page at either end of a list.
       const space=e.key===" "&&target.tagName!=="BUTTON";
       const down=["End","PageDown","ArrowDown"].includes(e.key)||space&&!e.shiftKey;
       const up=["Home","PageUp","ArrowUp"].includes(e.key)||space&&e.shiftKey;
       if(target.tagName!=="TEXTAREA"&&(up&&target.scrollTop<=0||down&&target.scrollTop+target.clientHeight>=target.scrollHeight))releaseJump();
-    },options);
+    },{signal:options.signal});
     gesture.addEventListener("abort",releaseJump,options);
-    document.addEventListener("scrollend",()=>{
+    document.addEventListener("scroll",()=>{
       const active=document.activeElement;
       if(!composer.contains(active)||elementPlacement(active)?.full)return;
-      // An instant focus scroll can finish before the wheel itself.
+      // Keep the current target visible while the original wheel is still coasting.
       active.scrollIntoView({block:"nearest",behavior:"instant"});
     },{signal:options.signal});
   }
@@ -1129,6 +1131,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const agents=()=>panel.room.members.map(member).filter(Boolean);
     const mentions=mentionDraft(draft,()=>agents().map(a=>a.id),id=>member(id)?.name||"");
     const message=node("span","ph-prompt");
+    // Keep both ends of a long recipient list in view. At its boundary a
+    // native Home or End can scroll the page away from the focused reader.
+    message.onkeydown=e=>{
+      if(e.defaultPrevented||e.isComposing||e.keyCode===229||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||
+         (e.key!=="Home"&&e.key!=="End")||message.scrollHeight<=message.clientHeight)return;
+      e.preventDefault();
+      message.scrollTop=e.key==="Home"?0:message.scrollHeight;
+      if(!fullyVisible(message))message.scrollIntoView({block:"nearest",behavior:"instant"});
+    };
     // Skip the message actions, never a pending decision. Resolve the
     // current destination in this pane when the shortcut is activated.
     const skipTarget=()=>note.contains(message)?message:draft.disabled?note:draft;

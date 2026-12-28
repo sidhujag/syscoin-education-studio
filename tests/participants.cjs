@@ -678,7 +678,8 @@ test("Participant composer · skip the feed to the live recipients or draft at "
   assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),0);
 });
 
-test("Participant composer · a quick jump from the header keeps the last recipient visible",async t=>{
+for(const homeFirst of [false,true])
+test("Participant composer · a quick jump from the header keeps the last recipient visible"+(homeFirst?" after Home":""),async t=>{
   const p=await mount(t,568,"UTC",{height:180}),main=p.locator(".ph-main");
   const feed=main.locator(".ph-feed"),draft=main.locator("textarea"),list=main.locator(".ph-prompt");
   await draft.fill("Check the support schedule.");
@@ -691,7 +692,9 @@ test("Participant composer · a quick jump from the header keeps the last recipi
   // Reach the top with a wheel, then use the keyboard before any bounce settles.
   await p.mouse.move(100,20);await p.mouse.wheel(0,-640);
   await p.waitForFunction(()=>scrollY===0);
-  await nextAction(p);await p.keyboard.press("Enter");await p.keyboard.press("End");
+  await nextAction(p);await p.keyboard.press("Enter");
+  if(homeFirst)await p.keyboard.press("Home");
+  await p.keyboard.press("End");
   await p.evaluate(async()=>{fixture.add(1,102,"kai","Arrival during the jump");await home.refresh("chat");});
   await p.waitForFunction(()=>{
     const el=document.querySelector(".ph-prompt");
@@ -944,10 +947,12 @@ test("Participant composer · prompt actions leave a full enlarged line in the "
   assert.ok(await draft.evaluate(el=>document.activeElement===el));await noParticipantWrites(p);
 });
 
-for(const [thread,height,size,name,font] of [
+for(const [thread,height,size,name,font,label=""] of [
   [false,280,28,"Ágj ปู่ญ",'"Noto Sans Thai",sans-serif'],
-  [true,180,42,"مُتَأَلِّقٌ",'"Noto Sans","Noto Sans Arabic",sans-serif']
-])test("Participant composer · last name keeps its accents in the "+(thread?"thread":"channel"),async t=>{
+  [true,180,42,"مُتَأَلِّقٌ",'"Noto Sans","Noto Sans Arabic",sans-serif'],
+  [true,180,42,"مُتَأَلِّقٌ",'Arial,"Noto Sans Arabic",sans-serif'," with mixed fonts"],
+  [true,180,42,"مُتَأَلِّقٌ",'"Noto Sans Arabic",sans-serif'," with tall fonts"]
+])test("Participant composer · last name keeps its accents in the "+(thread?"thread":"channel")+label,async t=>{
   const p=await mount(t,320,"UTC",{height});
   if(thread)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
   const pane=p.locator(thread?".ph-side":".ph-main"),list=pane.locator(".ph-prompt"),draft=pane.locator("textarea");
@@ -979,6 +984,38 @@ for(const [thread,height,size,name,font] of [
   await nextAction(p);assert.ok(await approve.evaluate(el=>el===document.activeElement));
   await p.keyboard.press("Enter");assert.equal(await draft.inputValue(),"Check the names.");
   await noParticipantWrites(p);
+});
+
+test("Participant composer · Home and End keep the focused recipient list in view",async t=>{
+  const p=await mount(t,320,"UTC",{height:180}),text="Review the plan.";
+  await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const pane=p.locator(".ph-side"),draft=pane.locator("textarea"),list=pane.locator(".ph-prompt");
+  await draft.click();await p.keyboard.type(text);
+  await p.evaluate(async()=>{
+    fixture.people.push(...Array.from({length:22},(_,i)=>({id:"reader"+i,name:"Reviewer "+(i+1)})));
+    fixture.info.channels[0].revision++;await home.refresh("chat");
+  });
+  const approve=button(pane,"Use current audience");await approve.waitFor();
+  for(let i=0;i<4&&!await list.evaluate(el=>el===document.activeElement);i++)await nextAction(p,true);
+  assert.ok(await list.evaluate(el=>el===document.activeElement&&el.scrollHeight>el.clientHeight));
+  // Home at the top can move the entire page, hiding the names that End reaches.
+  for(const key of ["Home","End","End","Home"]){
+    await p.keyboard.press(key);
+    await p.waitForFunction(key=>{
+      const el=document.querySelector(".ph-side .ph-prompt"),r=el.getBoundingClientRect();
+      const reached=key==="Home"?el.scrollTop===0:el.scrollTop+el.clientHeight>=el.scrollHeight;
+      return reached&&el===document.activeElement&&r.top>=0&&r.bottom<=innerHeight;
+    },key);
+  }
+  await nextAction(p);assert.ok(await approve.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");
+  // In a macOS text field Command+Left/Right moves to the line boundaries.
+  const mac=process.platform==="darwin";
+  await p.keyboard.press(mac?"Meta+ArrowLeft":"Home");
+  assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.selectionStart===0));
+  await p.keyboard.press(mac?"Meta+ArrowRight":"End");
+  assert.equal(await draft.evaluate(el=>el.selectionStart),text.length);
+  assert.equal(await draft.inputValue(),text);await noParticipantWrites(p);
 });
 
 test("Participant composer · a newly clipped audience stays accessible before approval",async t=>{

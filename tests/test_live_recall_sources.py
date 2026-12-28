@@ -34,9 +34,14 @@ def recall_stream(test, grant, args):
         test.assertEqual(packet,dict(type="session.usage.updated",usage=dict(seconds=1)))
         processed.set()
     async def run():
-        relay=agent_live_sdk._Relay(grant,Socket(),notice,{"local_recall"},"fixture",worker=object())
+        stopped=asyncio.Event()
+        worker=SimpleNamespace(stop_output=stopped.set)
+        relay=agent_live_sdk._Relay(grant,Socket(),notice,{"local_recall"},"fixture",worker=worker)
         with test.assertRaisesRegex(RuntimeError,"Missing Live receipt"):
             await relay.outgoing()
+        # EOF stops local output without a close write or final receipt.
+        test.assertTrue(stopped.is_set())
+        test.assertFalse(relay.closed)
     asyncio.run(run())
     test.assertTrue(processed.is_set())
     return captured
@@ -67,13 +72,10 @@ class RecallSources(TestCase):
             return result
         with patch.object(self.grant,"live_tool",side_effect=tool):
             captured=recall_stream(self,self.grant,args)
-        # This iterator ends without a receipt. The relay attempts one close
-        # even if it had to withhold the entire recall and its continuation.
         if expect_none:
-            self.assertEqual(captured,[{"type":"session.close"}])
+            self.assertEqual(captured,[])
             return
-        item,continuation,close=captured
-        self.assertEqual(close,{"type":"session.close"})
+        item,continuation=captured
         self.assertEqual(continuation,{"type":"response.create"})
         self.assertEqual(item["type"],"response.item.create")
         self.assertEqual(set(item["item"]),{"type","call_id","output"})
@@ -249,7 +251,7 @@ class RemoteConsent(TestCase):
                 output=recall_stream(self,grant,args)
             plan.assert_called_once()
             self.assertFalse(grant.observer_current())
-        self.assertEqual(output,[{"type":"session.close"}])
+        self.assertEqual(output,[])
         self.assertEqual(sum(p["data"].get("enabled") is False for p in self.requests),1)
         self.assertEqual(sum("sources" in p["data"] for p in self.requests),1)
 
@@ -257,10 +259,10 @@ class RemoteConsent(TestCase):
         grant,send,_=self.fixture()
         args=json.dumps(dict(query="Group source",cursor="",open=[]))
         with patch.object(agent_arrival,"https",return_value=send):
-            item,continuation,close=recall_stream(self,grant,args)
+            item,continuation=recall_stream(self,grant,args)
         self.assertEqual((item["type"],item["item"]["call_id"]),("response.item.create","ask"))
         self.assertIn("Group source with remote voice authority.",item["item"]["output"])
-        self.assertEqual((continuation,close),({"type":"response.create"},{"type":"session.close"}))
+        self.assertEqual(continuation,{"type":"response.create"})
         self.assertEqual([set(p["data"]) for p in self.requests],
                          [{"ticket","observer"},{"ticket","observer","sources"}])
         for packet in self.requests:
@@ -277,33 +279,33 @@ class RemoteConsent(TestCase):
             reply=send(packet)
             if "sources" in packet["data"]:
                 entered.set()
-                self.assertTrue(release.wait(5), "Socket did not close during source read")
-                self.assertEqual(output,[{"type":"session.close"}])
+                self.assertTrue(release.wait(5), "Output did not stop during source read")
+                self.assertEqual(output,[])
                 returned.set()
             return reply
         hold.studio_origin=send.studio_origin
         class Socket:
             async def send(self,packet):
                 output.append(packet)
-                if packet["type"]=="session.close":
-                    release.set()
             async def __aiter__(self):
                 yield request(json.dumps(dict(query="Group source",cursor="",open=[])))
                 if not await asyncio.to_thread(entered.wait,3):
                     raise TimeoutError("No signed source read")
                 # Disconnect without a terminal while the authorized read is blocked.
         async def run():
-            relay=agent_live_sdk._Relay(grant,Socket(),None,{"local_recall"},"fixture",worker=object())
+            # Release the worker on local shutdown, even when the socket is gone.
+            worker=SimpleNamespace(stop_output=release.set)
+            relay=agent_live_sdk._Relay(grant,Socket(),None,{"local_recall"},"fixture",worker=worker)
             try:
                 with self.assertRaisesRegex(RuntimeError,"Missing Live receipt"):
                     await relay.outgoing()
+                self.assertTrue(returned.is_set(), "Reader left the source check running")
                 self.assertFalse(relay.closed)
             finally:
                 release.set()
         with patch.object(agent_arrival,"https",return_value=hold):
             asyncio.run(run())
-        self.assertTrue(returned.is_set())
-        self.assertEqual(output,[{"type":"session.close"}])
+        self.assertEqual(output,[])
         self.assertEqual([set(p["data"]) for p in self.requests],
                          [{"ticket","observer"},{"ticket","observer","sources"}])
 

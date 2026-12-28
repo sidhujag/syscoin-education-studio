@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, channelLabel, showProgress, memberRole, memberDisambiguators, channelDisambiguators, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement } from "./ui.js";
+import { $, node, text, channelLabel, showProgress, memberRole, memberDisambiguators, channelDisambiguators, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -368,7 +368,11 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   function firstResult(){
     return rail.querySelector("#rail-room-list:not([hidden]) [data-thread],#rail-person-list:not([hidden]) [data-thread]");
   }
-  let focusRequest;
+  const resultFocus=searchResultFocus(query,firstResult,()=>{
+    if(page||failed)return;
+    if(!request)load();
+    return request;
+  });
   async function load(next=stack){
     if(!visible())return;
     clearTimeout(timer);
@@ -388,14 +392,14 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       if(moving){scroller.scrollTop=0;expanded=true;}
       if(moving||failed===next)failed=null;
       stack=next;page=result;loaded=Date.now();draw();
-      if(focusRequest===op&&document.activeElement===query&&visible())firstResult()?.focus();
+      if(visible())resultFocus.loaded(op);
     }catch(e){
       if(op!==request||!current())return;
       if(moving||!failed)failed=next;
       draw();
     }finally{
       if(request===op){
-        request=focusRequest=null;
+        request=null;resultFocus.cancel();
         $("rail-channels").removeAttribute("aria-busy");
         retry.removeAttribute("aria-disabled");
       }
@@ -403,7 +407,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   }
   function cancelRead(){
     clearTimeout(timer);
-    request?.abort();request=focusRequest=null;
+    request?.abort();request=null;resultFocus.cancel();
     $("rail-channels").removeAttribute("aria-busy");retry.removeAttribute("aria-disabled");
   }
   function resetSearch(){
@@ -419,20 +423,6 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   query.oninput=()=>{
     resetSearch();draw();
     timer=setTimeout(()=>load(),150);
-  };
-  query.onblur=query.onpointerdown=query.oncompositionstart=()=>{focusRequest=null;};
-  query.onkeydown=e=>{
-    focusRequest=null;
-    if(e.key!=="ArrowDown"||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
-    const first=firstResult();
-    if(first){e.preventDefault();first.focus();}
-    else if(!page&&!failed){
-      // Down can arrive before the search delay expires. Honor it once
-      // for this read, only while the reader stays in the search field.
-      e.preventDefault();
-      if(!request)load();
-      focusRequest=request;
-    }
   };
   $("rail-more").onclick=()=>{if(page?.before)load([...stack,page.before]);};
   $("rail-newer").onclick=()=>load(stack.slice(0,-1));

@@ -13,7 +13,8 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
   }
   const motion=watchReaderScroll({events:box,focused:focusedControl,
     position:()=>box.scrollTop,limit:()=>Math.max(0,box.scrollHeight-box.clientHeight)});
-  const changed=()=>width!==box.clientWidth||height!==box.clientHeight||articleHeight!==article?.offsetHeight;
+  const paneResized=()=>width!==box.clientWidth||height!==box.clientHeight;
+  const changed=()=>paneResized()||articleHeight!==article?.offsetHeight;
   // Follow the bottom controls on tall recordings. When only one row
   // fits, keep the adjacent Remove target and playback row together.
   function controlOffset(target,{rect,clip}){
@@ -129,10 +130,11 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     // even if its scroll event hasn't arrived yet.
     const moved=box.scrollTop!==top&&top<=box.scrollHeight-box.clientHeight&&
       (motion.snapshot()||!rect||rect.bottom<=edge||rect.top>=edge+box.clientHeight);
-    // Keep visible actions in view on zoom, even when all messages fit
-    // before. Returning from a popover leaves the existing reading
-    // position alone until the user tabs to its trigger again.
-    const action=active&&(active===tabbed||active.matches("button,a[href]")&&!active.popoverTargetElement);
+    // A refresh can close a menu and then grow its message. Keep the
+    // returned trigger in view through that reflow. On an actual pane
+    // resize, a reader following the tail still follows it after Escape.
+    const action=active&&(active===tabbed||active.matches("button,a[href]")&&
+      (!active.popoverTargetElement||!paneResized()));
     if((file||action)&&keepFocus&&!motion.snapshot()){
       // Reveal only in this pane, leaving outer panels alone.
       const placement=elementPlacement(active);

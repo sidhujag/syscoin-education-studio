@@ -26,6 +26,11 @@
 </div></div></header>
 <main class="shell">
 <div id="alert" role="status"><div id="workspace-notice">Checking your workspace…</div></div>
+<section id="retirement-recovery" class="row alert" aria-label="Member retirement" hidden>
+<small id="retirement-recovery-note" role="status"></small>
+<button id="retirement-recovery-check" type="button" hidden>Check retirement</button>
+<button id="retirement-recovery-dismiss" type="button" class="quiet" hidden>Dismiss</button>
+</section>
 <section id="participant-home" hidden></section>
 <div id="workspace" hidden>
 <div class="intro">
@@ -554,6 +559,14 @@
 </div>
 <div id="inspection-report"></div>
 </details>
+<section id="member-retirement" aria-label="Workspace membership" hidden>
+<small id="member-retirement-note" role="status"></small>
+<div class="buttons">
+<button id="member-retire" type="button" class="danger" hidden>Retire from workspace</button>
+<button id="member-retirement-check" type="button" hidden>Check retirement</button>
+<button id="member-retirement-dismiss" type="button" class="quiet" hidden>Dismiss</button>
+</div>
+</section>
 <div id="group-status" hidden></div>
 <div id="reports"></div>
 <div id="recent"></div>
@@ -603,8 +616,10 @@
 <form id="send">
 <div id="quote" class="quote" hidden></div>
 <div id="attachments" hidden>
+<div id="file-previews"></div>
 <small id="preview-scope"></small>
 <button id="preview-access" type="button" aria-haspopup="dialog" aria-controls="preview-details" aria-label="Previews only · Preview access" aria-describedby="preview-scope" title="Preview access">
+<b id="file-count" aria-hidden="true"></b>
 <svg width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg>
 <span>Previews only</span></button>
 </div>
@@ -612,7 +627,7 @@
 <button type="button" id="follow-up" aria-keyshortcuts="Tab" title="Click or press Tab to edit this suggestion" hidden></button>
 <div class="composer-bar">
 <input type="file" hidden multiple id="files" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,video/webm,audio/wav,audio/x-wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/webm,audio/ogg">
-<span id="failed-file" hidden><span id="file-warning">File failed</span><button id="remove-failed" type="button" aria-label="Remove failed file">×</button></span>
+<span id="failed-file" hidden><span id="file-warning">File failed</span><button id="remove-failed" type="button" aria-label="Remove failed file"></button></span>
 <button class="icon" id="attach" type="button" aria-label="Attach photos, videos or audio" title="Add photos, videos or audio">
 <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
 </button>

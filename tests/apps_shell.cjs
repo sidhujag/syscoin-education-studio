@@ -3925,6 +3925,56 @@ test("An enabled app conflict retains only the current newer control · "+role+"
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote"].includes(d.action)));
 });
 
+for(const result of ["saved","refused","access changed"])
+test("App preference · reading above a pending save survives "+result,async t=>{
+  const {p,app,writes,requests}=await mount(t,{width:320,height:240});
+  const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll");
+  app.enabled=true;app.preference_stamp="reviewed";
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  await panel.locator(".ap-settings summary").press("Enter");
+  const follow=panel.locator(".ap-follow"),notice=panel.locator(".ap-follow + [role=status]");
+  const pending=Promise.withResolvers(),save=Promise.withResolvers(),refresh=Promise.withResolvers();
+  const saves=[];
+  t.after(()=>{save.resolve();refresh.resolve();});
+  await p.route("**/api/studio?op=apps",async route=>{
+    const b=route.request().postDataJSON();
+    if(b.action==="preferences"){
+      saves.push(b);pending.resolve();await save.promise;
+      if(result==="saved"){app.subscribed=true;return route.fulfill({json:{item:app}});}
+      if(result==="refused")return route.fulfill({status:422,json:{error:"Try later."}});
+      app.preference_stamp="new";app.permissions.present=false;
+      return route.fulfill({status:409,json:{error:"App access changed."}});
+    }
+    if(saves.length&&b.action==="catalog"&&b.query===app.id)await refresh.promise;
+    return route.fallback();
+  });
+  await follow.press("Enter");await pending.promise;
+  await notice.filter({hasText:/Saving/}).waitFor();
+  const paint=()=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  await paint();
+  const inspect=()=>pane.evaluate(area=>{
+    const b=area.getBoundingClientRect(),f=area.querySelector(".ap-follow");
+    const r=f.getBoundingClientRect(),s=f.nextElementSibling.getBoundingClientRect();
+    return {top:area.scrollTop,edge:r.top-b.bottom,height:r.height,hidden:s.top>=b.bottom};
+  });
+  const initial=await inspect(),box=await pane.boundingBox();
+  await pane.evaluate(area=>area.addEventListener("scrollend",()=>window.saveScrollEnded=true,{once:true}));
+  await p.mouse.move(box.x+20,box.y+box.height/2);
+  await p.mouse.wheel(0,Math.round(initial.edge+12));
+  await p.waitForFunction(()=>window.saveScrollEnded);await paint();
+  const chosen=await inspect();
+  assert.ok(chosen.top<initial.top&&chosen.hidden&&chosen.edge<0&&chosen.edge+chosen.height>0);
+  save.resolve();
+  const expected=result==="saved"?"Following shared updates.":result==="refused"?"Try later.":"App access changed.";
+  await notice.filter({hasText:expected}).waitFor();await paint();
+  assert.equal((await inspect()).top,chosen.top);
+  assert.ok(await notice.evaluate(el=>el===document.activeElement));
+  refresh.resolve();
+  if(result==="access changed")await panel.locator(".ap-settings").filter({hasText:"No sharing permission"}).waitFor();
+  assert.deepEqual(saves.map(b=>b.preference_stamp),["reviewed"]);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(b=>["call","share","vote"].includes(b.action)));
+});
+
 for(const mode of ["touch","follow","scroll away","failed read","failed read after Tab"])
 test("App permission refusal stays readable through a refresh · "+mode,async t=>{
   const {p,app,requests,writes}=await mount(t,{width:320,height:240});

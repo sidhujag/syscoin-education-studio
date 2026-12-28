@@ -1855,12 +1855,13 @@ export function createApps(host){
     control.disabled=true;
     let removeInfo=false;
     const onStatus=()=>document.hasFocus()&&document.activeElement===info;
-    function reveal(){
-      // Only follow a control the user is still interacting with.
-      if(main.contains(control)&&onStatus()){
-        const area=body.getBoundingClientRect(),pos=control.getBoundingClientRect();
-        if(pos.top<area.bottom&&pos.bottom>area.top)info.scrollIntoView({block:"nearest"});
-      }
+    const inView=()=>elementPlacement(info)?.full;
+    function feedback(text){
+      // Check the old notice before the response changes its height. The
+      // button can still peek into the pane after the reader scrolls away.
+      const follow=main.contains(info)&&onStatus()&&inView();
+      info.textContent=text;
+      if(follow)info.scrollIntoView({block:"nearest",behavior:"instant"});
     }
     // Activation moves focus to the status before the browser necessarily
     // reveals the button. Show it now. Later updates respect scrolling away.
@@ -1880,8 +1881,8 @@ export function createApps(host){
       }
       if(!live(token))return;
       if(reconcile&&!matches()){
-        info.textContent="This setting changed again. The current setting is shown.";
-        reveal();return;
+        feedback("This setting changed again. The current setting is shown.");
+        return;
       }
       if("pinned" in values){
         app.pinned=item.pinned;
@@ -1890,8 +1891,8 @@ export function createApps(host){
       }else if("subscribed" in values){
         app.subscribed=item.subscribed;
         syncPreferences(app);
-        info.textContent=!item.subscribed?"No longer following.":app.native?
-          "Following new changes privately.":"Following shared updates.";
+        feedback(!item.subscribed?"No longer following.":app.native?
+          "Following new changes privately.":"Following shared updates.");
       }else{
         if(!reconcile)Object.assign(app,item);
         repaintAccess();
@@ -1907,7 +1908,7 @@ export function createApps(host){
         // The previously reviewed grant no longer matches. Read the current
         // settings before a new deliberate choice, never resend this one.
         if(live(token)){
-          info.textContent=message(e);reveal();
+          feedback(message(e));
           if(view.kind==="app")view.preferenceRefusal={token,info};
         }
         try{
@@ -1923,7 +1924,7 @@ export function createApps(host){
       if(!definite(e)){
         if(live(token)){
           if(control.dataset.returnKey)info.dataset.returnKey=control.dataset.returnKey;
-          info.textContent="Checking the current setting…";reveal();
+          feedback("Checking the current setting…");
         }
         // Rechecking a shared post rebuilds its access panel. Carry the
         // notice only to that review, and show it only if still disabled.
@@ -1936,11 +1937,14 @@ export function createApps(host){
         }
       }
       if(!live(token))return;
-      info.textContent=message(e);
-      reveal();
+      feedback(message(e));
     }finally{
       control.disabled=false;
-      if(live(token)&&onStatus())control.focus({preventScroll:true});
+      // Returning focus also reveals a settings button on the next frame.
+      // Keep the notice as the Tab anchor if the reader left it behind.
+      if(live(token)&&onStatus()&&(removeInfo||!main.contains(info)||inView())){
+        control.focus({preventScroll:true});
+      }
       if(removeInfo)info.remove();
     }
   }

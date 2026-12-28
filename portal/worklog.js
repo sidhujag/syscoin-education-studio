@@ -1386,7 +1386,7 @@ export function memberRetirement({api,session,actor,name,ready,change,reauth}){
   const checks=[$("member-retirement-check"),$("retirement-recovery-check")];
   const dismisses=[$("member-retirement-dismiss"),$("retirement-recovery-dismiss")];
   const reason="Owner ended this workspace assignment.",storageKey="studio.member-retirement.pending.v1";
-  let offer=null,ownerKey=null,pending=null,posting=false,result="",needsAuth=false;
+  let offer=null,ownerKey=null,pending=null,posting=null,result="",needsAuth=false;
   const owner=()=>{const u=session();return u?.role==="owner"&&Date.now()<u.expires_at*1000?u:null;};
   const label=id=>name(id)||id;
   const validOffer=(value,id)=>value&&value.member_id===id&&typeof value.batch==="string"&&
@@ -1400,9 +1400,9 @@ export function memberRetirement({api,session,actor,name,ready,change,reauth}){
   }
   function readOwner(){
     const user=owner(),key=user?location.origin+"\n"+user.email:null;
-    if(!key&&ownerKey===null){pending=null;write();return;}
+    if(!key&&ownerKey===null){pending=posting=null;write();return;}
     if(key===ownerKey)return;
-    offer=pending=null;result="";needsAuth=false;ownerKey=key;
+    offer=pending=posting=null;result="";needsAuth=false;ownerKey=key;
     if(!key){write();return;}
     try{
       const saved=JSON.parse(sessionStorage.getItem(storageKey)||"null"),body=saved?.body;
@@ -1419,8 +1419,8 @@ export function memberRetirement({api,session,actor,name,ready,change,reauth}){
     profile.hidden=!user||!(current||pending||result);
     global.hidden=!user||$("detail").open||!(pending||result);
     control.hidden=!current||!!pending;
-    control.disabled=!!blocked||!ready()||posting;
-    const message=pending?
+    control.disabled=!!blocked||!ready()||!!posting;
+    const message=!user?"":pending?
       (posting?"Checking retirement of "+label(pending.member_id)+"…":
       needsAuth?"Confirm your sign-in to check the original retirement request.":
       "Retirement of "+label(pending.member_id)+" is unconfirmed. Check the original request."):
@@ -1428,7 +1428,7 @@ export function memberRetirement({api,session,actor,name,ready,change,reauth}){
     if(note.textContent!==message)note.textContent=message;
     if(summary.textContent!==message)summary.textContent=message;
     for(const check of checks){
-      check.hidden=!pending;check.disabled=posting||!ready();
+      check.hidden=!pending;check.disabled=!!posting||!ready();
       const caption=needsAuth?"Confirm sign-in":"Check retirement";
       if(check.textContent!==caption)check.textContent=caption;
     }
@@ -1443,27 +1443,37 @@ export function memberRetirement({api,session,actor,name,ready,change,reauth}){
     if(needsAuth||Date.now()>=owner().fresh_until*1000){
       needsAuth=true;paint();reauth(pending.member_id);return;
     }
-    const body=pending,owned=document.activeElement===button;
-    posting=true;result="";paint();
+    const body=pending,owned=document.activeElement===button,key=ownerKey,email=owner().email;
+    // Late work belongs to this exact owner and request, even if the
+    // account or document has been cleared before the response arrives.
+    const sameOwner=()=>ownerKey===key&&owner()?.email===email;
+    const owns=()=>sameOwner()&&posting===body;
+    const current=()=>owns()&&pending===body;
+    let finished=false;
+    posting=body;result="";paint();
     const status=button===checks[1]?summary:note;
     if(owned){status.tabIndex=-1;status.focus({preventScroll:true});}
     await change(async()=>{
       try{
         const receipt=await api("assembly",body);
+        if(!current())return;
         if(receipt?.state!=="retired"||receipt.member!==body.member_id||
            !Number.isSafeInteger(receipt.version)||receipt.version<=body.version)throw Error();
         pending=null;offer=null;needsAuth=false;result="Retired from workspace: "+label(body.member_id)+".";
         write();
       }catch(error){
-        if(!owner())return;
+        if(!current())return;
         if(error.status===428)needsAuth=true;
         else if([400,403,409].includes(error.status)){
           pending=null;offer=null;needsAuth=false;result=error.message||"Retirement was refused. Review the current placement.";
           write();
         }
         // No confirmation is not a refusal. Preserve the original body.
-      }finally{posting=false;paint();}
+      }finally{
+        if(owns()){posting=null;finished=true;paint();}
+      }
     });
+    if(!finished||!sameOwner()||posting||pending&&pending!==body)return;
     paint();
     if(document.activeElement===status){
       const target=pending?(status===summary?checks[1]:checks[0]):(status===summary?dismisses[1]:dismisses[0]);
@@ -1495,7 +1505,8 @@ export function memberRetirement({api,session,actor,name,ready,change,reauth}){
   new MutationObserver(paint).observe($("detail"),{attributeFilter:["open"]});
   return {offer:setOffer,clearOffer,sync(){readOwner();paint();},clear(preserve=false){
     if(!preserve){pending=null;write();}
-    offer=null;result="";needsAuth=false;posting=false;ownerKey=null;
+    offer=null;result="";needsAuth=false;posting=null;ownerKey=null;
+    note.textContent=summary.textContent="";
     profile.hidden=global.hidden=true;
   }};
 }

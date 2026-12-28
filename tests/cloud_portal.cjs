@@ -15629,6 +15629,33 @@ test("Member retirement · another signed-in owner does not inherit a pending re
   assert.equal(posts.filter(row=>row.op==="assembly").length,1);
 });
 
+for(const response of ["success","refusal"])
+test("Member retirement · a held "+response+" cannot update the signed-out workspace",async t=>{
+  const {p,handlers,open,retire,posts,config}=await retirementDesk(t,320);
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve({status:503,error:"Fixture closed"}));
+  handlers.assembly=body=>{entered.resolve(body);return release.promise;};
+  // Keep the old document mounted after local account teardown, so the
+  // pending response genuinely resolves after clean rather than navigation abort.
+  handlers.logout=()=>({status:503,error:"Logout delivery unavailable"});
+  await open();p.once("dialog",d=>d.accept());await retire.press("Enter");
+  const body=await entered.promise;
+  assert.ok(await p.evaluate(()=>sessionStorage.getItem("studio.member-retirement.pending.v1")));
+  await p.click("#close");await p.waitForSelector("#detail",{state:"hidden"});
+  await p.locator("#logout").press("Enter");
+  await p.waitForSelector("#workspace-notice:has-text('Sign-out unconfirmed')");
+  const receipt=p.waitForResponse(r=>r.url().includes("op=assembly")&&r.request().method()==="POST");
+  release.resolve(response==="success"?{state:"retired",member:body.member_id,version:config.version+1}:
+    {status:409,error:"Old placement changed."});
+  await receipt;await p.clock.runFor(100);
+  assert.ok(await p.isHidden("#workspace"));assert.ok(await p.isHidden("#retirement-recovery"));
+  assert.equal(await p.textContent("#member-retirement-note"),"");
+  assert.equal(await p.textContent("#retirement-recovery-note"),"");
+  assert.equal(await p.evaluate(()=>sessionStorage.getItem("studio.member-retirement.pending.v1")),null);
+  assert.ok(await p.locator("#alert").evaluate(el=>el===document.activeElement));
+  assert.deepEqual(posts.map(row=>row.op),["assembly","logout"]);
+});
+
 async function repairDesk(t,width){
   const {p,user,handlers,start,posts}=await chatDesk(t,width);
   user.standing=true;

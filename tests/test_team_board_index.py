@@ -57,7 +57,11 @@ def _read(team, day, **page):
 
         def observed_read(sql, params=None):
             if "org_peer_entries" in sql:
-                explain("branches", sql, params)
+                # The exact relation/index discovery names the peer table in
+                # a catalog predicate; it is not a second branch traversal.
+                catalog = ("FROM pg_catalog.pg_class" in sql and
+                           "relname IN ('org_peer_entries','org_peer_references')" in sql)
+                explain("catalog" if catalog else "branches", sql, params)
             if "org_peer_task_events" in sql:
                 explain("receipts", sql, params)
             return execute(sql, params)
@@ -127,12 +131,14 @@ class BoardIndexes(TestCase):
                 board, plans = archived[lane]
                 self.assertEqual(original, board)
                 self.assertTrue(all(item["count"] == 20 for item in board["lanes"]))
-                # One cursor, one complete set of branches and one receipt
-                # read for this batch. Do not replay tasks per displayed card.
+                # One cursor, one bounded catalog lookup, one complete set
+                # of branches and one receipt read. Never replay per card.
                 for reads in (baseline, plans):
                     self.assertEqual({key:len(value) for key,value in reads.items()},
-                                     {"roots":1, "branches":1, "receipts":1})
+                                     {"roots":1, "catalog":1, "branches":1, "receipts":1})
                     self.assertEqual(reads["roots"][0]["Actual Rows"], roots)
+                    self.assertEqual(reads["catalog"][0]["Actual Rows"], 2)
+                    self.assertEqual(_work(reads["catalog"])[0], 0)
                 chosen = {node.get("Index Name") for node in _nodes(plans["roots"][0])}
                 self.assertTrue(indexes <= chosen, chosen)
                 # Both index-only and bitmap paths are valid. No old roots
@@ -143,8 +149,12 @@ class BoardIndexes(TestCase):
                 # Small initial tables may use sequential scans. Allow for
                 # btree descent per current root, output, check and receipt.
                 for key in ("branches", "receipts"):
-                    visits, blocks = _work(plans[key])
-                    self.assertLessEqual(visits, max(_work(baseline[key])[0], 6*roots))
+                    # Charge the catalog lookup to branch work as before;
+                    # classification must not loosen any physical threshold.
+                    measured = plans[key] + (plans["catalog"] if key == "branches" else [])
+                    small = baseline[key] + (baseline["catalog"] if key == "branches" else [])
+                    visits, blocks = _work(measured)
+                    self.assertLessEqual(visits, max(_work(small)[0], 6*roots))
                     self.assertLessEqual(blocks, 32*roots)
 
     def test_larger_root_cursor_still_seeks_both_sets_and_keeps_page_order(self):

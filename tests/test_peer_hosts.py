@@ -568,13 +568,19 @@ class Queue(TestCase):
         self.assertLessEqual(calls,5)
 
         def approval():
-            from studio import org_peer_services
+            from studio import org_peer_services, org_roster
             with org_store.database(p.path) as db:
-                with trace_statements() as trace:
+                with trace_statements() as trace, patch.object(org_roster,"coordinator",wraps=org_roster.coordinator) as root:
                     deployment,seats=org_peer_services.approval(db,p.now,"offline")
                 self.assertEqual(deployment,"offline")
+                root.assert_called_once()
+                # The full read scope already contains the active roster.
+                # Validate the unique root once without redundant SQL.
+                active=list(root.call_args.kwargs["active_members"])
+                self.assertEqual({m["id"] for m in active},set(dict(seats)))
+                self.assertEqual([m["id"] for m in active if m["rank"]=="coordinator"],[provider_id])
                 self.assertEqual(sum("SELECT id FROM org_members WHERE active=1 AND rank='coordinator'" in q
-                                     for q in trace),1)
+                                     for q in trace),0)
                 return dict(seats)
         small_approval=approval()
         self.assertEqual(set(small_approval),{provider_id,requester_id})

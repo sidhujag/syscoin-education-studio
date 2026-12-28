@@ -37527,6 +37527,42 @@ for(const width of [320,1180])test("Team Work · full history and Back to Team k
   assert.ok(!reads.includes("messages"));
 });
 
+for(const width of [320,1180])for(const mode of ["newer focus","reader Home"])
+test("Team Work · held Back response keeps "+mode+" at "+width,async t=>{
+  const {p,ready,handlers,posts}=await boardDesk(t,width);
+  await p.setViewportSize({width,height:width===320?540:620});
+  await ready();
+  const initialPosts=structuredClone(posts);
+  assert.deepEqual(initialPosts,[{op:"apps",body:{action:"catalog"}}]);
+  const all=p.locator("#workspace-work"),back=p.locator("#work-back"),prefs=p.locator("#prefs");
+  await all.focus();await all.press("Enter");
+  await p.waitForSelector("#activity #task-directory[open] .task-card");
+  const held=Promise.withResolvers(),arrived=Promise.withResolvers(),snapshot=handlers.snapshot;
+  const goal="Shared goal confirmed by the held navigation response.";
+  t.after(()=>held.resolve());
+  handlers.snapshot=async()=>{
+    const data=structuredClone(snapshot());data.shared_work.goal=goal;
+    arrived.resolve();await held.promise;return data;
+  };
+  await back.press("Enter");await arrived.promise;
+  await p.waitForSelector("#team:visible");
+  assert.ok(await all.evaluate(el=>el===document.activeElement));
+  try{
+    if(mode==="newer focus"){
+      await prefs.focus();assert.ok(await prefs.evaluate(el=>el===document.activeElement));
+    }else{
+      await p.keyboard.press("Home");
+      await p.waitForFunction(()=>document.getElementById("workspace-work").getBoundingClientRect().top>innerHeight);
+      assert.ok(await all.evaluate(el=>el===document.activeElement));
+    }
+  }finally{held.resolve();}
+  await p.waitForSelector("#workspace-goal-text:has-text('"+goal+"')");
+  if(mode==="newer focus")assert.ok(await prefs.evaluate(el=>el===document.activeElement));
+  else assert.ok(await all.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>innerHeight),
+    "A held response must not pull the reader back to the focused launcher after deliberate scroll.");
+  assert.deepEqual(posts,initialPosts);
+});
+
 test("Team Work · a long department leaves the blocker and owner first in landscape",async t=>{
   const {p,board,members,ready}=await boardDesk(t,568);
   members[3].sector="Client Infrastructure and Accessibility Engineering";

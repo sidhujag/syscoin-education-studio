@@ -1,4 +1,4 @@
-import { preventRepeatedActivation, setAriaDisabled, setButtonDestination, $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
+import { preventRepeatedActivation, setAriaDisabled, setButtonDestination, $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, watchFocusedReader, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -3390,8 +3390,8 @@ function returnWorkRetry(owned,target){
   if(owned.retiredOnly&&active===status&&status.getClientRects().length&&status.textContent)return;
   focusWorkRead(target,owned.reveal);
 }
-async function refresh(verified,overview=false,signal,skipMessages=false){
-  if(retired||document.hidden)return;
+async function refresh(verified,overview=false,signal,skipMessages=false,routeReader=null){
+  if(retired||document.hidden){routeReader?.reader.close();return;}
   let pending=true,sharedScroll;
   const seq=++refreshNumber, v=version, member=selected;
   const archiveReader=owner()&&view==="engineering"?issues.watchReading():null;
@@ -3441,6 +3441,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     if(!currentSession(user))return;
     const scrollFocus=sharedScroll?.focused();
     const archiveFocus=archiveReader?.focused();
+    const revealRoute=routeReader?.reader.reveal();
     stream.start();
     if(!early)adoptRoster(next);
     if(owner()&&apps?.changed(next.app_revision,findReader)&&overview&&selected)requestHistory();
@@ -3491,6 +3492,8 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       issues.show(engineering,focusJob,archiveFocus);
       if(engineering)focusJob=0;
     }
+    if(revealRoute&&v===version&&seq===refreshNumber&&document.activeElement===routeReader.launcher)
+      revealWorkLauncher(routeReader.launcher);
   }catch(e){
     if(seq!==refreshNumber||v!==version||retired)return;
     if(e.status===403&&currentUser){clean();location.reload();return;}
@@ -3518,7 +3521,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       $("workspace-notice").append(" ",retry);returnWorkRetry(retryFocus,retry);
     }
   }finally{
-    sharedScroll?.close();contactReader?.close();findReader?.close();
+    sharedScroll?.close();contactReader?.close();findReader?.close();routeReader?.reader.close();
     pending=false;
     if(seq===refreshNumber&&!retired){
       if(member)chat.showDelivery();
@@ -3526,6 +3529,18 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       if(!overview)tick=setTimeout(refresh,slower?(member?7000:12000):member?3500:5000);
     }
   }
+}
+// Explicit navigation owns this focus, including fractional viewport edges.
+function revealWorkLauncher(launcher){
+  const prior=elementPlacement(launcher);
+  if(!prior||prior.rect.height>prior.clip.bottom-prior.clip.top)return;
+  if(prior.rect.top>=prior.clip.top&&prior.rect.bottom<=prior.clip.bottom)return;
+  launcher.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  const next=elementPlacement(launcher);
+  if(!next)return;
+  const {rect,clip}=next,delta=rect.top<clip.top?Math.floor(rect.top-clip.top):
+    rect.bottom>clip.bottom?Math.ceil(rect.bottom-clip.bottom):0;
+  if(delta)document.scrollingElement.scrollBy({top:delta,behavior:"instant"});
 }
 function navigate(verified){
   let target=location.hash.slice(1);
@@ -3542,6 +3557,12 @@ function navigate(verified){
     return;
   }
   const prior=trigger||document.activeElement;
+  let routeReader;
+  const guardLauncher=launcher=>{
+    if(document.activeElement!==launcher)return;
+    const v=version;
+    routeReader={launcher,reader:watchFocusedReader(launcher,{current:()=>!retired&&!document.hidden&&view===target&&version===v})};
+  };
   const returningReview=target==="activity"&&view==="engineering"?reviewContext:null;
   if(target==="engineering"&&view!=="engineering"){
     reviewContext=view==="activity"?{tasks:$("task-directory").open,archive:$("work-archive").open,
@@ -3596,14 +3617,13 @@ function navigate(verified){
     else if(enteringWork&&trigger===$("workspace-work")||returningFromWork){
       const launcher=$(returningFromWork?"workspace-work":"work-back");
       launcher.focus({preventScroll:true});
-      if(teamEnabled&&!elementPlacement(launcher)?.full)
-        launcher.scrollIntoView({block:"nearest",behavior:"instant"});
+      if(teamEnabled){revealWorkLauncher(launcher);guardLauncher(launcher);}
     }
     else if(trigger?.getClientRects().length)trigger.focus({preventScroll:true});
     else if(traversingWork&&document.activeElement===document.body&&state){
       const launcher=$(enteringWork?"work-back":"workspace-work");
       if(launcher.getClientRects().length){
-        launcher.focus({preventScroll:true});launcher.scrollIntoView({block:"nearest"});
+        launcher.focus({preventScroll:true});revealWorkLauncher(launcher);guardLauncher(launcher);
       }
     }
     else if(outgoingFocus&&$("heading").getClientRects().length){
@@ -3611,13 +3631,13 @@ function navigate(verified){
       $("heading").focus();
     }
   }
-  readView(verified);
+  readView(verified,routeReader);
 
 }
-function readView(verified){
+function readView(verified,routeReader){
   viewRead?.abort();
   const active=viewRead=new AbortController();
-  refresh(verified,false,active.signal).finally(()=>{if(viewRead===active)viewRead=null;});
+  refresh(verified,false,active.signal,false,routeReader).finally(()=>{if(viewRead===active)viewRead=null;});
 }
 for(const b of document.querySelectorAll("[data-view]"))b.onclick=()=>moveToView(b.dataset.view,b);
 $("workspace-work").onclick=openWorkspaceWork;

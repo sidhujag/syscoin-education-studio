@@ -481,7 +481,7 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
         settle();
       },{signal:guard.signal});
     },
-    park(status,setup){
+    park(status,setup=()=>{}){
       if(document.activeElement!==origin||!current()){owned=false;setup();close();return;}
       status.tabIndex=-1;status.focus({preventScroll:true});
       follow(status,setup);
@@ -520,6 +520,9 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
       observe();
       ready=active();
       close();
+      // Callers with a surviving status can leave focus there instead
+      // of transferring it to an action the user scrolled away from.
+      return ready&&reveal();
     },
     handoff(next,preserve){
       if(!ready||!current()||!next||next.disabled||!next.getClientRects().length||

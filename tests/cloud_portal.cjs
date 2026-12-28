@@ -2349,6 +2349,87 @@ test("Owner decision reading · focused control stays visible after a longer "+m
   assert.equal(reads,retry?2:1);assert.deepEqual(posts,[]);
 });
 
+async function decisionKeyTarget(p,control){
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  assert.ok(await control.evaluate(async el=>{
+    const r=el.getBoundingClientRect();
+    return document.activeElement===el&&(await import("/ui.js")).elementPlacement(el)?.full&&
+      el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  }),String(control));
+}
+
+for(const mode of ["first Tab after editing","failed read retry"])
+test("Owner decision reading · Later stays visible after "+mode,async t=>{
+  const {p,open,handlers,dialog,posts}=await decisionFixture(t,320);
+  const retry=mode==="failed read retry",briefing=handlers.briefing,waiting=Promise.withResolvers(),reply=Promise.withResolvers();
+  let reads=0;t.after(()=>reply.resolve({status:503,error:"Unavailable"}));
+  handlers.briefing=(...args)=>{
+    if(!retry||args[3].get("item")!=="decision:13")return briefing(...args);
+    if(++reads===1)return {status:503,error:"Unavailable"};
+    waiting.resolve();return reply.promise;
+  };
+  await p.setViewportSize({width:320,height:retry?118:236});await p.emulateMedia({reducedMotion:"reduce"});
+  await open("/#activity");await p.locator("#open-inbox").press("Enter");
+  await p.locator("#inbox-items button").first().press("Enter");
+  const later=dialog.getByRole("button",{name:"Later"}),field=dialog.getByRole("textbox");
+  const again=dialog.getByRole("button",{name:"Retry",exact:true});
+  if(retry){
+    await again.press("Enter");await waiting.promise;
+  }else{
+    await field.waitFor();await nextAction(p);await nextAction(p);
+    await p.keyboard.type("Wait, please.");await p.keyboard.press("Shift+ArrowLeft");
+  }
+  await nextAction(p);await decisionKeyTarget(p,later);
+  if(retry){
+    reply.resolve({status:503,error:"Service unavailable. Refresh to verify the saved state."});
+    await again.waitFor();assert.equal(reads,2);
+  }else{
+    Object.assign(handlers.snapshot().members.find(m=>m.id==="dev-1"),{name:"Sam",role:"Developer"});
+    await p.clock.fastForward(16000);
+    await dialog.getByRole("textbox",{name:"Your answer to Sam · Lead · Engineering",exact:true}).waitFor();
+    assert.deepEqual(await field.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd]),["Wait, please.",12,13]);
+  }
+  await decisionKeyTarget(p,later);
+  await p.keyboard.press("Enter");await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[]);
+});
+
+for(const mode of ["lost reply","refusal","linked work","withdrawal"])
+test("Owner decision reading · keyboard recovery during submission with "+mode,async t=>{
+  const {p,open,handlers,dialog,posts,items,receipt}=await decisionFixture(t,320);
+  const waiting=Promise.withResolvers(),reply=Promise.withResolvers();
+  t.after(()=>reply.resolve("drop"));
+  handlers.decision=body=>{
+    if(posts.length===1){waiting.resolve();return reply.promise;}
+    items.pop();return {...receipt,request_id:body.request_id};
+  };
+  await p.setViewportSize({width:320,height:236});await p.emulateMedia({reducedMotion:"reduce"});
+  await open("/#activity");await p.locator("#open-inbox").press("Enter");
+  await p.locator("#inbox-items button").first().press("Enter");
+  const field=dialog.getByRole("textbox"),summary=dialog.locator("summary"),status=dialog.locator("p[role=status]");
+  const later=dialog.getByRole("button",{name:"Later"}),send=dialog.getByRole("button",{name:"Send decision"});
+  await field.waitFor();await nextAction(p);await nextAction(p);await p.keyboard.type("Hold the build.");
+  await nextAction(p);await nextAction(p);await decisionKeyTarget(p,send);
+  await p.keyboard.press("Enter");await waiting.promise;await decisionKeyTarget(p,status);
+  await p.keyboard.press("Enter");assert.ok(await send.isDisabled());assert.equal(posts.length,1);
+  if(mode==="linked work"||mode==="withdrawal"){
+    await nextAction(p,true);await decisionKeyTarget(p,summary);
+  }
+  if(mode==="withdrawal"){
+    items.pop();await p.clock.fastForward(16000);await field.waitFor({state:"detached"});
+    await decisionKeyTarget(p,status);
+    reply.resolve({status:409,error:"Decision withdrawn."});await dialog.getByText(/no longer current/).waitFor();
+    await decisionKeyTarget(p,later);assert.ok(await send.isDisabled());
+    await p.keyboard.press("Enter");await dialog.waitFor({state:"detached"});assert.equal(posts.length,1);return;
+  }
+  reply.resolve(mode==="lost reply"?"drop":{status:422,error:"Please revise this answer."});
+  await status.filter({hasText:/No confirmation received|Please revise/}).waitFor();
+  await decisionKeyTarget(p,mode==="linked work"?summary:send);
+  assert.equal(await field.inputValue(),"Hold the build.");assert.equal(posts.length,1);
+  if(mode==="linked work"){await p.keyboard.press("Escape");assert.equal(posts.length,1);return;}
+  await p.keyboard.press("Enter");await dialog.waitFor({state:"detached"});
+  assert.equal(posts.length,2);assert.deepEqual(posts[1],posts[0]);
+});
+
 test("Owner decision recipient · a namesake changes the label in place and a removed lead closes submission",async t=>{
   const {p,open,handlers,posts,dialog}=await decisionFixture(t,390);
   const roster=handlers.snapshot().members,other=roster.find(m=>m.id==="dev-1");

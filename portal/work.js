@@ -380,7 +380,9 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
   const validId=value=>Number.isSafeInteger(value)&&value>0;
   function close(){
     if(current){
+      current.layout.disconnect();
       current.controlReader?.close();
+      current.pendingReader?.close();
       current.dialog.close();current.dialog.remove();current=null;
     }
   }
@@ -410,7 +412,9 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     const {id,revision,lead_id}=source;
     const author=node("bdi"),recipient=node("bdi");
     let who,data,request,pinned,unconfirmed=false;
-    const dialog=node("dialog","site-request"),content=node("div","decision-body"),status=showProgress(node("p"),"Loading…","Still loading the decision…");
+    const dialog=node("dialog","site-request"),content=node("div","decision-body"),status=node("p");
+    const progress=(initial,slow)=>showProgress(status,initial,slow,{announce:false});
+    const loading=()=>progress("Loading…","Still loading the decision…");
     const form=node("form"),buttons=node("div","buttons"),later=node("button","","Later");
     const send=node("button","primary","Send decision"),input=node("textarea"),retry=node("button","quiet","Retry");
     retry.type="button";
@@ -419,18 +423,20 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       // for this exact lead, preserving the question, answer and request.
       const label=memberName(lead_id);
       if(!label)return false;
-      if(label!==who){
-        author.textContent=recipient.textContent=who=label;
-        // A longer label can wrap above the focused control without
-        // changing the size of the dialog itself.
-        item.controlReader?.resize();
-      }
+      if(label!==who)author.textContent=recipient.textContent=who=label;
       return true;
     },stale(){
       drafts.delete(id);
       item.changed=true;
       item.controlReader?.close();
       const retiring=content.contains(document.activeElement)||document.activeElement===send;
+      if(item.sending&&retiring){
+        // The reader may have returned to linked work while the write
+        // was pending. That summary is about to leave the dialog too.
+        item.pendingReader?.close();
+        item.pendingReader=ownedReader(document.activeElement,{port:dialog,current:live});
+        item.pendingReader?.park(status);
+      }
       content.replaceChildren();
       input.value="";input.disabled=true;
       if(item.sending)return;
@@ -470,18 +476,23 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     input.setAttribute("aria-describedby","decision-scope");
     input.oninput=()=>{send.disabled=item.changed||!input.value.trim();};
     status.setAttribute("role","status");
+    loading();
     buttons.append(later,send);form.append(content,status,buttons);dialog.append(form);
     document.body.append(dialog);dialog.showModal();later.focus();
-    function watchControl(control){
+    // Labels, progress and errors can wrap inside a fixed-height dialog.
+    // Follow the actual form layout, keeping any deliberate scroll-away.
+    item.layout=new MutationObserver(()=>item.controlReader?.resize());
+    item.layout.observe(form,{subtree:true,childList:true,attributeFilter:["open"]});
+    function watchControl(control,revealOrigin){
       item.controlReader?.close();
-      item.controlReader=ownedReader(control,{port:dialog,current:live});
+      item.controlReader=ownedReader(control,{port:dialog,current:live,revealOrigin});
       item.controlReader?.follow();
     }
-    // While a read is pending, Tab can already have reached Later.
-    // Preserve that newer focus when the question fills the dialog.
+    // WebKit can dispatch focusin before scrolling a newly tabbed button
+    // into view. A parked handoff already owns its reveal decision.
     form.addEventListener("focusin",({target})=>{
       if(!item.changed&&target.matches(":is(summary,button):focus-visible")&&target!==retry)
-        watchControl(target);
+        watchControl(target,true);
     });
     check(inbox,cards);
     async function read(trigger){
@@ -490,7 +501,6 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       // just as reopening did; a later submitted receipt keeps this pin.
       pinned=version();
       const reader=trigger?ownedReader(trigger,{port:dialog,current:live}):null;
-      const loading=()=>showProgress(status,"Loading…","Still loading the decision…");
       if(reader)reader.park(status,loading);
       else if(trigger)loading();
       try{data=await api("briefing",null,"&item=decision:"+id);}
@@ -549,7 +559,6 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       // A retry already owns its handoff. Only a new focus should reveal
       // the field unconditionally, then let the reader scroll away.
       if(document.activeElement===input)watchControl(input);
-      else item.controlReader?.resize();
       input.onfocus=()=>{
         input.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
         watchControl(input);
@@ -573,8 +582,16 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
         request={request_id:crypto.randomUUID(),version:pinned,event_id:id,
           revision,member_id:data.lead_id,work_id:data.work_id,work_version:data.work_version,body};
       }
-      item.sending=send.disabled=later.disabled=input.disabled=true;
-      showProgress(status,"Sending…","Still sending…");
+      // Keep keyboard focus in the dialog before disabling the submitter.
+      // A later Tab or scroll still belongs to the user.
+      if(e.submitter===send&&document.activeElement!==send)send.focus({preventScroll:true});
+      item.pendingReader=ownedReader(send,{port:dialog,current:live});
+      const pending=()=>{
+        item.sending=send.disabled=later.disabled=input.disabled=true;
+        progress("Sending…","Still sending…");
+      };
+      if(item.pendingReader)item.pendingReader.park(status,pending);
+      else pending();
       try{
         const receipt=await api("decision",request);
         if(receipt?.ok!==true||receipt.version!==request.version||receipt.question_id!==id||
@@ -584,6 +601,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
         if(live()){finish();notice("Decision sent to "+who+".");}
       }catch(e){
         if(!live())return;
+        const resume=item.pendingReader?.beforeApply();
         item.sending=later.disabled=false;
         unconfirmed=e.status!==409&&(unconfirmed||!e.status||e.status>=500);
         if(e.status===409||item.changed)item.stale();
@@ -591,7 +609,8 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
           send.disabled=input.disabled=false;
           status.textContent=unconfirmed?"No confirmation received. Retry the same answer to check.":e.message;
         }
-      }finally{refresh();}
+        if(resume)item.pendingReader.handoff(send.disabled?later:send);
+      }finally{item.pendingReader?.close();refresh();}
     };
   }
   return {open,close(){drafts.clear();close();},check};

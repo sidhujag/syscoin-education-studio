@@ -1,4 +1,4 @@
-import { $, node, text, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, authoredDisplayName, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
+import { $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, authoredDisplayName, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -1950,11 +1950,27 @@ const channelMotion=watchReaderScroll({
   position:()=>channelReader.scrollTop,
   limit:()=>Math.max(0,channelReader.scrollHeight-channelReader.clientHeight)
 });
+// A narrower profile or a new status can move a focused action a whole
+// row. Follow keyboard focus until the reader scrolls somewhere else.
+const channelSize=new ResizeObserver(()=>{
+  const action=document.activeElement;
+  if($("group-status").contains(action)&&action.matches(":focus-visible")&&!channelMotion.focused())
+    revealChannelAction(action);
+});
+channelSize.observe(channelReader);
+channelSize.observe($("group-status"));
 function keepChannelActionVisible(){
   // A wheel or touch scroll can leave focus on a button far below the
   // names being read. Check its position before changing the note or list.
   const box=$("group-status"),action=document.activeElement,room=selected;
-  if(!box.contains(action)||channelMotion.readingAboveEnd()||!elementPlacement(action)?.full)return;
+  if(!box.contains(action))return;
+  const at=elementPlacement(action);
+  if(!at?.visible)return;
+  // A tall button can expose its first line but never fit the reader.
+  // Preserve that keyboard position without pulling a reader back from End.
+  if(at.full){
+    if(channelMotion.readingAboveEnd())return;
+  }else if(at.rect.height<=at.clip.bottom-at.clip.top||!action.matches(":focus-visible")||channelMotion.focused())return;
   queueMicrotask(()=>{
     if(selected!==room||!box.getClientRects().length)return;
     if(document.activeElement===action)return revealChannelAction(action);
@@ -2055,8 +2071,7 @@ function groupStatus(group,paused){
     const state=channelActionState(group);
     for(const button of writes)
       button.ariaDisabled=String(!channelActionReady(button.dataset.channelAction,state));
-    const message=channelNotice(group,state);
-    if(note.textContent!==message)note.textContent=message;
+    statusText(note,channelNotice(group,state));
     if(!state?.check&&document.activeElement===check)focusChannelDetails();
     check.hidden=!state?.check;
     check.ariaDisabled=String(!!state?.disabled);

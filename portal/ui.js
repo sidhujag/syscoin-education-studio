@@ -1,5 +1,13 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
+// Replacing a live status can briefly empty its row. WebKit may clamp
+// the reader to that shorter height before the new text appears.
+export function statusText(el,value){
+  if(el.textContent===value)return;
+  const label=el.firstChild;
+  if(value&&label instanceof Text&&!label.nextSibling)label.data=value;
+  else el.textContent=value;
+}
 // When a chat control disappears, an open thread may have replaced the
 // channel. Reach its recovery action or reader without entering another draft.
 export function focusChatReader(){
@@ -36,11 +44,26 @@ export function showProgress(target,initial,slow,{announce=true}={}){
   },2000);
   return target;
 }
+function focusedPostControl(box){
+  const active=document.activeElement;
+  if(active===box||!box.contains(active))return;
+  const post=active.closest("[data-message],[data-thread-root]");
+  if(!post)return;
+  // A native popover floats outside the reader. Anchor its opener in
+  // the message instead, so Escape can still return to that control.
+  const menu=active.closest(":popover-open");
+  return menu?Array.from(post.querySelectorAll("button")).find(b=>b.popoverTargetElement===menu):active;
+}
 // Preserve the first visible message, even if the oldest message on the
 // current page disappears or polling rebuilds the article while a sheet is open.
 export function rememberPosition(box,{requireAnchor=false}={}){
   const end=box.scrollHeight-box.clientHeight-box.scrollTop<40;
-  if(end)return ()=>{box.scrollTop=box.scrollHeight;};
+  // A focused action is a more precise reading position than either
+  // the first visible post or the tail. Earlier messages can grow and
+  // new ones can arrive together. Never pull a scrolled-away action back.
+  const active=!requireAnchor&&focusedPostControl(box);
+  const focus=active&&elementPlacement(active);
+  if(end&&!focus?.full)return ()=>{box.scrollTop=box.scrollHeight;};
   const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map();
   // Membership markers have no message ID. Use the first readable post
   // still on the page after a poll, even if earlier rows rolled off.
@@ -53,6 +76,16 @@ export function rememberPosition(box,{requireAnchor=false}={}){
     anchors.set(id,rect.top-bounds.top);
   }
   return ()=>{
+    if(focus?.full&&focusedPostControl(box)===active){
+      const next=elementPlacement(active);
+      if(next&&next.clip.bottom>next.clip.top){
+        const y=focus.rect.top-bounds.top+box.getBoundingClientRect().top;
+        const top=Math.max(next.clip.top,Math.min(y,next.clip.bottom-next.rect.height));
+        box.scrollTop+=next.rect.top-top;
+        return;
+      }
+    }
+    if(end){box.scrollTop=box.scrollHeight;return;}
     const live=Array.from(box.children).find(el=>anchors.has(el.dataset.message||el.dataset.threadRoot));
     if(live)box.scrollTop+=live.getBoundingClientRect().top-box.getBoundingClientRect().top-anchors.get(live.dataset.message||live.dataset.threadRoot);
     // A freshly authorized page may cover a different part of history.

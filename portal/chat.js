@@ -845,7 +845,12 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       label.textContent=" "+value;$("receipt").append(label);return label;
     };
   }
-  const media=mediaDraft({api,hint,canRemoveFile,feedback:prompt(),previewError:prompt(),remember:()=>rememberPosition(box),changed(){showQuestion();previewPost();},
+  const media=mediaDraft({api,hint,canRemoveFile,feedback:prompt(),previewError:prompt(),remember:()=>rememberPosition(box),
+    changed(){
+      showQuestion();previewPost();
+      // Place the warning before a disappearing thumbnail can reset the chat scroll.
+      if(!$("failed-file").hidden&&$("attachments").hidden)fitDraft();
+    },
     locked:()=>!active?.owner||input.readOnly||busy()||$("send").hidden});
   const viewer=mediaViewer(api,refresh,{removed});
   let people=new Map(),humanPortraits=new Map();
@@ -929,7 +934,21 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   let measured=null,restoreScroll=null;
   function fitDraft(){
     if(!active?.owner||!input.clientWidth){measured=null;return;}
-    const width=input.offsetWidth,style=getComputedStyle(input),padding=style.paddingTop;
+    const style=getComputedStyle(input),failure=$("failed-file");
+    if(!failure.hidden&&$("attachments").hidden){
+      // Budget two warning lines and a caption beside full-size controls.
+      // Measure the proposed row, independent of the current wrapping.
+      const clear=!input.readOnly&&$("quote").hidden&&$("draft-size").hidden&&$("audience").hidden&&
+        !$("receipt").offsetHeight&&!$("reply-hold").offsetHeight;
+      const warning=2*parseFloat(getComputedStyle($("file-warning")).lineHeight);
+      const line=Number(style.getPropertyValue("--file-caption-line"));
+      const caption=parseFloat(style.fontSize)*line;
+      const target=$("remove-failed").offsetHeight;
+      const frame=input.form.offsetHeight-input.parentElement.offsetHeight;
+      const required=Math.max(target,warning)+Math.max(target,caption);
+      failure.classList.toggle("own-row",clear&&2*caption>target&&pane.clientHeight-frame>=required);
+    }
+    const width=input.offsetWidth,padding=style.paddingTop;
     const font=style.fontSize+" "+style.fontFamily,wrap=style.whiteSpace;
     const placeholder=active.group?"Message #"+active.title:"Message "+active.title.split(" ")[0]+"…";
     if(measured&&measured.width===width&&measured.padding===padding&&measured.font===font&&measured.wrap===wrap&&
@@ -967,7 +986,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(fitFrame===undefined)fitFrame=requestAnimationFrame(()=>{fitFrame=undefined;fitDraft();media.fitRejection();fitEmoji();});
   }
   const pane=$("chat"),space=new ResizeObserver(scheduleFit);
-  for(const el of [input,pane,$("receipt"),$("draft-size")])space.observe(el);
+  for(const el of [input,pane,$("receipt"),$("draft-size"),$("file-warning")])space.observe(el);
   input.addEventListener("focus",fitDraft);
   // Choose the warning that fits before measuring the focused composer.
   window.addEventListener("resize",media.fitRejection);

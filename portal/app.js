@@ -183,7 +183,8 @@ function closeChannels(){
   $("account").hidden=false;
 }
 const expires=()=>session?.fresh_until*1000;
-const decisions=decisionPrompt({api,refresh,notice:decisionNotice,memberName:memberCaption,version:()=>state.version,
+const decisions=decisionPrompt({api,refresh,notice:decisionNotice,version:()=>state.version,
+  memberName:id=>roster.has(id)?memberDisplayName(rosterContact(roster.get(id),true)):null,
   ready:()=>owner()&&!busy&&!retired});
 const research=researchPanel({api,refresh,memberName:memberCaption,version:()=>state.version,
   ready:()=>owner()&&!busy&&!retired});
@@ -864,7 +865,8 @@ function cardState(p){
     portrait:p.portrait,reports,detail:activityLabel(p)||lastActivity(p),
     active:workingNow(p),phase:p.live?.[0]?.label,
     status:p.live?.length?"live":p.working?"working":reportedActivity(p)||"history",
-    assignment:p.assignment&&{key:p.assignment.key,title:p.assignment.title,active:p.assignment.active,when:elapsed(p.assignment.at)}};
+    assignment:p.assignment&&{key:p.assignment.key,title:p.assignment.title,state:p.assignment.state,
+      active:p.assignment.active,when:elapsed(p.assignment.at)}};
 }
 function personCard(p,cls="",depth=0){
   const card=cardState(p),b=node("button","person "+cls);
@@ -910,9 +912,15 @@ function personCard(p,cls="",depth=0){
   const row=node("div","directory-contact"),task=node("button","task-jump");
   const copy=node("span","",card.assignment.title);
   const label=(card.assignment.active?"Assigned":"Last task")+" · "+card.assignment.when;
-  if(card.detail!==label&&(!compact||!card.assignment.active))copy.prepend(node("span","person-task-label",label));
+  // A member's activity can refer to a different task. Keep a submitted
+  // or blocked assignment distinct from their latest activity report.
+  const stage=compact&&card.assignment.active&&({submitted:"In review",changes:"Changes requested",
+    blocked:"Blocked",accepted:"Accepted",claimed:"Claimed"})[card.assignment.state];
+  if(stage)copy.prepend(node("span","person-task-label",stage));
+  else if(card.detail!==label&&(!compact||!card.assignment.active))copy.prepend(node("span","person-task-label",label));
   task.append(copy);task.dataset.taskKey=taskKey;
   task.ariaLabel=(card.assignment.active?"Assigned to ":"Last task for ")+(compact?rosterContact(p):card.name)+" · "+card.assignment.title;
+  if(stage)task.ariaLabel+=" · "+stage;
   task.title=task.ariaLabel+(compact?" · "+card.assignment.when:"");
   task.setAttribute("aria-haspopup","dialog");
   task.onclick=()=>{

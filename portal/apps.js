@@ -2643,17 +2643,13 @@ export function createApps(host){
     return scope&&card?.mode==="interactive"&&scope.event===card.event&&
       scope.thread===card.destination.thread&&scope.root===card.destination.root;
   }
-  function confirmed(card,order,present){
-    const {event,destination:{thread,root}}=card;
-    questions.set(event,{event,thread,root,order,present});
-  }
   function superseded(card,order){
     const latest=questions.get(card.event);
     return sameQuestion(latest,card)&&latest.order>order;
   }
   function mountedQuestion(scope){
     if(scope.present)for(const [slot,render] of cards){
-      if(!slot.isConnected||slot.dataset.appEvent!==String(scope.event))continue;
+      if(!slot.isConnected||render?.confirmed!==scope)continue;
       const card=render?.question?.();
       if(sameQuestion(scope,card))return card;
     }
@@ -2673,17 +2669,26 @@ export function createApps(host){
   }
   function updateInline(previous,next,order){
     if(previous.mode!=="interactive")return;
-    confirmed(previous,order,!!next);
-    const scope=questions.get(previous.event);
-    if(!next)votes.delete(previous.event);
+    const {event,destination:{thread,root}}=previous;
+    paintQuestion({event,thread,root},next,order);
+  }
+  // The channel and its discussion can both display the same question,
+  // even if the full reader has never been opened.
+  function paintQuestion({event,thread,root},next,order){
+    const scope={event,thread,root,order,present:!!next};
+    questions.set(event,scope);
+    if(!next)votes.delete(event);
     for(const slot of cards.keys()){
-      if(!slot.isConnected||slot.dataset.appFull!=="false"||slot.dataset.appEvent!==String(previous.event))continue;
+      if(!slot.isConnected||slot.dataset.appFull!=="false"||slot.dataset.appEvent!==String(event))continue;
       const rendered=cards.get(slot)?.question?.();
       if(rendered&&!sameQuestion(scope,rendered))continue;
       if(!next)cards.set(slot,null);
       if(host.paint)host.paint(slot,next);
       else if(next)card(slot,next);
       else slot.replaceChildren();
+      // An unchanged projection keeps its existing editor and caret.
+      const render=cards.get(slot);
+      if(render)render.confirmed=scope;
     }
   }
   function ownsQuestionFocus(){
@@ -2708,7 +2713,7 @@ export function createApps(host){
     function observe(post,order,checked=true){
       const event=post.id,latest=questions.get(event),next=post.app_card;
       const reading=v?.kind==="card"&&v.card.mode==="interactive"&&v.card.event===event&&live(serial);
-      if(!reading&&!latest)return;
+      if(!reading&&!latest&&next?.mode!=="interactive")return;
       if(next&&(next.event!==event||latest&&!sameQuestion(latest,next)||reading&&!sameCard(v.card,next)))return;
       // A delayed chat page still owns the rest of the conversation. Keep
       // only the newer, confirmed question in its matching message row.
@@ -2721,8 +2726,8 @@ export function createApps(host){
         return;
       }
       if(!checked)return;
-      if(reading)updateInline(v.card,next,order);
-      else questions.set(event,{...latest,order,present:!!next,rechecking:false});
+      if(latest)paintQuestion(latest,next,order);
+      else updateInline(reading?v.card:next,next,order);
       // A confirmed question can precede the first full render. A page
       // that omits this post provides no information about it.
       if(reading&&order>=v.opened)refreshQuestion(v,sameCard(v.card,next)?next:null);
@@ -3046,6 +3051,7 @@ export function createApps(host){
     // its Retry button beside a replacement that reused the event number.
     const previous=votes.get(c.event);
     if(previous?.question&&previous.question!==projection)votes.delete(c.event);
+    render.confirmed=questions.get(c.event);
     render.question=()=>sent&&!c.sent?{...c,sent:true}:c;
     render.refresh=next=>{
       if(!mounted()||projection!==responseProjection(next))return false;

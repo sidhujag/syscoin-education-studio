@@ -374,6 +374,9 @@ export function drawWork(items,actions,previous=expandedWork()){
 // can resolve it. Keep text and the request ID across a lost response.
 export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
   let current;
+  // Session-only drafts. A fresh detail read must match the original
+  // question, recipient, recommendation and linked work before restoring.
+  const drafts=new Map();
   const validId=value=>Number.isSafeInteger(value)&&value>0;
   function close(){
     if(current){
@@ -385,11 +388,16 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       ["id","revision","lead_id","title","work_id","work_version","question","recommendation","route"]
         .every(key=>!(key in source)||source[key]===card[key]);
   }
+  function listed(inbox,source){
+    return !inbox||inbox.latest.some(row=>row.kind==="decision"&&row.thread==="decision:"+source.id&&
+      row.id===source.revision&&row.sender===source.lead_id&&row.title===source.title);
+  }
   function check(inbox,cards){
+    for(const [id,{source}] of drafts)
+      if(!memberName(source.lead_id)||!listed(inbox,source)||cards&&!cards.some(row=>matches(source,row)))drafts.delete(id);
     if(!current||current.changed)return;
     const source=current.source;
-    if(inbox&&!inbox.latest.some(row=>row.kind==="decision"&&row.thread==="decision:"+source.id&&
-       row.id===source.revision&&row.sender===source.lead_id&&row.title===source.title))return current.stale();
+    if(!current.contact()||!listed(inbox,source))return current.stale();
     if(cards){
       const card=cards.find(row=>matches(source,row));
       if(!card)return current.stale();
@@ -398,13 +406,22 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
   }
   async function open(source,inbox,cards,returnFocus){
     if(!ready()||current)return;
-    const {id,revision}=source,who=memberName(source.lead_id);
-    let data,request,pinned,unconfirmed=false;
+    const {id,revision,lead_id}=source;
+    const author=node("bdi"),recipient=node("bdi");
+    let who,data,request,pinned,unconfirmed=false;
     const dialog=node("dialog","site-request"),content=node("div","decision-body"),status=showProgress(node("p"),"Loading…","Still loading the decision…");
     const form=node("form"),buttons=node("div","buttons"),later=node("button","","Later");
     const send=node("button","primary","Send decision"),input=node("textarea"),retry=node("button","quiet","Retry");
     retry.type="button";
-    const item=current={source,dialog,stale(){
+    const item=current={source,dialog,contact(){
+      // A namesake can join while the owner types. Update only the labels
+      // for this exact lead, preserving the question, answer and request.
+      const label=memberName(lead_id);
+      if(!label)return false;
+      if(label!==who)author.textContent=recipient.textContent=who=label;
+      return true;
+    },stale(){
+      drafts.delete(id);
       item.changed=true;
       const retiring=content.contains(document.activeElement)||document.activeElement===send;
       content.replaceChildren();
@@ -433,6 +450,8 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     }
     function dismiss(){
       if(!live()||item.sending)return;
+      if(!item.changed&&!unconfirmed&&data&&input.value.trim())
+        drafts.set(id,{source:data,body:input.value});
       finish();
       if(unconfirmed)notice("Answer unconfirmed. Check "+who+"’s private chat.");
     }
@@ -463,7 +482,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
         status.textContent=e.message||"Couldn’t load this request.";
         if(!e.status||e.status===408||e.status===429||e.status>=500){
           status.append(" ",retry);reader?.handoff(retry);
-        }else reader?.handoff(later);
+        }else{drafts.delete(id);reader?.handoff(later);}
         return;
       }
       if(!live()||item.changed){reader?.close();return;}
@@ -475,7 +494,13 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       const linked=data.work?validId(data.work_id)&&validId(data.work_version):data.work_id===0&&data.work_version===0;
       if(!linked){item.stale();reader?.handoff(later);return;}
       item.source=data;
-      const by=node("small","",who+" · Decision #"+id),question=node("h2","",data.question);
+      const draft=drafts.get(id);
+      drafts.delete(id);
+      if(draft&&matches(draft.source,data)&&matches(data,draft.source)){
+        input.value=draft.body;send.disabled=false;
+      }
+      const by=node("small"),question=node("h2","",data.question);
+      by.append(author," · Decision #"+id);
       if(data.title&&data.title!==data.question)by.append(" · ",node("bdi","",data.title));
       question.dir="auto";question.tabIndex=-1;
       content.append(by,question);
@@ -489,9 +514,9 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
                     node("p","answer",data.work.body));
         content.append(work);
       }
-      const label=node("label","","Your answer");
-      input.ariaLabel="Your answer to "+who;
-      label.append(input);
+      const label=node("label"),destination=node("span","","Your answer to ");
+      destination.append(recipient);
+      label.append(destination,input);
       const scope=node("small","","Private direction only. Permissions and external systems stay unchanged.");
       scope.id="decision-scope";
       content.append(label,scope);
@@ -542,5 +567,5 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       }finally{refresh();}
     };
   }
-  return {open,close,check};
+  return {open,close(){drafts.clear();close();},check};
 }

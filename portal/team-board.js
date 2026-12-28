@@ -400,11 +400,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       const empty=!latest.pendingDay&&!overview.lanes.some(l=>l.count);
       $("board-times").hidden=empty;
       if(empty){
-        if(!columns.querySelector(".empty-board")){
-          const message=node("div","empty-board");
-          message.append(node("strong","","No current tasks"),node("p","","New assignments and progress will appear here. Earlier work is in All work & history."));
-          columns.replaceChildren(message);
-        }
+        const message=node("div","empty-board");
+        const start=$("team-chat").hidden?"New assignments and progress will appear here.":
+          "Message the coordinator to request an assignment.";
+        message.append(node("strong","","No current tasks"),node("p","",start+" Earlier work is in All work & history."));
+        if(!columns.firstChild?.isEqualNode(message))columns.replaceChildren(message);
         return;
       }
       if(columns.querySelector(".empty-board"))columns.replaceChildren();

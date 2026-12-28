@@ -494,16 +494,21 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     const responsible=["Responsible",people("responsible",currentIds)];
     const currentSet=new Set(currentIds);
     const previous=card.assignees.filter(id=>!currentSet.has(id)).map(id=>display(names,id));
+    const created=["Created by",people("creator",card.creator?[card.creator]:[])];
+    const supervisor=["Supervisor",people("supervisor",card.supervisor?[card.supervisor]:[])];
+    // With no current lead, expose an existing route to ask about the
+    // assignment. A previous contributor alone is never a contact.
+    const ask=team&&!currentIds.length&&[supervisor,created].find(([,value])=>value?.querySelector?.(".task-contact"));
     const list=facts([
-      ["Created by",people("creator",card.creator?[card.creator]:[])],
+      ...(ask===created?[]:[created]),
       ...(team?[]:[responsible]),
       [workState(card)==="needs_assignment"?"Previous lead":card.closed?"Other participants":"Earlier contributors",previous.join(", ")],
-      ["Supervisor",people("supervisor",card.supervisor?[card.supervisor]:[])],
+      ...(ask===supervisor?[]:[supervisor]),
       ["Shared with",card.audience==="team"?"Team":card.audience==="studio"?"Studio":""]
     ],"task-facts");
     const rows=[];
     if(team){
-      rows.push(facts([responsible],"task-facts task-responsible"));
+      rows.push(facts(ask?[responsible,["Ask about assignment",ask[1]]]:[responsible],"task-facts task-responsible"));
       if(list.childElementCount){
         const more=node("details","task-roles"),summary=node("summary","","People and sharing"),here=page;
         summary.dataset.workControl="detail:roles:"+card.key;

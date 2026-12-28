@@ -851,7 +851,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const entry={el,id,thread,type:"chat",update,sync,stopResume,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
     entry.watch=fields=>{write.watch(fields);fields.set(note,fitPendingFeed);};
-    let snapshot,appRevision,headerVersion,position,serial=0,items=[],before,loading,people={},labels,drawn=new Map();
+    let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,drawn=new Map();
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
     const memberCount=()=>1+entry.room.members.length+entry.room.people.length;
     function identifyHeading(header){
@@ -1090,7 +1090,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         }
         display(post);
       }
-      if(!items.length&&!thread)rows.push(node("p","ph-empty","No messages yet. Start the conversation."));
+      if(!items.length&&!thread)rows.push(node("p","ph-empty",entry.room.members.some(member)?
+        "No messages yet. Type @ to ask an agent for a reply.":"No messages yet. Start the conversation."));
       updateRows(feed,rows);drawn=next;
       if(open?.panel===entry&&checkPreview()&&
          (page.root?.id===open.event||page.items.some(item=>item.id===open.event)))open.verified=version;
@@ -1115,7 +1116,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // confirms this room. A refusal or mismatched page cancels the return.
       if(!recheck)position=null;
       else if(entry.room&&el.getClientRects().length)position=write.pause(feed);
-      ++serial;loading=snapshot=entry.room=labels=null;items=[];before=null;people={};
+      ++serial;loading=snapshot=entry.room=labels=null;retryEarlier=false;items=[];before=null;people={};
       drawn.clear();feed.replaceChildren();note.replaceChildren();write.reset();
       refreshHeading();
     }
@@ -1135,7 +1136,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(entry.room?.title===current.title)identifyHeading(el.firstChild);
       const stamp=JSON.stringify([current.title,current.latest,current.updated_at,current.revision,current.app_revision,
         current.portrait_revision,overview.portrait,overview.owner_portrait,overview.members.map(m=>[m.id,m.name,m.portrait])]);
-      if(stamp!==snapshot)return read(0,stamp);
+      if(stamp!==snapshot||retryEarlier&&!loading)return read(0,stamp);
     }
     async function read(cursor=0,stamp=snapshot){
       // A push and a click for history can cross in either order. Finish the
@@ -1160,20 +1161,23 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         if(page.group?.id!==id||page.group.revision!==channel(id).revision||thread&&!page.root){
           readError(true,"This channel changed. ",button("ph-inline","Refresh",()=>refresh()));return;
         }
-        if(!cursor&&appRevision!==pending.appRevision&&page.items.length){
+        if(!cursor&&(retryEarlier||appRevision!==pending.appRevision)&&page.items.length){
           const first=page.items[0].id,index=items.findIndex(m=>m.id===first);
           if(index>0){
             // Without the optional renderer we can't recheck off-page cards.
             // Drop their previous projections rather than reuse a stale summary.
             const kept=items.slice(0,index);
-            const older=apps()?await apps().earlier(kept,current):kept.map(({app_card,...post})=>post);
+            const older=apps()?await apps().earlier(kept,current):{rows:kept.map(({app_card,...post})=>post)};
             if(!current())return;
             if(pending.appRevision!==channel(id).app_revision){pending.refresh=true;return;}
-            items.splice(0,index,...older);
+            items.splice(0,index,...older.rows);
+            pending.retry=older.retry;
           }
         }
         if(pending.appRevision!==channel(id).app_revision){pending.refresh=true;return;}
-        if(!cursor)appRevision=pending.appRevision;
+        // Let the next normal workspace refresh retry an interrupted
+        // batch even if the channel and Apps revisions stayed the same.
+        if(!cursor){appRevision=pending.appRevision;retryEarlier=!!pending.retry;}
         const reveal=followPendingFeed(feed);pendingFeeds.delete(feed);
         note.replaceChildren();render(page,!!cursor,version);snapshot=stamp;
         if(reveal&&document.activeElement===feed&&!elementPlacement(feed)?.full)

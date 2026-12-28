@@ -559,6 +559,11 @@ test("Participant composer · rapid rotation retains the focused "+(reply?"reply
   // A new edit, including one without a keydown, resumes composing.
   await draft.fill("Road 26");
   await p.evaluate(()=>scrollTo(0,0));await settle();
+  // At 240px the compact composer now peeks into view. Exercise the
+  // original fully off-screen editing case with less keyboard space.
+  assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top<innerHeight));
+  await p.setViewportSize({width:501,height:200});await settle();
+  await p.evaluate(()=>scrollTo(0,0));await settle();
   assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=innerHeight));
   await p.keyboard.insertText("!");
   await settle();await end();assert.equal(await draft.inputValue(),"Road 26!");
@@ -4749,6 +4754,12 @@ test("Participant navigation · visible Back from a short channel, "+mode,async 
   await p.evaluate(async()=>{fixture.add(1,43,"kai","Reread the notes.",40);await home.refresh();});
   await checkNavigationFocus(back);
   if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,"participant-back-"+mode+".png")});
+  // Leave room for the same deliberate 61px scroll after the compact
+  // layout has already passed the initial focus checks at 240px.
+  if(mode!=="delayed"){
+    await p.setViewportSize({width:320,height:200});
+    await checkNavigationFocus(back);
+  }
   const top=await p.evaluate(()=>{scrollTo(0,61);return scrollY;});
   assert.ok(top>50);
   await p.evaluate(async()=>{fixture.add(1,44,"kai","One more update.",40);await home.refresh();});

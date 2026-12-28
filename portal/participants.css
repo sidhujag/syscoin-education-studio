@@ -10,11 +10,12 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
     border-right:1px solid #293632;
   }
   body:has(#participant-home:not([hidden]))>header:not(:has(nav:not([hidden]))) .mast{
-    min-height:63px;width:100%;gap:4px;padding:0 12px 0 16px;
+    min-height:63px;width:100%;gap:4px;padding:0 9px 0 12px;
   }
-  body:has(#participant-home:not([hidden])) .brand{font-size:16px;gap:3px}
-  body:has(#participant-home:not([hidden])) .brand img{width:25px;height:25px}
-  body:has(#participant-home:not([hidden])) #profile .quiet{font-size:13px;padding-inline:6px}
+  body:has(#participant-home:not([hidden])) .brand{font-size:14px;gap:3px;flex-wrap:wrap;overflow-wrap:normal}
+  body:has(#participant-home:not([hidden])) .brand img{width:21px;height:21px;margin:0}
+  body:has(#participant-home:not([hidden])) #profile .quiet{font-size:13px;padding-inline:4px;white-space:nowrap}
+  body:has(#participant-home:not([hidden]))>header:not(:has(nav:not([hidden]))) #profile{flex:none}
   body:not(:has(>header nav:not([hidden]))) #participant-home .ph-sidebar{padding-top:64px}
   body:has(#participant-home:not([hidden])):not(:has(>header nav:not([hidden]))) :is(#alert,#participant-home>.ph-notice:not(:empty)){margin-left:var(--ph-rail)}
 }

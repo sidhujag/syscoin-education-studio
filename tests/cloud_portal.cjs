@@ -2289,6 +2289,88 @@ test("Owner decision reading · denied retry stays closed to submission on a sho
   assert.equal(requests,2);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Owner decision recipient · private answer and replay distinguish identical names and roles at "+width,async t=>{
+  const {p,open,handlers,posts,items,receipt,dialog}=await decisionFixture(t,width);
+  const roster=handlers.snapshot().members,lead=roster.find(m=>m.id==="eng"),other=roster.find(m=>m.id==="dev-1");
+  Object.assign(lead,{name:other.name,role:other.role});
+  handlers.decision=()=>{if(posts.length===1){items.pop();return "drop";}return receipt;};
+  await open("/#activity");
+  if(width===320){
+    await p.click("#open-inbox");await p.click('#inbox-items [data-thread="decision:13"]');
+  }else await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
+  const answer=dialog.getByRole("textbox",{name:"Your answer to Alex Reed · eng",exact:true});
+  await answer.fill("Keep this version private.");
+  assert.equal(await dialog.locator("label > span").innerText(),"Your answer to Alex Reed · eng");
+  assert.match(await dialog.innerText(),/Alex Reed · eng · Decision #13/);
+  assert.equal(await dialog.evaluate(el=>el.scrollWidth-el.clientWidth),0);
+  await dialog.getByRole("button",{name:"Send decision"}).press("Enter");
+  await dialog.getByText(/Answer unconfirmed.*Check Alex Reed · eng.*private chat/).waitFor();
+  assert.equal(posts.length,1);assert.equal(posts[0].body.member_id,"eng");
+  await dialog.getByRole("button",{name:"Retry same answer"}).press("Enter");
+  await dialog.waitFor({state:"detached"});
+  assert.match(await p.textContent("#alert"),/Decision sent to Alex Reed · eng/);
+  assert.deepEqual(posts,[posts[0],posts[0]]);
+});
+
+test("Owner decision recipient · a namesake changes the label in place and a removed lead closes submission",async t=>{
+  const {p,open,handlers,posts,dialog}=await decisionFixture(t,390);
+  const roster=handlers.snapshot().members,other=roster.find(m=>m.id==="dev-1");
+  await open("/#activity");
+  await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
+  const answer=dialog.getByRole("textbox",{name:"Your answer to Sam",exact:true});
+  await answer.fill("Hold the build.");
+  const input=await answer.elementHandle();
+  for(const [role,label] of [["Developer","Sam · Lead · Engineering"],["Lead","Sam · eng"]]){
+    Object.assign(other,{name:"Sam",role});
+    await p.clock.fastForward(16000);
+    await dialog.getByRole("textbox",{name:"Your answer to "+label,exact:true}).waitFor();
+    assert.equal(await dialog.locator("label > span").innerText(),"Your answer to "+label);
+    assert.ok(await input.evaluate(el=>el===document.activeElement&&el.value==="Hold the build."));
+  }
+  roster.splice(roster.findIndex(m=>m.id==="eng"),1);
+  await p.clock.fastForward(16000);
+  await dialog.getByText(/no longer current/).waitFor();
+  assert.equal(await dialog.locator("textarea").count(),0);
+  assert.ok(await dialog.getByRole("button",{name:"Send decision"}).isDisabled());
+  assert.deepEqual(posts,[]);
+});
+
+for(const [dismiss,width] of [["Later",320],["Escape",1180]])
+test("Owner decision draft · "+dismiss+" restores only the same Work revision at "+width,async t=>{
+  const {p,open,handlers,posts,items,detail,dialog}=await decisionFixture(t,width);
+  const inbox=handlers.inbox;
+  handlers.inbox=()=>{
+    const data=inbox();data.latest[0].id=items[0].revision;return data;
+  };
+  await open("/#activity");
+  const origin=p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true});
+  const answer=dialog.getByRole("textbox",{name:"Your answer to Sam",exact:true});
+  const send=dialog.getByRole("button",{name:"Send decision",exact:true});
+  async function reopen(){
+    await origin.press("Enter");await answer.waitFor();
+  }
+  async function leave(){
+    if(dismiss==="Later")await dialog.getByRole("button",{name:"Later",exact:true}).tap();
+    else await answer.press("Escape");
+    await dialog.waitFor({state:"detached"});
+    assert.deepEqual(posts,[]);
+  }
+  const draft="  Hold the build.\nCheck the captions first.  ";
+  await reopen();await answer.fill(draft);await leave();
+  await reopen();
+  assert.equal(await answer.inputValue(),draft);assert.ok(await send.isEnabled());
+  await answer.fill(draft+"One more check.");await leave();
+  // Keep the event, member, wording and linked work identical. Only the
+  // recommendation revision changes in Work, Inbox and the fresh detail.
+  const prior=await origin.elementHandle();
+  detail.revision=++items[0].revision;
+  await p.clock.fastForward(16000);
+  await p.waitForFunction(button=>!button.isConnected,prior);
+  await reopen();
+  assert.equal(await answer.inputValue(),"");assert.ok(await send.isDisabled());
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Owner decision stays in Inbox and Work until answered at "+width,async t=>{
   const {p,open,handlers,posts,items,receipt,dialog}=await decisionFixture(t,width);
   handlers.decision=()=>{if(posts.length===1)return "drop";items.pop();return receipt;};
@@ -32669,6 +32751,44 @@ test("Team tasks · a delayed chat return never revives a revoked task or overwr
  reply.resolve(previous);await p.clock.fastForward(5200);
  assert.equal(await p.innerText("#team-task .task-title"),"Rechecked assignment");assert.deepEqual(posts,[]);
 });
+for(const width of [390,320])test("Team filters · Search and All departments stay readable with enlarged text at "+width,async t=>{
+ const {p,ready}=await boardDesk(t,width);
+ await p.setViewportSize({width,height:300});await ready();await p.locator("#team-people").press("Enter");
+ const bar=p.locator("#roster-query"),search=bar.locator("#find"),menu=bar.locator("select");
+ await search.focus();
+ // Enlarge just the controls. Their wrappers still use the ordinary page font.
+ await bar.locator("input,select").evaluateAll(nodes=>{
+   for(const el of nodes){el.style.fontFamily='"Noto Sans",sans-serif';el.style.fontSize="32px";}
+ });
+ const fit=await bar.evaluate(row=>{
+   const field=row.querySelector("#find"),select=row.querySelector("select");
+   const style=getComputedStyle(field),hint=getComputedStyle(field,"::placeholder");
+   const ctx=document.createElement("canvas").getContext("2d");
+   ctx.font=hint.fontWeight+" "+hint.fontSize+" "+hint.fontFamily;
+   // Measure the selected label with its native arrow, keeping the enlarged font.
+   const copy=select.cloneNode(false);
+   copy.append(select.selectedOptions[0].cloneNode(true));
+   Object.assign(copy.style,{position:"absolute",visibility:"hidden",width:"max-content",maxWidth:"none"});
+   select.after(copy);
+   const natural=copy.getBoundingClientRect().width;
+   copy.remove();
+   const a=field.getBoundingClientRect(),b=select.getBoundingClientRect(),r=row.getBoundingClientRect();
+   return {hint:field.placeholder,option:select.selectedOptions[0].text,
+     sizes:[hint.fontSize,getComputedStyle(select).fontSize],
+     glyphs:ctx.measureText(field.placeholder).width,available:field.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight),
+     natural,menu:b.width,separate:a.right<=b.left||a.bottom<=b.top,
+     contained:[a,b].every(box=>box.left>=r.left-1&&box.right<=r.right+1)&&
+       row.scrollWidth<=row.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth};
+ });
+ assert.deepEqual([fit.hint,fit.option,...fit.sizes],["Search","All departments","32px","32px"]);
+ assert.ok(fit.glyphs>0&&fit.glyphs<=fit.available&&fit.natural>0&&fit.menu>=fit.natural-1&&
+   fit.separate&&fit.contained,JSON.stringify(fit));
+ assert.ok(await search.evaluate(el=>el===document.activeElement));
+ await menu.focus();
+ await bar.locator("input,select").evaluateAll(nodes=>{for(const el of nodes)el.style.fontFamily=el.style.fontSize="";});
+ assert.ok(await menu.evaluate(el=>el===document.activeElement&&
+   Math.abs(el.getBoundingClientRect().top-document.querySelector("#find").getBoundingClientRect().top)<2));
+});
 test("Team filters · preserve department, focus and working scope across a resize and roster changes",async t=>{
  const {p,ready,handlers,posts,reads}=await boardDesk(t,320);
  const menu=p.getByRole("combobox",{name:"Department",exact:true}),search=p.locator("#find");
@@ -37838,6 +37958,22 @@ const captureTeam=async(p,name)=>{
   if(!process.env.STUDIO_TEST_SHOTS)return;
   await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
 };
+for(const width of [320,1180])test("Team Work · unassigned task offers its supervisor without assigning them at "+width,async t=>{
+  const {p,ready,board,cards,posts}=await boardDesk(t,width);
+  await ready();
+  const item=cards.find(c=>!c.assignees.length);
+  await board.locator(".team-card").filter({hasText:item.title}).press("Enter");
+  const facts=p.locator("#team-task .task-responsible");
+  await facts.waitFor();
+  assert.match(await facts.innerText(),/No assignee/);
+  const ask=facts.getByRole("button",{name:/Message Aster/});
+  assert.ok(await ask.isVisible());
+  await ask.press("Enter");
+  await p.locator("#draft").waitFor();
+  assert.equal(await p.locator("#draft").inputValue(),"");
+  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
 test("Team Work · a short touch tablet keeps the blocked owner visible",async t=>{
   const {p,board,ready,posts}=await boardDesk(t,390);
   await ready();await p.setViewportSize({width:820,height:360});
@@ -37897,6 +38033,10 @@ test("Team Work · decision, blocker, ownership and task in the first view at "+
   assert.equal(await p.locator("#people [data-member]").count(),3);
   await p.locator("#directory-clear").press("Enter");
   assert.equal(await p.locator("#people [data-member]").count(),10);
+  const submitted=p.locator('#people [data-member="com1"] + .task-jump');
+  assert.equal(await submitted.locator(".person-task-label").innerText(),"In review");
+  assert.match(await submitted.getAttribute("aria-label"),/Write backup guide.*In review/);
+  assert.equal(await p.locator('#people [data-member="com1"] .time').innerText(),"Working (reported)");
   await p.evaluate(()=>scrollTo(0,0));await captureTeam(p,"team-people-"+width);
   await p.locator("#team-hierarchy").press("Enter");
   await p.evaluate(()=>scrollTo(0,0));await captureTeam(p,"team-hierarchy-"+width);

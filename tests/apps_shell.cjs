@@ -2166,6 +2166,55 @@ test("Older participant cards are rechecked on a policy change, even outside the
   assert.deepEqual(requests.filter(r=>r.action==="shared").map(r=>r.events),[[8]]);
 });
 
+for(const opened of [false,true])for(const recovery of ["same snapshot","channel refresh","app revision","empty"])
+test("Paged participant · shared batch 503 then "+recovery+(opened?" after opening Apps":" in chat"),async t=>{
+  const {p,history,channel,requests,writes}=await mount(t,{role:"participant",paged:true,width:1180,height:760});
+  const post=history[7],card=post.app_card,main=p.locator(".ph-main"),panel=p.locator(".apps-host");
+  signedPrivateCard(card,[post]);card.audience="#Infrastructure · 3 people";
+  const row=main.locator('[data-message="8"]'),draft=main.locator(".ph-compose textarea");
+  await button(p,"Earlier messages").click();await button(row,"Choose build").waitFor();
+  await draft.fill("Separate channel draft");
+  if(opened){
+    await button(row,"Open").click();await button(panel,"Choose build").waitFor();
+    await button(p,"Close Apps").click();
+  }
+
+  // Fail only the retained-page batch. Apps detail reads omit the cursor.
+  const batch=b=>b.action==="shared"&&b.events?.includes(8)&&"cursor" in b;
+  let down=true,failures=0;
+  await p.route("**/api/studio?op=apps",route=>{
+    if(!down||!batch(route.request().postDataJSON()))return route.fallback();
+    failures++;return route.fulfill({status:503,json:{error:"Unavailable"}});
+  });
+  const refresh=async marker=>{
+    history[37].body=marker;
+    if(down||recovery!=="same snapshot")channel.updated_at++;
+    await p.clock.fastForward(6100);
+    await main.locator('[data-message="38"]').getByText(marker,{exact:true}).waitFor();
+    assert.equal(await draft.inputValue(),"Separate channel draft");
+  };
+  channel.app_revision++;await refresh("Page refreshed during outage.");
+  assert.equal(failures,1);assert.equal(await row.locator(".ap-card").count(),0);
+
+  down=false;
+  if(recovery==="empty")delete post.app_card;
+  if(recovery==="app revision"){channel.app_revision++;card.actions[0].label="Review revised build";}
+  await refresh("Page refreshed after recovery.");
+  assert.deepEqual(requests.filter(batch).map(b=>b.events),[[8]]);
+  if(recovery==="empty"){
+    await row.getByText(post.body,{exact:true}).waitFor();
+    assert.equal(await row.locator(".ap-card").count(),0);
+    assert.equal(await button(row,"Open").count(),0);
+  }else{
+    const label=card.actions[0].label;
+    await button(row,label).waitFor();await button(row,"Open").click();
+    await button(panel,label).click();await panel.getByLabel("Build",{exact:true}).waitFor();
+    await button(p,"Close Apps").click();
+  }
+  assert.equal(await draft.inputValue(),"Separate channel draft");assert.deepEqual(writes,[]);
+  assert.ok(requests.every(b=>["catalog","shared"].includes(b.action)));
+});
+
 test("Withdrawn feature closes loaded work and leaves chat plus the original media control usable",async t=>{
   const {p,dm,pick,user,history,writes}=await mount(t);
   await dm();await p.locator("#draft").fill("Still here");
@@ -3993,4 +4042,52 @@ for(const [width,height,dir,phase] of [
   }
   assert.equal(await draft.inputValue(),phase==="edit"?"Continuing the draft":"Separate chat draft");
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote"].includes(d.action)));
+});
+
+for(const [opened,change] of [[true,"replacement"],[false,"replacement"],[true,"empty"],[true,"closed"]])
+test("Channel and discussion · later root read wins · "+change+(opened?" after closing Apps":" without Apps"),async t=>{
+  const {p,history,channel,card,requests,writes}=await mount(t,{role:"participant",width:1320,height:846});
+  const main=p.locator(".ph-main"),side=p.locator(".ph-side"),panel=p.locator(".apps-host");
+  const row=main.locator('[data-message="39"]'),root=side.locator('[data-message="39"]');
+  await row.locator(".ap-card").waitFor();signedPrivateCard(card,history);
+  card.audience="#Infrastructure · 3 people";delete card.actions[0].inputSchema.properties.build.enum;
+  channel.app_revision++;await p.clock.fastForward(6100);await button(row,"Choose build").waitFor();
+  await row.locator(".ph-reply").click();await button(root,"Choose build").waitFor();
+  if(opened){
+    await button(row,"Open").click();await button(panel,"Choose build").waitFor();
+    await button(p,"Close Apps").click();
+  }
+  const draft=side.locator(".ph-compose textarea");
+  await draft.fill("Unsent discussion reply");
+
+  // Both responses describe the same change. Let the later discussion
+  // read finish first, then edit its answer before the main feed returns.
+  const held=Promise.withResolvers(),reads=[];
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=channel-read*",async route=>{
+    const id=new URL(route.request().url()).searchParams.get("root");
+    reads.push(id);if(!id)await held.promise;
+    return route.fallback();
+  });
+  const label="Review revised build",editing=change==="replacement";
+  if(editing){card.stamp="replacement-question";card.actions[0].label=label;}
+  else if(change==="empty")delete history.at(-1).app_card;
+  else{card.can_respond=false;card.actions=[];}
+  history[37].body="Main feed refreshed.";
+  const current=scope=>editing?button(scope,label):
+    scope.getByText(change==="empty"?history.at(-1).body:"Read-only",{exact:true});
+  const visible=()=>Promise.all([row,root].map(async scope=>
+    [await current(scope).count(),await button(scope,"Choose build").count()]));
+  const field=root.getByLabel("Build",{exact:true});
+  channel.app_revision++;await p.clock.fastForward(6100);await current(root).waitFor();
+  const first=await visible();
+  if(editing){await current(root).click();await field.fill("My revised answer");}
+  held.resolve();
+  await main.locator('[data-message="38"]').getByText(history[37].body,{exact:true}).waitFor();
+  assert.deepEqual(reads,[null,"39"]);
+  assert.deepEqual(await visible(),[[1,0],[1,0]],"after the main feed returns");
+  assert.deepEqual(first,[[1,0],[1,0]],"while the main feed is pending");
+  if(editing){assert.equal(await field.inputValue(),"My revised answer");assert.ok(await field.isEditable());}
+  assert.equal(await draft.inputValue(),"Unsent discussion reply");assert.deepEqual(writes,[]);
+  assert.ok(requests.every(b=>["catalog","shared"].includes(b.action)));
 });

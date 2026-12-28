@@ -660,22 +660,26 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   const orders=new WeakMap();
   async function earlier(rows,valid){
     const groups=new Map(),cards=new Map(),reads=new Map();
+    let retry=false;
     for(const row of rows){
-      if(!row.app_card)continue;
-      const dest=row.app_card.destination,key=JSON.stringify(dest);
+      // A failed batch removes the display, not the reference needed
+      // to check this event again. Never keep its data or input fields.
+      const dest=row.app_card?.destination??orders.get(row)?.destination;
+      if(!dest)continue;
+      const key=JSON.stringify(dest);
       if(!groups.has(key))groups.set(key,{destination:dest,ids:[]});
       groups.get(key).ids.push(row.id);
     }
     for(const {destination,ids} of groups.values()){
       while(ids.length&&alive()&&valid()){
         const events=ids.splice(0,50);
-        let cursor=0;
+        let cursor=0,order;
         try{
           do{
-            const order=questionRead();
+            order=questionRead();
             // A failed batch cannot confirm a withdrawal. Keep its start
             // so it cannot erase a later successful read of the same row.
-            for(const event of events)if(!cursor||event<cursor)reads.set(event,{order,checked:false});
+            for(const event of events)if(!cursor||event<cursor)reads.set(event,{order,checked:false,destination});
             const page=await api({action:"shared",destination,events,cursor});
             for(const card of page.items)if(events.includes(card.event))cards.set(card.event,card);
             // Only this slice of the descending page was actually checked.
@@ -684,15 +688,21 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
             if(!page.next||cursor&&page.next>=cursor)break;
             cursor=page.next;
           }while(alive()&&valid());
-        }catch{break;}
+        }catch(error){
+          if(!error.status||error.status>=500||error.status===408||error.status===429)retry=true;
+          for(const event of ids)reads.set(event,{order,checked:false,destination});
+          break;
+        }
       }
     }
-    return rows.map(row=>{
-      if(!row.app_card)return row;
+    const earlier=rows.map(row=>{
+      const destination=row.app_card?.destination??orders.get(row)?.destination;
+      if(!destination)return row;
       const next={...row,app_card:cards.get(row.id)};
       if(reads.has(row.id))orders.set(next,reads.get(row.id));
       return next;
     });
+    return {rows:earlier,retry};
   }
   check();panel.catalog().catch(()=>{});
   return {

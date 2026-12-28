@@ -12,6 +12,7 @@ await Promise.all(["/apps.css","/apps-shell.css"].map(href=>new Promise((resolve
 
 function glyph(kind){
   return pathIcon({
+    add:"M4 12h16M12 4v16",
     pin:"M15 3l6 6-3 1-4 5-1 5-9-9 5-1 5-4zM8 16l-5 5",
     file:"M20 11l-8.5 8.5a6 6 0 1 1-8.5-8.5l8-8a4 4 0 1 1 5.7 5.7l-8 8a2 2 0 0 1-2.9-2.8L13 7",
     shared:"M3 5h18v12H10l-5 4v-4H3zM7 9h10M7 13h6"
@@ -128,16 +129,40 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     else if(rail)box.prepend(nav);
     else $("human-channels").before(nav);
   }
+  const compact=matchMedia("(max-width:750px)");
+  function syncMention(plus){
+    const mention=plus.parentElement?.querySelector(".ph-mention");
+    if(!mention)return;
+    // Transfer focus before hiding the inline control, including late Apps setup.
+    const replace=compact.matches&&document.activeElement===mention;
+    if(replace)plus.focus({preventScroll:true});
+    plus.classList.toggle("apps-compact",compact.matches);
+    if(replace)revealLauncher(plus);
+    const available=compact.matches&&!mention.hidden&&!mention.disabled;
+    plus.ariaLabel=plus.title=available?"Mentions and apps":"Use an app";
+    if(picker?.plus!==plus||!picker.mention)return;
+    if(!available&&document.activeElement===picker.mention)picker.search.focus({preventScroll:true});
+    picker.mention.hidden=!available;
+  }
+  function syncMentions(){
+    for(const plus of guest?.space.querySelectorAll(".ph-box .apps-add")||[])syncMention(plus);
+  }
   function composer(box,source,attach=null){
     const prior=box.querySelector(".apps-add");
-    if(prior&&sources.has(prior))return;
+    if(prior&&sources.has(prior))return syncMention(prior);
     prior?.remove();
-    const plus=button("+",()=>choose(plus,attach),"apps-add apps-source");
+    const plus=button("",()=>choose(plus,attach),"apps-add apps-source");
+    plus.append(glyph("add"));
     plus.ariaLabel=plus.title=attach&&!attach.hidden?"Attachments and apps":"Use an app";
     plus.setAttribute("aria-haspopup","dialog");plus.setAttribute("aria-expanded","false");
     sources.set(plus,source);
     const replace=attach&&document.activeElement===attach;
     box.prepend(plus);
+    const mention=box.querySelector(".ph-mention");
+    if(mention){
+      observer.observe(mention,{attributes:true,attributeFilter:["hidden","disabled"]});
+      syncMention(plus);
+    }
     if(replace)plus.focus({preventScroll:true});
     if(attach)plus.onblur=e=>{
       if(!e.relatedTarget)queueMicrotask(()=>recoverLauncher(plus));
@@ -214,12 +239,26 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     // Start at Attach or the dialog itself. Adding Search after opening
     // avoids summoning a touch keyboard or focusing a distant footer.
     showLayer(menu,plus);
-    menu.append(search,list,browse,shared);
+    const mention=plus.parentElement.querySelector(".ph-mention");
+    if(mention){
+      const row=node("div","apps-search-row");
+      const pick=action("",()=>{
+        if(!compact.matches||mention.hidden||mention.disabled||!plus.isConnected)return;
+        plus.parentElement.querySelector("textarea").focus();
+        mention.click();
+      },"apps-mention");
+      pick.ariaLabel=pick.title=mention.ariaLabel;
+      pick.append(mention.querySelector("svg").cloneNode(true));
+      view.mention=pick;view.search=search;
+      syncMention(plus);
+      row.append(pick,search);menu.append(row);
+    }else menu.append(search);
+    menu.append(list,browse,shared);
     if(findFirst)search.focus({preventScroll:true});
     position();
     const selection=()=>{
       const field=document.activeElement;
-      return list.contains(field)||field===browse||field===shared?field:null;
+      return list.contains(field)||field===browse||field===shared||field===view.mention?field:null;
     };
     const nested=()=>list.scrollHeight>list.clientHeight;
     const inView=({rect,clip})=>rect.top+rect.height/2>=clip.top&&rect.top+rect.height/2<=clip.bottom;
@@ -239,7 +278,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       away=null;view.motion.reset();
       row.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
     };
-    for(const area of [list,browse,shared]){
+    for(const area of [list,browse,shared,view.mention].filter(Boolean)){
       area.onfocusout=release;
       area.onkeydown=area.onkeyup=guardOpen;
     }
@@ -555,13 +594,14 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       if(plus)plus.ariaLabel=plus.title=attach.hidden?"Use an app":"Attachments and apps";
     }
     if(picker&&!current(picker.scope))dismiss();
+    if(!owner)syncMentions();
     if(active&&!current(active))leave();
     // A narrower chat can hide the rail before the window resize arrives.
     // Keep the same app mounted for the switch from dock to dialog.
     if(active&&!full()&&!dockTarget())leave();
     placeNav();
   }
-  function resize(){layout();position();}
+  function resize(){syncMentions();layout();position();}
   function escape(e){
     if(e.key!=="Escape"||e.isComposing||e.defaultPrevented||!root.open||menu.open)return;
     if(e.target.matches?.('input[role="combobox"][aria-expanded="true"]'))return;

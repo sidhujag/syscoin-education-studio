@@ -2877,6 +2877,7 @@ export function createApps(host){
     box.setAttribute("role","group");box.ariaLabel=line(c.name,"Shared by "+c.author);
     const actions=div("choices"),editor=div("inline"),notice=status(),buttons=[];
     const readerPort=()=>notice.closest(".ap-scroll,#messages,.discussion-list,.ph-feed");
+    const receiptOwner=Symbol();
     let sent=c.sent===true,editing=null;
     if(interactive)box.append(actions,editor,notice);
     if(!full){
@@ -2895,7 +2896,9 @@ export function createApps(host){
     const restored=view?.responseDraft;
     if(restored){
       const index=c.actions?.findIndex(action=>action.id===restored.action);
-      if(index>=0&&mounted()&&!bound.readOnly&&c.can_respond&&!votes.get(c.event))
+      // A submitted draft leaves the view before dispatch. An exact
+      // reauthorization may still restore an independent, unsent one.
+      if(index>=0&&mounted()&&!bound.readOnly&&c.can_respond)
         choose(c.actions[index],buttons[index],restored.draft);
       else dropResponse(view);
     }
@@ -2907,7 +2910,7 @@ export function createApps(host){
     }
     function choose(action,trigger,restoredDraft){
       const job=votes.get(c.event),context=host.origin(slot);
-      if(!mounted()||context.readOnly||!c.can_respond||job&&!job.done)return;
+      if(!mounted()||context.readOnly||!c.can_respond||job&&!job.done&&!restoredDraft)return;
       if(editing?.action===action.id&&editing.fields.form.isConnected){
         focus(editing.fields.form.querySelector("input,select,textarea")||editing.fields.run);
         return;
@@ -2920,12 +2923,12 @@ export function createApps(host){
         focus(editing.cancel);
         return;
       }
-      if(job?.done)votes.delete(c.event);
+      if(job?.done&&!restoredDraft)votes.delete(c.event);
       notice.style.minHeight="";notice.textContent="";
       if(!restoredDraft)dropResponse(view);
       const draft=restoredDraft||new Map(),fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
         draft,(values,run)=>{
-          if(!fields.form.isConnected||!mounted())return;
+          if(!fields.form.isConnected||!mounted()||run.disabled)return;
           // Match the signed response bound before removing the editable form.
           if(new TextEncoder().encode(JSON.stringify(values)).length>2000){
             notice.textContent="Choose a smaller answer.";return;
@@ -2934,33 +2937,53 @@ export function createApps(host){
         },null,{author:c.author,again:sent});
       labelAction(fields.form.firstElementChild,action);
       const cancel=button("Cancel",()=>{
+        if(editing?.cancel!==cancel||!cancel.isConnected)return;
         const owned=editor.contains(document.activeElement);dropResponse(view);editing=null;editor.replaceChildren();render();if(owned)focus(trigger);
       },"ap-link");
       editing={action:action.id,draft,fields,cancel};
-      if(view)view.responseDraft={action:action.id,draft};
+      showEditor();
+      if(restoredDraft&&job)render();
+      if(document.activeElement===trigger)focus(fields.form.querySelector("input,select,textarea")||fields.run);
+    }
+    function showEditor(){
+      const {action,draft,fields,cancel}=editing;
+      if(view)view.responseDraft={action,draft};
       editor.replaceChildren(fields.form);
       if(fields.run)editor.append(fields.run);
       editor.append(cancel);
-      if(document.activeElement===trigger)focus(fields.form.querySelector("input,select,textarea")||fields.run);
     }
     function render(attempt,item,error){
       const job=votes.get(c.event),prior=document.activeElement;
       const parked=receiptReader?.notice===notice&&receiptReader.job===attempt?receiptReader:null;
       function draw(){
         buttons.forEach(b=>b.disabled=!c.can_respond||!!job&&!job.done);
+        // Only the editor that submitted becomes a receipt. Another copy of
+        // this card can have a different unsent answer, even for the same choice.
+        if(editing?.fields.run)editing.fields.run.disabled=!!job&&!job.done;
         if(!job){
-          notice.textContent=error|| (sent?"You already sent a response.":"");
+          // Reattach a refused answer before handing off focus to its
+          // notice so the reader sees the final layout.
+          const other=editing&&attempt&&editing.fields.form.isConnected;
+          if(editing&&!other)showEditor();
+          notice.textContent=other?"Your draft is unsent. The other response was declined.":
+            error|| (sent?"You already sent a response.":"");
           return notice;
         }
         if(job.done)sent=true;
-        dropResponse(view);editing=null;editor.replaceChildren();
+        if(!editing)editor.replaceChildren();
+        else if(job.done||job.pending){
+          if(job.done&&editing.fields.run)editing.fields.run.textContent="Send another privately";
+          notice.textContent=job.done?"Another response was sent. Your draft is unsent.":
+            "Sending another response. Your draft is unsent.";
+          return notice;
+        }
         if(job.done||job.pending){
           notice.textContent=job.done?"Sent privately.":"Sending privately…";
           return notice;
         }
         const retry=button("Retry",e=>send(e.currentTarget,job.body,job),"ap-link");
         retry.ariaLabel=retry.title="Retry same response";
-        notice.replaceChildren(node("bdi","","Delivery unconfirmed.")," ",retry);
+        notice.replaceChildren(node("bdi","",editing?"Your draft is unsent. Delivery of the other response is unconfirmed.":"Delivery unconfirmed.")," ",retry);
         return retry;
       }
       if(parked){
@@ -2972,7 +2995,7 @@ export function createApps(host){
         parked.reader.handoff(draw(),()=>{parked.port.scrollTop=top;});
         releaseReceiptReader(attempt);return;
       }
-      if(job===attempt&&job?.pending&&attempt.body.stamp===c.stamp&&mounted()&&
+      if(job===attempt&&job?.pending&&job.owner===receiptOwner&&attempt.body.stamp===c.stamp&&mounted()&&
          (editor.contains(prior)||prior!==notice&&notice.contains(prior))){
         const port=readerPort()||document.scrollingElement;
         const hold={job:attempt,notice,port};
@@ -3004,14 +3027,24 @@ export function createApps(host){
     }
     async function send(control,body,retry){
       const prior=votes.get(c.event),context=host.origin(slot);
-      if(!mounted()||context.readOnly||(retry?prior!==retry||retry.pending:!!prior))return;
+      // A surviving editor now explicitly offers a separate response. A
+      // repeated press on a retired submitter cannot claim that editor.
+      const another=prior?.done&&sent&&editing?.fields.run===control&&!control.disabled&&control.getClientRects().length;
+      if(!mounted()||context.readOnly||(retry?prior!==retry||retry.pending:prior&&!another))return;
       if(!retry&&(!c.can_respond||body.stamp!==c.stamp))return;
       // WebKit can focus the surrounding reader, dialog or receipt on tap.
       // Hand this press to its button before the editor shrinks under it.
       const focused=document.activeElement;
       if(focused===notice||focused===readerPort()||focused===control.closest("dialog"))
         control.focus({preventScroll:true});
-      const job={pending:true,body};
+      // Keep the submitted fields only for this attempt. A hidden or
+      // replacement panel must never hydrate from an in-flight answer.
+      const submitted=!retry&&editing;
+      if(submitted){
+        if(view)delete view.responseDraft;
+        editing=null;
+      }
+      const job={pending:true,body,owner:receiptOwner};
       votes.set(c.event,job);updateVotes(job);
       try{
         const result=await host.api(body);
@@ -3024,6 +3057,8 @@ export function createApps(host){
         if(votes.get(c.event)!==job||entry!==session)return;
         job.pending=false;
         if(definite(e))votes.delete(c.event);
+        if(submitted&&[400,422].includes(e?.status)&&mounted()&&c.can_respond&&body.stamp===c.stamp)
+          editing=submitted;
         updateVotes(job,null,definite(e)&&mounted()?message(e):"");
       }finally{releaseReceiptReader(job);}
     }

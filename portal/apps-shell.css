@@ -16,11 +16,18 @@
 #participant-home .apps-nav{flex:none;max-height:28%;overflow:auto;margin:0 13px;scrollbar-width:thin}
 #participant-home .ph-box .apps-add,#detail .apps-add{
  display:inline-grid;grid-template:100% / 100%;place-items:center;overflow:clip;flex:none;width:44px;height:44px;margin-block:-2px;
- border:0;background:transparent;padding:0;color:#a2b4ac;font:400 26px/1 system-ui}
+ border:0;background:transparent;padding:0;color:#a2b4ac}
+#detail .apps-add svg,#participant-home .ph-box .apps-add svg{
+ display:block;width:20px;height:20px;stroke:currentColor;stroke-linecap:round;stroke-width:2;fill:none}
+@media (max-width:750px){
+ #participant-home .ph-box .apps-add{margin-block:-1px}
+}
 @media (any-pointer:coarse){
  #participant-home .ph-box .apps-add{margin-block:0}
 }
 #participant-home .ph-box .apps-add:hover,#detail .apps-add:hover{background:#284137;color:#edf6f1}
+/* Removing the Apps launcher automatically restores the inline action. */
+#participant-home .ph-box .apps-add.apps-compact~.ph-mention{display:none}
 #detail .composer-bar:has(.apps-add) #attach,#detail #send.steering .apps-add{display:none}
 /* On a narrow chat the failed file takes the launcher's place. */
 @container conversation (width < 420px){
@@ -41,6 +48,9 @@
 .apps-chooser .apps-found>button:first-child::before{content:"";position:absolute;inset:-2px 0 0}
 /* A touch near a fractional row edge can round into its neighbour. */
 .apps-chooser button+button{margin-top:3px}
+.apps-chooser .apps-search-row{display:flex;align-items:center;gap:4px}
+.apps-chooser .apps-search-row input{min-width:0;flex:1}
+.apps-chooser .apps-mention{flex:none;width:44px;justify-content:center;padding:0;color:var(--mint)}
 .apps-chooser input[type=search]{min-height:44px;margin-block:3px;background:#0e1915}
 /* Keep the query in place when loading and results move the footer. */
 .apps-chooser:has(input:focus){overflow-anchor:none}

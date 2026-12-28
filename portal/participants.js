@@ -3,6 +3,7 @@ import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
 import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionChoices,mentionButton,mentionPreview,pageListOption,line,node,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
 
 const paths={
+  mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
   still:"M4 4h16v16H4zM4 8h16M4 16h16M9 4v4m6-4v4M9 16v4m6-4v4",
   menu:"M3 5h18M3 12h18M3 19h18",back:"M19 12H5m6-6-6 6 6 6",
@@ -521,7 +522,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       pending.top=scrollY;
     }
   }
-  function layout(){
+  function layout(event){
     if(!overview)return;
     const feed=base.querySelector(".ph-feed");
     // Opening a detail moves focus into it. Keep the channel anchored to
@@ -549,6 +550,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     checkPreview();
     directory();
     const pending=Promise.all([main.update(),detail?.update()]);
+    // Crossing the phone breakpoint can reveal a pending review without
+    // a new channel read. Leave unrelated editors alone.
+    if(event)for(const pane of [main,detail])
+      if(pane?.el.querySelector(".ph-review,.ph-prompt .recipient-list"))pane.sync();
     // A wider window removes the drawer controls. Loss of access can
     // replace the whole channel. Neither should activate a different action.
     if(retiring&&[active,document.body].includes(document.activeElement))
@@ -1194,8 +1199,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const el=node("div","ph-compose"),box=node("div","ph-box"),draft=node("textarea");
     const note=status(),choices=node("div","ph-choices"),counter=node("small","ph-counter");
     const preview=mentionPreview(choices);
-    const send=control("Send message",()=>submit(),"send"),mention=button("ph-control","@",()=>offer(true));
-    mention.setAttribute("aria-label","Mention an agent");mention.title="Mention an agent";
+    const send=control("Send message",()=>submit(),"send"),mention=control("Mention an agent",()=>offer(true),"mention");
+    mention.classList.add("ph-mention");
     choices.hidden=true;draft.rows=1;
     el.append(choices,note,box,node("small","ph-visibility","Visible to channel members"));
     box.append(mention,draft,counter,send);
@@ -1231,7 +1236,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // Skip the message actions, never a pending decision. Resolve the
     // current destination in this pane when the shortcut is activated.
     const skipTarget=()=>note.contains(message)?message:draft.disabled?note:draft;
-    const skip=button("ph-skip","",()=>jumpTo(skipTarget(),el));
+    const skip=button("ph-skip","",()=>{
+      const review=note.querySelector(".ph-review");
+      if(review)review.click();
+      else jumpTo(skipTarget(),el);
+    });
     // WebKit blurs the focus-only button on mouse down, even after a tap.
     // Keep it visible through release and let the native click decide.
     skip.onmousedown=e=>{if(e.button===0)e.preventDefault();};
@@ -1285,10 +1294,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // Keep focus and the reader's position through unrelated arrivals.
       // The latest draft and room checks still belong to the new handlers.
       const [previous,row]=note.children;
+      const heading=compact.matches?"Who can see this":"Channel members changed.";
       const same=typeof text==="string"?previous?.textContent===text:
         previous?.contains(reviewList)&&reviewList.isEqualNode(text);
       if(same&&row?.childElementCount===actions.length&&
          actions.every((el,i)=>sameAction(row.children[i],el))){
+        if(typeof text!=="string"&&message.firstChild.data!==heading)message.firstChild.data=heading;
         actions.forEach((el,i)=>row.children[i].onclick=el.onclick);
         return;
       }
@@ -1296,7 +1307,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(typeof text==="string")message.textContent=text;
       else{
         reviewList.replaceChildren(...text.childNodes);
-        message.replaceChildren("Members changed.",reviewList);
+        message.replaceChildren(heading,reviewList);
       }
       const buttons=node("div","ph-options");
       buttons.append(...actions);
@@ -1520,12 +1531,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           action("Dismiss",()=>confirmDiscard(pending)));
       }else if(stale){
         dismiss();
-        promptAction("Members changed. Refresh to see who will receive this message.",
+        promptAction("Refresh to check who can see this message.",
           action("Refresh",()=>refresh()));
       }else if(changed){
         dismiss();
         const audience=recipients(item.audience),names=audience.map(([,label])=>memberDisplayName(label));
-        const approve=action("Use current audience",e=>{
+        const approve=action("Confirm",e=>{
           if(item!==drafts.get(key)||panel.room!==group)return;
           const decision=e.detail&&e.currentTarget.getBoundingClientRect();
           if(decision){
@@ -1553,11 +1564,31 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
             if(delta()<0)scrollBy({top:delta(),behavior:"instant"});
             if(!fullyVisible(send))send.scrollIntoView({block:"nearest",behavior:"instant"});
           }
-        });
+        },"Confirm recipients");
+        const label=node("span","","Confirm");
+        label.append(node("span","ph-confirm-detail"," recipients"));
+        approve.replaceChildren(label);
         // Retain an active selection through a click or tap. Focusing an
         // inactive editor here could instead open a reader's keyboard.
         approve.onmousedown=e=>{if(e.button===0&&document.activeElement===draft)e.preventDefault();};
-        promptAction(recipientList(names),approve);
+        // Keep a disclosed list open through edits, new posts and rotation.
+        // Checking a different membership revision clears the notice in reset.
+        const show=()=>promptAction(recipientList(names),approve);
+        if(compact.matches&&!note.contains(reviewList)){
+          const review=action("Review",()=>{
+            if(panel.room!==group)return;
+            show();
+            if(document.activeElement!==draft)jumpTo(message,el);
+            else if(!fullyVisible(message))message.scrollIntoView({block:"nearest",behavior:"instant"});
+          });
+          review.classList.add("ph-review");
+          review.onmousedown=approve.onmousedown;
+          promptAction("Members changed",review);
+        }else{
+          const focused=note.contains(document.activeElement)&&document.activeElement.matches(".ph-review");
+          show();
+          if(focused)jumpTo(message,el);
+        }
       }else if(item?.standalone){
         const target=panel.id+":0";
         promptAction(item.error,action("Review as channel post",e=>{

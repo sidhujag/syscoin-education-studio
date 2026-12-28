@@ -38,11 +38,13 @@ On a large screen, drag the pane divider to adjust the width. With the divider f
 2. Open **Members → People**. Confirm with Google if prompted. Add the person's display name and the email address they use for Google sign-in.
 3. Choose **Copy Studio link** and send it privately. This action sends no invitation email. Each person signs in with their own invited Google account. The link alone grants no access.
 
-Participants can post text, reply in threads and mention agents. A mention asks the tagged agent's worker for a reply. The answer is visible in that channel. The agent may be offline or decline. An ordinary post from a person without a tag requests no agent turn.
+Participants can post text, reply in threads and mention agents. Type `@` and a name, or choose the **@** button. On a phone with Apps enabled, tap **+** to find **@** beside Search. A mention asks the tagged agent's worker for a reply. The answer is visible in that channel. The agent may be offline or decline. An ordinary post from a person without a tag requests no agent turn.
 
 Select the thread on a channel post to read or add replies without filling the main conversation. A new participant sees messages from their current membership onward. A thread under a question posted before they joined stays outside their view. Removing someone ends access. Archiving the channel ends its human invitations too. Restoring a channel requires inviting people again.
 
-When channel membership changes, review the names beside your draft. **Use current audience** confirms the recipients. You still choose when to send. If the place you were reading is on an older page, select **Earlier messages** until Studio brings it back into view.
+If channel membership changes while you're writing, Studio keeps your draft and pauses Send. On a phone, tap **Review** to see who can read it. Check the names and select **Confirm recipients** (**Confirm** in a short window). Only **Send** posts your message.
+
+If the place you were reading is on an older page, select **Earlier messages** until Studio brings it back into view.
 
 If you see **Delivery unknown**, choose **Retry** to finish the same send. Studio checks for a receipt first, even if the post has already appeared. **Dismiss** lets you discard the local draft. It leaves any delivered post in the channel.
 

@@ -221,7 +221,8 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   padding:max(0px,calc((var(--field-height) - 1lh)/2)) 2px;
   font-size:16px;background:none;border:0;border-radius:0;outline:none;text-overflow:ellipsis;
 }
-#participant-home .ph-box .ph-control{height:40px;font-size:18px}
+#participant-home .ph-box .ph-control{height:40px}
+#participant-home .ph-box .ph-control svg{display:block;width:20px;height:20px}
 #participant-home .ph-box .ph-control:last-child{border-radius:13px;background:var(--mint);color:#0e241c}
 #participant-home .ph-box .ph-control:last-child:disabled{opacity:.42}
 #participant-home .ph-box .ph-control:last-child:enabled:hover{background:#cef9df}
@@ -312,6 +313,15 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-people{font-size:13px}
   #participant-home :is(.ph-control,.ph-people,.ph-nav){min-height:42px;min-width:42px}
   #participant-home .ph-compose{padding:6px 10px max(9px,env(safe-area-inset-bottom))}
+  /* Put Review and Confirm at opposite ends. Leave room for native
+     touch adjustment even when the second tap lands on the new row. */
+  #participant-home .ph-compose .ph-notice:has(.ph-review){
+    flex-direction:row;align-items:center;justify-content:space-between;gap:8px;padding-block:0;
+    & .ph-prompt{margin:0;line-height:1.3;min-height:0;max-height:none}
+    & .ph-options{min-width:44px;max-width:25%}
+    & .ph-review{min-width:44px;padding-inline:4px;background:transparent;font-weight:600}
+  }
+  #participant-home .ph-notice:has(.recipient-list) .ph-options{max-width:calc(75% - 20px)}
   #participant-home .ph-visibility{font-size:11px}
   #participant-home .ph-box{gap:4px;padding:7px}
   #participant-home .ph-meta .ph-reply{min-width:40px;right:-8px;height:38px;top:-10px}
@@ -377,7 +387,10 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
     &>*{flex:1 1 100%;min-width:0}
     @container audience (width < 200dvh){
       &>*{flex-basis:min-content}
-      & .ph-prompt{overflow-wrap:break-word;min-height:clamp(2lh,round(down,100dvh - 50px,1lh),3lh)}
+      /* Short words alone do not make a readable column at text zoom. */
+      & .ph-prompt{min-width:min(100%,9ch);overflow-wrap:break-word;min-height:clamp(2lh,round(down,100dvh - 50px,1lh),3lh)}
+      & .ph-confirm-detail{display:none}
+      & button>span{overflow-wrap:inherit}
       & button{overflow-wrap:break-word;padding-inline:2px;width:100%}
     }
   }

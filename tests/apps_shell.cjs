@@ -765,7 +765,8 @@ for(const [width,height] of [[320,240],[568,205]])test("Apps chooser · retain p
   const selection=()=>draft.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection,document.activeElement===e]);
   const before=await selection();
   await p.setViewportSize({width:320,height:180});
-  for(const target of [".apps-add",'[aria-label="Mention an agent"]',"textarea",'[aria-label="Send message"]'])
+  assert.ok(await button(p.locator(".ph-main .ph-box"),"Mention an agent").isHidden());
+  for(const target of [".apps-add","textarea",'[aria-label="Send message"]'])
     assert.ok(await touchTarget(p,".ph-main .ph-box "+target),target);
   assert.deepEqual(await selection(),before);assert.equal(await draft.inputValue(),text);
   assert.ok(await draft.evaluate(e=>e.scrollHeight-e.clientHeight-e.scrollTop<=1));
@@ -788,13 +789,84 @@ test("Apps chooser · participant actions stay in reach during "+method,async t=
   else await p.keyboard.insertText(text);
   assert.ok(await touchTarget(p,target));
   assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.scrollHeight>el.clientHeight));
-  for(const control of ["textarea",'[aria-label="Mention an agent"]','[aria-label="Send message"]'])
+  for(const control of ["textarea",'[aria-label="Send message"]'])
     assert.ok(await touchTarget(p,".ph-main .ph-box "+control),control);
   await p.locator(target).tap();await p.locator(".apps-chooser").waitFor();
+  assert.ok(await touchTarget(p,".apps-chooser .apps-mention"));
   await p.keyboard.press("Escape");await p.waitForSelector(target+":focus");
   assert.ok(await touchTarget(p,target));
   assert.equal(await draft.inputValue(),text);assert.deepEqual(writes,[]);
   assert.deepEqual(requests.filter(r=>["call","share","vote","tools"].includes(r.action)),[]);
+});
+
+for(const [width,height,reply] of [[320,180,false],[390,640,true]])
+test("Apps chooser · mention an agent at the participant caret in a "+(reply?"reply":"message"),async t=>{
+  const {p,writes,requests}=await mount(t,{role:"participant",width,height});
+  const main=p.locator(".ph-main"),pane=reply?p.locator(".ph-side"):main;
+  if(reply){
+    await main.locator("textarea").fill("Keep the channel draft.");
+    await main.locator('[data-message="38"] .ph-reply').click();
+  }
+  const draft=pane.locator("textarea"),plus=pane.locator(".apps-add");
+  const menu=p.getByRole("dialog",{name:"Add to chat",exact:true}),mention=button(menu,"Mention an agent");
+  const selected=pane.locator(".ph-choices .ph-selected"),text="Please check.";
+  const selection=()=>draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]);
+  await draft.fill(text);await draft.evaluate(el=>el.setSelectionRange(7,12,"backward"));
+  const before=await selection();assert.deepEqual(before,[text,7,12,"backward"]);
+  await button(pane,"Mentions and apps").waitFor();
+  assert.equal(await plus.getAttribute("aria-haspopup"),"dialog");
+  await plus.tap();await menu.waitFor();
+  assert.equal(await plus.getAttribute("aria-expanded"),"true");
+  await p.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
+  assert.equal(await plus.getAttribute("aria-expanded"),"false");
+  assert.ok(await plus.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(await selection(),before);
+  await nextAction(p);assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  await draft.evaluate(el=>el.setSelectionRange(7,7));
+  if(reply){await plus.tap();await mention.tap();}
+  else{
+    await nextAction(p,true);assert.ok(await plus.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");await menu.waitFor();await nextAction(p);
+    assert.ok(await mention.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");
+  }
+  await menu.waitFor({state:"hidden"});await selected.waitFor();
+  assert.equal(await plus.getAttribute("aria-expanded"),"false");
+  assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.selectionStart===7&&el.selectionEnd===7));
+  assert.equal(await draft.inputValue(),text);
+  assert.equal(await selected.innerText(),"@Sam");
+  await p.keyboard.press("Enter");assert.equal(await draft.inputValue(),"Please @Sam check.");
+  await draft.fill("");await p.keyboard.type("@Sa");await selected.waitFor();
+  assert.ok(await menu.isHidden());await p.keyboard.press("Escape");
+  assert.equal(await draft.inputValue(),"@Sa");assert.ok(await selected.isHidden());
+  if(reply)assert.equal(await main.locator("textarea").inputValue(),"Keep the channel draft.");
+  assert.deepEqual(writes,[]);assert.ok(requests.every(r=>r.action==="catalog"));
+});
+
+test("Apps chooser · moving Mention between the composer and chooser keeps keyboard focus",async t=>{
+  const {p,writes}=await mount(t,{role:"participant",width:751,height:640});
+  const box=p.locator(".ph-main .ph-box"),draft=box.locator("textarea"),mention=button(box,"Mention an agent");
+  const menu=p.locator(".apps-chooser"),search=menu.getByRole("searchbox");
+  await draft.fill("Check the plans.");await mention.focus();
+  await resizeViewport(p,750,640);
+  await box.locator(".apps-add:focus").waitFor();await p.keyboard.press("Enter");
+  await search.waitFor();await nextAction(p,true);
+  assert.ok(await button(menu,"Mention an agent").evaluate(el=>el===document.activeElement));
+  await resizeViewport(p,751,640);
+  await menu.locator("input:focus").waitFor();assert.ok(await button(menu,"Mention an agent").isHidden());
+  await p.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
+  await nextAction(p);assert.ok(await mention.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),"Check the plans.");assert.deepEqual(writes,[]);
+});
+
+test("Composer · a phone without Apps keeps the direct mention action",async t=>{
+  const {p,requests,writes}=await mount(t,{role:"participant",apps:false,width:320,height:640});
+  const main=p.locator(".ph-main"),draft=main.locator("textarea");
+  await draft.fill("Ask");assert.equal(await main.locator(".apps-add").count(),0);
+  assert.ok(await touchTarget(p,'.ph-main .ph-box [aria-label="Mention an agent"]'));
+  await button(main,"Mention an agent").tap();await button(main,"@Sam").tap();
+  assert.equal(await draft.inputValue(),"Ask @Sam ");
+  assert.deepEqual(requests,[]);assert.deepEqual(writes,[]);
 });
 
 test("Apps chooser · return from the open app to a participant in a shorter window",async t=>{
@@ -805,8 +877,6 @@ test("Apps chooser · return from the open app to a participant in a shorter win
   await p.waitForSelector(".apps-host .ap-form");await p.setViewportSize({width:320,height:180});
   await p.keyboard.press("Escape");await p.waitForSelector(target+":focus");
   assert.ok(await touchTarget(p,target));
-  await nextAction(p);
-  assert.ok(await button(p,"Mention an agent").evaluate(el=>el===document.activeElement));
   await nextAction(p);
   assert.ok(await draft.evaluate(el=>el===document.activeElement));
   assert.equal(await draft.inputValue(),"Still working on this.");assert.deepEqual(writes,[]);
@@ -1042,6 +1112,8 @@ for(const height of [180,240])test("Apps chooser · open a participant catalog a
         result:elementPlacement(el.querySelector(".apps-result"))?.full};
     });
     assert.deepEqual(top,{focus:"apps-chooser",search:true,result:true});
+    await nextAction(p);assert.ok(await button(menu,"Mention an agent").evaluate(el=>el===document.activeElement));
+    assert.ok(await touchTarget(p,".apps-chooser .apps-mention:focus"));
     await nextAction(p);await menu.locator("input:focus").waitFor();
     await menu.locator(".apps-shared").focus();
     await p.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
@@ -2117,6 +2189,47 @@ for(const role of ["owner","participant"]){
   });
 }
 
+for(const width of [320,390,1180])test("Composer · align app and mention icons across draft and recipient review at "+width,async t=>{
+  const {p,channel,requests,writes}=await mount(t,{role:"participant",width,height:640});
+  const box=p.locator(".ph-main .ph-box"),draft=box.locator("textarea");
+  const compact=width<=750,add=button(box,compact?"Mentions and apps":"Use an app");
+  const mention=button(box,"Mention an agent"),send=button(box,"Send message");
+  const aligned=async()=>{
+    const icons=[];
+    if(compact)assert.ok(await mention.isHidden());
+    for(const control of compact?[add]:[add,mention]){
+      const geometry=await control.evaluate(el=>{
+        const rect=el.getBoundingClientRect(),path=el.querySelector("svg path")?.getBoundingClientRect();
+        return {w:rect.width,h:rect.height,center:rect.y+rect.height/2,
+          x:path&&path.x+path.width/2,y:path&&path.y+path.height/2,left:rect.x};
+      });
+      if(width<500)assert.ok(geometry.w>=44&&geometry.h>=44,JSON.stringify(geometry));
+      assert.ok(Math.abs(geometry.x-geometry.left-geometry.w/2)<.5&&Math.abs(geometry.y-geometry.center)<.5,JSON.stringify(geometry));
+      icons.push(geometry.y);
+    }
+    if(!compact)assert.ok(Math.abs(icons[0]-icons[1])<.5,JSON.stringify(icons));
+  };
+  await add.waitFor();await aligned();
+  const text="Notes after the exhibit before opening";
+  await draft.fill(text);await aligned();
+  channel.revision++;await p.clock.fastForward(6000);
+  const confirm=button(p,"Confirm recipients");
+  if(compact){
+    const review=button(p,"Review");await review.waitFor();
+    const bar=p.locator(".ph-main .ph-compose .ph-notice");
+    assert.equal((await bar.boundingBox()).height,44);
+    assert.equal(await confirm.count(),0);assert.ok(await send.isDisabled());
+    assert.ok((await draft.boundingBox()).width>=width-146);
+    await review.tap();
+  }
+  await confirm.waitFor();await aligned();
+  assert.ok(await send.isDisabled());
+  assert.match(await p.locator(".ph-main .ph-prompt").innerText(),compact?/^Who can see this/:/^Channel members changed\./);
+  await confirm.click();await aligned();
+  assert.ok(await send.isEnabled());assert.equal(await draft.inputValue(),text);
+  assert.deepEqual(requests,[{action:"catalog"}]);assert.deepEqual(writes,[]);
+});
+
 test("A participant membership change retires a late form without sending the draft",async t=>{
   const {p,state,channel,requests,writes}=await mount(t,{role:"participant",width:390});
   let start,release;
@@ -2125,7 +2238,8 @@ test("A participant membership change retires a late form without sending the dr
   const draft=p.locator(".ph-main textarea");await draft.fill("Please check with me first.");
   await p.locator(".ph-main .apps-add").click();await p.locator(".apps-result").click();
   await requested;channel.revision++;channel.app_revision++;await p.clock.fastForward(6000);
-  await button(p,"Use current audience").waitFor();
+  await button(p,"Review").click();
+  await button(p,"Confirm recipients").waitFor();
   const answer=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON().action==="describe");
   release(null);await answer;await p.clock.fastForward(250);
   assert.equal(await draft.inputValue(),"Please check with me first.");
@@ -2452,6 +2566,76 @@ function signedPrivateCard(card,history){
       build:{type:"string",title:"Build",enum:["A","B"]}},required:["build"],additionalProperties:false}}]});
   history.at(-1).body="Shared an interactive message.";
 }
+for(const [role,width,inline=false] of [["owner",1180],["owner",1180,true],["owner",320],["participant",390]])
+test("Private response · a refusal "+(inline?"in chat":"in Apps")+" keeps both answers · "+role+" "+width,async t=>{
+  const {p,dm,card,channel,history,requests,writes}=await mount(t,{role,width,height:width>500?760:640});
+  const owner=role==="owner",row=p.locator((owner?"#messages":".ph-main .ph-feed")+' [data-message="39"]');
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),panel=p.locator(".apps-host");
+  if(!owner)await row.locator(".ap-card").waitFor();
+  signedPrivateCard(card,history);
+  const answer=(id,label)=>({id,label,inputSchema:{type:"object",additionalProperties:false,
+    properties:{note:{type:"string",title:"Your note"}},required:["note"]}});
+  card.actions=[answer("read","Review now"),answer("defer","Read later")];
+  if(owner)await dm();
+  else{card.audience="#Infrastructure • 3 people";channel.app_revision++;await p.clock.fastForward(6100);}
+  await row.getByRole("table").waitFor();
+  await draft.fill("Separate chat draft");
+  const note=where=>where.getByLabel("Your note",{exact:true}),open=button(row,"Open");
+  await button(row,"Review now").click();await note(row).fill("Review on Monday");
+  await open.click();await button(panel,"Read later").click();await note(panel).fill("Check on Friday");
+  const held=Promise.withResolvers(),attempts=[],refusal="Please review this choice.";
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="respond")return route.fallback();
+    attempts.push(body);await held.promise;
+    return route.fulfill({status:422,json:{error:refusal}});
+  });
+  const sent=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="respond");
+  const source=inline?row:panel,other=inline?panel:row;
+  await button(source,"Send privately").press("Enter");await sent;
+  await source.getByText("Sending privately…",{exact:true}).waitFor();
+  assert.equal(await note(other).inputValue(),inline?"Check on Friday":"Review on Monday");
+  assert.ok(await other.locator(".ap-inline .ap-primary").isDisabled());
+  held.resolve();await source.getByText(refusal,{exact:true}).waitFor();
+  assert.equal(await note(panel).inputValue(),"Check on Friday");
+  if(inline)await note(panel).focus();
+  await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});
+  assert.ok(await open.evaluate(el=>el===document.activeElement));
+  assert.equal(await note(row).inputValue(),"Review on Monday");
+  assert.ok(await note(row).isEditable());
+  assert.equal(await draft.inputValue(),"Separate chat draft");
+  assert.deepEqual(attempts.map(d=>[d.event,d.stamp,d.button,d.values]),
+    [[card.event,card.stamp,inline?"read":"defer",{note:inline?"Review on Monday":"Check on Friday"}]]);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote","respond"].includes(d.action)));
+});
+
+test("Private response · retry keeps the other answer separate until an explicit second send",async t=>{
+  const {p,dm,card,history,requests,writes,state}=await mount(t);
+  signedPrivateCard(card,history);await dm();
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host");
+  const field=root=>root.getByLabel("Build",{exact:true});
+  await button(row,"Choose build").click();await field(row).selectOption({label:"A"});
+  await button(row,"Open").click();await button(panel,"Choose build").click();
+  await field(panel).selectOption({label:"B"});
+  const sent=()=>requests.filter(r=>r.action==="respond");
+  let attempt=0;
+  state.hook=body=>body.action!=="respond"?undefined:++attempt===1?{error:"Lost receipt"}:{event:card.event,submitted:true};
+  await button(panel,"Send privately").click();
+  const retry=button(panel,"Retry same response");await retry.waitFor();
+  assert.equal(await field(row).evaluate(el=>el.selectedOptions[0]?.label),"A");
+  assert.ok(await button(row,"Send privately").isDisabled());
+  await retry.click();await panel.getByText("Sent privately.",{exact:true}).waitFor();
+  await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});
+  assert.equal(await field(row).evaluate(el=>el.selectedOptions[0]?.label),"A");
+  assert.equal(sent().length,2);assert.deepEqual(sent()[0],sent()[1]);
+  assert.deepEqual(sent()[0].values,{build:"B"});
+  await button(row,"Send another privately").press("Enter");
+  await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.equal(sent().length,3);assert.notEqual(sent()[0].request_id,sent()[2].request_id);
+  assert.deepEqual(sent()[2].values,{build:"A"});assert.deepEqual(writes,[]);
+});
+
 for(const field of [true,false])test("Private response · held Enter cannot submit from "+(field?"a text field":"Send privately"),async t=>{
   const {p,dm,card,history,requests,writes,state}=await mount(t);signedPrivateCard(card,history);
   const schema=card.actions[0].inputSchema;

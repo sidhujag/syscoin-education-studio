@@ -185,7 +185,7 @@ In a participant workspace, find an authorized member by exact ID, reordered wor
 
 In a long participant chat, Tab from the message list to **Skip to message box**. Another Tab should reach the first history action. Go back and use Enter on the shortcut while reading older messages. Check the same draft and reading position. With new recipients, the shortcut should read **Review recipients** and focus the names. At 320 × 180, enlarge the approval button, scroll to the last name and receive a message. Repeat with focus on the button. Neither refresh should move focus or reset the list. In a thread, lose a receipt and use **Skip to delivery status**. A retry should require a separate action.
 
-Hold Enter on **Use current audience** through a key repeat at 750 and 751 px. Both the text and the number of posts should stay unchanged until a fresh send. Change from 390 × 720 to 320 × 180 while the list is open. Tab back to the names, press End and confirm that the last recipient remains visible through a new arrival.
+Hold Enter on **Use this audience** through a key repeat at 750 and 751 px. Both the text and the number of posts should stay unchanged until a fresh send. Change from 390 × 720 to 320 × 180 while the list is open. Tab back to the names, press End and confirm that the last recipient remains visible through a new arrival.
 
 Rotate with the caret just before the last character, then with a backward selection. Repeat in the middle, with a short caption and with a long draft showing a character count. Check the active line and controls before pressing a key. Type once and verify only the selected text changes. Repeat after scrolling away inside the draft and in the conversation. Each reader should stay where you left it.
 

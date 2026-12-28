@@ -51,6 +51,25 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   const directory=button("Find & apps",event=>panel.open(null,directory,
     !event.detail||!matchMedia("(pointer:coarse)").matches),"apps-directory");
   directory.prepend(glyph());directory.title="Find people, shared knowledge, services and apps";nav.append(directory);
+  let restoringPin=false,navPress=false;
+  const navFocusEvents=new AbortController(),navInput={capture:true,signal:navFocusEvents.signal};
+  function preservePinFocus(run){
+    const prior=restoringPin;restoringPin=true;
+    try{return run();}finally{restoringPin=prior;}
+  }
+  // A pointer press must not move its own hit target before release.
+  for(const type of ["pointerdown","mousedown"])nav.addEventListener(type,()=>{navPress=true;},navInput);
+  for(const type of ["pointerup","pointercancel","mouseup"])window.addEventListener(type,()=>{navPress=false;},navInput);
+  window.addEventListener("blur",()=>{navPress=false;},{signal:navFocusEvents.signal});
+  nav.addEventListener("focusin",({target})=>{
+    const port=$("nav");
+    if(!alive()||restoringPin||navPress||nav.parentNode!==port||!target.matches("button"))return;
+    const row=target.getBoundingClientRect(),box=port.getBoundingClientRect();
+    const left=box.left+port.clientLeft,right=left+port.clientWidth;
+    if(row.width>port.clientWidth+.5)return;
+    const delta=row.left<left-.5?Math.floor(row.left-left):row.right>right+.5?Math.ceil(row.right-right):0;
+    if(delta)port.scrollBy({left:delta,behavior:"instant"});
+  },{signal:navFocusEvents.signal});
   function rememberApp(app){
     // Remember only the order, not metadata or grant decisions. The next
     // picker always starts with a newly authorized catalog.
@@ -94,7 +113,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     if(focused){
       const next=focused.isConnected?focused:directory;
       if(next.getClientRects().length){
-        if(document.activeElement!==next)next.focus({preventScroll:true});
+        if(document.activeElement!==next)preservePinFocus(()=>next.focus({preventScroll:true}));
         if(prior?.visible){
           const now=elementPlacement(next);
           const displaced=now&&["left","right","top","bottom"].some(edge=>
@@ -152,6 +171,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     if(!picker)return;
     const {plus,scope}=picker;
     clearTimeout(picker.timer);picker.stopReading?.();picker.motion?.close();plus.setAttribute("aria-expanded","false");
+    if(picker.underlay)picker.underlay.inert=picker.underlayInert;
     picker=null;menu.close();menu.replaceChildren();
     recoverLauncher(plus);
     if(restore&&current(scope))revealLauncher(plus);
@@ -184,6 +204,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     // Start at Attach or the dialog itself. Adding Search after opening
     // avoids summoning a touch keyboard or focusing a distant footer.
     menu.showModal();
+    if(owner&&chat.open){view.underlay=chat;view.underlayInert=chat.inert;chat.inert=true;}
     menu.append(search,list,browse,shared);
     if(findFirst)search.focus({preventScroll:true});
     position();
@@ -460,11 +481,12 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const restore=Array.from(logs).filter(box=>box.clientHeight).map(rememberPosition);
     fn();for(const reset of restore)reset();
   }
+  const narrowDock=()=>guest?innerWidth<=1030:innerWidth<1000;
   function dock(){
     if(!active?.destination||expanded)return null;
-    if(guest)return innerWidth>1030&&guest.side.hidden&&guest.space;
+    if(guest)return !narrowDock()&&guest.side.hidden&&guest.space;
     if(!chat.open||chat.dataset.side||chat.classList.contains("rail-only"))return null;
-    return innerWidth>=1000&&chat;
+    return !narrowDock()&&chat;
   }
   function layout(){
     if(!active)return;
@@ -472,7 +494,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     root.classList.toggle("apps-expanded",expanded);
     if(root.open&&modal===full())return;
     const focus=root.contains(document.activeElement)?document.activeElement:null;
-    panel.relocateReceipt(focus,()=>preserve(()=>{
+    panel.relocateReceipt(focus,()=>preservePinFocus(()=>preserve(()=>{
       root.close();
       // A modal can enter the top layer from its own conversation. Keep its
       // parent stable so resizing never reloads an open provider document.
@@ -482,7 +504,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       focus?.focus({preventScroll:true});
       if(focus?.contentWindow)focus.contentWindow.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-focus"},"*");
       position();
-    }));
+    })));
   }
   function show(wide,launcher){
     if(launcher){returnTo=launcher;active=origin(launcher);}
@@ -492,12 +514,12 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const focus=returnTo;
     const restore=full()||root.contains(document.activeElement)||document.activeElement===document.body;
     returnTo=active=null;
-    preserve(()=>{closeDialog(root,focus);document.body.append(root);});
+    preservePinFocus(()=>preserve(()=>{closeDialog(root,focus);document.body.append(root);}));
     if(restore&&!leaving&&alive()){
       const fallback=guest?guest.space.querySelector(".apps-add"):chat.open?$("draft"):directory;
       const target=focus?.getClientRects().length?focus:fallback;
       if(owner&&chat.open&&!target?.clientWidth)focusChatReader();
-      else{target?.focus({preventScroll:true});revealLauncher(target);}
+      else{preservePinFocus(()=>target?.focus({preventScroll:true}));revealLauncher(target);}
     }
   }
   function leave(){
@@ -511,7 +533,9 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     }
     if(picker&&!current(picker.scope))dismiss();
     if(active&&!current(active))leave();
-    if(active&&!full()&&!dock())leave();
+    if(active&&!full()&&!dock()){
+      if(narrowDock())layout();else leave();
+    }
     placeNav();
   }
   function resize(){layout();position();}
@@ -620,7 +644,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     },
     updateCard(row,card){paint(row.querySelector(".apps-inline"),card);},
     clear(){
-      retired=true;observer.disconnect();leave();panel.clear();
+      navFocusEvents.abort();retired=true;observer.disconnect();leave();panel.clear();
       window.removeEventListener("resize",resize);
       window.visualViewport?.removeEventListener("resize",position);
       window.visualViewport?.removeEventListener("scroll",position);

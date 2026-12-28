@@ -743,7 +743,10 @@ function mentionDetail(list,option,prefix){
   for(const row of [words.map(wordKey),...others])for(const word of new Set(row))
     frequency.set(word,(frequency.get(word)||0)+1);
   const detail=[];
-  for(let i=words.length-1;i>=0&&peers.length;i--){
+  // Prefer an actually displayed unique name part before shared positions.
+  const own=words.findLastIndex((word,i)=>i!==match&&word!=="·"&&frequency.get(wordKey(word))===1);
+  if(peers.length&&own>=0)detail.push(own);
+  else for(let i=words.length-1;i>=0&&peers.length;i--){
     if(i===match||words[i]==="·")continue;
     const same=peers.filter(peer=>peer.at(i-words.length)===wordKey(words[i]));
     if(same.length===peers.length)continue;
@@ -754,7 +757,7 @@ function mentionDetail(list,option,prefix){
   }
   // When every other match has a word of its own, this one can show
   // a readable pair instead of shrinking a long list of shared names.
-  if(detail.length>2&&others.every(row=>row.some(key=>frequency.get(key)===1)))detail.length=2;
+  if(detail.length>2&&others.every((row,i)=>otherTitles[i]!==key||row.some(word=>word!=="·"&&word!==otherTitles[i]&&frequency.get(word)===1)))detail.length=2;
   if(!detail.length&&!peers.length&&words.length>1)detail.push(match?0:words.length-1);
   // The match itself can be what distinguishes two people. Do not
   // abbreviate it to their shared prefix to make a surname fit.

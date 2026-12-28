@@ -2118,6 +2118,56 @@ class Scenarios:
         self.bob.chat.leave(self.bob.chat.get(room),operation='retiring-recipient-leaves')
         self.assertEqual(self.bob.event_stamps([first,latest]),{})
 
+    def test_retired_group_author_preserves_amendment_provenance_and_stamps(self):
+        from studio import org_personal, org_task_threads
+        room=self.create(); self.join(room,self.ada,self.bob); self.join(room,self.ada,self.cam,"cam")
+        actor=self.ids["Bob"]
+        originals=[]; corrections=[]
+        for i in range(2):
+            original=self.cam.chat.post(self.cam.chat.get(room),f"Original observation {i}.",
+                operation=f"retired-original-{i}")["event_id"]
+            unsuperseded=self.bob.event_stamps([original])[original]
+            amendment=self.cam.chat.post(self.cam.chat.get(room),f"Corrected observation {i}.",
+                operation=f"retired-corrected-{i}",supersedes=original)["event_id"]
+            self.assertNotEqual(self.bob.event_stamps([original])[original],unsuperseded)
+            originals.append(original);corrections.append(amendment)
+        ids=originals+corrections
+        def history():
+            return {v["id"]:v for v in self.bob.history(group=str(room))["items"] if v["id"] in ids}
+        def replay():
+            return {v["id"]:v for v in self.bob.events(after=originals[0]-1,limit=20)["events"] if v["id"] in ids}
+        def linked(rows):
+            self.assertEqual(set(rows),set(ids))
+            for original,correction in zip(originals,corrections):
+                self.assertEqual(rows[original].get("superseded_by"),correction)
+                self.assertEqual(rows[correction].get("supersedes"),original)
+        prior=self.bob.event_stamps(ids)
+        self.assertEqual(set(prior),set(ids))
+        linked(history());linked(replay())
+        with self.team.db() as db:
+            store.retire(db,self.team.now,store.member(db,self.ids["Cam"]),"Retired.",False,owner=True)
+            # Historical bylines are not authority for fresh replies or task links.
+            self.assertFalse(org_task_threads._messages(db,self.team.now,actor,ids,history=True,wire=True))
+            self.assertFalse(org_task_threads._messages(db,self.team.now,actor,ids,writing=True))
+        linked(history());linked(replay())
+        self.assertEqual(self.bob.event_stamps(ids),prior)
+        with self.team.db() as db:
+            org_personal.isolate(db,corrections[1],{})
+        for rows in (history(),replay()):
+            self.assertEqual(set(rows),set(ids)-{corrections[1]})
+            self.assertEqual(rows[originals[0]]["superseded_by"],corrections[0])
+            self.assertEqual(rows[corrections[0]]["supersedes"],originals[0])
+            self.assertTrue(rows[originals[1]]["superseded"])
+            self.assertNotIn("superseded_by",rows[originals[1]])
+        amended=self.bob.event_stamps(ids)
+        self.assertEqual(set(amended),set(ids)-{corrections[1]})
+        self.assertEqual(amended[originals[0]],prior[originals[0]])
+        self.assertEqual(amended[corrections[0]],prior[corrections[0]])
+        # The semantic body stamp records supersession, not a hidden link ID.
+        self.assertEqual(amended[originals[1]],prior[originals[1]])
+        self.bob.chat.leave(self.bob.chat.get(room),operation="retired-corrections-recipient-leave")
+        self.assertEqual(self.bob.event_stamps(ids),{})
+
     def test_retained_byline_is_not_a_contact_or_a_new_reply_target(self):
         room = self.create()
         self.join(room,self.ada,self.cam,"cam")

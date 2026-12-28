@@ -117,4 +117,33 @@ async function chooseCrowdedMention(draft,list,people,role){
   await draft.press("ArrowDown");await draft.press("ArrowDown");await draft.press("Enter");
   assert.equal(await draft.inputValue(),"@"+people[1].name+" ");
 }
-module.exports={rememberPassage,readMiddle,visibleMention,crowdedMentions,chooseCrowdedMention};
+function collisionMentions(variant){
+  const names=['Jara Maya Duarte Gomes Este Haro','Jara Maya Cruz Este Haro Duarte',
+    'Belen Duarte Maya Jara Haro Farias','Jara Maya Gomes Cruz Haro Duarte'];
+  const people=names.slice(0,variant==='shared'?4:3).map((name,i)=>({id:'human-'+String(i+6).repeat(32),name,role:'Writer'}));
+  return variant==='reverse'?people.reverse():people;
+}
+async function chooseCollisionMention(draft,list,people,role,dir){
+  await draft.page().evaluate(dir=>{
+    document.documentElement.dir=dir;
+    document.styleSheets[0].insertRule('.ph-pick,#mentions button{font:28px monospace!important;letter-spacing:.03em!important}');
+  },dir);
+  await draft.fill('@May');
+  await list.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))));
+  const labels=new Set(),normalize=s=>s.normalize('NFKC').replace(/[^\p{L}\p{N}]/gu,'').toLowerCase();
+  for(const [i,person] of people.entries()){
+    if(i)await draft.press('ArrowDown');
+    const choice=list.getByRole(role,{name:'@'+person.name,exact:true});
+    assert.ok(await choice.evaluate(el=>el.matches('.ph-selected,[aria-selected=true]')));
+    const shown=await visibleMention(choice),key=normalize(shown);
+    const preview=await choice.evaluate(el=>{const p=el.querySelector('.mention-preview');return p&&{text:p.textContent,hidden:p.getAttribute('aria-hidden')}});
+    if(preview){assert.equal(preview.hidden,'true');assert.ok(key.includes(normalize(preview.text)),shown);}
+    const distinct=preview?normalize(preview.text):key;
+    assert.ok(key.includes('maya')&&!labels.has(distinct),JSON.stringify({dir,person:person.name,shown,preview}));
+    labels.add(distinct);assert.equal(await draft.inputValue(),'@May');
+  }
+  const target=people.at(-1);
+  await draft.press('Enter');assert.equal(await draft.inputValue(),'@'+target.name+' ');
+  return target;
+}
+module.exports={rememberPassage,readMiddle,visibleMention,crowdedMentions,chooseCrowdedMention,collisionMentions,chooseCollisionMention};

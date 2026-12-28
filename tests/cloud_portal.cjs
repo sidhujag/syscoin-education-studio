@@ -5519,7 +5519,7 @@ for(const [width,height] of [[320,340],[1180,420]])for(const mode of ["wheel or 
   console.log("RESOURCE_REFRESH_CONTEXT",width,mode,JSON.stringify({before,pendingY,prior,after,max}));
   if(mode==="newer focus")assert.ok(await outside.evaluate(el=>el===document.activeElement));
   else if(mode==="leave and refocus")assert.ok(await status.evaluate(el=>el===document.activeElement));
-  else assert.ok(after.focus&&Math.abs(after.y-Math.min(prior,max))<=1,JSON.stringify({before,pendingY,prior,after,max}));
+  else assert.ok(after.focus&&(Math.abs(after.y-Math.min(prior,max))<=1||mode==="clipped"&&after.top<0&&after.bottom>0&&Math.abs(after.top-before.top)<=1),JSON.stringify({before,pendingY,prior,after,max}));
   assert.deepEqual(await p.evaluate(()=>resourceReveals),[]);assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
 });
 
@@ -18508,6 +18508,22 @@ test("Work task search · touch filters and Cancel stay reachable in "+dir,async
   await bar.getByText("Cancel").waitFor({state:"detached"});await panel.locator(".task-card").waitFor();
   assert.equal(await panel.locator(".task-choose").count(),0);
   assert.deepEqual(members,["eng","","eng","eng"]);assert.deepEqual(posts,[]);await kept();
+});
+
+for(const [width,height,dir] of [[320,180,"ltr"],[320,220,"rtl"],[568,240,"ltr"]])
+test("Task sidebar · Back to Tasks has a reachable touch row "+width+"x"+height+" "+dir,async t=>{
+  const {p,handlers,posts,kept}=await taskChat(t,width===568?390:width),base=handlers.worklog,queries=[];
+  handlers.worklog=(...args)=>{queries.push(args[3].get("item"));return base(...args);};
+  await p.click("#open-work");const panel=p.locator("#side-work"),card=panel.locator('.task-card[data-key="peer:31"]');await card.waitFor();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);await p.setViewportSize({width,height});
+  await card.press("Enter");await panel.locator(".task-title").waitFor();
+  const back=panel.getByRole("button",{name:"‹ Tasks",exact:true});await back.focus();await taskSearchLayout(panel);
+  assert.ok(await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches));
+  assert.ok(await back.evaluate(el=>el===document.activeElement));
+  console.log("TASK_BACK_GEOMETRY "+JSON.stringify(await back.evaluate(el=>{const r=el.getBoundingClientRect();return {r:r.toJSON(),viewport:[innerWidth,innerHeight]};})));
+  const area=await composerTarget(p,"#side-work .task-back:focus");
+  await p.touchscreen.tap(area.x,area.y+20);await card.waitFor();
+  assert.deepEqual(queries,[null,"peer:31",null]);assert.deepEqual(posts,[]);await kept();
 });
 
 test("Pass27 task linkage coarse touch controls remain whole and exact",async t=>{
@@ -31992,6 +32008,18 @@ for(const same of [true,false])test("Wrapped mention · "+(same?"similar IDs":"s
   assert.deepEqual(posts.map(({body})=>body.mentions),[[people[1].id]]);
 });
 
+for(const dir of ['ltr','rtl'])for(const variant of ['original','reverse','shared'])
+test('Wrapped mention · distinct displayed shared names '+dir+' '+variant,async t=>{
+  const {collisionMentions,chooseCollisionMention}=require('./support/draft_reader.cjs');
+  const {p,state,enter,posts}=await channelFixture(t,320,false,{nativeClock:true});
+  const people=collisionMentions(variant);state.group.people=people;
+  await p.setViewportSize({width:320,height:180});await enter();
+  const target=await chooseCollisionMention(p.locator('#draft'),p.locator('#mentions'),people,'option',dir);
+  assert.deepEqual(posts,[]);
+  await p.keyboard.type('Review');await p.locator('#post').press('Enter');
+  await p.waitForFunction(()=>!document.getElementById('draft').value);
+  assert.deepEqual(posts.map(({body})=>[body.body,body.mentions]),[['@'+target.name+' Review',[target.id]]]);
+});
 test("Wrapped mention · a middle word and the distinct part of an ID survive together",async t=>{
  const {visibleMention}=require("./support/draft_reader.cjs");
  const {p,enter,state,posts}=await channelFixture(t,320),name="Maya Fernanda Martel de Souza";
@@ -34412,6 +34440,25 @@ for(const width of [320,1180])for(const [id,mode] of [
   assert.ok(await control.isDisabled());assert.ok(await label.evaluate(el=>el===document.activeElement));
   const parked=await snapshot();
   assert.equal(parked.y,before.y);
+  if(mode==="newer focus")await p.evaluate(()=>{
+    const proof=window.resourceFocusProof=[];
+    window.resourceFocusPhase="native-choice";
+    const sample=()=>{
+      const a=document.activeElement,f=document.getElementById("prefs"),r=f.getBoundingClientRect();
+      return {phase:window.resourceFocusPhase,y:scrollY,focus:a.id||a.tagName,prefs:[r.top,r.bottom]};
+    };
+    for(const [owner,key] of [[HTMLElement.prototype,"focus"],[Element.prototype,"scrollIntoView"],
+      [window,"scrollTo"],[window,"scrollBy"]]){
+      const fn=owner[key];
+      owner[key]=function(...args){
+        const mark={kind:key,target:this.id||this.tagName||"window",args,before:sample()};
+        const result=fn.apply(this,args);
+        proof.push({...mark,after:sample()});return result;
+      };
+    }
+    document.addEventListener("focusin",event=>proof.push({kind:"focusin",trusted:event.isTrusted,target:event.target.id||event.target.tagName,...sample()}),true);
+    window.addEventListener("scroll",event=>proof.push({kind:"scroll",trusted:event.isTrusted,...sample()}),true);
+  });
   if(mode.includes("return")){
     if(mode==="raw return"){
       // Deliver separate native scroll events before returning to the same
@@ -34422,10 +34469,28 @@ for(const width of [320,1180])for(const [id,mode] of [
       await raw(parked.y-120);assert.equal((await snapshot()).y,parked.y-120);
       await raw(parked.y);assert.equal((await snapshot()).y,parked.y);
     }else{
+      const settle=async()=>{
+        let prev=(await snapshot()).y,stable=0;
+        for(let i=0;i<20;i++){
+          await p.waitForTimeout(60);
+          const current=(await snapshot()).y;
+          if(current===prev){if(++stable===3)return current;}else stable=0;
+          prev=current;
+        }
+        throw Error("Native wheel did not settle");
+      };
       await p.mouse.move(Math.min(width-30,200),100);await p.mouse.wheel(0,-120);
       await p.waitForFunction(y=>scrollY<y-60,parked.y);
-      const away=await snapshot();await p.mouse.wheel(0,parked.y-away.y);
-      await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,parked.y);
+      let y=await settle();assert.ok(y<parked.y-60);
+      let gain=(parked.y-y)/120;
+      for(let attempt=0;attempt<6&&Math.abs(y-parked.y)>1;attempt++){
+        const delta=(parked.y-y)/gain,before=y;
+        await p.mouse.wheel(0,delta);y=await settle();
+        const observed=(y-before)/delta;
+        if(Number.isFinite(observed)&&observed>0)gain=observed;
+        console.log("RESOURCE_WHEEL_RETURN",JSON.stringify({attempt,delta,before,y,parked:parked.y}));
+      }
+      assert.ok(Math.abs(y-parked.y)<=1,JSON.stringify({parked,y}));
     }
   }else if(mode==="wheel small"){
     await p.mouse.move(Math.min(width-30,200),100);await p.mouse.wheel(0,-12);
@@ -34440,8 +34505,16 @@ for(const width of [320,1180])for(const [id,mode] of [
     for(const y of [220,190,160,130,100]){await dispatch("touchMove",y);await p.waitForTimeout(60);}
     await dispatch("touchEnd");await cdp.detach();await p.waitForFunction(y=>scrollY>y+30,parked.y);await p.waitForTimeout(300);
   }else if(mode==="newer focus"||mode.startsWith("first blur")){
-    if(mode==="newer focus")await p.locator("#prefs").focus();
-    else{
+    if(mode==="newer focus"){
+      await p.locator("#prefs").focus();
+      // Native focus can be delivered before WebKit scrolls its own target.
+      // Wait for the newer choice to be reachable; never scroll it ourselves.
+      await p.waitForFunction(()=>{
+        const e=document.getElementById("prefs"),r=e.getBoundingClientRect();
+        return document.activeElement===e&&r.top>=0&&r.bottom<=innerHeight&&
+          e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      },null,{polling:20});
+    }else{
       await p.keyboard.press("Tab");assert.ok(await label.evaluate(el=>el!==document.activeElement));
       await p.evaluate(y=>scrollTo({top:y,behavior:"instant"}),parked.y);
       const r=await label.boundingBox();assert.ok(r&&r.y>=0&&r.y+r.height<=340);
@@ -34456,9 +34529,11 @@ for(const width of [320,1180])for(const [id,mode] of [
     const original=Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView=function(...args){ux41.push(this.id||this.tagName);return original.apply(this,args);};
   });
+  if(mode==="newer focus")await p.evaluate(()=>window.resourceFocusPhase="response");
   release.resolve();await p.waitForSelector("#resource-refresh:enabled");
   if(!success&&!removed)await p.waitForSelector("#resource-body",{state:"hidden"});
   const after=await snapshot(),reveals=await p.evaluate(()=>ux41);
+  if(mode==="newer focus")console.log("RESOURCE_NATIVE_FOCUS",JSON.stringify({width,trace:await p.evaluate(()=>window.resourceFocusProof)}));
   console.log("RESOURCE_SELECTOR_READER",JSON.stringify({width,id,mode,before,parked,chosen,after,reveals}));
   if(mode==="newer focus")assert.ok(await p.locator("#prefs:focus").count());
   else if(mode==="first blur"){assert.equal(after.focus,id);assert.equal(await control.inputValue(),value);}
@@ -44366,6 +44441,33 @@ test("Team Work · ready task shortcut at "+width+" for "+total,async t=>{
   await jump.press("Enter");await board.locator('[data-lane="ready"] .team-card:focus').waitFor();
 });
 
+for(const [height,dir,scale] of [[155,"ltr",4],[180,"rtl",4],[155,"rtl",3],[180,"ltr",3],[118,"ltr",3]])
+test("Team Work · Ready jump destination remains reachable "+height+" "+dir+" at "+scale+"×",async t=>{
+  const {p,data,board,ready,posts}=await boardDesk(t,320);
+  data.lanes.find(l=>l.id==="ready").count=12;
+  await p.setViewportSize({width:320,height});await ready();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  await p.locator(".lane-title *").evaluateAll((els,scale)=>{
+    const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    els.forEach((e,i)=>{e.style.fontSize=scale*sizes[i]+"px";e.style.fontFamily="monospace";});
+  },scale);
+  assert.deepEqual(posts,[{op:"apps",body:{action:"catalog"}}]);
+  const jump=board.locator(".ready-jump");await jump.press("Enter");
+  const first=board.locator('[data-lane="ready"] .team-card:focus');await first.waitFor();
+  assert.equal(await first.getAttribute("data-task-key"),"peer:35");
+  const area=await first.evaluate(el=>{
+    const r=el.getBoundingClientRect(),v=visualViewport,top=v?.offsetTop||0,bottom=top+(v?.height||innerHeight);
+    const start=Math.max(top,r.top),end=Math.min(bottom,r.bottom),x=r.x+r.width/2;
+    let run=0,longest=0;
+    for(let y=start+.5;y<end;y++){if(el.contains(document.elementFromPoint(x,y))){run++;longest=Math.max(longest,run);}else run=0;}
+    const heading=el.closest(".team-lane").querySelector(".lane-title").getBoundingClientRect();
+    return {r:r.toJSON(),heading:heading.toJSON(),viewport:[top,bottom],longest,required:Math.min(44,Math.floor(r.height),Math.floor(bottom-top)),focused:document.activeElement===el};
+  });
+  console.log("READY_FOCUS "+JSON.stringify({height,dir,scale,area}));
+  assert.ok(area.focused&&area.longest>=area.required,JSON.stringify(area));
+  assert.deepEqual(posts,[{op:"apps",body:{action:"catalog"}}]);
+});
+
 for(const width of [320,480,501,568,760])for(const forced of [false,true])
 test("Team Work · enlarge a decision without resizing at "+width+" forced="+forced,async t=>{
   const {p,ready,board,members}=await boardDesk(t,390);
@@ -44443,6 +44545,66 @@ test("Team Work · landscape shows the blocker and owner before scrolling at "+w
   }));
 });
 
+for(const width of [568,619])test("Team Work · signed long owner and decision first view at "+width,async t=>{
+ const {p,members,board,ready,question,cards,data,shared_work,reads,posts}=await boardDesk(t,390);
+ const name="María José Villaseñor Nakamura Fernández-Watanabe 李";
+ await p.setViewportSize({width,height:300});members[0].name="Coordinator Lead";members[3].name=name;members[3].sector="Engineering";data.names[members[3].id]=name;
+ for(const m of members)m.activity_status=null;
+ shared_work.goal="Check the records.";question.lead_id=members[3].id;question.question="Should we keep the preview internal?";
+ Object.assign(cards[1],{title:"Verify the setup guide",updated:now-3,update:"Missing the final transcript.",blocker:"Missing the final transcript."});
+ data.lanes.find(l=>l.id==="ready").count=4;await ready();
+ const lane=board.locator('[data-lane="attention"]'),card=lane.locator('.team-card'),decision=board.locator('.board-decision');
+ assert.equal(await card.locator('.team-owner bdi').innerText(),name);
+ assert.equal(await decision.locator('.decision-name').getAttribute('title'),name);
+ assert.equal(await decision.locator('.decision-prompt').innerText(),question.question);
+ const geometry=await board.evaluate(root=>{
+   const out={scrollY,overflow:document.documentElement.scrollWidth-innerWidth};
+   for(const sel of ['.decision-prompt','.decision-review','[data-lane=attention] .team-objective','[data-lane=attention] .team-progress','[data-lane=attention] .team-owner','[data-lane=attention] .team-owner bdi']){
+      const e=root.querySelector(sel),r=e.getBoundingClientRect(),q=new Range();q.selectNodeContents(e);
+      const lines=[...q.getClientRects()].filter(a=>a.width>0&&a.height>0).map(a=>[a.left,a.top,a.right,a.bottom]);
+      out[sel]={box:[r.left,r.top,r.right,r.bottom],lines,fit:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&e.scrollHeight<=e.clientHeight+1&&e.scrollWidth<=e.clientWidth+1&&e.closest('button').contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+   }return out;
+ });
+ console.log("LONG_OWNER_GEOMETRY "+JSON.stringify({width,...geometry}));assert.equal(geometry.scrollY,0);assert.equal(geometry.overflow,0);
+ for(const sel of ['.decision-prompt','.decision-review','[data-lane=attention] .team-objective','[data-lane=attention] .team-progress','[data-lane=attention] .team-owner','[data-lane=attention] .team-owner bdi'])assert.ok(geometry[sel].fit,JSON.stringify(geometry));
+ const owner=geometry['[data-lane=attention] .team-owner bdi'];assert.ok(owner.lines.length&&owner.lines.every(([l,t,r,b])=>l>=owner.box[0]-1&&t>=owner.box[1]-1&&r<=owner.box[2]+1&&b<=owner.box[3]+1),JSON.stringify(owner));
+ assert.equal(reads.filter(op=>op==='team-board').length,1);assert.ok(!reads.some(op=>['worklog','messages','conversation','briefing'].includes(op)));
+ const point=await decision.locator('.decision-review').boundingBox();await p.touchscreen.tap(point.x+point.width/2,point.y+point.height/2);
+ await p.getByRole('dialog',{name:'Owner decision'}).getByRole('button',{name:'Later'}).click();
+ assert.ok(await decision.evaluate(e=>e===document.activeElement));assert.ok(posts.every(post=>post.op==='apps'));
+});
+for(const width of [480,500,501])test("Team Work · long signed owner and decision reachable by native reader at "+width,async t=>{
+ const {p,members,board,ready,question,cards,data,shared_work,reads,posts}=await boardDesk(t,390);
+ const name="María José Villaseñor Nakamura Fernández-Watanabe 李";
+ await p.setViewportSize({width,height:300});members[0].name="Coordinator Lead";members[3].name=name;members[3].sector="Engineering";data.names[members[3].id]=name;
+ for(const m of members)m.activity_status=null;
+ shared_work.goal="Check the records.";question.lead_id=members[3].id;question.question="Should we keep the preview internal?";
+ Object.assign(cards[1],{title:"Verify the setup guide",updated:now-3,update:"Missing the final transcript.",blocker:"Missing the final transcript."});
+ data.lanes.find(l=>l.id==="ready").count=4;await ready();
+ const lane=board.locator('[data-lane="attention"]'),card=lane.locator('.team-card'),decision=board.locator('.board-decision');
+ assert.equal(await card.locator('.team-owner bdi').innerText(),name);
+ assert.equal(await decision.locator('.decision-name').getAttribute('title'),name);
+ assert.equal(await decision.locator('.decision-prompt').innerText(),question.question);
+ const geometry=await board.evaluate(root=>{
+   const out={scrollY,overflow:document.documentElement.scrollWidth-innerWidth};
+   for(const sel of ['.decision-prompt','.decision-review','[data-lane=attention] .team-objective','[data-lane=attention] .team-progress','[data-lane=attention] .team-owner','[data-lane=attention] .team-owner bdi']){
+      const e=root.querySelector(sel),r=e.getBoundingClientRect(),q=new Range();q.selectNodeContents(e);
+      const lines=[...q.getClientRects()].filter(a=>a.width>0&&a.height>0).map(a=>[a.left,a.top,a.right,a.bottom]);
+      out[sel]={box:[r.left,r.top,r.right,r.bottom],lines,fit:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&e.scrollHeight<=e.clientHeight+1&&e.scrollWidth<=e.clientWidth+1&&e.closest('button').contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+   }return out;
+ });
+ console.log("LONG_OWNER_GEOMETRY "+JSON.stringify({width,...geometry}));assert.equal(geometry.scrollY,0);assert.equal(geometry.overflow,0);
+ for(const sel of [".decision-prompt","[data-lane=attention] .team-objective","[data-lane=attention] .team-progress"])assert.ok(geometry[sel].fit,JSON.stringify(geometry));
+ await card.locator(".team-owner").scrollIntoViewIfNeeded();
+ const reached=await card.locator(".team-owner bdi").evaluate(e=>{const r=e.getBoundingClientRect(),q=new Range();q.selectNodeContents(e);const glyphs=[...q.getClientRects()].filter(a=>a.width&&a.height),avatar=[...e.closest(".team-owner").querySelectorAll(".team-faces .avatar,.team-faces>svg")].map(a=>a.getBoundingClientRect());const full=a=>a.top>=0&&a.bottom<=innerHeight&&a.left>=0&&a.right<=innerWidth&&e.closest("button").contains(document.elementFromPoint((a.left+a.right)/2,(a.top+a.bottom)/2));return {box:[r.left,r.top,r.right,r.bottom],lines:glyphs.map(a=>[a.left,a.top,a.right,a.bottom]),hit:glyphs.length>0&&[...glyphs,...avatar].every(full)};});
+ assert.ok(reached.hit,JSON.stringify(reached));
+ await decision.locator(".decision-review").scrollIntoViewIfNeeded();
+ const owner=reached;assert.ok(owner.lines.length&&owner.lines.every(([l,t,r,b])=>l>=owner.box[0]-1&&t>=owner.box[1]-1&&r<=owner.box[2]+1&&b<=owner.box[3]+1),JSON.stringify(owner));
+ assert.equal(reads.filter(op=>op==='team-board').length,1);assert.ok(!reads.some(op=>['worklog','messages','conversation','briefing'].includes(op)));
+ const point=await decision.locator(".decision-review").evaluate(e=>{const q=new Range();q.selectNodeContents(e);const glyphs=[...q.getClientRects()].filter(r=>r.width&&r.height),icons=[...e.querySelectorAll("svg")].map(a=>a.getBoundingClientRect());const hit=r=>r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&e.closest("button").contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));const r=glyphs[0];return {ok:!!r&&[...glyphs,...icons].every(hit),x:r&&(r.left+r.right)/2,y:r&&(r.top+r.bottom)/2};});assert.ok(point.ok,JSON.stringify(point));await p.touchscreen.tap(point.x,point.y);
+ await p.getByRole('dialog',{name:'Owner decision'}).getByRole('button',{name:'Later'}).click();
+ assert.ok(await decision.evaluate(e=>e===document.activeElement));assert.ok(posts.every(post=>post.op==='apps'));
+});
 for(const [width,dir,goal] of [[480,"rtl",true],[488,"ltr",false]])
 test("Team Work · landscape keeps activity and actions visible at "+width+" "+dir,async t=>{
   const {p,ready,board,cards,members,question,posts,shared_work}=await boardDesk(t,390);

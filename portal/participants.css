@@ -321,7 +321,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 @media (max-height:240px){
   #participant-home .ph-prompt{max-height:round(nearest,25dvh,1lh)}
   /* Two 42px lines leave room for the decision and one draft line. */
-  #participant-home .ph-prompt:has(.recipient-list){line-height:round(up,clamp(1.5em,42px,2em),1px)}
+  #participant-home .ph-prompt:has(.recipient-list){line-height:round(up,clamp(1.4em,40px,2em),1px);max-height:max(2lh,round(nearest,25dvh,1lh))}
 }
 /* Short chats need room for the header, message shortcut, review,
    decision and one enlarged draft line, even between rotations. */

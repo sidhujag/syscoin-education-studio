@@ -762,7 +762,10 @@ test("Apps chooser · the selected result stays usable after rotation"+(doubled?
   await p.keyboard.press("Tab");await p.waitForSelector(".apps-chooser input:focus");await p.keyboard.press("ArrowDown");
   await p.keyboard.press("Tab");await p.keyboard.press("Tab");
   const selector='.apps-result[data-app="row2"]:focus';
-  await p.waitForSelector(selector);await p.setViewportSize({width:320,height:180});
+  await p.waitForSelector(selector);
+  await p.evaluate(()=>{window.__nativeResizeSeen=false;window.addEventListener("resize",e=>{if(e.isTrusted)window.__nativeResizeSeen=true;},{once:true});});
+  await p.setViewportSize({width:320,height:180});
+  await p.waitForFunction(()=>window.__nativeResizeSeen&&innerWidth===320&&innerHeight===180&&(!visualViewport||(Math.abs(visualViewport.width-innerWidth)<1&&Math.abs(visualViewport.height-innerHeight)<1)));
   assert.ok(await touchTarget(p,selector));
   const row=p.locator(selector);
   await p.waitForFunction(async s=>(await import("/ui.js")).elementPlacement(document.querySelector(s))?.full,selector);
@@ -1200,8 +1203,9 @@ test("A catalog refresh preserves the focused pin by app ID, then falls back on 
   assert.equal(await button(p,"Find & apps").evaluate(el=>document.activeElement===el),true);
 });
 
-for(const offscreen of [false,true])test("Narrow pin refresh preserves focus visibility or intentional scroll · "+(offscreen?"offscreen":"visible"),async t=>{
+for(const [offscreen,dir,input] of [[false,"ltr","focus"],[true,"ltr","focus"],[false,"ltr","tab"],[true,"ltr","tab"],[false,"rtl","tab"],[true,"rtl","tab"]])test("Narrow pin refresh preserves focus visibility or intentional scroll · "+(offscreen?"offscreen":"visible")+(input==="focus"?"":" · "+dir+" "+input),async t=>{
   const {p,app,channel,state}=await mount(t,{width:320,height:640});
+  if(dir==="rtl")await p.evaluate(()=>document.documentElement.dir="rtl");
   app.pinned=true;
   const others=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Another app "+i}));
   let items=[app,...others];
@@ -1213,7 +1217,8 @@ for(const offscreen of [false,true])test("Narrow pin refresh preserves focus vis
     const box=el.getBoundingClientRect(),clip=el.closest("#nav").getBoundingClientRect();
     return box.left>=clip.left-.5&&box.right<=clip.right+.5;
   };
-  await pin.focus();
+  if(input==="tab"){await button(p,"Find & apps").focus();await p.keyboard.press("Tab");assert.ok(await pin.evaluate(el=>el===document.activeElement));}else await pin.focus();
+  console.log("APP_PIN_NATIVE "+JSON.stringify(await pin.evaluate(el=>{const n=el.closest("#nav");return {pin:el.getBoundingClientRect().toJSON(),nav:n.getBoundingClientRect().toJSON(),scroll:n.scrollLeft,active:el===document.activeElement};})));
   assert.ok(await pin.evaluate(inNav));
   const poll=async()=>{
     const res=p.waitForResponse(r=>r.url().includes("op=snapshot"));
@@ -1222,7 +1227,7 @@ for(const offscreen of [false,true])test("Narrow pin refresh preserves focus vis
   };
   let priorScroll;
   if(offscreen){
-    await nav.evaluate(el=>{el.scrollLeft=el.scrollWidth;});
+    await nav.evaluate(el=>{el.scrollLeft=getComputedStyle(el).direction==="rtl"?-el.scrollWidth:el.scrollWidth;});
     priorScroll=await nav.evaluate(el=>el.scrollLeft);
     assert.ok(!await pin.evaluate(inNav));
     items=[app,...others.slice().reverse()];
@@ -1247,11 +1252,33 @@ for(const offscreen of [false,true])test("Narrow pin refresh preserves focus vis
   if(offscreen){
     // Deleting an item may clamp the native scroll range; do not jump to
     // the directory where the user was deliberately not looking.
-    assert.ok(await nav.evaluate(el=>el.scrollLeft>0));
+    assert.ok(Math.abs(await nav.evaluate(el=>el.scrollLeft))>0);
     assert.ok(!await directory.evaluate(inNav));
   }else assert.ok(await directory.evaluate(inNav),"fallback is clipped after removal");
 });
 
+for(const dir of ["ltr","rtl"])test("Narrow pin · a partial pointer press stays on its original target · "+dir,async t=>{
+ const {p,app,state,requests,writes}=await mount(t,{width:320,height:640});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ app.pinned=true;const items=[app,...Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Another app "+i}))];
+ state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+ await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+ const pin=p.locator('#nav .apps-pin[data-app="lab"]');await button(p,"Find & apps").focus();
+ const point=await pin.evaluate((el,dir)=>{
+  const nav=el.closest("#nav"),box=el.getBoundingClientRect(),clip=nav.getBoundingClientRect();
+  nav.scrollLeft+=dir==="ltr"?box.right-clip.left-20:box.left-clip.right+20;
+  const r=el.getBoundingClientRect(),l=Math.max(r.left,clip.left),right=Math.min(r.right,clip.right);
+  const x=(l+right)/2,y=r.y+r.height/2;
+  return {x,y,exposed:right-l,hit:el.contains(document.elementFromPoint(x,y)),scroll:nav.scrollLeft,active:el===document.activeElement};
+ },dir);
+ assert.ok(!point.active&&point.hit&&point.exposed>10&&point.exposed<30,JSON.stringify(point));
+ await p.mouse.move(point.x,point.y);await p.mouse.down();
+ const held=await pin.evaluate((el,pt)=>({scroll:el.closest("#nav").scrollLeft,hit:el.contains(document.elementFromPoint(pt.x,pt.y)),active:el===document.activeElement}),point);
+ console.log("PIN_POINTER "+JSON.stringify({dir,point,held}));assert.equal(held.scroll,point.scroll);assert.ok(held.hit);
+ await p.mouse.up();await p.locator(".apps-host[open]").waitFor();await p.locator(".apps-host .ap-form").waitFor();
+ assert.deepEqual(requests.filter(r=>r.action==="tools").map(r=>[r.app,r.revision]),[[app.id,app.revision]]);
+ assert.ok(!requests.some(r=>["call","vote","respond"].includes(r.action)));assert.deepEqual(writes,[]);
+});
 test("An unrelated catalog refresh does not realign a deliberately clipped focused pin",async t=>{
   const {p,app,channel,state}=await mount(t,{width:320,height:640});
   app.pinned=true;
@@ -1934,7 +1961,7 @@ test("A participant membership change retires a late form without sending the dr
   const draft=p.locator(".ph-main textarea");await draft.fill("Please check with me first.");
   await p.locator(".ph-main .apps-add").click();await p.locator(".apps-result").click();
   await requested;channel.revision++;channel.app_revision++;await p.clock.fastForward(6000);
-  await button(p,"Use current audience").waitFor();
+  await button(p,"Use this audience").waitFor();
   const answer=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON().action==="describe");
   release(null);await answer;await p.clock.fastForward(250);
   assert.equal(await draft.inputValue(),"Please check with me first.");
@@ -1978,6 +2005,35 @@ test("A late chooser search cannot replace a newer result, even with long labels
   await p.locator(".ap-form").waitFor();assert.deepEqual(writes,[]);
 });
 
+for(const width of [320,1320])test("Nested chooser · native reverse departure cannot activate underlying Send "+width,async t=>{
+ const {p,dm,state,app,requests,writes,channel}=await mount(t,{role:"owner",width,height:380});await dm();
+ const items=[app,...Array.from({length:7},(_,i)=>({...app,id:"fixture-"+i,name:"App "+(i+1)}))];
+ const started=Promise.withResolvers(),held=Promise.withResolvers();let hold=false;
+ t.after(()=>held.resolve({items,pins:[],next:null}));
+ state.hook=d=>{if(d.action!=="catalog")return null;if(hold){hold=false;started.resolve(d);return held.promise;}return {items,pins:[],next:null};};
+ const synthetic="Unsent synthetic draft";const draft=p.locator("#draft");await draft.fill(synthetic);
+ const sends=[];await p.route("**/api/studio?op=message",async route=>{
+   sends.push(route.request().postDataJSON());await route.fulfill({status:503,json:{error:"Synthetic offline refusal"}});
+ });
+ await p.locator("#send .apps-add").press("Enter");const chooser=p.locator(".apps-chooser"),search=chooser.getByRole("searchbox"),list=chooser.locator(".apps-found");
+ await list.locator(".apps-result").nth(1).waitFor();await search.press("ArrowDown");await p.keyboard.press("Tab");
+ assert.ok(await list.locator(".apps-result").nth(1).evaluate(el=>document.activeElement===el));
+ hold=true;channel.app_revision++;await p.clock.fastForward(6500);assert.deepEqual(await started.promise,{action:"catalog",query:""});
+ await p.evaluate(()=>{window.underlayNativeTrace=[];const menu=document.querySelector(".apps-chooser");
+ for(const [id,type] of [["post","click"],["send","submit"]])document.getElementById(id).addEventListener(type,e=>underlayNativeTrace.push({id,type,trusted:e.isTrusted,open:menu.open,modal:menu.matches(":modal"),target:e.target.id}),true);});
+ const steps=[];let parked=false;
+ for(let i=0;i<12;i++){await p.keyboard.press("Shift+Tab");const row=await p.evaluate(()=>({id:document.activeElement.id||document.activeElement.className||document.activeElement.tagName,hasFocus:document.hasFocus(),open:document.querySelector(".apps-chooser").open,modal:document.querySelector(".apps-chooser").matches(":modal"),post:document.activeElement.id==="post",postEnabled:!document.getElementById("post").disabled}));steps.push(row);if(row.post){parked=true;assert.ok(row.open&&row.modal&&row.postEnabled);break;}if(!row.hasFocus&&row.id==="BODY")break;}
+ if(parked)await p.keyboard.press("Enter");
+ await p.clock.fastForward(250);await p.waitForTimeout(80);
+ const actual=await p.evaluate(()=>({trace:underlayNativeTrace,open:document.querySelector(".apps-chooser").open,modal:document.querySelector(".apps-chooser").matches(":modal"),draft:document.getElementById("draft").value}));
+ console.log("NESTED_MODAL_UNDERLAY "+JSON.stringify({width,parked,steps,actual,sends}));
+ assert.deepEqual(sends,[],"Native Enter must not dispatch a synthetic underlying chat post while chooser modal open");
+ assert.deepEqual(actual.trace,[]);assert.ok(actual.open&&actual.modal);assert.equal(actual.draft,synthetic);
+ held.resolve({items,pins:[],next:null});await p.keyboard.press("Escape");await chooser.waitFor({state:"hidden"});
+ const receipt=p.waitForResponse(r=>r.url().includes("op=message")&&r.request().method()==="POST");
+ await p.locator("#post").focus();await p.keyboard.press("Enter");await receipt;
+ assert.equal(sends.length,1);assert.equal(sends[0].body,synthetic);assert.deepEqual(writes,[]);
+});
 for(const role of ["owner","participant"])for(const width of [320,1320])for(const mode of ["same","removed","newer","clipped","failure","refocus","blur","query","superseded","dismiss","resize","pending wheel","pending wheel return","native Tab","native Shift+Tab"])test("Pass53 chooser passive exact keyboard "+role+" "+width+" "+mode,async t=>{
  const {p,dm,state,app,requests,writes,channel}=await mount(t,{role,width,height:mode.startsWith("pending wheel")?240:380});if(role==="owner")await dm();
  const items=[app,...Array.from({length:7},(_,i)=>({...app,id:"fixture-"+i,name:"App "+(i+1)}))];let gate;
@@ -2007,11 +2063,19 @@ for(const role of ["owner","participant"])for(const width of [320,1320])for(cons
      return {x,y};
    });
    assert.ok(point,"The native wheel must hit the visible results scrollport");
-   const session=await p.context().newCDPSession(p),deadline=performance.now()+900;
-   // A paced native mouse gesture emits a wheel sequence rather than two
-   // discrete events that the compositor can miss before scrolling starts.
-   try{await session.send("Input.synthesizeScrollGesture",{...point,yDistance:-1000,speed:6000,gestureSourceType:"mouse"});}
-   finally{await session.detach();}
+   const deadline=performance.now()+900;
+   if(p.context().browser()?.browserType().name()==="chromium"){
+     const session=await p.context().newCDPSession(p);
+     try{await session.send("Input.synthesizeScrollGesture",{...point,yDistance:-1000,speed:6000,gestureSourceType:"mouse"});}
+     finally{await session.detach();}
+   }else{
+     await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,1000);
+     for(let i=0;i<8&&performance.now()<deadline-80;i++){
+       await p.waitForTimeout(40);
+       if(await list.evaluate(el=>el.scrollTop===el.scrollHeight-el.clientHeight))break;
+       await p.mouse.wheel(0,1000);
+     }
+   }
    const remaining=deadline-performance.now();
    assert.ok(remaining>0,"The native gesture must finish within the original settling window");
    await p.waitForFunction(()=>{const el=document.querySelector(".apps-found");return window.chooserNativeWheel&&el.scrollTop===el.scrollHeight-el.clientHeight;},null,{timeout:remaining});
@@ -2438,7 +2502,12 @@ for(const mode of ["inline resize","inline reader after resize","full resize","f
     if(refocus){await notice.click();assert.ok(await notice.evaluate(el=>el===document.activeElement));}
   }
   await p.evaluate(()=>signedResizeTrace.reveals.length=0);
-  if(!clipped){await p.setViewportSize({width:320,height:340});await p.waitForTimeout(180);}
+  if(!clipped){
+    await p.evaluate(()=>{window.__signedNativeResizeSeen=false;window.addEventListener("resize",e=>{if(e.isTrusted)window.__signedNativeResizeSeen=true;},{once:true});});
+    await p.setViewportSize({width:320,height:340});
+    await p.waitForFunction(()=>window.__signedNativeResizeSeen&&innerWidth===320&&innerHeight===340&&(!visualViewport||(Math.abs(visualViewport.width-innerWidth)<1&&Math.abs(visualViewport.height-innerHeight)<1)));
+    await p.waitForTimeout(180);
+  }
   const resized=await geometry(notice);
   if(newer)assert.ok(await close.evaluate(el=>el===document.activeElement));
   else if(readerBefore||refocus||clipped)assert.ok(resized.focus,JSON.stringify({parked,resized}));
@@ -2600,8 +2669,9 @@ const conflictCases=["owner","participant"].flatMap(role=>[320,1180].flatMap(wid
   ["review","newer focus","close view"].map(mode=>[role,width,mode])));
 conflictCases.push(["owner",320,"newer Back"],["participant",1180,"newer Back"],
   ["owner",1180,"newer Expand"],["participant",1180,"newer Expand"]);
-for(const [role,width,mode] of conflictCases)
-test("A changed app permission retains the exact conflict and newer choice · "+role+" "+width+" "+mode,async t=>{
+conflictCases.push(...["owner","participant"].flatMap(role=>[320,1180].flatMap(width=>["pending forward","pending reverse","pending wait"].map(mode=>[role,width,mode]))));
+for(const [role,width,mode,reverse=false] of [...conflictCases,...conflictCases.filter(c=>c[2]!=="review"&&!c[2].startsWith("pending ")).map(c=>[...c,true])])
+test("A changed app permission retains the exact conflict and newer choice · "+role+" "+width+" "+mode+(reverse?" · reverse keyboard":""),async t=>{
   const {p,app,requests,writes}=await mount(t,{role,width,height:640});
   app.enabled=false;app.preference_stamp="reviewed-grant-old";
   const panel=p.locator(".apps-host"),enable=button(p,"Enable app"),close=button(p,"Close Apps"),
@@ -2635,10 +2705,24 @@ test("A changed app permission retains the exact conflict and newer choice · "+
   await enable.focus();await p.keyboard.press("Enter");await checking.promise;
   await panel.getByRole("status").filter({hasText:refusal}).waitFor();
   assert.equal(saves.length,1);assert.equal(saves[0].preference_stamp,"reviewed-grant-old");
-  if(mode!=="review"){
+  let pendingDeparture;
+  if(mode.startsWith("pending ")){
+    const notice=panel.getByRole("status").filter({hasText:refusal});
+    assert.ok(await notice.evaluate(e=>e===document.activeElement&&e.tabIndex===-1&&document.hasFocus()),"Focused action must park at its real pending status");
+    if(mode!=="pending wait"){
+      await p.keyboard.press(mode.endsWith("reverse")?"Shift+Tab":"Tab");
+      pendingDeparture=await p.evaluate(()=>({body:document.activeElement===document.body,hasFocus:document.hasFocus(),panel:document.activeElement.closest?.(".apps-host")!=null,key:document.activeElement.dataset?.panelControl||null,visible:document.activeElement.matches?.(":focus-visible"),disabled:document.activeElement.disabled===true,tag:document.activeElement.tagName,cls:document.activeElement.className,role:document.activeElement.getAttribute('role'),tab:document.activeElement.tabIndex,name:document.activeElement.getAttribute('aria-label'),returnKey:document.activeElement.dataset?.returnKey||null,persistent:['.apps-host','.ap-panel','.ap-top','.ap-tabs','.ap-scroll','.ap-content','.ap-bar'].find(s=>document.activeElement.matches(s))||null}));
+      await p.evaluate(()=>window.__pendingNativeNode=document.activeElement);
+      console.log("PREFERENCE_NATIVE_PENDING",JSON.stringify({role,width,mode,pendingDeparture}));
+      assert.ok(pendingDeparture.body&&!pendingDeparture.hasFocus||pendingDeparture.panel&&pendingDeparture.visible&&!pendingDeparture.disabled&&(pendingDeparture.key||pendingDeparture.persistent),"One native key either leaves the browser or reaches an actual new header control");
+    }
+  }else if(mode!=="review"){
     // Move native keyboard focus during the held authorization read, not
     // by assigning focus to the intended newer control after settlement.
-    for(let i=0;i<12&&!await newer.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+    const path=[],snapshot=()=>newer.evaluate(target=>{const a=document.activeElement,r=target.getBoundingClientRect();return {active:a.id||a.className||a.tagName,label:a.ariaLabel||a.textContent?.slice(0,50),focusVisible:a.matches(':focus-visible'),documentFocus:document.hasFocus(),targetActive:a===target,targetVisible:!!target.getClientRects().length,targetDisabled:target.disabled,targetTab:target.tabIndex,targetRect:[r.top,r.bottom,r.left,r.right],modal:target.closest('dialog')?.matches(':modal')};});
+    path.push(await snapshot());
+    for(let i=0;i<12&&!await newer.evaluate(e=>e===document.activeElement);i++){await p.keyboard.press(reverse?"Shift+Tab":"Tab");path.push(await snapshot());}
+    console.log('PERMISSION_TAB_PATH '+JSON.stringify({role,width,mode,reverse,path}));
     assert.ok(await newer.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
     if(mode==="close view"){await p.keyboard.press("Enter");await panel.waitFor({state:"hidden"});}
   }
@@ -2652,6 +2736,11 @@ test("A changed app permission retains the exact conflict and newer choice · "+
   }else{
     await panel.getByText(/You can run privately\. Sharing is unavailable\./).waitFor();
     await p.waitForFunction(()=>[...document.querySelectorAll(".apps-host button")].some(b=>b.textContent==="Enable app"&&!b.disabled));
+    if(pendingDeparture){
+      const after=await p.evaluate(()=>({body:document.activeElement===document.body,hasFocus:document.hasFocus(),key:document.activeElement.dataset?.panelControl||null,visible:document.activeElement.matches?.(":focus-visible"),sameNode:document.activeElement===window.__pendingNativeNode,cls:document.activeElement.className}));
+      if(pendingDeparture.body)assert.ok(after.body&&!after.hasFocus,"Settlement must not reacquire browser focus");
+      else if(pendingDeparture.persistent){assert.ok(after.sameNode&&after.hasFocus&&after.visible,JSON.stringify({pendingDeparture,after}));}else{assert.equal(after.key,pendingDeparture.key);assert.ok(after.visible);}
+    }else if(mode==="pending wait")assert.ok(await panel.locator(".ap-heading").evaluate(e=>e===document.activeElement));
     if(mode.startsWith("newer"))assert.ok(await newer.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")),"Keep the actual newer header focus across the refreshed app");
     const status=panel.getByRole("status").filter({hasText:refusal});
     assert.equal(await status.count(),1,"Current changed permission must keep the explicit rejected-gesture reason");
@@ -2664,6 +2753,37 @@ test("A changed app permission retains the exact conflict and newer choice · "+
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote"].includes(d.action)));
 });
 
+for(const role of ["owner","participant"])for(const width of [320,1180])for(const mode of ["wait","Back","Expand app","Close Apps","depart"])
+test("Accepted app preference keeps actual newer focus · "+role+" "+width+" "+mode,async t=>{
+ const {p,app,state,requests,writes}=await mount(t,{role,width,height:640});app.enabled=false;app.preference_stamp="accepted-grant-current";
+ const panel=p.locator(".apps-host"),enable=button(p,"Enable app"),find=button(p,"Find & apps");
+ if(role==="participant"&&width===320&&!await find.isVisible())await p.locator(".ph-main button.ph-mobile").press("Enter");
+ await find.press("Enter");await panel.locator(".ap-row").first().press("Enter");await enable.waitFor();
+ const held=Promise.withResolvers(),started=Promise.withResolvers();const saves=[];t.after(()=>held.resolve());
+ state.hook=async d=>{if(d.action!=="preferences")return null;saves.push(d);started.resolve();await held.promise;app.enabled=d.enabled;return {item:app};};
+ const response=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().method()==="POST"&&r.request().postDataJSON()?.action==="preferences");
+ await enable.focus();await p.keyboard.press("Enter");await started.promise;
+ const status=panel.getByRole("status").filter({hasText:"Saving"});await status.waitFor();
+ assert.ok(await status.evaluate(e=>e===document.activeElement&&e.tabIndex===-1&&document.hasFocus()));
+ assert.equal(saves.length,1);assert.equal(saves[0].app,app.id);assert.equal(saves[0].revision,app.revision);assert.equal(saves[0].preference_stamp,"accepted-grant-current");assert.equal(saves[0].enabled,true);
+ let target;
+ if(mode!=="wait"){
+  target=button(p,mode==="depart"?"Close Apps":mode);
+  for(let i=0;i<12&&!await target.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press(mode==="Back"||mode==="Expand app"?"Tab":"Shift+Tab");
+  assert.ok(await target.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+  if(mode==="depart"){await p.keyboard.press("Enter");await panel.waitFor({state:"hidden"});await p.evaluate(()=>window.__acceptedDeparture=document.activeElement);}
+ }
+ held.resolve();await (await response).finished();
+ if(mode==="depart"){
+   await p.clock.fastForward(200);await p.waitForTimeout(120);
+   assert.ok(await p.evaluate(()=>document.activeElement===window.__acceptedDeparture));assert.ok(await panel.isHidden());
+ }else{
+   await panel.getByText(/Enabled for you/).waitFor();
+   if(mode==="wait")assert.ok(await panel.locator(".ap-heading").evaluate(e=>e===document.activeElement));
+   else assert.ok(await target.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")),"Successful readback must keep the actual newer header focus");
+ }
+ assert.equal(saves.length,1);assert.equal(app.enabled,true);assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote","respond"].includes(d.action)));
+});
 for(const [role,width] of [["owner",320],["participant",1180]])for(const mode of ["current Pin","removed Pin","reversed Pin","newer Close"])
 test("An enabled app conflict retains only the current newer control · "+role+" "+width+" "+mode,async t=>{
   const {p,app,requests,writes}=await mount(t,{role,width,height:640});

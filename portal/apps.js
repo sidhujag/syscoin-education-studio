@@ -902,7 +902,7 @@ export function createApps(host){
     // A refused preference follows only this exact opening through its readback.
     const refusal=v.preferenceRefusal?.token===serial?v.preferenceRefusal.info:null;
     delete v.preferenceRefusal;
-    paint(true,undefined,refusal);
+    paint(true,!refusal||document.hasFocus()&&host.root.contains(document.activeElement),refusal);
   }
   function manageControl(allowed){
     if(!host.owner||current()?.kind!=="directory"||!live(serial))return;
@@ -1060,7 +1060,7 @@ export function createApps(host){
       }
     }
   }
-  function paint(returning=false,focus=true,refusal){
+  function paint(returning=false,focus=true,refusal,retainFocus=!!refusal){
     stopMatchFocus();stopProvider();
     if(current()?.expired)return back();
     const token=++serial,v=current();
@@ -1072,7 +1072,8 @@ export function createApps(host){
     // The outgoing heading or button can still own focus until it is detached.
     // Wait for the receipt control, then leave any newly focused input alone.
     const recover=focus&&!returning&&v.kind==="result";
-    const headerFocus=refusal&&returning&&top.contains(document.activeElement)?document.activeElement.dataset.panelControl:null;
+    const headerFocus=retainFocus&&returning&&top.contains(document.activeElement)?document.activeElement.dataset.panelControl:null;
+    const stableFocus=retainFocus&&returning&&[host.root,frame,top,tabs,body,main,bar].includes(document.activeElement);
     clearTimeout(timer);reloadSearch=null;main.replaceChildren();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
     const title=node("h2","ap-heading",v.title);
     title.tabIndex=-1;title.title=v.title;
@@ -1099,7 +1100,7 @@ export function createApps(host){
       }
     }
     if(v.app?.enabled&&v.kind!=="preview")pinControl(v.app);
-    if(focus&&!recover&&(!returning||host.root.contains(document.activeElement)||document.activeElement===document.body)){
+    if(focus&&!recover&&!stableFocus&&(!returning||host.root.contains(document.activeElement)||document.activeElement===document.body)){
       const target=headerFocus&&Array.from(top.querySelectorAll("button[data-panel-control]")).find(b=>!b.disabled&&b.dataset.panelControl===headerFocus);
       (target||title).focus({preventScroll:true});
     }
@@ -1743,13 +1744,17 @@ export function createApps(host){
     const view=current(),{observed,fromCard}=view;
     main.querySelector(".ap-preference-refusal")?.remove();
     const matches=()=>Object.keys(values).every(key=>app[key]===values[key]);
-    control.disabled=true;
     const info=progressInStatus(status(),"Saving…","Still saving. Please wait…");
     if(control.nextElementSibling?.getAttribute("role")==="status")control.nextElementSibling.remove();
     control.after(info);
+    const heldFocus=document.activeElement===control&&document.hasFocus();
+    if(heldFocus){info.tabIndex=-1;info.focus({preventScroll:true});}
+    control.disabled=true;
+    const ownsInfo=()=>heldFocus&&document.hasFocus()&&document.activeElement===info;
+    const retireInfo=()=>{const follow=ownsInfo();info.remove();if(follow&&live(token)&&control.isConnected){control.disabled=false;control.focus({preventScroll:true});}};
     function reveal(){
       // Only follow a control the user is still interacting with.
-      if(main.contains(control)&&[control,document.body].includes(document.activeElement)){
+      if(main.contains(control)&&document.hasFocus()&&[control,info].includes(document.activeElement)){
         const area=body.getBoundingClientRect(),pos=control.getBoundingClientRect();
         if(pos.top<area.bottom&&pos.bottom>area.top)info.scrollIntoView({block:"nearest"});
       }
@@ -1776,7 +1781,7 @@ export function createApps(host){
       if("pinned" in values){
         app.pinned=item.pinned;
         syncPreferences(app);
-        info.remove();
+        retireInfo();
       }else if("subscribed" in values){
         app.subscribed=item.subscribed;
         syncPreferences(app);
@@ -1784,7 +1789,7 @@ export function createApps(host){
           "Following new changes privately.":"Following shared updates.";
       }else{
         if(!reconcile)Object.assign(app,item);
-        paint(true);
+        paint(true,document.hasFocus()&&host.root.contains(document.activeElement),undefined,true);
       }
     }catch(e){
       if(entry!==session)return;
@@ -1819,7 +1824,7 @@ export function createApps(host){
         else catalog().catch(()=>{});
         if("enabled" in values)host.changed?.(null);
         if(live(token)&&matches()){
-          info.remove();return;
+          retireInfo();return;
         }
       }
       if(!live(token))return;
@@ -1827,7 +1832,7 @@ export function createApps(host){
       reveal();
     }finally{
       control.disabled=false;
-      if(live(token)&&document.activeElement===document.body)control.focus({preventScroll:true});
+      if(live(token)&&ownsInfo()&&control.isConnected)control.focus({preventScroll:true});
     }
   }
   function settings(app){
@@ -2907,13 +2912,18 @@ export function createApps(host){
       }
       if(parked){
         // This exact attempt owns the receipt only until its first blur.
-        parked.reader.beforeApply();parked.reader.handoff(draw());
+        parked.reader.beforeApply();
+        const {port}=parked,position=port.scrollTop;
+        parked.reader.handoff(draw(),()=>{
+          const top=Math.min(position,Math.max(0,port.scrollHeight-port.clientHeight));
+          if(port.scrollTop!==top)port.scrollTop=top;
+        });
         releaseReceiptReader(attempt);return;
       }
       if(job===attempt&&job?.pending&&attempt.body.stamp===c.stamp&&mounted()&&
          (editor.contains(prior)||prior!==notice&&notice.contains(prior))){
-        const hold={job:attempt,notice};
         const port=notice.closest(".ap-scroll,#messages,.discussion-list,.ph-feed")||document.scrollingElement;
+        const hold={job:attempt,notice,port};
         const reader=ownedReader(prior,{port,current:()=>receiptReader===hold&&mounted()});
         if(reader){
           releaseReceiptReader();hold.reader=reader;receiptReader=hold;

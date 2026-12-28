@@ -239,7 +239,7 @@ html:has(#team-board:focus-within){overflow-anchor:none}
   #team-all{gap:0 8px;margin-top:12px}
 }
 @media(width < 480px), (max-width:500px) and (height > 410px){
-  .team-overview .mast-layout{grid-template-columns:minmax(0,1fr) auto}
+  .team-overview .mast-layout{grid-template-columns:minmax(0,1fr) auto;row-gap:3px}
   .team-overview .brand{grid-area:1/1;justify-self:start}
   .team-overview #profile:not([hidden]){display:contents}
   .team-overview #account{grid-area:2/1;font-size:12px;text-align:start}
@@ -306,7 +306,7 @@ html:has(#team-board:focus-within){overflow-anchor:none}
     #board-status,#board-lanes>.team-lane:not(:first-child){flex-basis:100%}
     #board-questions{flex:1 1 0;min-width:min-content;max-width:100%}
     #board-lanes{display:contents}
-    #board-lanes>.team-lane:first-child{flex:1.12 1 0;min-width:min(58%,18em)}
+    #board-lanes>.team-lane:first-child{flex:1.12 1 0;min-width:min(58%,clamp(18em,100% - 14em - 12px,20em))}
   }
   #team-board #board-questions .board-decision{min-width:min(86vw,7em);gap:4px 6px;--inset:8px;padding-block:8px}
   #board-questions .avatar{grid-area:1/1;--face:28px}

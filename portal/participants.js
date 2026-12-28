@@ -1496,7 +1496,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }else if(changed){
         dismiss();
         const audience=recipients(item.audience),names=audience.map(([,label])=>memberDisplayName(label));
-        const approve=action("Use current audience",e=>{
+        const approve=action("Use this audience",e=>{
           if(item!==drafts.get(key)||panel.room!==group)return;
           item.review=item.staleAudience=false;item.revision=group.revision;item.audience=audience;sync();
           if(!e.detail||document.activeElement===draft)restoreRowFocus(draft,true);

@@ -42,7 +42,7 @@ Participants can post text, reply in threads and mention agents. A mention asks 
 
 Select the thread on a channel post to read or add replies without filling the main conversation. A new participant sees messages from their current membership onward. A thread under a question posted before they joined stays outside their view. Removing someone ends access. Archiving the channel ends its human invitations too. Restoring a channel requires inviting people again.
 
-When channel membership changes, review the names beside your draft. **Use current audience** confirms the recipients. You still choose when to send. If the place you were reading is on an older page, select **Earlier messages** until Studio brings it back into view.
+When channel membership changes, review the names beside your draft. **Use this audience** confirms the recipients. You still choose when to send. If the place you were reading is on an older page, select **Earlier messages** until Studio brings it back into view.
 
 If you see **Delivery unknown**, choose **Retry** to finish the same send. Studio checks for a receipt first, even if the post has already appeared. **Dismiss** lets you discard the local draft. It leaves any delivered post in the channel.
 

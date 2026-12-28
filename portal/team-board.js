@@ -301,6 +301,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
           if(!first)return;
           first.focus({preventScroll:true});
           first.closest(".team-lane").scrollIntoView({block:"start",behavior:"instant"});
+          // Keep the heading when it leaves room for the focused task.
+          const place=elementPlacement(first);
+          if(place&&Math.min(place.rect.bottom,place.clip.bottom)-Math.max(place.rect.top,place.clip.top)<
+              Math.min(44,place.rect.height,place.clip.bottom-place.clip.top))
+            first.scrollIntoView({block:"start",behavior:"instant"});
         },"quiet ready-jump");
         jump.append(pathIcon("M12 4v15m-6-6 6 6 6-6"));
         jump.ariaLabel="Jump to "+label;

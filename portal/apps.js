@@ -672,12 +672,15 @@ export function createApps(host){
   function stopSettingsReader(){
     settingsReader?.close();settingsReader=null;
   }
-  function stopSettings(){
+  // A failed access check can replace an open form without navigating.
+  // End its observers and pending frame whenever its content is retired.
+  function replaceContent(...children){
     stopSettingsReader();
     formSizes.disconnect();
     formOpen.disconnect();
     if(footerFrame!==undefined)cancelAnimationFrame(footerFrame);
     footerFrame=undefined;
+    main.replaceChildren(...children);
   }
   body.addEventListener("focusout",()=>{if(!movingSettings)stopSettingsReader();});
   body.addEventListener("focusin",({target})=>{
@@ -730,13 +733,12 @@ export function createApps(host){
   }
   function close(){
     if(!stack.length)return;
-    stopSettings();
     stack.forEach(dropResponse);
     stopMatchFocus();stopProvider();
     finishCheck(true);
     serial++;clearTimeout(timer);stack.length=0;origin=null;reloadSearch=null;
     document.removeEventListener("visibilitychange",visibility);
-    main.replaceChildren();top.replaceChildren();tabs.replaceChildren();bar.replaceChildren();host.hide();
+    replaceContent();top.replaceChildren();tabs.replaceChildren();bar.replaceChildren();host.hide();
   }
   function clear(){
     session++;pinRead++;discovery=false;close();
@@ -798,9 +800,9 @@ export function createApps(host){
   }
   function visibility(){
     if(document.hidden){
-      stopSettings();stopMatchFocus();stopProvider();
+      stopMatchFocus();stopProvider();
       if(current()?.kind==="provider")current().opened=false;
-      remember();serial++;clearTimeout(timer);reloadSearch=null;main.replaceChildren();tabs.replaceChildren();bar.replaceChildren();return;
+      remember();serial++;clearTimeout(timer);reloadSearch=null;replaceContent();tabs.replaceChildren();bar.replaceChildren();return;
     }
     if(valid(origin))refresh();
     else close();
@@ -881,7 +883,7 @@ export function createApps(host){
         if(cardUnavailable(e))updateInline(previous,null,read);
         const owned=ownsQuestionFocus();
         serial++;dropResponse(v);delete v.projection;bar.replaceChildren();
-        main.replaceChildren(hint(message(e)),button("Try again",()=>refresh(),"ap-retry"));
+        replaceContent(hint(message(e)),button("Try again",()=>refresh(),"ap-retry"));
         if(owned)recoverFocus(top.querySelector(".ap-heading"));
       }
       return;
@@ -948,7 +950,7 @@ export function createApps(host){
         if(submission?.pending)submission.resume=error=>{
           if(error&&live(token))notice.textContent=declined;
         };
-        main.replaceChildren(notice,button("Browse apps",()=>push({kind:"directory",title:"Apps"},true)));
+        replaceContent(notice,button("Browse apps",()=>push({kind:"directory",title:"Apps"},true)));
         if(refusal&&refusal.textContent!==notice.textContent)main.prepend(refusal);
         if(follow&&document.activeElement===document.body){notice.tabIndex=-1;notice.focus();}
         return;
@@ -1020,7 +1022,7 @@ export function createApps(host){
     const app=v.target,installed=v.installed,previous=installs.get(app);
     const review=()=>{
       v.changed=true;
-      main.replaceChildren(status("This setup changed. Check the current app and review it again."),
+      replaceContent(status("This setup changed. Check the current app and review it again."),
         button("Review shared apps",back));
     };
     if(v.changed&&!previous)return review();
@@ -1146,7 +1148,6 @@ export function createApps(host){
     paint(true,replace,{headerFocus,refusal});
   }
   function paint(returning=false,focus=true,{headerFocus,refusal}={}){
-    stopSettings();
     stopMatchFocus();stopProvider();
     if(current()?.expired)return back();
     const token=++serial,v=current();
@@ -1159,7 +1160,7 @@ export function createApps(host){
     // Wait for the receipt control, then leave any newly focused input alone.
     const recover=focus&&!returning&&v.kind==="result";
     const followRefusal=focus&&refusal&&document.activeElement===refusal&&elementPlacement(refusal)?.full;
-    clearTimeout(timer);reloadSearch=null;main.replaceChildren();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
+    clearTimeout(timer);reloadSearch=null;replaceContent();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
     if(bar.parentElement!==frame)frame.append(bar);
     const title=node("h2","ap-heading",v.title);
     title.tabIndex=-1;title.title=v.title;
@@ -1201,7 +1202,7 @@ export function createApps(host){
       if(!live(token))return;
       // Tools can be offline while local results and consent still work.
       bar.replaceChildren();
-      if(v.kind!=="app")main.replaceChildren();
+      if(v.kind!=="app")replaceContent();
       const checkingReceipt=v.kind==="result"&&v.app.native&&v.source;
       if(checkingReceipt)main.append(heading("Receipt "+receiptRef({request_id:v.source})));
       const notice=checkingReceipt&&!definite(e)?
@@ -1712,7 +1713,7 @@ export function createApps(host){
           if(!live(token))return;
           if(definite(e)){
             const follow=opening.owned();
-            main.replaceChildren(hint(message(e)));bar.replaceChildren();
+            replaceContent(hint(message(e)));bar.replaceChildren();
             if(follow&&[document.body,host.root].includes(document.activeElement))top.firstElementChild.focus({preventScroll:true});
             return;
           }
@@ -2305,7 +2306,7 @@ export function createApps(host){
       main.append(progressInStatus(status(),"Submitting…","Still waiting. You can check My receipts."));
       submission.resume=error=>{
         if(!live(token))return;
-        if(error)main.replaceChildren(status(app.enabled&&app.permissions.invoke?message(error):declined));
+        if(error)replaceContent(status(app.enabled&&app.permissions.invoke?message(error):declined));
         else paint(true);
       };
       return;
@@ -2338,7 +2339,7 @@ export function createApps(host){
       async function cancel(){
         if(!ready())return;
         job.pending=true;
-        main.replaceChildren(status("Cancelling…"));bar.replaceChildren();
+        replaceContent(status("Cancelling…"));bar.replaceChildren();
         try{
           const {item}=await host.api({action:"cancel_pending",...identity(app),request_id:source});
           if(calls.get(key)!==job)return;
@@ -2346,7 +2347,7 @@ export function createApps(host){
           if(live(token))push({kind:"result",title:app.name,app,source,checked:item},true);
         }catch(e){
           if(!live(token))return;
-          main.replaceChildren(status(definite(e)?message(e):"Cancellation is unconfirmed. The original request may still arrive."));
+          replaceContent(status(definite(e)?message(e):"Cancellation is unconfirmed. The original request may still arrive."));
           bar.append(check);recoverFocus(check);
         }finally{
           settle(job);
@@ -2438,7 +2439,7 @@ export function createApps(host){
     ++serial;
     view.opened=false;
     stopProvider();
-    main.replaceChildren(status(text));
+    replaceContent(status(text));
     const exit=button("Back to Studio",back);
     bar.replaceChildren(exit);
     if(retry)bar.append(button("Open again",()=>paint()));
@@ -2461,7 +2462,7 @@ export function createApps(host){
     },"ap-primary");
     open.dataset.providerReceipt="";
     const note=status("Check the receipt to see whether this request finished. This won’t run it again.");
-    main.replaceChildren(div("identity",logo(v.provider.name),div("copy",node("strong","",appSource(v.provider)),
+    replaceContent(div("identity",logo(v.provider.name),div("copy",node("strong","",appSource(v.provider)),
       hint(v.tool.title||label(v.tool.name)))),heading("Private request"),note);
     bar.replaceChildren(button("Back to Studio",back),open);
     if(record.pending){
@@ -2753,7 +2754,7 @@ export function createApps(host){
   function refreshQuestion(v,c){
     if(c&&cards.get(main.querySelector(".ap-slot"))?.refresh?.(c))return;
     const owned=ownsQuestionFocus(),title=top.querySelector(".ap-heading");
-    main.replaceChildren();bar.replaceChildren();
+    replaceContent();bar.replaceChildren();
     if(c){
       if(title&&c.name!==v.title)title.textContent=title.title=v.title=c.name;
       presentCard(v,c);

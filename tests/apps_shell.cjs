@@ -4200,6 +4200,49 @@ test("App settings · reopening after close and withdrawal restores the small pa
   assert.deepEqual(writes,[]);
 });
 
+for(const role of ["owner","participant"])
+test("App settings · failed access refresh releases the form before reopening · "+role,async t=>{
+  const {p,app,channel,requests,writes}=await mount(t,{role,width:568,height:156});
+  const panel=p.locator(".apps-host"),find=button(p,"Find & apps"),run=button(panel,"Run privately");
+  // Forward native observation unchanged and record explicit cleanup.
+  const watching=await p.evaluateHandle(()=>{
+    const active=new Set();
+    for(const [api,selector] of [[ResizeObserver,".ap-panel"],[MutationObserver,".ap-settings"]]){
+      const {observe,disconnect}=api.prototype;
+      api.prototype.observe=function(el,...options){
+        observe.call(this,el,...options);
+        if(el.matches?.(selector))active.add(this);
+      };
+      api.prototype.disconnect=function(){disconnect.call(this);active.delete(this);};
+    }
+    return active;
+  });
+  const count=()=>watching.evaluate(active=>active.size);
+  if(role==="participant"&&!await find.isVisible())await p.locator(".ph-main button.ph-mobile").press("Enter");
+  await find.press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  await run.waitFor();assert.equal(await count(),2);
+  const field=panel.locator(".ap-form input").first();await field.fill("173");
+  let failed=false;
+  await p.route("**/api/studio?op=apps",route=>{
+    const d=route.request().postDataJSON();
+    if(!failed&&d.action==="catalog"&&d.query===app.id){
+      failed=true;return route.fulfill({status:503,json:{error:"Apps unavailable"}});
+    }
+    return route.fallback();
+  });
+  channel.app_revision++;await p.clock.fastForward(6500);
+  const browse=button(panel,"Browse apps");await browse.waitFor();
+  assert.ok(failed);assert.equal(await count(),0);assert.equal(await field.count(),0);
+  await resizeViewport(p,568,180);assert.equal(await count(),0);
+  await browse.press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  await run.waitFor();assert.equal(await count(),2);
+  assert.ok(requests.every(d=>["catalog","tools","describe","shared"].includes(d.action)));
+  await field.fill("321");await run.press("Enter");await panel.locator(".ap-answer").waitFor();
+  assert.equal(await count(),0);
+  assert.deepEqual(requests.filter(d=>d.action==="call").map(d=>d.arguments),[{build:"321"}]);
+  assert.deepEqual(writes,[]);
+});
+
 test("App settings · Access & updates stays visible after keyboard collapse and rotation",async t=>{
   const {p,requests,writes}=await mount(t,{role:"participant",width:320,height:180});
   const panel=p.locator(".apps-host"),summary=panel.locator(".ap-settings summary");

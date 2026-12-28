@@ -27,7 +27,11 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     }
   };
   const current=()=>modal.open&&allowed();
-  function showChat(){if(current()&&phone.matches&&showList)toggleList(false);}
+  function showChat(){
+    if(!current()||!showList)return;
+    if(phone.matches)toggleList(false);
+    else showList=false;
+  }
   const library=knowledge({api,allowed,thread,addCitation,contact,
     dock:done=>current()&&!!thread()&&!phone.matches&&tools.dockKnowledge(done),
     dismiss:()=>tools.closeKnowledge(),
@@ -62,7 +66,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     labelExit($("close"));
     labelExit(exit,!!thread()&&phone.matches&&showList);
   }
-  function layout(){
+  function layout(refreshBoard=true){
     const ready=current(),chat=!!thread(),narrow=phone.matches;
     if(ready)recheck();
     const open=ready&&(narrow?showList:!chat||!hidden);
@@ -91,7 +95,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     // A hidden contact can keep focus for one frame. A quick Escape
     // belongs to the conversation that has just opened.
     if(moveFocus)toggle.focus({preventScroll:true});
-    if(!start.hidden&&(!open||!narrow)&&$("rail-board").hasChildNodes())tools.board();
+    if(refreshBoard&&!start.hidden&&(!open||!narrow)&&$("rail-board").hasChildNodes())tools.board();
     if(open&&(!page||Date.now()-loaded>12000)&&!request)load();
   }
   function focusList(keyboard){
@@ -451,7 +455,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   $("rail-new").onclick=()=>{if(current()&&!blocked(createReason))create();};
   $("rail-tasks").onclick=()=>{
     if(!current())return;
-    if(phone.matches)toggleList(false);
+    showChat();
     if(thread())tools.tasks();
     else{
       text("rail-board-title","Tasks");
@@ -462,10 +466,22 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   exit.onclick=()=>thread()?toggleList(false):close();
   $("rail-back").onclick=e=>toggleList(true,!e.detail);
   toggle.onclick=e=>toggleList(rail.hidden,!e.detail);
+  // Both panes fit on desktop. Remember which one the reader uses so
+  // shrinking keeps an explicit Tasks selection, including a pending read.
+  function preferPane({target}){
+    if(phone.matches||thread())return;
+    if(rail.contains(target))showList=true;
+    else if($("rail-board").contains(target))showList=false;
+  }
+  modal.addEventListener("focusin",preferPane);
+  modal.addEventListener("pointerdown",preferPane);
   phone.addEventListener("change",()=>{
     if(!current())return;
     if(phone.matches)library.undock();
-    showList=!thread();layout();draw();
+    if(thread())showList=false;
+    // A resize can expose a hidden board. Leave a visible board's
+    // pending read or Retry alone until the next normal refresh.
+    layout(modal.classList.contains("rail-only"));draw();
   });
   $("show-chats").onclick=e=>{
     if(!allowed()||modal.open)return;

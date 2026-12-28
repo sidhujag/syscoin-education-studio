@@ -422,12 +422,16 @@ class Grant:
                 attention.open_ids(db,self._agent,list(pins))}==pins
 
     def context_fresh(self,pins):
-        """Reopen exact authority for newly exposed or changed shared context."""
+        """True authorizes this fragment. None means the proof was temporarily unavailable."""
         from .agent_studio_turn import read_current
         try:
             return read_current(lambda:self.source_snapshot(pins,[]),self.current)[0]==pins
-        except (OSError,ValueError,TypeError,KeyError):
+        except (wire.Superseded,wire.StaleSequence,wire.SequenceRejected):
+            return None
+        except (wire.ResponseRejected,ValueError,TypeError,KeyError):
             return False
+        except OSError:
+            return None
 
     def local_recall_allowed(self):
         return self.context_access()

@@ -19124,6 +19124,34 @@ for(const width of [320,1180])test("Shared Links · unchanged message jump and d
   assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);await kept();
 });
 
+for(const [dir,dm] of [["ltr",true],["rtl",false]])
+test("Chat resize · the first drag respects the side panel limits in "+(dm?"a direct chat":"a channel"),async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,860,118,dm,false);
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);await enlarge(3);
+  const grip=p.getByRole("separator",{name:"Side panel width"});
+  const measure=async()=>{
+    await taskSearchLayout(grip);
+    const [lo,width,hi,actual]=await grip.evaluate(el=>{
+      return [Number(el.ariaValueMin),Number(el.ariaValueNow),Number(el.ariaValueMax),el.parentElement.offsetWidth];
+    });
+    assert.equal(actual,width);
+    assert.ok(lo<=width&&width<=hi,JSON.stringify({lo,width,hi}));
+    return {lo,width,hi};
+  };
+  for(const width of [860,1180]){
+    await p.setViewportSize({width,height:118});
+    const start=await measure(),box=await grip.boundingBox(),dx=dir==="rtl"?16:-16;
+    const x=box.x+box.width/2,y=box.y+box.height/2;
+    await p.mouse.move(x,y);await p.mouse.down();await p.mouse.move(x+dx,y,{steps:4});await p.mouse.up();
+    const wider=await measure();
+    assert.equal(wider.width,Math.min(start.width+16,start.hi));
+    await grip.press(dir==="rtl"?"ArrowLeft":"ArrowRight");
+    assert.equal((await measure()).width,Math.max(wider.width-16,start.lo));
+    await grip.press("Home");assert.deepEqual(await measure(),start);
+  }
+  assert.equal(await p.inputValue("#draft"),"Keep this draft ");assert.deepEqual(posts,[]);
+});
+
 for(const dir of ["ltr","rtl"])test("Chat resize · both grips follow the writing direction clear of Profile and Chats "+dir,async t=>{
   const {p,start,posts}=await chatDesk(t,320);
   await start();await p.click('#rail-dms [data-thread="dm:eng"]');
@@ -21035,8 +21063,8 @@ test("Channel threads · a matching channel update reuses the fresh thread read"
   assert.equal(requests("group-message").length,1);
 });
 
-async function chatDesk(t,width){
-  const fixture=await portal(t,{width}),{user,p,handlers,open}=fixture;
+async function chatDesk(t,width,options){
+  const fixture=await portal(t,{width,...options}),{user,p,handlers,open}=fixture;
   Object.assign(user,{conversations:true,briefing:true});
   const group={id:7,title:"Wallet beta",revision:2,members:["eng","dev-1"]};
   const archived={thread:"group:99",title:"Archived planning",preview:"Old meeting",archived:true,created_at:now-800};
@@ -21653,6 +21681,38 @@ for(const width of [320,1180])test("Chats starts with conversations, Tasks is ex
   await p.click("#rail-tasks");await p.waitForSelector("#rail-board .task-card");
   assert.equal(await p.textContent("#rail-board-title"),"Tasks");
   assert.deepEqual(posts,[]);
+});
+
+test("Chats · shrinking keeps Tasks, Retry and the reader’s later return to chats",async t=>{
+  const {p,handlers,start,posts}=await chatDesk(t,1180),base=handlers.worklog;
+  const first=Promise.withResolvers(),started=Promise.withResolvers(),reads=[];
+  t.after(()=>first.resolve());
+  handlers.worklog=(...args)=>{
+    const search=args[3].get("search")||"";
+    reads.push(search);
+    if(reads.length===1){started.resolve();return first.promise;}
+    return {...base(...args),search};
+  };
+  const panel=p.locator("#rail-board"),field=panel.getByRole("searchbox");
+  const resize=async width=>{
+    await p.setViewportSize({width,height:340});
+    await taskSearchLayout(p.locator("#detail"));
+  };
+  await start();await p.locator("#rail-tasks").press("Enter");await started.promise;
+  await resize(320);
+  assert.ok(await panel.isVisible());assert.equal(await panel.getAttribute("aria-busy"),"true");
+  first.resolve({status:503,error:"Try again"});
+  const retry=panel.getByRole("button",{name:"Retry",exact:true});
+  await retry.focus();await resize(1180);
+  assert.deepEqual(reads,[""]);assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");await panel.locator(".task-card").waitFor();
+  await field.fill("wallet");await field.press("Enter");await panel.locator(".task-card").waitFor();
+  await field.press("ArrowDown");await resize(320);
+  assert.ok(await panel.locator('[data-key="peer:31"]:focus').isVisible());
+  assert.equal(await field.inputValue(),"wallet");
+  await p.locator("#rail-back").press("Enter");await resize(1180);await resize(320);
+  assert.ok(await p.isVisible("#rail-search:focus"));assert.ok(await panel.isHidden());
+  assert.deepEqual(reads,["","","wallet"]);assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Plain draft · a new channel audience requires review at "+width,async t=>{
@@ -22472,8 +22532,8 @@ for(const role of ["viewer","participant"])test("Opening a Channels bookmark kee
   assert.equal(posts.length,0);
 });
 
-async function libraryDesk(t,width,previews=false){
-  const desk=await chatDesk(t,width),{p,handlers,start,aster,reads}=desk;
+async function libraryDesk(t,width,previews=false,options){
+  const desk=await chatDesk(t,width,options),{p,handlers,start,aster,reads}=desk;
   if(previews){
     handlers.snapshot().members[0].independent=true;
     const read=handlers.messages;
@@ -23237,6 +23297,47 @@ async function assertRelocatedKnowledgeReader(box,chosen,relocated,field="result
   }
   return offset!==marker.offset;
 }
+
+for(const input of ["Enter","click"])test("Knowledge dock paging transfer · native settled wheel after "+input,async t=>{
+  // WebKit can reveal the pending status after the first native paint.
+  const {p,handlers,item,posts}=await libraryDesk(t,1180,false,{nativeClock:true});
+  const held=Promise.withResolvers(),started=Promise.withResolvers(),pages=[];
+  const previous=Array.from({length:20},(_,i)=>({...item,key:"tool:"+(i+1),kind:"tool",title:"Earlier source "+(i+1)}));
+  t.after(()=>held.resolve());
+  handlers.knowledge=async(_member,before)=>{
+    pages.push(before||"first");
+    if(!before)return {items:previous,before:"next:tool:20",total:21,disputed:0};
+    started.resolve();await held.promise;
+    return {items:[item],before:"",total:21,disputed:0};
+  };
+  await p.setViewportSize({width:1180,height:456});
+  await p.fill("#draft","Keep this draft");await p.click("#top-knowledge");
+  const more=p.locator("#knowledge-more"),results=p.locator("#knowledge-results");
+  await more.waitFor();
+  if(input==="Enter")await more.press("Enter");else await more.click();
+  await within(started.promise,"The next page of Knowledge did not start");
+  const marker=()=>results.evaluate(port=>{
+    const top=port.getBoundingClientRect().top+port.clientTop;
+    const row=[...port.querySelectorAll(".kb-entry")].find(r=>r.getBoundingClientRect().bottom>top);
+    return {key:row.querySelector("[data-item]").dataset.item,offset:row.getBoundingClientRect().top-top};
+  });
+  const bounds=await results.boundingBox();
+  await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+  const before=await results.evaluate(el=>{
+    el.addEventListener("scrollend",()=>window.readerSettled=true,{once:true});
+    return el.scrollTop;
+  });
+  await p.mouse.wheel(0,-247);
+  await p.waitForFunction(y=>window.readerSettled&&document.querySelector("#knowledge-results").scrollTop<y,before);
+  const chosen=await marker();
+  const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await p.setViewportSize({width:320,height:340});await p.waitForSelector("#knowledge:modal");await paint();
+  const parked=await marker();
+  assert.equal(parked.key,chosen.key);assert.ok(Math.abs(parked.offset-chosen.offset)<=1);
+  held.resolve();await p.waitForSelector('[data-item="method:2"]:focus');await paint();
+  assert.deepEqual(await marker(),parked);assert.deepEqual(pages,["first","next:tool:20"]);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft");assert.deepEqual(posts,[]);
+});
 
 for(const width of [320,568])for(const reflow of [false,true])for(const mode of reflow?(width===320?["wheel","raw","wheel return","raw return","clipped origin","key","touch","wheel failure","raw failure","stationary","failure","refocus","newer"]:[]):["stationary","failure","wheel","raw","wheel return","raw return","clipped origin","retry","refocus","newer","key","touch","post wheel","post raw","post wheel return","post raw return","post blur refocus","post newer"])test("Knowledge dock paging transfer · "+width+" "+mode+(reflow?" long reflow":""),async t=>{
  const {p,item,handlers,posts}=await libraryDesk(t,1180);await p.setViewportSize({width:1180,height:420});
@@ -31418,6 +31519,33 @@ test("Thread mention · enlarged selection stays readable after fractional scrol
  await p.keyboard.press("Enter");assert.equal(await input.inputValue(),"Meet @"+name+" ");assert.deepEqual(posts,[]);
 });
 
+for(const single of [true,false])
+test("Wrapped mention · accept the visible "+(single?"middle name":"compound surname")+" without paging",async t=>{
+ const {visibleMention}=require("./support/draft_reader.cjs");
+ const {p,state,enter,posts}=await channelFixture(t,320);
+ const people=["Kovač","Babić"].slice(0,single?1:2).map((last,i)=>({
+   id:"human-"+String(i+6).repeat(32),name:"Teresa Elena María de la Vega Novak-"+last
+ }));
+ state.group.people=people;
+ await p.setViewportSize({width:320,height:180});await enter();
+ await p.evaluate(()=>document.styleSheets[0].insertRule("#detail,#detail *{font-size:28px!important}"));
+ const draft=p.locator("#draft"),menu=p.locator("#mentions"),query=single?"@Ele":"@Ter";
+ await draft.fill(query);
+ for(const [i,person] of people.entries()){
+   if(i)await draft.press("ArrowDown");
+   const choice=menu.getByRole("option",{name:"@"+person.name,exact:true});
+   const shown=await visibleMention(choice);
+   assert.equal(await draft.getAttribute("aria-activedescendant"),await choice.getAttribute("id"));
+   assert.ok(shown.includes(query.slice(1))&&(single||shown.includes(person.name.split("-").at(-1))),shown);
+ }
+ await draft.press("Enter");assert.equal(await draft.inputValue(),"@"+people.at(-1).name+" ");assert.deepEqual(posts,[]);
+ await p.keyboard.type("Review.");
+ const send=p.locator("#send").getByRole("button",{name:"Send",exact:true});
+ assert.ok(await send.evaluate(el=>el.scrollHeight<=el.clientHeight&&el.scrollWidth<=el.clientWidth),"Large type must leave Send inside the arrow button");
+ await send.press("Enter");await p.waitForFunction(()=>!document.getElementById("draft").value);
+ assert.deepEqual(posts.map(({body})=>body.mentions),[[people.at(-1).id]]);
+});
+
 test("Wrapped mention · a middle word and the distinct part of an ID survive together",async t=>{
  const {visibleMention}=require("./support/draft_reader.cjs");
  const {p,enter,state,posts}=await channelFixture(t,320),name="Maya Fernanda Martel de Souza";
@@ -34254,6 +34382,48 @@ test("Work task search · refresh and resize respect "+(reading?"a wheel reader"
     return r.top>=b.top&&r.bottom<=b.bottom;
   }));
   assert.equal(reads,2);assert.deepEqual(posts,[]);await kept();
+});
+
+for(const link of [true,false])
+test("Work task search · Tab into duplicate titles shows the ID in "+(link?"the link picker":"Tasks"),async t=>{
+  const {p,handlers,posts,start,kept}=link?await taskChat(t,320):await chatDesk(t,320);
+  const base=handlers.worklog,card=base(null,null,null,new URLSearchParams("item=peer:31")).card;
+  const items=[1,2].map(n=>({...card,key:"peer:123456789012345678"+n,title:"Review the current wallet report and source receipt"}));
+  const earlier=[{...items[0],key:"peer:41",historical:true},{...items[0],key:"peer:40"}];
+  handlers.worklog=(...args)=>{
+    const data=base(...args),q=args[3];
+    if(q.has("item"))return {...data,card:items.find(c=>c.key===q.get("item"))||card};
+    if(q.has("before"))return {...data,search:q.get("search"),items:earlier};
+    return q.has("search")?{...data,search:q.get("search"),items,before:"older"}:data;
+  };
+  handlers["task-link"]=body=>({...body,linked:true});
+  if(link)await chooseMessageAction(p,83,"Link to task…");
+  else{await start();await p.click("#rail-tasks");}
+  await p.setViewportSize({width:320,height:180});
+  const panel=p.locator(link?"#side-work":"#rail-board"),field=panel.getByRole("searchbox");
+  await panel.locator(".task-card").first().waitFor();await field.fill("wallet");await field.press("Enter");
+  await panel.locator('[data-key="'+items[1].key+'"]').waitFor();
+  for(const [from,key,item] of [[link?"Cancel":"Refresh","Tab",items[0]],["Earlier tasks","Enter",earlier[link?1:0]],
+    ["Newer","Enter",items[0]],["Earlier tasks","Shift+Tab",items[1]]]){
+    if(from==="Newer")await p.setViewportSize({width:320,height:500});
+    await panel.getByRole("button",{name:from,exact:true}).focus();
+    if(key==="Enter")await p.keyboard.press(key);else await nextAction(p,key==="Shift+Tab");
+    const target=panel.locator('[data-key="'+item.key+'"]');
+    await target.waitFor();await taskSearchLayout(panel);
+    if(from==="Newer"){
+      assert.ok(await target.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+      await p.setViewportSize({width:320,height:180});await taskSearchLayout(panel);
+    }
+    assert.ok(await target.evaluate(async el=>{
+      const {elementPlacement}=await import("/ui.js");
+      return el===document.activeElement&&elementPlacement(el.querySelector(".task-byline span"))?.full;
+    }),from);
+    assert.deepEqual(posts,[]);
+  }
+  await p.keyboard.press("Enter");await panel.locator(".task-title").waitFor();
+  if(link){
+    assert.equal(posts.length,1);assert.equal(posts[0].body.key,items[1].key);assert.equal(posts[0].body.event,83);await kept();
+  }else assert.deepEqual(posts,[]);
 });
 
 for(const [width,height] of [[318,180],[320,340],[568,300]])test("Work task search · long exact keys remain distinct enlarged at "+width+"x"+height,async t=>{
@@ -41198,8 +41368,8 @@ for(const width of [320,1180])test("Channel thread polling · a late reply from 
   assert.deepEqual(revisions,[2,3]);assert.deepEqual(posts,[]);
 });
 
-async function emojiProfile(t,width,height,dm,photo){
-  const {p,start,channel,aster,user,posts,handlers}=await chatDesk(t,320); // keep touch enabled in landscape
+async function emojiProfile(t,width,height,dm,photo,options){
+  const {p,start,channel,aster,user,posts,handlers}=await chatDesk(t,320,options); // keep touch enabled in landscape
   user.channel_previews=true;
   if(dm&&photo){
     handlers.snapshot().members.find(m=>m.id==="coordinator").independent=true;
@@ -41301,7 +41471,8 @@ for(const dir of ["ltr","rtl"])test("Chats · short profile closes from the corn
 });
 
 for(const [dir,scale] of [["rtl",3],["ltr",2]])test("Chat resize · Profile keeps the focused task and the reader "+dir,async t=>{
-  const {p,handlers,posts,enlarge}=await emojiProfile(t,860,118,true,false);
+  // Two virtual frames can run before WebKit delivers the first viewport resize.
+  const {p,handlers,posts,enlarge}=await emojiProfile(t,860,118,true,false,{nativeClock:true});
   const read=handlers.worklog,calls=[];
   handlers.worklog=(member,...args)=>{calls.push(member);return read(member,...args);};
   await p.evaluate(dir=>document.documentElement.dir=dir,dir);await enlarge(scale);
@@ -41315,6 +41486,14 @@ for(const [dir,scale] of [["rtl",3],["ltr",2]])test("Chat resize · Profile keep
   const width=()=>p.locator("#detail").evaluate(el=>el.offsetWidth),initial=await width();
   await p.locator(".chat-size").press("ArrowUp");await p.waitForSelector("#detail.sized");
   assert.equal(await width(),initial);await focus();
+
+  // Narrowing the side panel can wrap the single visible line.
+  const separator=p.locator(".side-size"),original=await task.innerText();
+  await separator.press(dir==="rtl"?"ArrowLeft":"ArrowRight");
+  await p.waitForSelector("#chat-side.sized");await focus();
+  assert.match(await task.innerText(),/\btasks$/i);
+  await separator.press("Home");await focus();
+  assert.equal(await task.innerText(),original);
 
   const rotate=async(width,height)=>{
     await p.setViewportSize({width,height});
@@ -41365,6 +41544,64 @@ for(const reading of [false,true])test("Private profile · first assignment resp
   }
   await composerTarget(p,"#profile-work:focus-visible");
   assert.equal(await p.inputValue("#draft"),"Ask Aster");assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,dir,target,desktop,mono] of [
+  [320,180,"ltr","replace"],[390,280,"rtl","remove"],[390,280,"ltr","last"],
+  [501,241,"ltr","remove",false,true],[555,281,"rtl","replace",false,true],[501,255,"rtl","last",false,true],
+  [860,118,"rtl","last"],[860,118,"ltr","replace",true]
+])test("Private profile · the visible task action follows a changed assignment at "+width+"×"+height+" "+dir,async t=>{
+  const {p,start,aster,handlers,posts}=await chatDesk(t,desktop?1180:320);
+  const person=handlers.snapshot().members.find(m=>m.id==="coordinator"),work=handlers.worklog,reads=[];
+  handlers.worklog=(member,before,job,q)=>{
+    const item=q.get("item"),data=work(member,before,job,q);
+    reads.push(item||member);
+    return item?{...data,card:{...data.card,key:item,assignees:[member]}}:data;
+  };
+  await start();await p.locator(aster).press("Enter");await p.waitForSelector("#messages article");
+  await p.fill("#draft","For Aster");await p.setViewportSize({width,height});
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  if(!desktop)await p.locator("#detail,#detail *").evaluateAll((nodes,mono)=>{
+    const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    nodes.forEach((el,i)=>{
+      if(mono)el.style.fontFamily="monospace";
+      el.style.fontSize=3*sizes[i]+"px";
+    });
+  },mono);
+  const shortcut=p.locator("#profile-work");
+  await p.focus("#side-close");
+  for(let i=0;i<12&&!await p.locator("#profile-work:focus").count();i++)await nextAction(p);
+  const check=async()=>{
+    const task=person.assignment,name=task?(task.active?"View assigned task":"View last task"):"View tasks";
+    await p.getByRole("button",{name,exact:true}).waitFor();
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    const visible=await shortcut.innerText();
+    assert.match(visible,task?/\btask$/i:/\btasks$/i);
+    assert.ok(await shortcut.evaluate(el=>{
+      const r=el.getBoundingClientRect(),text=new Range();text.selectNodeContents(el);
+      const lines=[...text.getClientRects()];
+      return lines.length<=el.textContent.split(" ").length&&
+        lines.every(line=>line.left>=r.left&&line.right<=r.right&&line.top>=r.top&&line.bottom<=r.bottom);
+    }));
+    await composerTarget(p,"#side-close");
+    return composerTarget(p,"#profile-work:focus-visible");
+  };
+  await check();
+  const first={key:"peer:34",title:"Review the captions",at:now,active:true};
+  const final=target==="remove"?null:target==="last"?{...first,active:false}:{...first,key:"peer:35"};
+  let point;
+  for(const task of [first,final]){
+    await p.keyboard.down("Space");person.assignment=task;
+    const poll=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+    await p.clock.fastForward(6400);await (await poll).finished();
+    point=await check();
+    await p.keyboard.up("Space");assert.deepEqual(reads,[]);
+  }
+  if(desktop||target==="remove")await p.keyboard.press("Enter");
+  else await p.touchscreen.tap(point.x,point.y);
+  await p.waitForSelector(final?"#side-work .task-title":"#side-work .task-card");
+  assert.deepEqual(reads,[final?.key||person.id]);assert.equal(await p.inputValue("#draft"),"For Aster");assert.deepEqual(posts,[]);
 });
 
 for(const dir of ["ltr","rtl"])test("Private profile · short unassigned task action opens the member list "+dir,async t=>{
@@ -41549,6 +41786,35 @@ test("Chats profile · opening emoji keeps the first row and Send visible at "+w
   assert.ok(await p.isVisible("#side-close"));assert.deepEqual(posts,[]);
 });
 
+for(const [width,height,dir,local] of [[501,240,"ltr",false],[502,240,"rtl",false],[320,180,"rtl",true]])
+test("Chats profile · the failed photo and Send fit while choosing emoji at "+width+"×"+height,async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,width,height,false,false);
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  if(local)await p.locator("#send,#send *").evaluateAll(nodes=>{
+    const sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.fontSize=3*sizes[i]+"px");
+  });
+  else await enlarge(3);
+  const draft=p.locator("#draft");
+  await draft.fill("Board review 9");
+  await p.setInputFiles("#files",{name:"paper.png",mimeType:"image/png",buffer:Buffer.from("damaged")});
+  await p.waitForSelector("#remove-failed");await p.clock.runFor(200);
+  const check=async()=>{
+    await chatTargets(p,["#file-warning","#draft"]);
+    for(const id of ["#remove-failed","#post","#emoji"])await composerTarget(p,id);
+  };
+  await check();
+  await draft.evaluate(el=>el.setSelectionRange(6,12,"backward"));
+  const {x,y}=await composerTarget(p,"#emoji");
+  await p.touchscreen.tap(x,y);await p.waitForSelector("#emoji-tray");await p.clock.runFor(180);
+  await check();await composerTarget(p,"#emoji-tray button:first-child");
+  assert.ok(await p.isVisible("#emoji:focus"));
+  await p.keyboard.press("Tab");await p.waitForSelector("#emoji-tray button:first-child:focus");
+  await p.keyboard.press("Enter");await p.clock.runFor(180);
+  await check();
+  assert.equal(await draft.inputValue(),"Board 👍 9");assert.deepEqual(posts,[]);
+});
+
 for(const [width,scale] of [[320,2],[500,3]])
 test("Chats profile · a stacked profile leaves the first emoji reachable after a failed photo at "+width,async t=>{
   const {p,posts,enlarge}=await emojiProfile(t,width,541,false,false);
@@ -41590,6 +41856,40 @@ test("Chats profile · a tap low on a large emoji stays on the visible row",asyn
   await p.touchscreen.tap(Math.floor(x+width/2),Math.floor(y+height)-4);
   assert.equal(await p.inputValue("#draft"),"Keep this draft "+symbol);
   assert.deepEqual(posts,[]);
+});
+
+test("Chats profile · reading inside a caption leaves the same line in view on rotation",async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,640,false,true);
+  const draft=p.locator("#draft"),caption=[..."ABCDEFGHIJKLMNOPQRSTUVWX"].join("\n");
+  await draft.fill(caption);await enlarge(3);
+  await p.setInputFiles("#files",{name:"bad.png",mimeType:"image/png",buffer:Buffer.from("bad")});
+  await p.waitForSelector("#remove-failed");await draft.focus();
+  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("text")});
+  await p.waitForSelector(".file-rejection");
+  const resize=async height=>{
+    await p.setViewportSize({width:320,height});
+    await draft.evaluate(el=>new Promise(done=>{
+      const observer=new ResizeObserver(()=>{observer.disconnect();done();});observer.observe(el);
+    }));
+  };
+  // In a one-line textarea Page Up can be a no-op. Use a real caret step.
+  const read=()=>{
+    const el=document.querySelector("#draft");
+    const style=getComputedStyle(el),y=el.scrollTop+el.clientHeight/2-parseFloat(style.paddingTop);
+    const line=el.value.split("\n")[Math.floor(y/parseFloat(style.lineHeight))];
+    return {line,start:el.selectionStart,end:el.selectionEnd};
+  };
+  await resize(180);await p.keyboard.type(".");
+  await p.waitForFunction(()=>document.querySelector("#chat").scrollTop>0);
+  await composerTarget(p,"#draft:focus");assert.equal((await p.evaluate(read)).line,"X.");
+  await p.keyboard.press("ArrowUp");
+  const passage=await p.evaluate(read);assert.equal(passage.line,"W");
+  await resize(540);await resize(180);
+  await composerTarget(p,"#draft:focus");assert.deepEqual(await p.evaluate(read),passage);
+  const text=caption+".";
+  await p.keyboard.type("!");
+  assert.equal(await draft.inputValue(),text.slice(0,passage.start)+"!"+text.slice(passage.end));
+  await composerTarget(p,"#draft:focus");assert.deepEqual(posts,[]);
 });
 
 test("Chats profile · rapid rewrap keeps the focused caption or the chosen reading position",async t=>{
@@ -42322,12 +42622,12 @@ test("Chats profile · the edge of Close remains tappable above a photo "+dir,as
   assert.ok(await p.isVisible("#attachments img[src]"));assert.deepEqual(posts,[]);
 });
 
-for(const [height,dir,width=320] of [[180,"ltr"],[240,"rtl"],[240,"ltr",480],[240,"rtl",480],[240,"ltr",568]])
+for(const [height,dir,width=320,descendants=false] of [[180,"ltr"],[240,"rtl"],[240,"ltr",480],[240,"rtl",480],[240,"ltr",568],[240,"rtl",501,true]])
 test("Chats profile · the picker clears a locally enlarged photo warning "+dir+(width===320?"":" at "+width),async t=>{
   const {p,posts}=await emojiProfile(t,width,height,false,false);
-  if(width!==320)await p.locator("#side-close").press("Enter");
+  if(width!==320&&!descendants)await p.locator("#side-close").press("Enter");
   await p.evaluate(dir=>document.documentElement.dir=dir,dir);
-  await p.locator("#send,#send *").evaluateAll(nodes=>{
+  await p.locator(descendants?"#send *":"#send,#send *").evaluateAll(nodes=>{
     const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
     nodes.forEach((el,i)=>{el.style.fontSize=3*sizes[i]+"px";el.style.fontFamily="monospace";});
   });
@@ -42580,7 +42880,8 @@ test("Chats profile · rejected files explain the limit without blocking the exi
 });
 
 for(const [width,height,dir,zoom,picker] of [
-  [390,240,"rtl",1],[568,180,"ltr",2],[390,240,"ltr",2,true],[390,240,"rtl",1,true],[360,727,"ltr",2,true],[1180,700,"ltr",1]
+  [390,240,"rtl",1],[568,180,"ltr",2],[390,240,"ltr",2,true],[390,240,"rtl",1,true],
+  [568,180,"rtl",2,true],[501,240,"ltr",3,true],[320,180,"ltr",3,true],[360,727,"ltr",2,true],[1180,700,"ltr",1]
 ])
 test("Chats profile · the cleared warning keeps a repeat tap off the caption at "+width+"×"+height+(picker?" with Emoji open "+dir:" "+dir),async t=>{
   const {p,posts,enlarge}=await emojiProfile(t,width,height,false,true);
@@ -42613,6 +42914,34 @@ test("Chats profile · the cleared warning keeps a repeat tap off the caption at
   await p.keyboard.type("!");
   assert.equal(await draft.inputValue(),"Ro!26");
   assert.equal(await p.locator(".thumb img[src]").count(),3);assert.deepEqual(posts,[]);
+});
+
+for(const height of [539,680])
+test("Chats profile · clearing a failed photo keeps message actions off the old target at "+height,async t=>{
+  const {p,posts,enlarge}=await emojiProfile(t,320,240,false,true);
+  await p.evaluate(()=>document.documentElement.dir="rtl");
+  await enlarge(3);await pasteMedia(p);
+  await p.waitForFunction(()=>document.querySelectorAll(".thumb img[src]").length===2);
+  const draft=p.locator("#draft"),caption="Photo for the review meeting.\nConfirm the route and return with an update.";
+  await draft.fill(caption);await draft.evaluate(el=>el.setSelectionRange(2,7,"backward"));
+  await p.setInputFiles("#files",{name:"bad.png",mimeType:"image/png",buffer:Buffer.from("bad")});
+  await p.waitForSelector("#remove-failed");await p.tap("#emoji");await p.waitForSelector("#emoji-tray");
+  await p.setViewportSize({width:320,height});
+  await p.locator("#send").evaluate(el=>new Promise(done=>{
+    const observer=new ResizeObserver(()=>{observer.disconnect();done();});observer.observe(el);
+  }));
+  await p.clock.runFor(200);
+  const {x,y}=await composerTarget(p,"#remove-failed"),tap=()=>p.touchscreen.tap(x-21,y-21);
+  await tap();await p.waitForSelector("#remove-failed",{state:"hidden"});await p.clock.runFor(120);
+  await tap();await p.clock.runFor(200);
+  assert.equal(await p.locator(".message-actions:popover-open").count(),0);
+  assert.ok(await p.isVisible("#attach:focus"));
+  assert.ok(await p.locator("#messages").evaluate((el,edge)=>el.getBoundingClientRect().bottom<=edge,y-22));
+  assert.deepEqual(await draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),[caption,2,7,"backward"]);
+  await p.locator('#messages [aria-label="More actions for message 44"]').tap();
+  await p.waitForSelector(".message-actions:popover-open");await p.keyboard.press("Escape");
+  await p.waitForSelector(".message-actions:popover-open",{state:"hidden"});
+  assert.equal(await p.locator(".thumb img[src]").count(),2);assert.deepEqual(posts,[]);
 });
 
 for(const [width,height,dir,photos] of [[320,180,"ltr",1],[501,240,"rtl",1],[375,202,"ltr",3]])

@@ -452,10 +452,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   async function load(append=false,saved=null,retryFrom=null){
     if(!valid())return;
-    const active=document.activeElement;
-    const firstRetry=!append&&active===retryFrom;
-    let pagingFocus=active===retryFrom||append&&active===more;
-    const paging=append&&pagingFocus,wasVisible=paging&&elementPlacement(active)?.full;
+    // A pointer activation in WebKit can leave focus on the dialog.
+    // More and Retry still own the handoff until the reader moves away.
+    const firstRetry=!append&&!!retryFrom;
+    const paging=append&&(retryFrom||more);
+    const wasVisible=paging&&elementPlacement(paging)?.full;
+    let pagingFocus=firstRetry||!!paging;
     let relocating=false;
     const releasePaging=()=>{
       if(relocating)return;
@@ -504,10 +506,21 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       }
     };
     let prior=paging?sample():null,moved=false,readingAnchor=paging&&isDocked()?resultPosition():null;
+    let transferring=false;
+    const settled=()=>{transferring=false;};
     const observe=()=>{
       if(!paging||!ownsFocus()||request!==read||!valid())return;
       const next=sample();
-      if(next.layout===prior.layout&&(next.browser!==prior.browser||next.results!==prior.results)){
+      if(next.layout!==prior.layout)transferring=false;
+      else if(next.browser!==prior.browser||next.results!==prior.results){
+        // WebKit can reveal the refocused status after its first paint.
+        // Keep the transferred offsets only for that native scroll.
+        const revealed=transferring&&!reader.focused()&&elementPlacement(status)?.full;
+        transferring=false;
+        if(revealed){
+          browser.scrollTop=prior.browser;scroll.scrollTop=prior.results;
+          return;
+        }
         moved=true;
         if(isDocked())readingAnchor=resultPosition();
       }
@@ -529,7 +542,6 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         relocating=false;
         if(request!==read||!valid()||!ownsFocus())releasePaging();
         else{
-          reader?.reset();
           if(keep){
             moved=true;browser.scrollTop=position.browser;scroll.scrollTop=position.results;
             // A narrower modal can wrap retained results differently. Keep
@@ -543,19 +555,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
                 offset>=restored.clipHeight-1?restored.clipHeight-1:offset;
               scroll.scrollTop+=restored.offset-visibleOffset;
             }
-            // WebKit can reveal the refocused status after showModal returns.
-            // Keep the transferred reading point through that first paint.
-            if(!elementPlacement(status)?.full){
-              const place=sample();
-              requestAnimationFrame(()=>{
-                if(request!==read||!valid()||!ownsFocus()||viewport()!==place.layout||
-                   reader.focused()||!elementPlacement(status)?.full)return;
-                browser.scrollTop=place.browser;scroll.scrollTop=place.results;
-                prior=sample();
-              });
-            }
+            transferring=!elementPlacement(status)?.full;
+            if(transferring)scroll.addEventListener("scrollend",settled,{once:true});
           }else if(!elementPlacement(status)?.full)status.scrollIntoView({block:"nearest",behavior:"instant"});
-          prior=sample();
+          prior=sample();reader.reset();
         }
       }
     }:null;
@@ -626,6 +629,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       if(request===read){read=null;resultFocus.cancel();}
       reader?.close();status.removeEventListener("blur",releasePaging);
       if(readerTransfer?.move===transfer)readerTransfer=null;
+      scroll.removeEventListener("scrollend",settled);
       if(paging){box.removeEventListener("scroll",observe,true);window.removeEventListener("resize",observe);}
     }
   }

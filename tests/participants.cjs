@@ -562,6 +562,29 @@ test("Participant composer · a "+(reply?"reply":"message")+" edit during a page
   await noParticipantWrites(p);
 });
 
+for(const reply of [false,true])test("Participant composer · resize during an unfinished page scroll keeps the edited "+(reply?"reply":"message")+" visible",async t=>{
+  const p=await mount(t,568,"UTC",{height:205});
+  if(reply)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const draft=p.locator(reply?".ph-side textarea":".ph-main textarea");
+  const settle=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await draft.fill("Review");
+  await p.evaluate(()=>scrollTo(0,document.scrollingElement.scrollHeight));await settle();
+  // Deliver the edit and resize before the last frame of the same scroll.
+  await draft.evaluate(el=>new Promise(done=>{
+    window.addEventListener("scroll",()=>{
+      el.setRangeText("!",el.selectionStart,el.selectionEnd,"end");
+      el.dispatchEvent(new InputEvent("input",{bubbles:true,inputType:"insertText",data:"!"}));
+      window.dispatchEvent(new Event("resize"));
+      requestAnimationFrame(()=>{scrollTo(0,0);done();});
+    },{once:true});
+    scrollTo(0,0);
+  }));
+  await settle();
+  assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().bottom<=innerHeight));
+  assert.equal(await draft.inputValue(),"Review!");
+  await noParticipantWrites(p);
+});
+
 test("Participant composer · keep a passage in one long paragraph through repeated reflow",async t=>{
   const p=await mount(t,390,"UTC",{height:680}),draft=typed(p,"Message #Release planning");
   const text="Take the lane past the bakery, then turn right at the next crossroads. ".repeat(16);
@@ -630,6 +653,34 @@ for(const thread of [false,true])test("Participant composer · a membership chec
   await button(pane,"Use current audience").press("Enter");
   assert.ok(await draft.evaluate(el=>el===document.activeElement));
   assert.equal(await draft.inputValue(),text);await noParticipantWrites(p);
+});
+
+for(const thread of [false,true])test("Participant composer · rotation during a membership check returns to the "+(thread?"reply":"channel draft"),async t=>{
+  const p=await mount(t,320,"UTC",{height:180});
+  if(thread)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const pane=p.locator(thread?".ph-side":".ph-main"),draft=pane.locator("textarea");
+  await draft.fill("Review 27");await p.keyboard.press("Shift+ArrowLeft");await p.keyboard.press("Shift+ArrowLeft");
+  const initial=await p.evaluate(thread=>{
+    scrollTo(0,document.scrollingElement.scrollHeight);
+    fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;
+    fixture.wait=true;fixture.waitForThread=thread;fixture.refreshing=home.refresh("chat");
+    return scrollY;
+  },thread);
+  await p.waitForFunction(()=>fixture.release);
+  assert.ok(await draft.isHidden());assert.equal(await draft.inputValue(),"");
+  await p.setViewportSize({width:568,height:260});
+  await p.setViewportSize({width:320,height:180});
+  assert.ok(await p.evaluate(()=>scrollY)<initial);
+  await p.evaluate(async thread=>{
+    fixture.release();await fixture.refreshing;
+    fixture.add(1,83,"kai","Incoming update",thread?40:undefined);await home.refresh("chat");
+  },thread);
+  await button(pane,"Use current audience").waitFor();
+  assert.ok(await button(pane,"Send message").isDisabled());
+  assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().bottom<=innerHeight));
+  assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[7,9,"backward"]);
+  await p.keyboard.press("q");assert.equal(await draft.inputValue(),"Review q");
+  await noParticipantWrites(p);
 });
 
 for(const move of ["search","read","switch"])test("Participant composer · no return after "+move+" during a membership check",async t=>{
@@ -1852,6 +1903,36 @@ test("Participant audience · a replacement cannot reuse a departed recipient’
   assert.match(note,/Kim · second/);assert.doesNotMatch(note,/first/);
   await approve.press("Enter");assert.equal(await draft.inputValue(),"Still editing.");
   assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});
+
+for(const thread of [false,true])test("Participant mentions · overlapping surnames after zoom in "+(thread?"a reply":"a channel"),async t=>{
+  const p=await mount(t,320,"UTC",{height:180});
+  const endings=["Ruiz Paz","Paz Ruiz","Ruiz Sol","Sol Ruiz"];
+  const people=endings.map((last,i)=>({id:"coast-"+i,name:"Marisol María Inés de la Cruz "+last,role:"Analyst"}));
+  await p.evaluate(async list=>{
+    fixture.groupMembers=list.map(m=>m.id);fixture.info.members.push(...list);
+    fixture.info.channels[0].revision++;await home.refresh();
+  },people);
+  if(thread)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const panel=p.locator(thread?".ph-side":".ph-main"),draft=panel.locator("textarea");
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await draft.fill("@Ine");
+  await panel.locator(".ph-pick").last().evaluate(async el=>{
+    const size=parseFloat(getComputedStyle(el).fontSize)*2;
+    document.styleSheets[0].insertRule(".ph-pick{font-size:"+size+"px!important}");
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+  });
+  for(const [i,last] of endings.entries()){
+    if(i)await draft.press("ArrowDown");
+    const selected=panel.getByRole("button",{name:"@"+people[i].name,exact:true});
+    const shown=await visibleMention(selected);
+    assert.match(await selected.getAttribute("class"),/ph-selected/);
+    assert.ok(shown.includes("Iné")&&shown.replace(/\s/g,"").includes(last.replace(" ","")),shown);
+    assert.equal(await draft.inputValue(),"@Ine");
+  }
+  await draft.press("Enter");assert.equal(await draft.inputValue(),"@"+people[3].name+" ");assert.deepEqual(await posts(),[]);
+  await p.keyboard.type("Review");await button(panel,"Send message").press("Enter");await p.waitForFunction(()=>!home.hasDraft());
+  assert.deepEqual((await posts()).map(b=>[b.mentions,b.reply_to||null]),[[[people[3].id],thread?40:null]]);
 });
 
 for(const thread of [false,true])test("Participant mentions · Page keys reveal the selected name in a "+(thread?"thread":"channel"),async t=>{

@@ -114,8 +114,11 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     if(entries.length)draw();
     if(!available()&&document.activeElement===attach)focusAttachment();
   }
-  function draw(){
+  function draw(failure){
     const restore=remember?.();
+    // The preview explanation can change which row fits beside the draft.
+    // Include it before measuring the warning and revealing the editor.
+    if(failure)previewError(failure,true);
     paint();
     restore?.();
   }
@@ -262,7 +265,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
         f.failed=true;
         if(entries.includes(f)){
           const focus=document.activeElement;
-          draw();previewError(error.message,true);
+          draw(error.message);
           if(focus===attach||f.frame?.contains(focus)||focus===access&&strip.hidden)removeFailed.focus();
         }
       });
@@ -285,11 +288,14 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
   $("send").addEventListener("keydown",e=>{
     if(e.target===removeFailed||e.target===launcher()||strip.contains(e.target))preventRepeatedActivation(e);
   });
-  // A second tap on the cleared space can restart Tab at the top of the
-  // dialog. Keep focus in the composer and leave touch scrolling alone.
-  bar.addEventListener("mousedown",event=>{
-    if(!event.button&&event.target===bar&&strip.classList.contains("keep-space")&&bar.contains(document.activeElement))
-      event.preventDefault();
+  // A second tap can hit a gap or the remaining warning after reflow.
+  // Cancel only the focus change from mousedown, leaving touch scrolling
+  // and mouse text selection on the warning intact.
+  let touch=false;
+  $("chat").addEventListener("pointerdown",e=>{touch=e.pointerType==="touch";});
+  $("chat").addEventListener("mousedown",e=>{
+    if(e.button||!strip.classList.contains("keep-space")||!bar.contains(document.activeElement))return;
+    if(e.target===bar||e.target===strip||touch&&e.target.classList.contains("file-rejection"))e.preventDefault();
   });
   removeFailed.onclick=()=>{
     // Leave the cleared target inert beside surviving photos or a

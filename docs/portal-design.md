@@ -111,6 +111,12 @@ Open a task link to a reply whose original post is above the visible channel his
 
 At 320 px, highlight the last of eight mention matches in both the channel and a thread. Reduce the window height while editing. Enter and Tab may accept only a visible choice. Check each touch target, then return from a linked reply using the thread’s **×** and **Back to task**. Repeat with enlarged text and a long assignment title in Profile.
 
+Use four long names with the same first name and overlapping surnames in different orders. Type part of the first name. On the first highlight, look for both the match and the words that tell this person apart. Try a middle name, accents and a hyphenated surname. Check the full name after insertion and the recipient after sending. While membership refreshes, rotate the phone and type another letter. Check the selection in the same draft. Repeat after deliberately moving focus away.
+
+With Profile open in a short window, widen the side panel twice, reverse direction and reset it. Try both writing directions. Compare the actual width with the separator’s announced range. Keep the task action focused while rotating and changing the assignment. Read its label and verify where it leads. Scroll away on purpose and check that resizing leaves the reader alone.
+
+Stage a good photo alongside a failed one. Enlarge just the caption, just the warning and the whole form in separate runs. Open Emoji, rotate and remove the failed photo. A second tap in the same place should leave the remaining photo, message actions and Profile alone. Reach each control again by keyboard and touch. Check the selected text and the visible line of the caption.
+
 Leave the pointer over one name and use the arrow keys to select another. Verify that you can tell which name Enter will insert. Repeat in a thread and in an App’s member picker with normal colors and both forced color schemes. Selecting someone should leave the message or form unsent.
 
 With channel details open, double the type size and use two-line names with the same prefix. Check the full selected name and keyboard focus in both forced color schemes. Try heights of 180, 240, 281 and 361 pixels. Escape or selecting a name should restore the details. With an image staged, tap Emoji and check the first row before moving focus. Tab through every row. Shrink to 320 × 180 while a lower row has focus. Check that both the selected emoji and Send stay visible. Inserting one emoji should leave the photo and draft in place.

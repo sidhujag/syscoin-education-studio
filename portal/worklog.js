@@ -242,7 +242,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       if(offset(root)<0||offset(root)>innerHeight-100)root.scrollIntoView({block:"start",behavior:"instant"});
     }else root.scrollTop=0;
     if(at||focusPage){
-      const target=(!at&&box.querySelector(".task-title,.task-card"))||box.querySelector("button");
+      const target=(!at&&box.querySelector(".task-title,.task-card:enabled"))||box.querySelector("button");
       if(target){
         if(target.tagName!=="BUTTON")target.tabIndex=-1;
         // An explicit new task or Retry can focus a title below the compact
@@ -250,6 +250,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         if((team||root.id==="side-work")&&!at&&focusPage&&reveal&&target.matches(".task-title"))
           focusReading(target,{fullyVisible:true});
         else target.focus({preventScroll:true});
+        if(page.search&&target.matches(".task-card:focus-visible"))followTask(target);
       }
     }
   }
@@ -358,6 +359,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       const block=page.search&&label.getBoundingClientRect().height>bottom-top?"end":"start";
       label.scrollIntoView({block,inline:"nearest",behavior:"instant"});
     }
+    // Complete native focus positioning before tracking reader motion.
+    // WebKit can otherwise scroll the card after the first layout sample.
+    if(page.search)target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     reveal();
     if(!page.search)return;
     const grid=target.parentElement,events=embedded?document:root;
@@ -403,10 +407,6 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     if(!data.items.length)box.append(node("p","task-empty",page.search?"No matching tasks. Try a shorter title or exact ID.":
       filter&&!page.path.length&&!data.before?"No assignments or submissions recorded yet.":"No tasks on this page."));
     const grid=node("div","task-cards");
-    grid.addEventListener("focusin",({target,relatedTarget})=>{
-      if(relatedTarget!==taskQuery&&!grid.contains(relatedTarget))return;
-      if(target.matches(".task-card:focus-visible"))followTask(target);
-    });
     for(const card of data.items){
       const item=button(null,()=>selection?link(card,selection,true,anchor(item),item):
         load({item:card.key,parent:page,anchor:anchor(item)}),"task-card");
@@ -424,6 +424,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     const path=page.path;
     controls(box,path.length?{...page,path:path.slice(0,-1)}:null,
       data.before?{...page,path:[...path,data.before]}:null,"Earlier tasks");
+    return grid;
   }
   function paginator(box,field,cursor){
     const path=page[field]||[];
@@ -769,9 +770,10 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         return;
       }
       const box=node("div","task-page");
+      let grid;
       if(m)discussion(box,data);
       else if(page.item)detail(box,data);
-      else list(box,data);
+      else grid=list(box,data);
       const top=root.scrollTop,focus=document.activeElement;
       const active=quiet&&root.contains(focus)&&focus.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focus):null;
       if(active?.key&&page.search){
@@ -788,6 +790,11 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         if(quiet&&!active)root.scrollTop=top;
         else if(!firstIndex&&(quiet||ownsFocus(focus)))position(box,active||at,focusPage,reveal);
       }
+      // Restore the reader's position first. Subsequent keyboard focus can
+      // enter the grid from either side, including filters and pagination.
+      grid?.addEventListener("focusin",({target})=>{
+        if(target.matches(".task-card:focus-visible"))followTask(target);
+      });
       signature=mark;
     }catch(e){
       if(valid()){

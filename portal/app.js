@@ -1950,7 +1950,7 @@ function revealChannelAction(target){
     target===$("profile-work")?"center":"nearest";
   target.scrollIntoView({block,inline:"nearest",behavior:"instant"});
 }
-const channelReader=$("person-more");
+const channelReader=$("person-more"),profileWork=$("profile-work");
 function profileAction(){
   const action=document.activeElement;
   return action===$("profile-work")||$("group-status").contains(action)?action:null;
@@ -1970,14 +1970,25 @@ function followChannelAction(){
 }
 // A fast rotation can clamp the scroll offset in an intermediate layout
 // and return to the same dimensions before ResizeObserver runs.
-window.addEventListener("resize",followChannelAction);
+function resizeChannelAction(){
+  if(document.activeElement===profileWork)fitProfileWork();
+  else followChannelAction();
+}
+window.addEventListener("resize",resizeChannelAction);
 // WebKit can report the final scroll clamp only through the visual viewport.
-window.visualViewport?.addEventListener("resize",followChannelAction);
-const channelSize=new ResizeObserver(followChannelAction);
+window.visualViewport?.addEventListener("resize",resizeChannelAction);
+const channelSize=new ResizeObserver(()=>{
+  followChannelAction();
+  // Fit on the next frame because the label can resize the observed button.
+  if(!profileWork.hidden)requestAnimationFrame(fitProfileWork);
+});
 channelSize.observe(channelReader);
 channelSize.observe($("group-status"));
-channelSize.observe($("profile-work"));
-// A new assignment can move the shortcut without changing its size.
+channelSize.observe(profileWork);
+// A fast Tab can reach the button before the resize callback.
+profileWork.addEventListener("focus",fitProfileWork);
+// Activity or a new assignment can move the shortcut without resizing it.
+channelSize.observe($("description"));
 channelSize.observe($("profile-assignment"));
 function keepChannelActionVisible(){
   // A wheel or touch scroll can leave focus on a button far below the
@@ -2710,13 +2721,30 @@ function invitationDetails(calendar,now,stamp,hasMeet){
     meet="Meet connector checked in. No current Meet invitation is confirmed for this member.";
   return ["Calendar · "+invitationTime(next.item,next.start,stamp)+" · "+label,meet];
 }
-// Keep long and multilingual task titles readable outside the compact action.
+// Keep the full name for assistive technology. Prefer the longest clear
+// destination that fits the reader at the user's chosen text size.
+let profileLabels=[];
+function fitProfileWork(){
+  const height=channelReader.clientHeight;
+  if(!height||profileWork.hidden)return;
+  for(const label of profileLabels){
+    statusText(profileWork,label);
+    if(profileWork.offsetHeight<=height)break;
+  }
+  followChannelAction();
+}
 function profileAssignment(task){
   const summary=task?(task.active?"Assigned":"Last task")+" · "+elapsed(task.at)+"\n"+task.title:"";
-  const label=task?(task.active?"View assigned task":"View last task"):"View tasks";
-  if($("profile-assignment").textContent!==summary)text("profile-assignment",summary);
-  setButtonDestination($("profile-work"),JSON.stringify([selected,task?.key,label]));
-  if($("profile-work").textContent!==label)text("profile-work",label);
+  profileLabels=!task?["View tasks","Tasks"]:task.active?
+    ["View assigned task","Assigned task","Task"]:["View last task","Last task","Task"];
+  const [label]=profileLabels;
+  statusText($("profile-assignment"),summary);
+  setButtonDestination(profileWork,JSON.stringify([selected,task?.key,label]));
+  if(profileWork.ariaLabel!==label){
+    profileWork.ariaLabel=label;
+    statusText(profileWork,label);
+    fitProfileWork();
+  }
 }
 function memberStatus(){
   const p=roster.get(selected);

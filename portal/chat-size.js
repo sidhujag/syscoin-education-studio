@@ -320,6 +320,8 @@ export function sizeChat({resize}){
       syncSize();
     };
     grip.ondblclick=reset;
+    // A native drag can take over a later resize and swallow the release.
+    grip.ondragstart=e=>e.preventDefault();
     grip.onkeydown=e=>{
       if(e.key==="Enter"||e.key==="Home"||e.key===" ")reset();
       else{

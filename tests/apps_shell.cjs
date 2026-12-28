@@ -228,8 +228,8 @@ test("Attachment keyboard · failure after moving to "+target+" at "+width,async
   assert.equal(await p.inputValue("#draft"),"Keep the caption");assert.deepEqual(writes,[]);
 });
 
-async function enlargeComposerText(p,scale=2){
-  await p.locator("#detail,#detail *").evaluateAll((els,scale)=>{
+async function enlargeComposerText(p,scale=2,scope="#detail"){
+  await p.locator(scope+","+scope+" *").evaluateAll((els,scale)=>{
     const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
     els.forEach((el,i)=>{el.style.fontSize=scale*sizes[i]+"px";el.style.fontFamily="monospace";});
   },scale);
@@ -260,6 +260,29 @@ test("Attachment keyboard · doubled text and mixed photos with Apps "+(apps?"on
   await p.locator("#remove-failed").tap();await p.waitForSelector("#failed-file",{state:"hidden"});
   assert.ok(await touchTarget(p,apps?"#send .apps-add":"#attach"));
   assert.equal(await p.inputValue("#draft"),"Check photo....");assert.deepEqual(writes,[]);
+});
+
+for(const scale of [1,3])
+test("Attachment keyboard · a short profile keeps mixed photo controls clear of Close at "+scale+"×",async t=>{
+  const {p,dm,writes}=await mount(t,{apps:false,width:320,height:610});await dm();
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  await choosePhoto(p,false);await choosePhoto(p,false,true);
+  if(scale>1)await enlargeComposerText(p,scale,"#send");
+  const draft=p.locator("#draft"),remove=p.locator("#remove-failed");
+  await p.setViewportSize({width:320,height:180});
+  await remove.focus();await p.keyboard.press("Tab");await p.keyboard.type("Check");
+  assert.ok(await touchTarget(p,"#draft:focus"));
+  assert.ok(await touchTarget(p,"#remove-failed"));
+  // A tap on a clipped center can land on the profile instead.
+  const r=await remove.boundingBox();
+  await p.touchscreen.tap(r.x+r.width/2,r.y+r.height/2);
+  await remove.waitFor({state:"hidden"});assert.equal(await p.locator("#attachments img").count(),1);
+  await p.setViewportSize({width:320,height:240});await p.focus("#side-close");
+  assert.ok(await touchTarget(p,"#side-close:focus"));
+  const close=await p.locator("#side-close").boundingBox();
+  await p.touchscreen.tap(close.x+close.width-7,close.y+close.height/2);
+  await p.waitForSelector("#chat-side",{state:"hidden"});
+  assert.equal(await draft.inputValue(),"Check");assert.deepEqual(writes,[]);
 });
 
 test("Owner draft reader · typing during a page scroll keeps the edited line visible",async t=>{
@@ -340,6 +363,29 @@ test("Attachment keyboard · clearing a failed photo leaves the caption editable
   assert.equal(await draft.inputValue(),"Road 26!");assert.ok(await readable());
   await choosePhoto(p,true);assert.equal(await p.isVisible(".file-rejection"),false);
   assert.equal(await draft.inputValue(),"Road 26!");assert.deepEqual(writes,[]);
+});
+
+for(const scope of ["#send .composer-bar",":is(#failed-file,#draft)"])
+test("Attachment keyboard · a locally enlarged caption stays readable through failed photo removal at "+scope,async t=>{
+  const {p,dm,writes}=await mount(t,{width:320,height:610});await dm();
+  await choosePhoto(p,true);await choosePhoto(p,true,true);
+  await enlargeComposerText(p,3,scope);
+  await p.setInputFiles("#files",{name:"notes.txt",mimeType:"text/plain",buffer:Buffer.from("notes")});
+  await p.waitForSelector(".file-rejection");await p.setViewportSize({width:320,height:180});
+  const draft=p.locator("#draft");
+  const typeCaption=async text=>{
+    await p.keyboard.insertText(text);
+    assert.equal(await draft.inputValue(),text);
+    assert.ok(await draft.evaluate(el=>{
+      const s=getComputedStyle(el),ctx=document.createElement("canvas").getContext("2d");
+      ctx.font=s.fontSize+" "+s.fontFamily;
+      return el.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight)>=ctx.measureText(el.value).width;
+    }),"Room for the typed caption");
+    assert.ok(await touchTarget(p,"#draft:focus"));
+  };
+  await p.locator("#remove-failed").focus();await p.keyboard.press("Tab");await typeCaption("田");
+  await p.locator("#remove-failed").press("Enter");await draft.selectText();await typeCaption("26");
+  assert.equal(await p.locator("#attachments img").count(),1);assert.deepEqual(writes,[]);
 });
 
 test("Attachment keyboard · zooming after a refusal leaves the draft and reason clear of Apps",async t=>{

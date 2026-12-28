@@ -569,11 +569,67 @@ export function mentionChoices(people){
     id,name,marked:marks.has(id),label:"@"+line(memberDisplayName(name),marks.get(id))
   }));
 }
-// Keep the matching word and the part that tells people apart together
-// when the full label spans several pages. The rest of the row is still
-// the full, accessible label, readable with a touch, wheel or Page keys.
-export function revealMention(list,option,query,resize=false){
-  if(!option||list.childElementCount<2)return;
+// A compact preview is presentation only. Keep the same choice and name
+// on the button for all actions, including after the list is resized.
+const mentionRows=new WeakMap();
+const nameSegments=typeof Intl.Segmenter==="function"?new Intl.Segmenter(undefined,{granularity:"word"}):null;
+export function mentionButton(choice,run,cls){
+  const row=button(choice.label,run,cls);
+  mentionRows.set(row,choice);
+  return row;
+}
+const wordKey=word=>memberSearchText(visibleName(word));
+const mentionWords=row=>mentionRows.get(row).label.slice(1).trim().split(/\s+/u);
+
+// Observe the highlighted row too. Larger type can wrap a label without
+// resizing the menu. Reflow outside the observer's measurement pass.
+export function mentionPreview(list){
+  let selected,query,frame;
+  const resize=new ResizeObserver(()=>{
+    if(frame!==undefined)return;
+    frame=requestAnimationFrame(()=>{
+      frame=undefined;
+      if(!list.hidden&&selected?.parentNode===list)revealMention(list,selected,query,true);
+    });
+  });
+  function clear(){
+    resize.disconnect();selected=undefined;
+    if(frame!==undefined)cancelAnimationFrame(frame);
+    frame=undefined;
+    list.style.removeProperty("scroll-snap-type");
+    list.querySelector(".mention-preview")?.remove();
+  }
+  function show(row,term){
+    selected=row;query=term;
+    revealMention(list,row,term);
+    resize.observe(list);resize.observe(row);
+  }
+  return {clear,show};
+}
+
+// Compare words in order from the end. Two people may have both
+// surnames in common but use them in a different order.
+function mentionDetail(list,option,words,match){
+  const others=[...list.children].filter(row=>row!==option).map(row=>mentionWords(row).map(wordKey));
+  const title=wordKey(words[match]);
+  let peers=others.filter(peer=>peer.includes(title));
+  const detail=[];
+  for(let i=words.length-1;i>=0&&peers.length;i--){
+    if(i===match||words[i]==="·")continue;
+    const same=peers.filter(peer=>peer.at(i-words.length)===wordKey(words[i]));
+    if(same.length===peers.length)continue;
+    detail.unshift(i);
+    // Preserve the ordering of a shared pair of surnames.
+    peers=detail.length===1?peers.filter(peer=>peer.includes(wordKey(words[i]))):same;
+  }
+  if(!detail.length&&words.length>1)detail.push(match?0:words.length-1);
+  return {detail,others};
+}
+
+// A person may match on a middle name even when they're the only result.
+// Keep that word and the part that tells the choices apart on one line.
+function revealMention(list,option,query,resize=false){
+  if(!option)return;
   const label=option.lastChild,height=list.clientHeight,range=new Range();
   range.selectNodeContents(label);
   const prior=option.firstElementChild;
@@ -584,42 +640,97 @@ export function revealMention(list,option,query,resize=false){
     const rect=(prior||option).getBoundingClientRect();
     if(rect.bottom<=top||rect.top<top-1||rect.top>=top+height)return;
   }
-  const parts=row=>row.lastChild.data.slice(1).trim().split(/\s+/u);
-  const words=parts(option),key=s=>memberSearchText(visibleName(s));
-  const prefix=key(query).split(" ")[0],matched=Math.max(0,words.findIndex(word=>key(word).startsWith(prefix)));
-  const title=words[matched],peers=[...list.children].filter(row=>row!==option).map(row=>parts(row).map(key));
+  // A tall row cannot snap to its center and show its beginning too.
+  // Disable snapping even if a preview won't fit.
+  if(getComputedStyle(list).scrollSnapType!=="none")list.style.scrollSnapType="none";
+  const words=mentionWords(option),prefix=wordKey(query).split(" ")[0];
+  const match=Math.max(0,words.findIndex(word=>wordKey(word).startsWith(prefix)));
+  if(!match&&list.childElementCount===1){prior?.remove();return;}
+  const title=words[match],{detail,others}=mentionDetail(list,option,words,match);
   const preview=prior||node("span","mention-preview");
   preview.ariaHidden="true";
   if(!prior)option.prepend(preview);
-  function present(word){
-    const start=key(word),similar=peers.filter(peer=>peer.some(s=>s.startsWith(start)));
-    const index=words.findLastIndex((part,i)=>i!==matched&&part!=="·"&&!similar.some(peer=>peer.includes(key(part))));
-    if(index<0)return false;
-    function fits(detail){
-      preview.textContent="@"+(matched<index?word+" … "+detail:detail+" … "+word);
-      return preview.scrollWidth<=preview.clientWidth;
-    }
-    const detail=words[index];
-    if(fits(detail))return true;
-    // Long IDs can share both ends. Show only a fragment that distinguishes
-    // this person from all the other matches. Reserve each omitted end.
-    if(!/^[\w.-]{5,}$/.test(detail))return false;
-    const other=similar.flat().join(" ");
-    for(let size=4;size;size--){
-      for(let end=detail.length;end>=size;end--){
-        const piece=detail.slice(end-size,end);
-        if(other.includes(key(piece)))continue;
-        if(fits(piece+(end<detail.length?"…":"")))return true;
-        break;
+  const positions=[...detail,match].sort((a,b)=>a-b);
+  function fits(word,parts,compact=false){
+    const text=positions.map((i,n)=>{
+      const gap=n===0?"":positions[n-1]===i-1?" ":compact?"…":" … ";
+      return gap+(i===match?word:parts[detail.indexOf(i)]);
+    }).join("");
+    preview.textContent="@"+text;
+    if(preview.scrollWidth<=preview.clientWidth)return true;
+    if(!compact)return false;
+    // Keep more of the actual name before abbreviating two surnames.
+    preview.textContent=text;
+    return preview.scrollWidth<=preview.clientWidth;
+  }
+  const names=detail.map(i=>words[i]),short=graphemePrefix(title,Math.max(3,prefix.length));
+  const choice=mentionRows.get(option);
+  function present(){
+    if(!names.length)return false;
+    if(fits(title,names))return true;
+    if(choice.marked&&names.length===1&&names[0]===choice.id){
+      // The ID can differ only in the middle. Always retain that difference.
+      const other=others.flat().join(" ");
+      for(const word of new Set([title,short])){
+        for(let size=4;size;size--){
+          for(let end=choice.id.length;end>=size;end--){
+            const piece=choice.id.slice(end-size,end);
+            if(other.includes(wordKey(piece)))continue;
+            if(fits(word,[piece+(end<choice.id.length?"…":"")]))return true;
+            break;
+          }
+        }
       }
+      return false;
+    }
+    if(fits(short,names,true))return true;
+    // In a long compound word the entire distinguishing part can fit.
+    const parts=names.map((name,n)=>{
+      if(!nameSegments)return name;
+      const last=[...nameSegments.segment(name)].findLast(item=>item.isWordLike);
+      return last?.index&&!others.some(row=>row.at(detail[n]-words.length)?.endsWith(wordKey(last.segment)))?
+        last.segment:name;
+    });
+    if(parts.some((name,i)=>name!==names[i])&&(fits(title,parts)||fits(short,parts,true)))return true;
+    // Keep readable beginnings unless they are shared. For a shared
+    // beginning keep the part that differs, at whole grapheme boundaries.
+    const abbrev=detail.map((i,n)=>{
+      const name=parts[n],value=wordKey(name);
+      const peers=others.map(row=>row.at(i-words.length)).filter(p=>p&&p!==value);
+      const chars=displaySegmenter?[...displaySegmenter.segment(name)].map(c=>c.segment):[...name];
+      return size=>{
+        if(chars.length<=size)return name;
+        const start=chars.slice(0,size).join("");
+        if(!peers.some(peer=>peer.startsWith(wordKey(start))))return start+"…";
+        const end=chars.slice(-size).join("");
+        if(!peers.some(peer=>peer.endsWith(wordKey(end))))return end;
+        for(let n=1;n+size<chars.length;n++){
+          const part=chars.slice(n,n+size).join("");
+          if(!peers.some(peer=>peer.includes(wordKey(part))))return part+"…";
+        }
+        return start+"…";
+      };
+    });
+    const abbreviated=size=>abbrev.map(cut=>cut(size));
+    for(const word of new Set([title,short])){
+      let low=3,high=Math.max(...names.map(name=>name.length));
+      if(!fits(word,abbreviated(low),true))continue;
+      while(low+1<high){
+        const mid=(low+high)>>1;
+        if(fits(word,abbreviated(mid),true))low=mid;
+        else high=mid;
+      }
+      return fits(word,abbreviated(low),true);
     }
     return false;
   }
-  if(!present(title)&&!present(graphemePrefix(title,Math.max(3,prefix.length)))){
-    preview.remove();return;
+  if(!present()){
+    preview.remove();
+    const first=range.getClientRects()[0];
+    if(first&&!resize)list.scrollTop+=Math.floor(first.top-top);
+    return;
   }
   preview.style.setProperty("--mention-center",height/2+"px");
-  if(getComputedStyle(list).scrollSnapType!=="none")list.style.scrollSnapType="none";
   const rect=preview.getBoundingClientRect();
   list.scrollTop+=Math.round(rect.top-top+(rect.height-height)/2);
 }

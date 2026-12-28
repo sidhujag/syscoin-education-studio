@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft} from "./chat.js";
-import {preventRepeatedActivation,avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionChoices,revealMention,pageListOption,line,node,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
+import {preventRepeatedActivation,avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionChoices,mentionButton,mentionPreview,pageListOption,line,node,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
 
 const paths={
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -180,7 +180,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(landing||!gesture||gesture.aborted||document.activeElement!==target)return;
     const events=new AbortController();landing={composer,events,gesture};
     const options={capture:true,passive:true,signal:events.signal};
-    for(const type of ["pointerdown","touchstart","wheel","resize","visibilitychange"])
+    // A resize can arrive during the same wheel motion. Only a new
+    // gesture or departure ends the handoff before that motion settles.
+    for(const type of ["pointerdown","touchstart","wheel","visibilitychange"])
       window.addEventListener(type,releaseJump,options);
     // A quick Tab can already have reached the decision. Follow only
     // the current control in this composer, never its former destination.
@@ -1158,6 +1160,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   function composer(panel){
     const el=node("div","ph-compose"),box=node("div","ph-box"),draft=node("textarea");
     const note=status(),choices=node("div","ph-choices"),counter=node("small","ph-counter");
+    const preview=mentionPreview(choices);
     const send=control("Send message",()=>submit(),"send"),mention=button("ph-control","@",()=>offer(true));
     mention.setAttribute("aria-label","Mention an agent");mention.title="Mention an agent";
     choices.hidden=true;draft.rows=1;
@@ -1240,13 +1243,6 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     function watch(fields){
       // Text zoom can add lines without resizing the capped scrollport.
       fields.set(message,fitPrompt);fields.set(reviewList,fitPrompt);fields.set(draft,reader.resize);
-      // Removing a preview when the name now fits can shrink the menu.
-      // Do that outside the resize observer's measurement pass.
-      fields.set(choices,()=>{
-        if(!choices.hidden)requestAnimationFrame(()=>{
-          if(!choices.hidden)revealMention(choices,choices.children[option],target()?.query||"",true);
-        });
-      });
     }
     function resize(){
       const top=draft.scrollTop;
@@ -1264,15 +1260,18 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       sync();
     }
-    function dismiss(){choices.hidden=true;choices.replaceChildren();option=0;implicit=null;}
+    function dismiss(){preview.clear();choices.hidden=true;choices.replaceChildren();option=0;implicit=null;}
     function pause(feed){
       const destination=key,item=drafts.get(key),restore=reader.park();
       const selection=[draft.selectionStart,draft.selectionEnd,draft.selectionDirection];
       // The message list stays mounted while access is checked. Leaving it,
       // even briefly, ends the keyboard handoff.
       const gesture=landing?.composer===el?landing.gesture:null;
-      let focus=[draft,skip].find(field=>field===document.activeElement&&(gesture||fullyVisible(field))),page=scrollY;
-      const following=()=>focus&&document.activeElement===feed&&scrollY===page&&!document.hidden;
+      let focus=[draft,skip].find(field=>field===document.activeElement&&(gesture||fullyVisible(field)));
+      // During the check the page and the independent range can clamp
+      // together on rotation. Only a reader scroll separates them.
+      if(focus)viewport.scrollTop=scrollY;
+      const following=()=>focus&&document.activeElement===feed&&scrollY===viewport.scrollTop&&!document.hidden;
       // A clipped editor is also about to disappear. Keep Tab in the
       // conversation without returning to a field the reader scrolled away.
       if(focus||document.activeElement===draft)feed.focus({preventScroll:true});
@@ -1282,7 +1281,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         reveal(status){
           if(!following()||fullyVisible(status))return;
           status.scrollIntoView({block:"nearest",behavior:"instant"});
-          page=scrollY;
+          viewport.scrollTop=scrollY;
         },
         draft(){
           if(key!==destination||drafts.get(key)!==item)return;
@@ -1321,7 +1320,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       for(const agent of mentionChoices(agents())){
         const name=normalize(agent.name);
         if(!matches(name,offered.query))continue;
-        const pick=button("ph-pick",agent.label,()=>{
+        const pick=mentionButton(agent,()=>{
           // The caret can move without an input event while the picker is open.
           const current=target();
           if(!current||!ownsCaret(origin,current)||!matches(name,current.query)||!agents().some(a=>a.id===agent.id&&a.name===agent.name))return dismiss();
@@ -1335,14 +1334,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           mentions.replace(prefix+"@"+agent.name+space,start,end+suffix);
           mentions.bind(agent.id,start+prefix.length,agent.name);
           dismiss();save();draft.focus();
-        });
+        },"ph-pick");
         pick.onmousedown=e=>e.preventDefault();
         choices.append(pick);
       }
       choices.hidden=!choices.childElementCount;
       if(!choices.hidden){
         implicit=origin;choices.firstChild.classList.add("ph-selected");
-        revealMention(choices,choices.firstChild,offered.query);
+        preview.show(choices.firstChild,offered.query);
       }
     }
     draft.onclick=draft.onselect=recheck;
@@ -1388,12 +1387,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         if(e.key==="Escape"){dismiss();return;}
         if(["ArrowUp","ArrowDown"].includes(e.key)){
           e.preventDefault();
-          choices.querySelector(".mention-preview")?.remove();
+          preview.clear();
           choices.children[option].classList.remove("ph-selected");
           option=(option+(e.key==="ArrowUp"?-1:1)+choices.childElementCount)%choices.childElementCount;
           const selected=choices.children[option];selected.classList.add("ph-selected");
           selected.scrollIntoView({block:"nearest"});
-          revealMention(choices,selected,target()?.query||"");return;
+          preview.show(selected,target()?.query||"");return;
         }
         const pick=choices.querySelector(".ph-selected");
         if(pick&&!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&["PageDown","PageUp"].includes(e.key)&&

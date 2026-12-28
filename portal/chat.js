@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { preventRepeatedActivation, buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, mentionChoices, revealMention, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
+import { preventRepeatedActivation, buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, mentionChoices, mentionButton, mentionPreview, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -311,8 +311,8 @@ export function draftReader(input){
   input.addEventListener("focus",()=>{if(!layout)remember();});
   return {resize,reset,edit,park};
 }
-function watchComposer(port,focused){
-  return watchReaderScroll({events:port,focused,
+function watchComposer(port,focused,accepts){
+  return watchReaderScroll({events:port,focused,accepts,
     position:()=>port.scrollTop,limit:()=>Math.max(0,port.scrollHeight-port.clientHeight)});
 }
 // A draft and its surrounding history scroll independently. Honor reading
@@ -402,7 +402,9 @@ export function trackDraft(input,pane,send,review){
     if(target!==el)stop();
     target=el;
     if(!outer){
-      outer=watchComposer(pane,focused);
+      // A gesture confined to the editor cannot scroll the surrounding
+      // pane. A later resize can clamp the pane in that same direction.
+      outer=watchComposer(pane,focused,e=>e.target!==input||getComputedStyle(input).overscrollBehaviorY==="auto");
       // Text zoom can enlarge the history or a notice above a fixed-height
       // composer, moving the buttons without resizing the input or pane.
       for(const part of [el,pane,...section.children])resize.observe(part);
@@ -517,11 +519,7 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
   let choice=0,prefix;
   const normalized=s=>s.normalize("NFKD").replace(/\p{M}/gu,"").replace(/[‘’‛ʼʻ]/gu,"'").toLowerCase().replace(/\s+/gu," ");
   let placementEvents=null,shift=0,lost=null;
-  const fitting=new ResizeObserver(entries=>{
-    if(fit()&&entries.some(entry=>entry.target===menu))requestAnimationFrame(()=>{
-      if(!menu.hidden)revealMention(menu,menu.children[choice],prefix,true);
-    });
-  });
+  const preview=mentionPreview(menu),fitting=new ResizeObserver(fit);
   function unplaced(){
     const pending=document.activeElement===input&&menu.children.length?
       {value:input.value,start:input.selectionStart,end:input.selectionEnd}:null;
@@ -585,20 +583,20 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
     for(let el=menu;el;el=el.parentElement)fitting.observe(el);
   }
   function dismiss(){
+    preview.clear();
     placementEvents?.abort();placementEvents=null;fitting.disconnect();shift=0;lost=null;
     warning.remove();inline.remove();
     menu.hidden=true;menu.replaceChildren();menu.style.removeProperty("--mention-clip");menu.style.removeProperty("margin-bottom");
     input.removeAttribute("aria-activedescendant");input.removeAttribute("aria-controls");
   }
   function highlight(i){
-    menu.style.removeProperty("scroll-snap-type");
-    menu.querySelector(".mention-preview")?.remove();
+    preview.clear();
     choice=(i+menu.children.length)%menu.children.length;
     [...menu.children].forEach((b,index)=>b.setAttribute("aria-selected",String(index===choice)));
     const button=menu.children[choice];
     input.setAttribute("aria-activedescendant",button.id);
     if(!fit())return false;
-    revealMention(menu,button,prefix);return true;
+    preview.show(button,prefix);return true;
   }
   function suggest(){
     dismiss();const slots=draft.snapshot();
@@ -615,8 +613,8 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
       if(!name.startsWith(query)&&!name.split(" ").some(word=>word.startsWith(query)))continue;
       if(name===query&&!option.marked&&!slots.length)continue;
       if(slots.some(t=>t.start===start-1&&t.end===end))continue;
-      const button=node("button","",option.label);
-      button.type="button";button.id=menu.id+"-option-"+menu.children.length;
+      const button=mentionButton(option);
+      button.id=menu.id+"-option-"+menu.children.length;
       button.setAttribute("role","option");
       button.onmousedown=e=>e.preventDefault();
       button.onclick=()=>{
@@ -980,9 +978,16 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   // the rail, a hidden composer). Short layouts also change its padding.
   let measured=null,restoreScroll=null;
   function fitDraft(){
-    if(!active?.owner||!input.clientWidth){measured=null;return;}
-    const style=getComputedStyle(input),failure=$("failed-file");
-    if(!failure.hidden&&$("attachments").hidden){
+    const main=$("chat-main"),strip=$("attachments"),failure=$("failed-file");
+    if(!active?.owner||!input.clientWidth){
+      main.style.removeProperty("--caption-size");measured=null;return;
+    }
+    const style=getComputedStyle(input);
+    // The caption can have its own text zoom. Keep its reservation current
+    // through removal until the next attachment selection.
+    const reserve=strip.hidden&&(!failure.hidden||strip.classList.contains("keep-space"));
+    main.style.setProperty("--caption-size",reserve?style.fontSize:"");
+    if(!failure.hidden&&strip.hidden){
       // Reserve two compact lines, or one wide line and touch clearance.
       // Use the container's line height so opening the picker or moving
       // the label to its own row cannot change this sizing decision.
@@ -1051,13 +1056,14 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     showQuestion();
     fitDraft();
   }
-  let emojiReader;
+  let emojiReader,trayReader;
   function pickerFocus(){
     const el=document.activeElement;
     return el===$("emoji")||tray.contains(el)?el:null;
   }
   function emojis(show){
     emojiReader?.close();emojiReader=null;
+    trayReader?.close();trayReader=null;
     tray.hidden=!show;
     $("emoji").setAttribute("aria-expanded",String(show));
     if(!show)return;
@@ -1067,6 +1073,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     tray.scrollTop=0;
     revealEmoji();
     emojiReader=watchComposer(pane,pickerFocus);
+    trayReader=watchComposer(tray,pickerFocus);
   }
   // An open tray can outlive its focus. Resizing shouldn't scroll the
   // reader back to Send after they moved away or scrolled the chat.
@@ -1086,6 +1093,9 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     // the focused choice onto a different row inside the tray.
     const controls=[$("send"),$("post"),tray];
     if(tray.contains(document.activeElement))controls.push(document.activeElement);
+    // Reflow can snap a different row into view. Keep the first choice
+    // beside its launcher until the reader scrolls the picker.
+    else if(document.activeElement===$("emoji")&&!trayReader?.focused())controls.push(tray.firstElementChild);
     for(const control of controls){
       if(!elementPlacement(control)?.full)control.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     }

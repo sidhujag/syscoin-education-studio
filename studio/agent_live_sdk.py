@@ -341,6 +341,7 @@ class _Relay:
         self._native_task=None
         self._native_call=None
         self.context_seen={}
+        self._context_tail=None
         self._context_read=None
         self._opening_context=None
         self._opening_until=0
@@ -1340,6 +1341,7 @@ class _Relay:
             self._native_call=None
 
     async def _discard_opening_context(self):
+        self._context_tail=None
         if self._opening_context:
             task=self._opening_context
             self._opening_context=None
@@ -1431,6 +1433,7 @@ class _Relay:
             self._request_close()
 
     def _lose_authority(self):
+        self._context_tail=None
         if self.authority_lost:
             return
         self.authority_lost=True
@@ -1537,6 +1540,7 @@ class _Relay:
                     await asyncio.wait_for(wake.wait(),1)
 
     async def refresh_context(self):
+        tail,self._context_tail=self._context_tail,None
         if not self._can_deliver() or not hasattr(self.grant,"live_context"):
             return
         renderer=bool(getattr(self.grant,"media",None))
@@ -1575,19 +1579,23 @@ class _Relay:
         # Keep the independently rechecked key order even when there was
         # no new provider input. Never commit changed stamps before sending.
         self.context_seen={ident:self.context_seen[ident] for ident in seen if ident in self.context_seen}
-        if not context:
-            self._context_read=None
-            return
+        # New observations or withdrawals take precedence. Only an uninterrupted
+        # call can continue an unattempted suffix on the next ordinary wake.
         sources={ident.partition(":")[0] for ident in seen}
-        # Previously exposed inputs and withdrawal notices are not new source
-        # transport. Every fresh/changed body must still match its exact pin
-        # at the native append boundary, just as the renderer's next request.
-        pins={ident:stamp for ident,stamp in seen.items()
-              if stamp!="withdrawn" and self.context_seen.get(ident)!=stamp}
+        if context:
+            raw=context.encode()
+            pins={ident:stamp for ident,stamp in seen.items()
+                  if stamp!="withdrawn" and self.context_seen.get(ident)!=stamp}
+        else:
+            self._context_read=None
+            if tail is None:
+                return
+            raw,pins,original=tail
+            if not original<=sources or not pins.items()<=seen.items():
+                return
         shared={ident:stamp for ident,stamp in pins.items()
                 if ident.partition(":")[0] in ("studio_chat","studio_callbacks")}
-        raw=context.encode()
-        attempted=False
+        attempted=not context
         while raw:
             if not self._can_deliver() or not await asyncio.to_thread(self.grant.context_access,sources,pins=pins):
                 self._context_read=None
@@ -1596,8 +1604,15 @@ class _Relay:
             # Reopen the exact signed source at each dispatch boundary,
             # including the unattempted tail of an admitted opening append.
             if shared:
-                if not await asyncio.to_thread(self._probe,self.grant.context_fresh,shared) or not self._can_deliver():
+                fresh=await asyncio.to_thread(self._probe,self.grant.context_fresh,shared)
+                if not fresh or not self._can_deliver():
                     self._context_read=None
+                    # One chance to obtain a missing proof, never to repeat a send.
+                    if (fresh is None and attempted and context and self._can_deliver()
+                            and await asyncio.to_thread(self._current)
+                            and await asyncio.to_thread(self.grant.context_access,sources,pins=pins)
+                            and self._can_deliver()):
+                        self._context_tail=raw,pins,sources
                     return
                 # Local observations can also change during the signed read.
                 if not await asyncio.to_thread(self.grant.context_access,sources,pins=pins):

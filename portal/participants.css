@@ -282,7 +282,10 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home{--ph-gutter:17px}
   #participant-home .ph-sidebar,#participant-home .ph-side{flex:1;width:100%;border:0}
   #participant-home .ph-search input{font-size:16px}
-  #participant-home .ph-head{min-height:60px;padding:8px;gap:5px}
+  #participant-home .ph-head{padding-inline:8px;gap:5px}
+  /* Keep the same heading height above an empty message list. Otherwise
+     rotation can shift the page while the list holds keyboard focus. */
+  #participant-home .ph-head:not(:has(~ .ph-feed:empty)){min-height:60px;padding-block:8px}
   #participant-home .ph-people{font-size:13px}
   #participant-home :is(.ph-control,.ph-people,.ph-nav){min-height:42px;min-width:42px}
   #participant-home .ph-compose{padding:6px 10px max(9px,env(safe-area-inset-bottom))}

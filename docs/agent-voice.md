@@ -37,6 +37,14 @@ fresh reasoning request, the original private tool result must still
 pass its current signed source and voice authority checks; ordinary past
 spoken experience remains local.
 
+During a private call, the worker can send a long context update in several
+pieces. If it temporarily loses access to the verification service after a
+piece was sent, it keeps only the unsent part until the next context check
+in that call. It checks the call, permissions and original sources again.
+A newer update, a refusal or a second failure discards the remainder.
+The worker never repeats a piece it tried to send, even if delivery is
+uncertain. This recovery applies only to context updates.
+
 
 1. The actor-local worker needs the existing `avatar` extra for WebRTC
    media transport, even for audio-only calls. Audio-only does not require

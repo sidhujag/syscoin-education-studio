@@ -23,7 +23,8 @@ _CONTEXT_INTERVAL = 5
 _CLIENT = ["response.item.create","response.create","session.close","session.input_audio.mute",
            "session.thinking.append"]
 _RESULTS = ("response.completed","response.incomplete","response.failed")
-_CALLER = ("session.input_transcript.delta",agent_call_memory.INPUT_COMPLETE,agent_call_memory.INPUT_PARTIAL)
+_RENDERER_INPUTS = (agent_call_memory.INPUT_COMPLETE,agent_call_memory.INPUT_PARTIAL)
+_CALLER = ("session.input_transcript.delta",*_RENDERER_INPUTS)
 # The operator needs no hosted tool executor. Accept only the Studio voice functions
 # with their fixed argument types. No remote connectors, headers or custom endpoints.
 _FUNCTIONS = {"present_steps":{"deck":"string"}, "search_studio":{"query":"string"}, "studio_status":{"refresh_servers":"boolean"},
@@ -1159,7 +1160,8 @@ class _Relay:
                 await self._renderer_caption(event)
                 continue
             elif self.draining:
-                if self._remote_end and self.caption_writer and not self.authority_lost and kind in _CALLER:
+                if (self.caption_writer and not self.authority_lost and kind in _CALLER
+                        and (self._remote_end or kind in _RENDERER_INPUTS and getattr(self.grant,"media",None))):
                     # Already buffered input is optional evidence. A malformed
                     # caption cannot prevent processing the terminal behind it.
                     with contextlib.suppress(ValueError,TypeError,AttributeError):
@@ -1186,7 +1188,7 @@ class _Relay:
                 capture=dict(data)
                 if kind=="session.output_transcript.delta":
                     capture["type"]=client_live.OUTPUT_DRAFT  # No local playback proof.
-                renderer=kind==client_live.OUTPUT_DRAFT and bool(getattr(self.grant,"media",None))
+                renderer=kind in (*_RENDERER_INPUTS,client_live.OUTPUT_DRAFT) and bool(getattr(self.grant,"media",None))
                 if await self._caption(capture,renderer=renderer) is False:
                     continue
                 if self.worker is not None:

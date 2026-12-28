@@ -790,6 +790,75 @@ class Shutdown(IsolatedAsyncioTestCase):
                     self.assertEqual(saved,[vars(caption(i)) for i in (1,2,3)] if allowed else [])
                     self.assertEqual(self.ends[-1],("s1",allowed))
 
+    async def test_terminal_preserves_original_renderer_input_decision(self):
+        kinds=(agent_call_memory.OUTPUT_PROVIDER,agent_call_memory.INPUT_COMPLETE,
+               agent_call_memory.INPUT_PARTIAL)
+        for local in (False,True):
+            for allowed in (True,False):
+                for kind in kinds:
+                    for buffered in kinds:
+                        with self.subTest(local=local,allowed=allowed,kind=kind,buffered=buffered):
+                            started=asyncio.Event()
+                            closing=asyncio.Event()
+                            stopped=threading.Event()
+                            release=threading.Event()
+                            lock=threading.Lock()
+                            first=True
+                            loop=asyncio.get_running_loop()
+                            saved=[]; receipts=[]
+                            def current():
+                                nonlocal first
+                                with lock:
+                                    original=first
+                                    first=False
+                                if not original:
+                                    return True
+                                loop.call_soon_threadsafe(started.set)
+                                if not release.wait(3):
+                                    raise TimeoutError("Original permission was not released at the terminal")
+                                return allowed
+                            def caption(n,event_type=agent_call_memory.OUTPUT_PROVIDER):
+                                partial=event_type==agent_call_memory.INPUT_PARTIAL
+                                return Event(type=event_type,event_id=str(n),
+                                             start_ms=0 if partial else n,end_ms=0 if partial else n+1,
+                                             delta="speech")
+                            class Socket:
+                                async def __aiter__(inner):
+                                    yield caption(1,kind)
+                                    await (closing if local else started).wait()
+                                    yield caption(2,buffered)
+                                    yield terminal(7,local_output=caption(3))
+                                async def send(inner,event):
+                                    self.assertEqual(event,{"type":"session.close"})
+                                    closing.set()
+                            async def receive():
+                                await started.wait()
+                                return {"type":"session.close"}
+                            async def notify(event):
+                                self.assertEqual(event["type"],"session.closed")
+                            self.grant.media={"renderer":"local"}
+                            self.grant.current=current
+                            self.grant.remember_captions=lambda sid,rows,**kw:saved.extend(rows)
+                            self.grant.settle=lambda usage,final:receipts.append((usage,final))
+                            relay=agent_live_sdk._Relay(self.grant,Socket(),notify,set(),"s1",worker=Event(stop_output=stopped.set))
+                            relay.authorized=asyncio.Event().wait
+                            async def release_terminal():
+                                while not relay._terminal_received:
+                                    await asyncio.sleep(.001)
+                                release.set()
+                            monitor=asyncio.create_task(release_terminal())
+                            try:
+                                await asyncio.wait_for(relay.pump(receive if local else asyncio.Queue().get),4)
+                                self.assertTrue(started.is_set() and relay._terminal_received and release.is_set())
+                            finally:
+                                release.set();monitor.cancel()
+                                await asyncio.gather(monitor,return_exceptions=True)
+                                await relay.finish_observer()
+                            self.assertEqual(receipts,[({"seconds":7},True)])
+                            self.assertEqual(saved,[vars(caption(1,kind)),vars(caption(2,buffered)),
+                                                    vars(caption(3))] if allowed else [])
+                            self.assertEqual(self.ends[-1],("s1",allowed))
+
     async def test_full_caption_queue_does_not_block_final_usage(self):
         def caption(n):
             return Event(type=agent_call_memory.OUTPUT_PROVIDER,event_id=f"spoken-{n}",start_ms=n,end_ms=n+1,delta="speech")

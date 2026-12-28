@@ -30,16 +30,23 @@ def usage(pg):
 
 
 def install(pg):
-    if pg.execute("SELECT to_regclass('studio_media') IS NOT NULL").fetchone()[0]:
-        return
-    pg.execute("""CREATE TABLE studio_media(
-        id uuid PRIMARY KEY, mime text NOT NULL, size integer NOT NULL, preview bytea NOT NULL,
-        created timestamptz NOT NULL DEFAULT now(), event_id bigint, position integer,
-        UNIQUE(event_id,position))""")
-    pg.execute("""CREATE TABLE studio_media_chunk(
-        id uuid REFERENCES studio_media ON DELETE CASCADE, part integer, data bytea NOT NULL,
-        PRIMARY KEY(id,part))""")
-
+    if not pg.execute("SELECT to_regclass('studio_media') IS NOT NULL").fetchone()[0]:
+        pg.execute("""CREATE TABLE studio_media(
+            id uuid PRIMARY KEY, mime text NOT NULL, size integer NOT NULL, preview bytea NOT NULL,
+            created timestamptz NOT NULL DEFAULT now(), event_id bigint, position integer,
+            UNIQUE(event_id,position))""")
+        pg.execute("""CREATE TABLE studio_media_chunk(
+            id uuid REFERENCES studio_media ON DELETE CASCADE, part integer, data bytea NOT NULL,
+            PRIMARY KEY(id,part))""")
+    # Retained zero-byte receipts must not expand quota reads.
+    if not pg.execute("""SELECT 1 FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_index i ON i.indexrelid=c.oid
+            JOIN pg_catalog.pg_class t ON t.oid=i.indrelid
+            WHERE c.relnamespace=to_regnamespace(quote_ident(current_schema()))
+            AND c.relname='studio_media_live_reservations' AND c.relkind='i'
+            AND t.relnamespace=c.relnamespace AND t.relname='studio_media'""").fetchone():
+        pg.execute("""CREATE INDEX IF NOT EXISTS studio_media_live_reservations
+                    ON studio_media(size) WHERE size>0""")
 
 def _key(value):
     if not isinstance(value,str) or str(UUID(value))!=value:

@@ -355,3 +355,63 @@ class Portal(TestCase):
         self.assertNotIn("earlier", now)
         self.portal("remove-media", event_id=event, id=key, confirm=True)
         self.assertNotIn("media_check", self.poll(**source, recall=[event])["items"][0])
+
+
+class ReservationScale(TestCase):
+    def test_removed_history_does_not_expand_current_reservations(self):
+        from tests.native_pg_fixture import native_workspace
+        from tests.native_pg_metrics import plan_blocks
+        query="""SELECT coalesce(sum(size+octet_length(preview)),0) FROM studio_media
+                WHERE size>0 AND (event_id IS NOT NULL OR created>=now()-interval '1 day')"""
+        w=self.enterContext(native_workspace())
+        def blocks(pg):
+            report=pg.execute('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+query).fetchone()[0][0]
+            return plan_blocks(report['Plan'])
+        def work(pg):
+            return max(blocks(pg) for _ in range(3))
+        def catalog(pg):
+            return pg.execute("""SELECT c.oid,pg_get_expr(i.indpred,i.indrelid) FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_index i ON i.indexrelid=c.oid JOIN pg_catalog.pg_class t ON t.oid=i.indrelid
+                WHERE c.relnamespace=to_regnamespace(quote_ident(current_schema()))
+                AND c.relname='studio_media_live_reservations' AND c.relkind='i'
+                AND t.relnamespace=c.relnamespace AND t.relname='studio_media'""").fetchone()
+        with w.pool.connection() as pg:
+            for event,age in [(100,'2 days'),(None,'0 days'),(None,'2 days')]:
+                pg.execute("INSERT INTO studio_media(id,mime,size,preview,event_id,position,created) VALUES(%s,'image/png',1024,%s,%s,0,now()-%s::interval)",(uuid4(),JPEG,event,age))
+            expected=2*(1024+len(JPEG))
+            self.assertEqual(cloud_media.usage(pg)['bytes'],expected)
+            pg.execute('ANALYZE studio_media'); baseline=work(pg)
+            for lo,hi in [(1,1000),(1001,12000)]:
+                pg.execute("""INSERT INTO studio_media(id,mime,size,preview,event_id,position)
+                    SELECT md5('tombstone:'||i)::uuid,'image/png',0,''::bytea,1000000+i,0
+                    FROM generate_series(%s::bigint,%s::bigint) i""",(lo,hi))
+                pg.execute('ANALYZE studio_media'); indexed=work(pg)
+                self.assertEqual(cloud_media.usage(pg)['bytes'],expected)
+                self.assertLessEqual(indexed,baseline+20)
+            self.assertIsNotNone(catalog(pg))
+            pg.execute('DROP INDEX studio_media_live_reservations')
+            pg.execute('ANALYZE studio_media'); unindexed=work(pg)
+            self.assertGreater(unindexed,indexed*10)
+            self.assertEqual(cloud_media.usage(pg)['bytes'],expected)
+        reopened=reopen_workspace(self,w)
+        self.assertEqual(reopened.record_namespace,w.record_namespace)
+        with reopened.pool.connection() as pg:
+            oid,predicate=catalog(pg)
+            self.assertEqual(predicate.replace(" ",""),"(size>0)")
+            self.assertEqual(cloud_media.usage(pg)['bytes'],expected)
+            self.assertEqual(pg.execute('SELECT count(*) FROM studio_media WHERE size=0').fetchone()[0],12000)
+            self.assertLessEqual(work(pg),baseline+20)
+        again=reopen_workspace(self,reopened)
+        self.assertEqual(again.record_namespace,w.record_namespace)
+        with again.pool.connection() as pg:
+            self.assertEqual(catalog(pg)[0],oid)
+            payload=b'\x89PNG\r\n\x1a\n'+b'fixture';key=str(uuid4())
+            data=dict(id=key,part=0,mime='image/png',size=len(payload),data=b64encode(payload).decode(),preview=b64encode(JPEG).decode())
+            for _ in range(2):
+                self.assertEqual(cloud_media.transfer(None,pg,data,upload=True),{'ok':True})
+                self.assertEqual(cloud_media.usage(pg)['bytes'],expected+len(payload)+len(JPEG))
+            self.assertEqual(pg.execute("SELECT count(*) FROM studio_media WHERE event_id IS NULL AND created<now()-interval '1 day'").fetchone()[0],0)
+            cloud_media.bind(pg,[key],200)
+            cloud_media.remove(pg,dict(id=key,event_id=200,confirm=True))
+            self.assertEqual(cloud_media.usage(pg)['bytes'],expected)
+            self.assertEqual(pg.execute('SELECT size,event_id,position FROM studio_media WHERE id=%s',(key,)).fetchone(),(0,200,0))

@@ -3055,6 +3055,9 @@ export function createApps(host){
     render.question=()=>sent&&!c.sent?{...c,sent:true}:c;
     render.refresh=next=>{
       if(!mounted()||projection!==responseProjection(next))return false;
+      // The full reader may outlive its inline launcher. A successful
+      // read also confirms a reused editor, including receipt-only changes.
+      render.confirmed=questions.get(c.event);
       // This flag confirms a prior answer, never a particular pending
       // request. Preserve its Retry, the editor, selection and launcher.
       if(next.sent===true&&!sent){

@@ -138,9 +138,13 @@ function replaceDirectory(list,rows,fallback,reader){
 // Only the overview, visible channels and the selected thread are ever read.
 export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const compact=matchMedia("(max-width: 750px)");
+  const header=document.querySelector("body > header");
   const fit=()=>{
-    if(root.getClientRects().length)
-      root.style.setProperty("--ph-top",Math.ceil(root.getBoundingClientRect().top+scrollY)+"px");
+    if(!root.getClientRects().length)return;
+    const top=root.getBoundingClientRect().top+scrollY;
+    const height=header?.getBoundingClientRect().height??0;
+    root.style.setProperty("--ph-top",Math.ceil(top)+"px");
+    root.style.setProperty("--ph-mast",Math.ceil(height)+"px");
   };
   const mast=new ResizeObserver(fit);
   // Only the mounted panes own resize callbacks. Back remounts the

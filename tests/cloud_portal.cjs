@@ -32789,6 +32789,31 @@ for(const width of [390,320])test("Team filters · Search and All departments st
  assert.ok(await menu.evaluate(el=>el===document.activeElement&&
    Math.abs(el.getBoundingClientRect().top-document.querySelector("#find").getBoundingClientRect().top)<2));
 });
+for(const width of [320,390])test("Team filters · an unselected department leaves the default controls together at "+width,async t=>{
+ const {p,ready,handlers,reads,posts}=await boardDesk(t,width);
+ const snapshot=handlers.snapshot,name="Community research and training for new contributors";
+ handlers.snapshot=()=>({...snapshot(),departments:[{name,purpose:"Review field guides."}]});
+ await p.setViewportSize({width,height:300});await ready();await p.locator("#team-people").press("Enter");
+ const menu=p.getByRole("combobox",{name:"Department",exact:true}),search=p.locator("#find");
+ await menu.locator("option").filter({hasText:name}).waitFor({state:"attached"});
+ const layout=()=>menu.evaluate(el=>{
+   const a=document.querySelector("#find").getBoundingClientRect(),b=el.getBoundingClientRect();
+   return {same:Math.abs(a.top-b.top)<2,contained:a.left>=0&&b.right<=innerWidth&&
+     document.documentElement.scrollWidth<=innerWidth,search:a.width,department:b.width};
+ });
+ const initial=await layout();
+ assert.ok(initial.same&&initial.contained&&initial.search>=88,JSON.stringify(initial));
+ await search.fill("Nia");await menu.selectOption("community");
+ assert.equal(await p.locator("#people .person").count(),1);
+ assert.ok((await layout()).same);
+ await menu.selectOption(name);
+ assert.ok((await layout()).contained);assert.equal(await menu.inputValue(),name);
+ await menu.selectOption("");
+ const restored=await layout();assert.ok(restored.same&&restored.contained,JSON.stringify(restored));
+ assert.equal(await search.inputValue(),"Nia");
+ assert.ok(!reads.some(op=>["messages","conversation","worklog"].includes(op)));assert.ok(posts.every(post=>post.op==="apps"));
+});
+
 test("Team filters · preserve department, focus and working scope across a resize and roster changes",async t=>{
  const {p,ready,handlers,posts,reads}=await boardDesk(t,320);
  const menu=p.getByRole("combobox",{name:"Department",exact:true}),search=p.locator("#find");
@@ -32944,6 +32969,44 @@ test("Team activity · a project lead without a shared task headline at 320",asy
  }
  assert.ok(!reads.some(op=>["messages","conversation","worklog"].includes(op)));
  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
+for(const width of [320,1180])for(const [view,area] of [["people","#people"],["hierarchy","#branches"]])
+test("Team assignment states · "+view+" keeps task status separate from reported activity at "+width,async t=>{
+  const {p,open,user,handlers,reads,posts}=await chatDesk(t,width);
+  user.team_board=true;
+  const members=handlers.snapshot().members;
+  const lead=members.find(m=>m.id==="eng"),writer=members.find(m=>m.id==="dev-1");
+  const report=state=>({source:"reported",state,at:now-15,expires:now+120});
+  Object.assign(lead,{independent:true,working:false,activity_status:report("working")});
+  Object.assign(lead.assignment,{state:"working",work_state:"accepted"});
+  Object.assign(writer,{independent:true,working:false,activity_status:report("waiting"),
+    assignment:{key:"peer:32",title:"Review the recovery guide",at:now-75,active:true,state:"submitted",work_state:"submitted"}});
+  await open();await p.locator("#team-"+view).press("Enter");
+  const row=member=>area+' [data-member="'+member.id+'"]';
+  const task=member=>p.locator(row(member)+" + .task-jump");
+  async function check(member,label,activity){
+    const button=task(member),stage=button.locator(".person-task-label");
+    await stage.filter({hasText:label}).waitFor();
+    assert.equal(await stage.innerText(),label);
+    assert.equal(await button.getAttribute("data-task-key"),member.assignment.key);
+    assert.equal(await button.getAttribute("aria-label"),"Assigned to "+member.name+" · "+member.assignment.title+" · "+label);
+    assert.equal(await p.locator(row(member)+" .time").innerText(),activity);
+  }
+  await check(lead,"Accepted","Working (reported)");
+  await check(writer,"In review","Waiting (reported)");
+  await task(lead).focus();
+  // Only the derived work changes. Personal receipts, timestamps, targets
+  // and independent activity reports are identical in the next snapshot.
+  lead.assignment.work_state="blocked";
+  writer.assignment.work_state="contested";
+  await p.clock.fastForward(5200);
+  await check(lead,"Task blocked","Working (reported)");
+  await check(writer,"Evidence disputed","Waiting (reported)");
+  assert.ok(await task(lead).evaluate(el=>el===document.activeElement));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.ok(!reads.some(op=>["worklog","messages","conversation","briefing"].includes(op)));
+  assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Team projections · actual reports, task identity and recovery at "+width,async t=>{
@@ -37914,7 +37977,8 @@ async function boardDesk(t,width,options){
     return {id,name,role,sector,manager_id,rank:id==="coordinator"?"coordinator":manager_id==="coordinator"?"manager":"member",
       independent:true,working:false,portrait:"p"+String(i+1).padStart(2,"0"),last_at:now-60*(i+1),
       activity_status:activity==="unknown"?null:{source:"reported",state:activity,at:now-15,expires:now+120},
-      assignment:c?{key:c.key,title:c.title,state:c.state,active:!c.closed,at:c.updated}:undefined};
+      assignment:c?{key:c.key,title:c.title,state:["accepted","blocked"].includes(c.state)?"working":c.state,
+        work_state:c.closed?undefined:c.state,active:!c.closed,at:c.updated}:undefined};
   });
   const snapshot=handlers.snapshot;
   const shared_work={enabled:true,explicit:true,goal:"Help new users set up and recover their wallet.",revision:4};
@@ -37966,12 +38030,56 @@ for(const width of [320,1180])test("Team Work · unassigned task offers its supe
   const facts=p.locator("#team-task .task-responsible");
   await facts.waitFor();
   assert.match(await facts.innerText(),/No assignee/);
+  assert.equal(await facts.locator("dt").last().innerText(),"Ask supervisor");
   const ask=facts.getByRole("button",{name:/Message Aster/});
   assert.ok(await ask.isVisible());
   await ask.press("Enter");
   await p.locator("#draft").waitFor();
   assert.equal(await p.locator("#draft").inputValue(),"");
   assert.ok(posts.every(post=>post.op==="apps"));
+});
+
+for(const width of [320,1180])for(const mode of ["closed","open","newer focus"])
+test("Team Work · supervisor focus after assignment with "+mode+" at "+width,async t=>{
+  const {p,ready,board,cards,handlers,reads,posts}=await boardDesk(t,width);
+  await pauseBeforeOpen(p,2);await ready();
+  const item=cards.find(card=>card.key==="peer:35");
+  await board.locator('[data-task-key="peer:35"]').press("Enter");
+  const dialog=p.locator("#team-task"),facts=dialog.locator(".task-responsible");
+  const roles=dialog.locator("details.task-roles"),summary=roles.locator("summary");
+  const ask=facts.getByRole("button",{name:"Message Aster",exact:true});
+  await ask.waitFor();
+  assert.equal(await facts.locator("dt").last().innerText(),"Ask supervisor");
+  assert.equal(await summary.innerText(),"People and sharing");
+  assert.equal(await roles.evaluate(el=>el.open),false);
+  if(mode==="open")await summary.press("Enter");
+  const visibleFocus=async el=>el===document.activeElement&&(await import("/ui.js")).elementPlacement(el)?.full;
+  await ask.focus();await ask.scrollIntoViewIfNeeded();
+  assert.ok(await ask.evaluate(visibleFocus));
+  // The supervisor is unchanged. Only the location of their contact changes
+  // when a new assignee takes over the primary row on a quiet refresh.
+  const read=handlers.worklog,held=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  handlers.worklog=async(...args)=>{
+    if(args[3].get("item")===item.key)await held.promise;
+    return read(...args);
+  };
+  Object.assign(item,{assignees:["dev-2"],assignee_count:1,state:"accepted",updated:now});
+  await p.clock.fastForward(5200);
+  await dialog.locator('#team-task-work[aria-busy="true"]').waitFor();
+  const close=dialog.locator("#team-task-close");
+  if(mode==="newer focus")await close.focus();
+  held.resolve();
+  await facts.getByRole("button",{name:"Message Mina",exact:true}).waitFor();
+  assert.equal(await roles.evaluate(el=>el.open),mode==="open");
+  const supervisor=roles.locator('button[aria-label="Message Aster"]');
+  assert.equal(await supervisor.count(),1);
+  assert.equal(await supervisor.isVisible(),mode==="open");
+  if(mode==="open")assert.ok(await supervisor.evaluate(visibleFocus));
+  else if(mode==="newer focus")assert.ok(await close.evaluate(visibleFocus));
+  else assert.ok(await summary.evaluate(visibleFocus)||await dialog.locator(".task-refresh").evaluate(visibleFocus));
+  assert.ok(!reads.some(op=>["messages","conversation"].includes(op)));
+  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });
 
 test("Team Work · a short touch tablet keeps the blocked owner visible",async t=>{

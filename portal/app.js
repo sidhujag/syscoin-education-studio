@@ -12,7 +12,7 @@ import { voicePanel } from "./voice.js";
 import { meetVideoSettings } from "./call-media.js";
 import { learningPanel } from "./learning.js";
 import { peerPanel } from "./peers.js";
-import { conversationTools, taskBrowser } from "./worklog.js";
+import { assignmentStage, conversationTools, taskBrowser } from "./worklog.js";
 import { chatNavigation } from "./chat-nav.js";
 import { linkReferences } from "./knowledge.js";
 import { hostingPanel } from "./hosting.js";
@@ -865,7 +865,7 @@ function cardState(p){
     portrait:p.portrait,reports,detail:activityLabel(p)||lastActivity(p),
     active:workingNow(p),phase:p.live?.[0]?.label,
     status:p.live?.length?"live":p.working?"working":reportedActivity(p)||"history",
-    assignment:p.assignment&&{key:p.assignment.key,title:p.assignment.title,state:p.assignment.state,
+    assignment:p.assignment&&{key:p.assignment.key,title:p.assignment.title,stage:assignmentStage(p.assignment),
       active:p.assignment.active,when:elapsed(p.assignment.at)}};
 }
 function personCard(p,cls="",depth=0){
@@ -914,8 +914,7 @@ function personCard(p,cls="",depth=0){
   const label=(card.assignment.active?"Assigned":"Last task")+" · "+card.assignment.when;
   // A member's activity can refer to a different task. Keep a submitted
   // or blocked assignment distinct from their latest activity report.
-  const stage=compact&&card.assignment.active&&({submitted:"In review",changes:"Changes requested",
-    blocked:"Blocked",accepted:"Accepted",claimed:"Claimed"})[card.assignment.state];
+  const stage=compact&&card.assignment.stage;
   if(stage)copy.prepend(node("span","person-task-label",stage));
   else if(card.detail!==label&&(!compact||!card.assignment.active))copy.prepend(node("span","person-task-label",label));
   task.append(copy);task.dataset.taskKey=taskKey;

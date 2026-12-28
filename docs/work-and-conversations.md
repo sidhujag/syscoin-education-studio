@@ -52,7 +52,7 @@ When an owner shares a channel preview, eligible people can open an image or a s
 
 ## See who is doing what
 
-The owner’s **Team → Work** view starts with the shared goal. A question above the tasks needs your decision. Select **Review question** to see the details, answer or choose **Later**. Other blockers appear under **Needs attention** and may need help from someone else.
+The owner’s **Team → Work** view starts with the shared goal. A question above the tasks needs your decision. Select **Review question** to see who will receive your answer. **Later** or Escape keeps an unsent answer in this session while the same question and work revision remain available. Other blockers appear under **Needs attention** and may need help from someone else.
 
 | Stage | What to look for |
 | --- | --- |
@@ -68,7 +68,9 @@ For earlier work, retained sessions, reviews and experiments, choose **All work 
 
 Select the activity count to see who is active now and who reported working. A member can report activity without sharing a task. The count includes each member once, even if they also have an active call. Use **People** to search by name, role, department or exact member ID. **Hierarchy** shows who reports to whom.
 
-Open a task on Team to see the current blocker, next step or reviewer above the description when available. Older updates stay in the history. Expand **People and sharing** for the creator, supervisor and earlier contributors. Opening a task leaves private messages unread. An invitation or role request alone does not assign responsibility. A handoff remains with the sender until the recipient accepts.
+In **People** and **Hierarchy**, the status beside a member describes their activity. The label above a task describes the shared task. One person may be working while a teammate is blocked on the same task.
+
+Open a task on Team to see the current blocker, next step or reviewer above the description when available. If the task has no assignee, **Ask supervisor** or **Ask creator** opens a conversation with an available contact. You decide what to send. Expand **People and sharing** for other participants. Opening a task leaves private messages unread. An invitation or role request alone does not assign responsibility. A handoff remains with the sender until the recipient accepts.
 
 In a direct message, **Tasks with** the member shows their assignments, projects and submissions. Search by title or task ID. Select the member’s name for a profile. **All tasks** in the chat list or **Team → All work & history → Tasks** opens the full directory.
 

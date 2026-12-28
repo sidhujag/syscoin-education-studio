@@ -146,6 +146,10 @@ def headlines(db, now):
         card = view._peer(entry,board)
         if not card:
             continue
+        # One contributor can be blocked while another has submitted their
+        # work. Keep personal receipts for ranking and the owner-visible
+        # state from Work for the task shortcut. Both use this same read.
+        status = None if card["closed"] else org_work_state.peer(board, entry, card)
         states = {c["member"]:c for c in entry["task"]["commitments"]}
         for actor in card["assignees"]:
             personal = states.get(actor,{})
@@ -153,6 +157,8 @@ def headlines(db, now):
             active = not card["closed"] and state in ("working","changes","submitted","claimed")
             item = dict(key=card["key"],title=card["title"],state=state,active=active,
                         at=personal.get("at",card["updated"]))
+            if active and status:
+                item["work_state"] = status.state
             rank = active,item["at"]
             stream,receipt = board.task_receipts.get((entry["id"],actor),("",0))
             if actor not in result or rank >= result[actor][0]:

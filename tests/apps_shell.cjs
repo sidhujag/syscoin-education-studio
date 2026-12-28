@@ -1822,6 +1822,63 @@ for(const [role,width] of [["participant",320],["participant",390],["viewer",880
   });
 }
 
+for(const dir of ["ltr","rtl"])test("Guest mast · brand, sign out and directory survive enlarged type and recovery "+dir,async t=>{
+  const {p,human,writes}=await mount(t,{role:"participant",apps:false,width:1180,height:760});
+  const brand=p.locator("header .brand"),logout=button(p,"Sign out");
+  const sidebar=p.locator(".ph-sidebar"),name=sidebar.locator(".ph-identity strong"),first=sidebar.locator(".ph-nav").first();
+  assert.equal(await brand.textContent(),"Syscoin Studio");
+  assert.equal(await name.textContent(),human.name);
+  const check=async()=>{
+    await brand.focus();await nextAction(p);
+    const state=await p.evaluate(()=>{
+      const brand=document.querySelector("header .brand"),logout=document.querySelector("#logout");
+      // Include the anonymous Syscoin text and nested Studio text, even when they escape the flex item.
+      const pieces=el=>{
+        const walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),range=new Range(),boxes=[];
+        for(let n;n=walk.nextNode();)if(n.data.trim()){
+          range.selectNodeContents(n);
+          boxes.push(...[...range.getClientRects()].filter(r=>r.width&&r.height));
+        }
+        return boxes;
+      };
+      const a=pieces(brand),b=pieces(logout),link=brand.getBoundingClientRect(),button=logout.getBoundingClientRect();
+      const readable=(el,boxes)=>boxes.length&&boxes.every(r=>r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&
+        el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+      const apart=(r,s)=>r.right<=s.left||s.right<=r.left||r.bottom<=s.top||s.bottom<=r.top;
+      return {brand:a.map(r=>r.toJSON()),logout:b.map(r=>r.toJSON()),height:document.querySelector("header").offsetHeight,
+        focus:logout===document.activeElement,visible:readable(brand,a)&&readable(logout,b),
+        separate:[link,...a].every(r=>[button,...b].every(s=>apart(r,s))),
+        fits:document.documentElement.scrollWidth<=innerWidth};
+    });
+    assert.ok(state.focus&&state.visible&&state.separate&&state.fits,JSON.stringify(state));
+    const reachable=el=>{
+      const r=el.getBoundingClientRect();
+      return r.width&&r.height&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    };
+    await name.scrollIntoViewIfNeeded();assert.ok(await name.evaluate(reachable));
+    await sidebar.getByRole("searchbox").focus();await nextAction(p);
+    assert.ok(await first.evaluate(el=>el===document.activeElement)&&await first.evaluate(reachable));
+    return state.height;
+  };
+  const ordinary=await check();
+  await resizeViewport(p,1041,280);
+  if(dir==="rtl")await p.emulateMedia({forcedColors:"active"});
+  await p.evaluate(dir=>{
+    document.documentElement.dir=dir;
+    for(const el of document.querySelectorAll("header .brand,#logout")){
+      el.style.fontSize=3*parseFloat(getComputedStyle(el).fontSize)+"px";
+      el.style.fontFamily=dir==="rtl"?"monospace":"system-ui";
+    }
+  },dir);
+  await check();
+  await p.evaluate(()=>{
+    document.documentElement.removeAttribute("dir");
+    for(const el of document.querySelectorAll("header .brand,#logout"))el.style.fontFamily=el.style.fontSize="";
+  });
+  await p.emulateMedia({forcedColors:"none"});await resizeViewport(p,1180,760);
+  assert.equal(await check(),ordinary);assert.deepEqual(writes,[]);
+});
+
 test("A participant can review personal access from a summary and go back to the snapshot",async t=>{
   const {p,requests,state,card,app,writes}=await mount(t,{role:"participant",width:320,height:690});
   app.enabled=false;
@@ -2991,6 +3048,40 @@ for(const [older,change] of [
   }
   assert.equal(await p.inputValue("#draft"),"Separate chat draft");assert.deepEqual(writes,[]);
   assert.ok(!requests.some(r=>["respond","vote","call","share"].includes(r.action)));
+});
+
+for(const receipt of [false,true])
+test("Private response · returning chat page matches the mounted Apps reader"+(receipt?" after a receipt":""),async t=>{
+  const {p,dm,card,history,requests,writes}=await mount(t,{width:1180,height:760});
+  signedPrivateCard(card,history);card.sent=false;delete card.actions[0].inputSchema.properties.build.enum;
+  await dm();await p.fill("#draft","Separate chat draft");
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host");
+  await button(row,"Open").click();await button(panel,"Choose build").click();
+  const field=panel.getByLabel("Build",{exact:true}),answer="Keep this private answer";
+  await field.fill(answer);const original=await field.elementHandle();
+  // The next page omits the entire post, leaving only Apps mounted.
+  const post=history.pop();
+  await p.clock.fastForward(6600);await row.waitFor({state:"detached"});
+  assert.ok(await original.evaluate(el=>el.isConnected));
+  history.push(post);card.sent=receipt;
+  // On a visible refresh Studio requests chat first and then checks Apps.
+  // Hold the returning page until the identical question is confirmed.
+  const held=Promise.withResolvers();t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=messages*",async route=>{await held.promise;await route.fallback();});
+  const chat=p.waitForRequest(r=>r.url().includes("op=messages"));
+  const shared=p.waitForResponse(r=>r.url().endsWith("?op=apps")&&r.request().postDataJSON().action==="shared");
+  await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await chat;await (await shared).finished();
+  const painted=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await painted();assert.equal(await row.count(),0);
+  if(receipt)await button(panel,"Send another privately").waitFor();
+  held.resolve();await row.waitFor();await painted();
+  assert.equal(await button(row,"Choose build").count(),1);
+  assert.equal(await row.locator(".ap-inline input").count(),0);
+  assert.ok(await original.evaluate(el=>el.isConnected));assert.equal(await field.inputValue(),answer);
+  assert.deepEqual(requests.filter(b=>b.action==="shared").map(b=>b.events),[[39],[39]]);
+  assert.equal(await p.inputValue("#draft"),"Separate chat draft");assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(b=>["respond","vote","call","share"].includes(b.action)));
 });
 
 for(const readback of [false,true])

@@ -239,6 +239,52 @@ class PeerBoard(TestCase):
             self.assertNotIn("work_state", owner.read(dict(item=key))["card"])
             self.assertNotIn("work_state", owner.read({})["items"][0])
 
+    def test_owner_headlines_keep_personal_receipts_and_show_current_work(self):
+        from tests.test_peer_records import evidence
+
+        t = self.t
+
+        def check(lane, state, dan, bob=None):
+            # one() checks the Team board and the owner's full Work card.
+            item = self.one(lane, state)
+            with store.database(self.p.path) as db:
+                rows = org_worklog.headlines(db, self.p.now)
+            for member, receipt in ((self.dan, dan), (self.bob, bob)):
+                if receipt is None:
+                    self.assertNotIn(member, rows)
+                    continue
+                row = rows[member]
+                active = receipt != "approved"
+                self.assertEqual((row["key"], row["state"], row["active"]), (item["key"], receipt, active))
+                if active:
+                    self.assertEqual(row["work_state"], item["state"])
+
+        t.act(t.ada, "offer", t.dan)
+        t.act(t.dan, "accept")
+        check("ready", "accepted", "working")
+        t.act(t.dan, "update", body="Checked the first sample.")
+        check("working", "working", "working")
+        report = dict(unknown_progress(), blockers="Missing the second sample.")
+        t.dan.task(**t.request(t.dan, "update"), progress=report)
+        t.act(t.bob, "volunteer")
+        t.act(t.bob, "submit")
+        check("attention", "blocked", "working", "submitted")
+        t.dan.task(**t.request(t.dan, "update"), progress=dict(report, blockers=""))
+        check("review", "submitted", "working", "submitted")
+        t.act(t.ada, "changes", t.bob, "Include the second version.")
+        check("attention", "changes", "working", "changes")
+        t.act(t.bob, "submit")
+        t.act(t.ada, "approve", t.bob)
+        check("working", "working", "working", "approved")
+
+        self.p.now += 1
+        output = t.post(t.dan, recipe(t.key))
+        t.post(t.bob, evidence(output, "fail", "Another runner"))
+        check("attention", "contested", "submitted", "approved")
+        with store.database(self.p.path) as db:
+            member = org_worklog.View(db, self.p.now, self.dan)
+            self.assertNotIn("work_state", member.read(dict(item=f"peer:{t.key}"))["card"])
+
     def test_handoff_submission_revision_approval_and_closure(self):
         t = self.t
         t.act(t.dan, "volunteer")

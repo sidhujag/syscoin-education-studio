@@ -15,6 +15,15 @@ const projectLabels={owner:"Your review",check_engineering:"Engineering review",
 const caseLabels={waiting_release:"Waiting for release",uncertain:"Needs confirmation"};
 const attention=new Set(["blocked","help_requested","changes","contested","question","revise","paused","needs_decision","needs_assignment","waiting_release","uncertain"]);
 const workState=card=>!card.closed&&!card.historical&&typeof card.work_state==="string"&&card.work_state;
+export function assignmentStage(assignment){
+  if(!assignment.active)return "";
+  // A personal receipt on its own cannot establish the team's progress.
+  const state=workState(assignment);
+  if(!state)return assignment.state==="submitted"?"Submitted":"";
+  if(state==="submitted")return "In review";
+  if(state==="blocked")return "Task blocked";
+  return Object.hasOwn(workLabels,state)?workLabels[state]:label(state);
+}
 function responsibleMembers(card){
   const state=workState(card);
   if(state==="needs_assignment")return [];
@@ -224,8 +233,14 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     if(team&&at?.action==="back"&&!taskList.hidden){
       taskList.focus({preventScroll:true});return;
     }
-    const row=at&&Array.from(box.querySelectorAll(".task-card,.task-conversation,[data-work-control]")).find(el=>
+    let row=at&&Array.from(box.querySelectorAll(".task-card,.task-conversation,[data-work-control]")).find(el=>
       at.key?el.dataset.key===at.key:at.source?el.dataset.source===at.source:at.action&&el.dataset.workControl===at.action);
+    // A contact can move into a closed disclosure when a task gains a
+    // lead. Keep the reader at the disclosure without opening it.
+    for(let group=row?.closest("details:not([open])");group;group=group.parentElement?.closest("details:not([open])")){
+      const summary=group.querySelector(":scope > summary");
+      if(!summary?.contains(row))row=summary;
+    }
     if(row&&!row.disabled){
       if(at.reading&&reveal){
         if(at.reading.fullyVisible)scroller.scrollTop+=offset(row)-at.y;
@@ -508,7 +523,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     ],"task-facts");
     const rows=[];
     if(team){
-      rows.push(facts(ask?[responsible,["Ask about assignment",ask[1]]]:[responsible],"task-facts task-responsible"));
+      const primary=[responsible];
+      if(ask)primary.push([ask===supervisor?"Ask supervisor":"Ask creator",ask[1]]);
+      rows.push(facts(primary,"task-facts task-responsible"));
       if(list.childElementCount){
         const more=node("details","task-roles"),summary=node("summary","","People and sharing"),here=page;
         summary.dataset.workControl="detail:roles:"+card.key;

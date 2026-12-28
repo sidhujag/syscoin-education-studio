@@ -6,18 +6,23 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   /* Keep focus until layout hands the disappearing button to the heading. */
   #participant-home .ph-mobile:not(:focus){display:none}
   body:has(#participant-home:not([hidden]))>header:not(:has(nav:not([hidden]))){
-    position:absolute;inset:0 auto auto 0;width:var(--ph-rail);background:#0d1513;border-color:#293632;
-    border-right:1px solid #293632;
+    position:absolute;top:0;inset-inline-start:0;z-index:1;width:var(--ph-rail);background:#0d1513;border-color:#293632;
+    border-inline-end:1px solid #293632;
   }
   body:has(#participant-home:not([hidden]))>header:not(:has(nav:not([hidden]))) .mast{
-    min-height:63px;width:100%;gap:4px;padding:0 9px 0 12px;
+    min-height:63px;width:100%;gap:4px;padding-inline:12px 9px;flex-wrap:wrap;
   }
-  body:has(#participant-home:not([hidden])) .brand{font-size:14px;gap:3px;flex-wrap:wrap;overflow-wrap:normal}
+  body:has(#participant-home:not([hidden])) .brand{font-size:14px;gap:3px;flex-wrap:wrap;max-width:100%;line-height:1.25}
   body:has(#participant-home:not([hidden])) .brand img{width:21px;height:21px;margin:0}
-  body:has(#participant-home:not([hidden])) #profile .quiet{font-size:13px;padding-inline:4px;white-space:nowrap}
-  body:has(#participant-home:not([hidden]))>header:not(:has(nav:not([hidden]))) #profile{flex:none}
-  body:not(:has(>header nav:not([hidden]))) #participant-home .ph-sidebar{padding-top:64px}
-  body:has(#participant-home:not([hidden])):not(:has(>header nav:not([hidden]))) :is(#alert,#participant-home>.ph-notice:not(:empty)){margin-left:var(--ph-rail)}
+  body:has(#participant-home:not([hidden])) #profile .quiet{font-size:13px;padding-inline:4px;max-width:100%;overflow-wrap:anywhere}
+  body:has(#participant-home:not([hidden]))>header:not(:has(nav:not([hidden]))) #profile{max-width:100%}
+  /* The brand and Sign out can take separate lines at large text sizes.
+     Keep the directory's scrollable area below the entire header. */
+  body:not(:has(>header nav:not([hidden]))) #participant-home{
+    --ph-min:max(315px,calc(var(--ph-mast,64px) + 112px));
+  }
+  body:not(:has(>header nav:not([hidden]))) #participant-home .ph-sidebar{margin-top:var(--ph-mast,64px)}
+  body:has(#participant-home:not([hidden])):not(:has(>header nav:not([hidden]))) :is(#alert,#participant-home>.ph-notice:not(:empty)){margin-inline-start:var(--ph-rail)}
 }
 #participant-home{
   --ph-gutter:24px;--muted:#a2b4ac;--mint:#82ebbe;--hair:#293632;--fg:#edf6f1;
@@ -49,7 +54,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 }
 #participant-home .ph-sidebar{
   display:flex;flex-direction:column;flex:none;width:var(--ph-rail);
-  background:#0d1513;border-right:1px solid var(--hair);
+  background:#0d1513;border-inline-end:1px solid var(--hair);
   overflow:auto;overscroll-behavior-x:contain;scrollbar-width:thin;
 }
 /* An unusually tall identity/search header must not squeeze the directory

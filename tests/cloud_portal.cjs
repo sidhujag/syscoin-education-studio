@@ -5319,16 +5319,19 @@ async function resourcesPage(t,options={}){
   const {handlers,p,open,reads}=scope;
   const info={revision:0,configured:false}, token="sr_"+"w".repeat(43), code="cloudTest-"+"K".repeat(20);
   const inventory={servers:{sequencer:{...info},explorer:{...info},faucet:{...info}},
-    providers:{clore:{...info},runpod:{...info},agentmail:{...info},botsinbox:{...info}}};
+    providers:{}};
   handlers.resources=()=>inventory;
-  handlers.resource=({slot,revision,action,value})=>{
-    const row=inventory.servers[slot]||inventory.providers[slot];
-    if(revision!==row.revision)return {status:409,error:"Refresh before trying again."};
-    if(action==="check")return {...inventory,check:{status:"ok",count:3,more:false}};
-    if(action==="reveal")return {...inventory,value:code};
-    if(action==="save")assert.equal(value,code);
-    row.configured=action==="save"||action==="pair";
-    row.hint=row.configured?"••••KKKK":"";
+  handlers.resource=({slot,revision,action})=>{
+    if(action==="remove"){
+      const row=inventory.providers[slot];
+      if(!row?.retired||!row.configured||revision!==row.revision)return {status:409,error:"Refresh before trying again."};
+      delete inventory.providers[slot];
+      return inventory;
+    }
+    if(!["pair","revoke"].includes(action))return {status:400,error:"Choose a resource and action."};
+    const row=inventory.servers[slot];
+    if(!row||revision!==row.revision)return {status:409,error:"Refresh before trying again."};
+    row.configured=action==="pair";
     row.revision++;
     return action==="pair"?{...inventory,token}:inventory;
   };
@@ -5449,13 +5452,21 @@ for(const [width,height] of [[320,340],[1180,420]])for(const mode of ["wheel or 
     await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
     if(mode==="leave and refocus"){await status.click();assert.ok(await status.evaluate(el=>el===document.activeElement));}
   }
-  const prior=await p.evaluate(()=>scrollY);if(mode==="wheel or key")assert.ok(prior<pendingY-20);
+  const priorGeometry=await resourceRefreshGeometry(refresh),prior=priorGeometry.y;
+  if(mode==="wheel or key")assert.ok(prior<pendingY-20);
   held.resolve();await p.waitForSelector("#resource-refresh:enabled");await p.getByText("Synthetic unavailable",{exact:true}).waitFor();
   const after=await resourceRefreshGeometry(refresh),max=await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight);
-  console.log("RESOURCE_REFRESH_CONTEXT",width,mode,JSON.stringify({before,pendingY,prior,after,max}));
+  console.log("RESOURCE_REFRESH_CONTEXT",width,mode,JSON.stringify({before,pendingY,prior,priorGeometry,after,max}));
   if(mode==="newer focus")assert.ok(await outside.evaluate(el=>el===document.activeElement));
   else if(mode==="leave and refocus")assert.ok(await status.evaluate(el=>el===document.activeElement));
-  else assert.ok(after.focus&&Math.abs(after.y-Math.min(prior,max))<=1,JSON.stringify({before,pendingY,prior,after,max}));
+  else {
+    // A status wrapping onto another line can natively anchor the same
+    // clipped button. Preserve its exact visible edge, not an arbitrary y.
+    const sameClip=mode==="clipped"&&priorGeometry.top<0&&priorGeometry.bottom>0&&after.top<0&&after.bottom>0&&
+      Math.abs(after.top-priorGeometry.top)<1&&Math.abs(after.bottom-priorGeometry.bottom)<1;
+    assert.ok(after.focus&&(Math.abs(after.y-Math.min(prior,max))<=1||sameClip),
+      JSON.stringify({before,pendingY,prior,priorGeometry,after,max}));
+  }
   assert.deepEqual(await p.evaluate(()=>resourceReveals),[]);assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
 });
 
@@ -5770,11 +5781,10 @@ test("Shared reader watcher · snapshot drops transient intent and keeps actual 
   assert.ok(await help.evaluate(el=>{fixtureWatcher.reset();const clean=fixtureWatcher.focused()===null;fixtureWatcher.close();return clean&&document.activeElement===el;}));assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const id of ["server","provider"])test("Resources · passive report keeps the same selected keyboard control at "+width+" "+id,async t=>{
+for(const width of [320,1180])for(const id of ["server"])test("Resources · passive report keeps the same selected keyboard control at "+width+" "+id,async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
   await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
-  if(id==="provider")await p.selectOption("#provider","clore");
   const control=p.locator("#"+id),value=await control.inputValue(),handle=await control.elementHandle();
   await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
   const before=await control.evaluate(el=>({y:scrollY,focus:el===document.activeElement,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom}));
@@ -5791,11 +5801,10 @@ for(const width of [320,1180])for(const id of ["server","provider"])test("Resour
   assert.ok(after.focus,JSON.stringify({before,after}));
 });
 
-for(const width of [320,1180])for(const id of ["server","provider"])test("Resources · passive selector read respects newer focus and deliberate scroll at "+width+" "+id,async t=>{
+for(const width of [320,1180])for(const id of ["server"])test("Resources · passive selector read respects newer focus and deliberate scroll at "+width+" "+id,async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now});
   await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
-  if(id==="provider")await p.selectOption("#provider","clore");
   const control=p.locator("#"+id),value=await control.inputValue();
   for(const choice of ["focus","scroll"]){
     await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
@@ -6011,42 +6020,32 @@ test("Pairing is scoped, shows once, expires and displays only current capacity"
   assert.equal(posts[1].body.revision,1);
 });
 
-test("Compute provider changes keep typed keys scoped, mask after saving and clear on navigation",async t=>{
-  const {p,posts,code}=await resourcesPage(t);
-  await p.selectOption("#provider","clore");
-  await p.fill("#compute-key",code);
-  assert.ok(await p.isDisabled("#provider"));
-  await p.click("#compute-save");await p.waitForSelector("#compute-show");
-  assert.equal(await p.inputValue("#compute-key"),"");
-  assert.equal(await p.textContent("#compute-secret"),"");
-  await p.click("#compute-check");await p.waitForSelector("#resource-status:has-text('3 orders')");
-  await p.click("#compute-show");await p.waitForSelector("#compute-secret");
-  assert.equal(await p.textContent("#compute-secret"),code);
-  await p.clock.fastForward(16000);
-  assert.equal(await p.textContent("#compute-secret"),"");
-  await p.click("#compute-show");await p.waitForSelector("#compute-secret");
-  await p.click('[data-view="team"]');await p.waitForSelector("#team");
-  assert.equal(await p.textContent("#compute-secret"),"");
-  assert.deepEqual(posts.map(r=>r.body.slot),["clore","clore","clore","clore"]);
-  assert.deepEqual(posts.map(r=>r.body.revision),[0,1,1,1]);
+for(const width of [320,1180])test("Fresh Resources offers shared hosts, not central provider credentials at "+width,async t=>{
+  const {p,posts}=await resourcesPage(t,{width});
+  assert.ok(await p.isVisible("#server"));
+  assert.ok(await p.isHidden("#retired-mail"));
+  assert.equal(await p.locator("#provider,#compute-key,#compute-show,#compute-save,#compute-check,#compute-remove,#compute-secret,#compute-hide,#inbox-token").count(),0);
+  assert.deepEqual(posts,[]);
 });
 
-test("Lost pairing confirmations do not retry. Late reveals never reach a different view",async t=>{
-  const {p,posts,handlers,inventory,code}=await resourcesPage(t);
+test("Lost pairing confirmations do not retry. Late pairing codes never reach a different view",async t=>{
+  const {p,posts,handlers,inventory,token}=await resourcesPage(t);
   handlers.resource=()=>"drop";
   await p.click("#pair");await p.waitForSelector("#resource-status:has-text('Refresh')");
   assert.equal(posts.length,1);
-  inventory.providers.runpod.configured=true;
-  await p.click("#resource-refresh");await p.waitForSelector("#compute-show");
-  let release;
-  const started=new Promise(resolve=>{handlers.resource=()=>new Promise(r=>{release=r;resolve();});});
-  await p.click("#compute-show");await started;
+  await p.click("#resource-refresh");await p.waitForSelector("#pair:enabled");
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  handlers.resource=()=>{started.resolve();return release.promise;};
+  await p.click("#pair");await started.promise;
   const ack=p.waitForResponse(r=>r.url().endsWith("op=resource"));
   await p.click('[data-view="activity"]');await p.waitForSelector("#activity");
-  release({...inventory,value:code});await ack;
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1});
+  release.resolve({...inventory,token});await ack;
   await p.click('[data-view="settings"]');await p.waitForSelector("#settings");
-  assert.equal(posts.length,2);
-  assert.equal(await p.textContent("#compute-secret"),"");
+  assert.deepEqual(posts.map(r=>r.body),[
+    {action:"pair",slot:"sequencer",revision:0},{action:"pair",slot:"sequencer",revision:0}]);
+  assert.equal(await p.textContent("#enrollment"),"");
   assert.equal(await p.isVisible("#resource-body"),false);
 });
 
@@ -6143,21 +6142,20 @@ test("Changed group members cannot receive an older draft without a new confirma
   assert.deepEqual(posts,[{op:"group-message",body:{group_id:4,revision:3,body:"Proposal",version:7,request_id:posts[0].body.request_id}}]);
 });
 
-test("Clore credentials remain explicitly scoped without automatic rental",async t=>{
-  const {p,posts,inventory,code}=await resourcesPage(t,{width:390});
-  // A historical lease flag cannot restore a retired automatic payer.
+test("Retained rental flags do not restore provider enrollment or rental",async t=>{
+  const {p,posts,inventory}=await resourcesPage(t,{width:390});
   inventory.compute={enabled:true,revision:1,leases:[],issue:""};
-  await p.click("#resource-refresh");await p.selectOption("#provider","clore");
-  assert.match(await p.textContent("#provider-help"),/does not automatically rent compute/);
-  for(const selector of ["#rent-start","#rent-ok","#rent-off","#compute-budget"])
+  inventory.providers.clore={configured:true,revision:3,retired:true,hint:""};
+  await p.click("#resource-refresh");await p.waitForSelector("#retired-mail");
+  for(const selector of ["#rent-start","#rent-ok","#rent-off","#compute-budget","#provider","#compute-save"])
     assert.equal(await p.locator(selector).count(),0);
-  await p.fill("#compute-key",code);await p.click("#compute-save");
-  await p.waitForSelector("#compute-remove");
-  assert.equal(await p.inputValue("#compute-key"),"");
-  p.once("dialog",d=>d.accept());await p.click("#compute-remove");
-  await p.waitForSelector("#provider-state:has-text('No key saved')");
-  assert.deepEqual(posts.map(({op,body})=>[op,body.action,body.slot,body.revision]),
-    [["resource","save","clore",0],["resource","remove","clore",1]]);
+  assert.deepEqual(posts,[]);
+  await p.click("#retired-mail summary");
+  p.once("dialog",d=>d.accept());
+  await p.getByRole("button",{name:"Remove saved key",exact:true}).click();
+  await p.waitForSelector("#resource-status:has-text('Retired permission removed.')");
+  assert.ok(await p.isHidden("#retired-mail"));
+  assert.deepEqual(posts,[{op:"resource",body:{action:"remove",slot:"clore",revision:3}}]);
 });
 
 test("Completed task headlines distinguish review outcomes from execution",async t=>{
@@ -7796,51 +7794,20 @@ test("Historical unverified private build cannot restore automatic execution",as
   assert.deepEqual(posts,[]);
 });
 
-test("Provider token files use the selected key-save scope without reconnect or reveal",async t=>{
-  const {p,posts,handlers,inventory,code}=await resourcesPage(t,{width:320});
-  const original=handlers.resource;
-  handlers.resource=data=>{
-    inventory.providers[data.slot]??={revision:0,configured:false};
-    return original(data);
-  };
-  for(const provider of ["runpod","clore"]){
-    const count=posts.length;
-    await p.selectOption("#provider",provider);
-    assert.ok(await p.isVisible("#inbox-token"));
-    await p.setInputFiles("#inbox-token",{name:"synthetic.token",mimeType:"text/plain",buffer:Buffer.from(code+"\n")});
-    assert.equal(posts.length,count);
-    for(const id of ["provider","compute-key","compute-show","compute-check","resource-refresh"])
-      assert.ok(await p.isDisabled("#"+id),id);
-    assert.equal(await p.inputValue("#compute-key"),"");
-    assert.equal((await p.textContent("body")).includes(code),false);
-    await p.click("#compute-save");
-    await p.waitForSelector("#resource-status:has-text('Key saved.')");
-    assert.equal(posts.length,count+1);
-    assert.deepEqual(posts[count],{op:"resource",body:{action:"save",slot:provider,revision:0,value:code}});
-    for(const id of ["inbox-token","compute-key"])assert.equal(await p.inputValue("#"+id),"");
-    assert.equal(await p.textContent("#compute-secret"),"");
-    assert.equal((await p.textContent("body")).includes(code),false);
-    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  }
-});
-test("An unreadable provider token or lost key receipt cannot be retried implicitly",async t=>{
-  const {p,posts,handlers,code}=await resourcesPage(t,{width:320});
+test("Lost retired key removal acknowledgement requires a fresh read, never a retry",async t=>{
+  const {p,posts,handlers,inventory}=await resourcesPage(t,{width:320});
+  inventory.providers.runpod={configured:true,revision:4,retired:true,hint:""};
+  await p.click("#resource-refresh");await p.waitForSelector("#retired-mail");
+  await p.click("#retired-mail summary");
   const original=handlers.resource;
   handlers.resource=data=>{original(data);return "drop";};
-  await p.selectOption("#provider","runpod");
-  await p.setInputFiles("#inbox-token",{name:"unsafe.token",mimeType:"text/plain",buffer:Buffer.from("a private note")});
-  await p.click("#compute-save");
-  await p.waitForSelector("#resource-status:has-text('.token file')");
-  assert.equal(posts.length,0);
-  await p.setInputFiles("#inbox-token",{name:"demo.token",mimeType:"text/plain",buffer:Buffer.from(code)});
-  await p.click("#compute-save");
+  p.once("dialog",d=>d.accept());
+  await p.getByRole("button",{name:"Remove saved key",exact:true}).click();
   await p.waitForSelector("#resource-status:has-text('No confirmation')");
   assert.equal(posts.length,1);
-  await p.click("#resource-refresh");
-  await p.waitForSelector("#provider-state:has-text('Saved')");
-  assert.equal(posts.length,1);
-  assert.equal(await p.inputValue("#inbox-token"),"");
-  assert.ok(await p.isDisabled("#compute-save"));
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-body");
+  assert.ok(await p.isHidden("#retired-mail"));
+  assert.deepEqual(posts,[{op:"resource",body:{action:"remove",slot:"runpod",revision:4}}]);
 });
 test("A member's invite address appears in their private chat only",async t=>{
   const {p,handlers,open,posts}=await portal(t,{width:390});
@@ -8805,7 +8772,7 @@ for(const width of [320,1180])test("SSH enrollment verifies before sharing a key
   await p.fill("#ssh-host","192.0.2.9");await p.fill("#ssh-user","studio");
   await p.fill("#ssh-unit","rpc.service");await upload();
   await p.fill("#ssh-phrase","dummy-passphrase");
-  assert.ok(await p.isDisabled("#provider"));
+  assert.ok(await p.isDisabled("#server"));
   p.once("dialog",d=>d.dismiss());
   await p.click("#ssh-save");
   await p.waitForSelector("#resource-status:has-text('No login saved')");
@@ -8830,22 +8797,21 @@ for(const width of [320,1180])test("SSH enrollment verifies before sharing a key
   assert.equal(await p.inputValue("#ssh-phrase"),"");
 });
 
-test("Runpod credentials stay separate from Clore without automatic rental",async t=>{
-  const {p,posts,inventory,code}=await resourcesPage(t,{width:390});
+test("Retained provider cleanup remains independently scoped",async t=>{
+  const {p,posts,inventory}=await resourcesPage(t);
   inventory.compute={enabled:true,runpod:true,revision:3,leases:[],issue:""};
-  inventory.providers.runpod={configured:true,revision:2,hint:"…test"};
-  await p.click("#resource-refresh");await p.selectOption("#provider","runpod");
-  assert.match(await p.textContent("#provider-help"),/Check access lists pods.*does not automatically rent/);
-  for(const selector of ["#currency","#rent-start","#rent-ok","#rent-off","#compute-budget"])
-    assert.equal(await p.locator(selector).count(),0);
-  await p.click("#compute-check");await p.waitForSelector("#resource-status:has-text('3 pods')");
-  await p.selectOption("#provider","clore");
-  assert.equal(await p.inputValue("#compute-key"),"");
-  assert.match(await p.textContent("#provider-help"),/Check access lists orders/);
-  await p.fill("#compute-key",code);await p.click("#compute-save");
-  await p.waitForSelector("#compute-show");
-  assert.deepEqual(posts.map(({op,body})=>[op,body.action,body.slot,body.revision]),
-    [["resource","check","runpod",2],["resource","save","clore",0]]);
+  inventory.providers.runpod={configured:true,revision:2,retired:true,hint:""};
+  inventory.providers.clore={configured:true,revision:7,retired:true,hint:""};
+  await p.click("#resource-refresh");await p.waitForSelector("#retired-mail");
+  await p.click("#retired-mail summary");
+  const item=slot=>p.locator("#retired-mail-items p").filter({hasText:slot});
+  for(const slot of ["runpod","clore"]){
+    p.once("dialog",d=>d.accept());await item(slot).getByRole("button",{name:"Remove saved key"}).click();
+    await item(slot).waitFor({state:"detached"});
+  }
+  assert.deepEqual(posts.map(r=>r.body),[
+    {action:"remove",slot:"runpod",revision:2},{action:"remove",slot:"clore",revision:7}]);
+  assert.ok(await p.isHidden("#retired-mail"));
 });
 
 for(const width of [320,1180])test("Retired hosted browser requests remain inert on historical tasks at "+width,async t=>{
@@ -13637,7 +13603,7 @@ async function cpuPreparationPage(t,width=390){
   inventory.servers.sequencer={...server,label:"Sequencer"};
   inventory.servers.explorer={...server,label:"Explorer West",revision:9,last_seen:now-5};
   inventory.servers.faucet={...server,label:"Faucet"};
-  inventory.providers.runpod={configured:true,revision:2,hint:"••••4321"};
+  inventory.providers.runpod={configured:true,revision:2,retired:true,hint:""};
   inventory.compute={revision:5,jobs:[],leases:[],runpod:false};
   await p.click("#resource-refresh");await p.waitForSelector("#prepare-cpu:enabled");
   return page;
@@ -13645,8 +13611,8 @@ async function cpuPreparationPage(t,width=390){
 for(const width of [320,1180])test("Prepare CPU jobs · confirm one named server and wait for capacity "+width,async t=>{
   const {p,inventory,handlers,posts}=await cpuPreparationPage(t,width);
   await p.selectOption("#server","explorer");
-  await p.selectOption("#provider","runpod");
-  assert.match(await p.textContent("#provider-state"),/4321/);
+  await p.waitForSelector("#retired-mail");
+  assert.match(await p.textContent("#retired-mail-items"),/runpod/);
   const button=p.getByRole("button",{name:"Prepare CPU jobs",exact:true});
   let prompt;
   p.once("dialog",d=>{prompt=d.message();return d.dismiss();});
@@ -13665,8 +13631,7 @@ for(const width of [320,1180])test("Prepare CPU jobs · confirm one named server
   assert.equal(await p.inputValue("#server"),"explorer");
   assert.match(await p.innerText("#server-state"),/CPU unavailable.*Insufficient spare capacity/);
   assert.ok(await button.isHidden());
-  assert.equal(await p.inputValue("#provider"),"runpod");
-  assert.equal(await p.inputValue("#compute-key"),"");
+  assert.match(await p.textContent("#retired-mail-items"),/runpod/);
   assert.equal(await p.locator("#rent-start").count(),0);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   server.available=true;server.last_seen=now+25;
@@ -13685,9 +13650,7 @@ test("Prepare CPU jobs · explicit current SSH offer and fresh account required"
     await p.click("#resource-refresh");await p.waitForSelector('#server-state:has-text("'+hostname+'")');
     assert.equal(await p.isVisible("#prepare-cpu"),!Object.keys(changes).length);
   }
-  await p.fill("#compute-key","unsaved-provider-secret");assert.ok(await p.isDisabled("#prepare-cpu"));
-  assert.equal(await p.inputValue("#compute-key"),"unsaved-provider-secret");
-  await p.fill("#compute-key","");await p.click("#ssh-open");
+  await p.click("#ssh-open");
   assert.ok(await p.isHidden("#prepare-cpu"));
   await p.click("#ssh-cancel");assert.ok(await p.isEnabled("#prepare-cpu"));
   user.fresh_until=now-1;await p.clock.fastForward(5300);await p.waitForSelector("#reauth");
@@ -13724,10 +13687,10 @@ test("Prepare CPU jobs · a single attempt and server-specific notice after "+re
   await p.click("#resource-refresh");await p.waitForSelector("#server-state:has-text('Replaced')");
   assert.ok(await notice.isHidden());assert.equal(posts.length,1);
 });
-test("Prepare CPU jobs · the complete server report refreshes other slots without changing provider settings",async t=>{
+test("Prepare CPU jobs · the complete server report refreshes other slots without replacing retired connection settings",async t=>{
   const {p,inventory,handlers,posts,reads}=await cpuPreparationPage(t);
-  await p.selectOption("#provider","runpod");
-  assert.match(await p.textContent("#provider-state"),/4321/);
+  await p.waitForSelector("#retired-mail");
+  assert.match(await p.textContent("#retired-mail-items"),/runpod/);
   const start=Promise.withResolvers(),ack=Promise.withResolvers();
   handlers.resource=()=>{start.resolve();return ack.promise;};
   const before=reads.filter(op=>op==="resources").length;
@@ -13742,9 +13705,7 @@ test("Prepare CPU jobs · the complete server report refreshes other slots witho
     compute:{...inventory.compute,revision:6,runpod:true}});
   await p.waitForSelector("#server-state:has-text('CPU available')");
   assert.equal(await p.inputValue("#server"),"sequencer");
-  assert.match(await p.innerText("#provider-state"),/4321/);
-  assert.equal(await p.inputValue("#provider"),"runpod");
-  assert.equal(await p.inputValue("#compute-key"),"");
+  assert.match(await p.textContent("#retired-mail-items"),/runpod/);
   assert.equal(await p.locator("#rent-start").count(),0);
   await p.selectOption("#server","explorer");
   assert.match(await p.innerText("#server-state"),/CPU available/);assert.ok(await p.isHidden("#prepare-cpu"));
@@ -13831,12 +13792,12 @@ test("Prepare CPU jobs · independent reports after "+(team?"leaving Settings":"
   Object.assign(current.explorer,{available:true,prepare_cpu:false});delete current.explorer.cpu_reason;delete current.explorer.cpu_reason_code;
   Object.assign(incoming.explorer,{last_seen:now+10,prepare_cpu:false,cpu_reason_code:"daemon_unreachable",cpu_reason:"Studio could not reach the Docker daemon"});
   Object.assign(incoming.faucet,{revision:8,label:"Monitor",jobs:false,prepare_cpu:false});
-  await reopen();await p.fill("#compute-key","unsaved-edit");await finish();
+  await reopen();await finish();
   await p.waitForSelector("#cpu-status:has-text('Image ready')");
   await p.selectOption("#server","explorer");assert.match(await p.innerText("#server-state"),/Docker daemon/);
   await p.selectOption("#server","faucet");assert.match(await p.innerText("#server-state"),/Monitor only/);
   assert.equal(await p.textContent("#server option:checked"),"Monitor");assert.ok(await p.isHidden("#prepare-cpu"));
-  assert.equal(await p.inputValue("#compute-key"),"unsaved-edit");assert.equal(posts.length,1);
+  assert.equal(posts.length,1);
 });
 test("Prepare CPU jobs · late receipt cannot revive an overdue host or replace a newer login",async t=>{
   const {p,current,incoming,reopen,finish,posts}=await pendingPreparation(t);
@@ -13880,7 +13841,7 @@ test("Prepare CPU jobs · a different sign-in does not inherit the earlier prepa
   assert.ok(await p.isEnabled("#prepare-cpu"));assert.equal(posts.length,1);
 });
 for(const lost of [false,true])
-test("Prepare CPU jobs · reopened slot settles a late "+(lost?"lost":"successful")+" receipt during a provider edit",async t=>{
+test("Prepare CPU jobs · reopened slot settles a late "+(lost?"lost":"successful")+" receipt during an SSH edit",async t=>{
   const {p,inventory,handlers,posts}=await cpuPreparationPage(t);
   const start=Promise.withResolvers(),ack=Promise.withResolvers();
   handlers.resource=()=>{start.resolve();return ack.promise;};
@@ -13888,15 +13849,16 @@ test("Prepare CPU jobs · reopened slot settles a late "+(lost?"lost":"successfu
   await p.click("#resources summary");await p.waitForSelector("#resource-body",{state:"hidden"});
   delete inventory.servers.sequencer.prepare_cpu;
   await p.click("#resources summary");await p.waitForSelector("#cpu-status:has-text('Preparing')");
-  await p.fill("#compute-key","unsaved-provider-edit");
+  await p.click("#ssh-open");
+  await p.fill("#ssh-label","Unsaved server edit");
   const s=inventory.servers.sequencer;
   Object.assign(s,{available:true,last_seen:now+10});delete s.cpu_reason;delete s.cpu_reason_code;
   ack.resolve(lost?"drop":{...inventory,selected:"sequencer",preparation:"ready"});
   await p.waitForSelector(lost?"#cpu-status:has-text('unconfirmed')":"#cpu-status:has-text('Image ready')");
   await p.clock.fastForward(68000);
-  assert.equal(await p.inputValue("#compute-key"),"unsaved-provider-edit");
+  assert.equal(await p.inputValue("#ssh-label"),"Unsaved server edit");
   if(!lost)assert.match(await p.innerText("#server-state"),/CPU availability pending/);
-  await p.fill("#compute-key","");await p.click("#resource-refresh");
+  await p.click("#ssh-cancel");await p.click("#resource-refresh");
   await p.waitForSelector("#server-state:has-text('CPU available')");
   assert.match(await p.innerText("#cpu-status"),lost?/unconfirmed/:/image ready/);
   assert.equal(posts.length,1);
@@ -15631,6 +15593,163 @@ for(const width of [320,1180])test("Member standing · independent review opens 
   assert.equal(await panel.textContent(),"");
   assert.equal(await p.inputValue("#draft"),"Save my place");
   assert.deepEqual(posts,[]);
+});
+
+// The owner only receives a retirement offer from the exact current profile.
+for(const width of [320,1180])test("Member retirement · explicit owner confirmation and exact lost receipt recovery at "+width,async t=>{
+  const {p,user,handlers,start,posts,reads,config}=await chatDesk(t,width);
+  user.standing=true;
+  const roster=handlers.snapshot().members,member=roster.find(m=>m.id==="eng");
+  member.independent=true;
+  const offer={member_id:"eng",batch:"batch",version:config.version,reports:0,placement:"a".repeat(64)};
+  handlers["member-standing"]=id=>({member:id,as_of:now,...(id==="eng"&&roster.includes(member)?{retirement:offer}:{})});
+  let saved,commits=0;
+  handlers.assembly=body=>{
+    assert.equal(body.action,"member_retire");
+    if(saved){assert.deepEqual(body,saved);return {state:"retired",member:"eng",version:config.version};}
+    assert.deepEqual({...body,request_id:""},{
+      action:"member_retire",member_id:"eng",batch:"batch",version:offer.version,placement:offer.placement,
+      request_id:"",reason:"Owner ended this workspace assignment."});
+    assert.match(body.request_id,/^[a-f0-9-]{36}$/);
+    saved=body;commits++;config.version++;roster.splice(roster.indexOf(member),1);
+    return "drop";
+  };
+  await start();await p.click("#rail-dms [data-thread='dm:eng']");
+  await p.waitForSelector("#messages article");
+  assert.ok(!reads.includes("member-standing"));
+  await p.click("#profile-toggle");
+  const retire=p.getByRole("button",{name:"Retire from workspace",exact:true});
+  await retire.waitFor();
+  const denied=p.waitForEvent("dialog").then(async d=>{assert.match(d.message(),/Retire Sam.*workspace/);await d.dismiss();});
+  await retire.press("Enter");await denied;assert.deepEqual(posts,[]);
+  p.once("dialog",d=>d.accept());
+  await retire.press("Enter");
+  await p.waitForSelector("#member-retirement-note:has-text('unconfirmed')");
+  assert.equal(posts.filter(row=>row.op==="assembly").length,1);
+  await p.click("#close");await p.waitForSelector("#detail",{state:"hidden"});
+  // Reopening the document (as after confirmation) cannot perform a write.
+  if(width===320){await p.reload();await p.waitForSelector("#workspace");}
+  const check=p.locator("#retirement-recovery-check");
+  await check.waitFor();assert.equal(posts.filter(row=>row.op==="assembly").length,1);
+  await check.press("Enter");
+  await p.waitForSelector("#retirement-recovery-note:has-text('Retired from workspace')");
+  assert.equal(commits,1);
+  assert.deepEqual(posts.filter(row=>row.op==="assembly").map(row=>row.body),[saved,saved]);
+  assert.equal(await p.evaluate(()=>sessionStorage.getItem("studio.member-retirement.pending.v1")),null);
+});
+
+test("Member retirement · manager reports and coordinator never enable a roster write",async t=>{
+  const {p,user,handlers,start,aster,rail,posts,config}=await chatDesk(t,320);
+  user.standing=true;
+  const members=handlers.snapshot().members;members.find(m=>m.id==="eng").independent=true;
+  handlers["member-standing"]=id=>({member:id,as_of:now,...(id==="eng"?{
+    retirement:{member_id:id,batch:"batch",version:config.version,reports:1,placement:"b".repeat(64)}}:{})});
+  await start();await p.click("#rail-dms [data-thread='dm:eng']");await p.click("#profile-toggle");
+  await p.waitForSelector("#member-retirement-note:has-text('Reassign 1 direct report')");
+  assert.ok(await p.isDisabled("#member-retire"));
+  await rail();await p.locator(aster).press("Enter");await p.click("#profile-toggle");
+  await p.waitForSelector("#profile-standing h3");
+  assert.ok(await p.isHidden("#member-retire"));assert.deepEqual(posts,[]);
+});
+
+async function retirementDesk(t,width){
+  const f=await chatDesk(t,width),{p,user,handlers,config}=f;
+  user.standing=true;
+  const member=handlers.snapshot().members.find(m=>m.id==="eng");member.independent=true;
+  const offer={member_id:"eng",batch:"batch",version:config.version,reports:0,placement:"c".repeat(64)};
+  handlers["member-standing"]=id=>({member:id,as_of:now,...(id==="eng"?{retirement:offer}:{})});
+  const open=async()=>{
+    await f.start();await p.click("#rail-dms [data-thread='dm:eng']");
+    await p.waitForSelector("#messages article");
+    await p.click("#profile-toggle");
+    await p.waitForSelector("#member-retire:enabled");
+  };
+  return {...f,offer,open,retire:p.locator("#member-retire")};
+}
+test("Member retirement · stale placement requires a new explicit review",async t=>{
+  const {p,handlers,config,offer,open,retire,posts}=await retirementDesk(t,320);
+  let refused;
+  handlers.assembly=body=>{
+    if(!refused){
+      refused=body;config.version++;offer.version=config.version;offer.placement="d".repeat(64);
+      return {status:409,error:"The placement changed. Review the current member first."};
+    }
+    assert.notEqual(body.request_id,refused.request_id);
+    assert.equal(body.version,offer.version);assert.equal(body.placement,offer.placement);
+    return {state:"retired",member:"eng",version:++config.version};
+  };
+  await open();p.once("dialog",d=>d.accept());await retire.press("Enter");
+  await p.waitForSelector("#member-retirement-note:has-text('The placement changed')");
+  assert.equal(posts.filter(row=>row.op==="assembly").length,1);
+  assert.equal(await p.evaluate(()=>sessionStorage.getItem("studio.member-retirement.pending.v1")),null);
+  await p.clock.fastForward(13000);await retire.waitFor();
+  assert.equal(posts.filter(row=>row.op==="assembly").length,1);
+  p.once("dialog",d=>d.accept());await retire.press("Enter");
+  await p.waitForSelector("#member-retirement-note:has-text('Retired from workspace')");
+  assert.equal(posts.filter(row=>row.op==="assembly").length,2);
+});
+test("Member retirement · reauth preserves the exact original pending receipt",async t=>{
+  const {p,user,handlers,config,open,retire,posts}=await retirementDesk(t,320);
+  let saved;
+  handlers.assembly=body=>{
+    if(!saved){saved=body;return {status:428,error:"Confirm your account."};}
+    assert.deepEqual(body,saved);
+    return {state:"retired",member:"eng",version:++config.version};
+  };
+  handlers.login=()=>{user.fresh_until=now+300;return user;};
+  await open();p.once("dialog",d=>d.accept());await retire.press("Enter");
+  const check=p.locator("#member-retirement-check");
+  await check.getByText("Confirm sign-in",{exact:true}).waitFor();
+  assert.equal(posts.filter(row=>row.op==="assembly").length,1);
+  await check.press("Enter");await p.waitForSelector("#google button");
+  assert.equal(p.url(),origin+"/signin.html?confirm=1#member=eng");
+  await p.click("#google button");await p.waitForSelector("#workspace");
+  await p.waitForSelector("#detail[open]");
+  if(!await p.isVisible("#person-more"))await p.click("#profile-toggle");
+  await p.waitForSelector("#member-retirement-check:enabled");
+  assert.equal(posts.filter(row=>row.op==="assembly").length,1);
+  await check.press("Enter");await p.waitForSelector("#member-retirement-note:has-text('Retired from workspace')");
+  assert.deepEqual(posts.filter(row=>row.op==="assembly").map(row=>row.body),[saved,saved]);
+  assert.equal(await p.evaluate(()=>sessionStorage.getItem("studio.member-retirement.pending.v1")),null);
+});
+test("Member retirement · another signed-in owner does not inherit a pending request",async t=>{
+  const {p,user,handlers,open,retire,posts}=await retirementDesk(t,320);
+  handlers.assembly=()=>"drop";
+  await open();p.once("dialog",d=>d.accept());await retire.press("Enter");
+  await p.waitForSelector("#member-retirement-note:has-text('unconfirmed')");
+  assert.ok(await p.evaluate(()=>sessionStorage.getItem("studio.member-retirement.pending.v1")));
+  user.email="another-owner@example.invalid";
+  await p.reload();await p.waitForSelector("#workspace");
+  assert.equal(await p.evaluate(()=>sessionStorage.getItem("studio.member-retirement.pending.v1")),null);
+  assert.ok(await p.isHidden("#retirement-recovery"));
+  assert.equal(posts.filter(row=>row.op==="assembly").length,1);
+});
+
+for(const response of ["success","refusal"])
+test("Member retirement · a held "+response+" cannot update the signed-out workspace",async t=>{
+  const {p,handlers,open,retire,posts,config}=await retirementDesk(t,320);
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve({status:503,error:"Fixture closed"}));
+  handlers.assembly=body=>{entered.resolve(body);return release.promise;};
+  // Keep the old document mounted after local account teardown, so the
+  // pending response genuinely resolves after clean rather than navigation abort.
+  handlers.logout=()=>({status:503,error:"Logout delivery unavailable"});
+  await open();p.once("dialog",d=>d.accept());await retire.press("Enter");
+  const body=await entered.promise;
+  assert.ok(await p.evaluate(()=>sessionStorage.getItem("studio.member-retirement.pending.v1")));
+  await p.click("#close");await p.waitForSelector("#detail",{state:"hidden"});
+  await p.locator("#logout").press("Enter");
+  await p.waitForSelector("#workspace-notice:has-text('Sign-out unconfirmed')");
+  const receipt=p.waitForResponse(r=>r.url().includes("op=assembly")&&r.request().method()==="POST");
+  release.resolve(response==="success"?{state:"retired",member:body.member_id,version:config.version+1}:
+    {status:409,error:"Old placement changed."});
+  await receipt;await p.clock.runFor(100);
+  assert.ok(await p.isHidden("#workspace"));assert.ok(await p.isHidden("#retirement-recovery"));
+  assert.equal(await p.textContent("#member-retirement-note"),"");
+  assert.equal(await p.textContent("#retirement-recovery-note"),"");
+  assert.equal(await p.evaluate(()=>sessionStorage.getItem("studio.member-retirement.pending.v1")),null);
+  assert.ok(await p.locator("#alert").evaluate(el=>el===document.activeElement));
+  assert.deepEqual(posts.map(row=>row.op),["assembly","logout"]);
 });
 
 async function repairDesk(t,width){
@@ -27513,7 +27632,7 @@ test("Retired central mailbox · no new provider configuration and only exact sa
   };
   await p.click("#resource-refresh");
   await p.waitForSelector("#retired-mail");
-  assert.deepEqual(await p.locator("#provider option").evaluateAll(nodes=>nodes.map(n=>n.value)),["runpod","clore"]);
+  assert.equal(await p.locator("#provider,#compute-key,#compute-save").count(),0);
   assert.equal(await p.locator("#mail-member,#inbox-file,#mail-signup").count(),0);
   await p.click("#retired-mail summary");
   p.once("dialog",d=>d.accept());
@@ -34005,14 +34124,13 @@ for(const width of [320,1180])for(const mode of [
 // A passive inventory report may retire the currently selected native
 // control. Keep real reader motion even when the same offset is revisited.
 for(const width of [320,1180])for(const [id,mode] of [
-  ...["server","provider"].flatMap(id=>["stationary","wheel return","raw return","wheel small"].map(mode=>[id,mode])),
+  ...["server"].flatMap(id=>["stationary","wheel return","raw return","wheel small"].map(mode=>[id,mode])),
   ...["clipped","key","touch","newer focus","first blur","first blur failed","success return","removed return"].map(mode=>["server",mode])
 ])test("Resources · passive selector reader context "+width+" "+id+" "+mode,async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
   await p.setViewportSize({width,height:340});
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
   await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
-  if(id==="provider")await p.selectOption("#provider","clore");
   const control=p.locator("#"+id),label=p.locator('label[for="'+id+'"]'),value=await control.inputValue();
   const originalTab=await label.getAttribute("tabindex");
   await control.evaluate((el,clipped)=>{
@@ -34021,9 +34139,10 @@ for(const width of [320,1180])for(const [id,mode] of [
     el.focus({preventScroll:true});
   },mode==="clipped");
   const snapshot=()=>p.evaluate(id=>{
-    const d=document.getElementById(id),a=document.activeElement,r=d.getBoundingClientRect(),f=a.getBoundingClientRect();
+    const d=document.getElementById(id),a=document.activeElement,r=d.getBoundingClientRect(),f=a.getBoundingClientRect(),
+      service=document.getElementById("service-health").getBoundingClientRect();
     return {y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,focus:a.id||a.tagName,
-      control:[r.top,r.bottom],active:[f.top,f.bottom],
+      control:[r.top,r.bottom],active:[f.top,f.bottom],service:[service.top,service.bottom],
       refreshTop:document.getElementById("resource-refresh").getBoundingClientRect().top};
   },id);
   const before=await snapshot();
@@ -34052,10 +34171,29 @@ for(const width of [320,1180])for(const [id,mode] of [
       await raw(parked.y-120);assert.equal((await snapshot()).y,parked.y-120);
       await raw(parked.y);assert.equal((await snapshot()).y,parked.y);
     }else{
-      await p.mouse.move(Math.min(width-30,200),100);await p.mouse.wheel(0,-120);
-      await p.waitForFunction(y=>scrollY<y-60,parked.y);
-      const away=await snapshot();await p.mouse.wheel(0,parked.y-away.y);
-      await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,parked.y);
+      // Native wheel scrolling can continue after the first displaced
+      // sample. Measure the settled offset before reversing direction.
+      // The page clock is virtual; sample on the runner's real clock.
+      const settle=async deadline=>{
+        let last=NaN,stable=0;
+        while(performance.now()<deadline){
+          const y=await p.evaluate(()=>scrollY);
+          stable=y===last?stable+1:0;last=y;
+          if(stable>=3)return y;
+          await new Promise(resolve=>setTimeout(resolve,40));
+        }
+        throw Error("Native wheel did not settle.");
+      };
+      await p.mouse.move(Math.min(width-30,200),100);
+      const outward=performance.now()+4000;
+      await p.mouse.wheel(0,-120);
+      await p.waitForFunction(y=>scrollY<y-60,parked.y,{timeout:Math.max(1,Math.floor(outward-performance.now()))});
+      const away=await settle(outward);
+      assert.ok(away<parked.y-60);
+      const returning=performance.now()+4000;
+      await p.mouse.wheel(0,parked.y-away);
+      await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,parked.y,{timeout:Math.max(1,Math.floor(returning-performance.now()))});
+      assert.ok(Math.abs(await settle(returning)-parked.y)<=1);
     }
   }else if(mode==="wheel small"){
     await p.mouse.move(Math.min(width-30,200),100);await p.mouse.wheel(0,-12);
@@ -34101,10 +34239,13 @@ for(const width of [320,1180])for(const [id,mode] of [
     assert.ok(after.active[0]>=0&&after.active[1]<=340);assert.ok(reveals.includes("resource-refresh"));
   }else{
     assert.deepEqual(reveals,[]);
-    // Native scroll anchoring may keep the surviving Refresh marker stable
-    // while its preceding status gains height; this is not forced reveal.
+    // Native scroll anchoring may preserve Refresh while its status wraps,
+    // or preserve the visible services section after PageDown when the
+    // failed inventory removes the resource body above it.
+    const sameService=mode==="key"&&chosen.service[0]<340&&chosen.service[1]>0&&
+      Math.abs(after.service[0]-chosen.service[0])<1&&Math.abs(after.service[1]-chosen.service[1])<1;
     assert.ok(after.y===Math.min(chosen.y,after.max)||
-      Math.abs(after.refreshTop-chosen.refreshTop)<1,JSON.stringify({chosen,after}));
+      Math.abs(after.refreshTop-chosen.refreshTop)<1||sameService,JSON.stringify({chosen,after}));
   }
 });
 

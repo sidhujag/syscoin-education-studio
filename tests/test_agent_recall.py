@@ -57,6 +57,39 @@ class Recall(TestCase):
         self.assertEqual([row["id"] for row in cold.recall("it budget")],newer[::-1])
         self.assertEqual([row["id"] for row in cold.recall("budget")],newer[::-1])
         self.assertEqual(cold.recall("budgetary"),[])
+        for query,expected in (("IT",[key]),("IT budget",[key,*newer[::-1][:5]]),
+                ("it_budget",[key,*newer[::-1][:5]]),("it budget",newer[::-1]),
+                ("budget",newer[::-1]),("budgetary",[]),("the",[])):
+            self.assertEqual([r["id"] for r in cold.recall(query)],expected)
+            self.assertEqual([r["id"] for r in self.lookup(query,agent=cold)["items"]],expected)
+        selector=dict(query="IT budget",cursor="",open=[])
+        with cold.store() as db:
+            first,pin=agent_recall.capture_page(db,cold,selector)
+            self.assertEqual([r["id"] for r in first["items"]],[key,*newer[::-1][:5]])
+            self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),first)
+            self.assertTrue(first["cursor"].startswith("mem4_"))
+            selector["cursor"]=first["cursor"]
+            second,pin=agent_recall.capture_page(db,cold,selector)
+            self.assertEqual([r["id"] for r in second["items"]],[newer[0]])
+            self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),second)
+            with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
+                agent_recall.page(db,"IT budget",agent=cold,cursor="mem3_"+first["cursor"][5:])
+
+    def test_explicit_identifier_excerpt_pins_same_source(self):
+        a=self.agent
+        key=a.remember("IT budget line. "+"Neutral background sentence. "*70+"Budget later line.")
+        with a.store() as db:
+            selector=dict(query="IT budget",cursor="",open=[])
+            found,pin=agent_recall.capture_page(db,a,selector)
+            item,=found["items"]
+            self.assertEqual(item["id"],key)
+            self.assertTrue(item["excerpt"])
+            self.assertIn("IT budget line.",item["text"])
+            self.assertNotIn("Budget later line.",item["text"])
+            self.assertEqual(agent_recall.restore_page(db,a,selector,pin),found)
+            ordinary=agent_recall.page(db,"it budget",agent=a)
+            self.assertIn("Budget later line.",ordinary["items"][0]["text"])
+            self.assertNotIn("IT budget line.",ordinary["items"][0]["text"])
 
     def test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens(self):
         import base64,json

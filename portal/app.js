@@ -12,7 +12,7 @@ import { voicePanel } from "./voice.js";
 import { meetVideoSettings } from "./call-media.js";
 import { learningPanel } from "./learning.js";
 import { peerPanel } from "./peers.js";
-import { conversationTools, taskBrowser } from "./worklog.js";
+import { conversationTools, taskBrowser, memberRetirement } from "./worklog.js";
 import { chatNavigation } from "./chat-nav.js";
 import { linkReferences } from "./knowledge.js";
 import { hostingPanel } from "./hosting.js";
@@ -236,6 +236,16 @@ const guidance=roleGuidance(api,currentMember);
 const profileEdits=()=>guidance.editing();
 const inspection=memberInspection(api,currentMember);
 const meetVideo=meetVideoSettings(api,()=>Date.now()<session?.expires_at*1000?currentMember():null);
+const retirement=memberRetirement({api,session:()=>owner()&&!retired?session:null,
+  actor:currentMember,name:id=>roster.get(id)?.name||id,change,
+  ready:()=>!retired&&!busy&&!voice.active()&&!pendingPost&&!tools.busy(),
+  reauth(id){
+    if(!owner()||retired||busy||$("detail").open&&!canLeaveChat(false))return;
+    if((learning.editing()||community.hasDraft()||hosting.hasDraft())&&
+        !confirm("Discard unsaved edits and drafts to confirm your account?"))return;
+    location.assign("/signin.html?confirm=1#member="+encodeURIComponent(id));
+  }
+});
 const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,refresh,
   session:()=>session,updated:()=>refresh(),opened:row=>{parkPlain();showConversation(row,true);},
   confirmPeople(id){
@@ -275,7 +285,7 @@ $("draft").addEventListener("input",clearSaved);
 const switchingBusy="Finish the current operation before switching chats.";
 const conversation=()=>selected&&(thread||"dm:"+selected);
 const tools=conversationTools({api,name:memberName,recipientLabels:audienceLabels,rememberAudience,thread:conversation,apps:()=>apps,
-  clearInspection(){inspection.clear();meetVideo.close();},
+  clearInspection(){inspection.clear();meetVideo.close();},retirement,
   session:()=>owner()&&!retired?session:null,resize:chat.resize,changed:refresh,
   posted:()=>stream.live()?stream.posted():refresh(),settled:()=>rail.recheck(),
   version:()=>state.version,busy:()=>busy,ready:()=>!waitingRoster,
@@ -697,7 +707,8 @@ function portalStream(){
   return {start,stop,request,live,posted,idle:()=>live()&&!pending.size};
 }
 const stream=portalStream();
-function clean(){
+function clean(event){
+  retirement.clear(event?.type==="pagehide");
   edits.reset();
   channelChanges.clear();
   nativeChannels.clear();
@@ -744,6 +755,7 @@ function useSession(user){
   if(retired)return;
   const unchanged=session&&session.expires_at===user.expires_at;
   session=user;
+  retirement.sync();
   if(teamEnabled&&!operatingRoster())teamLayout(false);
   if(teamTask&&!teamTaskAllowed())closeTeamTask();
   syncApps();
@@ -1387,6 +1399,7 @@ function restoreViewerSharedFocus(anchor){
   }
 }
 function render(scrollFocus=null){
+  retirement.sync();
   const directoryFocus=teamDirectoryFocus(),sharedFocus=viewerSharedFocus(scrollFocus),active=memberFocus();
   text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
   const onboarding=owner()&&state.founder_pending===true;
@@ -3472,7 +3485,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     if(returnChannel&&view==="team"&&!selected&&owner())showConversation({thread:returnChannel,title:"Channel"});
     if(returnMember){
       const id=returnMember;returnMember=null;
-      if(owner()&&session.voice&&view==="team"&&!selected&&roster.has(id))inspect(id);
+      if(owner()&&(session.voice||session.standing)&&view==="team"&&!selected&&roster.has(id))inspect(id);
     }
     if(view==="engineering"&&owner()){
       issues.show(engineering,focusJob,archiveFocus);

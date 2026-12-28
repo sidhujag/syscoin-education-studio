@@ -6,16 +6,8 @@ export function resourcePanel({api,visible,expires,members}){
   // Each resource has an independent revision. Never retry a pairing or reveal in the background.
   let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer, readingSelector, readingRefresh;
   const refresh=$("resource-refresh"),status=$("resource-status"),help=$("report-help").querySelector(":scope > summary"),serverControl=$("server");
-  const tokenFile=()=>$("inbox-token").files[0];
-  const keyEditing=()=>!!$("compute-key").value||!!tokenFile();
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
   const projects=projectAccounts({members,visible:resourceVisible});
-  const serviceSlot=()=>$("provider").value;
-  function placeStatus(inForm=false){
-    if(inForm)$("compute").append(status);
-    else if(status.nextElementSibling!==refresh)refresh.before(status);
-  }
-  const selectedProvider=()=>inventory?.providers[serviceSlot()]||{revision:0,configured:false};
   function update(){
     projects.update(inventory?.public);
     resourceControls();
@@ -23,10 +15,10 @@ export function resourcePanel({api,visible,expires,members}){
   function drawRetired(wait){
     const box=$("retired-mail"), rows=[];
     async function cleanup(payload, question){
-      if(wait||requesting||!fresh()||!resourceVisible()||keyEditing()||!confirm(question))return;
+      if(wait||requesting||!fresh()||!resourceVisible()||!confirm(question))return;
       const epoch=++resourceEpoch;
       clearTimeout(resourceTimer);hideResources();requesting=true;resourceControls();
-      placeStatus();text("resource-status","Checking…");
+      text("resource-status","Checking…");
       try{
         const result=await api("resource",payload);
         if(epoch!==resourceEpoch||!resourceVisible())return;
@@ -43,7 +35,7 @@ export function resourcePanel({api,visible,expires,members}){
       if(!p.retired||!p.configured)continue;
       const item=node("p",null,slot+" · Retired connection ");
       const button=node("button",null,"Remove saved key");
-      button.disabled=wait||keyEditing();
+      button.disabled=wait;
       button.onclick=()=>cleanup({action:"remove",slot,revision:p.revision},"Remove the retired saved key for "+slot+"?");
       item.append(button);rows.push(item);
     }
@@ -59,7 +51,7 @@ export function resourcePanel({api,visible,expires,members}){
   let loginRevision;
   function showLogin(replace=false,focus=false){
     if(!fresh()||requesting||!inventory)return;
-    placeStatus();
+    
     const server=inventory.servers[$("server").value];
     if(!replace){
       loginRevision=server?.revision||0;
@@ -194,7 +186,7 @@ export function resourcePanel({api,visible,expires,members}){
     prepare.hidden=slot==="new"||!$("ssh").hidden||s?.prepare_cpu!==true||s.mode!=="ssh"||
       s.configured!==true||s.online!==true||s.jobs!==true||s.available||!Number.isSafeInteger(s.revision)||
       s.revision<0||!Number.isSafeInteger(s.last_seen)||s.last_seen<=0||awaitingReport(s,current);
-    prepare.disabled=prepare.hidden||wait||keyEditing()||current?.state==="pending"||current?.observed>=s.last_seen;
+    prepare.disabled=prepare.hidden||wait||current?.state==="pending"||current?.observed>=s.last_seen;
     const message=current&&({
       pending:"Preparing the CPU job image…",
       ready:s.available?"CPU job image ready.":"Image ready. CPU availability is checked separately.",
@@ -256,8 +248,8 @@ export function resourcePanel({api,visible,expires,members}){
   };
   function hideResources(){
     clearTimeout(concealTimer);
-    $("pairing").hidden=$("compute-secret").hidden=$("compute-hide").hidden=true;
-    text("enrollment","");text("compute-secret","");
+    $("pairing").hidden=true;
+    text("enrollment","");
   }
   function clearSelectorFocus(){
     if(!readingSelector)return;
@@ -268,7 +260,7 @@ export function resourcePanel({api,visible,expires,members}){
   }
   function captureSelectorFocus(poll,epoch){
     const control=document.activeElement;
-    if(!poll||![$("server"),$("provider")].includes(control)||control.disabled||!control.getClientRects().length)return;
+    if(!poll||control!==serverControl||control.disabled||!control.getClientRects().length)return;
     const label=control.labels[0];
     if(!label)return;
     // A disabled native select loses focus. Park beside it, not on a
@@ -310,16 +302,15 @@ export function resourcePanel({api,visible,expires,members}){
   function resetResources(){
     projects.reset();clearSelectorFocus();clearRefreshFocus();helpScroll.reset();
     resourceEpoch++;requesting=false;inventory=null;
-    placeStatus();
+    
     clearTimeout(resourceTimer);hideResources();closeLogin();
     $("resources").open=false;
-    $("compute-key").value=$("inbox-token").value="";
     drawRetired(true);
     $("resource-body").hidden=true;
     $("compute-receipts").open=false;
     drawReceipts([]);
     preparationControls(true);
-    for(const id of ["server-state","provider-state","resource-status"])text(id,"");
+    for(const id of ["server-state","resource-status"])text(id,"");
   }
   function resourceControls(){
     if(!fresh()&&!$("ssh").hidden)closeLogin();
@@ -327,18 +318,9 @@ export function resourcePanel({api,visible,expires,members}){
     const wait=requesting||!fresh()||!inventory||editing;
     preparationControls(wait);
     for(const el of $("ssh").elements)el.disabled=requesting||!fresh();
-    if(!fresh())$("compute-key").value=$("inbox-token").value="";
-    $("ssh-open").disabled=$("ssh-remove").disabled=wait||keyEditing();
-    for(const id of ["revoke","pair","compute-save","compute-show","compute-remove","compute-check","inbox-token"]){
-      $(id).disabled=wait;
-    }
-    $("compute-key").disabled=wait||!!tokenFile();
-    if(!tokenFile()&&!$("compute-key").value.trim())$("compute-save").disabled=true;
-    for(const id of ["provider","server","resource-refresh"])$(id).disabled=requesting||editing;
-    if(keyEditing()){
-      $("provider").disabled=$("compute-show").disabled=$("compute-remove").disabled=$("compute-check").disabled=true;
-      $("resource-refresh").disabled=$("pair").disabled=$("revoke").disabled=true;
-    }
+    $("ssh-open").disabled=$("ssh-remove").disabled=wait;
+    for(const id of ["revoke","pair"])$(id).disabled=wait;
+    for(const id of ["server","resource-refresh"])$(id).disabled=requesting||editing;
     drawRetired(wait);
   }
   const receiptStates=new WeakMap();
@@ -438,12 +420,6 @@ export function resourcePanel({api,visible,expires,members}){
     $("resource-body").hidden=!inventory;
     if(!inventory){resourceControls();return;}
     drawServer();
-    const provider=$("provider").value, p=selectedProvider();
-    text("provider-state",p.configured?"Saved "+p.hint+(p.existing_only?" · Existing inboxes only":""):"No key saved");
-    const pod=provider==="runpod";
-    text("provider-help",pod?"Check access lists pods. Studio does not automatically rent compute.":"Check access lists orders. Studio does not automatically rent compute.");
-    text("compute-save",p.configured?"Replace key":"Save key");
-    for(const id of ["compute-show","compute-remove","compute-check"])$(id).hidden=!p.configured;
     resourceControls();
   }
   function nextReport(){
@@ -451,22 +427,18 @@ export function resourcePanel({api,visible,expires,members}){
     if(resourceVisible()&&inventory?.servers[$("server").value]?.configured){
       resourceTimer=setTimeout(()=>{
         if(!resourceVisible())return;
-        if(requesting||!$("ssh").hidden||keyEditing()||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
+        if(requesting||!$("ssh").hidden||!$("pairing").hidden)nextReport();
         else resourcesRequest("",true);
       },30000);
     }
   }
   async function resourcesRequest(action="",poll=false){
     if(!resourceVisible()||requesting||!$("ssh").hidden||action&&(!fresh()||!inventory))return;
-    if(action!=="save"&&keyEditing())return;
-    const server=["pair","revoke"].includes(action), area=server?"servers":"providers";
-    const target=$(server?"server":"provider"), current=()=>server?target.value:serviceSlot(), slot=current();
-    const prev=server?inventory?.servers[slot]:selectedProvider();
+    const target=serverControl,current=()=>target.value,slot=current();
+    const prev=inventory?.servers[slot];
     const name=target.selectedOptions[0].textContent;
-    const token=action==="save"?tokenFile():undefined;
-    if(prev?.configured&&["save","pair","revoke","remove"].includes(action)&&
-        !confirm(({pair:"Replace the pairing code for ",revoke:prev.mode==="ssh"?"Disconnect and delete the saved login for ":"Revoke reporting for ",save:"Replace the saved key for ",
-          remove:"Remove the saved key for "})[action]+name+"?"))return;
+    if(prev?.configured&&["pair","revoke"].includes(action)&&
+        !confirm((action==="pair"?"Replace the pairing code for ":prev.mode==="ssh"?"Disconnect and delete the saved login for ":"Revoke reporting for ")+name+"?"))return;
     const epoch=++resourceEpoch;
     let projectReader=projects.watchReader(),projectMotion;
     const captureProjectMotion=()=>{
@@ -478,12 +450,12 @@ export function resourcePanel({api,visible,expires,members}){
     const parked=captureSelectorFocus(poll,epoch);
     const busy=()=>{requesting=true;resourceControls();};
     if(readFocus){
-      placeStatus();text("resource-status","Refreshing…");
+      text("resource-status","Refreshing…");
       readingRefresh=readFocus;readFocus.park(status,busy);
     }else if(parked)parked.reader.park(parked.label,busy);
     else busy();
     if(!poll&&!readFocus){
-      placeStatus();
+      
       text("resource-status",action?"Checking…":"Refreshing…");
     }
     let helpFocus,selectorFocused;
@@ -497,58 +469,25 @@ export function resourcePanel({api,visible,expires,members}){
     };
     try{
       const payload=action?{action,slot,revision:prev.revision}:null;
-      function stillSelected(){
-        if(epoch!==resourceEpoch||!resourceVisible())return false;
-        if(fresh()&&current()===slot&&
-           selectedProvider().revision===prev.revision&&token===tokenFile())return true;
-        text("resource-status","Key save canceled. Nothing was sent.");
-        return false;
-      }
-      if(token){
-        // Read the selected credential only for this explicit save.
-        // Never copy the key into the form or reveal an existing saved key.
-        try{
-          if(!token.name.endsWith(".token")||token.size>1004)throw Error();
-          payload.value=(await token.text()).trim();
-          if(!/^[A-Za-z0-9._+/-]{16,1000}={0,2}$/.test(payload.value)||
-             /^(-----|ssh-|sr_|sk-|b3BlbnNzaC1rZXkt)/.test(payload.value))throw Error();
-        }catch{
-          if(epoch===resourceEpoch)text("resource-status","Choose a .token file containing one provider API key.");
-          return;
-        }
-        if(!stillSelected())return;
-        $("inbox-token").value="";
-      }else if(action==="save"){payload.value=$("compute-key").value.trim();$("compute-key").value="";}
       const result=await api(action?"resource":"resources",payload);
       if(!resourceVisible()||epoch!==resourceEpoch)return;
       captureViewport();
-      if(action&&!(action==="revoke"&&!result[area][slot])&&result[area][slot].revision!==prev.revision+(["check","reveal"].includes(action)?0:1))throw Error();
+      if(action&&!(action==="revoke"&&!result.servers[slot])&&result.servers[slot].revision!==prev.revision+1)throw Error();
       inventory={servers:result.servers,providers:result.providers,compute:result.compute,public:result.public};
-      if(poll&&prev?.revision!==selectedProvider().revision)text("resource-status","");
       syncServers();
-      let message=({pair:"Paired. Waiting for a report.",revoke:prev?.mode==="ssh"?"Server disconnected.":"Pairing revoked.",save:"Key saved.",
-        remove:"Key removed.",reveal:"",check:""})[action]||"";
-      if(action==="check"){
-        const c=result.check;
-        const one=c.count===1&&!c.more;
-        const unit=slot==="runpod"?(one?" pod":" pods"):(one?" order":" orders");
-        message=name+(c.status==="ok"?" connected · "+c.count+(c.more?"+":"")+unit:
-          c.status==="denied"?" denied access. Check the key and its permissions.":" could not be reached. Try again later.");
-      }
-      if(action==="pair"||action==="reveal"){
-        const pair=action==="pair", secret=pair?result.token:result.value;
-        if(fresh()&&slot===current()&&secret){
-          text(pair?"enrollment":"compute-secret",secret);
-          if(pair)$("pairing").hidden=false;
-          else $("compute-secret").hidden=$("compute-hide").hidden=false;
-          concealTimer=setTimeout(hideResources,Math.min(pair?60000:15000,expires()-Date.now()));
-        }else message=pair?"Confirm your account and replace the code.":"Confirm your account to reveal this key.";
+      let message=({pair:"Paired. Waiting for a report.",revoke:prev?.mode==="ssh"?"Server disconnected.":"Pairing revoked."})[action]||"";
+      if(action==="pair"){
+        if(fresh()&&slot===current()&&result.token){
+          text("enrollment",result.token);
+          $("pairing").hidden=false;
+          concealTimer=setTimeout(hideResources,Math.min(60000,expires()-Date.now()));
+        }else message="Confirm your account and replace the code.";
       }
       if(!poll)text("resource-status",message);
     }catch(e){
       if(epoch!==resourceEpoch||!resourceVisible())return;
       captureViewport();
-      placeStatus();
+      
       const pendingImage=!action&&preparation()?.state==="unconfirmed";
       inventory=null;
       text("resource-status",pendingImage?uncertainImage+" Refresh Resources for the latest report.":
@@ -578,9 +517,9 @@ export function resourcePanel({api,visible,expires,members}){
       if(readFocus&&readingRefresh===readFocus)clearRefreshFocus();
     }
   }
-  // The toggle event is deferred. Clear the file selection on the closing click.
+  // The toggle event is deferred. Close the local editor on the closing click.
   $("resources").querySelector("summary").addEventListener("click",()=>{
-    if($("resources").open){projects.reset();closeLogin();hideResources();$("inbox-token").value="";}
+    if($("resources").open){projects.reset();closeLogin();hideResources();}
   });
   $("resources").ontoggle=()=>{
     if(resourceVisible())resourcesRequest();
@@ -589,23 +528,15 @@ export function resourcePanel({api,visible,expires,members}){
   let serverKeyboard=false;
   serverControl.addEventListener("keydown",e=>{serverKeyboard=e.isTrusted&&!e.isComposing&&e.key!=="Tab"&&e.key!=="Escape";});
   for(const type of ["pointerdown","blur"])serverControl.addEventListener(type,()=>{serverKeyboard=false;});
-  for(const id of ["server","provider"])$(id).onchange=e=>{
-    const adding=id==="server"&&serverControl.value==="new";
+  serverControl.onchange=e=>{
+    const adding=serverControl.value==="new";
     const focus=adding&&e.isTrusted&&serverKeyboard&&document.activeElement===serverControl;
-    if(id==="server")serverKeyboard=false;
-    if(id==="provider")$("inbox-token").value=$("compute-key").value="";
-    placeStatus();closeLogin();hideResources();text("resource-status","");drawResources();nextReport();
+    serverKeyboard=false;
+    closeLogin();hideResources();text("resource-status","");drawResources();nextReport();
     if(adding)showLogin(false,focus);
   };
-  $("inbox-token").onchange=()=>{
-    if(tokenFile())$("compute-key").value="";
-    hideResources();text("resource-status","");drawResources();
-  };
   $("resource-refresh").onclick=()=>resourcesRequest();
-  $("compute-key").oninput=()=>{hideResources();resourceControls();};
-  $("compute").onsubmit=e=>{e.preventDefault();resourcesRequest("save");};
-  $("dismiss-code").onclick=$("compute-hide").onclick=hideResources;
-  for(const [id,action] of Object.entries({pair:"pair",revoke:"revoke","compute-check":"check",
-    "compute-show":"reveal","compute-remove":"remove"}))$(id).onclick=()=>resourcesRequest(action);
+  $("dismiss-code").onclick=hideResources;
+  for(const [id,action] of Object.entries({pair:"pair",revoke:"revoke"}))$(id).onclick=()=>resourcesRequest(action);
   return {reset:resetResources,hide:hideResources,update};
 }

@@ -177,14 +177,9 @@ class Agent:
 
     def recall(self, query):
         """Search one's own notes locally. Selecting them for a turn is a separate action."""
-        from .client_terms import _identifier_words, _terms, _words
+        from .client_terms import _query_words, _match_score, _words
         query=plain(query, 2000)
-        terms=set(_terms(query))
-        if not terms:
-            # Explicit search can name a literal token even when it is
-            # normally a low-value word in a conversational query.
-            terms={word for word in _words(query) if len(word)<=64}
-        omitted=set(_identifier_words(query))-terms
+        terms,identifiers=_query_words(query)
         with self.store() as db:
             profile = agent_store.preference_profile(db.execute("SELECT preferences FROM person").fetchone()[0])
             limit = profile.get("recall", 6)
@@ -193,9 +188,9 @@ class Agent:
             def candidates():
                 for row in db.execute("SELECT * FROM memories ORDER BY rowid DESC"):
                     indexed=set(_words(row["text"]))
-                    score=len(terms & indexed)
+                    score=_match_score(indexed,terms,identifiers)
                     if score:
-                        yield ((score,len(omitted & indexed)) if omitted else score), row
+                        yield score,row
             # Stable bounded ranking projects only the notes being returned.
             return [dict(row) for _, row in nlargest(limit, candidates(), key=lambda pair: pair[0])]
 

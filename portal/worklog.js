@@ -1595,7 +1595,10 @@ export function memberRetirement({api,session,actor,name,ready,change,reauth}){
   for(const dismiss of dismisses)dismiss.onclick=()=>{
     const focus=document.activeElement===dismiss;
     result="";paint();
-    if(focus)($("detail").open?$("profile-toggle"):$("workspace-work")).focus({preventScroll:true});
+    if(focus){
+      const launcher=$("workspace-work");
+      ($("detail").open?$("profile-toggle"):launcher.hidden?$("work-back"):launcher).focus({preventScroll:true});
+    }
   };
   // The temporary recovery belongs to the workspace, not behind an open dialog.
   new MutationObserver(paint).observe($("detail"),{attributeFilter:["open"]});

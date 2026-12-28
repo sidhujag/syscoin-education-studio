@@ -15758,6 +15758,16 @@ for(const width of [320,1180])test("Member retirement · explicit owner confirma
   assert.equal(commits,1);
   assert.deepEqual(posts.filter(row=>row.op==="assembly").map(row=>row.body),[saved,saved]);
   assert.equal(await p.evaluate(()=>sessionStorage.getItem("studio.member-retirement.pending.v1")),null);
+  // Global recovery stays actionable on Work even though its entry launcher is hidden.
+  await p.locator("#workspace-work").press("Enter");
+  await p.waitForSelector("#work-back");
+  assert.ok(await p.isHidden("#workspace-work"));
+  const dismiss=p.locator("#retirement-recovery-dismiss");
+  await dismiss.waitFor();
+  await dismiss.press("Enter");
+  assert.ok(await p.isHidden("#retirement-recovery"));
+  assert.ok(await p.locator("#work-back").evaluate(el=>el===document.activeElement));
+  assert.deepEqual(posts.filter(row=>row.op==="assembly").map(row=>row.body),[saved,saved]);
 });
 
 test("Member retirement · manager reports and coordinator never enable a roster write",async t=>{

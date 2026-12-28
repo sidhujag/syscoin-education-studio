@@ -411,7 +411,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     if(!ready()||current)return;
     const {id,revision,lead_id}=source;
     const author=node("bdi"),recipient=node("bdi");
-    let who,data,request,pinned,unconfirmed=false;
+    let who,data,request,pinned,unconfirmed=false,retryRefusal="";
     const dialog=node("dialog","site-request"),content=node("div","decision-body"),status=node("p");
     const progress=(initial,slow)=>showProgress(status,initial,slow,{announce:false});
     const loading=()=>progress("Loading…","Still loading the decision…");
@@ -445,7 +445,9 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       send.textContent=unconfirmed?"Retry same answer":"Send decision";
       later.textContent=unconfirmed?"Close":"Later";
       const reader=retry.isConnected?ownedReader(retry,{port:dialog,current:live}):null;
-      const draw=()=>{status.textContent=unconfirmed?"Answer unconfirmed. Check "+who+"’s private chat or retry the original answer.":
+      const draw=()=>{status.textContent=unconfirmed?(retryRefusal?
+        "Answer unconfirmed. Retry declined. Check "+who+"’s private chat.":
+        "Answer unconfirmed. Check "+who+"’s private chat or retry the original answer."):
         "This request is no longer current. Check Work before answering.";};
       if(reader){reader.park(status,draw);if(reader.beforeApply())reader.handoff(later);}
       else draw();
@@ -465,7 +467,8 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       // Match the same trimmed answer used on submit. Announce a change of
       // action only once, even if the field has scrolled above the buttons.
       if(unconfirmed&&!pending&&!item.changed){
-        const message=body===request.body?"No confirmation received. Send again to check.":
+        const same=retryRefusal?"Answer unconfirmed. "+retryRefusal:"No confirmation received. Send again to check.";
+        const message=body===request.body?same:
           body?"Earlier answer unconfirmed. Send uses your edit.":"Earlier answer unconfirmed.";
         if(status.textContent!==message)status.textContent=message;
       }
@@ -494,7 +497,6 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     input.oninput=()=>{draftRevision++;updateActions();};
     status.id="decision-status";
     status.setAttribute("role","status");
-    send.setAttribute("aria-describedby",status.id);
     loading();
     buttons.append(later,send);form.append(content,status,buttons);dialog.append(form);
     document.body.append(dialog);dialog.showModal();later.focus();
@@ -615,6 +617,10 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       // A later Tab or scroll still belongs to the user.
       if(e.submitter===send&&document.activeElement!==send)send.focus({preventScroll:true});
       item.pendingReader=ownedReader(send,{port:dialog,current:live});
+      // A reader can keep the loading notice above the question. Submission
+      // feedback belongs next to Send. Move it before park gives it focus.
+      if(status.nextElementSibling!==buttons)buttons.before(status);
+      send.setAttribute("aria-describedby",status.id);
       const pending=()=>{
         item.sending=true;updateActions();
         progress("Sending…","Still sending…");
@@ -633,6 +639,9 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
         const resume=item.pendingReader?.beforeApply();
         item.sending=false;
         unconfirmed=e.status!==409&&(unconfirmed||!e.status||e.status>=500);
+        // A rejected receipt check cannot tell us whether the original write
+        // succeeded. Keep its reason with that answer, never with an edit.
+        retryRefusal=unconfirmed&&e.status>=400&&e.status<500?e.message:"";
         if(e.status===409||item.changed)item.stale();
         else{
           updateActions();

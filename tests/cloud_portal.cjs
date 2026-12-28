@@ -2582,6 +2582,61 @@ test("Owner decision reading · unconfirmed answer describes "+(restore?"an exac
   }
 });
 
+for(const lost of [true,false])
+test("Owner decision reading · recovered load keeps "+(lost?"retry":"refusal")+" feedback beside Send",async t=>{
+  const {p,open,handlers,dialog,posts,detail,receipt}=await decisionFixture(t,320);
+  const briefing=handlers.briefing,load=Promise.withResolvers(),reply=Promise.withResolvers();
+  let reads=0;t.after(()=>{load.resolve(detail);reply.resolve("drop");});
+  handlers.briefing=(...args)=>{
+    if(args[3].get("item")!=="decision:13")return briefing(...args);
+    return ++reads===1?{status:503,error:"Unavailable"}:load.promise;
+  };
+  handlers.decision=body=>posts.length===1?reply.promise:{...receipt,request_id:body.request_id};
+  await p.setViewportSize({width:320,height:236});await p.emulateMedia({reducedMotion:"reduce"});
+  await open("/#activity");
+  await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
+  const status=dialog.getByRole("status"),send=dialog.getByRole("button",{name:"Send decision"});
+  await dialog.getByRole("button",{name:"Retry",exact:true}).press("Enter");
+  await decisionKeyTarget(p,status);await nextAction(p);await status.click();await decisionKeyTarget(p,status);
+  load.resolve(detail);await status.filter({hasText:/Decision loaded/}).waitFor();
+  await nextAction(p);await decisionKeyTarget(p,dialog.locator("summary"));
+  await nextAction(p);await decisionKeyTarget(p,dialog.getByRole("textbox"));
+  await p.keyboard.type("Hold.");await nextAction(p);await nextAction(p);await decisionKeyTarget(p,send);
+  assert.equal(await send.getAttribute("aria-describedby"),null);
+  await p.keyboard.press("Enter");await status.filter({hasText:/sending/i}).waitFor();
+  await decisionKeyTarget(p,status);
+  reply.resolve(lost?"drop":{status:422,error:"Please revise this answer."});
+  await status.filter({hasText:lost?/No confirmation received/:/Please revise/}).waitFor();
+  await decisionKeyTarget(p,send);
+  assert.ok(await status.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  assert.equal(await send.getAttribute("aria-describedby"),await status.getAttribute("id"));
+  assert.equal(posts.length,1);
+  await dialog.getByRole("textbox").fill("Proceed.");await nextAction(p);await nextAction(p);
+  await decisionKeyTarget(p,send);await p.keyboard.press("Enter");await dialog.waitFor({state:"detached"});
+  assert.equal(posts.length,2);assert.equal(posts[1].body.body,"Proceed.");
+  assert.notEqual(posts[1].body.request_id,posts[0].body.request_id);
+});
+
+test("Owner decision reading · a refused retry preserves the unknown outcome and its reason",async t=>{
+  const {p,open,handlers,dialog,posts,receipt}=await decisionFixture(t,320);
+  const reason="This answer could not be verified.";
+  handlers.decision=body=>posts.length===1?"drop":posts.length===2?
+    {status:422,error:reason}:{...receipt,request_id:body.request_id};
+  await p.setViewportSize({width:320,height:236});await p.emulateMedia({reducedMotion:"reduce"});
+  await open("/#activity");
+  await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
+  const field=dialog.getByRole("textbox"),send=dialog.getByRole("button",{name:"Send decision"});
+  const status=dialog.getByRole("status");
+  await field.fill("Hold.");await send.press("Enter");await status.filter({hasText:/No confirmation/}).waitFor();
+  await decisionKeyTarget(p,send);await p.keyboard.press("Enter");await status.filter({hasText:reason}).waitFor();
+  await decisionKeyTarget(p,send);assert.match(await status.innerText(),/unconfirmed/);
+  await field.fill("Proceed.");assert.ok(!(await status.innerText()).includes(reason));
+  await field.fill(" Hold. ");assert.ok((await status.innerText()).includes(reason));
+  assert.deepEqual(posts,[posts[0],posts[0]]);
+  await send.press("Enter");await dialog.waitFor({state:"detached"});
+  assert.deepEqual(posts,[posts[0],posts[0],posts[0]]);
+});
+
 test("Owner decision recipient · a namesake changes the label in place and a removed lead closes submission",async t=>{
   const {p,open,handlers,posts,dialog}=await decisionFixture(t,390);
   const roster=handlers.snapshot().members,other=roster.find(m=>m.id==="dev-1");

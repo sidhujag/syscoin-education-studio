@@ -469,11 +469,13 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
     select(person){
       const changed=member?.id!==person?.id;
       const focused=changed&&openChat()&&(document.activeElement===caller||callFocused());
+      // Transfer owned focus before hiding the controls; engines can defer
+      // focus fixup when the selected call permission disappears.
+      if(focused)focus($("close"));
       if(changed){inMeet=false;close("Call ended.",false,false);status("");$("call-renew").hidden=true;}
       member=person;
       view(active);
       bar.hidden=!person;
-      if(focused&&document.activeElement===document.body)focus($("close"));
       if(person){
         caller.setAttribute("aria-label","Call "+person.name);
         caller.title="Private call with "+(person.avatar?(person.voiceProvider==="anam"?"Anam":"the agent’s own renderer"):"OpenAI Live")+

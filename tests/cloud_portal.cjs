@@ -6788,6 +6788,21 @@ for(const width of [320,1180]){
     assert.equal(await p.evaluate(()=>audioTrace.requests),1);
     assert.deepEqual(posts.filter(x=>x.op==="voice"&&x.body.action!=="update").map(x=>x.body.action),["prepare","start","end"]);
   });
+  test("Live call keyboard · withdrawal preserves newer draft focus "+width,async t=>{
+    const {p,posts,handlers}=await liveCall(t,width,false,true);
+    await p.waitForSelector("#mute");await p.focus("#hangup");
+    await p.waitForSelector("#hangup:focus");await p.fill("#draft","Keep this newer draft");
+    await p.waitForSelector("#draft:focus");
+    handlers.messages=member=>({member,voice:false,items:[]});await p.clock.fastForward(4100);
+    await p.waitForSelector("#call-bar",{state:"hidden"});
+    assert.ok(await p.isVisible("#draft:focus"));assert.ok(await p.isHidden("#call"));
+    const ended=p.waitForResponse(r=>r.url().includes("op=voice")&&r.request().postDataJSON()?.action==="end");
+    await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:2}}));await ended;
+    await p.waitForFunction(()=>audioTrace.closed);
+    assert.ok(await p.isVisible("#draft:focus"));assert.equal(await p.inputValue("#draft"),"Keep this newer draft");
+    assert.equal(await p.evaluate(()=>audioTrace.requests),1);assert.equal(await p.evaluate(()=>audioTrace.stops),1);
+    assert.deepEqual(posts.filter(x=>x.op==="voice"&&x.body.action!=="update").map(x=>x.body.action),["prepare","start","end"]);
+  });
   test("Live call connection · a deliberate mute survives relay recovery "+width,async t=>{
     const {p,posts}=await liveCall(t,width);
     await p.waitForSelector("#mute");await p.focus("#mute");await p.keyboard.press("Enter");

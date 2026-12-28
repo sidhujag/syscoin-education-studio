@@ -2637,13 +2637,16 @@ test("Owner decision reading · a refused retry preserves the unknown outcome an
   assert.deepEqual(posts,[posts[0],posts[0],posts[0]]);
 });
 
-for(const mode of ["restored","retired","during refusal","conflict","first of two","second of two","two retired"])
+for(const [mode,first="drop"] of [
+  ["restored"],["retired"],["during refusal"],["conflict"],["first of two"],["second of two"],["two retired"],
+  ["timeout retired",{status:408,error:"Request timed out."}],["rate limit retired",{status:429,error:"Too many requests."}],
+])
 test("Owner decision reading · unresolved answers after a refused edit · "+mode,async t=>{
   const {p,open,handlers,dialog,posts,items,receipt}=await decisionFixture(t,320);
   const multiple=mode.includes("two"),refusal={status:422,error:"Please revise the wording."};
   const pending=Promise.withResolvers();t.after(()=>pending.resolve(refusal));
   handlers.decision=body=>{
-    if(posts.length===1)return "drop";
+    if(posts.length===1)return first;
     if(multiple&&posts.length===2)return {status:503,error:"No reply."};
     if(posts.length===(multiple?3:2)){
       if(mode==="conflict")return {status:409,error:"Decision changed."};
@@ -2660,6 +2663,7 @@ test("Owner decision reading · unresolved answers after a refused edit · "+mod
   };
   await enter("Hold.");await p.keyboard.press("Enter");
   await status.filter({hasText:/No confirmation/}).waitFor();
+  if(first.status===429)assert.match(await status.innerText(),/Wait before retrying/);
   if(multiple){
     await enter("Test first.");await p.keyboard.press("Enter");
     await status.filter({hasText:/No confirmation received for answer 2/}).waitFor();

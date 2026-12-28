@@ -643,6 +643,24 @@ export function createApps(host){
     accepts:e=>!!contactPane()?.contains(e.target)});
   frame.setAttribute("role","region");frame.ariaLabel="Apps";
   body.append(main);frame.append(top,tabs,body,bar);host.root.replaceChildren(frame);
+  // With settings open the form actions share this scrollport. Keep a
+  // keyboard user's current control visible through rotation and collapse.
+  let settingsReader,settingsFrame;
+  function stopSettingsReader(){
+    if(settingsFrame!==undefined)cancelAnimationFrame(settingsFrame);
+    settingsFrame=undefined;settingsReader?.close();settingsReader=null;
+  }
+  body.addEventListener("focusout",stopSettingsReader);
+  body.addEventListener("focusin",({target})=>{
+    if(!target.closest(".ap-settings,.ap-form,.ap-bar")||!main.querySelector(".ap-settings"))return;
+    // Native Tab scrolling may finish after focusin.
+    settingsFrame=requestAnimationFrame(()=>{
+      settingsFrame=undefined;
+      if(!target.matches(":focus-visible")||!body.contains(target))return;
+      settingsReader=ownedReader(target,{port:body,revealOrigin:true,current:()=>body.contains(target)});
+      settingsReader?.follow();
+    });
+  });
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
   const cards=new Map(),contactChecks=new WeakMap(),questions=new Map();
   let readOrder=0;
@@ -687,6 +705,7 @@ export function createApps(host){
   }
   function close(){
     if(!stack.length)return;
+    stopSettingsReader();
     stack.forEach(dropResponse);
     stopMatchFocus();stopProvider();
     finishCheck(true);
@@ -1102,6 +1121,7 @@ export function createApps(host){
     paint(true,replace,{headerFocus,refusal});
   }
   function paint(returning=false,focus=true,{headerFocus,refusal}={}){
+    stopSettingsReader();
     stopMatchFocus();stopProvider();
     if(current()?.expired)return back();
     const token=++serial,v=current();
@@ -1900,9 +1920,13 @@ export function createApps(host){
     const box=node("details","ap-settings"),access=app.permissions;
     // A form may finish loading while someone is using settings. Keep
     // its actions after the form until the settings reader closes.
-    box.ontoggle=()=>{
-      if(main.contains(box))(box.open?body:frame).append(bar);
-    };
+    // A queued toggle event can arrive after Tab has already focused
+    // the action. Place it before the next input, while focus is still here.
+    new MutationObserver(()=>{
+      if(!main.contains(box))return;
+      const pane=box.open?body:frame;
+      if(bar.parentElement!==pane)pane.append(bar);
+    }).observe(box,{attributes:true,attributeFilter:["open"]});
     box.append(node("summary","","Access & updates"),hint(app.native?
       access.invoke?"Private views are for you. Review each change before confirming.":"You can’t use this app right now.":line(
         access.invoke?"Run privately":"No run permission",

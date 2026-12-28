@@ -352,8 +352,8 @@ export function watchFocusedReader(focused,{port=document.scrollingElement,curre
     close(){guard.abort();reader.close();}};
 }
 
-// Own one pending keyboard handoff, not the operation or its authority.
-// Capture before disabling the launcher; sample before applying the response.
+// Follow a focused control through resize, or carry its keyboard position
+// across a pending action. A reader who scrolls away owns that position.
 export function ownedReader(origin,{port=document.scrollingElement,current=()=>true,revealOrigin,onResize,
   revealHeight=(_el,placement)=>placement.clip.bottom-placement.clip.top}={}){
   if(document.activeElement!==origin)return null;
@@ -397,22 +397,27 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
   // The pane can finish resizing after both viewport events, for
   // example when the chat rail collapses around a pending reply.
   const size=new ResizeObserver(()=>observe());
+  function follow(control,setup){
+    target=control;
+    owned=document.activeElement===target;
+    target.addEventListener("blur",()=>{if(!relocating){owned=false;close();}},{signal:guard.signal});
+    setup?.();
+    if(!active()){close();return;}
+    if(reveal()&&!elementPlacement(target)?.full)show(target);
+    prior=sample();
+    reader=watchReaderScroll({events,scrollEvents,focused:()=>active()?target:null,position,limit});
+    size.observe(port);
+    scrollEvents.addEventListener("scroll",observe,options);
+    window.addEventListener("resize",observe,options);
+    window.visualViewport?.addEventListener("resize",observe,options);
+    window.visualViewport?.addEventListener("scroll",observe,options);
+  }
   return {
+    follow(){follow(origin);},
     park(status,setup){
       if(document.activeElement!==origin||!current()){owned=false;setup();close();return;}
-      target=status;target.tabIndex=-1;target.focus({preventScroll:true});
-      owned=document.activeElement===target;
-      target.addEventListener("blur",()=>{if(!relocating){owned=false;close();}},{signal:guard.signal});
-      setup();
-      if(!active()){close();return;}
-      if(reveal()&&!elementPlacement(target)?.full)show(target);
-      prior=sample();
-      reader=watchReaderScroll({events,scrollEvents,focused:()=>active()?target:null,position,limit});
-      size.observe(port);
-      scrollEvents.addEventListener("scroll",observe,options);
-      window.addEventListener("resize",observe,options);
-      window.visualViewport?.addEventListener("resize",observe,options);
-      window.visualViewport?.addEventListener("scroll",observe,options);
+      status.tabIndex=-1;status.focus({preventScroll:true});
+      follow(status,setup);
     },
     // A host may synchronously move the same focused surface between
     // docked and modal layouts. Only that explicit transfer can ignore its

@@ -4074,6 +4074,65 @@ test("App settings · Follow stays under the pointer while loading "+pending+" �
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
 });
 
+test("App settings · Access & updates stays visible after keyboard collapse and rotation",async t=>{
+  const {p,requests,writes}=await mount(t,{role:"participant",width:320,height:180});
+  const panel=p.locator(".apps-host"),summary=panel.locator(".ap-settings summary");
+  await p.locator(".ph-main button.ph-mobile").press("Enter");
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  await summary.press("Enter");
+  const build=panel.locator(".ap-form input").first();
+  await build.fill("908");
+  for(let i=0;i<8&&!await summary.evaluate(el=>el===document.activeElement);i++)await nextAction(p,true);
+  const visible=()=>touchTarget(p,".apps-host .ap-settings summary:focus");
+  await p.keyboard.press("Enter");
+  await panel.locator(".ap-settings:not([open])").waitFor();
+  assert.ok(await visible());
+  await resizeViewport(p,568,180);
+  assert.ok(await visible());
+  await p.keyboard.press("Enter");await panel.locator(".ap-settings[open]").waitFor();
+  assert.equal(await build.inputValue(),"908");assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(d=>["preferences","call","share","respond","vote"].includes(d.action)));
+});
+
+for(const [role,width,height,w,h,mode] of [
+  ["owner",390,640,568,300,"open"],["owner",390,640,568,300,"closed"],
+  ["participant",320,640,568,180,"open"],["participant",320,640,568,180,"closed"],
+  ["owner",320,640,320,180,"open"],["participant",568,300,320,180,"open"],
+  ["owner",320,640,320,180,"read"],["participant",568,300,320,180,"read"]
+])
+test("App settings · Run privately after rotation · "+role+" "+width+"×"+height+" to "+w+"×"+h+" "+mode,async t=>{
+  const {p,requests,writes}=await mount(t,{role,width,height});
+  const panel=p.locator(".apps-host"),find=button(p,"Find & apps"),run=button(panel,"Run privately");
+  if(role==="participant"&&!await find.isVisible())await p.locator(".ph-main button.ph-mobile").press("Enter");
+  await find.press("Enter");await panel.locator(".ap-row").first().press("Enter");await run.waitFor();
+  if(mode!=="closed")await panel.locator(".ap-settings summary").press("Enter");
+  const build=panel.locator(".ap-form input").first(),original=await run.elementHandle();
+  const focused=()=>original.evaluate(el=>el===document.activeElement);
+  const visible=()=>touchTarget(p,".apps-host .ap-bar .ap-primary:focus");
+  const calls=()=>requests.filter(d=>d.action==="call").map(d=>[d.app,d.tool,d.arguments]);
+  await build.fill("908");
+  for(let i=0;i<6&&!await focused();i++)await nextAction(p);
+  assert.ok(await focused());assert.ok(await visible());
+  const pane=panel.locator(".ap-scroll");
+  if(mode==="read"){
+    const box=await pane.boundingBox();assert.ok(await pane.evaluate(el=>el.scrollTop>0));
+    await p.mouse.move(box.x+20,box.y+20);await p.mouse.wheel(0,-1000);
+    await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").scrollTop===0);
+    assert.ok(!await visible());
+  }
+  await resizeViewport(p,w,h);
+  assert.ok(await focused());assert.equal(await build.inputValue(),"908");
+  if(mode==="read"){
+    assert.ok(!await visible());assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+    // Let a fresh keyboard move bring the action back into view.
+    await nextAction(p,true);await nextAction(p);
+  }
+  assert.ok(await visible());assert.ok(await focused());assert.deepEqual(calls(),[]);
+  await p.keyboard.press("Enter");await panel.locator(".ap-answer").waitFor();
+  assert.deepEqual(calls(),[["lab","check",{build:"908"}]]);assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(d=>["preferences","share","respond","vote"].includes(d.action)));
+});
+
 for(const [role,width,field,action,inverse] of [
   ["owner",320,"pinned","Pin app","Unpin app"],
   ["participant",1180,"subscribed","Follow updates","Unfollow updates"]

@@ -570,6 +570,9 @@ class Service:
                 if op=="member-standing":
                     from . import org_standing
                     details=org_standing.view(db,member,int(time.time()),before=organization._cursor(data,"before"))
+                    from . import cloud_assembly
+                    if offer := cloud_assembly.retirement_offer(db,member):
+                        details["retirement"] = offer
                 else:
                     from . import cloud_inspection
                     details=cloud_inspection.view(db,self.swarm,member,int(time.time()))

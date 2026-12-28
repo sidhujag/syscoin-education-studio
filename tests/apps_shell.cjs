@@ -4078,8 +4078,9 @@ test("App settings · Follow stays under the pointer while loading "+pending+" �
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
 });
 
-test("App settings · a late form footer keeps the closed summary in reach",async t=>{
-  const {p,state,requests,writes}=await mount(t,{role:"owner",width:568,height:180});
+for(const [width,height] of [[568,180],[568,160],[460,180],[460,169]])
+test("App settings · a late form footer keeps the closed summary in reach at "+width+"×"+height,async t=>{
+  const {p,state,requests,writes}=await mount(t,{role:"owner",width,height});
   const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll");
   const held=Promise.withResolvers();t.after(()=>held.resolve());
   state.hook=async d=>{if(d.action==="describe")await held.promise;};
@@ -4104,7 +4105,13 @@ test("App settings · a late form footer keeps the closed summary in reach",asyn
   assert.ok(await visible());assert.ok(await summary.evaluate(el=>el===document.activeElement));
   const after=await edge();
   assert.ok(after<before&&after<bottom,"The new footer must cover the summary’s former position");
-  assert.deepEqual(await p.evaluate(()=>[innerWidth,innerHeight]),[568,180]);
+  // The label can wrap. Test the whole control, including the second line.
+  assert.ok(await summary.evaluate(el=>{
+    const b=el.getBoundingClientRect(),x=b.left+b.width/2;
+    return Array.from({length:Math.floor(b.height)},(_,i)=>i+.5)
+      .every(y=>el.contains(document.elementFromPoint(x,b.top+y)));
+  }));
+  assert.deepEqual(await p.evaluate(()=>[innerWidth,innerHeight]),[width,height]);
   assert.deepEqual(writes,[]);assert.ok(requests.every(d=>["catalog","tools","describe"].includes(d.action)));
 });
 

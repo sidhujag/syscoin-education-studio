@@ -378,7 +378,9 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
     if(!next)return;
     const {rect,clip}=next,delta=rect.top<clip.top?Math.floor(rect.top-clip.top):
       rect.bottom>clip.bottom?Math.ceil(rect.bottom-clip.bottom):0;
-    if(delta&&Math.abs(delta)<=1)port.scrollBy({top:delta,behavior:"instant"});
+    // Scroll padding and margins can be taller than the spare room in a
+    // short pane. If the control itself fits, give it priority over the gap.
+    if(delta&&rect.height<=clip.bottom-clip.top)port.scrollBy({top:delta,behavior:"instant"});
   }
   function observe(showResize=true){
     if(relocating||!active()||ready)return;

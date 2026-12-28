@@ -347,7 +347,13 @@ dialog.site-request{width:min(560px,100vw - 24px);max-width:calc(100vw - 24px);m
 .decision-body .answer{padding:0 0 8px 12px;border-left:2px solid var(--hair)}
 .decision-body label{display:grid;gap:8px;border-top:1px solid var(--hair);padding-top:16px;font-weight:550}
 .decision-body textarea{font-weight:400;padding:10px 12px;max-height:50dvh}
-.site-request .buttons{justify-content:flex-end;flex-wrap:wrap;margin-top:16px}
+.site-request [role=status]{white-space:pre-line}
+/* Keep the instruction and actions together. Let a long label wrap
+   inside its control instead of pushing the whole action to a new row. */
+.site-request .buttons{justify-content:flex-end;flex-wrap:nowrap;gap:8px;margin-top:16px}
+.site-request [role=status]:not(:empty)+.buttons{margin-top:8px}
+.site-request .buttons button{padding:4px 10px;min-width:44px;overflow-wrap:anywhere;text-wrap:balance}
+.site-request .buttons button:not(.primary){flex:none;max-width:40%}
 .site-request button{min-height:44px;max-width:100%}
 .site-request .quiet{display:block;margin-top:8px;color:var(--mint);border-color:var(--hair)}
 .site-request .decision-body:not(:empty)+[role=status]:not(:empty){margin-top:12px;color:#ffd6a7}

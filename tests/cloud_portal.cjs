@@ -2701,15 +2701,18 @@ test("Owner decision reading · unresolved answers after a refused edit · "+mod
   assert.equal(posts.length,multiple?4:3);assert.deepEqual(posts.at(-1),posts[pick]);
 });
 
-for(const phase of ["during submission","on retry"])
-test("Owner decision reading · rate limit after withdrawal · "+phase,async t=>{
+for(const [phase,width,height] of [
+  ["during submission",320,236],["on retry",320,236],
+  ["during submission",320,118],["on retry",320,180],["on retry",280,118],
+])
+test("Owner decision reading · rate limit after withdrawal · "+phase+(height===236?"":" at "+width+"×"+height),async t=>{
   const {p,open,handlers,dialog,items,posts,receipt}=await decisionFixture(t,320);
   const pending=Promise.withResolvers(),limited={status:429,error:"Too many requests."};
   t.after(()=>pending.resolve(limited));
   const attempt=phase==="on retry"?2:1;
   handlers.decision=body=>posts.length<attempt?"drop":posts.length===attempt?
     pending.promise:{...receipt,request_id:body.request_id};
-  await p.setViewportSize({width:320,height:236});await p.emulateMedia({reducedMotion:"reduce"});
+  await p.setViewportSize({width,height});await p.emulateMedia({reducedMotion:"reduce"});
   await open("/#activity");
   await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
   const field=dialog.getByRole("textbox"),status=dialog.getByRole("status"),send=dialog.locator("button.primary");
@@ -2722,6 +2725,15 @@ test("Owner decision reading · rate limit after withdrawal · "+phase,async t=>
   }
   pending.resolve(limited);await status.filter({hasText:/Wait before retrying/}).waitFor();
   await decisionKeyTarget(p,send);assert.match(await status.innerText(),/private chat/);
+  // The complete instruction must be readable alongside the focused action,
+  // even when the rest of the notice needs scrolling.
+  assert.ok(await status.evaluate(el=>{
+    const d=el.closest("dialog"),box=d.getBoundingClientRect(),range=document.createRange();
+    const hint="Wait before retrying.",start=el.textContent.indexOf(hint);
+    range.setStart(el.firstChild,start);range.setEnd(el.firstChild,start+hint.length);
+    const lines=[...range.getClientRects()];
+    return lines.length>0&&lines.every(r=>r.top>=box.top&&r.bottom<=box.bottom&&r.left>=box.left&&r.right<=box.right);
+  }));
   assert.doesNotMatch(await dialog.innerText(),/Hold this version/);
   await p.clock.fastForward(16000);assert.equal(posts.length,attempt);
   await p.keyboard.press("Enter");await dialog.waitFor({state:"detached"});

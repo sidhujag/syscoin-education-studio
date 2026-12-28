@@ -469,7 +469,9 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
         else{
           const answer=numbered?"Answer "+item.replay.number:"Answer";
           const caution=item.replay.limited?waitAdvice:item.replay.error?"Retry declined.":"";
-          const guidance=caution?caution+" "+check+".":
+          // Keep the instruction on the line immediately above the action.
+          // A short reader may only have room for that line and the buttons.
+          const guidance=caution?check+".\n"+caution:
             numbered?check+" before resending.":check+" or retry the original answer.";
           status.textContent=answer+" unconfirmed. "+guidance;
         }
@@ -491,8 +493,8 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       if(unconfirmed.has(body)){
         const which=serial>1?"Answer "+attempt.number:"Answer";
         if(error)return which+" unconfirmed. "+error;
-        return "No confirmation received for answer "+attempt.number+". "+
-          (attempt.limited?waitAdvice:"Send retries it.");
+        return "No confirmation received for answer "+attempt.number+"."+
+          (attempt.limited?"\n"+waitAdvice:" Send retries it.");
       }
       const warning=unconfirmed.size>1?"Multiple answers unconfirmed.":"Earlier answer unconfirmed.";
       return body?warning+" "+(error||"Send uses your edit."):warning;

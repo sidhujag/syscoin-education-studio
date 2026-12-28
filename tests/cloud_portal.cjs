@@ -2358,6 +2358,13 @@ async function decisionKeyTarget(p,control){
   }),String(control));
 }
 
+// A locator press can send Enter while WebKit still has the action below
+// the viewport. Start a keyboard recovery test from a visible keyboard target.
+async function submitDecisionFromField(p,send){
+  await nextAction(p);await nextAction(p);await decisionKeyTarget(p,send);
+  await p.keyboard.press("Enter");
+}
+
 for(const mode of ["first Tab after editing","failed read retry"])
 test("Owner decision reading · Later stays visible after "+mode,async t=>{
   const {p,open,handlers,dialog,posts}=await decisionFixture(t,320);
@@ -2561,7 +2568,7 @@ test("Owner decision reading · unconfirmed answer describes "+(restore?"an exac
   await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
   const field=dialog.getByRole("textbox"),send=dialog.getByRole("button",{name:"Send decision"});
   const status=dialog.getByRole("status");
-  await field.fill("Hold the build.");await send.press("Enter");
+  await field.fill("Hold the build.");await submitDecisionFromField(p,send);
   await status.filter({hasText:/No confirmation received/}).waitFor();
   const original=await status.innerText();
   await field.fill("  ");assert.ok(await send.isDisabled());
@@ -2627,7 +2634,7 @@ test("Owner decision reading · a refused retry preserves the unknown outcome an
   await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
   const field=dialog.getByRole("textbox"),send=dialog.getByRole("button",{name:"Send decision"});
   const status=dialog.getByRole("status");
-  await field.fill("Hold.");await send.press("Enter");await status.filter({hasText:/No confirmation/}).waitFor();
+  await field.fill("Hold.");await submitDecisionFromField(p,send);await status.filter({hasText:/No confirmation/}).waitFor();
   await decisionKeyTarget(p,send);await p.keyboard.press("Enter");await status.filter({hasText:reason}).waitFor();
   await decisionKeyTarget(p,send);assert.match(await status.innerText(),/unconfirmed/);
   await field.fill("Proceed.");assert.ok(!(await status.innerText()).includes(reason));
@@ -2637,9 +2644,29 @@ test("Owner decision reading · a refused retry preserves the unknown outcome an
   assert.deepEqual(posts,[posts[0],posts[0],posts[0]]);
 });
 
-for(const [mode,first="drop"] of [
+async function enlargeDecisionText(dialog){
+  await dialog.evaluate(root=>{
+    const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+  });
+}
+
+async function decisionWaitVisible(status){
+  // The complete instruction must be readable alongside the focused action,
+  // even when the rest of the notice needs scrolling.
+  assert.ok(await status.evaluate(el=>{
+    const d=el.closest("dialog"),box=d.getBoundingClientRect(),range=document.createRange();
+    const hint="Wait before retrying.",start=el.textContent.indexOf(hint);
+    range.setStart(el.firstChild,start);range.setEnd(el.firstChild,start+hint.length);
+    const lines=[...range.getClientRects()];
+    return lines.length>0&&lines.every(r=>r.top>=box.top&&r.bottom<=box.bottom&&r.left>=box.left&&r.right<=box.right);
+  }));
+}
+
+for(const [mode,first="drop",large=false] of [
   ["restored"],["retired"],["during refusal"],["conflict"],["first of two"],["second of two"],["two retired"],
   ["timeout retired",{status:408,error:"Request timed out."}],["rate limit retired",{status:429,error:"Too many requests."}],
+  ["rate limit retired at 2× text",{status:429,error:"Too many requests."},true],
 ])
 test("Owner decision reading · unresolved answers after a refused edit · "+mode,async t=>{
   const {p,open,handlers,dialog,posts,items,receipt}=await decisionFixture(t,320);
@@ -2658,6 +2685,7 @@ test("Owner decision reading · unresolved answers after a refused edit · "+mod
   await open("/#activity");
   await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
   const field=dialog.getByRole("textbox"),send=dialog.locator("button.primary"),status=dialog.getByRole("status");
+  if(large){await field.waitFor();await enlargeDecisionText(dialog);}
   const enter=async text=>{
     await field.fill(text);await nextAction(p);await nextAction(p);await decisionKeyTarget(p,send);
   };
@@ -2694,6 +2722,7 @@ test("Owner decision reading · unresolved answers after a refused edit · "+mod
     }
     await dialog.getByRole("button",{name:"Retry answer 1",exact:true}).waitFor();
     assert.equal((await status.innerText()).includes("Wait before retrying"),first.status===429);
+    if(large){await decisionKeyTarget(p,send);await decisionWaitVisible(status);}
   }
   assert.equal(posts.length,multiple?3:2);
   assert.notEqual(posts.at(-1).body.request_id,posts[pick].body.request_id);
@@ -2701,11 +2730,12 @@ test("Owner decision reading · unresolved answers after a refused edit · "+mod
   assert.equal(posts.length,multiple?4:3);assert.deepEqual(posts.at(-1),posts[pick]);
 });
 
-for(const [phase,width,height] of [
+for(const [phase,width,height,large=false] of [
   ["during submission",320,236],["on retry",320,236],
   ["during submission",320,118],["on retry",320,180],["on retry",280,118],
+  ["on retry",320,180,true],
 ])
-test("Owner decision reading · rate limit after withdrawal · "+phase+(height===236?"":" at "+width+"×"+height),async t=>{
+test("Owner decision reading · rate limit after withdrawal · "+phase+(height===236?"":" at "+width+"×"+height)+(large?" at 2× text":""),async t=>{
   const {p,open,handlers,dialog,items,posts,receipt}=await decisionFixture(t,320);
   const pending=Promise.withResolvers(),limited={status:429,error:"Too many requests."};
   t.after(()=>pending.resolve(limited));
@@ -2716,7 +2746,8 @@ test("Owner decision reading · rate limit after withdrawal · "+phase+(height==
   await open("/#activity");
   await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
   const field=dialog.getByRole("textbox"),status=dialog.getByRole("status"),send=dialog.locator("button.primary");
-  await field.fill("Hold this version.");await send.press("Enter");
+  if(large){await field.waitFor();await enlargeDecisionText(dialog);}
+  await field.fill("Hold this version.");await submitDecisionFromField(p,send);
   await status.filter({hasText:attempt===2?/No confirmation/:/Sending/}).waitFor();
   items.pop();await p.clock.fastForward(16000);await field.waitFor({state:"detached"});
   if(attempt===2){
@@ -2725,15 +2756,7 @@ test("Owner decision reading · rate limit after withdrawal · "+phase+(height==
   }
   pending.resolve(limited);await status.filter({hasText:/Wait before retrying/}).waitFor();
   await decisionKeyTarget(p,send);assert.match(await status.innerText(),/private chat/);
-  // The complete instruction must be readable alongside the focused action,
-  // even when the rest of the notice needs scrolling.
-  assert.ok(await status.evaluate(el=>{
-    const d=el.closest("dialog"),box=d.getBoundingClientRect(),range=document.createRange();
-    const hint="Wait before retrying.",start=el.textContent.indexOf(hint);
-    range.setStart(el.firstChild,start);range.setEnd(el.firstChild,start+hint.length);
-    const lines=[...range.getClientRects()];
-    return lines.length>0&&lines.every(r=>r.top>=box.top&&r.bottom<=box.bottom&&r.left>=box.left&&r.right<=box.right);
-  }));
+  await decisionWaitVisible(status);
   assert.doesNotMatch(await dialog.innerText(),/Hold this version/);
   await p.clock.fastForward(16000);assert.equal(posts.length,attempt);
   await p.keyboard.press("Enter");await dialog.waitFor({state:"detached"});

@@ -34800,7 +34800,8 @@ for(const width of [320,1180])for(const [id,mode] of [
   ...["clipped","key","touch","newer focus","first blur","first blur failed","success return","removed return"].map(mode=>["server",mode])
 ])test("Resources · passive selector reader context "+width+" "+id+" "+mode,async t=>{
   if(mode==="touch"&&browser.browserType().name()!=="chromium"){t.skip("Native swipe requires Chromium CDP");return;}
-  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width,wheel:mode.includes("return")&&mode!=="raw return"||mode==="wheel small"});
+  const wheel=mode.includes("return")&&mode!=="raw return"||mode==="wheel small";
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width,wheel});
   await p.setViewportSize({width,height:340});
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
   await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
@@ -34835,6 +34836,11 @@ for(const width of [320,1180])for(const [id,mode] of [
   assert.ok(await control.isDisabled());assert.ok(await label.evaluate(el=>el===document.activeElement));
   const parked=await snapshot();
   assert.equal(parked.y,before.y);
+  // A native wheel can take several frames to cover even twelve pixels.
+  if(wheel)await p.evaluate(()=>{
+    window.resourceWheelEnd=null;
+    document.addEventListener("scrollend",e=>{if(e.isTrusted)window.resourceWheelEnd=scrollY;});
+  });
   if(mode.includes("return")){
     if(mode==="raw return"){
       // Deliver separate native scroll events before returning to the same
@@ -34845,12 +34851,7 @@ for(const width of [320,1180])for(const [id,mode] of [
       await raw(parked.y-120);assert.equal((await snapshot()).y,parked.y-120);
       await raw(parked.y);assert.equal((await snapshot()).y,parked.y);
     }else{
-      // A wheel can cross the threshold several frames before it stops.
       // Measure the completed trip before choosing the return distance.
-      await p.evaluate(()=>{
-        window.resourceWheelEnd=null;
-        document.addEventListener("scrollend",e=>{if(e.isTrusted)window.resourceWheelEnd=scrollY;});
-      });
       await p.mouse.move(Math.min(width-30,200),100);await p.mouse.wheel(0,-120);
       await p.waitForFunction(y=>scrollY<y-60&&(!("onscrollend" in document)||window.resourceWheelEnd===scrollY),parked.y);
       const away=await snapshot();await p.mouse.wheel(0,parked.y-away.y);
@@ -34858,7 +34859,7 @@ for(const width of [320,1180])for(const [id,mode] of [
     }
   }else if(mode==="wheel small"){
     await p.mouse.move(Math.min(width-30,200),100);await p.mouse.wheel(0,-12);
-    await p.waitForFunction(y=>scrollY<y-5,parked.y);
+    await p.waitForFunction(y=>scrollY===y-12&&(!("onscrollend" in document)||window.resourceWheelEnd===scrollY),parked.y);
   }else if(mode==="key"){
     await p.keyboard.press("PageDown");await p.waitForFunction(y=>scrollY>y+60,parked.y);await p.waitForTimeout(180);
   }else if(mode==="touch"){

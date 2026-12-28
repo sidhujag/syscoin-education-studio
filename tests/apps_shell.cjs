@@ -4115,6 +4115,46 @@ test("App settings · a late form footer keeps the closed summary in reach at "+
   assert.deepEqual(writes,[]);assert.ok(requests.every(d=>["catalog","tools","describe"].includes(d.action)));
 });
 
+for(const [role,width,height] of [["owner",568,153],["participant",568,118]])
+test("App settings · a short panel keeps form actions in reading order · "+role+" "+width+"×"+height,async t=>{
+  const {p,state,requests,writes}=await mount(t,{role,width,height});
+  const panel=p.locator(".apps-host"),find=button(p,"Find & apps");
+  const held=Promise.withResolvers(),ready=Promise.withResolvers();t.after(()=>held.resolve());
+  state.hook=async d=>{if(d.action==="describe"){ready.resolve();await held.promise;}};
+  if(role==="participant"&&!await find.isVisible())await p.locator(".ph-main button.ph-mobile").press("Enter");
+  await find.press("Enter");await panel.locator(".ap-row").first().press("Enter");await ready.promise;
+  async function tabTo(el){
+    const focused=()=>el.evaluate(node=>node===document.activeElement);
+    for(let i=0;i<14&&!await focused();i++)await nextAction(p);
+    assert.ok(await focused());
+  }
+  const summary=await panel.locator(".ap-settings summary").elementHandle();
+  const check=async()=>{
+    assert.ok(await touchTarget(p,".apps-host .ap-settings:not([open]) summary:focus"));
+    assert.ok(await summary.evaluate(el=>{
+      const b=el.getBoundingClientRect(),x=b.left+b.width/2;
+      return el===document.activeElement&&Array.from({length:Math.floor(b.height)},(_,i)=>i+.5)
+        .every(y=>el.contains(document.elementFromPoint(x,b.top+y)));
+    }));
+  };
+  const inline=button(panel.locator(".ap-scroll > .ap-bar"),"Run privately");
+  await tabTo(summary);await check();held.resolve();await inline.waitFor();await check();
+  await p.keyboard.press("Enter");await panel.locator(".ap-settings[open]").waitFor();
+  await p.keyboard.press("Enter");await panel.locator(".ap-settings:not([open])").waitFor();await check();
+  await resizeViewport(p,width,320);await button(panel.locator(".ap-panel > .ap-bar"),"Run privately").waitFor();
+  await resizeViewport(p,width,height);await inline.waitFor();await check();
+  const build=panel.locator(".ap-form input").first();
+  await tabTo(build);await p.keyboard.type("908");
+  const run=await inline.elementHandle();await tabTo(run);
+  assert.ok(await touchTarget(p,".apps-host .ap-bar .ap-primary:focus"));
+  await resizeViewport(p,width,320);
+  assert.ok(await run.evaluate(el=>el===document.activeElement));
+  assert.ok(requests.every(d=>["catalog","tools","describe"].includes(d.action)));
+  await p.keyboard.press("Enter");await panel.locator(".ap-answer").waitFor();
+  assert.deepEqual(requests.filter(d=>d.action==="call").map(d=>d.arguments),[{build:"908"}]);
+  assert.deepEqual(writes,[]);
+});
+
 test("App settings · Access & updates stays visible after keyboard collapse and rotation",async t=>{
   const {p,requests,writes}=await mount(t,{role:"participant",width:320,height:180});
   const panel=p.locator(".apps-host"),summary=panel.locator(".ap-settings summary");

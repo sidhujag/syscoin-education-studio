@@ -643,8 +643,29 @@ export function createApps(host){
     accepts:e=>!!contactPane()?.contains(e.target)});
   frame.setAttribute("role","region");frame.ariaLabel="Apps";
   body.append(main);frame.append(top,tabs,body,bar);host.root.replaceChildren(frame);
-  // With settings open the form actions share this scrollport. Keep a
-  // keyboard user's current control visible through rotation and collapse.
+  // A fixed footer must leave room for the whole focused control, including
+  // a wrapped disclosure. Measure from the panel so moving the actions into
+  // the form cannot itself create enough apparent room to pin them again.
+  let footerFrame;
+  function placeFormActions(){
+    const box=main.querySelector(".ap-settings");
+    if(!box||!frame.clientHeight||bar.contains(document.activeElement))return;
+    const room=frame.clientHeight-top.offsetHeight-tabs.offsetHeight-bar.offsetHeight;
+    const controls=main.querySelectorAll(".ap-settings summary,.ap-form :is(input,select,textarea,button)");
+    const pane=box.open||Array.from(controls).some(el=>el.offsetHeight>room)?body:frame;
+    if(bar.parentElement!==pane){
+      pane.append(bar);
+      settingsReader?.resize();
+    }
+  }
+  function scheduleFormLayout(){
+    if(footerFrame!==undefined||!main.querySelector(".ap-settings"))return;
+    footerFrame=requestAnimationFrame(()=>{footerFrame=undefined;placeFormActions();});
+  }
+  const formSizes=new ResizeObserver(scheduleFormLayout);
+  for(const el of [frame,top,tabs,main,bar])formSizes.observe(el);
+  // Reparenting a button during a key press would discard its focus.
+  bar.addEventListener("focusout",scheduleFormLayout);
   let settingsReader,movingSettings=false;
   function stopSettingsReader(){
     settingsReader?.close();settingsReader=null;
@@ -1913,20 +1934,8 @@ export function createApps(host){
   }
   function settings(app){
     const box=node("details","ap-settings"),access=app.permissions;
-    // A form may finish loading while someone is using settings. Keep
-    // its actions after the form until the settings reader closes.
-    // A queued toggle event can arrive after Tab has already focused
-    // the action. Place it before the next input, while focus is still here.
-    new MutationObserver(()=>{
-      if(!main.contains(box))return;
-      const pane=box.open?body:frame;
-      if(bar.parentElement!==pane){
-        pane.append(bar);
-        // The disclosure can move its footer during a resize delivery.
-        // Measure after the move, once the scrollport has its final height.
-        settingsReader?.resize();
-      }
-    }).observe(box,{attributes:true,attributeFilter:["open"]});
+    // A queued toggle event may arrive after Tab has already reached Run.
+    new MutationObserver(placeFormActions).observe(box,{attributes:true,attributeFilter:["open"]});
     box.append(node("summary","","Access & updates"),hint(app.native?
       access.invoke?"Private views are for you. Review each change before confirming.":"You can’t use this app right now.":line(
         access.invoke?"Run privately":"No run permission",

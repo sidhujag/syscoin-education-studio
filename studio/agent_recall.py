@@ -362,7 +362,7 @@ def _excerpt(parts, terms, identifiers=()):
 
 
 def _snippets(source, fields, terms, identifiers=()):
-    return tuple(_snippet(field, terms, identifiers, direct_note=source in ("note", "transferred note")) for field in fields)
+    return tuple(_snippet(field, terms, identifiers=identifiers, direct_note=source in ("note", "transferred note")) for field in fields)
 
 
 def _record(key, source, at, parts, meta):

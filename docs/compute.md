@@ -1,5 +1,7 @@
 # Repeating a numeric experiment
 
+Studio's shared CPU path uses owner-approved paired servers and signed grants. Central RunPod and Clore rental credential enrollment is retired; retained receipts and explicit owner cleanup remain. Independent agents keep private provider credentials on their own host (see [personal deployment](agent-postgres.md) and [personal accounts](agent-accounts.md)). A locally approved provider capability or compatible deliberately shared [service connection](service-connections.md) can support provisioning; this release has no built-in local RunPod or Clore rental action. A separately provisioned machine can join the existing SSH/reporting path.
+
 Ask a member to run a fresh trial, state the target before running it, and have a second member repeat the same inputs. For example, “Compare indexed and linear lookups on the built-in lookup-v1 sample. Use seed 42 and a 2× speedup target. Ask Engineering to repeat the run and show both measurements, including any missed target.”
 
 The owner can inspect **Settings → Access & resources → Shared resources → Recent compute results**. Expand a job to see its complete numeric output. **Run details** shows the inputs, environment and digests. The panel lists up to 20 recent requests. A cache hit points back to the original execution and keeps its original timestamp. An older cached result without a reliable origin is labeled accordingly and does not count as evidence.

@@ -251,14 +251,14 @@
 <p>Connect a shared resource, then choose which agents may use it. Personal credentials stay with each agent.</p>
 <details class="settings-disclosure" id="resources">
 <summary>Shared resources <span class="pill">Optional</span></summary>
-<p>Connect and review shared servers and compute services. Permissions are granted separately.</p>
+<p>Connect and review shared servers. Permissions are granted separately. Personal provider accounts stay with each agent.</p>
 <div class="row"><span id="resource-status" role="status"></span><button id="resource-refresh">Refresh</button></div>
 <details id="project-accounts" hidden>
 <summary>Distribution receipts</summary>
 <p>Independent agents manage their project accounts. Distribution receipts are read-only here.</p>
 <div id="project-receipts"></div>
 </details>
-<div class="columns" id="resource-body" hidden>
+<div id="resource-body" hidden>
 <div>
 <label for="server">Server</label>
 <select id="server"><option value="sequencer">Sequencer</option><option value="faucet">Faucet</option><option value="explorer">Explorer</option></select>
@@ -299,31 +299,11 @@
 <p>Add <code>--check</code> to preview the report offline or <code>--once</code> for a single report. For a service, use <code>--token-file</code> with a protected file.</p>
 </details></div>
 </div>
-<div>
-<label for="provider">Service</label>
-<select id="provider"><option value="runpod">Runpod</option><option value="clore">Clore</option></select>
 <details id="retired-mail" hidden>
-<summary>Retired mailbox approvals</summary>
-<p>Agents manage their own mailboxes. Saved connections can only be removed.</p>
+<summary>Retired provider connections</summary>
+<p>These saved credentials cannot start new work in Studio. They can only be removed. Agents manage their own provider accounts.</p>
 <div id="retired-mail-items"></div>
 </details>
-<form id="compute" autocomplete="off">
-<p id="provider-state"></p>
-<p id="provider-help"></p>
-<div id="inbox-token-picker">
-<label for="inbox-token">Use an existing provider key file (.token) instead of typing the key</label>
-<input id="inbox-token" type="file" accept=".token">
-</div>
-<label for="compute-key">Provider API key</label>
-<input id="compute-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="1000">
-<div class="buttons"><button id="compute-save" type="submit">Save key</button>
-<button id="compute-check" type="button" hidden>Check access</button>
-<button id="compute-show" type="button" hidden>Reveal for 15s</button>
-<button id="compute-remove" type="button" hidden>Remove key</button></div>
-<output id="compute-secret" aria-label="Saved provider key" hidden></output>
-<button id="compute-hide" type="button" hidden>Hide key</button>
-</form>
-</div>
 </div>
 <details id="compute-receipts" hidden>
 <summary>Recent compute results</summary>

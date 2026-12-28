@@ -6425,6 +6425,48 @@ async function meetChat(t,{width=390,direct=false,enabled=false,meet={}}={}){
   return {...fixture,current,page,rows,send};
 }
 
+for(const input of ["pointer","Space"])for(const change of ["unchanged","new visit","new intent","returned visit","unavailable"])
+test("Meet DM · press stays with the same invitation and action · "+input+" · "+change,async t=>{
+  const leave=change==="new visit"||change==="unavailable",join=change==="new intent";
+  const {p,rows,current,handlers,posts}=await meetChat(t,{width:input==="pointer"?320:1180,
+    meet:join?{state:"out",actions:["join"]}:{}});
+  const action=p.locator(leave?"#meet-leave":"#meet-return"),initial=current.reference;
+  const writes=()=>posts.filter(r=>r.op==="voice").map(r=>r.body);
+  const response=()=>p.waitForResponse(r=>r.url().includes("op=voice")&&r.request().postDataJSON()?.action==="meet");
+  handlers.voice=()=>({meet:current});
+  const poll=async changes=>{
+    Object.assign(current,changes);
+    rows[0].body+=" Updated.";
+    await p.clock.fastForward(5500);
+    await p.locator('#messages [data-message="7"]').getByText(rows[0].body,{exact:true}).waitFor();
+  };
+  await p.fill("#draft","Still editing");
+  assert.equal(await action.innerText(),leave?"Leave":join?"Join":"Rejoin");
+  if(input==="pointer"){await action.hover();await p.mouse.down();}
+  else{await action.focus();await p.keyboard.down("Space");}
+  if(change==="unavailable"){
+    await poll({actions:["rejoin"]});assert.ok(await action.isHidden());
+    await poll({actions:["leave","rejoin"]});
+  }else if(join)await poll({state:"connected",actions:["leave","rejoin"]});
+  else if(change==="unchanged")await poll({state:"connecting"});
+  else{
+    await poll({reference:"b".repeat(20)});
+    if(change==="returned visit")await poll({reference:initial});
+  }
+  assert.equal(await action.innerText(),leave?"Leave":"Rejoin");
+  assert.ok(await action.isEnabled());assert.deepEqual(writes(),[]);
+  const sent=response();
+  if(input==="pointer")await p.mouse.up();else await p.keyboard.up("Space");
+  if(change!=="unchanged"){
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    assert.deepEqual(writes(),[]);
+    if(input==="pointer")await action.click();else await action.press("Space");
+  }
+  await (await sent).finished();
+  assert.deepEqual(writes(),[{action:"meet",member:"coordinator",reference:current.reference,intent:leave?"leave":"rejoin"}]);
+  assert.equal(await p.inputValue("#draft"),"Still editing");
+});
+
 for(const width of [320,1180])test("Meet DM · one plain cue and server-only receipts at "+width,async t=>{
   const {p,current,rows,handlers,send,posts}=await meetChat(t,{width});
   assert.match(await p.innerText("#meet-guidance"),/New DM text.*privately.*reply aloud/);

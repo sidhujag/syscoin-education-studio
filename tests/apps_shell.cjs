@@ -3894,6 +3894,7 @@ test("An enabled app conflict retains only the current newer control · "+role+"
   for(let i=0;i<24&&!await newer.evaluate(e=>e===document.activeElement);i++)await nextAction(p);
   assert.ok(await newer.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")),"Genuine newer native header focus before readback");
   assert.deepEqual(saves,[{action:"preferences",app:app.id,revision:app.revision,subscribed:true,preference_stamp:"reviewed-grant-old"}]);
+  const previousSettings=await panel.locator(".ap-settings").elementHandle();
   held.resolve();await (await readback).finished();
   if(mode==="removed Pin"||mode==="reversed Pin"){
     if(mode==="removed Pin")await button(p,"Enable app").waitFor();else await button(p,"Unpin app").waitFor();
@@ -3902,7 +3903,10 @@ test("An enabled app conflict retains only the current newer control · "+role+"
     // A retired control must not become the opposite preference action.
     await p.keyboard.press("Enter");
   }else{
-    await panel.locator(".ap-settings").waitFor();
+    // The original settings are already visible when the response finishes.
+    // Wait for the new permission, then check focus without waiting for it.
+    await panel.locator(".ap-settings").filter({hasText:"No sharing permission"}).waitFor();
+    assert.ok(!await previousSettings.evaluate(el=>el.isConnected));
     assert.match(await panel.locator(".ap-settings").textContent(),/No sharing permission/);
     assert.ok(await newer.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")),"The valid newer native header control must retain focus");
   }
@@ -4074,6 +4078,36 @@ test("App settings · Follow stays under the pointer while loading "+pending+" �
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
 });
 
+test("App settings · a late form footer keeps the closed summary in reach",async t=>{
+  const {p,state,requests,writes}=await mount(t,{role:"owner",width:568,height:180});
+  const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll");
+  const held=Promise.withResolvers();t.after(()=>held.resolve());
+  state.hook=async d=>{if(d.action==="describe")await held.promise;};
+  const pending=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="describe");
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  await pending;
+  const summary=await panel.locator(".ap-settings summary").elementHandle();
+  for(let i=0;i<14&&!await summary.evaluate(el=>el===document.activeElement);i++)await nextAction(p);
+  assert.ok(await summary.evaluate(el=>el===document.activeElement));
+  const visible=()=>touchTarget(p,".apps-host .ap-settings:not([open]) summary:focus");
+  assert.ok(await visible());
+  const bottom=await summary.evaluate(el=>el.getBoundingClientRect().bottom);
+  const edge=()=>pane.evaluate(el=>el.getBoundingClientRect().bottom);
+  const before=await edge();
+  held.resolve();await button(panel.locator(".ap-panel > .ap-bar"),"Run privately").waitFor();
+  // WebKit can advance the fixture's frame clock before native layout.
+  // Synchronize on pane measurement, never on the control's position.
+  await pane.evaluate(el=>new Promise(done=>{
+    const size=new ResizeObserver(()=>{size.disconnect();done();});
+    size.observe(el);
+  }));
+  assert.ok(await visible());assert.ok(await summary.evaluate(el=>el===document.activeElement));
+  const after=await edge();
+  assert.ok(after<before&&after<bottom,"The new footer must cover the summary’s former position");
+  assert.deepEqual(await p.evaluate(()=>[innerWidth,innerHeight]),[568,180]);
+  assert.deepEqual(writes,[]);assert.ok(requests.every(d=>["catalog","tools","describe"].includes(d.action)));
+});
+
 test("App settings · Access & updates stays visible after keyboard collapse and rotation",async t=>{
   const {p,requests,writes}=await mount(t,{role:"participant",width:320,height:180});
   const panel=p.locator(".apps-host"),summary=panel.locator(".ap-settings summary");
@@ -4131,6 +4165,55 @@ test("App settings · Run privately after rotation · "+role+" "+width+"×"+heig
   await p.keyboard.press("Enter");await panel.locator(".ap-answer").waitFor();
   assert.deepEqual(calls(),[["lab","check",{build:"908"}]]);assert.deepEqual(writes,[]);
   assert.ok(!requests.some(d=>["preferences","share","respond","vote"].includes(d.action)));
+});
+
+for(const role of ["owner","participant"])for(const read of [false,true])
+test("Apps dock · edit a selected value in a long form · "+role+(read?" after scrolling away":" while focused"),async t=>{
+  const owner=role==="owner",cut=owner?999:1030,width=read?cut+1:cut;
+  const {p,dm,state,requests,writes}=await mount(t,{role,width,height:240});
+  if(owner)await dm();
+  const notes=Object.fromEntries(Array.from({length:6},(_,i)=>["note"+i,{type:"string",title:"Prior note "+i}]));
+  state.hook=d=>d.action==="describe"?{item:{name:d.tool,version:"v1",title:"Check a build",present:true,
+    inputSchema:{type:"object",required:["build"],properties:{...notes,build:{type:"string",title:"Build"}}}}}:null;
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll");
+  const actions=()=>requests.filter(d=>["preferences","call","share","respond","vote"].includes(d.action));
+  await draft.fill("Separate chat draft");
+  await p.locator(owner?"#send .apps-add":".ph-main .apps-add").press("Enter");
+  await p.locator(".apps-result").first().press("Enter");
+  const field=await panel.getByRole("textbox",{name:"Build",exact:true}).elementHandle();
+  async function tabTo(target){
+    const focused=()=>target.evaluate(el=>el===document.activeElement);
+    for(let i=0;i<16&&!await focused();i++)await nextAction(p);
+    assert.ok(await focused());
+  }
+  async function check(away,edited=false){
+    const view=await field.evaluate(async el=>{
+      await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+      const b=el.getBoundingClientRect();
+      return {active:el===document.activeElement,hit:el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),
+        selection:[el.value,el.selectionStart,el.selectionEnd],direction:el.selectionDirection};
+    });
+    assert.ok(view.active);assert.equal(view.hit,!away);
+    assert.deepEqual(view.selection,edited?["246",3,3]:["245",2,3]);
+    if(!edited)assert.equal(view.direction,"backward");
+    if(away)assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+  }
+  await panel.locator(".ap-settings summary").press("Enter");await tabTo(field);
+  await p.keyboard.type("245");await p.keyboard.press("Shift+ArrowLeft");await check(false);
+  if(read){
+    const box=await pane.boundingBox();await p.mouse.move(box.x+24,box.y+18);await p.mouse.wheel(0,-1800);
+    await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").scrollTop===0);
+    await check(true);
+  }
+  for(const size of read?[cut,cut+1]:[cut+1]){
+    await resizeViewport(p,size,240);await check(read);
+    assert.equal(await panel.evaluate(el=>el.matches(":modal")),size===cut);
+  }
+  await p.keyboard.type("6");await check(false,true);
+  await tabTo(button(panel,"Run privately"));assert.ok(await touchTarget(p,".apps-host .ap-bar .ap-primary:focus"));
+  assert.deepEqual(actions(),[]);await p.keyboard.press("Enter");await panel.locator(".ap-answer").waitFor();
+  assert.deepEqual(actions().map(d=>[d.action,d.app,d.tool,d.arguments]),[["call","lab","check",{build:"246"}]]);
+  assert.equal(await draft.inputValue(),"Separate chat draft");assert.deepEqual(writes,[]);
 });
 
 for(const role of ["owner","participant"])for(const width of [880,1180])for(const read of [false,true])

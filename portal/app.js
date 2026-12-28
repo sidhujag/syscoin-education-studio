@@ -699,6 +699,8 @@ function portalStream(){
 }
 const stream=portalStream();
 function clean(){
+  clearTimeout(meetTimer);
+  clearMeetActions();
   edits.reset();
   channelChanges.clear();
   nativeChannels.clear();
@@ -3094,13 +3096,19 @@ function liveVisit(){
   return lastMeet.reference;
 }
 $("meet-dismiss").onclick=()=>{$("meet-notice").hidden=true;chat.showDelivery();};
+function clearMeetActions(){
+  for(const button of [$("meet-leave"),$("meet-return")]){
+    setButtonDestination(button,null);
+    button.onclick=null;
+  }
+}
 function drawMeet(meet,stale=false){
   // A fresh server observation supersedes the operation on the old visit.
   // A late response must neither redraw it nor unlock the next operation.
   const person=selected;
   clearTimeout(meetTimer);
   if(meetRequest?.person!==person)meetRequest=null;
-  if(!roster.has(person))meet=null;
+  if(retired||!roster.has(person))meet=null;
   // An existing Leave action stays available even after voice permission ends.
   const allowed=meetAllowed();
   if(!allowed&&!meet?.actions.includes("leave"))meet=null;
@@ -3127,7 +3135,7 @@ function drawMeet(meet,stale=false){
   bar.hidden=!meet;
   chat.showDelivery();
   if(!meet){
-    leave.onclick=back.onclick=null;
+    clearMeetActions();
     text("meet-status","");
     return;
   }
@@ -3141,7 +3149,7 @@ function drawMeet(meet,stale=false){
   leave.hidden=!meet.actions.includes("leave");
   const intent=meet.actions.includes("rejoin")?"rejoin":"join";
   back.hidden=!allowed||!meet.actions.includes(intent)||meet.state==="ready";
-  text("meet-return",intent==="join"?"Join":"Rejoin");
+  statusText(back,intent==="join"?"Join":"Rejoin");
   const pending=!!meetRequest&&!meetRequest.failed;
   // A scoped Leave can protect privacy until this exact invitation expires.
   leave.disabled=pending||expired()||(meetStale&&!meet.ends);
@@ -3154,6 +3162,7 @@ function drawMeet(meet,stale=false){
     const request=meetRequest={person,reference:meet.reference,choice};
     chat.showDelivery();
     leave.disabled=back.disabled=true;
+    clearMeetActions();
     if(choice!=="leave")voice.meeting("return");
     try{
       const result=await api("voice",{action:"meet",member:person,reference:meet.reference,intent:choice});
@@ -3167,8 +3176,13 @@ function drawMeet(meet,stale=false){
     }
     version++;refresh();
   }
-  leave.onclick=()=>send("leave");
-  back.onclick=()=>send(intent);
+  // A poll may reuse the same button for another visit or action.
+  // Only keep a press armed while its full destination stays available.
+  for(const [button,choice] of [[leave,"leave"],[back,intent]]){
+    const available=!button.hidden&&!button.disabled;
+    setButtonDestination(button,available?JSON.stringify([person,meet.reference,choice]):null);
+    button.onclick=available?()=>send(choice):null;
+  }
 }
 function stoppedReceipt(ids){
   workReceipt(workKind(ids));

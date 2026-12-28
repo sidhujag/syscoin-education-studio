@@ -4,6 +4,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import MagicMock, patch
 
 from studio import agent_mailbox as local, agent_cloud, client_agentmail as org_mail, client_mail, agent_local
+from tests.activity_fixture import register_activity_drains, track_activity_reporters
 from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_live as fixture
 
@@ -34,6 +35,9 @@ class Mailbox(TestCase):
         self.native=None
         self.enterContext(patch.object(org_mail,"_request",side_effect=self.provider))
         self.enterContext(patch.object(agent_local,"now",side_effect=lambda:self.f.now))
+        # The cold-pool suite replaces the personal store before its first tick.
+        track_activity_reporters(self,owns=lambda agent:
+            getattr(agent.path,"_pool",None) is self.f.f.personal)
 
     def provider(self,host,key,path,*,params=None,body=None,before_send=None,before_read=None):
         self.assertEqual(host,org_mail.HOST)
@@ -1785,6 +1789,7 @@ class PostgresSent(TestCase):
         fresh=Pool(previous.fixture_dsn,schema=schema)
         fresh.fixture_dsn=previous.fixture_dsn
         self.addCleanup(fresh.close)
+        register_activity_drains(self)
         identity=self.agent.identity
         hiring.personal=fresh
         hiring.fleet=agent_cloud.Fleet(fresh,hiring.key)

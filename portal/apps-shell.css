@@ -76,7 +76,7 @@
  .apps-chooser .apps-found{max-height:none;overflow:visible}
 }
 .apps-host{padding:0;overflow:hidden;max-width:none;max-height:none;background:#101b17;border-color:#344b40}
-.apps-host :is(input,textarea,select){scroll-margin-block:7px}
+.apps-host :is(input,textarea,select),.apps-host .ap-scroll :is(button,summary){scroll-margin-block:7px}
 .apps-host:modal{width:min(880px,94vw);height:min(850px,92dvh)}
 .apps-host.apps-expanded:modal{width:100vw;height:100dvh;border:0;border-radius:0;margin:0;inset:0}
 .apps-host[open]:not(:modal){position:static;width:100%;height:100%;margin:0;

@@ -1378,7 +1378,140 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
   return box;
 }
 
-export function conversationTools({api,name,recipientLabels,rememberAudience,thread,session,openChat,changed,posted=changed,settled,resize,clearInspection,
+// One explicit owner retirement request, with an exact retry after a lost
+// response even if the member has disappeared from the current roster.
+export function memberRetirement({api,session,actor,name,ready,change,reauth}){
+  const control=$("member-retire"),profile=$("member-retirement");
+  const global=$("retirement-recovery"),note=$("member-retirement-note"),summary=$("retirement-recovery-note");
+  const checks=[$("member-retirement-check"),$("retirement-recovery-check")];
+  const dismisses=[$("member-retirement-dismiss"),$("retirement-recovery-dismiss")];
+  const reason="Owner ended this workspace assignment.",storageKey="studio.member-retirement.pending.v1";
+  let offer=null,ownerKey=null,pending=null,posting=null,result="",needsAuth=false;
+  const owner=()=>{const u=session();return u?.role==="owner"&&Date.now()<u.expires_at*1000?u:null;};
+  const label=id=>name(id)||id;
+  const validOffer=(value,id)=>value&&value.member_id===id&&typeof value.batch==="string"&&
+    Number.isSafeInteger(value.version)&&value.version>=0&&Number.isSafeInteger(value.reports)&&value.reports>=0&&
+    typeof value.placement==="string"&&/^[a-f0-9]{64}$/.test(value.placement);
+  function write(){
+    try{
+      if(pending&&ownerKey)sessionStorage.setItem(storageKey,JSON.stringify({owner:ownerKey,body:pending}));
+      else sessionStorage.removeItem(storageKey);
+    }catch{} // The original receipt remains in memory for this document.
+  }
+  function readOwner(){
+    const user=owner(),key=user?location.origin+"\n"+user.email:null;
+    if(!key&&ownerKey===null){pending=posting=null;write();return;}
+    if(key===ownerKey)return;
+    offer=pending=posting=null;result="";needsAuth=false;ownerKey=key;
+    if(!key){write();return;}
+    try{
+      const saved=JSON.parse(sessionStorage.getItem(storageKey)||"null"),body=saved?.body;
+      if(saved?.owner===key&&body?.action==="member_retire"&&body.reason===reason&&
+          typeof body.member_id==="string"&&/^[a-z0-9_-]{1,100}$/.test(body.member_id)&&
+          typeof body.request_id==="string"&&/^[a-f0-9-]{36}$/.test(body.request_id)&&
+          validOffer({...body,reports:0},body.member_id)&&Object.keys(body).length===7)pending=body;
+      else write();
+    }catch{write();}
+  }
+  function paint(){
+    const user=owner(),current=!!user&&validOffer(offer,actor());
+    const blocked=current&&offer.reports>0;
+    profile.hidden=!user||!(current||pending||result);
+    global.hidden=!user||$("detail").open||!(pending||result);
+    control.hidden=!current||!!pending;
+    control.disabled=!!blocked||!ready()||!!posting;
+    const message=!user?"":pending?
+      (posting?"Checking retirement of "+label(pending.member_id)+"…":
+      needsAuth?"Confirm your sign-in to check the original retirement request.":
+      "Retirement of "+label(pending.member_id)+" is unconfirmed. Check the original request."):
+      blocked?"Reassign "+offer.reports+" direct "+(offer.reports===1?"report":"reports")+" before retiring this member.":result;
+    if(note.textContent!==message)note.textContent=message;
+    if(summary.textContent!==message)summary.textContent=message;
+    for(const check of checks){
+      check.hidden=!pending;check.disabled=!!posting||!ready();
+      const caption=needsAuth?"Confirm sign-in":"Check retirement";
+      if(check.textContent!==caption)check.textContent=caption;
+    }
+    for(const dismiss of dismisses)dismiss.hidden=!!pending||!result;
+  }
+  function setOffer(value,id){
+    readOwner();offer=validOffer(value,id)&&id===actor()?value:null;paint();
+  }
+  function clearOffer(){offer=null;paint();}
+  async function post(button){
+    if(!pending||posting||!owner()||!ready())return;
+    if(needsAuth||Date.now()>=owner().fresh_until*1000){
+      needsAuth=true;paint();reauth(pending.member_id);return;
+    }
+    const body=pending,owned=document.activeElement===button,key=ownerKey,email=owner().email;
+    // Late work belongs to this exact owner and request, even if the
+    // account or document has been cleared before the response arrives.
+    const sameOwner=()=>ownerKey===key&&owner()?.email===email;
+    const owns=()=>sameOwner()&&posting===body;
+    const current=()=>owns()&&pending===body;
+    let finished=false;
+    posting=body;result="";paint();
+    const status=button===checks[1]?summary:note;
+    if(owned){status.tabIndex=-1;status.focus({preventScroll:true});}
+    await change(async()=>{
+      try{
+        const receipt=await api("assembly",body);
+        if(!current())return;
+        if(receipt?.state!=="retired"||receipt.member!==body.member_id||
+           !Number.isSafeInteger(receipt.version)||receipt.version<=body.version)throw Error();
+        pending=null;offer=null;needsAuth=false;result="Retired from workspace: "+label(body.member_id)+".";
+        write();
+      }catch(error){
+        if(!current())return;
+        if(error.status===428)needsAuth=true;
+        else if([400,403,409].includes(error.status)){
+          pending=null;offer=null;needsAuth=false;result=error.message||"Retirement was refused. Review the current placement.";
+          write();
+        }
+        // No confirmation is not a refusal. Preserve the original body.
+      }finally{
+        if(owns()){posting=null;finished=true;paint();}
+      }
+    });
+    if(!finished||!sameOwner()||posting||pending&&pending!==body)return;
+    paint();
+    if(document.activeElement===status){
+      const target=pending?(status===summary?checks[1]:checks[0]):(status===summary?dismisses[1]:dismisses[0]);
+      if(!target.hidden&&!target.disabled){
+        target.focus({preventScroll:true});
+        if(!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest"});
+      }
+    }
+  }
+  control.onclick=()=>{
+    readOwner();
+    const id=actor(),user=owner(),target=offer;
+    if(!user||pending||posting||!ready()||!validOffer(target,id)||target.reports)return;
+    if(Date.now()>=user.fresh_until*1000){reauth(id);return;}
+    if(!confirm("Retire "+label(id)+" from this workspace? Their current Studio access ends. Their private worker data and historical receipts stay with their original identity. No replacement is created."))return;
+    if(actor()!==id||offer!==target||!ready())return;
+    pending={action:"member_retire",member_id:id,batch:target.batch,version:target.version,
+      placement:target.placement,request_id:crypto.randomUUID(),reason};
+    write();post(control);
+  };
+  for(const check of checks)check.onclick=()=>post(check);
+  for(const button of [control,...checks])button.onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
+  for(const dismiss of dismisses)dismiss.onclick=()=>{
+    const focus=document.activeElement===dismiss;
+    result="";paint();
+    if(focus)($("detail").open?$("profile-toggle"):$("workspace-work")).focus({preventScroll:true});
+  };
+  // The temporary recovery belongs to the workspace, not behind an open dialog.
+  new MutationObserver(paint).observe($("detail"),{attributeFilter:["open"]});
+  return {offer:setOffer,clearOffer,sync(){readOwner();paint();},clear(preserve=false){
+    if(!preserve){pending=null;write();}
+    offer=null;result="";needsAuth=false;posting=null;ownerKey=null;
+    note.textContent=summary.textContent="";
+    profile.hidden=global.hidden=true;
+  }};
+}
+
+export function conversationTools({api,name,recipientLabels,rememberAudience,thread,session,openChat,changed,posted=changed,settled,resize,clearInspection,retirement,
   version,busy,ready,renderPost,edits,focusMessage,seen,validate,assignment,apps,workContact,channelActionState,channelRestricted,acceptThreadStatus}){
   const modal=$("detail"),side=$("chat-side"),directory=$("task-directory");
   const tabs={profile:$("profile-toggle"),work:$("open-work"),shared:$("open-shared")};
@@ -1403,7 +1536,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     pendingReview?.abort();pendingReview=null;nextReview=0;
     closeReview(temporary);
     if(!temporary)repairBefore=null;
-    standing.hidden=true;standing.replaceChildren();
+    standing.hidden=true;standing.replaceChildren();retirement?.clearOffer();
   }
   function showStanding(report){
     const title=node("h3","","Reviews and credit");
@@ -1439,6 +1572,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       const data=await api("member-standing",null,query({member:actor,before}),false,cycle.signal);
       if(!valid())return;
       if(data.member!==actor){closeReview(false);throw Error();}
+      retirement?.offer(data.retirement,actor);
       // New calculations may have pushed the active review onto an older page.
       const target=repair?.work||saved?.work;
       if(target&&target<data.repair_before&&before!==target+1)return loadStanding(actor,true,target+1);
@@ -1467,6 +1601,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     }catch(error){
       if(valid()){
         closeReview(!error.status||error.status>=500||error.status===429);
+        retirement?.clearOffer();
         showStanding(button("Retry reviews",()=>loadStanding(actor)));
       }
     }finally{

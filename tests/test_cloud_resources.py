@@ -1,10 +1,8 @@
 """Offline owner, server and capacity flows against disposable Postgres."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 from hashlib import sha256
-import json
 from unittest import TestCase
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import time
 from secrets import token_urlsafe
@@ -50,6 +48,12 @@ class Resources(TestCase):
     def inventory(self):
         return self.client.get(API+"resources")
 
+    def retained(self,slot,revision=1):
+        with resources._database(self.service) as (db,cipher):
+            db.execute("""INSERT INTO studio_resources(slot,revision,updated_at,nonce,sealed)
+                          VALUES(%s,%s,1,%s,%s)""",
+                       (slot,revision,*resources._seal(cipher,slot,revision,1,self.code.encode())))
+
     def send(self,token,client=None,**changes):
         return (client or self.open()).post(API+"heartbeat", json={**self.sample,**changes},
                                             headers={"Authorization":"Bearer "+token})
@@ -63,7 +67,7 @@ class Resources(TestCase):
         self.client=self.open()
         self.login()
         self.assertEqual(self.inventory().status_code,200)
-        self.assertEqual(self.edit("save","runpod",value=self.code).status_code,200)
+        self.retained("runpod")
         with self.pool.connection() as db:
             db.execute("UPDATE studio_auth_sessions SET fresh_until=0")
         self.assertEqual(self.inventory().status_code,200)
@@ -75,7 +79,9 @@ class Resources(TestCase):
 
     def test_resource_secret_and_mutation_require_original_fresh_session_at_lock(self):
         self.login()
-        self.assertEqual(self.edit("save","runpod",value=self.code).status_code,200)
+        first=self.edit()
+        self.assertEqual(first.status_code,200)
+        old=first.json()["token"]
         token=self.client.cookies[cloud.SESSION]
         edit=resources.edit
         def delayed(service,data,**kwargs):
@@ -83,9 +89,10 @@ class Resources(TestCase):
             self.assertIsNone(service.identity.validate(token))
             return edit(service,data,**kwargs)
         with patch.object(resources,"edit",side_effect=delayed):
-            reply=self.edit("reveal","runpod",1)
+            reply=self.edit(revision=1)
         self.assertEqual(reply.status_code,428)
-        self.assertNotIn(self.code,reply.text)
+        self.assertNotIn("token",reply.json())
+        self.assertNotIn(old,reply.text)
 
         self.login()
         token=self.client.cookies[cloud.SESSION]
@@ -96,9 +103,10 @@ class Resources(TestCase):
                 worker.submit(self.service.identity.logout,token).result(timeout=5)
             return result
         with patch.object(resources,"_report",side_effect=revoke_after_report):
-            reply=self.edit("reveal","runpod",1)
+            reply=self.edit(revision=1)
         self.assertEqual(reply.status_code,428)
-        self.assertNotIn(self.code,reply.text)
+        self.assertNotIn("token",reply.json())
+        self.assertNotIn(old,reply.text)
         self.assertIsNone(self.service.identity.validate(token))
 
         self.login()
@@ -110,29 +118,32 @@ class Resources(TestCase):
             return result
         with patch.object(self.service.identity,"_clock",side_effect=lambda:clock[0]), \
                 patch.object(resources,"_report",side_effect=expire_after_report):
-            reply=self.edit("save","runpod",1,value=self.code+"new")
+            reply=self.edit(revision=1)
         self.assertEqual(reply.status_code,428)
-        # The revision and original secret survived the aborted mutation.
+        self.assertNotIn("token",reply.json())
+        # The revision and original pairing survived every aborted mutation.
         self.login()
-        self.assertEqual(self.inventory().json()["providers"]["runpod"]["revision"],1)
-        self.assertEqual(self.edit("reveal","runpod",1).json()["value"],self.code)
+        self.assertEqual(self.inventory().json()["servers"]["faucet"]["revision"],1)
+        self.assertEqual(self.send(old).status_code,200)
 
-    def test_resource_check_revoked_after_key_lookup_never_calls_provider(self):
+    def test_retired_remove_revoked_after_key_lookup_preserves_record(self):
         self.login()
-        self.assertEqual(self.edit("save","runpod",value=self.code).status_code,200)
+        self.retained("runpod")
         token=self.client.cookies[cloud.SESSION]
         locked=resources._locked
+        with self.pool.connection() as db:
+            original=tuple(db.execute("SELECT revision,nonce,sealed FROM studio_resources WHERE slot='runpod'").fetchone())
         def revoke_after_lookup(*args,**kwargs):
             row=locked(*args,**kwargs)
             with ThreadPoolExecutor(1) as worker:
                 worker.submit(self.service.identity.logout,token).result(timeout=5)
             return row
-        with patch.object(resources,"_locked",side_effect=revoke_after_lookup), \
-                patch.object(resources,"_probe") as probe:
-            reply=self.edit("check","runpod",1)
+        with patch.object(resources,"_locked",side_effect=revoke_after_lookup):
+            reply=self.edit("remove","runpod",1)
         self.assertEqual(reply.status_code,428)
-        probe.assert_not_called()
         self.assertNotIn(self.code,reply.text)
+        with self.pool.connection() as db:
+            self.assertEqual(tuple(db.execute("SELECT revision,nonce,sealed FROM studio_resources WHERE slot='runpod'").fetchone()),original)
 
     def test_pair_report_expire_rotate_revoke_and_restart(self):
         self.assertEqual(self.send("sr_"+"a"*43).status_code,403)
@@ -190,7 +201,7 @@ class Resources(TestCase):
     def test_limited_capacity_reading_never_discloses_resource_secrets(self):
         self.login()
         token=self.edit().json()["token"]
-        self.assertEqual(self.edit("save","clore",value=self.code).status_code,200)
+        self.retained("clore")
         self.assertEqual(self.send(token).status_code,200)
         observation=resources.capacity(self.service)
         self.assertEqual(observation["items"][0]["cores"],4)
@@ -207,7 +218,8 @@ class Resources(TestCase):
             self.assertEqual(self.edit("save","clore",value=bad).status_code,400)
         self.assertEqual(self.edit(value="extra").status_code,400)
         self.assertEqual(self.edit(revision=False).status_code,400)
-        self.assertEqual(self.edit("save","clore",value=self.code).status_code,200)
+        self.retained("clore")
+        self.retained("runpod")
         with self.pool.connection() as db:
             db.execute("""UPDATE studio_resources SET (nonce,sealed)=(SELECT nonce,sealed
                           FROM studio_resources WHERE slot='clore') WHERE slot='runpod'""")
@@ -224,53 +236,37 @@ class Resources(TestCase):
         winner=next(r.json()["token"] for r in replies if r.status_code==200)
         self.assertEqual(self.send(winner).status_code,200)
 
-    def test_provider_encryption_and_read_only_probes(self):
+    def test_provider_enrollment_probe_and_reveal_are_retired(self):
         self.login()
+        self.assertEqual(self.inventory().json()["providers"],{})
         for slot in ("runpod","clore"):
-            item=self.edit("save",slot,value=self.code)
-            self.assertEqual(item.status_code,200)
-            self.assertNotIn(self.code,item.text)
-            self.assertTrue(item.json()["providers"][slot]["hint"].endswith("test"))
-            with self.pool.connection() as db:
-                cipher=db.execute("SELECT sealed FROM studio_resources WHERE slot=%s",(slot,)).fetchone()[0]
-                self.assertNotIn(self.code.encode(),cipher)
-            self.client=self.cold(self.client)
-            self.assertEqual(self.edit("reveal",slot,1).json()["value"],self.code)
-            self.assertEqual(self.edit("save",slot,value=self.code).status_code,409)
+            for action,more in (("save",dict(value=self.code)),("reveal",{}),("check",{})):
+                self.assertEqual(self.edit(action,slot,**more).status_code,400)
             self.assertEqual(self.edit("remove",slot).status_code,409)
-            runpod=slot=="runpod"
-            field="pods" if runpod else "orders"
-            body={field:[{"private":self.code}], "pagination":{"hasNextPage":True}} if runpod else {
-                "code":0,field:[{"sensitive":"hidden-field"}]}
-            with patch.object(resources,"HTTPSConnection") as https:
-                res=MagicMock(status=200)
-                res.read.return_value=json.dumps(body).encode()
-                https.return_value.getresponse.return_value=nullcontext(res)
-                reply=self.edit("check",slot,1)
-                self.assertEqual(reply.json()["check"],{"status":"ok","count":1,"more":runpod})
+            with self.pool.connection() as db:
+                self.assertIsNone(db.execute("SELECT 1 FROM studio_resources WHERE slot=%s",(slot,)).fetchone())
+            self.retained(slot)
+            with self.pool.connection() as db:
+                original=tuple(db.execute("SELECT revision,nonce,sealed FROM studio_resources WHERE slot=%s",(slot,)).fetchone())
+            self.assertNotIn(self.code.encode(),original[2])
+            self.client=self.cold(self.client)
+            item=self.client.get(API+"resources")
+            self.assertEqual(item.json()["providers"][slot],
+                dict(configured=True,revision=1,updated_at=1,hint="",retired=True))
+            self.assertNotIn(self.code,item.text)
+            for action,more in (("save",dict(value=self.code)),("reveal",{}),("check",{})):
+                reply=self.edit(action,slot,1,**more)
+                self.assertEqual(reply.status_code,400)
                 self.assertNotIn(self.code,reply.text)
-                self.assertNotIn("hidden-field",reply.text)
-                https.assert_called_once_with("api.runpod.io" if runpod else "api.clore.ai",timeout=6)
-                headers={"Accept":"application/json",**({"Authorization":"Bearer "+self.code}
-                        if runpod else {"auth":self.code})}
-                https.return_value.request.assert_called_once_with("GET","/v2/pods" if runpod else "/v1/my_orders",
-                                                                 headers=headers)
-                for status,expected in ((302,"unavailable"),(403,"denied"),(429,"unavailable"),(200,"unavailable")):
-                    res.status=status
-                    res.read.return_value=b'{"code":1,"orders":[]}'
-                    self.assertEqual(self.edit("check",slot,1).json()["check"],{"status":expected})
-                https.return_value.request.side_effect=TimeoutError(self.code)
-                reply=self.edit("check",slot,1)
-                self.assertNotIn(self.code,reply.text)
-                self.assertEqual(reply.json()["check"],{"status":"unavailable"})
-            self.assertFalse(self.edit("remove",slot,1).json()["providers"][slot]["configured"])
-            self.assertIsNone(self.edit("reveal",slot,2).json()["value"])
-
-    def test_check_revalidates_revision_after_provider_returns(self):
-        self.login()
-        self.edit("save","clore",value=self.code)
-        def remove(*_):
-            self.assertEqual(self.edit("remove","clore",1).status_code,200)
-            return {"status":"ok","count":0}
-        with patch.object(resources,"_probe",side_effect=remove):
-            self.assertEqual(self.edit("check","clore",1).status_code,409)
+            with self.pool.connection() as db:
+                self.assertEqual(tuple(db.execute("SELECT revision,nonce,sealed FROM studio_resources WHERE slot=%s",(slot,)).fetchone()),original)
+            self.assertEqual(self.edit("remove",slot,0).status_code,409)
+            removed=self.edit("remove",slot,1)
+            self.assertEqual(removed.status_code,200)
+            self.assertNotIn(slot,removed.json()["providers"])
+            self.assertNotIn(self.code,removed.text)
+            with resources._database(self.service) as (db,cipher):
+                row=resources._locked(db,slot)
+                self.assertEqual(row[1],2)
+                self.assertEqual(resources._open(cipher,row),b"")
+            self.assertEqual(self.edit("remove",slot,2).status_code,409)

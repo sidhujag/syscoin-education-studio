@@ -620,20 +620,20 @@ def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only
     """Generic source-labelled local recall. No provider, network or shared projection."""
     from heapq import nlargest
     from . import client_terms
-    def terms_of(text):
-        return set(client_terms._terms(text))
     if (type(limit) is not int or not 1<=limit<=128 or type(query) is not str
             or len(query)>2000 or retained not in (None,True,False)):
         raise ValueError("Choose a topic and a bounded history count.")
-    terms=terms_of(query)
+    query=query.strip()
+    terms,identifiers=client_terms._query_words(query)
+    if query and not terms:
+        return []
     def relevance(item):
         body=item["body"]
         values=body.get("coordination",{}).get("facts",{}).get("values",{})
         # Typed callback fields have already passed the projection's prose gate.
         text=" ".join([*(str(body.get(k,"")) for k in ("title","name","text","claimed_sender")),
                        *(str(v) for v in values.values() if type(v) in (str,int,float,bool))])
-        words=terms_of(text)
-        return len(terms & words)
+        return client_terms._match_score(set(client_terms._words(text)),terms,identifiers)
     items=iter_observations(db,agent,approved,retained=retained,recent=None if terms else limit,speech_only=speech_only,exclude_ticket=exclude_ticket)
     if not terms:
         return nlargest(limit,items,key=_chronological)

@@ -100,9 +100,77 @@ def change(service,data,*,authorize,authorize_commit=None):
         return result
 
 
+def _retirement_target(db, member):
+    """One exact current independent seat, never an alias or invitation."""
+    from . import org_founder
+    team = current(db)
+    if not team or team["state"] != "active" or not org_founder.independent(db) or org_founder.pending(db):
+        return None
+    row = db.execute("""SELECT id,batch,reference,identity,public_key,state,sponsor
+        FROM org_arrivals WHERE member=%s ORDER BY id DESC LIMIT 1""", (member,)).fetchone()
+    person = db.execute("""SELECT id,parent_id,sector,rank,name FROM org_members
+        WHERE id=%s AND active=1""", (member,)).fetchone()
+    if (not row or row["batch"] != team["batch"] or row["state"] != "placed"
+            or row["sponsor"] or not row["identity"] or not row["public_key"]
+            or not person or person["rank"] == "coordinator"):
+        return None
+    from .agent_store import digest
+    version = store.settings(db)["version"]
+    reports = db.execute("SELECT count(*) FROM org_members WHERE parent_id=%s AND active=1",
+                         (member,)).fetchone()[0]
+    offer = dict(member_id=member,batch=team["batch"],version=version,reports=reports,
+                 placement=digest(["member-retire-v1",team["batch"],member,row["id"],row["reference"],
+                                   row["identity"],row["public_key"],version]))
+    return person,row,offer
+
+
+def retirement_offer(db, member):
+    """Owner profile action; a reporting line must be transferred first."""
+    target = _retirement_target(db, member)
+    return target[2] if target else None
+
+
+def _retire_member(db, now, data):
+    from .agent_store import digest, identifier
+    from .organization import _id
+    if (set(data) != {"action","batch","member_id","version","placement","request_id","reason"}
+            or type(data["version"]) is not int):
+        raise ValueError("Choose one current independent placement.")
+    member = _id(data["member_id"])
+    operation = identifier(data["request_id"])
+    checksum = digest(data)
+    old = db.execute("SELECT digest,response FROM org_receipts WHERE request_id=%s",
+                     (operation,)).fetchone()
+    if old:
+        if old["digest"] != checksum:
+            raise store.Conflict("Use a new request ID for a different action.")
+        return json.loads(old["response"])
+    target = _retirement_target(db, member)
+    if not target:
+        raise store.Conflict("Refresh the current independent member.")
+    person,row,offer = target
+    if any(data[field] != offer[field] for field in ("batch","version","placement")):
+        raise store.Conflict("The placement changed. Review the current member first.")
+    if offer["reports"]:
+        raise store.Conflict("Transfer the team and its reports before retiring this member.")
+    reason = store.clean(data["reason"],500,"retirement reason")
+    # Use the same leaf retirement as signed leave. With no reports and
+    # replace=False, this cannot create a hosted or placeholder successor.
+    store.retire(db,now,person,reason,False,owner=True)
+    if not db.execute("""UPDATE org_arrivals SET state='left'
+        WHERE id=%s AND member=%s AND state='placed'""",(row["id"],member)).rowcount:
+        raise store.Conflict("The placement changed.")
+    result = dict(state="retired",member=member,version=store.settings(db)["version"])
+    db.execute("INSERT INTO org_receipts VALUES(%s,%s,%s,%s)",
+               (operation,checksum,store.compact(result),now))
+    return result
+
+
 def _change(service, db, now, data):
     from . import app_resources
     action=data.get("action")
+    if action=="member_retire":
+        return _retire_member(db,now,data)
     if action in app_resources.SETTINGS:
         receipt=app_resources.control(db,now,data,deployment=service.config.deployment)
         extra={"inspection":receipt} if action=="compute_inspect" else {}

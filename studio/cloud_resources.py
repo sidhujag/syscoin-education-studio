@@ -1,7 +1,6 @@
 """Owner resource inventory. A reporter can renew only its own presence."""
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from hashlib import sha256
-from http.client import HTTPSConnection
 import json
 import re
 import secrets
@@ -12,17 +11,17 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from . import cloud_servers as hosts, org_inboxes
-from .cloud_vault import Conflict, VaultError, _cipher, _metadata
+from .cloud_vault import Conflict, VaultError, _cipher
 
 
 SERVERS = ("sequencer", "faucet", "explorer")
 PUBLIC = ("project:x","project:reddit")
+# Retained rental credentials may only be explicitly removed.
 PROVIDERS = ("runpod", "clore")
 _INVALID = "Cannot authenticate the saved resource inventory."
 _DENIED = "Invalid resource enrollment."
 _TOKEN = re.compile(r"sr_[A-Za-z0-9_-]{43}")
 _HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
-_KEY = re.compile(r"[A-Za-z0-9._+/-]{16,1000}={0,2}")
 _LIMITS = {"cores": 65536, "disk_free_mib": 1 << 44, "disk_total_mib": 1 << 44,
            "ram_available_mib": 1 << 34, "load100": 1 << 30}
 
@@ -76,7 +75,7 @@ def _database(service, *, reporter=False):
                     nonce bytea NOT NULL, sealed bytea NOT NULL,
                     last_seen timestamptz, hostname text NOT NULL DEFAULT '',
                     metrics jsonb NOT NULL DEFAULT '{}')""")
-                initialize = SERVERS + PROVIDERS
+                initialize = SERVERS
             else:
                 initialize = ()
             for slot in initialize:
@@ -104,13 +103,11 @@ def _inventory(db, cipher):
             servers[slot] = dict(**hosts.metadata(slot,value),configured=bool(value), revision=revision, updated_at=updated,
                                  last_seen=seen, hostname=hostname, online=bool(value and online),
                                  metrics=_metrics(metrics) if value and online else {})
-        elif org_inboxes.provider_name(slot):
-            # Historical owner cleanup exposes no provider-key suffix or metadata.
+        elif org_inboxes.provider_name(slot) or slot in PROVIDERS:
+            # Retained connections are authenticated but never exposed or used.
             if value:
                 providers[slot] = dict(configured=True,revision=revision,updated_at=updated,hint="",retired=True)
-        else:
-            providers[slot] = _metadata(value.decode("ascii") or None, revision, updated)
-    if not set(SERVERS) <= servers.keys() or not set(PROVIDERS) <= providers.keys():
+    if not set(SERVERS) <= servers.keys():
         raise VaultError(_INVALID)
     return {"servers": servers, "providers": providers}
 
@@ -177,37 +174,6 @@ def capacity(service):
                     + (json.dumps(items, separators=(",",":")) if items else "No reports available."))}
 
 
-def _probe(slot, key):
-    # A single fixed read. Never relay account metadata, keys, headers, URLs or response bodies.
-    if slot == "runpod":
-        host, path, name = "api.runpod.io", "/v2/pods", "pods"
-        headers = {"Authorization":"Bearer "+key}
-    elif slot == "clore":
-        host, path, name = "api.clore.ai", "/v1/my_orders", "orders"
-        headers = {"auth":key}
-    else:
-        raise ValueError("Unknown provider.")
-    try:
-        with closing(HTTPSConnection(host, timeout=6)) as conn:
-            conn.request("GET",path,headers={**headers, "Accept":"application/json"})
-            with conn.getresponse() as res:
-                if res.status in (401,403):
-                    return {"status":"denied"}
-                if res.status != 200:
-                    return {"status":"unavailable"}
-                payload = res.read(1048577)
-                if len(payload) > 1048576:
-                    return {"status":"unavailable"}
-                item = json.loads(payload)
-        if (isinstance(item,dict) and isinstance(item.get(name),list)
-                and not item.get("error") and item.get("code",0)==0):
-            return {"status":"ok", "count":len(item[name]),
-                    "more":bool(item.get("pagination",{}).get("hasNextPage"))}
-    except Exception:
-        pass
-    return {"status":"unavailable"}
-
-
 def _authorize(authorize):
     if authorize is not None and not authorize():
         raise PermissionError("Confirm your current owner session.")
@@ -222,46 +188,27 @@ def edit(service, data, *, authorize=None):
     if action=="prepare_cpu":
         return hosts.prepare(service,data,authorize=authorize)
     mail=org_inboxes.provider_name(slot)
-    if mail and action!="remove":
-        raise ValueError("Mailboxes and credentials belong to each independent agent. Remove only a saved retired connection.")
+    retired=bool(mail) or slot in PROVIDERS
+    if retired and action!="remove":
+        raise ValueError("Personal provider credentials belong to each independent agent. Remove only a saved retired connection.")
     if action in ("identify","connect","update"):
         return hosts.edit(service,data,authorize=authorize)
-    actions = ("pair", "revoke") if hosts.server(slot) else ("save", "remove", "reveal", "check")
-    fields = {"slot", "action", "revision"}
-    if action == "save":
-        fields.add("value")
+    actions=("pair","revoke") if hosts.server(slot) else ("remove",)
+    fields={"slot","action","revision"}
     if action=="pair" and "label" in data:
         fields.add("label")
-    if (not (hosts.server(slot) or slot in PROVIDERS or mail) or action not in actions or type(revision) is not int
-            or revision < 0 or set(data) != fields):
+    if (not (hosts.server(slot) or retired) or action not in actions or type(revision) is not int
+            or revision<0 or set(data)!=fields):
         raise ValueError("Choose a resource, action and current revision.")
-    extra, value = {}, b""
-    if action == "save":
-        key = data["value"]
-        if (not isinstance(key, str) or not _KEY.fullmatch(key)
-                or key.startswith(("-----", "ssh-", "sr_", "sk-", "b3BlbnNzaC1rZXkt"))):
-            raise ValueError("Provide one provider API key.")
-        value = key.encode("ascii")
-    if action == "check":
-        with _database(service) as (db, cipher):
-            _authorize(authorize)
-            row = _locked(db,slot)
-            if revision != row[1] or not (key := _open(cipher,row)):
-                raise Conflict("Refresh and choose a saved key.")
+    extra,value={},b""
+    with _database(service) as (db,cipher):
         _authorize(authorize)
-        extra["check"] = _probe(mail or slot,key.decode("ascii"))
-    with _database(service) as (db, cipher):
-        _authorize(authorize)
-        row = _locked(db, slot)
-        current = _open(cipher, row)
-        if revision != row[1] or mail and not current:
+        if retired and not db.execute("SELECT 1 FROM studio_resources WHERE slot=%s",(slot,)).fetchone():
             raise Conflict("The resource changed. Refresh before trying again.")
-        if action in ("reveal","check"):
-            result={**_report(service, db, cipher), **extra}
-            _authorize(authorize)
-            if action=="reveal":
-                result["value"]=current.decode("ascii") or None
-            return result
+        row=_locked(db,slot)
+        current=_open(cipher,row)
+        if revision!=row[1] or retired and not current:
+            raise Conflict("The resource changed. Refresh before trying again.")
         if action == "pair":
             # A lost pairing response requires rotation. Only the hash is sealed at rest.
             extra["token"] = "sr_" + secrets.token_urlsafe(32)

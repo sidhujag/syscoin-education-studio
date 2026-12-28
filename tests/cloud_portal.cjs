@@ -2552,6 +2552,36 @@ test("Owner decision reading · "+gesture+" press across "+(retired?"a switch to
   }
 });
 
+for(const restore of [false,true])
+test("Owner decision reading · unconfirmed answer describes "+(restore?"an exact retry":"an edit above the fold"),async t=>{
+  const {p,open,handlers,dialog,posts,receipt}=await decisionFixture(t,320);
+  handlers.decision=body=>posts.length===1?"drop":{...receipt,request_id:body.request_id};
+  await p.setViewportSize({width:320,height:236});await p.emulateMedia({reducedMotion:"reduce"});
+  await open("/#activity");
+  await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
+  const field=dialog.getByRole("textbox"),send=dialog.getByRole("button",{name:"Send decision"});
+  const status=dialog.getByRole("status");
+  await field.fill("Hold the build.");await send.press("Enter");
+  await status.filter({hasText:/No confirmation received/}).waitFor();
+  const original=await status.innerText();
+  await field.fill("  ");assert.ok(await send.isDisabled());
+  assert.doesNotMatch(await status.innerText(),/Send|retry/i);
+  await field.fill("Proceed instead.");
+  assert.match(await status.innerText(),/Send uses your edit/);
+  if(restore)await field.fill("  Hold the build.\n");
+  await nextAction(p);await nextAction(p);await decisionKeyTarget(p,send);
+  assert.equal(await send.getAttribute("aria-describedby"),await status.getAttribute("id"));
+  assert.ok(await status.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  assert.equal((await status.innerText())===original,restore);
+  assert.equal(posts.length,1);
+  await p.keyboard.press("Enter");await dialog.waitFor({state:"detached"});assert.equal(posts.length,2);
+  if(restore)assert.deepEqual(posts[1],posts[0]);
+  else{
+    assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);
+    assert.equal(posts[1].body.body,"Proceed instead.");
+  }
+});
+
 test("Owner decision recipient · a namesake changes the label in place and a removed lead closes submission",async t=>{
   const {p,open,handlers,posts,dialog}=await decisionFixture(t,390);
   const roster=handlers.snapshot().members,other=roster.find(m=>m.id==="dev-1");

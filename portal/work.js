@@ -456,12 +456,19 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     // when refresh retires the question. Keep private text out of the key.
     let draftRevision=0;
     function updateActions(){
-      const pending=!!item.sending,replay=item.changed&&unconfirmed;
+      const pending=!!item.sending,replay=item.changed&&unconfirmed,body=input.value.trim();
       input.disabled=pending||!!item.changed;
       later.disabled=pending;
-      send.disabled=pending||(item.changed?!replay:!input.value.trim());
+      send.disabled=pending||(item.changed?!replay:!body);
       setButtonDestination(send,send.disabled?null:replay?request.request_id:draftRevision);
       setButtonDestination(later,pending?null:replay?"close":"later");
+      // Match the same trimmed answer used on submit. Announce a change of
+      // action only once, even if the field has scrolled above the buttons.
+      if(unconfirmed&&!pending&&!item.changed){
+        const message=body===request.body?"No confirmation received. Send again to check.":
+          body?"Earlier answer unconfirmed. Send uses your edit.":"Earlier answer unconfirmed.";
+        if(status.textContent!==message)status.textContent=message;
+      }
     }
     // Native dialog dismissal restores a surviving launcher. A live board
     // can replace it while the prompt is open. Only that invocation may
@@ -485,7 +492,9 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     input.required=true;input.rows=3;input.maxLength=1200;input.dir="auto";
     input.setAttribute("aria-describedby","decision-scope");
     input.oninput=()=>{draftRevision++;updateActions();};
+    status.id="decision-status";
     status.setAttribute("role","status");
+    send.setAttribute("aria-describedby",status.id);
     loading();
     buttons.append(later,send);form.append(content,status,buttons);dialog.append(form);
     document.body.append(dialog);dialog.showModal();later.focus();
@@ -627,7 +636,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
         if(e.status===409||item.changed)item.stale();
         else{
           updateActions();
-          status.textContent=unconfirmed?"No confirmation received. Retry the same answer to check.":e.message;
+          if(!unconfirmed)status.textContent=e.message;
         }
         if(resume)item.pendingReader.handoff(send.disabled?later:send);
       }finally{item.pendingReader?.close();refresh();}

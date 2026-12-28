@@ -411,7 +411,11 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     if(!ready()||current)return;
     const {id,revision,lead_id}=source;
     const author=node("bdi"),recipient=node("bdi");
-    let who,data,request,pinned,unconfirmed=false,retryRefusal="";
+    // An edit can be rejected while a previous answer is still in flight
+    // at the server. Only this dialog, with its pinned question and recipient,
+    // may reuse those requests. Never persist them as drafts.
+    const unconfirmed=new Map();
+    let who,data,pinned,last,serial=0;
     const dialog=node("dialog","site-request"),content=node("div","decision-body"),status=node("p");
     const progress=(initial,slow)=>showProgress(status,initial,slow,{announce:false});
     const loading=()=>progress("Loading…","Still loading the decision…");
@@ -439,16 +443,22 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       content.replaceChildren();
       input.value="";input.disabled=true;
       if(item.sending)return;
-      // A successful write also removes its source. Only replay the exact
-      // original request, on demand, to retrieve its idempotent receipt.
+      // A successful write also removes its source. With the text hidden
+      // we cannot ask the owner to pick between several possible answers.
+      item.replay=unconfirmed.size===1?unconfirmed.values().next().value:null;
       updateActions();
-      send.textContent=unconfirmed?"Retry same answer":"Send decision";
-      later.textContent=unconfirmed?"Close":"Later";
+      send.hidden=unconfirmed.size>1;
+      send.textContent=item.replay?"Retry same answer":"Send decision";
+      later.textContent=unconfirmed.size?"Close":"Later";
       const reader=retry.isConnected?ownedReader(retry,{port:dialog,current:live}):null;
-      const draw=()=>{status.textContent=unconfirmed?(retryRefusal?
-        "Answer unconfirmed. Retry declined. Check "+who+"’s private chat.":
-        "Answer unconfirmed. Check "+who+"’s private chat or retry the original answer."):
-        "This request is no longer current. Check Work before answering.";};
+      const draw=()=>{
+        const check="Check "+who+"’s private chat";
+        if(!unconfirmed.size)status.textContent="This request is no longer current. Check Work before answering.";
+        else if(!item.replay)status.textContent="Multiple answers unconfirmed. "+check+".";
+        else if(item.replay!==last)status.textContent="Earlier answer unconfirmed. Retry resends that earlier answer. "+check+".";
+        else if(item.replay.error)status.textContent="Answer unconfirmed. Retry declined. "+check+".";
+        else status.textContent="Answer unconfirmed. "+check+" or retry the original answer.";
+      };
       if(reader){reader.park(status,draw);if(reader.beforeApply())reader.handoff(later);}
       else draw();
       if(retiring&&document.activeElement===document.body)later.focus({preventScroll:true});
@@ -457,19 +467,32 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     // A press on a draft must not become a retry of an earlier answer
     // when refresh retires the question. Keep private text out of the key.
     let draftRevision=0;
+    function attemptFor(body){
+      return unconfirmed.get(body)??(last?.request.body===body?last:null);
+    }
+    function feedback(body){
+      const attempt=attemptFor(body),error=attempt?.error;
+      if(!unconfirmed.size)return error||"";
+      if(unconfirmed.has(body)){
+        const which=unconfirmed.size>1?"Answer "+attempt.number:"Answer";
+        if(error)return which+" unconfirmed. "+error;
+        return unconfirmed.size>1?"No confirmation received for answer "+attempt.number+". Send retries it.":
+          "No confirmation received. Send retries this answer.";
+      }
+      const warning=unconfirmed.size>1?"Multiple answers unconfirmed.":"Earlier answer unconfirmed.";
+      return body?warning+" "+(error||"Send uses your edit."):warning;
+    }
     function updateActions(){
-      const pending=!!item.sending,replay=item.changed&&unconfirmed,body=input.value.trim();
+      const pending=!!item.sending,body=input.value.trim();
       input.disabled=pending||!!item.changed;
       later.disabled=pending;
-      send.disabled=pending||(item.changed?!replay:!body);
-      setButtonDestination(send,send.disabled?null:replay?request.request_id:draftRevision);
-      setButtonDestination(later,pending?null:replay?"close":"later");
+      send.disabled=pending||(item.changed?!item.replay:!body);
+      setButtonDestination(send,send.disabled?null:item.replay?.request.request_id??draftRevision);
+      setButtonDestination(later,pending?null:item.changed&&unconfirmed.size?"close":"later");
       // Match the same trimmed answer used on submit. Announce a change of
       // action only once, even if the field has scrolled above the buttons.
-      if(unconfirmed&&!pending&&!item.changed){
-        const same=retryRefusal?"Answer unconfirmed. "+retryRefusal:"No confirmation received. Send again to check.";
-        const message=body===request.body?same:
-          body?"Earlier answer unconfirmed. Send uses your edit.":"Earlier answer unconfirmed.";
+      if(last&&!pending&&!item.changed){
+        const message=feedback(body);
         if(status.textContent!==message)status.textContent=message;
       }
     }
@@ -483,10 +506,10 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     }
     function dismiss(){
       if(!live()||item.sending)return;
-      if(!item.changed&&!unconfirmed&&data&&input.value.trim())
+      if(!item.changed&&!unconfirmed.size&&data&&input.value.trim())
         drafts.set(id,{source:data,body:input.value});
       finish();
-      if(unconfirmed)notice("Answer unconfirmed. Check "+who+"’s private chat.");
+      if(unconfirmed.size)notice("Answer unconfirmed. Check "+who+"’s private chat.");
     }
     dialog.setAttribute("aria-label","Owner decision");
     dialog.oncancel=e=>{e.preventDefault();dismiss();};
@@ -605,14 +628,12 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     await read();
     form.onsubmit=async e=>{
       e.preventDefault();
-      if(!live()||!ready()||!data||item.sending||(item.changed&&!unconfirmed))return;
-      const body=item.changed?request.body:input.value.trim();
+      if(!live()||!ready()||!data||item.sending)return;
+      const body=item.changed?item.replay?.request.body:input.value.trim();
       if(!body)return;
-      if(request?.body!==body){
-        unconfirmed=false;
-        request={request_id:crypto.randomUUID(),version:pinned,event_id:id,
-          revision,member_id:data.lead_id,work_id:data.work_id,work_version:data.work_version,body};
-      }
+      last=attemptFor(body)??{number:++serial,request:{request_id:crypto.randomUUID(),version:pinned,event_id:id,
+        revision,member_id:data.lead_id,work_id:data.work_id,work_version:data.work_version,body}};
+      const {request}=last;
       // Keep keyboard focus in the dialog before disabling the submitter.
       // A later Tab or scroll still belongs to the user.
       if(e.submitter===send&&document.activeElement!==send)send.focus({preventScroll:true});
@@ -638,15 +659,13 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
         if(!live())return;
         const resume=item.pendingReader?.beforeApply();
         item.sending=false;
-        unconfirmed=e.status!==409&&(unconfirmed||!e.status||e.status>=500);
-        // A rejected receipt check cannot tell us whether the original write
-        // succeeded. Keep its reason with that answer, never with an edit.
-        retryRefusal=unconfirmed&&e.status>=400&&e.status<500?e.message:"";
+        // A conflict ends just the attempted request. Other refusals do
+        // not settle a previous attempt, including an identical replay.
+        last.error=e.status>=400&&e.status<500?e.message:"";
+        if(e.status===409)unconfirmed.delete(body);
+        else if(!e.status||e.status>=500)unconfirmed.set(body,last);
         if(e.status===409||item.changed)item.stale();
-        else{
-          updateActions();
-          if(!unconfirmed)status.textContent=e.message;
-        }
+        else updateActions();
         if(resume)item.pendingReader.handoff(send.disabled?later:send);
       }finally{item.pendingReader?.close();refresh();}
     };

@@ -2637,6 +2637,65 @@ test("Owner decision reading · a refused retry preserves the unknown outcome an
   assert.deepEqual(posts,[posts[0],posts[0],posts[0]]);
 });
 
+for(const mode of ["restored","retired","during refusal","conflict","first of two","second of two","two retired"])
+test("Owner decision reading · unresolved answers after a refused edit · "+mode,async t=>{
+  const {p,open,handlers,dialog,posts,items,receipt}=await decisionFixture(t,320);
+  const multiple=mode.includes("two"),refusal={status:422,error:"Please revise the wording."};
+  const pending=Promise.withResolvers();t.after(()=>pending.resolve(refusal));
+  handlers.decision=body=>{
+    if(posts.length===1)return "drop";
+    if(multiple&&posts.length===2)return {status:503,error:"No reply."};
+    if(posts.length===(multiple?3:2)){
+      if(mode==="conflict")return {status:409,error:"Decision changed."};
+      return mode==="during refusal"?pending.promise:refusal;
+    }
+    return {...receipt,request_id:body.request_id};
+  };
+  await p.setViewportSize({width:320,height:236});await p.emulateMedia({reducedMotion:"reduce"});
+  await open("/#activity");
+  await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
+  const field=dialog.getByRole("textbox"),send=dialog.locator("button.primary"),status=dialog.getByRole("status");
+  const enter=async text=>{
+    await field.fill(text);await nextAction(p);await nextAction(p);await decisionKeyTarget(p,send);
+  };
+  await enter("Hold.");await p.keyboard.press("Enter");
+  await status.filter({hasText:/No confirmation/}).waitFor();
+  if(multiple){
+    await enter("Test first.");await p.keyboard.press("Enter");
+    await status.filter({hasText:/No confirmation received for answer 2/}).waitFor();
+    assert.notEqual(posts[1].body.request_id,posts[0].body.request_id);
+  }
+  await enter("Proceed.");await p.keyboard.press("Enter");
+  if(mode==="during refusal"){
+    await status.filter({hasText:/sending/i}).waitFor();await decisionKeyTarget(p,status);
+    items.pop();await p.clock.fastForward(16000);await field.waitFor({state:"detached"});pending.resolve(refusal);
+  }else if(mode!=="conflict"){
+    await status.filter({hasText:refusal.error}).waitFor();await decisionKeyTarget(p,send);
+    assert.match(await status.innerText(),/unconfirmed/);
+    if(mode.includes("retired")){items.pop();await p.clock.fastForward(16000);}
+  }
+  const pick=mode==="second of two"?1:0;
+  if(mode==="restored"||mode.includes("of two")){
+    await enter(pick?" Test first. ":"  Hold.\n");
+    assert.match(await status.innerText(),/No confirmation/);
+    assert.doesNotMatch(await status.innerText(),/revise/);
+    if(multiple)assert.ok((await status.innerText()).includes("answer "+(pick+1)));
+  }else{
+    await field.waitFor({state:"detached"});await status.filter({hasText:/unconfirmed/}).waitFor();
+    assert.doesNotMatch(await dialog.innerText(),/Hold\.|Proceed\.|Test first\.|revise the wording/);
+    if(mode==="two retired"){
+      assert.match(await status.innerText(),/private chat/);assert.ok(await send.isDisabled());
+      await dialog.getByRole("button",{name:"Close"}).press("Enter");
+      await dialog.waitFor({state:"detached"});assert.equal(posts.length,3);return;
+    }
+    await dialog.getByRole("button",{name:"Retry same answer"}).waitFor();
+  }
+  assert.equal(posts.length,multiple?3:2);
+  assert.notEqual(posts.at(-1).body.request_id,posts[pick].body.request_id);
+  await send.press("Enter");await dialog.waitFor({state:"detached"});
+  assert.equal(posts.length,multiple?4:3);assert.deepEqual(posts.at(-1),posts[pick]);
+});
+
 test("Owner decision recipient · a namesake changes the label in place and a removed lead closes submission",async t=>{
   const {p,open,handlers,posts,dialog}=await decisionFixture(t,390);
   const roster=handlers.snapshot().members,other=roster.find(m=>m.id==="dev-1");

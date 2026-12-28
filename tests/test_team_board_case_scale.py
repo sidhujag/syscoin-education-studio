@@ -63,7 +63,7 @@ def archive_clone(path,exemplar):
             threads.append((key,ident,url,thread['status'],reply,thread['created_at'],thread['answered_at']))
             def changed(value):
                 if isinstance(value,str):
-                    return value.replace(thread['reply_url'],reply).replace(thread['url'],url).replace(thread['thread'],key)
+                    return {thread['reply_url']:reply,thread['url']:url,thread['thread']:key}.get(value,value)
                 if isinstance(value,list):return [changed(v) for v in value]
                 if isinstance(value,dict):return {k:changed(v) for k,v in value.items()}
                 return value
@@ -83,7 +83,11 @@ def archive_clone(path,exemplar):
               AND m.active=1 AND EXISTS(SELECT 1 FROM org_case_threads t WHERE t.case_id=c.id
                 AND t.status='answered' AND t.answered_at=c.answered_at
                 AND (SELECT count(*) FROM org_case_sources s WHERE s.thread=t.thread)=2)
-              AND (SELECT count(*) FROM org_case_history h WHERE h.case_id=c.id)=3""",(ids,OLD)).fetchone()[0]==COUNT
+              AND (SELECT count(*) FROM org_case_history h WHERE h.case_id=c.id)=3
+              AND EXISTS(SELECT 1 FROM org_case_threads t JOIN org_case_history h ON h.case_id=c.id
+                WHERE t.case_id=c.id AND h.operation='create' AND h.evidence=t.url)
+              AND EXISTS(SELECT 1 FROM org_case_threads t JOIN org_case_history h ON h.case_id=c.id
+                WHERE t.case_id=c.id AND h.operation='verify' AND h.evidence=t.reply_url)""",(ids,OLD)).fetchone()[0]==COUNT
     return ids
 
 def capture(path):

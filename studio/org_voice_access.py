@@ -1,7 +1,7 @@
 """Signed consent to the shared voice service, separate from work and worker keys."""
 import os
 
-from . import org_arrival_mail, org_attendance, org_peer_access, org_roster, org_store as store
+from . import agent_arrival as wire, org_arrival_mail, org_attendance, org_peer_access, org_roster, org_store as store
 from .agent_store import digest
 
 
@@ -60,7 +60,7 @@ def _seat(db, row, route, mode=""):
 
 
 def _approved(db, row, data, operator):
-    from . import agent_arrival as wire, org_arrivals
+    from . import org_arrivals
     space = wire._public(org_arrivals._signer(db))
     expected = wire._voice_terms(space, row["identity"], row["public_key"], row["reference"],
                                  row["member"], data["scope"], data["revision"],
@@ -84,7 +84,7 @@ def exchange(db, now, row, data, state, *, deployment):
         if data.get("worker") is not True or type(data.get("meet")) is not bool:
             raise ValueError("Choose worker voice before adding Meet.")
         options = dict(worker=True, meet=data["meet"])
-    writing = set(data) != set(options)
+    writing = not wire.voice_status(data)
     if state != "placed":
         if writing:
             raise store.Conflict("Check your current placement before changing shared voice.")

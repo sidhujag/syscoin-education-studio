@@ -244,9 +244,9 @@ class Peer:
         """End only this peer's media. The control channel can still settle."""
         if self._stopping is not None:
             return
-        self.sharing = False
-        self.frame = None
         self.block_output()
+        self.sharing = False
+        self.frame = self.last = None
         for track in self._outputs:
             track.stop()
         # A sender may already be encoding or awaiting a transport write.
@@ -374,6 +374,8 @@ class Peer:
         if self.stopped.is_set():
             return False  # A departed peer cannot acknowledge a local receipt.
         if event["type"]=="studio.display":
+            if self.media_stopped:
+                return False
             ident=event.get("presentation_id") or event.get("agent_camera_id")
             if len(self.display_pending)>=32 or ident in self.display_pending or ident in self.display_acked:
                 return False

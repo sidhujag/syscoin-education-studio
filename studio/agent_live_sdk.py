@@ -13,12 +13,13 @@ import re
 import secrets
 import time
 from threading import Condition, Lock
-from typing import NamedTuple
 from types import SimpleNamespace
+from typing import NamedTuple
 
 from . import agent_arrival, agent_model_pool, agent_store, client_dialogue, client_live, client_media, agent_call_memory
 
 MAX_PACKET = 2**20
+_CONTEXT_INTERVAL = 5
 _CLIENT = ["response.item.create","response.create","session.close","session.input_audio.mute",
            "session.thinking.append"]
 _RESULTS = ("response.completed","response.incomplete","response.failed")
@@ -342,6 +343,7 @@ class _Relay:
         self.context_seen={}
         self._context_read=None
         self._opening_context=None
+        self._opening_until=0
         self.renderer_context=None
         self.recall_sources=set()
         self.recalled=False
@@ -1474,6 +1476,8 @@ class _Relay:
     async def prime_context(self):
         # Admission is bounded, not the already-started append. A timeout
         # must not strand an unattempted tail behind committed source pins.
+        if getattr(self.grant,"media",None):
+            self._opening_until=asyncio.get_running_loop().time()+_CONTEXT_INTERVAL
         self._opening_context=asyncio.create_task(self.refresh_context())
         with contextlib.suppress(Exception):
             async with asyncio.timeout(.8):
@@ -1494,6 +1498,11 @@ class _Relay:
         while not self.draining:
             await wake.wait()
             wake.clear()
+            # The first watchdog poll can overlap the opening signed sweep.
+            # Only a fresh, populated renderer cache can satisfy that wake.
+            until,self._opening_until=self._opening_until,0
+            if self.renderer_context and self.renderer_context[0] and asyncio.get_running_loop().time()<until:
+                continue
             with contextlib.suppress(Exception):
                 await self.refresh_context()
 
@@ -1507,8 +1516,9 @@ class _Relay:
             hinted=bool(wake and wake.is_set())
             if hinted:
                 wake.clear()  # Coalesced hint; exact signed replay owns the source.
+                self._opening_until=0
             if now>=next_check or hinted:
-                next_check=now+5
+                next_check=now+_CONTEXT_INTERVAL
                 try:
                     if not await asyncio.to_thread(self._probe,self._current,self.grant.observer_current):
                         return

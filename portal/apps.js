@@ -1460,7 +1460,9 @@ export function createApps(host){
       if(!live(token)||!direct.isConnected||direct.disabled||direct.hidden)return;
       if(!eligible()){check();return;}
       const current=()=>live(token)&&direct.isConnected&&!direct.hidden;
-      const focused=document.activeElement===direct;
+      // WebKit can leave focus on the dialog after a tap or click. Let the
+      // pending status track that action until focus moves elsewhere.
+      const focused=document.activeElement===direct||document.activeElement===host.root;
       const reveal=focused&&elementPlacement(direct)?.full;
       const pane=direct.closest(".ap-scroll,.ap-bar");
       progressInStatus(info,"Opening…","Still opening…");

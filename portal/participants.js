@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft} from "./chat.js";
-import {preventRepeatedActivation,avatarHue,avatarInitials,memberDisplayName,setMemberName,mentionChoices,line,node,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
+import {preventRepeatedActivation,avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionChoices,line,node,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
 
 const paths={
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -1152,7 +1152,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       return [owner,...people,...agents()].map(p=>[p.id,labels.get(p.id).label]);
     }
     const mentions=mentionDraft(draft,()=>agents().map(a=>a.id),id=>member(id)?.name||"");
-    const message=node("span","ph-prompt");
+    const message=node("span","ph-prompt"),reviewList=recipientList([]);
     // Keep both ends of a long recipient list in view. At its boundary a
     // native Home or End can scroll the page away from the focused reader.
     message.onkeydown=e=>{
@@ -1195,7 +1195,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // Keep focus and the reader's position through unrelated arrivals.
       // The latest draft and room checks still belong to the new handlers.
       const [previous,row]=note.children;
-      if(previous?.textContent===text&&row?.childElementCount===actions.length&&
+      const same=typeof text==="string"?previous?.textContent===text:
+        previous?.contains(reviewList)&&reviewList.isEqualNode(text);
+      if(same&&row?.childElementCount===actions.length&&
          actions.every((el,i)=>{
            const prior=row.children[i];
            return prior.textContent===el.textContent&&prior.ariaLabel===el.ariaLabel&&prior.disabled===el.disabled;
@@ -1203,7 +1205,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         actions.forEach((el,i)=>row.children[i].onclick=el.onclick);
         return;
       }
-      message.textContent=text;
+      if(typeof text==="string")message.textContent=text;
+      else{
+        reviewList.replaceChildren(...text.childNodes);
+        message.replaceChildren("Members changed. Review the recipients.",reviewList);
+      }
       const buttons=node("div","ph-options");
       buttons.append(...actions);
       note.replaceChildren(message,buttons);
@@ -1212,7 +1218,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     const reader=draftReader(draft);
     function watch(fields){
-      fields.set(message,fitPrompt);fields.set(draft,reader.resize);
+      // Text zoom can add lines without resizing the capped scrollport.
+      fields.set(message,fitPrompt);fields.set(reviewList,fitPrompt);fields.set(draft,reader.resize);
     }
     function resize(){
       const top=draft.scrollTop;
@@ -1400,7 +1407,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         // Retain an active selection through a click or tap. Focusing an
         // inactive editor here could instead open a reader's keyboard.
         approve.onmousedown=e=>{if(e.button===0&&document.activeElement===draft)e.preventDefault();};
-        promptAction("Members changed. Review before sending to "+names.join(", ")+".",approve);
+        promptAction(recipientList(names),approve);
       }else if(item?.standalone){
         const target=panel.id+":0";
         promptAction(item.error,action("Review as channel post",e=>{

@@ -24,6 +24,16 @@ Use [Impeccable](https://github.com/pbakaus/impeccable)'s critique/audit distinc
 
 ## Reproduce Team and Chats
 
+When a channel action loses its response, hold Space on Restore or Agree while Studio checks the result. Release it after the action becomes available. Check the saved state and request count before pressing again. Only a fresh press may start a new request. Repeat after moving away and back with Tab. For Archive, record whether the first confirmation was accepted or dismissed.
+
+Give ten people the same first name. Choose the last match from a channel and a thread. Check the submitted recipient ID. Change the audience to two members whose names include commas or middle dots. Verify that each name has a distinct boundary in the review and that the last name remains reachable after enlarging the text. Approving the list must leave the draft unsent.
+
+In Tasks, submit a search and press Down during the read. Check that the first eligible match gets focus. Use Tab and Shift+Tab between tasks with identical titles and read each exact ID before linking. Repeat after editing the query or moving focus. Leave the caret where the user put it. Keep modified arrows and input method composition available to the editor. In Knowledge, repeat with a failed search and a failed More request. Activate Try again by keyboard and read the selected title at 320 × 180.
+
+In Find, press Message on a person while the search still has focus. After a delayed lookup, check which chat opened. Repeat after deliberately focusing a different control during the lookup. Keep that new focus.
+
+Open Profile and enlarge the text. Check the full tap targets for Close, Resize and View tasks before touching any of them. With good and failed photos staged, try an unsupported file, type a caption and remove the failed file. Check the warning, caret and edges of the remaining Remove button at adjacent heights. Repeat with Emoji open and with right-to-left text.
+
 Check the same person's name in People, the Chats list, the conversation and its Tasks button. Include a non-emoji letter followed by U+FE0F, joined Arabic, a combining accent and an emoji keycap. Verify the letters on screen as well as the exact name in the source. Opening Tasks should show the same name and filter by that person's ID. Keep an unsent draft throughout.
 
 In a channel, use two members with the same name. Give a third member the name plus the second member's displayed ID suffix. Check that all three mention choices remain distinct in the owner and participant views. Pick each by touch or keyboard. Verify the original text and exact recipient ID in the submitted message. Rename a member while the list is open and check that an old choice cannot replace the draft.

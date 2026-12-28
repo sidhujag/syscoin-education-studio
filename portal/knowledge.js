@@ -579,8 +579,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       status.textContent=list.childElementCount?(readingStatus?(append?
         (rows.length?"More results loaded.":"No additional results on this page."):"Results loaded."):""):
         data.total>0&&(initial||before)?"No results on this page.":term?"No matches. Try a shorter search.":empty;
-      if(handoff)(cards[0]||(!more.hidden?more:list.querySelector(".kb-entry:last-child .kb-card"))||search).focus({preventScroll:preservePosition});
-      else if(revealStatus&&readingStatus&&!elementPlacement(status)?.full)
+      if(handoff){
+        const next=cards[0]||(!more.hidden?more:list.querySelector(".kb-entry:last-child .kb-card"))||search;
+        if(preservePosition)next.focus({preventScroll:true});
+        else resultFocus.focus(next);
+      }else if(revealStatus&&readingStatus&&!elementPlacement(status)?.full)
         status.scrollIntoView({block:"nearest",behavior:"instant"});
       resultFocus.loaded(request);
       if(saved){

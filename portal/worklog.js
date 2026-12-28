@@ -1,4 +1,4 @@
-import { preventRepeatedActivation, $, node, text, channelLabel, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement } from "./ui.js";
+import { preventRepeatedActivation, $, node, text, channelLabel, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, searchResultFocus, setAriaDisabled, recipientLines } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -114,12 +114,12 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     const search=taskQuery.value.trim();
     if(!busy||search!==(page.search||"")||page.path.length)load(home(page.filter,search),false,null,"",search?searchVersion:null);
   };
-  taskQuery.onkeydown=e=>{
-    if(e.key==="ArrowDown"&&!busy&&taskQuery.value.trim()===(page?.search||"")){
-      const first=root.querySelector(".task-card:enabled");
-      if(first){e.preventDefault();first.focus();}
-    }
-  };
+  // Search is explicit. Down may follow an existing read, never submit one.
+  const currentSearch=()=>current()&&page&&!page.item&&!page.message&&!linking&&
+    taskQuery.value.trim()===(page.search||"");
+  const resultFocus=searchResultFocus(taskQuery,
+    ()=>!busy&&currentSearch()&&root.querySelector(".task-card:enabled"),
+    ()=>busy&&currentSearch()&&request);
   // Keep the one list search field mounted through page reads. An older
   // read or passive refresh must not replace a newer draft or its caret.
   function render(...children){
@@ -365,6 +365,17 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     if(!data.items.length)box.append(node("p","task-empty",page.search?"No matching tasks. Try a shorter title or exact ID.":
       filter&&!page.path.length&&!data.before?"No assignments or submissions recorded yet.":"No tasks on this page."));
     const grid=node("div","task-cards");
+    // A centered tall card can hide the task ID. Keep it in view as
+    // keyboard users compare results, including the distinguishing suffix.
+    grid.addEventListener("focusin",({target,relatedTarget})=>{
+      if(relatedTarget!==taskQuery&&!grid.contains(relatedTarget))return;
+      if(!target.matches(".task-card:focus-visible"))return;
+      const label=target.querySelector(page.search?".task-byline span":"strong");
+      if(fullyVisible(label))return;
+      const {top,bottom}=readingBounds();
+      const block=page.search&&label.getBoundingClientRect().height>bottom-top?"end":"start";
+      label.scrollIntoView({block,inline:"nearest",behavior:"instant"});
+    });
     for(const card of data.items){
       const item=button(null,()=>selection?link(card,selection,true,anchor(item),item):
         load({item:card.key,parent:page,anchor:anchor(item)}),"task-card");
@@ -668,6 +679,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   }
   async function load(next,quiet=false,at=null,warning="",announceSearch=null){
     if(!current())return;
+    resultFocus.cancel();
     request?.abort();
     const cycle=request=new AbortController();
     const valid=()=>cycle===request&&current();
@@ -765,6 +777,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         if(resultNotice!==undefined)searchStatus.textContent=announceSearch!==null&&announceSearch===searchVersion&&
           searchBar.contains(origin)&&document.activeElement===origin&&document.hasFocus()&&
           taskQuery.value.trim()===(next.search||"")?resultNotice:"";
+        if(document.hasFocus())resultFocus.loaded(cycle);
       }
     }
   }
@@ -936,7 +949,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     const message=option.message+" ";
     const same=previous&&previous.checkpoint===checkpoint&&previous.revision===revision&&previous.check===check;
     if(same){
-      previous.ariaDisabled=String(disabled);
+      setAriaDisabled(previous,disabled);
       if(status.firstChild.data===message)return;
     }
     followStatus(previous);
@@ -964,7 +977,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     // Keep the result anchored while the reply list regains its height.
     if(check)action.onmousedown=e=>{if(e.button===0&&document.activeElement===action)e.preventDefault();};
     action.checkpoint=checkpoint;action.revision=revision;action.check=check;
-    action.ariaDisabled=String(disabled);
+    setAriaDisabled(action,disabled);
     action.onkeydown=preventRepeatedActivation;
     if(previous&&previous===document.activeElement)focusStatus();
     status.replaceChildren(label,action);
@@ -1249,7 +1262,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       if(!ready()||!page||!group||page.group.revision!==group.revision||archived()||!hasRecipients()||page.root.held)return;
       if(reviewed?.revision!==group.revision){
         const recipients=recipientLabels(group,reviewed);
-        if(confirm("Use these channel members?\n"+recipients.join(", "))){
+        if(confirm("Use these channel members?\n"+recipientLines(recipients))){
           reviewed=rememberAudience(group,recipients);notice="Members reviewed. Send when ready.";controls();
         }
         return;

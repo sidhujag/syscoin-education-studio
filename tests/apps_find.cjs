@@ -272,6 +272,37 @@ for(const width of [320,1180])test("Find · one-step Message checks the exact cu
   assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
 });
 
+for(const width of [320,1180])test("Find · a pointer Message follows the chosen person unless focus moves at "+width,async t=>{
+  const {p,panel,button,search,directory,find,state,calls}=await mount(t,width,640);
+  const reads=[];
+  p.on("request",r=>{
+    const q=new URL(r.url()).searchParams;
+    if(q.get("op")==="messages")reads.push(q.get("member"));
+  });
+  await directory();await find();
+  const direct=button("Message Sam Ray"),activate=()=>width===320?direct.tap():direct.click();
+  const exact=d=>d.action==="discover"&&d.query==="sam";
+  let release;
+  const pending=new Promise(resolve=>release=resolve);
+  state.hook=d=>exact(d)?pending:null;
+  try{
+    await activate();
+    await panel.getByRole("status").filter({hasText:/opening/i}).waitFor();
+    await search.click();
+  }finally{release();}
+  await p.waitForFunction(()=>!document.querySelector('[data-contact="sam"]')?.disabled);
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(reads,[]);
+  // Activate from the search field without focusing the button by script.
+  state.hook=null;await activate();await p.waitForSelector("#messages article");
+  assert.deepEqual(reads,["sam"]);
+  assert.equal(await p.innerText("#person"),"Sam Ray");
+  assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
+  assert.ok(!await panel.isVisible());
+  assert.equal(calls.filter(exact).length,2);
+  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+});
+
 test("A person opens the owner profile without sending, and respects a newer draft",async t=>{
   const {p,directory,find,pick,button,calls}=await mount(t,1320,856);
   await directory();await find();await pick("Sam Ray").click();

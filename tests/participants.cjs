@@ -1000,13 +1000,14 @@ for(const [thread,height,size,name,font,label=""] of [
   // The final line box can fit while accents extend beyond it. Measure
   // the ink relative to an empty inline block on its actual baseline.
   const ink=await list.evaluate((el,name)=>{
-    const marker=document.createElement("span");marker.style.display="inline-block";el.append(marker);
+    const last=el.querySelector("[role=listitem]:last-child bdi");
+    const marker=document.createElement("span");marker.style.display="inline-block";last.append(marker);
     const baseline=marker.getBoundingClientRect().top;marker.remove();
     const style=getComputedStyle(el),ctx=document.createElement("canvas").getContext("2d");
     ctx.font=style.fontSize+" "+style.fontFamily;
     const glyphs=ctx.measureText(name),box=el.getBoundingClientRect();
     return {first:baseline-glyphs.actualBoundingBoxAscent,last:baseline+glyphs.actualBoundingBoxDescent,
-      top:Math.max(0,box.top),bottom:Math.min(innerHeight,box.bottom),end:el.textContent.endsWith(name+".")};
+      top:Math.max(0,box.top),bottom:Math.min(innerHeight,box.bottom),end:last.textContent===name};
   },name);
   assert.ok(ink.end&&ink.first>=ink.top-.5&&ink.last<=ink.bottom+.5,JSON.stringify(ink));
   await nextAction(p);assert.ok(await approve.evaluate(el=>el===document.activeElement));
@@ -1042,6 +1043,29 @@ test("Participant composer · Home and End keep the focused recipient list in vi
   await p.keyboard.press(lineEndKey);
   assert.equal(await draft.evaluate(el=>el.selectionStart),text.length);
   assert.equal(await draft.inputValue(),text);await noParticipantWrites(p);
+});
+
+test("Participant composer · text zoom makes a capped approval list keyboard reachable",async t=>{
+  const p=await mount(t,1180,"UTC",{height:320});
+  await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const pane=p.locator(".ph-side"),draft=pane.locator("textarea"),list=pane.locator(".ph-prompt");
+  await draft.fill("Review privately.");
+  await p.evaluate(async()=>{fixture.info.channels[0].revision++;await home.refresh("chat");});
+  const approve=button(pane,"Use current audience");await approve.focus();
+  const enlarge=size=>list.evaluate(async(el,size)=>{
+    el.style.fontSize=size+"px";
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    return [el.clientHeight,el.scrollHeight,el.tabIndex];
+  },size);
+  const [height,initial,tab]=await enlarge(12);
+  assert.deepEqual([initial,tab],[height,-1]);
+  const [same,content]=await enlarge(24);
+  assert.ok(same===height&&content>height);
+  await nextAction(p,true);assert.ok(await list.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("End");
+  await p.waitForFunction(el=>el.scrollTop>0&&el.scrollTop+el.clientHeight>=el.scrollHeight,await list.elementHandle());
+  await nextAction(p);assert.ok(await approve.evaluate(el=>el===document.activeElement));
+  await approve.press("Enter");assert.equal(await draft.inputValue(),"Review privately.");await noParticipantWrites(p);
 });
 
 test("Participant composer · a newly clipped audience stays accessible before approval",async t=>{
@@ -1636,6 +1660,30 @@ for(const width of [320,1180])for(const mode of ["caret","selection","pointer","
   const chosen=["Tab","Enter"].includes(mode);
   assert.deepEqual(after,{value:chosen?"Please review @Ana Cruz ":mode==="newline"?"\n"+text:text,focused:chosen||mode==="newline",open:false});
   assert.equal(await p.evaluate(()=>fixture.calls.some(c=>c.op==="channel-post")),false);
+});
+
+for(const [width,reply] of [[320,true],[1180,false]])test("Review recipients · separate names in the participant "+(reply?"thread":"channel"),async t=>{
+  const p=await mount(t,width);
+  await p.evaluate(async()=>{
+    const names=["Lee, Jordan","Miles","Lee","Jordan, Miles"];
+    fixture.info.members.push(...names.map((name,i)=>({id:"reader-"+i,name,role:"Designer"})));
+    await home.refresh();
+  });
+  if(reply)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const pane=p.locator(reply?".ph-side":".ph-main"),draft=pane.locator("textarea");
+  await draft.fill("Review this draft.");
+  for(const [i,pair] of [["Lee, Jordan","Miles"],["Lee","Jordan, Miles"]].entries()){
+    await p.evaluate(async i=>{
+      fixture.groupMembers=["reader-"+(2*i),"reader-"+(2*i+1)];
+      fixture.info.channels[0].revision++;await home.refresh("chat");
+    },i);
+    const approve=button(pane,"Use current audience");await approve.waitFor();
+    const list=pane.getByRole("list",{name:"Recipients",exact:true});
+    assert.deepEqual(await list.getByRole("listitem").allTextContents(),["Owner","Marie Weber",...pair]);
+    assert.ok(await button(pane,"Send message").isDisabled());
+    if(reply)await approve.tap();else await approve.press("Enter");
+    assert.equal(await draft.inputValue(),"Review this draft.");await noParticipantWrites(p);
+  }
 });
 
 for(const width of [320,1180])test("Participant audience · same-name replacements are explicit before approval at "+width,async t=>{

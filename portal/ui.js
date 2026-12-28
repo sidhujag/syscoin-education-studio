@@ -1,10 +1,28 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
-// Enter activates on keydown. A repeated Space can arm a new button
-// for activation on keyup, even if the press began on a different one.
+// Enter acts immediately. WebKit can keep a Space press armed across
+// blur and refocus, even when another action ran in between.
+const heldSpace=new WeakSet();
+function cancelSpace(){heldSpace.delete(this);}
+function releaseSpace(e){
+  if(e.key===" "&&!e.isComposing&&e.keyCode!==229&&!heldSpace.delete(this))e.preventDefault();
+}
+// An unavailable action can keep focus while another request is checked.
+export function setAriaDisabled(button,disabled){
+  button.ariaDisabled=String(disabled);
+  if(disabled)heldSpace.delete(button);
+}
 export function preventRepeatedActivation(e){
-  if(e.target.tagName!=="BUTTON")return;
-  if((e.key==="Enter"&&e.repeat)||(e.key===" "&&(e.repeat||e.target.disabled)))e.preventDefault();
+  const button=e.target;
+  if(button.tagName!=="BUTTON"||e.isComposing||e.keyCode===229)return;
+  if(e.key!=="Enter"&&e.key!==" ")return;
+  if(e.repeat||button.disabled||button.ariaDisabled==="true")e.preventDefault();
+  else if(e.key===" "){
+    heldSpace.add(button);
+    button.addEventListener("blur",cancelSpace);
+    button.addEventListener("click",cancelSpace);
+    button.addEventListener("keyup",releaseSpace);
+  }
 }
 
 // Replacing a live status can briefly empty its row. WebKit may clamp
@@ -54,7 +72,7 @@ export function searchResultFocus(field,firstResult,pendingRead,titleSelector){
       if(wanted)e.preventDefault();
     }
   });
-  return {cancel,loaded(request){
+  return {cancel,focus:focusResult,loaded(request){
     if(wanted!==request)return;
     cancel();
     const first=document.activeElement===field&&firstResult();
@@ -501,6 +519,21 @@ export function setMemberName(el,name){
   if(name!==display)el.title=name;
   else el.removeAttribute("title");
   return el;
+}
+// Keep one label per item in the interface and per line in a native
+// confirmation. A line break inside a name belongs to that same person.
+const recipientText=label=>label.replace(/\s+/g," ").replace(/\p{Cc}/gu,"");
+export const recipientLines=labels=>labels.map(recipientText).join("\n");
+export function recipientList(labels){
+  const list=node("span","recipient-list");
+  list.role="list";list.ariaLabel="Recipients";
+  for(const label of labels){
+    const item=node("span");item.role="listitem";
+    item.append(node("bdi","",recipientText(label)));
+    if(list.childElementCount)list.append("\n");
+    list.append(item);
+  }
+  return list;
 }
 export const channelLabel=title=>title&&!title.startsWith("#")?"#"+title:title;
 // Only the currently authorized title list is available, not its hidden or

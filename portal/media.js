@@ -1,4 +1,4 @@
-import { preventRepeatedActivation, $, node, pathIcon, showProgress, elementPlacement, focusChatReader, watchFocusedReader } from "./ui.js";
+import { preventRepeatedActivation, $, node, countLabel, pathIcon, showProgress, elementPlacement, focusChatReader, watchFocusedReader } from "./ui.js";
 
 const chunk=256*1024, maxBytes=24*1024*1024;
 const formats=new Set(["image/jpeg","image/png","image/webp","image/gif","video/mp4","video/webm","video/quicktime",
@@ -168,6 +168,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     const scope=available()?"Previews only":"No access";
     access.querySelector("span").textContent=scope;
     $("file-count").textContent=keep.size>1?String(keep.size):"";
+    failed.parentElement.dataset.kept=countLabel(keep.size,"file");
     access.ariaLabel=scope+" · Preview access"+(keep.size>1?" · "+keep.size+" attachments":"");
     $("preview-description").textContent=notice.textContent;
     if(strip.hidden&&details.open)details.close();
@@ -198,7 +199,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     entries=entries.filter(f=>!files.includes(f));draw();
   }
   // A rejection can outlive the layout it first appeared in. Use the
-  // concise explanation if the full one no longer fits beside Send. A
+  // concise explanation if both warnings, the draft and Send cannot fit. A
   // later resize must never start scrolling a reader back to the draft.
   let rejection;
   function fitRejection(){
@@ -206,7 +207,8 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     const {label,short}=rejection;
     const where=elementPlacement(label);
     if(!where)return;
-    const top=$("post").getBoundingClientRect().top;
+    const top=Math.min($("post").getBoundingClientRect().top,$("draft").getBoundingClientRect().top,
+      failed.hidden?Infinity:failed.getBoundingClientRect().top);
     if(where.rect.bottom-top>where.clip.bottom-where.clip.top){
       label.textContent=" "+short;
       rejection=null;
@@ -235,7 +237,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     if(files.some(f=>!f.size))return reject("Empty file.");
     if(files.some(f=>!formats.has(normalize(f.type))||f.type.startsWith("audio/")))
       return reject(mode==="channel"?"Choose a photo or video. Channels share visual previews only.":
-        "Choose a photo or video. This agent receives visual previews only.","Photo/video only.");
+        "Choose a photo or video. This agent receives visual previews only.","Use photo or video.");
     const tooMany=entries.length+files.length>4;
     if(tooMany||[...entries.map(f=>f.file),...files].reduce((n,f)=>n+f.size,0)>maxBytes)
       return reject("Use up to four attachments, 24 MiB total.",tooMany?"Max four files.":"24 MiB maximum.");

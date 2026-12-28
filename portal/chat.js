@@ -566,11 +566,13 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
     const end=input.selectionStart,match=input.value.slice(0,end).match(/(?:^|[\s(,¿¡«“])@([\p{L}\p{M}\d'’.-]*(?: [\p{L}\p{M}'’.-]+)?)$/u);
     if(!match)return;
     const query=normalized(match[1]),start=end-match[1].length;
-    const options=mentionChoices(current.map(id=>({id,name:author(id)})));
-    for(const option of options.filter(p=>normalized(p.name).split(" ").some(w=>w.startsWith(query))||
-                                          normalized(p.name).startsWith(query)).slice(0,8)){
+    // Limit the height of the menu, not the recipients. Typing more of a
+    // shared name cannot bring a later match into a truncated list.
+    for(const option of mentionChoices(current.map(id=>({id,name:author(id)})))){
       const {id,name:label}=option;
-      if(normalized(label)===query&&!option.marked&&!slots.length)continue;
+      const name=normalized(label);
+      if(!name.startsWith(query)&&!name.split(" ").some(word=>word.startsWith(query)))continue;
+      if(name===query&&!option.marked&&!slots.length)continue;
       if(slots.some(t=>t.start===start-1&&t.end===end))continue;
       const button=node("button","",option.label);
       button.type="button";button.id=menu.id+"-option-"+menu.children.length;

@@ -1,4 +1,4 @@
-import { preventRepeatedActivation, $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
+import { preventRepeatedActivation, setAriaDisabled, $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -1963,6 +1963,8 @@ function followChannelAction(){
 // A fast rotation can clamp the scroll offset in an intermediate layout
 // and return to the same dimensions before ResizeObserver runs.
 window.addEventListener("resize",followChannelAction);
+// WebKit can report the final scroll clamp only through the visual viewport.
+window.visualViewport?.addEventListener("resize",followChannelAction);
 const channelSize=new ResizeObserver(followChannelAction);
 channelSize.observe(channelReader);
 channelSize.observe($("group-status"));
@@ -2015,6 +2017,7 @@ function groupStatus(group,paused){
   if(box.contains(document.activeElement))focusChannelDetails();
   box.dataset.key=signature;
   const actions=node("div","buttons");
+  actions.onkeydown=preventRepeatedActivation;
   actions.addEventListener("focusin",({target})=>{
     if(target.matches(":focus-visible"))revealChannelAction(target);
   });
@@ -2030,7 +2033,6 @@ function groupStatus(group,paused){
     button.type="button";
     button.dataset.channelAction=action;
     if(action==="restore_group")button.dataset.restore="";
-    button.onkeydown=preventRepeatedActivation;
     button.onclick=()=>{
       if(!current()||button.ariaDisabled==="true")return;
       rememberPress(button);
@@ -2077,11 +2079,11 @@ function groupStatus(group,paused){
   actions.sync=()=>{
     const state=channelActionState(group);
     for(const button of writes)
-      button.ariaDisabled=String(!channelActionReady(button.dataset.channelAction,state));
+      setAriaDisabled(button,!channelActionReady(button.dataset.channelAction,state));
     statusText(note,channelNotice(group,state));
     if(!state?.check&&document.activeElement===check)focusChannelDetails();
     check.hidden=!state?.check;
-    check.ariaDisabled=String(!!state?.disabled);
+    setAriaDisabled(check,!!state?.disabled);
   };
   box.append(actions);
 }
@@ -2161,7 +2163,8 @@ function drawAudience(list){
   const recipients=audienceLabels(next);
   // Update the names before retiring any actions below them. WebKit can
   // clamp the reader to the end of an intermediate, shorter member list.
-  text("description",recipients.join(" · ")||"No current members");
+  const description=$("description"),names=recipients.length?recipientList(recipients):document.createTextNode("No current members");
+  if(!description.firstChild?.isEqualNode(names))description.replaceChildren(names);
   groupStatus(next,list.reply_holds||[]);
   $("manage-group").hidden=false;
   $("manage-group").onclick=()=>picker.open(next);
@@ -2221,7 +2224,7 @@ function drawAudience(list){
       });
       return;
     }
-    if(!confirm("Use this audience?\n"+recipients.join(", ")))return;
+    if(!confirm("Use this audience?\n"+recipientLines(recipients)))return;
     const resume=!e.detail&&document.activeElement===$("audience");
     audience=rememberAudience(next,recipients);pendingPost=null;$("audience").hidden=true;
     setChannelPost(!channelRestricted(next));
@@ -2699,7 +2702,7 @@ function invitationDetails(calendar,now,stamp,hasMeet){
 // Keep long and multilingual task titles readable outside the compact action.
 function profileAssignment(task){
   const summary=task?(task.active?"Assigned":"Last task")+" · "+elapsed(task.at)+"\n"+task.title:"";
-  const label=task?(task.active?"View assigned task":"View last task"):"View tasks and discussions";
+  const label=task?(task.active?"View assigned task":"View last task"):"View tasks";
   if($("profile-assignment").textContent!==summary)text("profile-assignment",summary);
   if($("profile-work").textContent!==label)text("profile-work",label);
 }

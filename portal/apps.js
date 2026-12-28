@@ -1863,6 +1863,14 @@ export function createApps(host){
       info.textContent=text;
       if(follow)info.scrollIntoView({block:"nearest",behavior:"instant"});
     }
+    // A matching read after a lost response confirms exactly the same
+    // choice. Keep the same feedback and keyboard position in both cases.
+    function confirmed(){
+      if("subscribed" in values){
+        feedback(!app.subscribed?"No longer following.":app.native?
+          "Following new changes privately.":"Following shared updates.");
+      }else removeInfo=true;
+    }
     // Activation moves focus to the status before the browser necessarily
     // reveals the button. Show it now. Later updates respect scrolling away.
     if(onStatus())info.scrollIntoView({block:"nearest",behavior:"instant"});
@@ -1884,15 +1892,11 @@ export function createApps(host){
         feedback("This setting changed again. The current setting is shown.");
         return;
       }
-      if("pinned" in values){
-        app.pinned=item.pinned;
+      if("pinned" in values||"subscribed" in values){
+        if("pinned" in values)app.pinned=item.pinned;
+        else app.subscribed=item.subscribed;
         syncPreferences(app);
-        removeInfo=true;
-      }else if("subscribed" in values){
-        app.subscribed=item.subscribed;
-        syncPreferences(app);
-        feedback(!item.subscribed?"No longer following.":app.native?
-          "Following new changes privately.":"Following shared updates.");
+        confirmed();
       }else{
         if(!reconcile)Object.assign(app,item);
         repaintAccess();
@@ -1932,9 +1936,7 @@ export function createApps(host){
         if(current()?.app?.id===app.id)await currentAccess(token,true);
         else catalog().catch(()=>{});
         if("enabled" in values)host.changed?.(null);
-        if(live(token)&&matches()){
-          removeInfo=true;return;
-        }
+        if(live(token)&&matches())return confirmed();
       }
       if(!live(token))return;
       feedback(message(e));

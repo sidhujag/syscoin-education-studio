@@ -3925,7 +3925,7 @@ test("An enabled app conflict retains only the current newer control · "+role+"
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote"].includes(d.action)));
 });
 
-for(const result of ["saved","refused","access changed"])
+for(const result of ["saved","refused","access changed","lost reply"])
 test("App preference · reading above a pending save survives "+result,async t=>{
   const {p,app,writes,requests}=await mount(t,{width:320,height:240});
   const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll");
@@ -3941,6 +3941,7 @@ test("App preference · reading above a pending save survives "+result,async t=>
     if(b.action==="preferences"){
       saves.push(b);pending.resolve();await save.promise;
       if(result==="saved"){app.subscribed=true;return route.fulfill({json:{item:app}});}
+      if(result==="lost reply"){app.subscribed=true;return route.abort("failed");}
       if(result==="refused")return route.fulfill({status:422,json:{error:"Try later."}});
       app.preference_stamp="new";app.permissions.present=false;
       return route.fulfill({status:409,json:{error:"App access changed."}});
@@ -3965,7 +3966,13 @@ test("App preference · reading above a pending save survives "+result,async t=>
   const chosen=await inspect();
   assert.ok(chosen.top<initial.top&&chosen.hidden&&chosen.edge<0&&chosen.edge+chosen.height>0);
   save.resolve();
-  const expected=result==="saved"?"Following shared updates.":result==="refused"?"Try later.":"App access changed.";
+  if(result==="lost reply"){
+    await notice.filter({hasText:"Checking the current setting…"}).waitFor();await paint();
+    assert.equal((await inspect()).top,chosen.top);
+    refresh.resolve();
+  }
+  const expected=result==="saved"||result==="lost reply"?"Following shared updates.":
+    result==="refused"?"Try later.":"App access changed.";
   await notice.filter({hasText:expected}).waitFor();await paint();
   assert.equal((await inspect()).top,chosen.top);
   assert.ok(await notice.evaluate(el=>el===document.activeElement));

@@ -1250,7 +1250,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(typeof text==="string")message.textContent=text;
       else{
         reviewList.replaceChildren(...text.childNodes);
-        message.replaceChildren("Members changed. Review the recipients.",reviewList);
+        message.replaceChildren("Members changed.",reviewList);
       }
       const buttons=node("div","ph-options");
       buttons.append(...actions);

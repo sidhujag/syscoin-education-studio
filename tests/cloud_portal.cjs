@@ -2437,8 +2437,13 @@ test("Owner decision reading · keyboard recovery during submission with "+mode,
   assert.equal(posts.length,2);assert.deepEqual(posts[1],posts[0]);
 });
 
-for(const moved of [false,true])
-test("Owner decision reading · denied retry "+(moved?"respects a deliberate wheel":"keeps Later in view"),async t=>{
+// Cover a loading state that fits as well as a shorter window with real
+// scroll range. A wheel must move the pane before the denial arrives.
+for(const [height,mode] of [[126,"fits"],[96,"stationary"],[96,"wheel"]])
+test("Owner decision reading · denied retry "+({
+  fits:"when loading fits",stationary:"keeps Later in view",wheel:"respects a deliberate wheel",
+})[mode],async t=>{
+  const moved=mode==="wheel";
   const {p,open,handlers,dialog,posts}=await decisionFixture(t,568);
   const briefing=handlers.briefing,waiting=Promise.withResolvers(),reply=Promise.withResolvers();
   const denied={status:403,error:"This account could not be verified for this workspace."};
@@ -2448,14 +2453,15 @@ test("Owner decision reading · denied retry "+(moved?"respects a deliberate whe
     if(++reads===1)return {status:503,error:"Service unavailable. Refresh to verify the saved state."};
     waiting.resolve();return reply.promise;
   };
-  await p.setViewportSize({width:320,height:126});await p.emulateMedia({reducedMotion:"reduce"});
+  await p.setViewportSize({width:320,height});await p.emulateMedia({reducedMotion:"reduce"});
   await open("/#activity");
   await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
   const retry=dialog.getByRole("button",{name:"Retry",exact:true}),later=dialog.getByRole("button",{name:"Later"});
   const status=dialog.locator("p[role=status]");
   await retry.focus();await decisionKeyTarget(p,retry);
   await p.keyboard.press("Enter");await waiting.promise;await decisionKeyTarget(p,status);
-  assert.ok(await dialog.evaluate(d=>d.scrollTop>0));
+  if(mode==="fits")assert.ok(await dialog.evaluate(d=>d.scrollHeight===d.clientHeight&&d.scrollTop===0));
+  else assert.ok(await dialog.evaluate(d=>d.scrollTop>0));
   if(moved){
     const box=await dialog.boundingBox();
     await dialog.evaluate(d=>d.addEventListener("wheel",e=>{

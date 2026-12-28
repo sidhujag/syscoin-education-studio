@@ -1115,6 +1115,7 @@ export function createApps(host){
     const recover=focus&&!returning&&v.kind==="result";
     const followRefusal=focus&&refusal&&document.activeElement===refusal&&elementPlacement(refusal)?.full;
     clearTimeout(timer);reloadSearch=null;main.replaceChildren();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
+    if(bar.parentElement!==frame)frame.append(bar);
     const title=node("h2","ap-heading",v.title);
     title.tabIndex=-1;title.title=v.title;
     if(v.app?.provider)title.dataset.provider=v.app.provider;
@@ -1897,6 +1898,11 @@ export function createApps(host){
   }
   function settings(app){
     const box=node("details","ap-settings"),access=app.permissions;
+    // A form may finish loading while someone is using settings. Keep
+    // its actions after the form until the settings reader closes.
+    box.ontoggle=()=>{
+      if(main.contains(box))(box.open?body:frame).append(bar);
+    };
     box.append(node("summary","","Access & updates"),hint(app.native?
       access.invoke?"Private views are for you. Review each change before confirming.":"You can’t use this app right now.":line(
         access.invoke?"Run privately":"No run permission",

@@ -3980,28 +3980,47 @@ test("One app preference per key press · "+role+" "+action+" "+result+" "+key,a
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
 });
 
-for(const pending of ["tools","describe"])
-test("App settings · Follow stays under the pointer while loading "+pending,async t=>{
-  const {p,app,state,requests,writes}=await mount(t,{role:"participant",width:1180,height:640});
+for(const [pending,role,viewportWidth,viewportHeight,multiple=false,expanded=false] of [
+  ["tools","participant",1180,640],["describe","participant",1180,640],
+  ["tools","participant",1180,640,true],["tools","participant",1180,640,true,true],
+  ["tools","participant",1180,360,true],["describe","owner",320,180],
+  ["describe","participant",320,360],["describe","participant",568,300]
+])
+test("App settings · Follow stays under the pointer while loading "+pending+" · "+role+" "+viewportWidth+"×"+viewportHeight+
+    (multiple?" three operations":"")+(expanded?" expanded":""),async t=>{
+  const {p,app,state,requests,writes}=await mount(t,{role,width:viewportWidth,height:viewportHeight});
   const panel=p.locator(".apps-host"),follow=button(panel,"Follow updates");
   const held=Promise.withResolvers();t.after(()=>held.resolve());
   app.preference_stamp="reviewed";
   state.hook=async d=>{
-    if(d.action===pending)await held.promise;
+    if(d.action===pending){
+      await held.promise;
+      if(multiple)return {items:["lint","compile","build"].map(name=>({name,title:name+" the build",version:"v1",present:true})),next:null};
+    }
     if(d.action==="preferences"){app.subscribed=d.subscribed;return {item:app};}
   };
   const saves=()=>requests.filter(d=>d.action==="preferences");
   const loading=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action===pending);
+  if(role==="participant"&&!await button(p,"Find & apps").isVisible())await p.locator(".ph-main button.ph-mobile").press("Enter");
   await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
-  await loading;await panel.locator(".ap-settings summary").press("Enter");await follow.focus();
+  await loading;
+  if(expanded)await button(panel,"Expand app").press("Enter");
+  await panel.locator(".ap-settings summary").press("Enter");await follow.focus();
+  const settle=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await follow.scrollIntoViewIfNeeded();await settle();
   const {x,y,width,height}=await follow.boundingBox(),point=[x+width/2,y+height/2];
   const hit=()=>follow.evaluate((el,[x,y])=>el.contains(document.elementFromPoint(x,y)),point);
   await p.mouse.move(...point);assert.ok(await hit());await p.mouse.down();
-  held.resolve();await panel.locator(".ap-form").waitFor();
+  held.resolve();
+  await (multiple?panel.locator(".ap-list .ap-row").nth(2):panel.locator(".ap-form")).waitFor();
+  await settle();
   assert.deepEqual(saves(),[]);assert.ok(await hit(),"Follow moved away from the held press");
   await p.mouse.up();await button(panel,"Unfollow updates").waitFor();
   assert.deepEqual(saves(),[{action:"preferences",app:app.id,revision:app.revision,
     preference_stamp:"reviewed",subscribed:true}]);
+  await panel.locator(".ap-settings summary").press("Enter");
+  if(!multiple)await button(panel.locator(".ap-panel > .ap-bar"),"Run privately").waitFor();
+  assert.ok(await fits(p));
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
 });
 

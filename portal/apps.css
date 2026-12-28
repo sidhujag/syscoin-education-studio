@@ -63,8 +63,9 @@
 }
 .ap-bar .ap-hint{text-align:center}
 .ap-content{
-  display:flex;flex-direction:column;gap:16px;margin:auto;padding:18px 18px max(24px,env(safe-area-inset-bottom));
-  max-width:580px;
+  --ap-reading-width:580px;--ap-inset:18px;
+  display:flex;flex-direction:column;gap:16px;margin:auto;padding:18px var(--ap-inset) max(24px,env(safe-area-inset-bottom));
+  max-width:var(--ap-reading-width);
 }
 .ap-content>.ap-list:empty,.ap-hint:empty,.ap-actions:empty{display:none}
 .ap-view-link{
@@ -387,6 +388,16 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
   .ap-panel .ap-search select{max-width:145px}
   .ap-panel .ap-search select[data-find="true"]{max-width:max(145px,8em)}
 }
+/* An app can resolve to a form or a wider operation list. Give settings
+   the same width while loading and after either response. */
+@container app (min-width:720px) and (height > 420px){
+  .ap-content:has(.ap-settings)>:is(.ap-identity,.ap-description,.ap-preference-refusal,.ap-between){
+    width:100%;max-width:calc(var(--ap-reading-width) - 2 * var(--ap-inset));align-self:center;
+  }
+}
+@container app (min-width:720px) and (max-height:420px){
+  .ap-content:has(.ap-settings){max-width:920px}
+}
 @container app (max-height:500px){
   .ap-top{padding-block:3px}
   .ap-content{padding-block:10px}
@@ -395,34 +406,36 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
 }
 @container app (max-height:420px){
   .ap-content{gap:8px}
-  .ap-content:has(>.ap-form)>.ap-description{display:none}
-  .ap-content:has(>.ap-form) .ap-identity .ap-mark{display:none}
-  .ap-content:has(>.ap-form) .ap-identity .ap-copy{display:flex;align-items:baseline;gap:8px}
-  .ap-content:has(>.ap-form) .ap-identity strong{font-size:14px}
-  .ap-content:has(>.ap-form) .ap-between{padding-block:0}
+  .ap-content:has(>.ap-form,.ap-settings)>.ap-description{display:none}
+  .ap-content:has(>.ap-form,.ap-settings) .ap-identity .ap-mark{display:none}
+  .ap-content:has(>.ap-form,.ap-settings) .ap-identity .ap-copy{display:flex;align-items:baseline;gap:8px}
+  .ap-content:has(>.ap-form,.ap-settings) .ap-identity strong{font-size:14px}
+  .ap-content:has(>.ap-form,.ap-settings) .ap-between{padding-block:0}
   .ap-content .ap-title{font-size:16px}
   .ap-form{gap:10px}
   .ap-form>.ap-title+.ap-hint{margin-top:-5px}
   .ap-audience{padding:7px 10px}
 }
 @container app (max-height:420px) and (max-width:459px){
-  .ap-top:has(~.ap-scroll .ap-form) .ap-heading[data-provider]::after{
+  .ap-top:has(~.ap-scroll :is(.ap-form,.ap-settings)) .ap-heading[data-provider]::after{
     content:attr(data-provider);display:block;margin-top:2px;color:var(--ap-note);
     font-size:12px;font-weight:400;letter-spacing:0;overflow:hidden;text-overflow:ellipsis;
   }
-  .ap-content:has(>.ap-form){gap:5px;padding-top:3px}
-  .ap-content:has(>.ap-form) .ap-identity{display:none}
+  .ap-content:has(>.ap-form,.ap-settings){gap:5px;padding-top:3px}
+  .ap-content:has(>.ap-form,.ap-settings) .ap-identity{display:none}
   .ap-form{gap:6px}
   .ap-form .ap-field :is(input,select){margin-top:3px}
 }
 @container app (max-height:420px) and (min-width:460px){
-  .ap-content:has(>.ap-form):has(>.ap-identity){
+  .ap-content:has(>.ap-form,.ap-settings):has(>.ap-identity){
     display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:10px 18px;
     align-items:start;grid-template-rows:auto 1fr;
   }
-  .ap-content:has(>.ap-form) .ap-identity .ap-copy{display:block}
-  .ap-content:has(>.ap-form) .ap-between{gap:0}
+  .ap-content:has(>.ap-form,.ap-settings) .ap-identity .ap-copy{display:block}
+  .ap-content:has(>.ap-form,.ap-settings) .ap-between{gap:0}
+  .ap-content:has(>.ap-identity)>.ap-between{grid-column:1}
   .ap-content:has(>.ap-identity) .ap-form{grid-column:2;grid-row:1 / 3}
+  .ap-content:has(.ap-settings)>:is(.ap-search,.ap-list,.ap-more,[role=status]){grid-column:1 / -1}
 }
 @container app (max-height:260px){
   .ap-panel .ap-bar:not(:empty){max-height:62px}
@@ -439,6 +452,7 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
   .ap-panel:has(>.ap-scroll>.ap-view)>.ap-bar .ap-actions .ap-btn{height:auto;flex:1 1 auto}
 }
 
+.ap-scroll>.ap-bar:not(:empty){max-height:none;overflow:visible}
 .ap-panel .ap-effect{display:block;color:var(--ap-accent);font-size:12px;font-weight:600;margin-bottom:2px}
 .ap-panel .ap-notices{
   border-radius:14px;padding:14px 16px;background:#172621;border:1px solid var(--ap-line);

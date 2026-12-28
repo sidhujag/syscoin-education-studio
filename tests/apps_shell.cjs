@@ -859,6 +859,32 @@ test("Apps chooser · moving Mention between the composer and chooser keeps keyb
   assert.equal(await draft.inputValue(),"Check the plans.");assert.deepEqual(writes,[]);
 });
 
+for(const focus of ["launcher","reading","draft","messages"])
+test("Composer · late Apps withdrawal keeps participant focus · "+focus,async t=>{
+  const ready=Promise.withResolvers();t.after(()=>ready.resolve());
+  const {p,user,requests,writes}=await mount(t,{role:"participant",width:320,height:640,styleGate:ready.promise});
+  const main=p.locator(".ph-main"),draft=main.locator("textarea"),feed=main.locator(".ph-feed");
+  const mention=button(main,"Mention an agent"),plus=button(main,"Mentions and apps");
+  const selection=()=>draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection,el.scrollTop,scrollY]);
+  await draft.fill("Check the plans.");await draft.evaluate(el=>el.setSelectionRange(2,8,"backward"));
+  await mention.focus();const direct=await mention.elementHandle(),before=await selection();
+  assert.deepEqual(before.slice(0,4),["Check the plans.",2,8,"backward"]);
+  assert.ok(await direct.evaluate(el=>el===document.activeElement));
+  ready.resolve();await main.locator(".apps-add:focus").waitFor();
+  assert.ok(await plus.isVisible());assert.deepEqual(await selection(),before);
+  if(focus==="draft")await draft.focus();
+  if(focus==="messages")await feed.focus();
+  const top=focus==="launcher"?null:await feed.evaluate(el=>{el.scrollTop=Math.floor(el.scrollHeight/2);return el.scrollTop;});
+  if(top!==null)assert.ok(top>0);
+  user.apps=false;await p.clock.fastForward(6500);
+  await main.locator(".apps-add").waitFor({state:"detached"});await mention.waitFor();
+  const target=focus==="draft"?draft:focus==="messages"?feed:direct;
+  assert.ok(await target.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(await selection(),before);
+  if(top!==null)assert.equal(await feed.evaluate(el=>el.scrollTop),top);
+  assert.deepEqual(writes,[]);assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+});
+
 test("Composer · a phone without Apps keeps the direct mention action",async t=>{
   const {p,requests,writes}=await mount(t,{role:"participant",apps:false,width:320,height:640});
   const main=p.locator(".ph-main"),draft=main.locator("textarea");
@@ -2610,9 +2636,43 @@ test("Private response · a refusal "+(inline?"in chat":"in Apps")+" keeps both 
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote","respond"].includes(d.action)));
 });
 
-test("Private response · retry keeps the other answer separate until an explicit second send",async t=>{
-  const {p,dm,card,history,requests,writes,state}=await mount(t);
-  signedPrivateCard(card,history);await dm();
+for(const width of [390,1180])test("Private response · returning from People keeps actions and Retry at "+width,async t=>{
+  const {p,card,history,channel,state,requests,writes}=await mount(t,{role:"participant",width,height:720});
+  const main=p.locator(".ph-main"),side=p.locator(".ph-side"),row=main.locator('[data-message="39"]');
+  await row.locator(".ap-card").waitFor();
+  signedPrivateCard(card,history);card.audience="#Infrastructure · 3 people";
+  channel.app_revision++;await p.clock.fastForward(6100);
+  const sent=()=>requests.filter(r=>r.action==="respond"),draft=main.locator("textarea");
+  const visit=async()=>{
+    await main.locator(".ph-head .ph-people").click();
+    await button(side,"Back").click();await side.waitFor({state:"hidden"});
+  };
+  await draft.fill("Separate chat draft");await visit();
+  await button(row,"Choose build").click();
+  const field=row.getByLabel("Build",{exact:true});
+  await field.selectOption({label:"B"});await visit();
+  assert.equal(await field.evaluate(el=>el.selectedOptions[0]?.label),"B");
+  assert.equal(sent().length,0);
+  state.hook=b=>b.action!=="respond"?undefined:sent().length===1?{error:"Lost receipt"}:{event:card.event,submitted:true};
+  await button(row,"Send privately").click();
+  const retry=button(row,"Retry same response");await retry.waitFor();await visit();
+  // A receipt for some prior answer does not settle this particular request.
+  history.at(-2).body="Build verification completed.";
+  card.sent=true;channel.app_revision++;await p.clock.fastForward(6500);
+  await main.locator('[data-message="38"]').getByText(history.at(-2).body,{exact:true}).waitFor();
+  assert.equal(sent().length,1);await retry.click();
+  await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.equal(sent().length,2);assert.deepEqual(sent()[1],sent()[0]);
+  assert.deepEqual(sent()[0].values,{build:"B"});
+  assert.equal(await draft.inputValue(),"Separate chat draft");assert.deepEqual(writes,[]);
+});
+
+for(const readback of [false,true])
+test("Private response · retry keeps the other answer separate until an explicit second send"+(readback?" after refresh":""),async t=>{
+  const {p,dm,card,history,requests,writes,state,channel}=await mount(t);
+  signedPrivateCard(card,history);
+  if(readback)card.sent=false;
+  await dm();
   const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host");
   const field=root=>root.getByLabel("Build",{exact:true});
   await button(row,"Choose build").click();await field(row).selectOption({label:"A"});
@@ -2626,6 +2686,13 @@ test("Private response · retry keeps the other answer separate until an explici
   assert.equal(await field(row).evaluate(el=>el.selectedOptions[0]?.label),"A");
   assert.ok(await button(row,"Send privately").isDisabled());
   await retry.click();await panel.getByText("Sent privately.",{exact:true}).waitFor();
+  if(readback){
+    const shared=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON()?.action==="shared");
+    history.at(-2).body="Build B is ready.";
+    card.sent=true;channel.app_revision++;await p.clock.fastForward(6500);
+    assert.equal((await (await shared).json()).items[0].sent,true);
+    await p.locator('#messages [data-message="38"]').getByText(history.at(-2).body,{exact:true}).waitFor();
+  }
   await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});
   assert.equal(await field(row).evaluate(el=>el.selectedOptions[0]?.label),"A");
   assert.equal(sent().length,2);assert.deepEqual(sent()[0],sent()[1]);
@@ -2634,6 +2701,80 @@ test("Private response · retry keeps the other answer separate until an explici
   await row.getByText("Sent privately.",{exact:true}).waitFor();
   assert.equal(sent().length,3);assert.notEqual(sent()[0].request_id,sent()[2].request_id);
   assert.deepEqual(sent()[2].values,{build:"A"});assert.deepEqual(writes,[]);
+});
+
+for(const refused of [false,true])for(const fresh of ["click","Enter"])
+test("Private response · disabled press across "+(refused?"refusal":"success")+" then fresh "+fresh,async t=>{
+  const {p,dm,card,history,writes}=await mount(t,{width:1320,height:846});
+  signedPrivateCard(card,history);await dm();
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host");
+  const field=scope=>scope.getByLabel("Build",{exact:true});
+  await button(row,"Choose build").click();await field(row).selectOption({label:"A"});
+  await button(row,"Open").click();await button(panel,"Choose build").click();
+  await field(panel).selectOption({label:"B"});
+  const held=Promise.withResolvers(),attempts=[],reason="Please review this choice.";
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="respond")return route.fallback();
+    if(attempts.push(body)===1){
+      await held.promise;
+      if(refused)return route.fulfill({status:422,json:{error:reason}});
+    }
+    return route.fulfill({json:{event:card.event,submitted:true}});
+  });
+  await button(panel,"Send privately").click();
+  await panel.getByText("Sending privately…",{exact:true}).waitFor();
+  const send=await button(row,"Send privately").elementHandle();
+  assert.ok(await send.isDisabled());await send.scrollIntoViewIfNeeded();
+  const r=await send.boundingBox(),point=[r.x+r.width/2,r.y+r.height/2];
+  const hit=()=>send.evaluate((el,xy)=>el.isConnected&&el.contains(document.elementFromPoint(...xy)),point);
+  assert.ok(await hit());await p.mouse.move(...point);await p.mouse.down();
+  held.resolve();await panel.getByText(refused?reason:"Sent privately.",{exact:true}).waitFor();
+  assert.ok(await send.isEnabled());assert.ok(await hit());await p.mouse.up();
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  assert.equal(attempts.length,1);assert.equal(await field(row).evaluate(el=>el.selectedOptions[0]?.label),"A");
+  const next=button(row,refused?"Send privately":"Send another privately");
+  if(fresh==="click")await next.click();else await next.press("Enter");
+  await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.deepEqual(attempts.map(b=>[b.event,b.stamp,b.button,b.values]),
+    ["B","A"].map(build=>[card.event,card.stamp,"choose",{build}]));
+  assert.notEqual(attempts[0].request_id,attempts[1].request_id);assert.deepEqual(writes,[]);
+});
+
+for(const change of ["sent","revoked","stamp"])
+test("Private response · only a receipt update preserves the unsent Apps answer · "+change,async t=>{
+  const {p,dm,card,history,channel,requests,writes,state}=await mount(t,{width:1180,height:760});
+  signedPrivateCard(card,history);card.sent=false;
+  card.actions.push({...card.actions[0],id:"defer",label:"Review later"});await dm();
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host");
+  const field=root=>root.getByLabel("Build",{exact:true}),sent=()=>requests.filter(r=>r.action==="respond");
+  await p.fill("#draft","Separate chat draft");
+  await button(row,"Choose build").click();await field(row).selectOption({label:"A"});
+  await button(row,"Open").click();await button(panel,"Review later").click();
+  await field(panel).selectOption({label:"B"});
+  state.hook=body=>body.action==="respond"?{event:card.event,submitted:true}:undefined;
+  await button(row,"Send privately").click();await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.equal(await field(panel).evaluate(el=>el.selectedOptions[0]?.label),"B");
+
+  card.sent=true;
+  if(change==="revoked"){card.can_respond=false;card.actions=[];}
+  if(change==="stamp")card.stamp="new-stamp";
+  const check=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON()?.action==="shared");
+  channel.app_revision++;await p.clock.fastForward(6600);
+  const response=await check;await response.finished();
+  assert.equal((await response.json()).items[0].sent,true);
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  assert.deepEqual(sent().map(r=>[r.button,r.values]),[["choose",{build:"A"}]]);
+  assert.equal(await field(panel).count(),change==="sent"?1:0);
+  if(change==="sent"){
+    assert.equal(await field(panel).evaluate(el=>el.selectedOptions[0]?.label),"B");
+    await button(panel,"Send another privately").click();
+    await panel.getByText("Sent privately.",{exact:true}).waitFor();
+    assert.equal(sent().length,2);assert.notEqual(sent()[0].request_id,sent()[1].request_id);
+    assert.deepEqual([sent()[1].button,sent()[1].values],["defer",{build:"B"}]);
+  }
+  assert.equal(await p.inputValue("#draft"),"Separate chat draft");assert.deepEqual(writes,[]);
 });
 
 for(const field of [true,false])test("Private response · held Enter cannot submit from "+(field?"a text field":"Send privately"),async t=>{
@@ -2735,6 +2876,40 @@ for(const width of [320,1180])test("Agent-authored private DM form uses the ordi
   assert.equal(await messages.evaluate(el=>el.scrollTop),clippedPosition);
   assert.equal(requests.filter(r=>r.action==="respond").length,6);
   assert.deepEqual(writes,[]);
+});
+
+for(const panelSend of [false,true])
+test("Private response · chat keeps the inline answer after a receipt from "+(panelSend?"Apps":"another session"),async t=>{
+  const {p,dm,card,channel,history,requests,writes,state}=await mount(t,{width:1180,height:760});
+  signedPrivateCard(card,history);card.sent=false;delete card.actions[0].inputSchema.properties.build.enum;
+  state.hook=b=>b.action==="respond"?{event:card.event,submitted:true}:undefined;
+  const sent=()=>requests.filter(b=>b.action==="respond");
+  await dm();await p.fill("#draft","Separate chat draft");
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host");
+  const field=scope=>scope.getByLabel("Build",{exact:true}),inline=field(row);
+  await button(row,"Choose build").click();await inline.fill("Alpha");
+  await button(row,"Send privately").waitFor();
+  if(panelSend){
+    await button(row,"Open").click();await button(panel,"Choose build").click();
+    await field(panel).fill("Beta");await button(panel,"Send privately").click();
+    await panel.getByText("Sent privately.",{exact:true}).waitFor();
+    await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});
+    // The inline button already reflects the local receipt. A nearby post
+    // marks when the chat has actually rendered the server's projection.
+    history.at(-2).body="The build report is ready.";
+  }
+  await inline.evaluate(el=>{el.focus();el.setSelectionRange(1,4,"backward");});
+  card.sent=true;channel.app_revision++;await p.clock.fastForward(6500);
+  if(panelSend)await p.locator('#messages [data-message="38"]').getByText(history.at(-2).body,{exact:true}).waitFor();
+  const again=button(row,"Send another privately");await again.waitFor();
+  assert.deepEqual(await inline.evaluate(el=>[el.value,el===document.activeElement,el.selectionStart,el.selectionEnd,el.selectionDirection]),
+    ["Alpha",true,1,4,"backward"]);
+  assert.equal(sent().length,panelSend?1:0);
+  await again.press("Enter");await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.deepEqual(sent().map(b=>b.values),panelSend?[{build:"Beta"},{build:"Alpha"}]:[{build:"Alpha"}]);
+  assert.ok(sent().every(b=>b.event===card.event&&b.stamp===card.stamp&&b.button==="choose"));
+  if(panelSend)assert.notEqual(sent()[0].request_id,sent()[1].request_id);
+  assert.equal(await p.inputValue("#draft"),"Separate chat draft");assert.deepEqual(writes,[]);
 });
 
 for(const [width,height,scale,mode] of [[320,340,1,"wheel"],[1180,340,1,"wheel"],[320,340,2,"wheel"],[568,300,2,"wheel"],

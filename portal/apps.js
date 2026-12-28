@@ -561,11 +561,24 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     return {form};
   }
   const change=app?.native&&tool.effect==="change";
-  const run=button(interaction?(interaction.again?"Send another privately":"Send privately"):change?"Review change":app.native?"View privately":"Run privately",null,"ap-primary");
+  const run=button(interaction?"Send privately":change?"Review change":app.native?"View privately":"Run privately",null,"ap-primary");
   form.id="app-inputs-"+id();
   run.type="submit";run.setAttribute("form",form.id);
+  let responseState;
   if(interaction){
-    form.append(div("consent",icon("lock"),hint((interaction.again?"This sends a separate response privately to ":"Your answers go privately to ")+interaction.author+". Do not enter passwords or secrets.")));
+    const to=interaction.author+". Do not enter passwords or secrets.";
+    const consent=hint("Your answers go privately to "+to);
+    form.append(div("consent",icon("lock"),consent));
+    responseState=(again,pending)=>{
+      // Re-enabling even the same label after a refusal needs a new press.
+      setButtonDestination(run,pending?"pending":again);
+      run.disabled=pending;
+      if(again){
+        run.textContent="Send another privately";
+        consent.textContent="This sends a separate response privately to "+to;
+      }
+    };
+    responseState(interaction.again,false);
   }else if(app.native){
     run.dataset.returnKey="native-operation";
     if(!change)form.append(div("consent",icon("lock"),hint("Only you see the details. Studio saves a receipt.")));
@@ -589,7 +602,7 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
   // Review and confirmation occupy opposite halves of the footer. A rapid
   // second tap in the same place cannot commit a change.
   const actions=change?div("actions",run,hint(tool.fresh?"Requires a recent sign-in.":"Nothing changes until you confirm.")):run;
-  return {form,run,actions};
+  return {form,run,actions,responseState};
 }
 function changeReview(app,tool,args,submit,edit,retry,choice){
   const form=node("form","ap-box");
@@ -816,7 +829,7 @@ export function createApps(host){
         const c=await currentCard(v.card);
         if(!relevant())return;
         // The current card, not a cached draft, authorizes retaining inputs.
-        if(c&&v.projection===JSON.stringify(c)&&main.querySelector(".ap-slot"))return;
+        if(c&&cards.get(main.querySelector(".ap-slot"))?.refresh?.(c))return;
         serial++;main.replaceChildren();bar.replaceChildren();
         if(c)presentCard(v,c);
         else {dropResponse(v);delete v.projection;main.append(hint("This shared item is no longer available."));}
@@ -2614,11 +2627,14 @@ export function createApps(host){
     if(!c?.can_fill||!c.stamp||c.stamp!==card.stamp)
       throw Object.assign(Error("This form changed. Reopen it from the chat."),{status:410});
   }
+  // A private delivery receipt can change independently of the signed
+  // question. Every other field must match before keeping an answer.
+  function responseProjection({sent,...card}){return JSON.stringify(card);}
   function presentCard(v,c){
     if(c.mode==="interactive"){
       // A hidden full card keeps only its existing local editor map. Never
       // restore fields until this exact current projection is reauthorized.
-      const projection=JSON.stringify(c);
+      const projection=responseProjection(c);
       if(v.projection!==projection||!c.can_respond)dropResponse(v);
       v.card=c;v.projection=projection;
     }
@@ -2732,6 +2748,15 @@ export function createApps(host){
     }
     return toggle;
   }
+  // Opening People or a thread retires the panel but may leave the same
+  // inline card in place. Recheck its source and current audience.
+  function sameInlineSource(slot,bound){
+    if(!bound.destination||slot.dataset.appFull==="true"||!slot.isConnected)return false;
+    const now=host.origin(slot);
+    return valid(now)&&now.source===bound.source&&now.revision===bound.revision&&
+      now.readOnly===bound.readOnly&&now.destination?.thread===bound.destination.thread&&
+      now.destination?.root===bound.destination.root;
+  }
   // An inline card receives only the current chat projection. Reading or
   // voting on it never calls a provider. Reuse the same ID after a lost ACK.
   function card(slot,c,full=false,view){
@@ -2825,16 +2850,8 @@ export function createApps(host){
       const job={pending:true,body:retry?.body||{action:"vote",event:c.event,stamp,choice,request_id:id()}};
       function mounted(){
         if(valid(context))return true;
-        // A discussion changes the panel epoch but leaves the channel
-        // mounted. Recheck that exact source and audience before updating.
-        if(!context.destination)return false;
         for(const inline of cards.keys()){
-          if(!inline.isConnected||inline.dataset.appFull==="true"||
-             inline.dataset.appEvent!==String(c.event)||inline.dataset.appStamp!==stamp)continue;
-          const now=host.origin(inline);
-          if(valid(now)&&now.source===context.source&&now.revision===context.revision&&
-             now.readOnly===context.readOnly&&now.destination?.thread===context.destination.thread&&
-             now.destination?.root===context.destination.root)return true;
+          if(inline.dataset.appEvent===String(c.event)&&inline.dataset.appStamp===stamp&&sameInlineSource(inline,context))return true;
         }
         return false;
       }
@@ -2859,6 +2876,7 @@ export function createApps(host){
   // A generic attachment submits one answer to its signed author. No app
   // lookup, tool execution, provider view, or room-visible form result.
   function interactiveCard(slot,c,full,entry,view){
+    if(cards.get(slot)?.refresh?.(c))return;
     const choices=c.actions||[],interactive=!!choices.length;
     // The signed IDs select the responses. Keep authored labels unless two
     // choices look alike; then make their exact IDs visible in both places.
@@ -2886,11 +2904,25 @@ export function createApps(host){
     }
     slot.replaceChildren(box);
     const bound=host.origin(slot);
-    const mounted=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&valid(bound);
+    const mounted=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&
+      (valid(bound)||sameInlineSource(slot,bound));
     for(const action of choices){
       const b=button(action.label,()=>choose(action,b),"ap-choice");labelAction(b,action);
       b.dataset.returnKey="response:"+action.id;buttons.push(b);actions.append(b);
     }
+    const projection=view?.projection??responseProjection(c);
+    render.refresh=next=>{
+      if(!mounted()||projection!==responseProjection(next))return false;
+      // This flag confirms a prior answer, never a particular pending
+      // request. Preserve its Retry, the editor, selection and launcher.
+      if(next.sent===true&&!sent){
+        sent=true;
+        editing?.fields.responseState?.(sent,!!editing.fields.run.disabled);
+        if(!notice.textContent)notice.textContent=editing?
+          "Another response was sent. Your draft is unsent.":"You already sent a response.";
+      }
+      return true;
+    };
     cards.set(slot,render);
     render();
     const restored=view?.responseDraft;
@@ -2956,10 +2988,15 @@ export function createApps(host){
       const job=votes.get(c.event),prior=document.activeElement;
       const parked=receiptReader?.notice===notice&&receiptReader.job===attempt?receiptReader:null;
       function draw(){
-        buttons.forEach(b=>b.disabled=!c.can_respond||!!job&&!job.done);
+        const blocked=!!job&&!job.done;
+        buttons.forEach(b=>{
+          setButtonDestination(b,blocked);
+          b.disabled=!c.can_respond||blocked;
+        });
         // Only the editor that submitted becomes a receipt. Another copy of
         // this card can have a different unsent answer, even for the same choice.
-        if(editing?.fields.run)editing.fields.run.disabled=!!job&&!job.done;
+        if(job?.done)sent=true;
+        editing?.fields.responseState?.(sent,blocked);
         if(!job){
           // Reattach a refused answer before handing off focus to its
           // notice so the reader sees the final layout.
@@ -2969,10 +3006,8 @@ export function createApps(host){
             error|| (sent?"You already sent a response.":"");
           return notice;
         }
-        if(job.done)sent=true;
         if(!editing)editor.replaceChildren();
         else if(job.done||job.pending){
-          if(job.done&&editing.fields.run)editing.fields.run.textContent="Send another privately";
           notice.textContent=job.done?"Another response was sent. Your draft is unsent.":
             "Sending another response. Your draft is unsent.";
           return notice;

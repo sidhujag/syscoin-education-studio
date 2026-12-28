@@ -713,7 +713,15 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       window.visualViewport?.removeEventListener("scroll",position);
       document.removeEventListener("keydown",escape,true);
       nav.remove();root.remove();menu.remove();
-      for(const el of document.querySelectorAll(".apps-add"))el.remove();
+      // Withdrawing Apps restores the inline action in this composer only.
+      for(const plus of document.querySelectorAll(".apps-add")){
+        const mention=plus===document.activeElement&&plus.classList.contains("apps-compact")&&
+          plus.parentElement.querySelector(".ph-mention");
+        plus.remove();
+        if(mention&&document.activeElement===document.body&&!mention.hidden&&!mention.disabled&&
+           mention.getClientRects().length&&readContext(sources.get(plus))?.destination)
+          mention.focus({preventScroll:true});
+      }
       for(const el of document.querySelectorAll(".apps-inline"))el.replaceWith(node("p","",el.fallback));
     }
   };

@@ -28,6 +28,8 @@ On a phone, write a two-line message and open **+**. Choose **@**, insert a ment
 
 Start two different private answers on the same card, one in chat and one in Apps. Reject a submission, return to chat, and check that each draft kept its own text. After a lost reply, retry only the original request. Only an explicit second send can post the other answer.
 
+Repeat in both directions after a successful send. Refresh the card and switch tabs. The unsent answer should survive a receipt update. A change to the audience, form or permission to reply must retire the old editor. As a participant, visit **People** and return before choosing an answer, sending it or retrying a lost reply. Check that the separate chat draft stays intact.
+
 Use an isolated headless Linux runner. On a shared workstation, coordinate one browser worker across all suites and reviewers. Run engines in sequence, cap CPU, memory and process count, and verify that the runner exits before starting the next job. This includes signed tests that launch browsers indirectly. A headless flag alone can still create many desktop helper processes on macOS.
 
 Record the engine build, viewport, input mode and fixture revision with each result. Keep the original failures alongside any runner adjustments or new assertions. A desktop wheel at phone width covers that input and layout only. Exercise touch separately.

@@ -164,13 +164,16 @@ for(const [width,height] of [[320,340],[568,340],[1180,340]])for(const [scale,fo
   const b=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
   const r=b(el),list=b(el.closest(".ph-list")),side=b(el.closest(".ph-sidebar")),s=getComputedStyle(el),count=el.querySelector(".ph-count"), cs=getComputedStyle(count);
   const label=[...el.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim());const range=document.createRange();range.selectNodeContents(label);const g=range.getBoundingClientRect(),cb=b(count);
-  const textStyle=n=>({fg:n.color,bg:n.backgroundColor,fontWeight:n.fontWeight,border:n.borderColor,decoration:n.textDecorationLine,decorationColor:n.textDecorationColor,outline:n.outline,outlineOffset:n.outlineOffset});
+  const textStyle=n=>({fg:n.color,bg:n.backgroundColor,fontWeight:n.fontWeight,border:n.borderColor,decoration:n.textDecorationLine,decorationColor:n.textDecorationColor,outline:n.outline,outlineStyle:n.outlineStyle,outlineWidth:n.outlineWidth,outlineColor:n.outlineColor,outlineOffset:n.outlineOffset});
   const before=getComputedStyle(el,":before"),after=getComputedStyle(el,":after");
+  const probe=document.createElement("button");probe.hidden=true;probe.style.setProperty("display","none","important");probe.style.setProperty("color","ButtonText","important");probe.style.setProperty("background-color","ButtonFace","important");el.parentElement.append(probe);
+  const system=getComputedStyle(probe),palette={buttonText:system.color,buttonFace:system.backgroundColor};probe.remove();
+  const c=document.createElement("canvas");c.width=c.height=1;const ctx=c.getContext("2d",{willReadFrequently:true});const luminance=color=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);const [r,g,b,a]=ctx.getImageData(0,0,1,1).data;if(a!==255)return null;return [r,g,b].map(n=>n/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4).reduce((v,n,i)=>v+n*[.2126,.7152,.0722][i],0);};const ratio=(a,b)=>{a=luminance(a);b=luminance(b);return a===null||b===null?null:(Math.max(a,b)+.05)/(Math.min(a,b)+.05);};palette.markerContrast=ratio(before.borderInlineStartColor,s.backgroundColor);palette.nativeContrast=ratio(palette.buttonText,palette.buttonFace);
   return {r,list,side,label:label.textContent,count:count.textContent,current:el.getAttribute("aria-current"),style:textStyle(s),countStyle:textStyle(cs),
    labelRange:{left:g.left,right:g.right,top:g.top,bottom:g.bottom},countRect:cb,focus:document.activeElement===el,focusVisible:el.matches(":focus-visible"),
    labelHit:el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)),countHit:el.contains(document.elementFromPoint(cb.left+cb.width/2,cb.top+cb.height/2)),
    hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),root:document.documentElement.scrollWidth,viewport:innerWidth,
-   before:{content:before.content,width:before.width,border:before.border,position:before.position,background:before.backgroundColor,inlineStart:before.insetInlineStart,blockStart:before.insetBlockStart,blockEnd:before.insetBlockEnd,borderInlineStartWidth:before.borderInlineStartWidth,borderInlineStartColor:before.borderInlineStartColor,borderInlineStartStyle:before.borderInlineStartStyle,pointerEvents:before.pointerEvents},
+   palette,before:{content:before.content,width:before.width,border:before.border,position:before.position,background:before.backgroundColor,inlineStart:before.insetInlineStart,blockStart:before.insetBlockStart,blockEnd:before.insetBlockEnd,borderInlineStartWidth:before.borderInlineStartWidth,borderInlineStartColor:before.borderInlineStartColor,borderInlineStartStyle:before.borderInlineStartStyle,pointerEvents:before.pointerEvents},
    after:{content:after.content,width:after.width,border:after.border,position:after.position,background:after.backgroundColor}};
  });
  const initial=await measure();assert.ok(!initial.focus);
@@ -183,10 +186,10 @@ for(const [width,height] of [[320,340],[568,340],[1180,340]])for(const [scale,fo
  if(process.env.STUDIO_PASS53_GEOMETRY)console.log("PASS53-CURRENT "+JSON.stringify({width,height,scale,forced,scheme,initial,focused}));
  assert.ok([initial,focused].every(m=>m.label==="Tasks"&&m.count==="1"&&m.hit&&m.labelHit&&m.countHit&&m.root===m.viewport&&m.r.left>=0&&m.r.right<=width&&m.r.top>=0&&m.r.bottom<=height&&m.r.top>=m.side.top&&m.r.bottom<=m.side.bottom&&m.labelRange.left>=m.r.left&&m.labelRange.right<=m.r.right&&m.countRect.right<=m.r.right),JSON.stringify({initial,focused}));
  assert.deepEqual(initial.r,focused.r);
- assert.match(focused.style.outline,/solid 2px$/);
+ assert.equal(focused.style.outlineStyle,"solid");assert.equal(focused.style.outlineWidth,"2px");
  if(forced==="active"){
-  const marker=m=>m.before.content==='""'&&m.before.position==="absolute"&&m.before.inlineStart==="4px"&&m.before.blockStart==="9px"&&m.before.blockEnd==="9px"&&m.before.borderInlineStartWidth==="3px"&&m.before.borderInlineStartStyle==="solid"&&m.before.borderInlineStartColor===(scheme==="light"?"rgb(0, 0, 0)":"rgb(255, 255, 255)")&&m.before.pointerEvents==="none";
-  assert.ok(marker(initial)&&marker(focused),"Current-page marker must remain visible separately from native focus in system colors");
+  const marker=m=>m.before.content==='""'&&m.before.position==="absolute"&&m.before.inlineStart==="4px"&&m.before.blockStart==="9px"&&m.before.blockEnd==="9px"&&m.before.borderInlineStartWidth==="3px"&&m.before.borderInlineStartStyle==="solid"&&m.before.borderInlineStartColor===m.palette.buttonText&&m.palette.buttonText!==m.palette.buttonFace&&m.before.borderInlineStartColor!==m.style.bg&&m.palette.markerContrast>=3&&m.before.pointerEvents==="none";
+  assert.ok(marker(initial)&&marker(focused),"Current-page marker must remain visible separately from native focus in system colors: "+JSON.stringify({initial,focused}));
 
  }else assert.equal(initial.before.content,"none");
 });

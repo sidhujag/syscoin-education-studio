@@ -12,12 +12,16 @@ for(const [width,height] of [[320,760],[568,760],[860,760],[960,760],[1180,760],
   test(`Rail shortcuts ${width}x${height} text ${scale}x ${forcedColors}`,async t=>{
     const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",forcedColors});
     t.after(()=>p.close());const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
-    await p.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><dialog id="detail" class="'+(width<860?"rail-only":"with-rail")+'" open><aside id="chat-rail" aria-label="Chats">'+shortcuts+'</aside><div class="chat-head"></div><section id="chat-body"></section></dialog>');
+    await p.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><dialog id="detail" class="'+(width<860?"rail-only":"with-rail")+'" open><aside id="chat-rail" aria-label="Chats"><span id="fixture-tab-start" tabindex="0" style="position:fixed;inset:0 auto auto 0;width:1px;height:1px;clip-path:inset(50%);overflow:hidden"></span>'+shortcuts+'</aside><div class="chat-head"></div><section id="chat-body"></section></dialog>');
     await p.evaluate(scale=>{
       const count=document.querySelector("#rail-count");count.hidden=false;count.textContent="99+";
       const nodes=[...document.querySelectorAll("#rail-shortcuts button,#rail-shortcuts span")];
       for(const [n,size] of nodes.map(n=>[n,parseFloat(getComputedStyle(n).fontSize)]))n.style.setProperty("font-size",size*scale+"px","important");
     },scale);
+    // An open nonmodal dialog has no portable initial focus. Start before
+    // the real shortcuts; all navigation and focus-visible checks remain native.
+    await p.locator('#fixture-tab-start').evaluate(el=>el.focus({preventScroll:true}));
+    assert.equal(await p.evaluate(()=>document.activeElement.id),'fixture-tab-start');
     const geometry=el=>{
       const box=el.getBoundingClientRect(),rail=el.closest("#chat-rail").getBoundingClientRect(),label=el.querySelector("span"),badge=el.querySelector(".count");
       const glyphs=node=>{const range=new Range();range.selectNodeContents(node);return [...range.getClientRects()].filter(r=>r.width>0&&r.height>0).map(r=>({

@@ -33539,10 +33539,29 @@ for(const width of [320,1180])for(const [id,mode] of [
       await raw(parked.y-120);assert.equal((await snapshot()).y,parked.y-120);
       await raw(parked.y);assert.equal((await snapshot()).y,parked.y);
     }else{
-      await p.mouse.move(Math.min(width-30,200),100);await p.mouse.wheel(0,-120);
-      await p.waitForFunction(y=>scrollY<y-60,parked.y);
-      const away=await snapshot();await p.mouse.wheel(0,parked.y-away.y);
-      await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,parked.y);
+      // Native wheel scrolling can continue after the first displaced
+      // sample. Measure the settled offset before reversing direction.
+      // The page clock is virtual; sample on the runner's real clock.
+      const settle=async deadline=>{
+        let last=NaN,stable=0;
+        while(performance.now()<deadline){
+          const y=await p.evaluate(()=>scrollY);
+          stable=y===last?stable+1:0;last=y;
+          if(stable>=3)return y;
+          await new Promise(resolve=>setTimeout(resolve,40));
+        }
+        throw Error("Native wheel did not settle.");
+      };
+      await p.mouse.move(Math.min(width-30,200),100);
+      const outward=performance.now()+4000;
+      await p.mouse.wheel(0,-120);
+      await p.waitForFunction(y=>scrollY<y-60,parked.y,{timeout:Math.max(1,Math.floor(outward-performance.now()))});
+      const away=await settle(outward);
+      assert.ok(away<parked.y-60);
+      const returning=performance.now()+4000;
+      await p.mouse.wheel(0,parked.y-away);
+      await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,parked.y,{timeout:Math.max(1,Math.floor(returning-performance.now()))});
+      assert.ok(Math.abs(await settle(returning)-parked.y)<=1);
     }
   }else if(mode==="wheel small"){
     await p.mouse.move(Math.min(width-30,200),100);await p.mouse.wheel(0,-12);

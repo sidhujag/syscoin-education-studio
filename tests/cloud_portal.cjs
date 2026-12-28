@@ -2430,6 +2430,77 @@ test("Owner decision reading · keyboard recovery during submission with "+mode,
   assert.equal(posts.length,2);assert.deepEqual(posts[1],posts[0]);
 });
 
+for(const moved of [false,true])
+test("Owner decision reading · denied retry "+(moved?"respects a deliberate wheel":"keeps Later in view"),async t=>{
+  const {p,open,handlers,dialog,posts}=await decisionFixture(t,568);
+  const briefing=handlers.briefing,waiting=Promise.withResolvers(),reply=Promise.withResolvers();
+  const denied={status:403,error:"This account could not be verified for this workspace."};
+  let reads=0;t.after(()=>reply.resolve(denied));
+  handlers.briefing=(...args)=>{
+    if(args[3].get("item")!=="decision:13")return briefing(...args);
+    if(++reads===1)return {status:503,error:"Service unavailable. Refresh to verify the saved state."};
+    waiting.resolve();return reply.promise;
+  };
+  await p.setViewportSize({width:320,height:126});await p.emulateMedia({reducedMotion:"reduce"});
+  await open("/#activity");
+  await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
+  const retry=dialog.getByRole("button",{name:"Retry",exact:true}),later=dialog.getByRole("button",{name:"Later"});
+  const status=dialog.locator("p[role=status]");
+  await retry.focus();await decisionKeyTarget(p,retry);
+  await p.keyboard.press("Enter");await waiting.promise;await decisionKeyTarget(p,status);
+  assert.ok(await dialog.evaluate(d=>d.scrollTop>0));
+  if(moved){
+    const box=await dialog.boundingBox();
+    await dialog.evaluate(d=>d.addEventListener("wheel",e=>{
+      if(e.isTrusted&&e.deltaY<0)d.addEventListener("scrollend",()=>window.readDecision=true,{once:true});
+    },{once:true,passive:true}));
+    await p.mouse.move(box.x+9,box.y+box.height/2);await p.mouse.wheel(0,-300);
+    await p.waitForFunction(()=>window.readDecision&&document.querySelector(".site-request").scrollTop===0);
+  }
+  reply.resolve(denied);await status.filter({hasText:denied.error}).waitFor();
+  if(moved){
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    assert.equal(await dialog.evaluate(d=>d.scrollTop),0);
+    assert.ok(await status.evaluate(el=>el===document.activeElement));
+    await nextAction(p);
+  }
+  await decisionKeyTarget(p,later);assert.equal(await retry.count(),0);
+  assert.equal(await dialog.locator("textarea").count(),0);
+  await p.keyboard.press("Enter");await dialog.waitFor({state:"detached"});
+  assert.equal(reads,2);assert.deepEqual(posts,[]);
+});
+
+for(const mode of ["renamed recipient","retired question","unconfirmed answer"])
+test("Owner decision reading · pending focus follows "+mode,async t=>{
+  const {p,open,handlers,dialog,posts,items}=await decisionFixture(t,320);
+  const waiting=Promise.withResolvers(),reply=Promise.withResolvers();
+  t.after(()=>reply.resolve("drop"));handlers.decision=()=>{waiting.resolve();return reply.promise;};
+  await p.setViewportSize({width:320,height:mode==="retired question"?118:236});
+  await p.emulateMedia({reducedMotion:"reduce"});
+  await open("/#activity");await p.locator("#open-inbox").press("Enter");
+  await p.locator("#inbox-items button").first().press("Enter");
+  const field=dialog.getByRole("textbox"),status=dialog.locator("p[role=status]");
+  await field.waitFor();await nextAction(p);await nextAction(p);await p.keyboard.type("Hold the build.");
+  await nextAction(p);await nextAction(p);await p.keyboard.press("Enter");await waiting.promise;
+  await decisionKeyTarget(p,status);
+  if(mode==="renamed recipient"){
+    Object.assign(handlers.snapshot().members.find(m=>m.id==="dev-1"),{name:"Sam",role:"Developer"});
+    await p.clock.fastForward(16000);
+    await dialog.getByRole("textbox",{name:"Your answer to Sam · Lead · Engineering",exact:true}).waitFor();
+    assert.equal(await field.inputValue(),"Hold the build.");
+  }else{
+    await nextAction(p,true);await decisionKeyTarget(p,dialog.locator("summary"));
+    items.pop();await p.clock.fastForward(16000);await field.waitFor({state:"detached"});
+  }
+  await decisionKeyTarget(p,status);
+  reply.resolve(mode==="retired question"?{status:409,error:"Decision withdrawn."}:"drop");
+  await status.filter({hasText:/No confirmation|no longer current|Answer unconfirmed/}).waitFor();
+  const name=mode==="retired question"?"Later":mode==="unconfirmed answer"?"Retry same answer":"Send decision";
+  const action=dialog.getByRole("button",{name,exact:true});await decisionKeyTarget(p,action);
+  if(mode!=="retired question"){await resizeViewport(p,320,118);await decisionKeyTarget(p,action);}
+  await p.keyboard.press("Escape");await dialog.waitFor({state:"detached"});assert.equal(posts.length,1);
+});
+
 test("Owner decision recipient · a namesake changes the label in place and a removed lead closes submission",async t=>{
   const {p,open,handlers,posts,dialog}=await decisionFixture(t,390);
   const roster=handlers.snapshot().members,other=roster.find(m=>m.id==="dev-1");

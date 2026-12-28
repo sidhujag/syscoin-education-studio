@@ -428,7 +428,6 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     },stale(){
       drafts.delete(id);
       item.changed=true;
-      item.controlReader?.close();
       const retiring=content.contains(document.activeElement)||document.activeElement===send;
       if(item.sending&&retiring){
         // The reader may have returned to linked work while the write
@@ -448,7 +447,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       const reader=retry.isConnected?ownedReader(retry,{port:dialog,current:live}):null;
       const draw=()=>{status.textContent=unconfirmed?"Answer unconfirmed. Check "+who+"’s private chat or retry the original answer.":
         "This request is no longer current. Check Work before answering.";};
-      if(reader){reader.park(status,draw);reader.beforeApply();reader.handoff(later);}
+      if(reader){reader.park(status,draw);if(reader.beforeApply())reader.handoff(later);}
       else draw();
       if(retiring&&document.activeElement===document.body)later.focus({preventScroll:true});
     }};
@@ -481,7 +480,10 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     document.body.append(dialog);dialog.showModal();later.focus();
     // Labels, progress and errors can wrap inside a fixed-height dialog.
     // Follow the actual form layout, keeping any deliberate scroll-away.
-    item.layout=new MutationObserver(()=>item.controlReader?.resize());
+    item.layout=new MutationObserver(()=>{
+      item.controlReader?.resize();
+      item.pendingReader?.resize();
+    });
     item.layout.observe(form,{subtree:true,childList:true,attributeFilter:["open"]});
     function watchControl(control,revealOrigin){
       item.controlReader?.close();
@@ -491,7 +493,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     // WebKit can dispatch focusin before scrolling a newly tabbed button
     // into view. A parked handoff already owns its reveal decision.
     form.addEventListener("focusin",({target})=>{
-      if(!item.changed&&target.matches(":is(summary,button):focus-visible")&&target!==retry)
+      if(target.matches(":is(summary,button):focus-visible"))
         watchControl(target,true);
     });
     check(inbox,cards);
@@ -501,26 +503,33 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       // just as reopening did; a later submitted receipt keeps this pin.
       pinned=version();
       const reader=trigger?ownedReader(trigger,{port:dialog,current:live}):null;
+      item.pendingReader=reader;
       if(reader)reader.park(status,loading);
       else if(trigger)loading();
       try{data=await api("briefing",null,"&item=decision:"+id);}
       catch(e){
         if(!live()||item.changed){reader?.close();return;}
-        reader?.beforeApply();
+        // The error stays on the parked status. If the reader scrolled
+        // away, retain it there until they explicitly navigate again.
+        const resume=reader?.beforeApply();
         status.textContent=e.message||"Couldn’t load this request.";
         if(!e.status||e.status===408||e.status===429||e.status>=500){
-          status.append(" ",retry);reader?.handoff(retry);
-        }else{drafts.delete(id);reader?.handoff(later);}
+          status.append(" ",retry);
+          if(resume)reader.handoff(retry);
+        }else{
+          drafts.delete(id);
+          if(resume)reader.handoff(later);
+        }
         return;
       }
       if(!live()||item.changed){reader?.close();return;}
-      reader?.beforeApply();
+      const resume=reader?.beforeApply();
       const direct=data.route==="direct"&&revision===id&&data.recommendation==="";
       if(!matches(item.source,data)||!validId(id)||!validId(revision)||(!direct&&revision<=id)||!data.lead_id){
-        item.stale();reader?.handoff(later);return;
+        item.stale();if(resume)reader.handoff(later);return;
       }
       const linked=data.work?validId(data.work_id)&&validId(data.work_version):data.work_id===0&&data.work_version===0;
-      if(!linked){item.stale();reader?.handoff(later);return;}
+      if(!linked){item.stale();if(resume)reader.handoff(later);return;}
       item.source=data;
       const draft=drafts.get(id);
       drafts.delete(id);
@@ -554,7 +563,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       // software keyboard or interfering with an explicit Retry handoff.
       if(!trigger&&document.activeElement===later&&dialog.scrollHeight>dialog.clientHeight)
         question.focus({preventScroll:true});
-      reader?.handoff(input);
+      if(resume)reader.handoff(input);
       // Native focus may expose just the first caret in a short dialog.
       // A retry already owns its handoff. Only a new focus should reveal
       // the field unconditionally, then let the reader scroll away.

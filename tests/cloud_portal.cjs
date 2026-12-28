@@ -37296,7 +37296,17 @@ test("Team Work · decision, blocker, ownership and task in the first view at "+
   assert.equal(await issue.locator(".team-owner b").innerText(),"Mina");
   assert.match(await board.locator('[data-lane="review"] .team-progress').innerText(),/Waiting for Nia/);
   assert.match(await board.locator('[data-lane="ready"]').innerText(),/Accepted. No update yet/);
-  assert.match(await board.locator('[data-lane="working"]').innerText(),/Sam & Alex Reed/);
+  const ownerLabel=board.locator('[data-task-key="peer:31"] .team-owner b');
+  assert.equal(await ownerLabel.textContent(),'Sam & Alex Reed');
+  assert.deepEqual(await ownerLabel.locator('bdi').allTextContents(),['Sam','& Alex Reed']);
+  assert.equal(await ownerLabel.getAttribute('title'),'Sam, Alex Reed');
+  const rendered=await ownerLabel.evaluate(b=>{
+    const rect=e=>e.getBoundingClientRect(), card=rect(b.closest('.team-card')), names=[...b.querySelectorAll('bdi')];
+    const glyphs=names.map(el=>{const n=el.firstChild,clip=rect(el);return [...n.data].map((ch,i)=>{const r=new Range();r.setStart(n,i);r.setEnd(n,i+1);const g=r.getBoundingClientRect();return {ch,x:g.x,y:g.y,w:g.width,h:g.height,visible:ch===' '||g.width>0&&g.height>0&&g.left>=Math.max(clip.left,card.left)-.5&&g.right<=Math.min(clip.right,card.right)+.5&&g.top>=Math.max(clip.top,card.top)-.5&&g.bottom<=Math.min(clip.bottom,card.bottom)+.5};});});
+    const m=glyphs[0].at(-1),amp=glyphs[1][0];return {glyphs,separated:Math.abs(m.y-amp.y)>1||amp.x-m.x-m.w>.25};
+  });
+  console.log("NAME_GLYPH "+width+" "+JSON.stringify(rendered));
+  assert.ok(rendered.glyphs.flat().every(g=>g.visible),JSON.stringify(rendered));assert.ok(rendered.separated,JSON.stringify(rendered));
   const geometry=await p.evaluate(()=>{
     const rect=s=>document.querySelector(s).getBoundingClientRect();
     const overlaps=(a,b)=>a.top<b.bottom&&a.bottom>b.top&&a.left<b.right&&a.right>b.left;

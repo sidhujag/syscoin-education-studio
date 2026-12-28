@@ -1874,8 +1874,16 @@ for(const width of [320,390,1180]){
     const p=await mount(t,width),draft=typed(p,"Message #Release planning"),text="Is it ready?";
     for(const right of [true,false]){
       await draft.fill(text);
-      const box=await draft.boundingBox();
-      const move=end=>p.mouse.click(box.x+(end?box.width-3:2),box.y+11);
+      const old=await draft.boundingBox();
+      const move=async end=>{
+        const box=await draft.boundingBox(),style=await draft.evaluate(e=>{const s=getComputedStyle(e);return {pad:parseFloat(s.paddingTop),line:parseFloat(s.lineHeight)};}),pt={x:box.x+(end?box.width-3:2),y:box.y+style.pad+style.line/2};
+        const sample=await draft.evaluate((e,p)=>({rect:e.getBoundingClientRect().toJSON(),hit:document.elementFromPoint(p.x,p.y)===e,scrollY,viewport:{width:innerWidth,height:innerHeight},value:e.value,caret:[e.selectionStart,e.selectionEnd]}),pt);
+        await p.mouse.click(pt.x,pt.y);
+        const after=await draft.evaluate(e=>({caret:[e.selectionStart,e.selectionEnd],active:e===document.activeElement,rect:e.getBoundingClientRect().toJSON(),scrollY}));
+        console.log("MENTION_GEOMETRY "+width+" "+JSON.stringify({old,pt,sample,after}));
+        assert.ok(sample.hit&&after.active,JSON.stringify({old,pt,sample,after}));
+        assert.deepEqual(after.caret,end?[text.length,text.length]:[0,0]);
+      };
       await move(!right);
       assert.equal(await draft.evaluate(el=>el.selectionStart),right?0:text.length);
       await button(p,"Mention an agent").click();

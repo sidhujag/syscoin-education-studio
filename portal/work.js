@@ -433,6 +433,10 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       drafts.delete(id);
       item.changed=true;
       const retiring=content.contains(document.activeElement)||document.activeElement===send;
+      // Move focus before removing the field or hiding/disabling Send.
+      // WebKit can keep a hidden control focused after the layout changes.
+      if(retiring&&!item.sending&&(document.activeElement!==send||unconfirmed.size!==1))
+        later.focus({preventScroll:true});
       if(item.sending&&retiring){
         // The reader may have returned to linked work while the write
         // was pending. That summary is about to leave the dialog too.
@@ -448,16 +452,22 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       item.replay=unconfirmed.size===1?unconfirmed.values().next().value:null;
       updateActions();
       send.hidden=unconfirmed.size>1;
-      send.textContent=item.replay?"Retry same answer":"Send decision";
+      // A conflict can leave the opposite answer as the only retry. The
+      // action itself must identify it even when the notice is offscreen.
+      const numbered=item.replay&&serial>1;
+      send.textContent=numbered?"Retry answer "+item.replay.number:item.replay?"Retry same answer":"Send decision";
       later.textContent=unconfirmed.size?"Close":"Later";
       const reader=retry.isConnected?ownedReader(retry,{port:dialog,current:live}):null;
       const draw=()=>{
         const check="Check "+who+"’s private chat";
         if(!unconfirmed.size)status.textContent="This request is no longer current. Check Work before answering.";
         else if(!item.replay)status.textContent="Multiple answers unconfirmed. "+check+".";
-        else if(item.replay!==last)status.textContent="Earlier answer unconfirmed. Retry resends that earlier answer. "+check+".";
-        else if(item.replay.error)status.textContent="Answer unconfirmed. Retry declined. "+check+".";
-        else status.textContent="Answer unconfirmed. "+check+" or retry the original answer.";
+        else{
+          const answer=numbered?"Answer "+item.replay.number:"Answer";
+          const guidance=item.replay.error?"Retry declined. "+check+".":
+            numbered?check+" before resending.":check+" or retry the original answer.";
+          status.textContent=answer+" unconfirmed. "+guidance;
+        }
       };
       if(reader){reader.park(status,draw);if(reader.beforeApply())reader.handoff(later);}
       else draw();
@@ -474,10 +484,9 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       const attempt=attemptFor(body),error=attempt?.error;
       if(!unconfirmed.size)return error||"";
       if(unconfirmed.has(body)){
-        const which=unconfirmed.size>1?"Answer "+attempt.number:"Answer";
+        const which=serial>1?"Answer "+attempt.number:"Answer";
         if(error)return which+" unconfirmed. "+error;
-        return unconfirmed.size>1?"No confirmation received for answer "+attempt.number+". Send retries it.":
-          "No confirmation received. Send retries this answer.";
+        return "No confirmation received for answer "+attempt.number+". Send retries it.";
       }
       const warning=unconfirmed.size>1?"Multiple answers unconfirmed.":"Earlier answer unconfirmed.";
       return body?warning+" "+(error||"Send uses your edit."):warning;

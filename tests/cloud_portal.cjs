@@ -2688,12 +2688,62 @@ test("Owner decision reading · unresolved answers after a refused edit · "+mod
       await dialog.getByRole("button",{name:"Close"}).press("Enter");
       await dialog.waitFor({state:"detached"});assert.equal(posts.length,3);return;
     }
-    await dialog.getByRole("button",{name:"Retry same answer"}).waitFor();
+    await dialog.getByRole("button",{name:"Retry answer 1",exact:true}).waitFor();
   }
   assert.equal(posts.length,multiple?3:2);
   assert.notEqual(posts.at(-1).body.request_id,posts[pick].body.request_id);
   await send.press("Enter");await dialog.waitFor({state:"detached"});
   assert.equal(posts.length,multiple?4:3);assert.deepEqual(posts.at(-1),posts[pick]);
+});
+
+for(const [width,height,choice] of [[320,118,0],[320,236,1],[320,236,null],[1180,620,null]])
+test("Owner decision reading · two outstanding answers · "+width+"×"+height+" · "+
+  (choice===null?"retire with Send focused":"conflict on answer "+(choice+1)),async t=>{
+  const {p,open,handlers,dialog,posts,items,receipt}=await decisionFixture(t,width);
+  const answers=["Hold the release.","Release now."];
+  handlers.decision=body=>{
+    if(posts.length===1)return "drop";
+    if(posts.length===2)return {status:503,error:"Unavailable."};
+    if(posts.length===3)return choice===null?{status:422,error:"Revise the answer."}:{status:409,error:"Question changed."};
+    return {...receipt,request_id:body.request_id};
+  };
+  await p.setViewportSize({width,height});await p.emulateMedia({reducedMotion:"reduce"});
+  await open("/#activity");
+  await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
+  const field=dialog.getByRole("textbox"),send=dialog.locator("button.primary"),status=dialog.getByRole("status");
+  const aim=async text=>{
+    await field.fill(text);await nextAction(p);await nextAction(p);await decisionKeyTarget(p,send);
+  };
+  for(const [i,text] of answers.entries()){
+    await aim(text);await p.keyboard.press("Enter");
+    await status.filter({hasText:"No confirmation received for answer "+(i+1)}).waitFor();
+    await decisionKeyTarget(p,send);
+  }
+  assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);
+  if(choice===null){
+    await aim("Revise the plan.");await p.keyboard.press("Enter");
+    await status.filter({hasText:"Revise the answer."}).waitFor();await decisionKeyTarget(p,send);
+    await aim(answers[1]);items.pop();await p.clock.fastForward(16000);
+  }else{
+    await aim("  "+answers[choice]+" ");await p.keyboard.down("Enter");
+  }
+  await field.waitFor({state:"detached"});await status.filter({hasText:/unconfirmed/}).waitFor();
+  assert.doesNotMatch(await dialog.innerText(),/Hold the release|Release now|Revise the plan/);
+  assert.equal(posts.length,3);
+  if(choice===null){
+    assert.ok(await send.isHidden());
+    await decisionKeyTarget(p,dialog.getByRole("button",{name:"Close",exact:true}));
+  }else{
+    assert.deepEqual(posts[2],posts[choice]);
+    const remaining=2-choice;
+    assert.ok((await status.innerText()).includes("Answer "+remaining+" unconfirmed"));
+    await decisionKeyTarget(p,dialog.getByRole("button",{name:"Retry answer "+remaining,exact:true}));
+    await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+    assert.equal(posts.length,3);await decisionKeyTarget(p,send);
+  }
+  await p.keyboard.press("Enter");await dialog.waitFor({state:"detached"});
+  assert.equal(posts.length,choice===null?3:4);
+  if(choice!==null)assert.deepEqual(posts[3],posts[1-choice]);
 });
 
 test("Owner decision recipient · a namesake changes the label in place and a removed lead closes submission",async t=>{

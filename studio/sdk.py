@@ -112,6 +112,7 @@ class Messages(TypedDict):
     busy: bool
     messages: list[Message]
     contacts: list[Contact]
+    contacts_partial: NotRequired[bool]
     private_text: NotRequired[list[int]]
 
 
@@ -278,7 +279,9 @@ class Client:
             yield
 
     def inbox(self, *, groups_after: str | None = None) -> Inbox:
-        """Return signed mail and an optional opaque cursor for a separate group-only read."""
+        """Return signed mail and optional group cursor. A partial contacts
+        preview has exact current sender/lead labels; browse or search via chat.contacts().
+        """
         from .client_dialogue import _direct_cursor
         receipt = agent_messages.poll(self, self.transport, groups_after=groups_after)
         messages = receipt["result"]["messages"]

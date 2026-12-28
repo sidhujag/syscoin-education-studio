@@ -11,26 +11,18 @@ from tests.peer_workspace import peer_workspace
 
 
 class IndependentWorkers(TestCase):
-    def test_encrypted_offline_blocks(self):
+    def test_three_disposable_postgres_schemas(self):
         for method in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(method, side_effect=AssertionError("Stay offline.")))
-        self.journey(postgres=False)
-
-    @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Set STUDIO_TEST_PG_URL to a disposable loopback server.")
-    def test_three_disposable_postgres_schemas(self):
-        self.journey(postgres=True)
-
-    def journey(self, *, postgres):
         goal = "Check the release logs against approved build evidence."
-        team = self.enterContext(peer_workspace(goal, postgres=postgres))
+        team = self.enterContext(peer_workspace(goal))
         pools = (*team.pools, team.service.pool)
         self.assertEqual(len(set(pools)), 3)
-        if postgres:
-            schemas = set()
-            for pool in pools:
-                with pool.connection() as pg:
-                    schemas.add(pg.execute("SELECT current_schema()").fetchone()[0])
-            self.assertEqual(len(schemas), 3)
+        schemas = set()
+        for pool in pools:
+            with pool.connection() as pg:
+                schemas.add(pg.execute("SELECT current_schema()").fetchone()[0])
+        self.assertEqual(len(schemas), 3)
         with self.assertRaises(StoreError):
             Agent(agent_cloud.Fleet(team.pools[0], team._keys[1]).slot("worker"))
 
@@ -58,7 +50,7 @@ class IndependentWorkers(TestCase):
             self.assertTrue(set(team.members) <= org_arrival_mail.external(db))
             self.assertIn("coordinator",org_arrival_mail.external(db))
             self.assertEqual(signed, {r[0]: tuple(r[1:]) for r in db.execute("""
-                SELECT member,id,identity,public_key FROM org_arrivals WHERE state='placed' AND sponsor='' AND member IN (SELECT value FROM json_each(?))""",(org_store.compact(team.members),))})
+                SELECT member,id,identity,public_key FROM org_arrivals WHERE state='placed' AND sponsor='' AND member=ANY(%s::text[])""",(list(team.members),))})
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             version = ctl["version"]
 

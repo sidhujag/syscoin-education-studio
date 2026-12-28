@@ -8,6 +8,8 @@ from studio import guide_sources, org_economy, org_guides, org_knowledge
 from studio import org_learning as studies, org_lineage, org_store as store
 from tests import test_org_economy as economy
 from tests import independent_fixtures as guides, test_org_learning as fixtures
+from tests.native_pg_fixture import reopen_workspace
+from tests.app_pg_observe import measured_read
 
 
 class GuideMethods(TestCase):
@@ -133,30 +135,30 @@ class GuideMethods(TestCase):
         self._current_verdicts(postgres=True)
 
     def _current_verdicts(self, *, postgres):
-        from tests.test_event_replay_scale import instruction_count
         first=self.adopt(1)
         self.card("trial_revision",1,summary="Fresh candidate text")
         second=self.adopt(2,prior_id=first["id"])
         if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            image=self.db.serialize()
-            with patch.object(pg_workspace,"_initial_image",return_value=image):
-                workspace=pg_workspace.Workspace(pool,None)
-                self.db=self.t.db=self.enterContext(workspace.org_database(write=True))
+            self.t.finish_write()
+            previous=self.t.path
+            self.t.path=reopen_workspace(self,previous)
+            previous.pool.close()
+            self.db=self.t.start_write()
         def sample():
             return (self.lookup(),self.lookup("@guides:1"),list(org_guides.adopters(self.db,self.t.now)))
-        before,ticks=instruction_count(self.db,sample)
+        before,ticks=measured_read(self.db,sample)
         self.assertEqual(before[0][0]["verified_study"]["id"],second["id"])
-        row=dict(self.db.execute("SELECT * FROM org_studies WHERE id=?",(first["id"],)).fetchone())
+        row=dict(self.db.execute("SELECT * FROM org_studies WHERE id=%s",(first["id"],)).fetchone())
         cols=[k for k in row if k!="id"]
         design=json.loads(row["design"])
-        self.db.executemany("INSERT INTO org_studies("+",".join(cols)+") VALUES("+",".join("?" for _ in cols)+")",
+        from psycopg import sql
+        insert=sql.SQL("INSERT INTO org_studies({}) VALUES({})").format(
+            sql.SQL(",").join(map(sql.Identifier,cols)),sql.SQL(",").join(sql.Placeholder() for _ in cols))
+        self.db.executemany(insert,
             (tuple(store.compact(dict(design,artifact=f"guide:1/v:{i+3}")) if k=="design" else
                    "withdrawn" if k=="status" else row[k] for k in cols) for i in range(10000)))
         with patch.object(studies,"_report",wraps=studies._report) as report:
-            actual,large=instruction_count(self.db,sample)
+            actual,large=measured_read(self.db,sample)
         self.assertEqual(actual,before)
         self.assertLess(large,ticks+6000)
         self.assertLess(report.call_count,20) # Current/fallback and their own ancestors only.
@@ -186,13 +188,16 @@ class GuideMethods(TestCase):
         org_guides.remember(self.db,99,inputs.guides)
         self.assertNotIn("Never include",str(self.lookup()))
         org_knowledge.withdraw(self.db,two,now=self.t.now)
-        self.db.commit()
+        self.t.finish_write()
+        previous=self.t.path
+        self.t.path=reopen_workspace(self,previous)
+        previous.pool.close()
         with store.database(self.t.path) as self.db:
-            self.db.execute("PRAGMA query_only=ON")
+            self.assertEqual(self.db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             self.assertEqual(self.lookup()[0]["revision"],2)
             self.assertFalse(org_guides.session_current(self.db,dict(id=99,actor="rpc"),self.t.now))
             self.assertEqual(studies.get(self.db,self.t.now,result["id"])["status"],"withdrawn")
-        self.db=self.t.db
+        self.db=self.t.start_write()
         org_knowledge.supersede(self.db,one,title="Replaced",body="New findings.",source=guides.URL,now=self.t.now)
         self.assertFalse(self.lookup())
         self.assertEqual(self.reputation(),0)

@@ -3,7 +3,7 @@ from . import org_review_links, org_sessions, org_store as store
 
 
 def _installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_project_sources'").fetchone()
+    return db.table_exists("org_project_sources")
 
 
 def _visible(db):
@@ -14,19 +14,27 @@ def _visible(db):
 def _pin(db, entry, part, jobs):
     if not jobs:
         return
-    db.execute("""CREATE TABLE IF NOT EXISTS org_project_sources(
-        entry INTEGER REFERENCES org_project_updates(id),part TEXT,job INTEGER REFERENCES org_sessions(id),
-        source INTEGER NOT NULL REFERENCES org_notes(id),PRIMARY KEY(entry,part,job)) WITHOUT ROWID""")
-    db.execute("""INSERT INTO org_project_sources SELECT ?,?,id,note FROM org_sessions
-        WHERE state='completed' AND note IS NOT NULL AND id IN (SELECT value FROM json_each(?))""",
-        (entry,part,store.compact(sorted(jobs))))
+    if not _installed(db):
+        db.execute("""CREATE TABLE IF NOT EXISTS org_project_sources(
+            entry BIGINT,part TEXT,job BIGINT REFERENCES org_sessions(id),
+            source BIGINT NOT NULL REFERENCES org_notes(id),project_id BIGINT NOT NULL,
+            PRIMARY KEY(entry,part,job),
+            FOREIGN KEY(project_id,entry) REFERENCES org_project_updates(project_id,id))""")
+        db.execute("""CREATE INDEX IF NOT EXISTS org_project_nonbody_sources
+            ON org_project_sources(project_id,entry,part,job) WHERE part<>'body'""")
+    # Store only the owning update's exact structural key, enforced by the
+    # composite FK; callers cannot choose a separate project for a pin.
+    db.execute("""INSERT INTO org_project_sources(entry,part,job,source,project_id)
+        SELECT %s,%s,id,note,(SELECT project_id FROM org_project_updates WHERE id=%s) FROM org_sessions
+        WHERE state='completed' AND note IS NOT NULL AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",
+        (entry,part,entry,store.compact(sorted(jobs))))
 
 
 def recorded(db, project, after, actor):
     """Capture the actual notice before any same-turn staffing changes. Ignore duplicate creations."""
     return db.execute("""SELECT u.*,p.assignment_id FROM org_project_updates u
         JOIN org_projects p ON p.id=u.project_id
-        WHERE u.project_id=? AND u.id>? AND u.member_id=? AND u.kind!='reassign'""",
+        WHERE u.project_id=%s AND u.id>%s AND u.member_id=%s AND u.kind!='reassign'""",
         (project,after,actor)).fetchone()
 
 
@@ -34,7 +42,7 @@ def bind(db, context, row):
     """Run after the quality decision, still inside the turn's write transaction."""
     project=row["project_id"]
     previous=db.execute("""SELECT title,lead_id FROM org_project_updates
-        WHERE project_id=? AND id<? ORDER BY id DESC LIMIT 1""",(project,row["id"])).fetchone()
+        WHERE project_id=%s AND id<%s ORDER BY id DESC LIMIT 1""",(project,row["id"])).fetchone()
     jobs=org_review_links.dependencies(db,context,dict(title="",body=row["body"]),prior=True)
     _pin(db,row["id"],"body",jobs)
     if not previous or row["title"]!=previous["title"]:
@@ -44,7 +52,7 @@ def bind(db, context, row):
         if titles:
             # A succession in this transaction can preserve the title while
             # replacing the assignment body with an independent roster notice.
-            current=db.execute("SELECT assignment_id FROM org_projects WHERE id=?",(project,)).fetchone()[0]
+            current=db.execute("SELECT assignment_id FROM org_projects WHERE id=%s",(project,)).fetchone()[0]
             if current and current!=row["assignment_id"]:
                 org_review_links.bind(db,current,titles)
     # A later milestone can change an unread notice's attachment, never its text.
@@ -58,20 +66,50 @@ def _links(db, ids):
     # The owner sees the most recent entry. The member sees the most recent
     # authored update, even after an administrative reassignment. Both keep
     # the immutable creation text. Title and blocker can survive later edits.
-    rows=db.execute(f"""WITH selected AS MATERIALIZED (
+    rows=db.execute(f"""WITH RECURSIVE selected AS MATERIALIZED (
         SELECT id,title,blocker,last_update,(SELECT max(u.id) FROM org_project_updates u
             WHERE u.project_id=q.id AND u.kind!='reassign') AS member_entry
-        FROM org_projects q WHERE q.id IN (SELECT value FROM json_each(?)))
-        SELECT u.project_id,r.entry,u.kind,r.part,r.job,r.source,
-        {_visible(db)} AS usable,p.last_update,
-        u.id=p.member_entry AS member_update,
-        u.body=p.blocker AND u.member_id=u.manager_id AND u.status='blocked' AS blocker
-        FROM selected p JOIN org_project_updates u ON u.project_id=p.id
-        JOIN org_project_sources r ON r.entry=u.id
-        WHERE ((r.part='body' AND (u.kind='create' OR u.id=p.last_update OR u.id=p.member_entry
-            OR (u.body=p.blocker AND u.member_id=u.manager_id AND u.status='blocked')))
-        OR (r.part!='body' AND u.title=p.title AND NOT EXISTS (SELECT 1 FROM org_project_updates changed
-          WHERE changed.project_id=p.id AND changed.id>u.id AND changed.title!=u.title)))""",
+        FROM org_projects q WHERE q.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))),
+        nonbody(project_id,entry,part,job,source) AS (
+            SELECT p.id,r.* FROM selected p CROSS JOIN LATERAL (
+                SELECT entry,part,job,source FROM org_project_sources
+                WHERE project_id=p.id AND part<>'body' ORDER BY entry,part,job LIMIT 1
+            ) r
+            UNION ALL
+            SELECT previous.project_id,r.* FROM nonbody previous CROSS JOIN LATERAL (
+                SELECT entry,part,job,source FROM org_project_sources
+                WHERE project_id=previous.project_id AND part<>'body'
+                    AND (entry,part,job)>(previous.entry,previous.part,previous.job)
+                ORDER BY entry,part,job LIMIT 1
+            ) r
+        ), body_entries AS MATERIALIZED (
+            SELECT p.id AS project_id,e.id FROM selected p CROSS JOIN LATERAL (
+                SELECT p.last_update AS id UNION SELECT p.member_entry
+                UNION SELECT u.id FROM org_project_updates u WHERE u.project_id=p.id AND u.kind='create'
+                UNION SELECT u.id FROM org_project_updates u WHERE u.project_id=p.id
+                    AND u.body=p.blocker AND u.member_id=u.manager_id AND u.status='blocked'
+            ) e WHERE e.id IS NOT NULL
+        ), pins AS MATERIALIZED (
+            SELECT u.project_id,r.entry,u.kind,r.part,r.job,r.source,p.last_update,
+                u.id=p.member_entry AS member_update,
+                u.body=p.blocker AND u.member_id=u.manager_id AND u.status='blocked' AS blocker
+            FROM body_entries e JOIN selected p ON p.id=e.project_id
+            CROSS JOIN LATERAL (SELECT * FROM org_project_updates WHERE id=e.id AND project_id=e.project_id OFFSET 0) u
+            CROSS JOIN LATERAL (SELECT * FROM org_project_sources WHERE entry=e.id AND project_id=e.project_id AND part='body' OFFSET 0) r
+            UNION ALL
+            SELECT u.project_id,r.entry,u.kind,r.part,r.job,r.source,p.last_update,
+                u.id=p.member_entry AS member_update,
+                u.body=p.blocker AND u.member_id=u.manager_id AND u.status='blocked' AS blocker
+            FROM nonbody r
+            CROSS JOIN LATERAL (SELECT * FROM org_project_updates WHERE id=r.entry OFFSET 0) u
+            JOIN selected p ON p.id=u.project_id AND p.id=r.project_id AND u.title=p.title
+            WHERE r.part<>'body'
+                AND NOT EXISTS (SELECT 1 FROM org_project_updates changed WHERE changed.project_id=p.id
+                    AND changed.title<u.title AND changed.id>u.id OFFSET 0)
+                AND NOT EXISTS (SELECT 1 FROM org_project_updates changed WHERE changed.project_id=p.id
+                    AND changed.title>u.title AND changed.id>u.id OFFSET 0)
+        )
+        SELECT r.*, {_visible(db)} AS usable FROM pins r ORDER BY r.project_id,r.entry,r.part,r.job""",
         (store.compact(sorted(ids)),))
     for row in rows:
         if row["part"]=="title":
@@ -90,7 +128,7 @@ def _links(db, ids):
 
 def notice(db, project, event, title):
     """Carry inherited title evidence when a new lead gets a new invitation."""
-    if _installed(db) and db.execute("SELECT 1 FROM org_projects WHERE id=? AND title=?",(project,title)).fetchone():
+    if _installed(db) and db.execute("SELECT 1 FROM org_projects WHERE id=%s AND title=%s",(project,title)).fetchone():
         org_review_links.bind(db,event,{r["job"] for r,field in _links(db,[project]) if field=="title"})
 
 
@@ -125,9 +163,9 @@ def visible(db, items, watch, *, summary=False):
 def current(db, watch):
     if not watch:
         return True
-    return not db.execute(f"""SELECT 1 FROM json_each(?) refs LEFT JOIN org_project_sources r
-        ON r.entry=json_extract(refs.value,'$[0]') AND r.part=json_extract(refs.value,'$[1]')
-        AND r.job=json_extract(refs.value,'$[2]') WHERE NOT {_visible(db)} LIMIT 1""",
+    return not db.execute(f"""SELECT 1 FROM jsonb_array_elements(%s::jsonb) AS refs(value) LEFT JOIN org_project_sources r
+        ON r.entry=(refs.value->>0)::bigint AND r.part=(refs.value->>1)
+        AND r.job=(refs.value->>2)::bigint WHERE NOT {_visible(db)} LIMIT 1""",
         (store.compact(sorted(watch)),)).fetchone()
 
 

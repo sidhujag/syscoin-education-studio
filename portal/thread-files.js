@@ -92,7 +92,7 @@ export function threadFiles({root,api,name,jump}){
   const keys=Object.keys(categories);
   let thread="",category="",pages=[],next=0,scope,busy=false,again=false,entries=new Map(),readerFocus;
   const request=(op,body,query="")=>api(op,body,query,false,scope.signal);
-  const viewer=mediaViewer(request,null,null,name,{root:null,readOnly:true});
+  const viewer=mediaViewer(request,null,null,{root:null,readOnly:true});
   tabs.setAttribute("role","tablist");tabs.ariaLabel="Conversation attachments";
   panel.id=(root.id||"thread-files")+"-page";panel.setAttribute("role","tabpanel");
   status.setAttribute("role","status");

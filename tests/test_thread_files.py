@@ -1,8 +1,7 @@
 """Synthetic owner history, using the same document and metadata readers as chat."""
-from contextlib import nullcontext
-from types import SimpleNamespace
 from tests import historical_hosted_receipts as archived
 from unittest import TestCase
+from uuid import uuid4
 
 from studio import cloud_briefing, cloud_thread_files as library
 from studio import org_chat, org_chat_cleanup, org_store as store, org_work
@@ -24,19 +23,16 @@ class ThreadFiles(TestCase):
                                 peer="engineering", notify=True) for body in texts]
 
     def hosted(self, files):
-        # Only the metadata SELECT is available. No object bytes or network access.
-        def execute(sql, bindings):
-            self.assertEqual(" ".join(sql.split()), "SELECT event_id,id,mime,size FROM studio_media "
-                             "WHERE size>0 AND event_id=ANY(%s) ORDER BY event_id,position")
-            selected, = bindings
-            self.assertLessEqual(len(selected), library._SCAN)
-            return [row for row in files if row[0] in selected and row[3] > 0]
-
-        def database(*, write):
-            self.assertFalse(write)
-            return store.database(self.f.path)
-        pool = SimpleNamespace(connection=lambda: nullcontext(SimpleNamespace(execute=execute)))
-        return SimpleNamespace(db_path=SimpleNamespace(org_database=database, pool=pool))
+        # Synthetic native media rows; the real reader sees metadata only,
+        # not these deliberately recognizable preview bytes.
+        positions={}
+        with self.f.path.pool.connection() as pg:
+            for event, _, mime, size in files:
+                slot=positions.get(event,0)
+                positions[event]=slot+1
+                pg.execute("""INSERT INTO studio_media(id,mime,size,preview,event_id,position)
+                    VALUES(%s,%s,%s,%s,%s,%s)""",(uuid4(),mime,size,b"synthetic-private-preview",event,slot))
+        return self.f.swarm
 
     def attach(self, previous=0):
         with store.database(self.f.path, write=True) as db:
@@ -122,28 +118,26 @@ class ThreadFiles(TestCase):
             self.page("trash:"+key)
 
     def test_original_media_metadata_only_beyond_first_page(self):
-        from tests.legacy_media_fixture import SCHEMA
         key, removed = self.messages(["Clips", "Removed"])
-        with store.database(self.f.path, write=True) as db:
-            db.execute(SCHEMA)
-            db.execute("""INSERT INTO org_clip_access(event,actor,attachment,model,route,expires,receipt)
-                         VALUES(?,'engineering','b','private-model',1,?,?)""",
-                       (key, self.f.now+60, store.compact(dict(state="completed", tokens=20))))
         swarm = self.hosted([(key, "a", "image/png", 100), (key, "b", "video/mp4", 200),
                              (removed, "c", "audio/wav", 0)])
         page = cloud_briefing.conversation(swarm, "dm:engineering", None)
         media = next(i["media"] for i in page["items"] if i["id"] == key)
-        self.assertEqual(media[1]["analysis"], [dict(actor="engineering", state="completed", tokens=20)])
+        self.assertEqual([(item["mime"],item["size"]) for item in media],
+                         [("image/png",100),("video/mp4",200)])
+        self.assertTrue(all(set(item)=={"id","mime","size"} for item in media))
+        self.assertNotIn("synthetic-private-preview",str(media))
         self.messages(["Plain"] * (org_chat.PAGE+2))
         self.assertEqual(self.page(category="media", swarm=swarm)["items"],
                          [dict(id=key, member_id="owner", created_at=self.f.now, media=media)])
-        self.assertEqual(self.page(category="media")["items"], [])
+        self.assertEqual(self.page(category="media")["items"],
+                         [dict(id=key,member_id="owner",created_at=self.f.now,media=media)])
 
     def test_history_omits_held_simulated_and_inferred_rows(self):
         ids = self.messages(["See https://e.test"] * 3)
-        self.f.update("INSERT INTO org_held_events VALUES(?,?)", ids[0], self.f.now+15)
-        self.f.update("INSERT INTO org_simulated_events VALUES(?)", ids[1])
-        self.f.update("UPDATE org_chat_log SET inferred=1 WHERE event_id=?", ids[2])
+        self.f.update("INSERT INTO org_held_events VALUES(%s,%s)", ids[0], self.f.now+15)
+        self.f.update("INSERT INTO org_simulated_events VALUES(%s)", ids[1])
+        self.f.update("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s", ids[2])
         swarm = self.hosted([(eid, "a", "image/png", 99) for eid in ids])
         for category in ("links", "media"):
             self.assertEqual(self.page(category=category, swarm=swarm)["items"], [])
@@ -163,23 +157,18 @@ class ThreadFiles(TestCase):
         self.assertEqual(self.page(category="files")["items"], [
             dict(id=latest, member_id="engineering", created_at=self.f.now,
                  work=dict(id=revision, title=runtime.BRIEF["title"], version=2))])
-        self.f.update("INSERT INTO org_simulated_work VALUES(?)", revision)
+        self.f.update("INSERT INTO org_simulated_work VALUES(%s)", revision)
         self.assertEqual(self.page(category="files")["items"], [])
 
     def test_corrected_evidence_removes_attachments_on_next_read(self):
-        from studio import org_capacity, org_knowledge, org_review_links
-        from tests import test_org_quality as quality
+        from studio import org_knowledge, org_review_links
+        from tests import historical_session_fixture as receipts
         event, _ = self.attach()
         link = self.f.ask("engineering", "Check https://copy.test")
         swarm = self.hosted([(event, "a", "image/png", 99)])
         with store.database(self.f.path, write=True) as db:
-            q = quality.Quality()
-            org_capacity.start(db, 2, self.f.now, deployment="", ceiling=2)
-            q.configure(db, self.f.swarm.org_api_model)
-            q.boss = store.member(db, quality.AUTHOR)["parent_id"]
-            job = q.launch(db)
-            note = q.finish(db, job)
-            self.assertEqual(q.review(db, quality.vote(job)), "met")
+            job,note=receipts.seed_completed(db,self.f.now,"engineering","A checked finding.",
+                                                title="Historical reviewed source")
             org_review_links.bind(db, event, {job})
             org_review_links.bind(db, link, {job})
         for category in ("media", "files", "links"):
@@ -189,6 +178,7 @@ class ThreadFiles(TestCase):
                                     body="A new finding.", source="Revised facts")
         self.f.now += 10
         self.f.restart()
+        swarm=self.f.swarm
         for category in ("media", "files", "links"):
             self.assertEqual(self.page(category=category, swarm=swarm)["items"], [])
 

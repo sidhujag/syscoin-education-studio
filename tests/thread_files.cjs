@@ -229,7 +229,7 @@ test("Partial media can retry, and hiding the shelf leaves an ordinary chat imag
   f.read=()=>page([item(9,{media:[pic]})]);await f.open();
   f.media=()=>({data:"YQ=="});await f.find(".shelf-save").click();assert(!f.saved.length);
   f.media=()=>({data:"YWJj"});await f.find(".shelf-save").click();assert.equal(f.saved.length,1);
-  const main=mediaViewer(f.api,()=>{},()=>{},()=>"Ren");
+  const main=mediaViewer(f.api,()=>{},()=>{});
   const frame=main.render(item(22),pic);f.get("messages").append(frame);
   assert(frame.querySelector(".delete-file"));await frame.querySelector(".preview").click();
   const url=f.get("photo-full").src;f.shelf.reset();

@@ -21,23 +21,23 @@ class HistoricalSources(TestCase):
         self.assertEqual(offer["services"][0]["grant_id"],f.grant["id"])
         offer["services"][0]["managed"]=True
         with store.database(f.path,write=True) as db:
-            historical_sessions.install(db)
+            historical_sessions.install(db,include_workflow=False)
             who=store.member(db,ACTOR)
             turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES(?,1,?,?,'fixture','completed')""",(ACTOR,f.now,f.now+60)).lastrowid
+                VALUES(%s,1,%s,%s,'fixture','completed') RETURNING id""",(ACTOR,f.now,f.now+60)).fetchone()[0]
             event=store.event(db,f.now,ACTOR,"session","Retained fixture")
             job=db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,
                 title,kind,brief,helpers,cents,created,updated,state,event_id)
-                VALUES(?,?,?,'fixture','past-job',1,1,'Prior task','check','Public evidence',0,10,?,?,
-                'completed',?)""",(turn,ACTOR,who["sector"],f.now,f.now,event)).lastrowid
+                VALUES(%s,%s,%s,'fixture','past-job',1,1,'Prior task','check','Public evidence',0,10,%s,%s,
+                'completed',%s) RETURNING id""",(turn,ACTOR,who["sector"],f.now,f.now,event)).fetchone()[0]
             historical_sessions.pin_service(db,job,who,offer)
-            db.execute("INSERT INTO org_session_service_calls VALUES(?,?,?,?,?,?)",(
+            db.execute("INSERT INTO org_session_service_calls VALUES(%s,%s,%s,%s,%s,%s)",(
                 job,"prior-call","historical-signature",store.compact([f.grant["id"]]),None,None))
-            row=db.execute("SELECT * FROM org_sessions WHERE id=?",(job,)).fetchone()
+            row=db.execute("SELECT * FROM org_sessions WHERE id=%s",(job,)).fetchone()
             self.assertTrue(services.current(db,row,f.now))
             self.assertFalse(hasattr(org_sessions,"valid"))
             self.assertFalse(cloud_requests._current(db,f.swarm,{"request":"managed:old"},None,f.now))
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_service_requests'").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_service_requests LIMIT 1").fetchone())
         f.revoke()
         with store.database(f.path) as db:
             self.assertFalse(services.current(db,row,f.now))

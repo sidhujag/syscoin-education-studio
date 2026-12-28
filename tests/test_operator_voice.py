@@ -81,9 +81,9 @@ class OperatorVoice(TestCase):
             self.browser(seconds=4,lines=[setup.line("Private paired speech.")])
         voice.end(self.service,setup.PRIVATE)
         with self.team.db() as db:
-            call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(setup.PRIVATE,)).fetchone()
+            call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(setup.PRIVATE,)).fetchone()
             self.assertTrue(org_voice_access.private_transcript(db,call))
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken WHERE call=?",(call["id"],)).fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken WHERE call=%s",(call["id"],)).fetchone()[0],0)
             self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body='Private paired speech.'").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE body='Private paired speech.'").fetchone())
             self.assertIsNone(cloud_usage.summary(db,self.team.now+4)["voice_seconds"])
@@ -157,9 +157,9 @@ class OperatorVoice(TestCase):
         with self.team.db() as db:
             pin=org_voice_access._grant(db,setup.ACTOR,self.service.config.deployment)
             old=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,deployment,
-                remote,live_seconds,usage_final,room) VALUES(?,?,'Studio call','studio',?,?,'ended',1,?,
-                'historic_central_session',4,1,'')""",(setup.PRIVATE,setup.ACTOR,self.team.now-10,
-                    self.team.now,self.service.config.deployment)).lastrowid
+                remote,live_seconds,usage_final,room) VALUES(%s,%s,'Studio call','studio',%s,%s,'ended',1,%s,
+                'historic_central_session',4,1,'') RETURNING id""",(setup.PRIVATE,setup.ACTOR,self.team.now-10,
+                    self.team.now,self.service.config.deployment)).fetchone()[0]
             org_voice_access.bind(db,old,pin,operator=False)
         with self.assertRaises(ValueError):
             wire.call(self.team.agent,"voice",{"ticket":setup.PRIVATE},self.team.exchange)

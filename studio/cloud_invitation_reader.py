@@ -293,7 +293,8 @@ class Reader:
         from psycopg.types.json import Jsonb
         swarm=service.swarm
         claim=secrets.token_hex(16)
-        with org_store.database(swarm.db_path) as db:
+        # Native shared authority and the raw claim use one short writer.
+        with org_store.database(swarm.db_path,write=True) as db:
             if authority.shutdown(swarm):
                 return
             roster=_roster(db,self.config)
@@ -325,7 +326,7 @@ class Reader:
             matches={}
         except Exception:
             state,matches="failed",{}
-        with org_store.database(swarm.db_path) as db:
+        with org_store.database(swarm.db_path,write=True) as db:
             if authority.shutdown(swarm):
                 return
             if valid is not None:

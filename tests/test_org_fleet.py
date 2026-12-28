@@ -1,23 +1,24 @@
 """Durable incidents using a real local workspace, without network or worker processes."""
-from tests import historical_delivery_fixture as historical_delivery
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from studio import org_delivery, org_fleet as fleet, org_store as store
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
+from tests.native_pg_metrics import trace_statements
 
 NOW = 1_800_000_000
 
 
 class Incidents(TestCase):
     def setUp(self):
-        tmp = TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.path = Path(tmp.name) / "studio.db"
-        seeded_roster.init(self.path, NOW)
+        self.path=seeded_roster.init(self,NOW)
         with store.database(self.path, write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")
+
+    def restart(self):
+        previous=self.path
+        self.path=reopen_workspace(self,previous)
+        previous.pool.close()
 
     def sample(self, seconds, state, metrics=None, revision=1):
         with store.database(self.path, write=True) as db:
@@ -30,7 +31,7 @@ class Incidents(TestCase):
     def events(self, *, unread=False):
         with store.database(self.path) as db:
             return db.execute("""SELECT * FROM org_events WHERE kind='infrastructure'
-                                  AND (unread OR NOT ?) ORDER BY id""", (unread,)).fetchall()
+                                  AND (unread=1 OR NOT %s::boolean) ORDER BY id""", (unread,)).fetchall()
 
     def test_alternating_never_restarts_timer(self):
         for index in range(20):
@@ -46,32 +47,33 @@ class Incidents(TestCase):
         self.assertEqual(len(self.events()), 1)
         with store.database(self.path) as db:
             self.assertEqual(db.execute("SELECT since FROM org_servers").fetchone()[0], NOW)
-            self.assertIn("Testnet RPC", str(historical_delivery.packet(db, "engineering")))
+            self.assertIn("Testnet RPC",str(db.execute("SELECT title FROM org_events WHERE kind='infrastructure' AND peer_id=%s AND unread=1",("engineering",)).fetchone()[0]))
 
     def test_acknowledged_incident_follows_replacement_and_restart(self):
         self.sample(0, "failed")
         self.sample(24, "activating")
         self.assertFalse(self.events())
-        seeded_roster.init(self.path, NOW+25)
+        self.restart()
         self.watch(25)
         original, = self.events(unread=True)
         with store.database(self.path, write=True) as db:
-            packet = historical_delivery.packet(db, "engineering")[0]
-            historical_delivery.acknowledge(db, "engineering", {"messages": packet}, "Investigating")
+            packet=dict(original)
+            self.assertEqual(packet["peer_id"],"engineering")
+            org_delivery.acknowledge(db,"engineering",packet,NOW+25)
         self.sample(30, "failed")
         self.assertFalse(self.events(unread=True))
         with store.database(self.path, write=True) as db:
             new = store.retire(db, NOW+31, store.member(db,"engineering"), "New lead", True, owner=True)
-            db.execute("UPDATE org_minds SET next_at=? WHERE id=?", (NOW+900,new))
-        seeded_roster.init(self.path, NOW+32)
+            db.execute("UPDATE org_minds SET next_at=%s WHERE id=%s", (NOW+900,new))
+        self.restart()
         self.watch(32)
         self.watch(33)
         transferred, = self.events()
         self.assertEqual((transferred["peer_id"],transferred["id"],transferred["unread"]),
                          (new,original["id"],1))
         with store.database(self.path) as db:
-            self.assertIn("Testnet RPC", str(historical_delivery.packet(db,new)))
-            self.assertLessEqual(db.execute("SELECT next_at FROM org_minds WHERE id=?", (new,)).fetchone()[0], NOW+32)
+            self.assertIn("Testnet RPC",db.execute("SELECT title FROM org_events WHERE id=%s AND peer_id=%s AND unread=1",(original["id"],new)).fetchone()[0])
+            self.assertLessEqual(db.execute("SELECT next_at FROM org_minds WHERE id=%s", (new,)).fetchone()[0], NOW+32)
 
     def test_missing_is_independent_until_verified_health(self):
         self.sample(0, "failed")
@@ -142,7 +144,7 @@ class Incidents(TestCase):
         self.assertIn("memory",first["title"])
         self.assertIn("failed",first["title"])
         self.sample(30,"active", {"cores":1,"load100":200})
-        seeded_roster.init(self.path,NOW+40)
+        self.restart()
         self.sample(50,"active", {"cores":1,"load100":5})
         remaining, = self.events(unread=True)
         self.assertEqual(remaining["id"],first["id"])
@@ -163,7 +165,7 @@ class Incidents(TestCase):
         self.sample(32,"active")
         self.assertFalse(self.events(unread=True))
         with store.database(self.path) as db:
-            self.assertEqual(db.execute("SELECT resolved_at FROM org_events WHERE id=?",
+            self.assertEqual(db.execute("SELECT resolved_at FROM org_events WHERE id=%s",
                                         (original["id"],)).fetchone()[0],NOW+32)
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body='Still down.'").fetchone())
@@ -181,14 +183,13 @@ class Incidents(TestCase):
 
     def test_reopen_keeps_observations_and_distinguishes_a_later_pending_check(self):
         self.sample(0,"active")
+        self.restart()
         with store.database(self.path,write=True) as db:
-            queries = []
-            db.set_trace_callback(queries.append)
-            fleet.install(db)
-            self.assertFalse(any("table_info" in q or "ALTER TABLE" in q for q in queries))
-            first=fleet.begin_probe(db,"rpc",1)
-            self.assertTrue(fleet.sample(db,"rpc",1,"RPC",NOW+2,{},service="active",probe=first))
-            later=fleet.begin_probe(db,"rpc",1)
+            with trace_statements() as queries:
+                first=fleet.begin_probe(db,"rpc",1)
+                self.assertTrue(fleet.sample(db,"rpc",1,"RPC",NOW+2,{},service="active",probe=first))
+                later=fleet.begin_probe(db,"rpc",1)
+            self.assertFalse(any(q.lstrip().upper().startswith(("CREATE","ALTER","DROP")) for q in queries),queries)
             self.assertGreater(later,first)
             row=db.execute("SELECT generation,sampled FROM org_server_observations WHERE slot='rpc'").fetchone()
             self.assertEqual(tuple(row),(later,first))
@@ -199,7 +200,7 @@ class Incidents(TestCase):
         self.watch(150)
         initial = [row["id"] for row in self.events(unread=True)]
         self.assertEqual(len(initial), 2)
-        seeded_roster.init(self.path,NOW+150)
+        self.restart()
         self.sample(40, "active")
         self.watch(41)
         self.assertEqual([row["id"] for row in self.events(unread=True)],initial)
@@ -207,7 +208,7 @@ class Incidents(TestCase):
         self.assertFalse(self.events(unread=True))
         with store.database(self.path,write=True) as db:
             fleet.configure(db,"rpc",2,"",NOW+152)
-        seeded_roster.init(self.path,NOW+153)
+        self.restart()
         self.sample(154, "active")
         with store.database(self.path,write=True) as db:
             self.assertIsNone(fleet.begin_probe(db,"rpc",1))
@@ -223,9 +224,8 @@ class Incidents(TestCase):
         service, overdue = self.events(unread=True)
         self.assertIn("overdue",overdue["title"])
         with store.database(self.path,write=True) as db:
-            db.execute("ALTER TABLE org_servers ADD COLUMN attempted INTEGER DEFAULT 0")
-            db.execute("UPDATE org_servers SET attempted=?", (NOW+100,))
-        seeded_roster.init(self.path, NOW+120)
+            db.execute("UPDATE org_servers SET attempted=%s", (NOW+100,))
+        self.restart()
         self.watch(120)
         self.watch(121)
         self.assertEqual([r["id"] for r in self.events(unread=True)], [service["id"], overdue["id"]])
@@ -248,7 +248,7 @@ class Incidents(TestCase):
         with store.database(self.path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=0")
             new = store.retire(db, NOW+95, store.member(db,"engineering"), "New lead", True, owner=True)
-        seeded_roster.init(self.path,NOW+100)
+        self.restart()
         self.watch(110)
         self.assertFalse(self.events(unread=True))
         with store.database(self.path,write=True) as db:

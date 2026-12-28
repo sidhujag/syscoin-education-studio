@@ -4,14 +4,12 @@ from dataclasses import asdict, replace
 from importlib.util import find_spec
 import json
 import os
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import cloud_learning as desk, cloud_snapshot, cloud_source
-from studio import org_fleet, org_grants, org_learning, org_public, org_store as store
+from studio import org_fleet, org_grants, org_learning, org_store as store
 from tests.test_org_grants import payload, REPO
 from tests.test_org_learning import DESIGN, SAMPLE, NOW
 from tests.test_rpc_runbook import PLAN
@@ -27,22 +25,20 @@ def registration(*names,base="a"*40,branch="main"):
 
 class Fixture(TestCase):
     def setUp(self):
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"workspace"
-        self.enterContext(patch.dict(os.environ,{},clear=True))
+        self.path=seeded_roster.init(self,NOW)
+        self.enterContext(patch.dict(os.environ,{"STUDIO_TEST_PG_URL":os.environ["STUDIO_TEST_PG_URL"]},clear=True))
         for method in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen",
                        "studio.cloud_github._send","studio.org_social._request"):
             guard=self.enterContext(patch(method,side_effect=AssertionError("Desk must stay local")))
             self.addCleanup(guard.assert_not_called)
         self.swarm=SimpleNamespace(db_path=self.path)
         self.now=NOW
-        seeded_roster.init(self.path,NOW)
 
     def write(self):
         return store.database(self.path,write=True)
 
     def read(self):
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
             return desk.view(db,self.now)
 
     def post(self,data):
@@ -57,17 +53,6 @@ class Fixture(TestCase):
         target,=[t for t in board["targets"] if t["action"]=="service_read"]
         return payload(scope=board["scope"],operation="service_read",target=target["target"],
                        max_micros=80,limit_micros=100)
-
-    def account(self,revision=1,ready=False,provider="x",**fields):
-        data=dict(account_id="42" if provider=="x" else "acct123",handle="SampleProject",
-                  subreddit="" if provider=="x" else "example",member_id="marketing",approved=True,
-                  custodian="Private Custodian",writable=True,fee=400000 if provider=="x" else 0,
-                  purpose="education")
-        with self.write() as db:
-            org_public.configure(db,self.now,provider,revision,dict(data,**fields))
-            if ready:
-                db.execute("UPDATE org_public_accounts SET state='ready',checked=? WHERE provider=?",
-                           (self.now,provider))
 
     def study(self,source="owner",**changes):
         with self.write() as db:
@@ -89,7 +74,8 @@ class Permissions(Fixture):
         with self.assertRaises(ValueError):
             self.post(payload(scope=initial["scope"]))
         with store.database(self.path) as db:
-            self.assertFalse(org_grants.installed(db) or org_learning.installed(db))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_grants").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_studies").fetchone()[0],0)
             self.assertEqual(db.execute("SELECT count(*) FROM org_receipts").fetchone()[0],0)
             self.assertFalse(store.settings(db)["enabled"])
 
@@ -119,7 +105,7 @@ class Permissions(Fixture):
             self.assertFalse(store.settings(db)["enabled"])
             self.assertFalse(org_grants.find(db,NOW,"engineering",decision["operation"],decision["target"]))
             self.assertFalse(org_grants.claim(db,NOW,"rpc",decision["operation"],decision["target"],"paid",evidence="sha",max_micros=81))
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_turns") and db.execute("SELECT 1 FROM org_turns LIMIT 1").fetchone())
 
     def test_concurrent_retries_leave_one_receipt_and_do_not_reinstate_revoked_access(self):
         decision=self.registered()
@@ -140,8 +126,8 @@ class Permissions(Fixture):
         self.assertEqual(retry["grants"][0]["status"],"revoked")
         self.assertEqual(self.post(revoke)["result"],last["result"])
         with store.database(self.path) as db:
-            receipts=[json.loads(r[0]) for r in db.execute("SELECT response FROM org_receipts ORDER BY rowid")]
-            self.assertEqual(receipts,[retry["result"],last["result"]])
+            receipts=[json.loads(r[0]) for r in db.execute("SELECT response FROM org_receipts")]
+            self.assertCountEqual(receipts,[retry["result"],last["result"]])
 
     def test_previously_displayed_team_cannot_change_before_or_after_confirmation(self):
         decision=self.registered()
@@ -194,86 +180,24 @@ class Permissions(Fixture):
 
 
 class Integrations(Fixture):
-    def test_earlier_pending_account_never_offers_new_central_read_authority(self):
-        self.account()
+    def test_retired_central_social_and_rpc_targets_never_grant_authority(self):
+        os.environ["STUDIO_RPC_ROLLOUTS"]=json.dumps(dict(enabled=True,plans=[asdict(PLAN)]))
         board=self.read()
-        self.assertFalse(board["targets"])
-        self.assertNotIn("Private Custodian",json.dumps(board))
-        for operation in ("social_read","publish","correct"):
-            with self.assertRaises(ValueError):
+        self.assertFalse(board["targets"] or board["outcomes"])
+        self.assertEqual(board["mail"],dict(inquiries=[],contacts=[],items=[]))
+        for action in ("mail_contact","mail_withdraw","mail_cancel"):
+            with self.subTest(action=action),self.assertRaises(ValueError):
+                self.post(dict(action=action,id=1,request_id=action))
+        for operation,target in (("social_read","reddit:acct123"),("publish","x:42"),
+                                 ("correct","x:42"),("rpc_rollout",PLAN.target)):
+            with self.subTest(operation=operation),self.assertRaises(ValueError):
                 self.post(payload(scope=board["scope"],actor="marketing",team=False,
-                                  operation=operation,target="x:42",max_micros=400000,limit_micros=800000))
+                                  operation=operation,target=target,max_micros=80,limit_micros=80))
         self.assertFalse(self.read()["grants"])
         with store.database(self.path) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_public_attempts").fetchone()[0],0)
-
-    def test_old_public_scope_remains_readable_but_unavailable_and_revocable(self):
-        self.account(ready=True)
-        with self.write() as db:
-            prior=org_grants.manage(db,NOW,payload(actor="marketing",team=False,
-                operation="publish",target="x:42",max_micros=400000,limit_micros=800000),
-                [dict(action="publish",target="x:42",operator="marketing",minimum_micros=400000)])
-        for revision,key in ((2,"42"),(3,"43")):
-            self.account(revision,ready=True,account_id=key)
-            board=self.read()
-            self.assertFalse(board["targets"])
-            old,=board["grants"]
-            self.assertEqual(old["id"],prior["id"])
-            self.assertFalse(old["available"])
-            self.assertEqual(old["target"],"x:42")
-        with self.write() as db:
-            org_public.configure(db,NOW,"x",4,None)
-        self.assertFalse(self.read()["targets"])
-        self.post(dict(action="revoke",request_id="remove-disconnected",**prior))
-        self.assertEqual(self.read()["grants"][0]["status"],"revoked")
-
-    def test_read_only_degraded_and_unavailable_accounts_never_gain_public_write_access(self):
-        self.account(ready=True,writable=False,provider="reddit")
-        for state,issue,retry_at in (("blocked","",0),("ready","Private diagnostic",0),
-                                    ("ready","",NOW+60),("disconnected","",0)):
-            with self.write() as db:
-                db.execute("UPDATE org_public_accounts SET state=?,issue=?,retry_at=?",(state,issue,retry_at))
-            board=self.read()
-            self.assertNotIn("Private diagnostic",json.dumps(board))
-            self.assertEqual(board["targets"],[])
-            with self.assertRaises(ValueError):
-                self.post(payload(scope=board["scope"],actor="marketing",team=False,
-                                  operation="social_read",target="reddit:acct123"))
-
-    def test_public_outcomes_expose_counts_only(self):
-        self.account(ready=True)
-        with self.write() as db:
-            db.execute("""INSERT INTO org_public_posts(provider,account_id,revision,author,reviewer,
-                stage,source,title,text,copy,digest,state,created,grant_id,grant_revision)
-                VALUES('x','42',1,'marketing','coordinator','guide','source','Hidden title',
-                   'Private draft','Private copy','hidden-digest','unknown',?,1,1)""",(NOW,))
-        board=self.read()
-        outcome,=board["outcomes"]
-        self.assertIn("Unconfirmed posts 1",outcome["detail"])
-        for text in ("Hidden title","Private","hidden-digest","SampleProject"):
-            self.assertNotIn(text,json.dumps(board))
-
-    def test_old_rpc_manifest_cannot_admit_new_central_rollout_and_prior_grant_can_be_revoked(self):
-        os.environ["STUDIO_RPC_ROLLOUTS"]=json.dumps(dict(enabled=True,plans=[asdict(PLAN)]))
-        with self.write() as db:
-            # Explicit historical approval. No retired rollout menu is needed to seed it.
-            target=dict(action="rpc_rollout",
-                        target="testnet-rpc-a+testnet-rpc-b@3:032542c49e39f44974151933e5d758f267bb27e4d55ceb88640d06763a20365f",
-                        minimum_micros=PLAN.max_cost_micros,label="Prior rollout")
-            old=org_grants.manage(db,NOW,payload(operation="rpc_rollout",target=target["target"],
-                max_micros=PLAN.max_cost_micros,limit_micros=PLAN.max_cost_micros),[target])
-        board=self.read()
-        self.assertFalse(board["targets"])
-        self.assertFalse(board["grants"][0]["available"])
-        with self.assertRaises(ValueError):
-            self.post(payload(scope=board["scope"],operation="rpc_rollout",target=target["target"],
-                              max_micros=PLAN.max_cost_micros))
-        os.environ["STUDIO_RPC_ROLLOUTS"]=json.dumps(dict(enabled=True,plans=[asdict(replace(PLAN,candidate="f"*64))]))
-        self.assertFalse(self.read()["targets"])
-        self.post(dict(action="revoke",request_id="revoke-prior-rollout",**old))
-        self.assertEqual(self.read()["grants"][0]["status"],"revoked")
-        with store.database(self.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_operations'").fetchone())
+            self.assertFalse(db.table_exists("org_mail_outbox"))
+            self.assertFalse(db.table_exists("org_public_posts"))
+            self.assertFalse(db.table_exists("org_operations"))
             self.assertFalse(store.settings(db)["enabled"])
 
     def test_registered_healthy_servers_do_not_offer_old_rollout_but_real_service_targets_remain(self):
@@ -316,9 +240,8 @@ class Studies(Fixture):
                             id=row["id"],revision=row["revision"],source_ref=f"Observation {i}",cost_micros=cost))
             previous=count
             self.now=NOW+125
+            revision=self.path.revision()
             with store.database(self.path) as db:
-                db.execute("PRAGMA query_only=ON")
-                changes=db.total_changes
                 with patch.object(org_outcome_costs,"snapshot",side_effect=without_page):
                     expected=desk.view(db,self.now)
                 with patch.object(org_learning,"_report",wraps=org_learning._report) as report:
@@ -326,7 +249,7 @@ class Studies(Fixture):
                 self.assertEqual(actual,expected)
                 self.assertEqual(len(actual["studies"]),min(count,100))
                 self.assertEqual(report.call_count,count)
-                self.assertEqual(db.total_changes,changes)
+            self.assertEqual(self.path.revision(),revision)
 
     def test_outcome_labels_follow_each_count_independently(self):
         from studio import org_economy

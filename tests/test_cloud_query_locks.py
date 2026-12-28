@@ -1,12 +1,13 @@
 """Worker-backed search on actual workspace locks, with synthetic vectors and transport."""
 import json
+import os
 from unittest import TestCase
 from unittest.mock import patch
 
 from tests.independent_voice_pg_fixture import paired
 from tests.meet_fixtures import event
 from tests.test_org_semantic import Vectors
-from studio import (cloud_meet, cloud_voice, org_episodes, org_knowledge,
+from studio import (cloud_meet, cloud_voice, org_knowledge,
                     org_semantic, org_store as store)
 
 
@@ -20,6 +21,7 @@ class Search(TestCase):
     query="When does the airport shuttle leave?"
 
     def setUp(self):
+        self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
         self.f,self.route=paired(self,worker=True)
         f=self.f
         self.service=f.owner
@@ -64,7 +66,7 @@ class Search(TestCase):
             self.ticket=invite.ticket
             with store.database(self.path,write=True) as db:
                 db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                    VALUES(?,'email','agentmail',?,?,'fixture',?)""",(self.actor,self.actor,invite.address,self.f.now))
+                    VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",(self.actor,self.actor,invite.address,self.f.now))
             cloud_voice.reserve(self.service,self.actor,self.ticket,room=invite.room,expiry=invite.end,invitation=invite)
             cloud_meet._name(self.service,invite)
             cloud_meet._bot(self.service,self.ticket,"synthetic")
@@ -143,12 +145,14 @@ class Search(TestCase):
         self.once()
 
     def test_episode_rows_and_prior_questions_never_reach_the_worker(self):
-        vector=Vectors().encode([self.query],query=True)[0]
-        row=dict(text="stronghit personal recollection")
-        self.assertEqual(org_episodes._similar(org_semantic.Index(Vectors()),vector,[row]),[row])
-        self.assertEqual(org_episodes._similar(self.index,vector,[row]),[])
-        context=dict(you=dict(id=self.actor),messages=[dict(body="Why?")],
-                     earlier_owner_messages=[dict(body="Earlier question",kind="message")])
-        with store.database(self.path) as db:
-            org_episodes.prepare(db,context,self.f.now,self.index,vector)
-        self.assertFalse(self.queries)
+        # Current explicit live lookup may send the requested query only,
+        # not the owner's previous private message or the agent's note.
+        with store.database(self.path,write=True) as db:
+            store.event(db,self.f.now,"owner","message","Private question",
+                        "Earlier question must never enter the remote encoder.",peer=self.actor)
+        self.open()
+        result=self.ask(search(self.query))
+        self.once()
+        self.assertNotIn("Earlier question",str(result))
+        self.assertNotIn("Own private phrase",str(result))
+        self.assertNotIn("Earlier question",str(self.queries))

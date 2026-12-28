@@ -1,4 +1,5 @@
 """Real signed owner DM and private call over framed pipes, with both providers simulated."""
+import asyncio
 from contextlib import nullcontext
 import json
 from types import SimpleNamespace
@@ -59,7 +60,7 @@ class Recall(TestCase):
         self.assertEqual(self.requests(),[])
         self.assertNotIn("sources",self.call.wire[-1])
         with self.f.db() as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_voice_reminders'").fetchone():
+            if db.table_exists("org_voice_reminders"):
                 self.assertFalse(db.execute("SELECT * FROM org_voice_reminders").fetchone())
         return instructions
 
@@ -143,6 +144,13 @@ class SourceTiming(TestCase):
         self.after_first=self.after_ack=lambda:None
         self.call.on_provider_send=self.send
         self.call.on_provider_ack=self.recv
+        self.call.on_peer_run=self.finish_opening_context
+
+    async def finish_opening_context(self,relay):
+        # Keep the synthetic peer open until the optional startup append
+        # finishes. Admission need not wait for the final fragment in a call.
+        async with asyncio.timeout(1.8):
+            await asyncio.shield(relay._opening_context)
 
     def send(self,event):
         if event["type"]!="session.thinking.append":
@@ -174,7 +182,7 @@ class SourceTiming(TestCase):
         self.assertIn('"audience":"direct"',observations)
         self.assertNotIn("sources",self.call.wire[-1])
         with self.r.f.db() as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_voice_reminders'").fetchone():
+            if db.table_exists("org_voice_reminders"):
                 self.assertFalse(db.execute("SELECT * FROM org_voice_reminders").fetchone())
         status=cloud_voice.process(self.call.service,voice.TICKET,{"tools":[],"responses":[]},status_only=True)
         self.assertEqual(status["events"],[])  # Actual browser path never receives raw DMs.

@@ -54,7 +54,7 @@ class Earlier(TestCase):
         self.assertEqual([i["sender"] for i in lines], [self.f.b, "owner", self.f.b, "owner", self.f.b])
         self.assertNotIn(first, [i["id"] for i in lines])
         report = self.r.deliver(dict(reply, body="Yes, the Alpine image passed."))
-        store.init(self.p.path, self.p.now)
+        self.f.restart()
         next_dm = self.ask("And the second one?")
         prior, _ = self.r.recall(next_dm, [source["event"], report, next_dm["event"]])
         self.assertEqual(prior[0]["earlier_check"], digest(lines))
@@ -134,7 +134,7 @@ class Earlier(TestCase):
         _, pending = self.early(corrected)
         _, reply = self.f.read(self.f.bob, corrected, lookup)
         private = self.r.deliver(dict(pending, **reply))
-        store.init(self.p.path, self.p.now)
+        self.f.restart()
         check = self.ask("Which locker takes Cedar workshop parcels?", initial)
         lines, _ = self.early(check)
         self.assertTrue(any(row.get("superseded_by")==corrected["event"] for row in lines))
@@ -169,7 +169,7 @@ class Earlier(TestCase):
         lines, pending = self.early(current)
         self.assertEqual([i["id"] for i in lines if i.get("quoted")], [repeated])
         with self.p.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)", (report, self.p.now+60))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (report, self.p.now+60))
         self.assertRaises(ValueError, self.r.deliver, pending)
         self.assertEqual(self.early(current)[0], [])
         self.assertEqual([i["id"] for i in self.r.recall(current, [first, report, repeated])[0]], [first])
@@ -188,7 +188,7 @@ class Earlier(TestCase):
             build = name if number < 50 else "current"
             report = self.r.deliver(dict(request, body=f"The {build} build is packaged and ready."))
             recent.extend([source["event"], report])
-        store.init(self.p.path, self.p.now)
+        self.f.restart()
         check = self.ask("What did you just check?")
         self.assertEqual([i["id"] for i in self.early(check)[0]], recent[-4:])
         corrected=self.ask("Use 0.125 SYS instead.", old,supersedes=old)
@@ -246,7 +246,7 @@ class Earlier(TestCase):
         with self.p.db() as db:
             org_knowledge.withdraw(db, note, now=self.p.now+1)
         self.p.now += 2
-        store.init(self.p.path, self.p.now)
+        self.f.restart()
         self.assertRaises(ValueError, self.r.deliver, pending)
         self.assertEqual(self.r.recall(next_dm, [report, echoed])[0], [])
         self.assertNotIn("archive check passed", encode(self.early(next_dm)[0]))

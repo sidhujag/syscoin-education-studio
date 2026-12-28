@@ -60,7 +60,7 @@ class WorkerCalendar(TestCase):
                             approver=f.agents["coordinator"])["enabled"])
         with store.database(self.path, write=True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(?,'email','agentmail','inbox','engineering@example.org','fixture',?)""", (self.actor,f.now))
+                VALUES(%s,'email','agentmail','inbox','engineering@example.org','fixture',%s)""", (self.actor,f.now))
 
     def send(self, req, options):
         from requests import Response
@@ -222,7 +222,7 @@ class WorkerCalendar(TestCase):
         from tests.pg_fixture import pg_pool
         self.watch()
         prior = self.poll()[self.actor]
-        with pg_pool() as other:
+        with pg_pool(shared=True) as other:
             other_api = cloud.Service(self.api.config, other)
             with TestClient(cloud.routes(other_api), base_url=self.api.config.origin) as other_client:
                 with patch.object(self, "client", other_client):

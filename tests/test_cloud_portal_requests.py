@@ -20,11 +20,11 @@ ORIGIN="https://studio.example.invalid"
 
 class PortalRequests(TestCase):
     def setUp(self):
-        for target in ("socket.socket.connect","socket.getaddrinfo"):
-            self.enterContext(patch(target,side_effect=AssertionError("offline")))
         fixture=local.Projection()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
+        for target in ("socket.socket.connect","socket.getaddrinfo"):
+            self.enterContext(patch(target,side_effect=AssertionError("offline")))
         self.service=service=fixture.s
         service.config=SimpleNamespace(origin=ORIGIN,alias="",model="",workers=2)
         service.presence=lambda:(fixture.now,True)
@@ -32,10 +32,20 @@ class PortalRequests(TestCase):
         service.identity=Mock()
         self.owner=cloud_identity.Principal("owner@example.invalid","owner",fixture.now+900,fixture.now+300)
         service.identity.validate.return_value=self.owner
+        self.token="a"*43
+        def confirm(token,expected,pg,*,fresh=True):
+            from psycopg.pq import TransactionStatus
+            self.assertIs(service.pool.local.connection,pg)
+            self.assertFalse(pg.autocommit)
+            self.assertEqual(pg.info.transaction_status,TransactionStatus.INTRANS)
+            return token==self.token and expected==self.owner and service.identity.validate(token,fresh=fresh)==expected
+        service.identity.confirm_owner_commit.side_effect=confirm
         self.client=self.open()
     def open(self):
-        return self.enterContext(TestClient(cloud.routes(self.service),base_url=ORIGIN,
+        client=self.enterContext(TestClient(cloud.routes(self.service),base_url=ORIGIN,
             headers={"X-Studio-Request":"1","Origin":ORIGIN}))
+        client.cookies.set(cloud.SESSION,self.token)
+        return client
 
     def post(self,op,data,status=200):
         result=self.client.post(API+op,json=data)
@@ -161,12 +171,12 @@ class PortalRequests(TestCase):
             receipt=org_research._create(db,1_800_000_000,org_store.member(db,actor),"Compare",
                 "Compare both subjects.","Cited result per subject.",["(Bitcoin)","Straße"],rule=None)
             ident=receipt["scope_id"]
-            db.execute("UPDATE org_research_scopes SET origin=? WHERE id=?",(actor,ident))
-            db.execute("UPDATE org_research_versions SET decision='propose',reviewer=?,trial_rule='{}' WHERE scope=?",(actor,ident))
+            db.execute("UPDATE org_research_scopes SET origin=%s WHERE id=%s",(actor,ident))
+            db.execute("UPDATE org_research_versions SET decision='propose',reviewer=%s,trial_rule='{}' WHERE scope=%s",(actor,ident))
 
         def saved():
             with org_store.database(path) as db:
-                return (tuple(db.execute("SELECT revision,open FROM org_research_scopes WHERE id=?",(ident,)).fetchone()),
+                return (tuple(db.execute("SELECT revision,open FROM org_research_scopes WHERE id=%s",(ident,)).fetchone()),
                         *[db.execute("SELECT count(*) FROM "+table).fetchone()[0]
                           for table in ("org_research_versions","org_receipts","org_events","org_turns")])
 

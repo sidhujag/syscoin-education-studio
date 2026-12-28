@@ -380,7 +380,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
   }
   const media=mediaDraft({api,hint,feedback:prompt(),remember:()=>rememberPosition(box),changed(){showQuestion();previewPost();},
     locked:()=>!active?.owner||input.readOnly||busy()||$("send").hidden});
-  const viewer=mediaViewer(api,hint,refresh,name,{removed});
+  const viewer=mediaViewer(api,hint,refresh,{removed});
   let people=new Map(),humanPortraits=new Map();
   function repaintFaces(){
     for(const face of box.querySelectorAll("[data-author]")){

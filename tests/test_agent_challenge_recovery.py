@@ -20,13 +20,12 @@ class ChallengeRecovery(TestCase):
 
     def setUp(self):
         self.home = Path(self.enterContext(TemporaryDirectory()))
-        self.workspace = self.home / "studio.db"
+        self.workspace = seeded_roster.init(self)
         self.slots = None
         if self.postgres:
             from tests.pg_fixture import pg_pool
             from studio.agent_cloud import Fleet
             self.slots = Fleet(self.enterContext(pg_pool()), os.urandom(32))
-            seeded_roster.init(self.workspace)
         for transport in ("HTTPConnection", "HTTPSConnection"):
             self.enterContext(patch.object(agent_models, transport, side_effect=AssertionError("Offline only.")))
         self.enterContext(patch.object(agent_review, "inspect_candidate", side_effect=AssertionError("No shared review.")))

@@ -12,11 +12,11 @@ def _work(scope, member):
     # Load whole branches for those tasks only. The same projection as Work
     # checks the seats, audience, withdrawal, challenge and exact submission.
     roots = {row[0] for row in db.execute("""SELECT target FROM org_peer_entries
-        WHERE goal=? AND kind='contribution' AND actor=? AND state='active'""", (scope.goal, member))}
+        WHERE goal=%s AND kind='contribution' AND actor=%s AND state='active'""", (scope.goal, member))}
     if access.installed(db, "org_peer_task_events"):
         roots.update(row[0] for row in db.execute("""SELECT t.target FROM org_peer_task_events t
             JOIN org_peer_entries e ON e.id=t.target
-            WHERE e.goal=? AND t.actor=? AND t.step='submit'""", (scope.goal, member)))
+            WHERE e.goal=%s AND t.actor=%s AND t.step='submit'""", (scope.goal, member)))
     if not roots:
         return
     board = org_peers.Board(scope, opportunities=sorted(roots))
@@ -56,8 +56,8 @@ def _work(scope, member):
 def view(db, member, now, *, before=None):
     if not isinstance(member, str) or not re.fullmatch(r"[a-z0-9_-]{1,100}", member):
         raise ValueError("Choose one member.")
-    person = db.execute("""SELECT parent_id FROM org_members WHERE id=? AND active
-        AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=?)""", (member, member)).fetchone()
+    person = db.execute("""SELECT parent_id FROM org_members WHERE id=%s AND active=1
+        AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=%s)""", (member, member)).fetchone()
     if not person:
         raise store.Conflict("Choose a current member.")
 
@@ -65,7 +65,7 @@ def view(db, member, now, *, before=None):
     # Only winning workflow adoptions earned those credits.
     tasks, withdrawn = set(), 0
     if org_economy.installed(db):
-        for task, removed in db.execute("SELECT task,withdrawn FROM org_contributions WHERE author=?", (member,)):
+        for task, removed in db.execute("SELECT task,withdrawn FROM org_contributions WHERE author=%s", (member,)):
             if removed is None:
                 tasks.add(task)
             else:
@@ -85,11 +85,11 @@ def view(db, member, now, *, before=None):
             result["repair_before"] = repairs[5]["work"]
     if org_reviews.installed(db):
         review = db.execute("""SELECT manager,outcome,at FROM org_assessments
-            WHERE actor=? AND manager=? ORDER BY id DESC LIMIT 1""", (member, person["parent_id"])).fetchone()
+            WHERE actor=%s AND manager=%s ORDER BY id DESC LIMIT 1""", (member, person["parent_id"])).fetchone()
         if review:
             result["assessment"] = dict(review)
         # Count supported awards, excluding appointments and withdrawn proof.
         for row in db.execute(f"""SELECT {org_reviews.supported(db)} FROM org_advances
-                WHERE actor=? AND milestone IS NOT NULL""", (member,)):
+                WHERE actor=%s AND milestone IS NOT NULL""", (member,)):
             result["advances" if row[0] else "reassessment"] += 1
     return result

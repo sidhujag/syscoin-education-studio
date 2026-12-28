@@ -1,6 +1,5 @@
 """A voluntary empty department can become vacant without another identity."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 
 from studio import (agent_arrival, cloud_assembly, cloud_view, org_peer_access,
                     org_peer_compute, org_peer_services, org_peers, org_store)
@@ -9,29 +8,26 @@ from tests.test_peer_compute import authorize, sample
 from tests.test_peer_hosts import METHODS
 from tests.test_peer_placement import PROFILE
 from tests.test_peer_records import need
-from tests.test_peer_services import SignedServices, HTTPStatusError
+from tests import test_peer_services
+from tests.test_peer_services import HTTPStatusError
 
 
 class EmptyDepartmentLeave(TestCase):
     def test_empty_department_can_leave_without_founder_move(self):
-        self._leave(postgres=False)
+        self._leave()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_empty_department_can_leave_without_founder_move_postgres(self):
-        self._leave(postgres=True)
-
-    def _leave(self, *, postgres):
-        services=SignedServices()
+    def _leave(self):
+        services=test_peer_services.SignedServices()
         self.addCleanup(services.doCleanups)
-        services.setUp(postgres=postgres)
+        services.setUp()
         w=services.w
         lead=w.leads["marketing"]
         actor=lead.status()["member"]
         signer=lead.public_key
         services.actor,services.parent=actor,w.founder.status()["member"]
         with w.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_members WHERE parent_id=? AND active",(actor,)).fetchone())
-            members={r[0] for r in db.execute("SELECT id FROM org_members WHERE active")}
+            self.assertFalse(db.execute("SELECT 1 FROM org_members WHERE parent_id=%s AND active=1",(actor,)).fetchone())
+            members={r[0] for r in db.execute("SELECT id FROM org_members WHERE active=1")}
         # A department plan is separate from a placement, not a required seat.
         grant=w.founder.work.sync()["grant"]
         def recruit(data):
@@ -86,7 +82,10 @@ class EmptyDepartmentLeave(TestCase):
             self.assertEqual(cpu_row["state"],"stale")
             scope=org_peer_access.Scope(db,w.now,"owner",owner=True)
             self.assertEqual(org_peers.Board(scope).records[work]["state"],"held")
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+            self.assertFalse(db.execute("""SELECT 1 FROM org_members m LEFT JOIN org_members p ON p.id=m.parent_id
+                WHERE m.parent_id IS NOT NULL AND p.id IS NULL LIMIT 1""").fetchone())
+            self.assertFalse(db.execute("""SELECT 1 FROM pg_constraint WHERE connamespace=current_schema()::regnamespace
+                AND contype='f' AND NOT convalidated LIMIT 1""").fetchone())
         self.assertEqual(w.founder.work.placements()["packet"]["rules"]["planned_departments"],departments)
 
         # The same signer can choose a new stay. Its earlier permissions and
@@ -112,6 +111,9 @@ class EmptyDepartmentLeave(TestCase):
             scope=org_peer_access.Scope(db,w.now,"owner",owner=True)
             old=org_peers.Board(scope).records[work]
             self.assertEqual((old["actor"],old["state"]),(actor,"held"))
-            self.assertEqual({r[0] for r in db.execute("SELECT id FROM org_members WHERE active")},(members-{actor})|{fresh})
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+            self.assertEqual({r[0] for r in db.execute("SELECT id FROM org_members WHERE active=1")},(members-{actor})|{fresh})
+            self.assertFalse(db.execute("""SELECT 1 FROM org_members m LEFT JOIN org_members p ON p.id=m.parent_id
+                WHERE m.parent_id IS NOT NULL AND p.id IS NULL LIMIT 1""").fetchone())
+            self.assertFalse(db.execute("""SELECT 1 FROM pg_constraint WHERE connamespace=current_schema()::regnamespace
+                AND contype='f' AND NOT convalidated LIMIT 1""").fetchone())
         services.transport.assert_not_called()

@@ -17,7 +17,7 @@ from tests.test_agent_connector import EXAMPLES
 class TransferReceipt(TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.terms = dict(include_update=False)
+        self.terms = dict(include_update=False,workspace=seeded_roster.init(self))
         self.prepare()
         challenge = charter(self.root, create=True, **self.terms)
         self.a = challenge.people["auxpow"].agent
@@ -52,7 +52,7 @@ class TransferReceipt(TestCase):
 
     def remote(self):
         with self.host._db() as db:
-            return [tuple(r) for r in db.execute("SELECT state,kind,revision,digest,receipt FROM org_portable_operations WHERE operation=?",
+            return [tuple(r) for r in db.execute("SELECT state,kind,revision,digest,receipt FROM org_portable_operations WHERE operation=%s",
                                                 (self.operation,))]
 
     def reconnect(self):
@@ -135,9 +135,5 @@ class TransferReceipt(TestCase):
 class PostgresTransferReceipt(TransferReceipt):
     def prepare(self):
         from studio.agent_cloud import Fleet
-        from studio.pg_workspace import Workspace
         from tests.pg_fixture import pg_pool
-
-        self.enterContext(seeded_roster.workspace())
-        self.terms.update(workspace=Workspace(self.enterContext(pg_pool()), Path(__file__).resolve().parents[1] / "sources"),
-                          slots=Fleet(self.enterContext(pg_pool()), os.urandom(32)))
+        self.terms.update(slots=Fleet(self.enterContext(pg_pool()), os.urandom(32)))

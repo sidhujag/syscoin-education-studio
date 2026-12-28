@@ -21,10 +21,10 @@ class Lost(BaseException):
 
 
 class Quota(TestCase):
-    postgres = False
+    personal_postgres = False
 
     def setUp(self):
-        if not self.postgres:
+        if not self.personal_postgres:
             def fleet(team, index):
                 f = cloud.Fleet(None,None)
                 f.slot = lambda name: team.root/f"{index}-{name}.sqlite"
@@ -35,8 +35,8 @@ class Quota(TestCase):
             return actual(team,packet)
         origin.studio_origin = _ORIGIN
         self.enterContext(patch.object(PeerWorkspace,"transport",origin))
-        team = self.team = self.enterContext(peer_workspace(postgres=self.postgres))
-        if self.postgres:
+        team = self.team = self.enterContext(peer_workspace(signed_only=True))
+        if self.personal_postgres:
             from studio.pg_store import Pool
             personal = team.pools[0]
             with personal.connection() as db:
@@ -409,4 +409,4 @@ class Quota(TestCase):
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
 class PostgresQuota(Quota):
-    postgres = True
+    personal_postgres = True

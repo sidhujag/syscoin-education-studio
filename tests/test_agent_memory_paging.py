@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from studio import agent_inference, agent_iterative, agent_memory, agent_local, agent_models, agent_recall
 from studio.agent import Agent
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_mail_context as conversations
 from tests import test_agent_unified_experience as experiences
 from tests import test_agent_personal_reflections as reflections
@@ -134,9 +135,7 @@ class Paging(TestCase):
 
 class ConversationPaging(TestCase):
     def test_model_can_recurse_pages_and_exact_open_in_a_group(self):
-        c=conversations.Context()
-        self.addCleanup(c.doCleanups)
-        c.setUp()
+        c=setup_fixture(self,conversations.Context())
         c.actor.memory(enabled=True)
         for i in range(15):
             c.actor.remember(f"Cypress private record {i}.")
@@ -170,9 +169,7 @@ class ConversationPaging(TestCase):
         self.assertEqual(c.f.history(thread)[-1]["body"],"I have considered that.")
 
     def test_owner_lookup_uses_same_pages_and_no_shared_search(self):
-        c=conversations.Context()
-        self.addCleanup(c.doCleanups)
-        c.setUp()
+        c=setup_fixture(self,conversations.Context())
         c.actor.memory(enabled=True)
         note=c.actor.remember("Mint private record.")
         event=c.f.owner(body="What did I mean by the earlier note?")["event_id"]
@@ -193,9 +190,7 @@ class ConversationPaging(TestCase):
         self.assertEqual(c.f.history()[-1]["body"],"I found the corresponding note.")
 
     def test_new_matching_record_does_not_replace_selected_page(self):
-        c=conversations.Context()
-        self.addCleanup(c.doCleanups)
-        c.setUp()
+        c=setup_fixture(self,conversations.Context())
         c.actor.memory(enabled=True)
         old=c.actor.remember("Cypress original observation.")
         c.f.group_question()
@@ -211,9 +206,7 @@ class ConversationPaging(TestCase):
         self.assertEqual(c.model.call_count,2)
 
     def test_discarded_source_holds_current_conversation_page(self):
-        c=conversations.Context()
-        self.addCleanup(c.doCleanups)
-        c.setUp()
+        c=setup_fixture(self,conversations.Context())
         c.actor.memory(enabled=True)
         note=c.actor.remember("Cypress private note.")
         c.f.group_question()
@@ -229,9 +222,7 @@ class ConversationPaging(TestCase):
 
 class CardPagingCases:
     def context(self):
-        c=conversations.Context()
-        self.addCleanup(c.doCleanups)
-        c.setUp()
+        c=setup_fixture(self,conversations.Context())
         return c
 
     def card_page(self, *, group=False, stale=False, lost=False):
@@ -343,7 +334,7 @@ class CardPagingCases:
         self.assertEqual(len(c.requests("deliver")),1)
         self.assertEqual(c.model.call_count,1)
         with c.p.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_answers WHERE message=?",(event,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_answers WHERE message=%s",(event,)).fetchone()[0],1)
 
     def test_plain_group_receipt_preserves_authored_memory_before_replay(self):
         self.plain_group_reply()
@@ -368,15 +359,14 @@ class CardPaging(CardPagingCases,TestCase):
     pass
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresCardPaging(CardPagingCases,TestCase):
+class ColdCardPaging(CardPagingCases,TestCase):
     def context(self):
-        from studio import pg_workspace
-        from tests.pg_fixture import pg_pool
+        from tests.native_pg_fixture import reopen_workspace
         c=super().context()
-        pool=self.enterContext(pg_pool())
-        with patch.object(pg_workspace,"_initial_image",return_value=c.p.path.read_bytes()):
-            c.p.path=c.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        c.f.activity.drain()
+        c.p.path=c.p.service.swarm.db_path=reopen_workspace(self,c.p.path)
+        if hasattr(c.p.service,"pool"):
+            c.p.service.pool=c.p.path.pool
         return c
 
 

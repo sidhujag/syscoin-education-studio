@@ -6,6 +6,7 @@ from unittest.mock import patch
 from studio import agent_apps, agent_models, agent_peers, agent_wasm, app_knowledge
 from studio import org_apps, org_knowledge, org_library_view, org_peer_resources, org_peers, org_store
 from studio.agent_store import digest, encode
+from tests.borrowed_fixture import setup_fixture
 from tests import peer_reviews
 from tests import test_studio_apps
 from tests.test_agent_peer_tools import echo
@@ -14,9 +15,7 @@ from tests.test_peer_records import need, recipe
 
 class KnowledgeActions(TestCase):
     def setUp(self):
-        f = self.f = test_studio_apps.Apps()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = self.f = setup_fixture(self,test_studio_apps.Apps())
         self.p, self.client = f.p, f.client
         f.service.apps = f.service.swarm.org_apps = org_apps.Hub(native=(app_knowledge.APP,))
         self.profile, = self.client.catalog()["items"]

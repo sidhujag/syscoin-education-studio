@@ -7,16 +7,16 @@ project card nor words in a review can identify that pair.
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_project_signoffs(
-    milestone INTEGER PRIMARY KEY REFERENCES org_milestones(id),
-    method TEXT NOT NULL CHECK(method IN ('turn','migration','held','reconfirmation')),
-    recorded_at INTEGER NOT NULL, through_update INTEGER NOT NULL, issue TEXT NOT NULL,
-    project INTEGER REFERENCES org_projects(id),
-    submission INTEGER REFERENCES org_project_updates(id),
-    decision INTEGER REFERENCES org_project_updates(id),
-    work INTEGER REFERENCES org_work(id), root INTEGER REFERENCES org_work(id),
-    version INTEGER, author TEXT REFERENCES org_members(id), reviewer TEXT REFERENCES org_members(id),
-    replaces INTEGER UNIQUE REFERENCES org_milestones(id),
-    CHECK((method='held')=(decision IS NULL)),
+    milestone BIGINT PRIMARY KEY REFERENCES org_milestones(id),
+    method TEXT NOT NULL CHECK(method IN ('turn','reconfirmation')),
+    recorded_at BIGINT NOT NULL, through_update BIGINT NOT NULL, issue TEXT NOT NULL,
+    project BIGINT REFERENCES org_projects(id),
+    submission BIGINT REFERENCES org_project_updates(id),
+    decision BIGINT REFERENCES org_project_updates(id),
+    work BIGINT REFERENCES org_work(id), root BIGINT REFERENCES org_work(id),
+    version BIGINT, author TEXT REFERENCES org_members(id), reviewer TEXT REFERENCES org_members(id),
+    replaces BIGINT UNIQUE REFERENCES org_milestones(id),
+    CHECK(decision IS NOT NULL),
     CHECK((method='reconfirmation')=(replaces IS NOT NULL))
 )"""
 
@@ -44,9 +44,12 @@ _KINDS = "('accepted','review')"
 
 
 def _tables(db):
-    return {r[0] for r in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
-        AND name IN ('org_project_signoffs','org_attachment_pins','org_review_events',
-                     'org_project_sources','org_brief_links','org_advances','org_advance_history')""")}
+    names = ("org_project_signoffs","org_attachment_pins","org_review_events",
+             "org_project_sources","org_brief_links","org_advances","org_advance_history")
+    return {r[0] for r in db.execute("""SELECT c.relname FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname=current_schema() AND c.relkind IN ('r','p')
+          AND c.relname=ANY(%s::text[])""",(list(names),))}
 
 
 def _sources(db, tables):
@@ -73,7 +76,7 @@ def _sources(db, tables):
                    OR (l.family='update' AND l.ref IN (s.id,d.id))
                    OR (l.family='milestone' AND l.ref=org_milestones.id))
               AND (b.phase='archived' OR b.source_id IS NOT NULL))""")
-    return " AND ".join(clauses) or "1"
+    return " AND ".join(clauses) or "TRUE"
 
 
 def current(db):
@@ -97,63 +100,30 @@ def current(db):
           AND {org_repairs.supported_work(db)} AND {_sources(db,tables)}))"""
 
 
-def _candidate(db, row, tables):
-    """An older ledger stored only actor, root, revision and approval time. Require a unique match."""
-    matches = db.execute(f"""SELECT {_FIELDS} FROM org_project_updates d {_PAIR}
-        WHERE {_VALID} AND d.created_at=? AND w.id=? AND cast(w.root AS TEXT)=?
-          AND CASE ? WHEN 'accepted' THEN w.member_id ELSE d.member_id END=? LIMIT 2""",
-        (row["created_at"],row["work_id"],row["reference"],row["kind"],row["member_id"])).fetchall()
-    if len(matches)!=1:
-        return None,"Ambiguous signoff" if matches else "Missing matching signoff"
-    from . import org_projects
-    candidate = matches[0]
-    if ("org_attachment_pins" not in tables
-            or not org_projects.pinned(db,"update",candidate["submission"],candidate["work"])):
-        return None,"Missing exact submission pin"
-    return candidate,""
-
-
 def _bind(db, milestone, now, method, through, pair=None, issue="", replaces=None):
     db.execute("""INSERT INTO org_project_signoffs
         (milestone,method,recorded_at,through_update,issue,project,submission,decision,
-         work,root,version,author,reviewer,replaces) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+         work,root,version,author,reviewer,replaces) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (milestone,method,now,through,issue,*(tuple(pair) if pair else (None,)*8),replaces))
 
 
-def upgrade(db, now):
-    """Run inside a writer transaction. Never infer a missing pin or edit an old receipt."""
+def install(db):
+    """Fresh schema; a missing historical signoff is never inferred."""
     db.execute(_SCHEMA)
-    tables = _tables(db)
-    pending = db.execute(f"""SELECT m.* FROM org_milestones m WHERE m.kind IN {_KINDS}
-        AND NOT EXISTS(SELECT 1 FROM org_project_signoffs c WHERE c.milestone=m.id)""").fetchall()
-    if pending:
-        db.execute("""CREATE INDEX IF NOT EXISTS org_project_decisions
-            ON org_project_updates(created_at) WHERE kind='update' AND status='done'
-            AND member_id=manager_id AND work_id IS NULL""")
-        through = db.execute("SELECT coalesce(max(id),0) FROM org_project_updates").fetchone()[0]
-        for row in pending:
-            pair,issue = _candidate(db,row,tables)
-            if pair:
-                _bind(db,row["id"],now,"migration",pair["decision"],pair)
-            else:
-                _bind(db,row["id"],now,"held",through,issue=issue)
-    return len(pending)
 
 
 def capture(db, who, now, project):
     """Credit each role once per root. A replacement needs another explicit submission AND review."""
     from . import org_growth
-    if "org_project_signoffs" not in _tables(db):
-        upgrade(db,now)
     row = db.execute(f"""SELECT {_FIELDS} FROM org_project_updates d {_PAIR}
-        WHERE d.id=(SELECT max(id) FROM org_project_updates WHERE project_id=? AND kind!='reassign')
-          AND d.member_id=? AND d.created_at=? AND {_VALID}""",(project,who["id"],now)).fetchone()
+        WHERE d.id=(SELECT max(id) FROM org_project_updates WHERE project_id=%s AND kind!='reassign')
+          AND d.member_id=%s AND d.created_at=%s AND {_VALID}""",(project,who["id"],now)).fetchone()
     if not row:
         return
     from . import org_projects
     if not org_projects.pinned(db,"update",row["submission"],row["work"]):
         return
-    title = db.execute("SELECT title FROM org_project_updates WHERE id=?",(row["decision"],)).fetchone()[0]
+    title = db.execute("SELECT title FROM org_project_updates WHERE id=%s",(row["decision"],)).fetchone()[0]
     suffix = f"off on version {row['version']} for {title.rstrip('.')}."
     eligible = current(db)
     for member,kind,label,detail in (
@@ -161,7 +131,7 @@ def capture(db, who, now, project):
             (row["reviewer"],"review","Reviewed a colleague’s work","Signed "+suffix)):
         prior = db.execute(f"""SELECT id,c.through_update,{eligible} AS usable
             FROM org_milestones LEFT JOIN org_project_signoffs c ON c.milestone=org_milestones.id
-            WHERE member_id=? AND kind=? AND (reference=? OR c.root=?) ORDER BY id DESC LIMIT 1""",
+            WHERE member_id=%s AND kind=%s AND (reference=%s OR c.root=%s) ORDER BY id DESC LIMIT 1""",
             (member,kind,str(row["root"]),row["root"])).fetchone()
         if prior and (prior["usable"] or prior["through_update"] is None or
                       row["submission"]<=prior["through_update"]):
@@ -178,13 +148,13 @@ def capture(db, who, now, project):
 def receipt(db, milestone, *, tables=None):
     if "org_project_signoffs" in (tables if tables is not None else _tables(db)):
         row = db.execute("""SELECT method,recorded_at,project,submission,decision,work,root,version,
-            author,reviewer,replaces,issue FROM org_project_signoffs WHERE milestone=?""",(milestone,)).fetchone()
+            author,reviewer,replaces,issue FROM org_project_signoffs WHERE milestone=%s""",(milestone,)).fetchone()
         if row:
             return dict(row)
 
 
 def report(db):
-    """Read-only audit including projected migrations and unsupported existing awards."""
+    """Read-only audit of exact current signoffs and unsupported awards."""
     from . import org_repairs
     tables = _tables(db)
     awards,replaced = {},{}
@@ -206,27 +176,16 @@ def report(db):
             if not row["usable"]:
                 item["issue"] = pin["issue"] or "Replaced or no longer supported by its pinned evidence"
         else:
-            pair,issue = _candidate(db,row,tables)
-            item.update(status="would_bind" if pair else "would_hold",issue=issue)
-            if pair:
-                item["candidate"] = dict(pair)
-                valid = db.execute(f"""SELECT {_sources(db,tables)}, {org_repairs.supported_work(db)}
-                    FROM org_milestones
-                    JOIN org_project_updates d ON d.id=? {_PAIR} WHERE org_milestones.id=?""",
-                    (pair["decision"],key)).fetchone()
-                if not valid or not valid[0]:
-                    item.update(status="would_hold",issue="Source no longer available")
-                elif not valid[1]:
-                    item.update(status="would_hold",issue="Calculation repair still needs checks")
+            item.update(status="held",issue="Missing exact signoff receipt")
         if key in awards:
             item["award"] = awards[key]
         if key in replaced:
             item["reassessed_award"] = replaced[key]
         results.append(item)
     return {"reassessment":[item["award"] for item in results if "award" in item and
-                            item["status"] in ("held","would_hold")],
+                            item["status"]=="held"],
             "counts":{state:sum(item["status"]==state for item in results)
-                      for state in ("supported","held","would_bind","would_hold")},
+                      for state in ("supported","held")},
             "milestones":results}
 
 
@@ -237,7 +196,7 @@ def next_action(db, card, work):
     key,lead,manager = card["id"],card["lead_id"],card["manager_id"]
     row = db.execute("""SELECT w.member_id,w.root,NOT EXISTS(
         SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version) AS latest
-        FROM org_work w WHERE w.id=?""",(work["id"],)).fetchone()
+        FROM org_work w WHERE w.id=%s""",(work["id"],)).fetchone()
     if not row:
         return
     submit = card.get("unconfirmed_work")
@@ -250,24 +209,24 @@ def next_action(db, card, work):
             floor = f"""coalesce((SELECT through_update FROM org_project_signoffs
                         WHERE milestone=org_milestones.id),{floor})"""
         held = db.execute(f"""SELECT max({floor}) FROM org_milestones
-            WHERE ((kind='accepted' AND member_id=?) OR (kind='review' AND member_id=?))
+            WHERE ((kind='accepted' AND member_id=%s) OR (kind='review' AND member_id=%s))
             AND NOT {current(db)}
             AND EXISTS (SELECT 1 FROM org_project_updates old JOIN org_work w ON w.id=old.work_id
-                WHERE old.project_id=? AND old.id<={floor} AND w.root=? AND w.id=org_milestones.work_id)
+                WHERE old.project_id=%s AND old.id<={floor} AND w.root=%s AND w.id=org_milestones.work_id)
             AND NOT EXISTS (SELECT 1 FROM org_milestones newer JOIN org_work w ON w.id=newer.work_id
                 WHERE newer.kind=org_milestones.kind AND newer.member_id=org_milestones.member_id
-                AND newer.id>org_milestones.id AND w.root=?)""",
+                AND newer.id>org_milestones.id AND w.root=%s)""",
             (lead,manager,key,row["root"],row["root"])).fetchone()[0]
         if held is None:
             return
         last = db.execute("""SELECT max(id) FROM org_project_updates
-            WHERE project_id=? AND work_id=?""",(key,work["id"])).fetchone()[0]
+            WHERE project_id=%s AND work_id=%s""",(key,work["id"])).fetchone()[0]
         submit = not last or last<=held
     if (row["member_id"]!=lead or manager==lead or not row["latest"] or work["ok"]==0
             or work.get("media",{}).get("review")=="held"):
         return dict(stage="blocked",notice="Ask the lead for a fresh, current submission and an independent review.")
     from . import org_repairs
-    if not db.execute(f"SELECT {org_repairs.supported_work(db)} FROM org_work w WHERE w.id=?",
+    if not db.execute(f"SELECT {org_repairs.supported_work(db)} FROM org_work w WHERE w.id=%s",
                       (work["id"],)).fetchone()[0]:
         return dict(stage="blocked",notice="Check the calculation in the member profile or ask for a new revision.")
     target = f"Work #{work['id']} (v{work['version']})"
@@ -281,38 +240,3 @@ def next_action(db, card, work):
         notice="The new submission needs a manager review.",
         draft=f"Independently review {target} as submitted for {project}. "
               "Mark the project done only if that exact submission meets the brief.")
-
-
-def main(argv=None):
-    """Offline tool for an existing Studio workspace. Dry runs open the file read-only."""
-    import argparse
-    from contextlib import closing
-    import json
-    from pathlib import Path
-    import sqlite3
-    import time
-
-    parser = argparse.ArgumentParser(description="Audit project milestones and migrate unambiguous signoffs.")
-    parser.add_argument("workspace",type=Path,help="Existing local Studio SQLite file")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--dry-run",action="store_true",help="Preview without writing (default)")
-    mode.add_argument("--apply",action="store_true",help="Add missing receipts inside one transaction")
-    args = parser.parse_args(argv)
-    path = args.workspace.resolve()
-    if not path.is_file():
-        parser.error("Choose an existing local Studio workspace.")
-    uri = path.as_uri()+("?mode=rw" if args.apply else "?mode=ro")
-    with closing(sqlite3.connect(uri,uri=True)) as db, db:
-        db.row_factory = sqlite3.Row
-        schema = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if not {"org_milestones","org_project_updates","org_work","org_simulated_work"} <= schema:
-            parser.error("Open a Studio workspace with project history first.")
-        db.execute("PRAGMA foreign_keys=ON")
-        db.execute("BEGIN IMMEDIATE" if args.apply else "BEGIN")
-        added = upgrade(db,int(time.time())) if args.apply else 0
-        result = dict(report(db),mode="apply" if args.apply else "dry-run",added=added)
-    print(json.dumps(result,indent=2))
-
-
-if __name__=="__main__":
-    main()

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_apps, agent_peer_compute, agent_resources, app_resources, cloud_apps, org_apps
+from studio import agent_apps, agent_peer_compute, agent_resources, app_native, app_resources, cloud_apps, org_apps
 from tests import test_app_resources, test_peer_compute as cpu, test_peer_resources
 
 
@@ -111,6 +111,35 @@ class ResourceActions(TestCase):
         self.follow(restore, expected=409, reason="Stale release")
         with self.f.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_rulings").fetchone()[0], 2)
+
+    def test_owner_freshness_remains_required_until_local_resource_commit(self):
+        self.read()
+        choice,=self.open("resources","uses")["actions"]
+        restrict,=self.follow(choice)["actions"]
+        tool=restrict["tool"]
+        ref=dict(**self.target,request_id=agent_apps.request_id())
+        call=dict(**ref,tool=tool["name"],version=tool["version"],
+                  arguments=dict(restrict["arguments"],reason="Check stale sources"))
+        current=app_native.Offered.private_view
+        elapsed=False
+        def session(token, fresh=False):
+            return None if fresh and elapsed else self.f.user
+        def expire_after_view(*args,**kwargs):
+            nonlocal elapsed
+            result=current(*args,**kwargs)
+            elapsed=True
+            return result
+        with patch.object(self.f.service.identity,"validate",side_effect=session), \
+                patch.object(app_native.Offered,"private_view",expire_after_view):
+            self.api("call",**call,expected=428)
+        self.assertEqual(self.api("receipt",**ref)["item"]["state"],"not_recorded")
+        self.assertIn("knowledge",self.reader.catalog()["resources"])
+        self.api("call",**call)
+        self.assertNotIn("knowledge",self.reader.catalog()["resources"])
+        self.assertEqual(self.api("receipt",**ref)["item"]["state"],"succeeded")
+        self.assertEqual(self.api("call",**call)["item"]["state"],"succeeded")
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_rulings").fetchone()[0],1)
 
     def test_disabled_app_and_paused_sharing_recheck_current_authority(self):
         self.read()

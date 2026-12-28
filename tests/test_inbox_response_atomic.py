@@ -1,8 +1,7 @@
 """Verified inbox persistence is tied to its signed response transaction."""
 from contextlib import ExitStack, contextmanager
 import json
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_arrival_mail, agent_memory, agent_messages, cloud_assembly, org_store, organization, sdk
@@ -29,7 +28,7 @@ def dm(team, member, text):
 class InboxAtomic:
     def test_same_numeric_member_in_another_workspace_never_relabels_private_input(self):
         with ExitStack() as stack:
-            first, second = (PeerWorkspace(stack,self.postgres) for _ in range(2))
+            first, second = (PeerWorkspace(stack) for _ in range(2))
             agent = Agent.create(first._slot(0),"Sample")
             old = agent_arrival.join(agent,invite(first),PROFILE,first.transport)
             self.assertEqual(old["member"],"coordinator")
@@ -68,7 +67,7 @@ class InboxAtomic:
 
     def test_authorized_sdk_inbox_is_pointer_only(self):
         with ExitStack() as stack:
-            team = PeerWorkspace(stack,self.postgres)
+            team = PeerWorkspace(stack)
             client = sdk.Client.create(team.root/"founder",team.transport)
             old = client.join(invite(team),PROFILE)
             event = dm(team,old["member"],PRIVATE)
@@ -79,7 +78,7 @@ class InboxAtomic:
                 self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observations'").fetchone())
 
     def test_inflight_inbox_after_departure_keeps_verified_left_status(self):
-        with peer_workspace(postgres=self.postgres) as team:
+        with peer_workspace() as team:
             agent = team.agents[0]
             event = dm(team,team.members[0],PRIVATE)
 
@@ -100,7 +99,7 @@ class InboxAtomic:
                 self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_incoming'").fetchone())
 
     def test_storage_failure_rolls_back_pointer_and_retry_is_one_observation(self):
-        with peer_workspace(postgres=self.postgres) as team:
+        with peer_workspace() as team:
             agent = team.agents[0]
             event = dm(team,team.members[0],PRIVATE)
             with patch.object(agent_messages,"_store_observations",side_effect=RuntimeError("Local write failed")):
@@ -117,7 +116,7 @@ class InboxAtomic:
                 self.assertEqual(db.execute("SELECT count(*) FROM arrival_observations WHERE pending=1").fetchone()[0],1)
 
     def test_current_inbox_schema_needs_no_migration_reads_on_warm_or_fresh_capture(self):
-        with peer_workspace(postgres=self.postgres) as team:
+        with peer_workspace() as team:
             agent = team.agents[0]
             event = dm(team, team.members[0], "Current signed question")
 
@@ -170,7 +169,7 @@ class InboxAtomic:
 
     def test_typed_channel_notification_audience_is_not_the_room_post(self):
         from studio import agent_chat, agent_observation_turn as attention, agent_recall
-        with peer_workspace(postgres=self.postgres) as team:
+        with peer_workspace() as team:
             sender,target=team.agents
             member=team.members[1]
             chat=agent_chat.Client(sender,team.transport)
@@ -241,7 +240,7 @@ class InboxAtomic:
             verify(target,membership,"group")
 
     def test_older_inbox_return_cannot_overwrite_newer_exact_source(self):
-        with peer_workspace(postgres=self.postgres) as team:
+        with peer_workspace() as team:
             agent = team.agents[0]
             event = dm(team,team.members[0],"Current signed question")
             original = agent_arrival.call
@@ -277,8 +276,4 @@ class InboxAtomic:
 
 
 class SealedInboxAtomic(InboxAtomic,TestCase):
-    postgres = False
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable loopback PostgreSQL.")
-class PostgresInboxAtomic(InboxAtomic,TestCase):
-    postgres = True
+    pass

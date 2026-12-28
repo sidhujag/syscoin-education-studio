@@ -11,7 +11,7 @@ def current(db, actor, event):
     """A removed participant's old request cannot wake a responder on re-entry."""
     return org_people._installed(db) and db.execute("""SELECT 1 FROM org_chat_log l
         JOIN org_people_channels c ON l.thread='group:'||c.group_id
-        WHERE l.event_id=? AND c.person=? AND c.joined_after<l.event_id""", (event, actor)).fetchone()
+        WHERE l.event_id=%s AND c.person=%s AND c.joined_after<l.event_id""", (event, actor)).fetchone()
 
 
 def subject(db, actor):
@@ -19,6 +19,14 @@ def subject(db, actor):
     if not name:
         raise store.Conflict("Check the current group participants.")
     return "Human participant: " + name
+
+
+def install(db):
+    """Install exact verified-person post receipts after current room participants."""
+    db.execute("""CREATE TABLE IF NOT EXISTS org_people_posts(
+        actor TEXT NOT NULL REFERENCES org_people(id), request TEXT NOT NULL, checksum TEXT NOT NULL,
+        event BIGINT NOT NULL REFERENCES org_events(id), responders TEXT NOT NULL,
+        PRIMARY KEY(actor,request))""")
 
 
 def post(db, now, actor, data):
@@ -37,8 +45,8 @@ def post(db, now, actor, data):
     if not channel or org_groups.groups(db, now, [room]).get(room, {}).get("archived", True):
         raise store.Conflict("Check the current group participants.")
     checksum = digest(data)
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_people_posts'").fetchone():
-        prior = db.execute("SELECT * FROM org_people_posts WHERE actor=? AND request=?",
+    if db.table_exists("org_people_posts"):
+        prior = db.execute("SELECT * FROM org_people_posts WHERE actor=%s AND request=%s",
                            (actor, request)).fetchone()
         if prior:
             # Only acknowledge the exact committed post in this stay. A later
@@ -50,16 +58,12 @@ def post(db, now, actor, data):
     if "reply_to" in data:
         from . import org_people_view
         reply = org_people_view.verify_reply(db, now, actor, room, data["reply_to"])
-    db.execute("""CREATE TABLE IF NOT EXISTS org_people_posts(
-        actor TEXT NOT NULL REFERENCES org_people(id), request TEXT NOT NULL, checksum TEXT NOT NULL,
-        event INTEGER NOT NULL REFERENCES org_events(id), responders TEXT NOT NULL,
-        PRIMARY KEY(actor,request)) WITHOUT ROWID""")
     group = org_chat._group(db, room)
     if revision != group["revision"]:
         raise store.Conflict("Membership changed. Check the recipients and try again.")
     event = store.event(db, now, actor, "group", subject(db, actor), body, reply_to=reply)
-    db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)", (event, f"group:{room}"))
+    db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)", (event, f"group:{room}"))
     responders = org_replies.group_post(db, now, group, actor, event, body, reply, mentions=data.get("mentions"))
-    db.execute("INSERT INTO org_people_posts VALUES(?,?,?,?,?)",
+    db.execute("INSERT INTO org_people_posts VALUES(%s,%s,%s,%s,%s)",
                (actor, request, checksum, event, store.compact(responders)))
     return dict(event_id=event, responders=responders)

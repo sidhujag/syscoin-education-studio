@@ -107,9 +107,9 @@ class EmptyArchives(TestCase):
         self.rooms.room(title="Active",body="For reference only. Further question.")
         with self.db(True) as db:
             events={i:r["last"] for i,r in org_groups.groups(db,self.f.now).items()}
-            db.execute("UPDATE org_events SET work_id=1 WHERE id=?",(events[work],))
-            db.execute("UPDATE org_events SET sources='[1]' WHERE id=?",(events[cited],))
-            db.execute("INSERT INTO org_delivery VALUES(?,0,'review')",(events[delivery],))
+            db.execute("UPDATE org_events SET work_id=1 WHERE id=%s",(events[work],))
+            db.execute("UPDATE org_events SET sources='[1]' WHERE id=%s",(events[cited],))
+            db.execute("INSERT INTO org_delivery VALUES(%s,0,'review')",(events[delivery],))
             store.event(db,self.f.now,"community-spanish","handoff","Shared","One thought.",
                         peer="spanish-examples",reply_to=events[related])
         self.f.stop()
@@ -176,10 +176,10 @@ class EmptyArchives(TestCase):
         with self.db() as db:
             # Existing restore handlers strip exactly one "trash:" prefix.
             event=db.execute("""SELECT event_id FROM org_chat_log
-                WHERE thread=?""",(f"trash:group:{group}",)).fetchone()[0]
+                WHERE thread=%s""",(f"trash:group:{group}",)).fetchone()[0]
             record=db.execute("""SELECT a.after_event FROM org_group_actions a JOIN org_chat_groups g
                 ON a.room=g.id AND a.revision=g.revision
-                WHERE g.id=? AND a.action='archived'""",(group,)).fetchone()
+                WHERE g.id=%s AND a.action='archived'""",(group,)).fetchone()
             self.assertEqual(record[0],event)
         self.submit(restore=reply["deleted"])
         self.f.restart()
@@ -188,13 +188,13 @@ class EmptyArchives(TestCase):
             self.assertEqual((current["last"],current["count"],current["archived"]),(event,1,True))
 
     def test_empty_archive_cleanup_never_claims_an_unrelated_poll_or_reminder(self):
-        self.f.update("UPDATE org_control SET started_at=?", self.f.now)
+        self.f.update("UPDATE org_control SET started_at=%s", self.f.now)
         self.empty()
         title="How many people have a connected inbox?"
         actor="community-spanish"
         with self.db(True) as db:
             db.execute("""INSERT INTO org_agenda(member_id,title,due_at,repeat_minutes)
-                VALUES(?,?,?,0)""",(actor,title,self.f.now+5400))
+                VALUES(%s,%s,%s,0)""",(actor,title,self.f.now+5400))
         self.f.now+=13
         active=self.rooms.room(title="Check",body=title)
         self.f.stop()

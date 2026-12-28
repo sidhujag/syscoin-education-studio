@@ -78,6 +78,8 @@ class Config:
 class Service:
     def __init__(self, config, pool, *, member_cipher=None):
         config.check()
+        if not pool.shared_coordination:
+            raise ValueError("Use a shared coordination PostgreSQL pool.")
         self.config, self.pool = config,pool
         self.identity = cloud_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
         self.vault = cloud_vault.Vault(pool,config.encryption)
@@ -133,8 +135,7 @@ class Service:
             row = pg.execute("""SELECT floor(extract(epoch FROM seen))::bigint,
                 seen > clock_timestamp()-interval '90 seconds',
                 deployment=%s AND model=%s AND capacity=%s AS compatible
-                FROM (SELECT deployment,model,capacity,seen FROM studio_presence_workers
-                      UNION ALL SELECT deployment,model,capacity,seen FROM studio_presence WHERE id=1) workers
+                FROM studio_presence_workers
                 ORDER BY compatible DESC,seen DESC LIMIT 1""",
                 (self.config.deployment, self.config.model, self.config.workers)).fetchone()
         return (row[0], bool(row[1] and row[2])) if row else (None,False)
@@ -284,19 +285,18 @@ class Service:
                 history,items,visible=cloud_briefing.owner_history(db,now,"dm:"+member,before,
                     apps=getattr(self,"apps",None))
                 attendance = app_meet.owner_context(db, self, member, now, latest=not before)
-                from . import org_perspective, org_steering
-                learning = org_perspective.changes(db, member, now)
+                from . import org_steering
                 steering = org_steering.receipts(db,visible)
                 # A busy conversation must not push the latest reports out of view.
                 reports = [dict(row) for row in db.execute("""SELECT id,title,kind,created_at
-                    FROM org_events WHERE member_id=?
+                    FROM org_events WHERE member_id=%s
                     AND kind IN ('progress','blocked','waiting','interruption')
                     ORDER BY id DESC LIMIT 5""", (member,))]
                 held = org_chat._held(db, now, [r["id"] for r in reports])
                 for report in reports:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
-                cloud_media.describe(self.pool,items,db=db)
+                cloud_media.describe(self.pool,items)
                 from . import org_arrival_media, org_role_briefs
                 brief=org_role_briefs.profile(db,member)
                 # The owner can edit the profile from any page. A fresh read
@@ -335,8 +335,7 @@ class Service:
                              **({"private_transcript":True} if private_transcript else {}),
                              **({"media_previews":True} if previews else {}),
                              **({"role_brief":brief} if brief else {}),
-                             **({"directions":steering} if steering else {}),
-                             **({"learning":learning} if learning else {})})
+                             **({"directions":steering} if steering else {})})
         with self.pool.connection() as pg:
             if op=="remove-media":
                 return response(cloud_media.remove(pg,data))
@@ -377,7 +376,7 @@ class Service:
             if op in ("message","group-message") and "media" in data:
                 from . import org_arrival_media
                 result=organization.act(self.swarm,data,validate_previews=lambda ids:org_arrival_media.validate(pg,ids))
-                cloud_media.bind(pg,data["media"],result["event_id"],analyze=False)
+                cloud_media.bind(pg,data["media"],result["event_id"])
             else:
                 result=organization.act(self.swarm,data)
             return response(result)
@@ -490,7 +489,7 @@ class Service:
         if op in ("community","contribute"):
             from . import org_community
             authorize = None
-            if op=="contribute" and user.role=="owner" and data.get("action") in ("invite","answer","approve_exchange"):
+            if op=="contribute" and user.role=="owner" and data.get("action") in ("invite","answer"):
                 authorize = lambda: auth.validate(session,fresh=True)==user
             try:
                 if authorize and not authorize():
@@ -560,9 +559,12 @@ class Service:
                 else:
                     from . import cloud_inspection
                     details=cloud_inspection.view(db,self.swarm,member,int(time.time()))
-                if auth.validate(session)!=user:
-                    return error(401, "Sign in to Studio.")
-                return response(details)
+            # The portal's initial validation and projection share one
+            # read-only snapshot. Recheck the exact session after releasing
+            # it, so independently committed logout wins before disclosure.
+            if auth.validate(session)!=user:
+                return error(401, "Sign in to Studio.")
+            return response(details)
         if op in ("learning","learning_action"):
             from . import cloud_learning
             receipt={}
@@ -685,7 +687,7 @@ def configured_service():
         from . import cloud_worker
         cloud_worker.credentials()
     config = Config.env()
-    pool = Pool(pg_tls.settings(os.environ))
+    pool = Pool(pg_tls.settings(os.environ),shared=True)
     try:
         service = Service(config,pool)
         if remote:

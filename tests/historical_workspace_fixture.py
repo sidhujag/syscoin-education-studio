@@ -5,15 +5,15 @@ execute a model turn, schedule work, authorize a provider or create a new host.
 Use a real independently signed fixture to test current agent actions.
 """
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock
 
-from studio import organization, org_store as store, org_turn_history
+from studio import organization, org_store as store
 from studio.catalog import _load_catalog
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 
 NOW = 1_800_000_000
 USAGE = (23, 14)
@@ -37,7 +37,7 @@ def voice_note(db,call,who,now,request,body,feeling="",*,work=False):
     if work:
         saved.update(work=True,status="Queued for your next turn",after_event=db.execute(
             "SELECT coalesce(max(id),0) FROM org_events").fetchone()[0])
-    db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,?,?)",
+    db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(%s,%s,%s,%s)",
                (call["id"],request,sha256(store.compact(fields).encode()).hexdigest(),store.compact(saved)))
     return note
 
@@ -45,35 +45,29 @@ def voice_note(db,call,who,now,request,body,feeling="",*,work=False):
 def seed_influence(db, actor, turn, at, origin, step, lesson=None, work=None):
     """Archived explicit attribution, not a runnable hosted decision."""
     db.execute("""CREATE TABLE IF NOT EXISTS org_influences(
-        turn_id INTEGER PRIMARY KEY REFERENCES org_turns(id),
-        member_id TEXT NOT NULL REFERENCES org_members(id), at INTEGER NOT NULL,
-        origin INTEGER NOT NULL REFERENCES org_notes(id), step TEXT NOT NULL,
-        lesson INTEGER REFERENCES org_notes(id), work INTEGER REFERENCES org_work(id))""")
+        turn_id BIGINT PRIMARY KEY REFERENCES org_turns(id),
+        member_id TEXT NOT NULL REFERENCES org_members(id), at BIGINT NOT NULL,
+        origin BIGINT NOT NULL REFERENCES org_notes(id), step TEXT NOT NULL,
+        lesson BIGINT REFERENCES org_notes(id), work BIGINT REFERENCES org_work(id))""")
     db.execute("CREATE INDEX IF NOT EXISTS org_influence_origin ON org_influences(origin,turn_id DESC)")
     db.execute("CREATE INDEX IF NOT EXISTS org_influence_member ON org_influences(member_id,turn_id DESC)")
-    db.execute("INSERT INTO org_influences VALUES(?,?,?,?,?,?,?)",
+    db.execute("INSERT INTO org_influences VALUES(%s,%s,%s,%s,%s,%s,%s)",
                (turn,actor,at,origin,step,lesson,work))
 
-
-def seed_trait(db, member, turn, at, habit, why, outlook):
-    """Explicit historical private trait/outlook records, never a hosted decision."""
-    db.execute("INSERT INTO org_traits(id,member_id,kind,text,why,at) VALUES(?,?,'habit',?,?,?)",
-               (turn,member,habit,why,at))
-    db.execute("INSERT INTO org_outlooks(id,member_id,body,created_at) VALUES(?,?,?,?)",
-               (turn,member,outlook,at))
 
 
 class History(TestCase):
     def setUp(self):
-        self.path = Path(self.enterContext(TemporaryDirectory())) / "test.db"
         self.now = NOW
+        self.path = seeded_roster.init(self, now=self.now)
         self.sent = []
         self.request = Mock(side_effect=AssertionError("Historical readers may not dispatch a provider"))
-        seeded_roster.init(self.path, self.now)
         self.update("UPDATE org_control SET enabled=0,budget=96")
-        self.restart()
+        self.restart(cold=False)
 
-    def restart(self):
+    def restart(self, *, cold=True):
+        if cold:
+            self.path = reopen_workspace(self,self.path)
         self.swarm = SimpleNamespace(db_path=self.path,
             catalog=_load_catalog(Path(__file__).resolve().parents[1] / "sources"),
             org_api_model="historical-fixture", org_shutdown=Event())
@@ -96,12 +90,15 @@ class History(TestCase):
 
     def stop(self):
         with store.database(self.path, write=True) as db:
-            db.execute("UPDATE org_control SET enabled=0,epoch=epoch+1,stopped_at=?", (self.now,))
+            db.execute("UPDATE org_control SET enabled=0,epoch=epoch+1,stopped_at=%s", (self.now,))
             store.interrupt(db, self.now)
 
     def usage(self):
         with store.database(self.path) as db:
-            return org_turn_history.allowance(db, self.now)
+            # Only the archived receipt count is used by these fixtures.
+            calls,=db.execute("SELECT count(*) FROM org_turns WHERE charged=1 AND sent_at>%s",
+                              (self.now-store.DAY,)).fetchone()
+            return {"calls":calls}
 
     def owner_action(self, action, **values):
         version = self.one("SELECT version FROM org_control")[0]

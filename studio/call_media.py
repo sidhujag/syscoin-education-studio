@@ -13,11 +13,11 @@ def _identity(db, actor):
     # A move, new operator, voice re-grant or different portrait needs a new choice.
     revision = grant = None
     if org_peer_access.installed(db, "org_peer_positions"):
-        revision = db.execute("SELECT revision FROM org_peer_positions WHERE actor=?", (actor,)).fetchone()
+        revision = db.execute("SELECT revision FROM org_peer_positions WHERE actor=%s", (actor,)).fetchone()
     if org_peer_access.installed(db, "org_voice_grants"):
         grant = db.execute("""SELECT a.id,v.revision FROM org_arrivals a
             JOIN org_voice_grants v ON a.id=v.applicant
-            WHERE a.state='placed' AND a.member=?""", (actor,)).fetchone()
+            WHERE a.state='placed' AND a.member=%s""", (actor,)).fetchone()
     portrait = org_portraits.current(db, actor)
     motion = camera_source(actor, portrait, db=db)
     binding = [actor, person["created_at"], person["parent_id"], person["role"], portrait,
@@ -39,13 +39,20 @@ def media_options(db, actor):
     portrait, motion, binding = _identity(db, actor)
     saved = None
     if org_peer_access.installed(db, "org_meet_visuals"):
-        saved = db.execute("SELECT * FROM org_meet_visuals WHERE actor=?", (actor,)).fetchone()
+        saved = db.execute("SELECT * FROM org_meet_visuals WHERE actor=%s", (actor,)).fetchone()
     current = bool(saved and saved["binding"] == binding)
     revision = saved["revision"] if saved else 0
     grants = {name: saved[name+"_grant"] if saved and name+"_grant" in saved.keys() else 0
               for name in ("camera", "present")}
     return dict(camera=current and bool(saved["camera"]), present=current and bool(saved["present"]), grants=grants,
                 portrait=portrait, motion=motion, revision=revision, binding=binding)
+
+
+def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_meet_visuals(
+        actor TEXT PRIMARY KEY, binding TEXT NOT NULL, revision BIGINT NOT NULL,
+        camera INTEGER NOT NULL, present INTEGER NOT NULL,
+        camera_grant BIGINT NOT NULL DEFAULT 0, present_grant BIGINT NOT NULL DEFAULT 0)""")
 
 
 def settings(service, data, *, authorize):
@@ -61,29 +68,21 @@ def settings(service, data, *, authorize):
         # An owner can sign out or lose confirmation while waiting for the writer.
         if authorize is not None and not authorize():
             raise PermissionError()
-        if write:
-            org_peer_access.install(db)
         current = media_options(db, actor)
         if write:
             if data["revision"] != current["revision"] or data["binding"] != current["binding"]:
                 raise store.Conflict("The member or visual settings changed. Check them again.")
             if data["camera"] or data["present"]:
                 org_voice_access.require(db, actor, service.config.deployment, meeting=True)
-            db.execute("""CREATE TABLE IF NOT EXISTS org_meet_visuals(
-               actor TEXT PRIMARY KEY, binding TEXT NOT NULL, revision INTEGER NOT NULL,
-               camera INTEGER NOT NULL, present INTEGER NOT NULL) WITHOUT ROWID""")
             # Each output has its own uninterrupted permission. Editing one
             # must neither stop nor re-enable the other, even between polls.
-            columns = {r[1] for r in db.execute("PRAGMA table_info(org_meet_visuals)")}
             revision = current["revision"] + 1
             grants = current["grants"]
             for name in grants:
-                if name+"_grant" not in columns:
-                    db.execute(f"ALTER TABLE org_meet_visuals ADD COLUMN {name}_grant INTEGER NOT NULL DEFAULT 0")
                 if data[name] and not current[name]:
                     grants[name] = revision
             db.execute("""INSERT INTO org_meet_visuals(actor,binding,revision,camera,present,camera_grant,present_grant)
-                VALUES(?,?,?,?,?,?,?) ON CONFLICT(actor) DO UPDATE SET binding=excluded.binding,
+                VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(actor) DO UPDATE SET binding=excluded.binding,
                 revision=excluded.revision,camera=excluded.camera,present=excluded.present,
                 camera_grant=excluded.camera_grant,present_grant=excluded.present_grant""",
                 (actor,current["binding"],revision,int(data["camera"]),int(data["present"]),
@@ -172,10 +171,10 @@ def presentation(db, call, request, raw, receipt, *, ready):
             return {"error":"Your camera is unavailable. Continue by voice."}
     channel = "camera" if camera else "presentation"
     digest = sha256(store.compact([channel,deck]).encode()).hexdigest()
-    old = db.execute("SELECT digest,result FROM org_voice_tools WHERE call=? AND request=?",
+    old = db.execute("SELECT digest,result FROM org_voice_tools WHERE call=%s AND request=%s",
                      (call["id"],request)).fetchone()
-    last = db.execute("""SELECT coalesce(max(json_extract(result,'$.visual_order')),0)
-        FROM org_voice_tools WHERE call=? AND json_extract(result,'$.visual')=?""",
+    last = db.execute("""SELECT coalesce(max((result::jsonb->>'visual_order')::bigint),0)
+        FROM org_voice_tools WHERE call=%s AND result::jsonb->>'visual'=%s""",
                       (call["id"],channel)).fetchone()[0]
     if old:
         if old[0] != digest:
@@ -194,7 +193,7 @@ def presentation(db, call, request, raw, receipt, *, ready):
             result["screen"] = token_hex(24)
             if call["room"]:
                 result.update(grant=options["grants"]["present"], binding=options["binding"])
-        db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,?,?)",
+        db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(%s,%s,%s,%s)",
                    (call["id"],request,digest,store.compact(result)))
     if camera:
         receipt.update(agent_camera=deck["camera"], agent_camera_id=request)

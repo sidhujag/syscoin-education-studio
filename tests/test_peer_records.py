@@ -46,11 +46,10 @@ def records(page):
 
 
 class SignedRecords(TestCase):
-    def start(self, *, postgres=False):
-        if not postgres:
-            for call in ("socket.socket.connect", "socket.getaddrinfo"):
-                self.enterContext(patch(call, side_effect=AssertionError("Stay offline.")))
-        self.w = self.enterContext(peer_workspace(postgres=postgres))
+    def start(self):
+        for call in ("socket.socket.connect", "socket.getaddrinfo"):
+            self.enterContext(patch(call, side_effect=AssertionError("Stay offline.")))
+        self.w = self.enterContext(peer_workspace())
         self.a, self.b = (Client(x, self.w.transport) for x in self.w.agents)
         self.grant_a, self.grant_b = self.a.sync()["grant"], self.b.sync()["grant"]
 
@@ -82,16 +81,13 @@ class SignedRecords(TestCase):
         return self.a.publish(need(**options), grant=self.grant_a, operation="offer")["id"]
 
     def test_current_direction_is_available_on_signed_placement_status(self):
-        self._placement_context(postgres=False)
+        self._placement_context()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_current_direction_on_signed_placement_status_postgres(self):
-        self._placement_context(postgres=True)
 
-    def _placement_context(self, *, postgres):
+    def _placement_context(self):
         from studio import cloud_assembly, cloud_updates, sdk
         from tests.independent_fixtures import place
-        self.start(postgres=postgres)
+        self.start()
         w=self.w
         signer=sdk.Client.create(w.root/"new-signer",w.transport)
         profile=dict(name="New signer",role="Developer",region="Global",
@@ -148,21 +144,18 @@ class SignedRecords(TestCase):
         self.assertNotEqual(old,returned["member"])
         context(returned,goal)
         with w.db(write=True) as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(returned["member"],))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(returned["member"],))
         self.assertNotIn("direction",signer.status()["result"])
 
     def test_owner_author_witness_tracks_current_original_placement(self):
-        self._author_witness(postgres=False)
+        self._author_witness()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_owner_author_witness_tracks_current_original_placement_postgres(self):
-        self._author_witness(postgres=True)
 
-    def _author_witness(self, *, postgres):
+    def _author_witness(self):
         from studio import cloud_assembly
         from tests.independent_fixtures import place
 
-        self.start(postgres=postgres)
+        self.start()
         w=self.w
         root=self.offer()
         with w.db() as db:
@@ -377,14 +370,11 @@ class SignedRecords(TestCase):
         self.assertEqual(records(cold.sync())[root]["state"], "open")
 
     def test_locally_acknowledged_claim_cannot_recover_an_obsolete_lease(self):
-        self.acknowledged_claim_recovery(postgres=False)
+        self.acknowledged_claim_recovery()
 
-    @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use disposable loopback PostgreSQL.")
-    def test_acknowledged_claim_recovery_postgres(self):
-        self.acknowledged_claim_recovery(postgres=True)
 
-    def acknowledged_claim_recovery(self, *, postgres):
-        self.start(postgres=postgres)
+    def acknowledged_claim_recovery(self):
+        self.start()
         root = self.offer(exclusive=True)
         live = self.b.claim(root, grant=self.grant_b, operation="reserve", seconds=10)
         cold = Client(self.w.reopen(1), self.w.transport)
@@ -403,18 +393,15 @@ class SignedRecords(TestCase):
             self.assertEqual(cold.claim(root, grant=self.grant_b, operation="reserve", seconds=10), historical)
             self.assertEqual([call.args[0]["action"] for call in sent.call_args_list], ["receipt"]*3)
         with self.w.db() as db:
-            self.assertEqual(db.execute("SELECT lease FROM org_peer_claims WHERE entry=?", (root,)).fetchone()[0],
+            self.assertEqual(db.execute("SELECT lease FROM org_peer_claims WHERE entry=%s", (root,)).fetchone()[0],
                              replacement["lease"])
 
     def test_exact_signed_claim_replay_checks_current_lease_after_release(self):
-        self.exact_claim_replay(postgres=False)
+        self.exact_claim_replay()
 
-    @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use disposable loopback PostgreSQL.")
-    def test_exact_claim_replay_postgres(self):
-        self.exact_claim_replay(postgres=True)
 
-    def exact_claim_replay(self, *, postgres):
-        self.start(postgres=postgres)
+    def exact_claim_replay(self):
+        self.start()
         root = self.offer(exclusive=True)
         request = dict(action="claim", target=root, grant=self.grant_b, operation="reserve", seconds=10)
         live = self.b.claim(root, grant=self.grant_b, operation="reserve", seconds=10)
@@ -563,14 +550,11 @@ class SignedRecords(TestCase):
         self.assertEqual(set(records(self.b.sync())), {saved["id"]})
 
     def test_parallel_claims(self):
-        self.parallel_claims(postgres=False)
+        self.parallel_claims()
 
-    @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use disposable loopback PostgreSQL.")
-    def test_parallel_claims_postgres(self):
-        self.parallel_claims(postgres=True)
 
-    def parallel_claims(self, *, postgres):
-        self.start(postgres=postgres)
+    def parallel_claims(self):
+        self.start()
         root = self.offer(exclusive=True)
         ready = Barrier(2)
 

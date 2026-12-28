@@ -1,5 +1,5 @@
 """One external founder and real signed applicants. All stores and inference are disposable."""
-from tests import seeded_roster
+from tests.native_pg_fixture import native_workspace
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,8 +29,7 @@ class Placement(TestCase):
         for method in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(method, side_effect=AssertionError("Offline only")))
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.path = self.root / "workspace"
-        self.path.write_bytes(org_founder.initial(None))
+        self.path = self.enterContext(native_workspace())
         self.now, self.sent = NOW, []
         self.service = SimpleNamespace(swarm=SimpleNamespace(db_path=self.path),
                                        config=SimpleNamespace(deployment="offline"))
@@ -124,7 +123,7 @@ class Placement(TestCase):
             db.execute("DELETE FROM org_shared_work")
         self.assertRaises(ValueError, self.preview)
         with self.db() as db:
-            db.execute("INSERT INTO org_shared_work VALUES(?,?,?)",original)
+            db.execute("INSERT INTO org_shared_work VALUES(%s,%s,%s)",original)
         self.share(True)
         with self.db() as db:
             db.execute("UPDATE org_control SET enabled=0,staffing=0")
@@ -137,11 +136,11 @@ class Placement(TestCase):
             db.execute("UPDATE org_assembly SET state='active',batch='different'")
         self.assertRaises(ValueError, self.preview)
         with self.db() as db:
-            db.execute("UPDATE org_assembly SET batch=?", (self.batch,))
+            db.execute("UPDATE org_assembly SET batch=%s", (self.batch,))
             db.execute("UPDATE org_founder SET claimed=NULL")
         self.assertRaises(ValueError, self.preview)
         with self.db() as db:
-            db.execute("DROP TABLE org_founder")
+            db.execute("DELETE FROM org_founder")
         self.assertRaises(ValueError, self.preview)
 
     def test_replay_reorg_and_defer_without_inheriting_team_permissions(self):
@@ -176,14 +175,12 @@ class Placement(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_arrival_receipts").fetchone())
 
     def test_hosted_founder_never_gets_signed_placement_rights(self):
-        self.path = self.root / "hosted"
+        self.path = self.enterContext(native_workspace("founder", now=NOW))
         self.service.swarm.db_path = self.path
-        seeded_roster.init(self.path, NOW, founder_only=True)
         hosted = Agent.create(self.root / "hosted-agent", "Aster Venn")
         with self.db() as db:
-            db.execute(cloud_assembly._TABLE)
             db.execute("""INSERT INTO org_assembly(batch,state,created,version,roster,build,model,revision,cap)
-                          VALUES(?,'active',?,1,'existing','','',1,3)""", (self.batch,NOW))
+                          VALUES(%s,'active',%s,1,'existing','','',1,3)""", (self.batch,NOW))
             token = org_arrivals.invite(db,NOW,batch=self.batch,sponsor="coordinator",
                                         identity=hosted.identity,public_key=agent_arrival.public_key(hosted))
         agent_arrival.join(hosted, token, dict(PROFILE,name="Aster Venn"), self.exchange)
@@ -201,7 +198,7 @@ class Placement(TestCase):
         before = self.decision("role")
         with self.db() as db:
             for role in ("Other role", "Product researcher"):
-                db.execute("UPDATE org_members SET role=? WHERE id!='coordinator'", (role,))
+                db.execute("UPDATE org_members SET role=%s WHERE id!='coordinator'", (role,))
         self.assertEqual(self.call(before), dict(held=True))
         before = self.decision("arrival")
         bob = self.submit("Bob")
@@ -441,6 +438,38 @@ class Placement(TestCase):
         self.assertEqual(facts(self.preview()["packet"]), dict(checked=0, used=0, contested=1, contributions=1, adopters=0))
         self.assertEqual(placement.status(self.agent, "review")["state"], "held")
 
+    def test_current_signed_evidence_projection_is_read_only_and_withdrawal_clears_credit(self):
+        from studio import org_peer_placement as server
+        from tests.native_pg_metrics import trace_statements
+        ada = agent_peers.Client(self.submit("Ada"), self.exchange)
+        bob = agent_peers.Client(self.submit("Bob"), self.exchange)
+        self.call(self.decision())
+        ada._tag, bob._tag = "a"*64, "b"*64
+        raw = "Unshared detailed evidence from the original peer result."
+        def publish(client, operation, kind, **fields):
+            return client.publish(dict(kind=kind,title="Measured work",body=raw,**fields),
+                                  grant=client.sync()["grant"],operation=operation)["id"]
+        target=publish(bob,"need","opportunity",expected="Verified evidence")
+        work=publish(ada,"contribution","contribution",target=target,source="Local",format="note")
+        publish(bob,"check","evidence",target=work,result="pass",receipt=digest("check"),sample=digest("case"))
+        publish(bob,"use","evidence",target=work,result="used",receipt=digest("use"),sample=digest("use-case"),
+                validation=digest("check"))
+        original=server._preview
+        def checked(*args, **kwargs):
+            with trace_statements() as statements:
+                view=original(*args,**kwargs)
+            self.assertFalse(any(q.lstrip().upper().startswith(("INSERT ","UPDATE ","DELETE ","CREATE "))
+                                 for q in statements))
+            return view
+        def evidence():
+            with patch.object(server,"_preview",side_effect=checked):
+                review=self.preview()
+            self.assertNotIn(raw,placement.encode(review))
+            return next(p for p in review["packet"]["applications"] if p["name"]=="Ada")["evidence"]
+        self.assertEqual(evidence()["peer_work"],dict(contributions=1,checked=1,used=1,contested=0,adopters=1))
+        ada.withdraw(work,grant=ada.sync()["grant"],operation="withdraw")
+        self.assertNotIn("peer_work",evidence())
+
     def test_pause_or_grant_replacement_during_model_call_cannot_change_the_chart(self):
         self.submit("Ada")
         for change in ("stop", "pause", "local", "remote", "profile", "staffing", "roster"):
@@ -567,12 +596,20 @@ class Placement(TestCase):
             profile=dict(PROFILE,name=name,qualifications=facts.strip(),introduction=intro)
             agent_arrival.join(candidate,token,profile,self.exchange)
             people[name]=profile
-        preview=self.preview()
-        packet=preview["packet"]
-        self.assertLessEqual(len(placement.encode(packet).encode()),64000)
-        self.assertEqual({p["name"] for p in packet["applications"]},set(people))
-        self.assertTrue(all(p["excerpt"] for p in packet["applications"]))
-        first=packet["applications"][0]
+        writer=agent_peers.Client(self.agent,self.exchange)
+        pages=list(writer.placement_pages())
+        self.assertGreater(len(pages),1)
+        preview=pages[0]
+        profiles=[]
+        for page in pages:
+            self.assertEqual(page["stamp"],preview["stamp"])
+            self.assertLessEqual(len(placement.encode(page).encode()),65536)
+            self.assertLessEqual(len(page["packet"]["applications"]),40)
+            profiles.extend(page["packet"]["applications"])
+        self.assertCountEqual([p["name"] for p in profiles],list(people))
+        self.assertEqual(len({p["application"] for p in profiles}),len(people))
+        self.assertCountEqual([{k:p[k] for k in PROFILE} for p in profiles],list(people.values()))
+        first=profiles[-1]
         request=dict(action="profile",stamp=preview["stamp"],application=first["application"])
         full=self.call(request)
         self.assertEqual(full["qualifications"],facts.strip())
@@ -581,18 +618,8 @@ class Placement(TestCase):
         self.submit("Zed")
         self.assertRaises(ValueError,self.call,request)
 
-    def _large_chart_backend(self):
-        import os
-        if os.getenv("STUDIO_TEST_PG_URL"):
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=self.path.read_bytes()):
-                self.path=self.service.swarm.db_path=pg_workspace.Workspace(pool,None)
-
     def test_max_multilingual_intake_fits_and_full_signed_profiles_still_open(self):
         from studio import org_peer_placement as server, sdk
-        self._large_chart_backend()
         people={}
         for index in range(99):
             name="橋"*56+f"{index:03d}"
@@ -608,67 +635,32 @@ class Placement(TestCase):
                     small=self.preview()
                 self.assertEqual(copies.call_count,0)
                 self.assertEqual(small["packet"]["applications"][0]["name"],name)
-        compact=server._brief
-        def check_packet(packet):
-            # The signed intake profile consists of flat display strings.
-            # Neither trial excerpts nor the returned chart may change the
-            # complete packet that supplies the stamp and full profile reads.
-            self.assertTrue(all(not item["current"] and all(type(v) in (str,bool) for v in item.values())
-                                for item in packet["applications"]))
-            original=placement.encode(packet)
-            self.assertGreater(len(original.encode()),64000)
-            result=compact(packet)
-            self.assertEqual(placement.encode(packet),original)
-            return result
-        with patch.object(server,"_brief",check_packet), patch.object(server,"deepcopy",wraps=server.deepcopy) as copies:
-            view=self.preview()
+        writer=agent_peers.Client(self.agent,self.exchange)
+        with patch.object(server,"deepcopy",wraps=server.deepcopy) as copies:
+            views=list(writer.placement_pages())
         self.assertEqual(copies.call_count,0)
+        self.assertGreater(len(views),1)
+        view=views[0]
         self.assertEqual(self.preview(),view)
-        self.assertLessEqual(len(placement.encode(view["packet"]).encode()),64000)
-        entries=view["packet"]["applications"]
+        entries=[]
+        for page in views:
+            self.assertEqual(view["stamp"],page["stamp"])
+            self.assertLessEqual(len(placement.encode(page).encode()),65536)
+            self.assertLessEqual(len(page["packet"]["applications"]),40)
+            entries.extend(page["packet"]["applications"])
         self.assertEqual(len(entries),99)
         self.assertEqual(len({r["application"] for r in entries}),99)
-        self.assertTrue(all(r["excerpt"] for r in entries))
-        # All identities and original display values remain exact on demand,
-        # even when visible names can collide in the compact prompt.
-        originals=[]
-        for item in entries:
-            full=self.call(dict(action="profile",stamp=view["stamp"],application=item["application"]))
-            originals.append({k:full[k] for k in PROFILE})
-        self.assertCountEqual(originals,list(people.values()))
-        self.approve(calls=3)
-        seen=[]
-        def decide(route,prompt,**kwargs):
-            packet=json.loads(prompt)
-            self.assertLessEqual(len(prompt.encode()),64000)
-            pending=[item for item in packet["applications"] if not item["current"]]
-            entries=[]
-            for item in pending[:40]:
-                entries.append(place(item["application"]) if not seen else defer(item["application"]))
-                seen.append(item["application"])
-            schema=kwargs["schema"]
-            self.assertEqual(set(schema["required"]),set(schema["properties"]))
-            if len(packet["applications"])<=40:
-                self.assertNotIn("partial",schema["properties"])
-                entries.extend(dict(application=item["application"],role=item["role"],**item["assignment"])
-                               for item in packet["applications"] if item["current"])
-                return json.dumps(dict(placements=entries)),(20,30)
-            self.assertEqual(kwargs["grammar"]["properties"]["placements"]["maxItems"],40)
-            self.assertIn("partial",schema["required"])
-            return json.dumps(dict(partial=True,placements=entries)),(20,30)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
-            for state in ("ready","ready","completed"):
-                self.assertEqual(placement.idle(self.agent,self.exchange),state)
-            self.assertEqual(placement.idle(self.agent,self.exchange),"idle")
-            self.assertEqual(model.call_count,3)
-        with self.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='placed'").fetchone()[0],2)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='declined'").fetchone()[0],98)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],0)
+        self.assertCountEqual([{k:r[k] for k in PROFILE} for r in entries],list(people.values()))
+        full=writer.applicant(view,entries[-1]["application"])
+        self.assertEqual(full,entries[-1])
+        self.submit("New pending")
+        with self.assertRaises(ValueError):
+            writer.placement_page(view,pending=view["chart"]["pending"]["next"])
+        self.assertEqual(writer.place(view,dict(partial=True,placements=[defer(entries[-1]["application"])]),
+                                     operation="stale-page"),{"held":True})
 
     def test_wide_deep_contact_directory_has_complete_snapshot_pinned_pages(self):
         from studio import sdk
-        self._large_chart_backend()
         from studio import agent_studio_turn, agent_chat
         clients={}
         def wire(request):
@@ -690,7 +682,8 @@ class Placement(TestCase):
         founder=agent_peers.Client(self.agent,self.exchange)
         def chart():
             view=founder.placements()
-            refs={r["name"].split("界")[0]:r["application"] for r in view["packet"]["applications"]}
+            refs={r["name"].split("界")[0]:r["application"] for page in founder.placement_pages()
+                  for r in page["packet"]["applications"]}
             self.assertEqual(set(refs),set(names))
             return view,refs
         def sector(i):
@@ -709,10 +702,12 @@ class Placement(TestCase):
                                      for i in range(16)],"report-seats")["placed"],16)
         agent_arrival.call(boss_agent,"status",{},wire)
         boss=agent_chat.Client(boss_agent,wire)
-        known=boss.contacts()["items"]
-        self.assertEqual(len(known),48)
-        self.assertGreater(len(placement.encode(known).encode()),24000)
+        # The default is the same bounded first page, not an aggregate.
+        # Independently bind all authorized IDs through the real signed seats.
+        expected={c.status()["member"] for c in clients.values()}|{"coordinator"}
+        self.assertEqual(len(expected),48)
         first=boss.contacts(after="")
+        self.assertEqual(boss.contacts(),first)
         self.assertTrue(first["after"])
         page=first
         items=[]
@@ -723,8 +718,18 @@ class Placement(TestCase):
             if not page["after"]:
                 break
             page=boss.contacts(after=page["after"],grant=page["grant"])
-        self.assertEqual(items,known)
-        self.assertEqual(len({item["id"] for item in items}),48)
+        known=items
+        self.assertEqual(len(known),48)
+        self.assertEqual({item["id"] for item in known},expected)
+        self.assertGreater(len(placement.encode(known).encode()),24000)
+        # An independently requested exact-ID read must resolve the same
+        # current seat pins, without an implicit full-directory fetch.
+        pins={item["id"]:item["seat"] for item in known}
+        keys=sorted(expected)
+        for offset in range(0,len(keys),16):
+            selected=keys[offset:offset+16]
+            exact=boss.contacts(ids=selected)["items"]
+            self.assertEqual({item["id"]:item["seat"] for item in exact},{key:pins[key] for key in selected})
         with self.assertRaises(ValueError):
             boss.contacts(after=first["after"],grant="f"*64)
         other=clients["Peer00"]
@@ -776,7 +781,6 @@ class Placement(TestCase):
 
     def test_explicit_partial_window_keeps_exact_full_chart_and_unreviewed_applicants(self):
         from studio import sdk
-        self._large_chart_backend()
         long_role="役割"*50
         long_sector="部署"*30
         names=["Lead "+str(i) for i in range(8)]+[f"Staff {i:02d}" for i in range(92)]
@@ -786,17 +790,19 @@ class Placement(TestCase):
             candidate=sdk.Client.create(self.root/f"large{index}",self.exchange)
             self.assertEqual(candidate.join(token,dict(PROFILE,name=name,role=long_role,
                 region="地域"*40,qualifications="確認"*400,introduction="開発"*600))["state"],"submitted")
+        writer=agent_peers.Client(self.agent,self.exchange)
         def read():
-            view=self.preview()
-            self.assertLessEqual(len(placement.encode(view["packet"]).encode()),64000)
+            pages=list(writer.placement_pages())
+            view=pages[0]
             members={}
-            for item in view["packet"]["applications"]:
-                # Detail is not another permission and the original long labels
-                # remain exact even on an excerpted display.
-                original=item
-                if item["name"] not in names:
-                    original=self.call(dict(action="profile",stamp=view["stamp"],application=item["application"]))
-                members[original["name"]]=original
+            for page in pages:
+                self.assertEqual(page["stamp"],view["stamp"])
+                self.assertLessEqual(len(placement.encode(page).encode()),65536)
+                self.assertLessEqual(len(page["packet"]["applications"]),40)
+                for item in page["packet"]["applications"]:
+                    self.assertNotIn(item["name"],members)
+                    self.assertEqual(item["role"],long_role)
+                    members[item["name"]]=item
             return view,members
         def apply(view,entries,operation,partial=True):
             plan=dict(placements=entries)
@@ -806,8 +812,8 @@ class Placement(TestCase):
                          plan=plan,operation=operation)
             return self.call(request)
         view,members=read()
-        self.assertEqual(len(members),99)
-        self.assertEqual(view["packet"]["rules"]["remaining_applications"],1)
+        self.assertEqual(len(members),100)
+        self.assertGreater(view["packet"]["rules"]["remaining_applications"],0)
         # Never treat a full plan over an incomplete window as a complete
         # review, even if it explicitly declined every shown applicant.
         self.assertEqual(apply(view,[defer(r["application"]) for r in members.values()],
@@ -842,10 +848,9 @@ class Placement(TestCase):
         view,members=read()
         self.assertEqual(len(members),100)
         self.assertTrue(view["packet"]["rules"]["partial_required"])
-        self.assertTrue(any(p.get("role_excerpt") for p in view["packet"]["applications"]))
         with self.db() as db:
             original=[tuple(row) for row in db.execute(
-                "SELECT id,parent_id,sector,rank,role FROM org_members WHERE active ORDER BY id")]
+                "SELECT id,parent_id,sector,rank,role FROM org_members WHERE active=1 ORDER BY id")]
             self.assertEqual(len(original),100)
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],1)
         # Moving a manager with omitted reports is still subject to the full
@@ -853,12 +858,15 @@ class Placement(TestCase):
         lead=members["Lead 0"]
         invalid=place(lead["application"],manager="founder",rank="manager",sector="Other",role=long_role)
         self.assertEqual(apply(view,[invalid],"invalid-delta"),{"held":True})
-        excerpt=next(p for p in view["packet"]["applications"] if p.get("role_excerpt"))
-        full=self.call(dict(action="profile",stamp=view["stamp"],application=excerpt["application"]))
-        self.assertEqual(full["role"],long_role)
-        self.assertNotEqual(excerpt["role"],full["role"])
-        self.assertEqual(apply(view,[dict(application=excerpt["application"],role=excerpt["role"],
-                                         **excerpt["assignment"])],"truncated-role"),{"held":True})
+        self.assertEqual(writer.applicant(view,lead["application"])["role"],long_role)
+        # All 41 positions are exact, current, unchanged and otherwise valid;
+        # hold is from the submitted batch bound, not an invalid graph/defer.
+        unchanged=[dict(application=p["application"],role=p["role"],**p["assignment"])
+                   for p in members.values() if p["current"]][:41]
+        self.assertEqual(len(unchanged),41)
+        self.assertEqual(apply(view,unchanged,"over-batch"),{"held":True})
+        self.assertEqual(apply(view,unchanged[:40],"bounded-current-only"),
+                         dict(active=100,placed=0,declined=0,changed=0))
         # Reference worker can finish the final actual pending review using
         # one small delta while keeping the 99 current positions byte-exact.
         self.approve()
@@ -867,13 +875,33 @@ class Placement(TestCase):
             self.assertLessEqual(len(prompt.encode()),64000)
             self.assertTrue(packet["rules"]["partial_required"])
             applicant,=[p for p in packet["applications"] if not p["current"]]
-            return json.dumps(dict(partial=True,placements=[defer(applicant["application"])])),(30,20)
+            plan=dict(partial=True,placements=[defer(applicant["application"])])
+            if "review" in kwargs["schema"]["properties"]:
+                plan["review"]="apply"
+            return json.dumps(plan),(30,20)
         with patch.object(agent_models,"complete",side_effect=decide) as model:
             self.assertEqual(placement.idle(self.agent,self.exchange),"completed")
             model.assert_called_once()
         with self.db() as db:
             self.assertEqual(original,[tuple(row) for row in db.execute(
-                "SELECT id,parent_id,sector,rank,role FROM org_members WHERE active ORDER BY id")])
+                "SELECT id,parent_id,sector,rank,role FROM org_members WHERE active=1 ORDER BY id")])
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],0)
         result=placement.status(self.agent,"review")["last"]
         self.assertEqual((result["active"],result["changed"],result["declined"]),(100,0,1))
+        # A separate real signed applicant can join after the former total
+        # ceiling: exact current graph and manager grant, no bypass or reset.
+        with self.db() as db:
+            token=org_arrivals.invite(db,self.now,batch=self.batch)
+        extra=sdk.Client.create(self.root/"additional-colleague",self.exchange)
+        self.assertEqual(extra.join(token,dict(PROFILE,name="Additional colleague",role=long_role))["state"],"submitted")
+        view,members=read()
+        result=apply(view,[place(members["Additional colleague"]["application"],
+                                 manager=members["Lead 7"]["application"],sector=long_sector,role=long_role)],
+                     "admit-beyond-former-ceiling")
+        self.assertEqual((result["active"],result["placed"],result["changed"]),(101,1,0))
+        self.assertEqual(extra.status()["state"],"placed")
+        with self.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_members WHERE active=1").fetchone()[0],101)
+            self.assertEqual(original,[tuple(row) for row in db.execute(
+                "SELECT id,parent_id,sector,rank,role FROM org_members WHERE active=1 "
+                "AND name!='Additional colleague' ORDER BY id")])

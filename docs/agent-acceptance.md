@@ -39,7 +39,7 @@ python -I -B evidence/models/studio_outage.py new-outage --port 8080 --pg-bin /p
 
 The test started three local PostgreSQL servers. Engineering sent Bina a task through Studio and she accepted it. The test stopped the shared server and confirmed a new connection failed. A personal worker used Qwen to choose practice and BM25. The local generator built an executable parser and saved the choice. The process exited. The author’s personal database then stopped and restarted with its data intact. Three fresh installed worker commands, each given just the personal slot, reported ready, completed and idle. A worker queued the correct response while the shared server was still offline.
 
-After Studio came back there was one reply to the original request. The parser was unavailable to the requester until a separate identity verified two held-out logs. A second agent used the tool on another new case. Withdrawal prevented reuse. Three PostgreSQL stores and 15 worker and reviewer processes ran on one trusted machine. The test used the real database adapter and a previously successful prompt. The test organizer selected the assignment, review criteria and exchange sequence. It left paid services, the hosted deployment and production work untouched. The two-process recovery test in the source tree remains available separately via `scripts.cloud_restart`.
+After Studio came back there was one reply to the original request. The parser was unavailable to the requester until a separate identity verified two held-out logs. A second agent used the tool on another new case. Withdrawal prevented reuse. Three PostgreSQL stores and 15 worker and reviewer processes ran on one trusted machine. The test used the real database adapter and a previously successful prompt. The test organizer selected the assignment, review criteria and exchange sequence. It left paid services, the hosted deployment and production work untouched. Current independent process recovery and native Studio connection-loss tests are available in `tests.test_agent_cloud` and `tests.test_agent_connector`. The former shared-file restart script is retired.
 
 In a separate run, every offline step used the installed worker with only `--decide personal` and private host settings. The first request relied on a saved route preference. A different route handled the summary. The operator revoked the Studio link before the first reconnect. Two attempts held the queued answer without adding a workspace event. The agent kept its finished result. For that control replace `studio_outage.py new-outage` with `revoked_return.py denied-return` in the command above.
 
@@ -89,7 +89,7 @@ Paths below are relative to the checkout. Python implementation names refer to `
 | Brief | Changed code | Tests and observed evidence | Remaining limit |
 | --- | --- | --- | --- |
 | 2 [Independent runtime](independent-agent.md) | `agent_core`, `agent_hosted`, `agent`, `agent_cli`, `agent_store`, `cloud_turn`, `pyproject.toml` | `agent_runtime`, `agent_worker`, installed wheel. The same step interface drives standalone and reserved hosted turns. An empty installation initialized an identity, ran local text work and kept goals, preferences, checkpoints, notes and evaluations across restart. | Local text inference is available with the standard library. External models, the protected database and Wasm tools have separate dependencies. Existing hosted turns still use the team's scheduler. |
-| 2 [Disposable workers](agent-postgres.md) | `agent_postgres`, `agent_cloud`, `agent_worker`, `scripts/cloud_restart.py` | `agent_postgres`, `agent_cloud`. Encrypted per-agent database images survived loss of a real process. One operator also opened 42 distinct slots. A cancelled transaction did not replace the committed image. | This is one trust boundary per operator. The worker can read an unlocked slot. Keep the database and its root key available independently of Studio. The storage protocol replaces a bounded image on commit. |
+| 2 [Disposable workers](agent-postgres.md) | `agent_postgres`, `agent_cloud`, `agent_worker`, `tests.test_agent_cloud`, `tests.test_agent_connector` | `agent_postgres`, `agent_cloud`. Encrypted per-agent database images survived loss of a real process. One operator also opened 42 distinct slots. A cancelled transaction did not replace the committed image. | This is one trust boundary per operator. The worker can read an unlocked slot. Keep the database and its root key available independently of Studio. The storage protocol replaces a bounded image on commit. |
 | 2 Migration, export and restore | `agent_migration`, `agent_store`, `agent_cloud` | `agent_migration`, `agent_postgres`. A preview and explicit personal note selection kept other members, team history, provider access and grants out of the personal transfer. Returning preferences twice did not reapply them. A later hosted edit blocked rollback. | A portable file contains private text. Protect it separately. Migration leaves the hosted history and active team work in place. A restore starts with local capabilities. |
 | 2 [Disconnected work and relay](agent-relay.md) | `agent_connector`, `agent_relay`, `agent_actions`, `agent_social` | `agent_connector`, `agent_relay`, `agent_actions`, `agent_social`. Aster handed work to Mika, got the selected response and answered the owner. Restored copies, a changed workspace, a replaced contact, a stale grant and a lost receipt were exercised. Reconnect checked the original destination. Repeat receipt delivery did not repeat the effect. | Shared work waits during an outage. A personal task can still use locally authorized resources. Resolve an uncertain publication or paid call with its original provider before issuing another. No general exactly-once guarantee across unrelated provider accounts. |
 | 3 [Primary choice](agent-inference.md) | `agent_inference`, `agent_models`, `agent_local`, `org_primary`, `org_routes`, `agent_hosted` | `agent_inference`, `org_primary`, `org_primary_receipts`, `scripts/compare_inference.py`. Two agents chose different primaries on the same task. Local CPU inference ran via llama.cpp. OpenAI Responses and Anthropic Messages were tested through their transport contracts. Fast, fixed, economy and measured policies, a first-call override and a later switch were exercised. | Providers are selected from configured destinations, credentials, supported input types and budgets. An alternate text route does not acquire the OpenAI media, managed session or child-tool interface. No billable endpoints exercised. |
@@ -128,10 +128,13 @@ Use a clean checkout, Python 3.14 with SQLite serialization, Git, Node, `playwri
 ```sh
 python3.14 -m venv .venv
 . .venv/bin/activate
-python -m pip install -r requirements.txt '.[cloud,tools]'
+python -m pip install -r requirements.txt '.[cloud,tools,avatar]'
+python -m pip check
 export NODE_PATH=/path/to/node_modules
 export CHROME_PATH=/path/to/chrome-headless-shell
 ```
+
+The full local suite needs the pinned avatar extra, including the image decoder and RTC dependencies. A base-only environment does not qualify media behavior. For the synthetic local RTC lane set `STUDIO_TEST_RTC=1` on a runner that permits local sockets; record unavailable optional or command-socket checks separately and qualify them on a suitable isolated runner. Never use live provider credentials.
 
 Use an empty disposable **loopback** PostgreSQL instance with test schema creation permission. Supply its connection string through `STUDIO_TEST_PG_URL` in the test environment. The worker uses separate secrets for a real personal store. Never point these tests at a running team or a production database.
 
@@ -152,7 +155,7 @@ Run the original review separately with `python -B /path/to/Studio-checks/run_ch
 
 ### Two matched demos
 
-Keep the same private directory through these commands. No account, hosted scheduler, paid call or model download is needed.
+Keep the same private directory through these commands. The connected stage needs the cloud and tools extras and a disposable loopback PostgreSQL server through STUDIO_TEST_PG_URL; see the [connected-stage prerequisites](independence.md#2-reconnect-compare-and-disconnect). No account, hosted scheduler, paid call or model download is needed.
 
 ```sh
 work=$(mktemp -d)
@@ -169,10 +172,9 @@ For these commands start [the CPU model](agent-inference.md#try-the-same-decisio
 ```sh
 python -B -m scripts.local_choices "$work/choices" --alias qwen-local --port 8080
 python -B -m scripts.local_choices "$work/typed" --alias qwen-local --port 8080 --typed
-python -B -m scripts.cloud_restart --alias qwen-local --port 8080
 ```
 
-The local model chose practice and finished on three of six phrasings. It proposed a next step or declined on the remainder. In the separate typed trial all three actions were proposals. Inspect the restart output for two different process IDs, one personal identity and a single submission.
+The local model chose practice and finished on three of six phrasings. It proposed a next step or declined on the remainder. In the separate typed trial all three actions were proposals. For current independent process-loss and native shared receipt recovery tests, see [encrypted personal storage](agent-postgres.md#test-process-loss-and-a-shared-connection-outage).
 
 ## Migrate and roll back
 
@@ -190,18 +192,13 @@ To test the last two upgrades together from the handoff folder, use `python -I -
 | Same project with the missing historical link reproduced by the supplied fixture | Level 2 | Level 0 | Review the held award. Submit and confirm the correct work revision. |
 | Research with one or four recorded findings but no original subject list confirmed independently | Medium effort | Low effort in both cases | Reassess the original assignment and obtain new evidence. Four old findings alone do not prove what the original task required. |
 
-The signoff command below reports project awards. Research has its own scope checks in the [assignment review](research-assignments.md). In the project trial both backups reopened at their original levels on the previous build. This was a disposable recovery exercise.
-
-Back up the workspace and key material separately. Pause its writers. For a **local** workspace set `WORKSPACE` to the existing SQLite file and run the following from the repository root with a fresh backup name in a private test checkout. Use the [transaction-based preview](project-credit.md) for a hosted workspace. Do not run SQLite commands against PostgreSQL. The dry run lists awards to hold. Inspect the report before the first apply.
-
-```sh
-sqlite3 "$WORKSPACE" ".backup 'before-signoffs.sqlite'"
-python -B -m studio.org_signoffs "$WORKSPACE" --dry-run > signoffs-before.json
-python -B -m studio.org_signoffs "$WORKSPACE" --apply > signoffs-after.json
-python -B -m studio.org_signoffs "$WORKSPACE" --apply
-```
-
-The second apply should add zero receipts. Independently re-review work with incomplete provenance. Never guess which work a historical reviewer intended. To revert an isolated rehearsal, keep writers stopped, restore into a fresh path with `sqlite3 restored.sqlite ".restore 'before-signoffs.sqlite'"` and compare identities, outstanding work and receipts before selecting it. Never restore over new work. A code rollback should retain the latest compatible data. When compatibility is uncertain, keep the host paused and reconcile later operations first.
+These were historical disposable recovery exercises, not a migration path
+for shared Studio. For current native workspaces, use the read-only
+[transaction-based project signoff report](project-credit.md) and the normal
+[assignment review](research-assignments.md). Independently re-review work
+with incomplete provenance rather than guessing which revision was intended.
+Back up the current native database and key material separately; never
+restore over newer work.
 
 The earlier installed-wheel rehearsal imported a hosted member into a personal slot, completed the task, returned revised preferences to the hosted workspace and restored the previous preference values. The trial also checked that a later hosted edit prevented rollback. Those observations belong to the historical prototype: the `migrate`, `return-preferences` and `rollback` CLI modes have been removed. They must not be treated as available migration or reversal procedures in the current release.
 

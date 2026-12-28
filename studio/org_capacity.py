@@ -53,17 +53,17 @@ def reserved_calls(db, *, now, before=None, turn=None):
     """
     from . import org_dispatch
     held=org_dispatch.answers(db,now,turn=turn)
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_cloud_jobs'").fetchone():
+    if not db.table_exists("org_cloud_jobs"):
         return held
     from .org_coding import MAX_CALLS
-    return held + db.execute("""SELECT coalesce(sum(max(0,?-j.calls-
-                  CASE WHEN t.status='preparing' AND t.charged=0 AND t.deadline>? THEN 1 ELSE 0 END)),0)
+    return held + int(db.execute("""SELECT coalesce(sum(greatest(0,%s-j.calls-
+                  CASE WHEN t.status='preparing' AND t.charged=0 AND t.deadline>%s THEN 1 ELSE 0 END)),0)
         FROM org_coding j JOIN org_cloud_jobs a ON j.id=a.job_id
         LEFT JOIN org_turns t ON j.turn_id=t.id
         WHERE j.epoch=(SELECT epoch FROM org_control WHERE id=1)
-          AND (j.status='queued' OR (j.status IN ('working','testing') AND j.deadline>?))
-          AND (? IS NULL OR j.id<?) AND (? IS NULL OR a.prior_turn<?)""",
-        (MAX_CALLS,now,now,before,before,turn,turn)).fetchone()[0]
+          AND (j.status='queued' OR (j.status IN ('working','testing') AND j.deadline>%s))
+          AND (%s::bigint IS NULL OR j.id<%s) AND (%s::bigint IS NULL OR a.prior_turn<%s)""",
+        (MAX_CALLS,now,now,before,before,turn,turn)).fetchone()[0])
 
 
 def observe(db, key, now, delay):

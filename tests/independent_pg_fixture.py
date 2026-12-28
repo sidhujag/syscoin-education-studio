@@ -17,7 +17,7 @@ from tests.independent_fixtures import place
 
 class IndependentService(TestCase):
     def setUp(self):
-        self.pool=self.enterContext(pg_pool())
+        self.pool=self.enterContext(pg_pool(shared=True))
         with self.pool.connection() as pg:
             self.schema,=pg.execute("SELECT current_schema()").fetchone()
         self.config=cloud.Config("https://portal.example.org","fixture.apps.googleusercontent.com",
@@ -57,7 +57,7 @@ class IndependentService(TestCase):
         return cloud_assembly.exchange(self.owner,packet)
 
     def cold(self,config=None):
-        pool=Pool(self.pool.fixture_dsn,schema=self.schema)
+        pool=Pool(self.pool.fixture_dsn,schema=self.schema,shared=True)
         self.addCleanup(pool.close)
         return cloud.Service(config or self.config,pool)
 

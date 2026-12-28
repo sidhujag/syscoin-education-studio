@@ -1,5 +1,6 @@
 """Raw chat, explicit corrections, immutable audience and signed receipt fences."""
 from unittest import TestCase
+from tests.borrowed_fixture import setup_fixture
 from tests import test_arrival_context as context
 from studio import org_agent_history, org_chat, org_store as store, agent_arrival
 from studio import agent_arrival_mail as mail
@@ -7,9 +8,7 @@ from studio import agent_arrival_mail as mail
 
 class Corrections(TestCase):
     def setUp(self):
-        self.f=context.Context()
-        self.addCleanup(self.f.doCleanups)
-        self.f.setUp()
+        self.f=setup_fixture(self,context.Context())
         self.p,self.b=self.f.p,self.f.b
 
     def owner(self,text,**kw):
@@ -42,7 +41,7 @@ class Corrections(TestCase):
         active=self.f.request(self.f.bob,second)
         self.f.call(self.f.bob,"deliver",dict(active,body="Acknowledged."))
         self.assertRaises(ValueError,self.owner,"Other.",supersedes=first)
-        store.init(self.p.path,self.p.now)
+        self.f.restart()
         self.assertEqual(self.page()[first]["superseded_by"],second)
         with self.p.db() as db:
             audit={i["id"]:i for i in org_chat.history(db,self.p.now,"dm:"+self.b,owner=True)["items"]}

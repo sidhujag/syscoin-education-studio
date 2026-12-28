@@ -70,7 +70,7 @@ class Duplex(TestCase):
         invite = meet_fixtures.event(actor, p.call.clock)
         with p.f.db() as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(?,'email','agentmail',?,?,'fixture',?)""", (actor, actor, invite.address, p.call.clock))
+                VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""", (actor, actor, invite.address, p.call.clock))
         voice.reserve(service, actor, invite.ticket, room=invite.room, expiry=invite.end, invitation=invite)
         meet._name(service, invite)
         meet._bot(service, invite.ticket, bot)
@@ -141,7 +141,7 @@ class Duplex(TestCase):
                         if text == question:
                             with p.f.db() as db:
                                 self.assertIsNotNone(db.execute(
-                                    "SELECT received FROM org_meet_chat WHERE message=?", (event,)).fetchone()[0])
+                                    "SELECT received FROM org_meet_chat WHERE message=%s", (event,)).fetchone()[0])
                             packet = p.reply(answer,action="answer_meet")
                             recent=packet["your_memory"]["recent_observations"]
                             self.assertEqual({(item["source"],item["audience"],item["text"]) for item in recent if item["source"]=="studio_chat"},

@@ -114,7 +114,7 @@ def _notes(db, family, ref):
     if family!="report":
         where, args = library.public_notes(db)
         if ref:
-            where += " AND n.id=?"
+            where += " AND n.id=%s"
             args += (ref,)
         for row in db.execute(f"""SELECT n.id,n.title,n.body,n.source,n.created_at,
             CASE WHEN a.author='owner' THEN 'Owner' ELSE coalesce(m.name,'Studio') END name
@@ -129,7 +129,7 @@ def _notes(db, family, ref):
         for row in db.execute("""SELECT f.id,f.title,f.body,f.topic AS source,e.name,f.created
                 FROM org_field_reports f JOIN org_peer_entries e ON e.id=f.id
                 WHERE f.withdrawn IS NULL AND e.state='active' AND e.kind='lesson'
-                AND e.audience='studio' AND e.circle='{}'""" + (" AND f.id=?" if ref else ""), (ref,) if ref else ()):
+                AND e.audience='studio' AND e.circle='{}'""" + (" AND f.id=%s" if ref else ""), (ref,) if ref else ()):
             search={}
             if text := library._item(row, _TEXT, search=search):
                 yield _entry(library.reference_key("lessons", row), "note", text, row["created"], scope="Field report", search=search)

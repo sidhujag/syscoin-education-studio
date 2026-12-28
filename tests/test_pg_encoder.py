@@ -76,7 +76,7 @@ class Limits(TestCase):
 class Transport(TestCase):
     def setUp(self):
         from tests.pg_fixture import pg_pool
-        self.pool = self.enterContext(pg_pool())
+        self.pool = self.enterContext(pg_pool(shared=True))
         self.client = self.make()
 
     def make(self, space="one", deployment="build", *, pool=None):
@@ -137,7 +137,7 @@ class Transport(TestCase):
         first, _, _ = self.start()
         new = self.make(deployment="v2")
         second, _, _ = self.start(deployment="v2", client=new)
-        other = self.enterContext(pg_pool())
+        other = self.enterContext(pg_pool(shared=True))
         for client in (self.make("two"), self.make(pool=other), self.make(deployment="v3")):
             with self.assertRaises(RuntimeError):
                 client.encode(["unavailable"], query=True)

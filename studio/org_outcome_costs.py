@@ -6,7 +6,7 @@ evidence or repeating a failed attempt must not erase the original expense.
 """
 
 from . import org_cost_sources, org_expenses, org_study_expenses
-from . import org_economy, org_grants, org_growth, org_learning, org_lineage, org_sessions, org_skills, org_store as store
+from . import org_economy, org_grants, org_learning, org_skills, org_store as store
 
 
 def _study(report):
@@ -18,43 +18,6 @@ def _study(report):
         repeats=verified and report["method_use"]=="observed")
 
 
-def _sessions(db, now):
-    if not org_sessions.policy(db):
-        return
-    # Read only accounting and source IDs, including before the first write
-    # upgrades a legacy session table. Do not materialize answers or briefs.
-    columns={row[1] for row in db.execute("PRAGMA table_info(org_sessions)")}
-    scored="trim(verify)!=''" if "verify" in columns else "0"
-    highest="peak_cents" if "peak_cents" in columns else "0"
-    latest="max(updated,peak_at)" if "peak_at" in columns else "updated"
-    tokens="inputs,outputs" if {"inputs","outputs"}<=columns else "NULL AS inputs,NULL AS outputs"
-    # Completion alone earns no outcome. Require the assessment, independent
-    # review, unique milestone and still-current sources.
-    verified=set()
-    if "verify" in columns:
-        verified={int(r[0]) for r in db.execute(f"""SELECT reference FROM org_milestones
-                  WHERE kind='verified' AND {org_growth.current(db)}""")}
-    inputs=org_lineage.Inputs()
-    for row in db.execute(f"""SELECT id,actor,event_id,state,spent,cents,{latest} AS hold_at,
-            {highest} AS peak,{scored} AS scored,{tokens} FROM org_sessions WHERE started>0"""):
-        checked=row["id"] in verified and org_sessions.sources_current(db,row,now,inputs)
-        negative=checked and bool(db.execute("""SELECT 1 FROM org_task_tests t,json_each(t.evidence)
-                WHERE job=? AND json_extract(value,'$.disposition')='no'""",(row["id"],)).fetchone())
-        # Provider reports are cumulative cents. Only the highest observation
-        # counts. A missing or lower terminal receipt leaves the cost unresolved.
-        amount,unknown,pending=org_cost_sources.session_price(row)
-        # Match org_sessions._window. A higher late receipt extends the hold
-        # without moving the time of the original result.
-        reserved=pending or row["hold_at"]>now-store.DAY
-        yield f"session:{row['id']}", "tasks" if row["scored"] else "unscored",row["actor"],dict(
-            inputs=row["inputs"] or 0,outputs=row["outputs"] or 0,
-            missing_usage=row["inputs"] is None or row["outputs"] is None,
-            reported_micros=amount,unknown=unknown,
-            held_micros=max(row["cents"]*10_000-amount,0) if reserved else 0,
-            pending=pending,failed=row["state"] in ("failed","limit","cancelled","rejected"),
-            outcomes=checked,negative=negative)
-
-
 def _operations(db):
     if not org_grants.installed(db):
         return
@@ -63,8 +26,10 @@ def _operations(db):
     # Private patch proposals reserve a draft_pr slot for local review.
     # Their opaque target can never be a GitHub owner/repository.
     for row in db.execute("""SELECT id,actor,action,outcome,spent_micros,max_micros,receipt!='' AS proof
-                             FROM org_grant_claims
-                             WHERE action!='draft_pr' OR target NOT GLOB 'private-patch:*'"""):
+                             FROM org_grant_claims g
+                             WHERE (action!='draft_pr' OR target NOT LIKE 'private-patch:%')
+                               AND EXISTS(SELECT 1 FROM org_cost_usage u WHERE u.usage_ref='operation:'||g.id::text
+                                   AND u.state='native' AND u.charge_ref=u.usage_ref)"""):
         spent,unknown,pending=org_cost_sources.operation_price(row)
         yield f"operation:{row['id']}",row["action"],row["actor"],dict(
             reported_micros=spent or 0,unknown=unknown,
@@ -78,7 +43,7 @@ def _tools(db):
     # Each review is an attempt. Only the current winner for that user,
     # field and objective counts. Execution timings have no USD receipt.
     winners={row["id"] for row in org_economy._winners(db).values()}
-    for row in db.execute("SELECT id,trial,author,json_extract(measurement,'$.outcome') result FROM org_contributions"):
+    for row in db.execute("SELECT id,trial,author,measurement::jsonb->>'outcome' AS result FROM org_contributions"):
         adopted=row["id"] in winners
         yield f"tool:{row['trial']}","tools",row["author"],dict(reported_micros=0,unknown=True,
             failed=row["result"]=="quality_failed",outcomes=adopted,
@@ -131,8 +96,7 @@ def _bills(ledger,owners,objective,reports,bills,group,people):
             left=total-sum(x[2] for x in lines)
             if left>0:
                 group["unallocated_micros"]=group.get("unallocated_micros",0)+left
-                # A pre-migration study may itself be unattributed. Combine
-                # its share with the unassigned balance before deduplication.
+                # Keep unallocated shares separate from assigned objective spend.
                 by_goal[org_expenses.LEGACY]=left
         if shared and not split and total:
             group["unallocated_micros"]=group.get("unallocated_micros",0)+total
@@ -216,7 +180,7 @@ def snapshot(db, now, *, members=False, objectives=None, receipts=None, owner_pa
     if reports:
         _bills(ledger,owners,objective,reports,bills,groups["studies"],people.get("studies",{}))
 
-    for source in (_sessions(db,now),_operations(db),_tools(db),org_cost_sources.measured(db,now,refs)):
+    for source in (_operations(db),_tools(db),org_cost_sources.measured(db,now,refs)):
         for ref,key,actor,values in source:
             # Count managed tasks at their original objective, separately
             # from studies and the cost of answering the inquiry itself.
@@ -283,7 +247,7 @@ def progress(db,now,studies):
     counts=studies["counts"]
     work={k:counts[k] for k in ("proposed","running","review") if counts.get(k)}
     result={"studies":work} if work else {}
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_decision_queue'").fetchone():
+    if db.table_exists("org_decision_queue"):
         waits=org_decisions.wait_summary(db,now)
         if any(waits.values()):
             result["owner_wait"]=waits
@@ -306,9 +270,9 @@ def oversight(db, now, *, requested=()):
             row["reported_micros"]=None
         compact[key]={k:v for k,v in row.items() if v or k in ("outcomes","reported_micros","per_outcome_micros")}
     return dict(scope="All recorded attempts in USD micros, including failures. Categories overlap. Never add them.",
-        outcomes="Verified study findings and tasks, current internal tool adoptions or confirmed operations. "
-            "Task amounts use peak reports. Holds are separate. No price inferred from calls or timing.",
+        outcomes="Verified study findings, current internal tool adoptions or confirmed operations. "
+            "Holds are separate. No price inferred from calls or timing.",
         objectives=objectives[:8],other_objectives=max(len(objectives)-8,0),
-        objective_basis="Per verified finding or task. Excludes operation confirmations and internal tool adoptions. "
+        objective_basis="Per verified finding. Excludes operation confirmations and internal tool adoptions. "
                         "Unpriced or pending attempts prevent a final average.",
         categories=compact,**({"progress":current} if current else {}))

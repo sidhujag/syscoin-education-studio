@@ -39,7 +39,7 @@ def current_visit(db, service, invite, bot, revision):
     if (call["channel"] == "Meet" and call["actor"] == invite.actor and call["room"] == invite.room
             and org_attendance.allowed(db, invite.ticket, now)
             and db.execute("""SELECT 1 FROM org_attendance
-                WHERE ticket=? AND actor=? AND room=? AND binding=? AND bot=?""",
+                WHERE ticket=%s AND actor=%s AND room=%s AND binding=%s AND bot=%s""",
                 (invite.ticket, invite.actor, invite.room, invite.binding, bot)).fetchone()):
         return call
 
@@ -132,7 +132,7 @@ class Stage:
             call = current_visit(db, service, invite, bot, revision)
             if call is None:
                 raise org_store.Conflict("The Meet visit changed.")
-            attendance = db.execute("SELECT expires FROM org_attendance WHERE ticket=?",
+            attendance = db.execute("SELECT expires FROM org_attendance WHERE ticket=%s",
                                     (invite.ticket,)).fetchone()
             return call_media.media_options(db, invite.actor), min(attendance[0], call["expires"])
 

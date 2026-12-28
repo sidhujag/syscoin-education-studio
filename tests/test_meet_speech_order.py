@@ -29,7 +29,7 @@ class SpeechOrder(TestCase):
 
     def cursor(self, ticket=None):
         with self.p.db() as db:
-            return db.execute("SELECT dm_cursor FROM org_calls WHERE ticket=?",
+            return db.execute("SELECT dm_cursor FROM org_calls WHERE ticket=%s",
                               (ticket or self.ticket,)).fetchone()[0]
 
     def anchor(self, event):

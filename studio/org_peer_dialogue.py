@@ -31,9 +31,9 @@ recommendation to owner. Never forward transcripts. No team actions, grants or m
 
 
 def _coordinator(db, actor):
-    return db.execute("""SELECT 1 FROM org_members WHERE id=? AND active
+    return db.execute("""SELECT 1 FROM org_members WHERE id=%s AND active=1
         AND rank='coordinator' AND parent_id IS NULL AND sector='studio'
-        AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=?)""",(actor,actor)).fetchone()
+        AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=%s)""",(actor,actor)).fetchone()
 
 
 def _safe(text):
@@ -52,87 +52,117 @@ def _key(text):
 
 def oversight_after(db):
     """The current root reviews new conversation events, never a predecessor's private history."""
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_founder_successions'").fetchone():
+    if db.table_exists("org_founder_successions"):
         return db.execute("""SELECT coalesce(max(history_after),0) FROM org_founder_successions
             WHERE state='placed'""").fetchone()[0]
     return 0
 
 
-def _index_threads(db):
-    # Seek distinct keys in org_chat_history, not every older post or owner
-    # DM. These are only candidates; the message checks below still decide
-    # eligibility. A larger index keeps the ordinary event-order scan.
-    keys = [r[0] for r in db.execute("""WITH RECURSIVE threads(thread,ceiling) AS (
-        SELECT min(thread),'group;' FROM org_chat_log WHERE thread>'group:' AND thread<'group;'
+def _index_threads(db, *, complete=False):
+    # Seek distinct keys, not every retained post. Older overview pages need
+    # the latest eligible head of each thread before applying their cursor.
+    # First pages and keyword searches still use the short probe/fallback.
+    keys = [r[0] for r in db.execute("""WITH RECURSIVE threads(thread) AS (
+        SELECT min(thread) FROM org_chat_log
+        WHERE (thread>'group:' AND thread<'group;') OR (thread>'pair:' AND thread<'pair;')
         UNION ALL
-        SELECT min(thread),'pair;' FROM org_chat_log WHERE thread>'pair:' AND thread<'pair;'
-        UNION ALL
-        SELECT (SELECT min(l.thread) FROM org_chat_log l WHERE l.thread>t.thread AND l.thread<t.ceiling),t.ceiling
+        SELECT (SELECT min(l.thread) FROM org_chat_log l WHERE l.thread>t.thread
+            AND ((l.thread>'group:' AND l.thread<'group;') OR (l.thread>'pair:' AND l.thread<'pair;')))
         FROM threads t WHERE t.thread IS NOT NULL
-    ) SELECT thread FROM threads WHERE thread IS NOT NULL LIMIT ?""",(PAGE+1,))]
-    return keys if len(keys)<=PAGE else None
+    ) SELECT thread FROM threads WHERE thread IS NOT NULL""" +
+        ("" if complete else " LIMIT %s"),() if complete else (PAGE+1,))]
+    return keys if complete or len(keys)<=PAGE else None
 
 
 def _messages(db, now, thread, before, query):
     # Match the private history exclusions. Checked project work belongs
     # to its own delivery flow. Use the actual group title or its held mask.
-    restrictions = " AND NOT "+org_review_links.unavailable(db)+org_chat.replay_filter(db)
+    restrictions = " AND "+org_chat.empty_or("org_simulated_events",
+        "e.id NOT IN (SELECT id FROM org_simulated_events)")
+    if org_review_links.installed(db):
+        restrictions += " AND "+org_chat.empty_or("org_review_events",
+            "NOT "+org_review_links.unavailable(db,installed_here=True))
+    restrictions += org_chat.replay_filter(db,guard_empty=True)
     if org_coordination.integrated(db):
-        restrictions += """ AND NOT EXISTS (SELECT 1 FROM org_brief_links b
-                                 WHERE b.family='event' AND b.ref=e.id)
-                            AND NOT EXISTS (SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)"""
+        restrictions += " AND "+org_chat.empty_or("org_brief_links",
+            "NOT EXISTS (SELECT 1 FROM org_brief_links b WHERE b.family='event' AND b.ref=e.id)")
+        restrictions += " AND "+org_chat.empty_or("org_held_events",
+            "NOT EXISTS (SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)")
     args = dict(now=now)
     # The role confers oversight from succession onward, never the former
     # member's private history. Event IDs also fence a same-second cutover.
     if cutoff := oversight_after(db):
-        restrictions += " AND e.id>:history_after"
+        restrictions += " AND e.id>%(history_after)s"
         args["history_after"] = cutoff
     if thread:
-        restrictions += " AND l.thread=:thread AND l.event_id<:before"
-        args.update(thread=thread,before=before or 2**63-1)
+        args["before"] = before or 2**63-1
     names, human_names, rooms = {}, {}, {}
     room_query = title_query = None
     def name_of(member):
         if member not in names:
-            row = db.execute("SELECT name FROM org_members WHERE id=?",(member,)).fetchone()
+            row = db.execute("SELECT name FROM org_members WHERE id=%s",(member,)).fetchone()
             names[member] = row[0] if row else None
         return names[member]
-    def room_for(key):
+    def rooms_for(ids):
         nonlocal room_query, title_query
-        if key not in rooms:
-            if room_query is None:
-                room_query = ("SELECT id,title,title AS original,created_at FROM org_chat_groups g WHERE g.id=?"
-                              +org_chat_cleanup.exclude_closed(db,"g.id"))
-            row = db.execute(room_query,(key,)).fetchone() if 0<key<2**63 else None
-            rooms[key] = dict(row) if row else None
-            if rooms[key]:
-                if title_query is None:
-                    title_query = org_group_sources._link_query(db)
-                org_group_sources.mask(db,{key:rooms[key]},query=title_query)
-        return rooms[key]
+        needed = {key for key in ids if key not in rooms and 0<key<2**63}
+        if not needed:
+            return
+        if room_query is None:
+            room_query = ("SELECT id,title,title AS original,created_at FROM org_chat_groups g"
+                          " WHERE g.id=ANY(%s::bigint[])"+org_chat_cleanup.exclude_closed(db,"g.id"))
+        found = {row["id"]:dict(row) for row in db.execute(room_query,(sorted(needed),))}
+        if found:
+            if title_query is None:
+                title_query = org_group_sources._link_query(db)
+            org_group_sources.mask(db,found,query=title_query)
+        rooms.update((key,found.get(key)) for key in needed)
+
+    def room_for(key):
+        rooms_for([key])
+        return rooms.get(key)
+
     seen, stays = set(), {}
-    def stay_for(room_id):
+    native_installed = None
+    def stays_for(ids):
         # Reuse the exact current native stay within this read transaction.
-        if room_id not in stays:
-            from . import org_agent_chat
-            native = bool(org_agent_chat.native(db,room_id))
-            stay = db.execute("""SELECT joined_after FROM org_chat_members
-                WHERE group_id=? AND member_id=?""",(room_id,org_roster.coordinator(db))).fetchone() if native else None
-            stays[room_id] = (native, stay[0] if stay else None)
-        return stays[room_id]
+        nonlocal native_installed
+        needed = set(ids)-stays.keys()
+        if not needed:
+            return
+        if native_installed is None:
+            from . import org_peer_access
+            native_installed = org_peer_access.installed(db,"org_agent_channels")
+        native = {r[0] for r in db.execute("SELECT room FROM org_agent_channels WHERE room=ANY(%s::bigint[])",
+                  (sorted(needed),))} if native_installed else set()
+        joined = dict(db.execute("""SELECT group_id,joined_after FROM org_chat_members
+            WHERE group_id=ANY(%s::bigint[]) AND member_id=%s""",
+            (sorted(native),org_roster.coordinator(db)))) if native else {}
+        stays.update((key,(key in native,joined.get(key))) for key in needed)
 
-    sql = """SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
-        FROM org_chat_log l CROSS JOIN org_events e ON e.id=l.event_id
-        WHERE (l.thread LIKE 'pair:%' OR l.thread LIKE 'group:%')
-        AND l.inferred=0 AND e.work_id IS NULL AND e.created_at BETWEEN 1 AND :now
-        AND length(e.body) BETWEEN 1 AND 1400
-        AND e.id NOT IN (SELECT id FROM org_simulated_events)"""+restrictions
-    keys = None if thread else _index_threads(db)
+    def stay_for(key):
+        stays_for([key])
+        return stays[key]
+
+    branch_read=org_replies.branch_reader(db,now)
+    # Begin with the ordered log, not a backwards scan of unrelated event
+    # IDs. The dependent event projection keeps the exact existing checks.
+    projection = "SELECT l.event_id,e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread"
+    raw_source = "SELECT l.event_id,l.thread FROM org_chat_log l WHERE l.inferred=0"
+    sql = projection+" FROM ("+raw_source
     order = " ORDER BY l.event_id DESC"
+    event = """) l LEFT JOIN LATERAL (
+        SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at
+        FROM org_events e WHERE e.id=l.event_id AND e.work_id IS NULL
+        AND e.created_at BETWEEN 1 AND %(now)s AND length(e.body) BETWEEN 1 AND 1400"""+restrictions+" OFFSET 0) e ON TRUE"
+    keys = None if thread else _index_threads(db,complete=bool(before and not query))
 
-    def selected_rows(ref, where, values):
-        # Seek past the existing membership watermark on the thread index.
-        # Historical non-native groups retain their ordinary oversight rules.
+    def selected_rows(ref, values, *, head=False):
+        # A selected thread is one exact interval of the existing
+        # (thread,event_id) index. Keep the true ID edges, including current
+        # native stay and the original exclusive history cursor.
+        low, high = -2**63, 2**63-1
+        low_edge, high_edge = ">=", "<="
         if re.fullmatch(r"group:[1-9][0-9]{0,18}",ref):
             room_id = int(ref[6:])
             if room_id>=2**63:
@@ -141,18 +171,92 @@ def _messages(db, now, thread, before, query):
             if native:
                 if after is None:
                     return
-                where += " AND l.event_id>:joined_after"
-                values = dict(values,joined_after=after)
-        yield from db.execute(sql+where+order,values)
+                low, low_edge = after, ">"
+        if thread:
+            high, high_edge = values["before"], "<"
+        # PostgreSQL executes the whole statement before client iteration.
+        # Fetch bounded raw pages; the exact event check may reject any or
+        # all of them. Advance by the raw key, not by an accepted result.
+        limit = PAGE+1
+        while True:
+            if ref:
+                where = (f" AND (l.thread,l.event_id){low_edge}(%(ref)s::text COLLATE \"C\",%(low)s::bigint)"
+                         f" AND (l.thread,l.event_id){high_edge}(%(ref)s::text COLLATE \"C\",%(high)s::bigint)")
+                key_order = " ORDER BY l.thread DESC,l.event_id DESC"
+            else:
+                where = (" AND (l.thread LIKE 'pair:%%' OR l.thread LIKE 'group:%%')"
+                         f" AND l.event_id{high_edge}%(high)s::bigint")
+                key_order = order
+            params = dict(values,ref=ref,low=low,high=high,head_limit=limit)
+            if head:
+                # Seek two raw keys, but expose only the first event. A
+                # one-row thread needs no empty continuation. If the first
+                # event fails the exact checks, the second key is already
+                # known in this snapshot and needs no second ordered-range seek.
+                first = db.execute(projection+",l.next_id FROM (SELECT r.event_id,r.thread,"
+                    "lead(r.event_id) OVER (ORDER BY r.event_id DESC) AS next_id FROM ("
+                    +raw_source+where+key_order+" LIMIT 2) r ORDER BY r.event_id DESC LIMIT 1"
+                    +event,params).fetchone()
+                if first is None:
+                    return
+                if first[1] is not None:
+                    yield first[1:-1]
+                    if ref in seen:
+                        return
+                next_id = first[-1]
+                if next_id is None:
+                    return
+                # A normal private read uses a repeatable-read snapshot;
+                # its signed recheck holds exclusive workspace admission.
+                # The captured raw binding is already exact there. Keep
+                # a current log recheck if a future caller uses scoped writes.
+                source = (sql+" AND l.event_id=%(next_id)s"
+                    ' AND l.thread=%(ref)s::text COLLATE "C"' if db.scoped else
+                    projection+" FROM (SELECT %(next_id)s::bigint AS event_id,"
+                    "%(ref)s::text AS thread")
+                second = db.execute(source+event,dict(params,next_id=next_id)).fetchone()
+                if second is not None and second[1] is not None:
+                    yield second[1:]
+                    if ref in seen:
+                        return
+                high, high_edge, limit, head = first[0] if second is None else next_id, "<", 64, False
+                continue
+            page = db.execute(sql+where+key_order+" LIMIT %(head_limit)s"+event+order,
+                              params).fetchall()
+            if not ref:
+                # Only rooms appearing in this bounded raw page. Closing or
+                # a missing stay still fails the same per-event checks.
+                room_ids={int(row[-1][6:]) for row in page if row[1] is not None
+                          and row[4]=="group" and row[3] is None and row[2]!="studio"
+                          and re.fullmatch(r"group:[1-9][0-9]{0,18}",row[-1])
+                          and int(row[-1][6:])<2**63}
+                rooms_for(room_ids)
+                stays_for(key for key in room_ids if rooms.get(key))
+            for row in page:
+                if row[1] is not None:
+                    yield row[1:]
+            if len(page)<limit:
+                return
+            high, high_edge = page[-1][0], "<"
+            # A global search without a match can read a larger bounded
+            # page, avoiding repeated empty round trips without changing its
+            # exact Unicode comparison or the ordinary fast-head path.
+            limit = 128 if not ref and query and not seen else 64
 
     def rows():
         if thread:
-            yield from selected_rows(thread,"",args)
+            yield from selected_rows(thread,args)
         elif keys is None:
-            yield from db.execute(sql+order,args)
+            yield from selected_rows("",args)
         else:
+            # The short path has a bounded set of candidate threads.
+            # Resolve their current room/stay metadata together, not per head.
+            room_ids={int(ref[6:]) for ref in keys if re.fullmatch(r"group:[1-9][0-9]{0,18}",ref)
+                      and int(ref[6:])<2**63}
+            rooms_for(room_ids)
+            stays_for(room_ids)
             for ref in keys:
-                for row in selected_rows(ref," AND l.thread=:ref",dict(args,ref=ref)):
+                for row in selected_rows(ref,args,head=True):
                     yield row
                     # The newest eligible match is final, even when the page
                     # cursor excludes it. Never scan this thread's older posts.
@@ -201,9 +305,9 @@ def _messages(db, now, thread, before, query):
         if room:
             # A nonmatching row need not resolve its branch. Every emitted
             # group message still passes the same author/ancestry checks.
-            if needs_author_check and not org_replies.visible_parent(db,now,room["id"],key,0):
+            if needs_author_check and not org_replies.visible_parent(db,now,room["id"],key,0,read=branch_read):
                 continue
-            if native and not org_replies.visible_parent(db,now,room["id"],key,after):
+            if native and not org_replies.visible_parent(db,now,room["id"],key,after,read=branch_read):
                 continue
         if not thread:
             # Only the newest eligible match counts, including on older pages.
@@ -282,14 +386,14 @@ def _scope(db, who, context, now, *, applicant=None):
         return
     from . import org_meet_chat
     if org_meet_chat._installed(db) and (bound:=db.execute(
-            "SELECT call FROM org_meet_chat WHERE message=?",(questions[0],)).fetchone()):
+            "SELECT call FROM org_meet_chat WHERE message=%s",(questions[0],)).fetchone()):
         # This is still an owner DM on the independent worker. Only the
         # original signed seat can answer it with private context. Sending
         # anything to Live has a separate, current voice and audience check.
         if not applicant or not bound[0]:
             return
         from . import org_voice_access
-        call = db.execute("""SELECT id FROM org_calls WHERE id=? AND actor=?
+        call = db.execute("""SELECT id FROM org_calls WHERE id=%s AND actor=%s
             AND channel='Meet' AND room!=''""", (bound[0],actor)).fetchone()
         pin = org_voice_access.pinned(db, call) if call else None
         if not pin or pin[0] != applicant["id"]:
@@ -326,7 +430,7 @@ class View:
             return
         ids = [item["id"] for item in self.page["items"]]
         jobs = {r[0] for r in db.execute("""SELECT job FROM org_review_events
-                WHERE event IN (SELECT value FROM json_each(?))""",(store.compact(ids),))}
+                WHERE event = ANY(%s)""",(ids,))}
         rooms = {int(item["thread"][6:]):item["title"] for item in self.page["items"]
                  if item["thread"].startswith("group:")}
         jobs.update(job for room,job,title,held in org_group_sources._links(db,rooms)

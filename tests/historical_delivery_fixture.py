@@ -43,8 +43,8 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
                 COALESCE(d.position,0) AS position,d.takeaway
           FROM org_events e LEFT JOIN org_members m ON e.member_id=m.id
           LEFT JOIN org_delivery d ON d.event_id=e.id
-          WHERE e.peer_id=? AND e.unread=1 AND NOT {org_review_links.unavailable(db)}
-            AND (? IS NULL OR e.id=(SELECT assignment_id FROM org_projects WHERE id=?))
+          WHERE e.peer_id=%s AND e.unread=1 AND NOT {org_review_links.unavailable(db)}
+            AND (%s::bigint IS NULL OR e.id=(SELECT assignment_id FROM org_projects WHERE id=%s))
           ORDER BY CASE WHEN e.member_id='owner' AND e.kind IN ('message','decision')
                                 AND (SELECT reserve FROM org_control)>0 THEN 0
                         WHEN e.member_id='owner' AND e.kind='project' THEN 2
@@ -65,7 +65,7 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
             if row["kind"]=="handoff":
                 confirmed = org_projects.pinned(db,"handoff",row["id"],work)
             else:
-                assignment = db.execute("SELECT id FROM org_projects WHERE assignment_id=?",(row["id"],)).fetchone()
+                assignment = db.execute("SELECT id FROM org_projects WHERE assignment_id=%s",(row["id"],)).fetchone()
                 confirmed = assignment and org_projects.confirmed(db,assignment[0],work)
             if not confirmed:
                 # Retain the original receipt on disk. The legacy auto-prefix
@@ -82,20 +82,20 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
                 break
             owner_review = review
             assignment = row["kind"]=="project" and db.execute("""SELECT p.id,b.source_id FROM org_projects p
-                    JOIN org_briefs_workflow b ON b.project_id=p.id WHERE p.assignment_id=?""", (row["id"],)).fetchone()
+                    JOIN org_briefs_workflow b ON b.project_id=p.id WHERE p.assignment_id=%s""", (row["id"],)).fetchone()
             if assignment and assigned:
                 continue
             # An unrelated checked investigation cannot become a second
             # dependency of this submission merely by sharing an inbox.
             origins = {r[0] for r in db.execute("""SELECT project_id FROM org_brief_links
-                    WHERE family='event' AND ref=?""", (row["id"],))}
+                    WHERE family='event' AND ref=%s""", (row["id"],))}
             if owner_review:
                 origins.update(key for kind,key in references if kind=="project")
                 work_ids = [key for kind,key in references if kind=="work"]
                 if work_ids:
                     origins.update(r[0] for r in db.execute("""SELECT DISTINCT project_id
                           FROM org_brief_links WHERE family='work'
-                          AND ref IN (SELECT value FROM json_each(?))""",(compact(work_ids),)))
+                          AND ref IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(compact(work_ids),)))
             if assignment:
                 # An unsourced brief is its own assignment too. Combining it
                 # with a reply to a different brief would tie their outcomes.
@@ -129,7 +129,7 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
         if refs and position == start:
             break  # deferred in full, still unread
         if msg["kind"] == "project":
-            current = db.execute("SELECT id FROM org_projects WHERE assignment_id=?", (msg["id"],)).fetchone()
+            current = db.execute("SELECT id FROM org_projects WHERE assignment_id=%s", (msg["id"],)).fetchone()
             if current:
                 msg["project_id"] = current[0]
             if current and current[0] not in requested:
@@ -137,8 +137,8 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
                     break
                 requested.append(current[0])
         if msg["reply_to"]:
-            original = db.execute(f"""SELECT id,title,body FROM org_events e WHERE id=? AND
-                    (member_id=? OR (? AND member_id='owner' AND peer_id=? AND kind='message'))
+            original = db.execute(f"""SELECT id,title,body FROM org_events e WHERE id=%s AND
+                    (member_id=%s OR (%s AND member_id='owner' AND peer_id=%s AND kind='message'))
                     {org_chat.replay_filter(db)}""",
                     (msg["reply_to"],actor,msg["sender"]=="owner" and msg["kind"]=="message",actor)).fetchone()
             if original:
@@ -167,7 +167,7 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
             if not focus and not assigned:
                 focus.update([next((p["id"] for p in projects if p["id"] in linked),None)])
             projects = [p for p in projects if p["id"] not in linked or p["id"] in focus]
-    mine = [dict(row) for row in db.execute("""SELECT id,title,version,kind,ok FROM org_work WHERE member_id=?
+    mine = [dict(row) for row in db.execute("""SELECT id,title,version,kind,ok FROM org_work WHERE member_id=%s
                                         ORDER BY id DESC LIMIT 5""",(actor,))]
     # Successors responsible for an active project need the actual evidence.
     # No private source code follows reassignment.
@@ -184,7 +184,7 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
                     # Offer only the author's latest failed attempt for this
                     # assignment. Required evidence keeps priority above it.
                     attempt = db.execute("""SELECT w.id FROM org_brief_links l JOIN org_work w ON w.id=l.ref
-                             WHERE l.family=? AND l.project_id=? AND w.member_id=? AND w.ok=0
+                             WHERE l.family=%s AND l.project_id=%s AND w.member_id=%s AND w.ok=0
                              ORDER BY w.id DESC LIMIT 1""",
                              ("calculation:"+str(brief["revision"]),project["id"],actor)).fetchone()
                     if attempt:
@@ -222,11 +222,11 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
                 items[key].setdefault("historical_for",[]).append(project["id"])
                 continue
             items[key].setdefault("current_for",[]).append(project["id"])
-            root = db.execute("SELECT root FROM org_work WHERE id=?", (key,)).fetchone()[0]
+            root = db.execute("SELECT root FROM org_work WHERE id=%s", (key,)).fetchone()[0]
             linked.setdefault(root,[]).append((key, project["id"]))
     if linked:
         for key, item in items.items():
-            root = db.execute("SELECT root FROM org_work WHERE id=?", (key,)).fetchone()[0]
+            root = db.execute("SELECT root FROM org_work WHERE id=%s", (key,)).fetchone()[0]
             history = [pid for current,pid in linked.get(root,[]) if key != current]
             if history:
                 item.setdefault("historical_for",[]).extend(history)
@@ -259,22 +259,22 @@ def acknowledge(db, actor, context, report, *, decision=None, now=None, held=Fal
         if item and item.get("issue") == "source" and now is not None:
             # This turn received a redacted notification. Re-offer that exact
             # assignment only if its checked source becomes usable again.
-            db.execute("""UPDATE org_briefs_workflow SET recheck_at=?
-                          WHERE project_id=?""", (now+15, item["project_id"]))
+            db.execute("""UPDATE org_briefs_workflow SET recheck_at=%s
+                          WHERE project_id=%s""", (now+15, item["project_id"]))
         if msg.get("held_event") and now is not None:
             # Defer the exact unread material and its batch cursor. Recording
             # the redaction as a delivery would permanently lose this reply.
-            db.execute("INSERT OR REPLACE INTO org_held_events VALUES(?,?)", (msg["id"],now+15))
-            db.execute("UPDATE org_events SET unread=0 WHERE id=? AND peer_id=?", (msg["id"],actor))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s) ON CONFLICT(event_id) DO UPDATE SET recheck_at=excluded.recheck_at", (msg["id"],now+15))
+            db.execute("UPDATE org_events SET unread=0 WHERE id=%s AND peer_id=%s", (msg["id"],actor))
             continue
         batch = msg.get("batch")
         if batch and batch["through"] < batch["total"]:
-            db.execute("""INSERT INTO org_delivery(event_id,position,takeaway) VALUES(?,?,?)
+            db.execute("""INSERT INTO org_delivery(event_id,position,takeaway) VALUES(%s,%s,%s)
                           ON CONFLICT(event_id) DO UPDATE SET position=excluded.position,
                           takeaway=excluded.takeaway""", (msg["id"],batch["through"],report))
             continue
-        db.execute("UPDATE org_events SET unread=0 WHERE id=? AND peer_id=?", (msg["id"],actor))
-        db.execute("DELETE FROM org_delivery WHERE event_id=?", (msg["id"],))
+        db.execute("UPDATE org_events SET unread=0 WHERE id=%s AND peer_id=%s", (msg["id"],actor))
+        db.execute("DELETE FROM org_delivery WHERE event_id=%s", (msg["id"],))
         if (msg.get("kind")=="handoff" and msg.get("reply_to") and msg.get("body")
                 and not msg.get("held_event") and now is not None):
             from studio import org_replies

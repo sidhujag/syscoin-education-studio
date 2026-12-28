@@ -54,17 +54,17 @@ The following former hosted-response cases have been archived; current shared ch
 
 - `test_org_formation.Formation.test_planned_chart_survives_clean_image_with_simulated_readers`: old destructive clean-image simulation. Signed current department plan/reorganization survives durable actual placements (see `test_placement_departments`).
 
-- `test_org_public`: archived former centrally dispatched public provider/hosted cognition: `test_last_paid_write_retains_receipt_and_independent_correction`, `test_old_unfunded_queue_releases_reads_after_restart`, `test_daily_wait_keeps_review_and_funded_reads_until_capacity_returns`, `test_disabled_then_permission_and_identity_checks`, `test_correct_only_the_verified_tag_of_a_sent_release`, `test_older_queue_cannot_send_a_mismatched_release_version`, `test_unchanged_release_survives_refresh_and_ordinary_review`, `test_missing_release_between_identity_read_and_write_cancels_send`, `test_happy_path_and_linked_correction`, `test_timeout_never_reposts_owner_reconciles_exact_native_copy`, `test_stale_worker_after_an_interrupted_send_is_unknown`, `test_stop_or_revoke_at_identity_boundary`, `test_rate_refusal_not_replayed`, `test_reddit_with_public_recheck_and_custodian_evidence`, `test_one_requester_confirmation_per_native_id_across_restarts`, `test_no_post_is_also_a_support_answer_or_feedback_in_either_order`, `test_reddit_lost_receipt_stays_bound_to_approved_subreddit`, `test_daily_original_and_correction_each_have_one_slot_in_either_order`, `test_private_or_repeated_x_content_cannot_start_a_send`, `test_grant_revision_and_snapshot_changes_invalidate_review`, `test_key_denial_stops_read_traffic`, `test_same_provider_lease_prevents_nested_dispatch`, `test_resource_sealing_with_in_memory_row_no_key_reveal_or_provider_access`, `test_private_subreddit_or_wrong_project_prevents_reddit_dispatch`, `test_reddit_observation_requires_original_author_exact_post_and_title`, `test_cancel_preflight_cannot_begin_a_send`. Retained pure historical scope/source/owner read and manual review paths remain.
+- `test_org_public`: archived former centrally dispatched public provider/hosted cognition: `test_last_paid_write_retains_receipt_and_independent_correction`, `test_old_unfunded_queue_releases_reads_after_restart`, `test_daily_wait_keeps_review_and_funded_reads_until_capacity_returns`, `test_disabled_then_permission_and_identity_checks`, `test_correct_only_the_verified_tag_of_a_sent_release`, `test_older_queue_cannot_send_a_mismatched_release_version`, `test_unchanged_release_survives_refresh_and_ordinary_review`, `test_missing_release_between_identity_read_and_write_cancels_send`, `test_happy_path_and_linked_correction`, `test_timeout_never_reposts_owner_reconciles_exact_native_copy`, `test_stale_worker_after_an_interrupted_send_is_unknown`, `test_stop_or_revoke_at_identity_boundary`, `test_rate_refusal_not_replayed`, `test_reddit_with_public_recheck_and_custodian_evidence`, `test_one_requester_confirmation_per_native_id_across_restarts`, `test_no_post_is_also_a_support_answer_or_feedback_in_either_order`, `test_reddit_lost_receipt_stays_bound_to_approved_subreddit`, `test_daily_original_and_correction_each_have_one_slot_in_either_order`, `test_private_or_repeated_x_content_cannot_start_a_send`, `test_grant_revision_and_snapshot_changes_invalidate_review`, `test_key_denial_stops_read_traffic`, `test_same_provider_lease_prevents_nested_dispatch`, `test_resource_sealing_with_in_memory_row_no_key_reveal_or_provider_access`, `test_private_subreddit_or_wrong_project_prevents_reddit_dispatch`, `test_reddit_observation_requires_original_author_exact_post_and_title`, `test_cancel_preflight_cannot_begin_a_send`. Former central owner reads and manual actions are also retired; current generic source and case checks remain.
 
-- `test_org_public_support`: archived former centrally dispatched public provider/hosted cognition: `test_x_real_turn_zero_writes_and_owner_followup`, `test_reddit_checked_top_level_comment_spanish`, `test_autonomous_private_safe_offer_and_authority_recheck`, `test_auto_draft_needs_no_owner_intervention`, `test_exact_hosted_wire_schema_and_local_receipt`. Retained pure historical scope/source/owner read and manual review paths remain.
+- `test_org_public_support`: archived former centrally dispatched public provider/hosted cognition: `test_x_real_turn_zero_writes_and_owner_followup`, `test_reddit_checked_top_level_comment_spanish`, `test_autonomous_private_safe_offer_and_authority_recheck`, `test_auto_draft_needs_no_owner_intervention`, `test_exact_hosted_wire_schema_and_local_receipt`. Former central owner reads and manual actions are also retired; current generic source and case checks remain.
 
-- `test_org_public_safeguards`: archived former centrally dispatched public provider/hosted cognition: `test_held_copy_keeps_independent_private_reply_and_no_post`. Retained pure historical scope/source/owner read and manual review paths remain.
+- `test_org_public_safeguards`: archived former centrally dispatched public provider/hosted cognition: `test_held_copy_keeps_independent_private_reply_and_no_post`. Former central owner reads and manual actions are also retired; current generic source and case checks remain.
 
-- `test_org_public_references`: archived former centrally dispatched public provider/hosted cognition: `test_member_selects_a_different_source_in_one_hosted_turn`. Retained pure historical scope/source/owner read and manual review paths remain.
+- `test_org_public_references`: archived former centrally dispatched public provider/hosted cognition: `test_member_selects_a_different_source_in_one_hosted_turn`. Former central owner reads and manual actions are also retired; current generic source and case checks remain.
 
-- `test_org_support_history`: archived former centrally dispatched public provider/hosted cognition: `test_final_daily_read_can_produce_one_local_draft`, `test_exact_spend_cap_preserves_the_read_but_revocation_invalidates_it`. Retained pure historical scope/source/owner read and manual review paths remain.
+- `test_org_support_history`: archived former centrally dispatched public provider/hosted cognition: `test_final_daily_read_can_produce_one_local_draft`, `test_exact_spend_cap_preserves_the_read_but_revocation_invalidates_it`. Former central owner reads and manual actions are also retired; current generic source and case checks remain.
 
-- `test_public_cooldown.py` and prior paid/auto-retry cases in `test_public_measurements.py`: central paid provider posting, timing/backoff and scheduled observations retired. Actual prior unresolved claims remain accounted in `test_service_plane_receipts`; historical public measurement projection preserves exact counters and unknown/missing observations without promising a retry. Local agent-owned provider budget, cooldown, uncertainty and restart tests remain separate.
+- `test_public_cooldown.py` and prior paid/auto-retry cases in `test_public_measurements.py`: central paid provider posting, timing/backoff and scheduled observations retired. Actual prior unresolved claims remain accounted in `test_service_plane_receipts`; the former central measurement reader is retired; passive distribution receipts retain their recorded counters without promising a retry. Local agent-owned provider budget, cooldown, uncertainty and restart tests remain separate.
 - `test_cloud_understand.py`: old central original-recording provider analysis/upload/cleanup retired. Active signed independent media grant/recipient, per-item exact source, cut-off/revocation, no unknown request replay and historic read-only receipt tests remain in `test_agent_channel_media`, `test_agent_mail_media`, `test_arrival_media`, and `test_thread_files`.
 
 - `test_cloud_perspective.py`: retired centrally hosted mood, step, perspective and reflective turns. Agent-local reflection, private memory and explicit status tests remain in the independent worker suite. The unused central affect and influence writers are removed; no archived rows are dropped. `test_org_voice_window` now checks retained raw delivery/performance and exact historical voice receipts without exposing private mood in current status or renderer choices. Current receipt-bound delivery/performance ordering, invalid optional choices and expiry remain in `test_agent_memory_mail`; historical owner attribution and withdrawal remain in `test_historical_perspective_read` and `test_org_private_focus`.
@@ -190,29 +190,147 @@ archive selection and restore remain covered. The old keyword and staged
 poll-deletion tests now check non-selection, no cue change, exact historical
 restore, and the actual authenticated owner route and browser controls.
 
-The uncalled centrally generated publication and support-classification turns
-(`org_public.offer/apply/collect`, `org_public_support` generation and topic
-matching, `org_support_references`, and distribution/media authoring helpers)
-are retired. No current signed SDK, HTTP route, worker export, or scheduler
-calls those writers. Historical publication authorization, source/version and
-measurement reads, owner media export/withdrawal, manual Community reply
-identity/confirmation, account disconnect, and reconciliation of existing
-unknown delivery receipts remain.
+The native prelaunch workspace no longer opens central project-account
+publication, manual support, or measurement actions. Fresh `org_store.install`
+does not install the old central account, post, sample, or linked support
+tables, and no current SDK or worker creates them. The authenticated owner
+route still checks freshness and rejects every former publication action
+before opening a workspace or credential store. Resource reads retain the
+empty `accounts/posts/questions` shell and current `org_distribution` rows;
+the rendering contract and current distribution identity are unchanged.
+No stored records or database schemas are removed. The current generic
+Community manual case and source guards, personal account metadata, explicit
+scope checks, storyboard review, agent-owned social tools, and existing
+unknown receipt accounting remain separate and are not changed.
 
-`test_org_public`, `test_org_public_evidence`, and `test_org_public_media`
-retain their 27 former test cases as explicit archived receipts and actual
-current authorization, render, source withdrawal, correction and budget
-checks; obsolete prompt-selection assertions no longer exercise nonexistent
-central authoring. `test_org_public_support`, `test_org_support_history`,
-`test_org_public_references`, `test_org_public_refresh`,
-`test_org_public_safeguards`, and `test_org_question_versions` preserve 12
-current manual/history cases (exact native reply and feedback, held records,
-account revisions, paging and old card references). The other 24 former
-support tests, including `test_org_support_language`, exercised the retired
-central keyword classifier, provider polling, offered copy, or generation
-of a new central brief. No stored records or database schemas are removed.
-Current actor-local external tools and signed Community remain independent;
-no provider is called by the historical test fixtures.
+The following 34 tests exclusively established a former central account,
+publication, support or scheduled-measurement record that a fresh native
+workspace cannot produce. They are retired with that route, not ported into
+a new legacy writer. Current equivalent controls listed below remain
+discovered; their behavior is not a claim that the old central ledger is
+compatible with PostgreSQL.
+
+### Central approval and source proof (5)
+
+- `test_org_public.test_exhausted_historical_review_cannot_authorize_a_write`,
+  `test_historical_authorization_validates_disclosure_source_and_current_account`,
+  `test_read_only_connection_cannot_authorize_historical_write`: central
+  account/grant approval is obsolete. Current `test_agent_social` covers
+  `test_bot_and_profile_disclosure_mandatory`, `test_expiry_pause_and_resume_require_new_grant`,
+  `test_revoke_during_verify`, `test_no_takeover`; `test_agent_actions.test_expired_paused_stale_or_missing_tool_permission`
+  and `test_decline_publication_by_choosing_review` retain explicit current
+  permission and agent choice.
+- `test_release_historical_digest_needs_current_published_source_and_stable_publication`,
+  `test_release_links_in_historical_guide_preserve_exact_version_and_publication`:
+  the special central publication digest/release whitelist is obsolete.
+  `test_storyboard.Board.test_source_stage_and_translation`,
+  `test_testnet_and_activation_are_distinct_from_release` and
+  `test_licensed_or_released_requires_owner` retain current source-stage
+  distinctions; `test_agent_social.test_correction_rechecks_source_and_revision_but_allows_new_counts`
+  retains current correction proof. The three `test_org_public_evidence`
+  exact visible source/excerpt/withdrawal tests remain unchanged except for
+  moving their literal fixture string out of the retired test module.
+
+### Central custodian media handoff (14)
+
+- `test_org_public_media.test_handoff_rechecks_every_release_in_the_storyboard`,
+  `test_historical_reviewed_captioned_custodian_handoff`,
+  `test_media_render_needs_exact_author_and_review_no_new_central_authoring`:
+  the old central account binding/export packet is obsolete.
+  `test_storyboard.Board.test_subtitle_and_svg_are_text`,
+  `test_manager_requires_actual_current_direct_report_and_separate_scope`,
+  `test_licensed_or_released_requires_owner`; `test_agent_actions.test_clip_requires_exact_input_permission_and_rights`
+  retain current review, language, rights and exact input.
+- `test_review_lost_when_held_cleared_or_reapproved_with_identical_pin`,
+  `test_revision_change_during_encoding_or_before_confirmation`,
+  `test_stop_and_changed_grants_do_not_revive_export`,
+  `test_missing_caption_evidence_or_revocation_prevents_historical_authorization`:
+  central media approval/account epochs are obsolete.
+  `test_storyboard.Board.test_hold_follows_work_and_release_requires_a_new_review_in_each_project`,
+  `test_review_packet_predating_hold_cannot_sign_off_after_clearance`,
+  `test_new_revision_retires_old_even_before_attachment`,
+  `test_corrupt_receipt_or_invalid_track_fails_closed` and
+  `test_agent_social.test_revoke_during_verify` retain actual current
+  revocation and snapshot checks.
+- `test_licensed_reddit_and_unverified_webm_receipt`,
+  `test_media_attestation_and_support_never_claim_the_same_native_post`,
+  `test_lost_receipts_withdrawal_and_independent_correction`,
+  `test_historical_media_only_correction_preserves_copy_and_exact_changed_panels`:
+  the old custodian-attested central native-ID ledger is obsolete.
+  `test_agent_social.test_upload_and_resume_same_draft_one_post_and_correction`,
+  `test_lost_correction_receipt_stays_fenced`,
+  `test_duplicate_native_submit_id_keeps_second_receipt_unknown`,
+  `test_correction_rechecks_source_and_revision_but_allows_new_counts`;
+  `test_agent_actions.test_correction_requires_permission_and_current_verified_parent`
+  retain actual exact native receipt, correction and no duplicate write.
+- `test_file_and_review_tampering_are_held`,
+  `test_two_tabs_do_not_change_the_selected_file_by_replaying_an_old_response`:
+  retired specific WebM/SVG file selection CAS on the central media ledger.
+  `test_agent_social.test_local_captioned_artifact_tampering_and_archive`,
+  `test_only_current_unsent_revision_may_change`, `test_racing_editors_only_one_successor`;
+  `test_agent_actions.test_missing_read_grant_or_mismatched_file_never_verifies`,
+  `test_video_readback_checks_description_and_attachment` retain current
+  artifact and selected revision verification.
+- `test_daily_slots_include_custodian_files_and_expire_reviews`:
+  retired central account/custodian slot; current
+  `test_agent_social.test_one_daily_original` and
+  `test_expiry_pause_and_resume_require_new_grant` retain actor-owned
+  limits.
+
+### Central support page and correction workflow (12)
+
+- `test_org_public_support.test_current_revision_in_place_edit_and_new_feedback_required`:
+  special central requester-confirmation counters are obsolete; current
+  `test_org_cases.test_reconcile_exact_reply_per_thread_reopen_and_retain_history`
+  retains exact thread/reply source identity and revision/reopen history.
+- `test_delayed_requester_confirmation_survives_newer_questions_on_the_same_account`,
+  `test_pre_upgrade_feedback_cannot_be_reused_after_a_correction`:
+  old per-account support counters/history and pre-upgrade trigger repair
+  are obsolete. The latter explicitly drops a predecessor table to test
+  upgrading an old deployment, which has no prelaunch requirement.
+- `test_org_public_refresh.test_held_correction_survives_restart`,
+  `test_unresolved_correction_and_verification_survive_full_newer_page`,
+  `test_another_uncertain_reply_does_not_displace_earlier_checks`;
+  `test_org_support_history.test_older_local_draft_is_still_reviewable`,
+  `test_confirmed_question_can_be_corrected_from_history`;
+  `test_org_question_versions.test_new_arrival_shifts_a_confirmed_question_even_with_three_pages`,
+  `test_same_second_edit_changes_version_only_for_its_provider`:
+  old provider-specific manual support pages, pending reply and
+  confirmation counters/versioning have no current producer. Generic
+  `test_org_cases.test_handoff_owner_decision_overdue_restart_and_stale_update`,
+  `test_reconcile_exact_reply_per_thread_reopen_and_retain_history`,
+  `test_unanswered_cases_rotate_behind_urgent_decisions` preserve current
+  case decision, priority, exact source and revision; no old provider page
+  compatibility is implied.
+- `test_org_public_safeguards.test_historical_held_draft_cannot_be_verified`:
+  retired central support draft. Current generic case permission and held
+  source guards remain, including
+  `test_org_cases.test_private_inputs_invalid_plans_and_simulated_leads_do_not_create_cases`.
+- `test_org_public_references.test_original_card_only_brief_is_still_reviewable`:
+  obsolete predecessor card-only central support brief; no replacement
+  historical writer. Current exact source evidence tests remain.
+
+### Central scheduled public measurement (3)
+
+- `test_public_measurements.test_earlier_next_at_is_not_an_active_schedule`,
+  `test_empty_observation_is_not_a_zero_measurement`,
+  `test_exact_two_verified_samples_and_zero_counter`: old central
+  two-observation schedule and counters no longer form a supported reader.
+  Current `test_agent_social.test_local_agent_result_correct_and_measure`,
+  `test_agent_actions.test_choose_second_then_measure_and_correct`,
+  `test_only_the_selected_text_is_sent_and_measured` retain actor-owned
+  measurements. `test_project_distribution.test_empty_projection_has_no_creation`,
+  `test_unresolved_historical_receipts_keep_original_author_and_priority`
+  retain current passive distribution and exact prior attribution.
+
+The new `test_retired_public_actions.test_central_public_actions_never_open_a_workspace_or_vault`
+checks all former action shapes against a fresh native workspace, explicit
+rejection before either store opens, and the unchanged empty account/post/
+question shell and schema. Existing service-plane tests still check no
+central schedule, unknown reservation accounting and denied setup/paid
+verification. All current actor-local provider budget, cooldown, uncertainty,
+restart and receipt controls stay separate. No provider is called by these
+fixtures.
 
 
 The central private reminder writer and hosted revisit scheduler
@@ -227,3 +345,79 @@ the old hosted revisit delay/schema, reminder create/move/clear/complete
 and recurrence/overdue scheduling, hosted stale response and reader passing,
 not a current SDK or HTTP operation. The scoped historical packet case and
 withdrawal/source check are retained.
+
+## Retired central publication portal browser inventory
+
+Source base: public/index/resource/test blobs exactly from f8a5e; backend
+`studio.org_public.view` always emits empty accounts/posts/questions plus
+current read-only `org_distribution.view`, and `cloud_public.edit`
+rejects old central actions. No provider credentials, actual publication,
+or archive ledger deletion is part of this patch.
+
+Native browser registration inventory, with hooks and bodies inert:
+4,668 before, 4,581 after; 121 old title strings disappear and 34 renamed
+current equivalents appear, a net 87 exclusively retired cases. These are registration counts, not executed passes or skips.
+
+### Retired-only browser cases (87)
+
+- 1 old Public answer citation prompt: action `draft_answer` unavailable.
+  Current Community human questions/citation validation remain independently
+  tested by surrounding Community source/citation tests.
+- 4 Pass21 archived public account totals controls: old central
+  account outcomes absent. Current receipt counters, passive textual
+  selection and changed/missing receipt are retained in Public receipts,
+  Pass166 and Pass26, and Owner surface · separate project channel receipts.
+- 2 Owner surface · uncertain account disconnect: old provider mutation
+  `remove` no longer reachable.
+- 14 old post/answer cases: 2 unconfirmed Reddit post, 2 historical X
+  observations, 1 old account receipt, 1 background poll vs unconfirmed
+  central reply, 1 held public question, 1 public answer comparison, 6
+  Resources cannot replace checked reply with draft. All test impossible
+  central post/question payload or old public operation. Current exact
+  distribution uncertainty, hold, source ID, and no-POST behavior retained.
+- 3 central Custodian handoff cases: 2 exact captions/animation/reported
+  ID and 1 changed permission during old handoff. Actual current Storyboard
+  has separate existing `Storyboard captions, review, revising and stale
+  approvals`, `Storyboard export expires on navigation even if Work is
+  reopened`, `Storyboard hold clearance and reassigned correction`, and
+  `tests/storyboard_caption_static.cjs` / `tests/storyboard_video.cjs`.
+  Current owner receipt observer stays read-only; no retired handoff
+  imitation or browser-generated provider proof.
+- 60 old central public-question pagination cases: 2 older original reply,
+  2 shifted pagination restart, 16 keyboard pager ownership, 12 deliberate
+  status focus, 28 reader context. Removed action `questions` and never
+  returned old payload mean no current pagination surface. Existing current
+  Work/Chats/Knowledge/Resources pager and native reader tests remain.
+- 1 independent grant label test actually only central Reddit disconnection;
+  actual current generic grant revoke is retained (below).
+- 2 delayed central disconnect/reopen cases, old `public/remove` only.
+
+### Retained current mixed/ported controls
+
+- Existing 2 Pass166 same-label exact revision receipt expansion and text
+  selection, 2 Pass26 unrelated update selection now vary actual shared
+  server report, instead of impossible central account totals.
+- Existing 2 Public receipts changed source/labels/revision tests now use
+  exact current held distribution receipt as final state, then empty view.
+- 2 old Prior public account fixture cases retained as Independent
+  distribution receipts appear without account setup: empty -> exact
+  current Mastodon held receipt, no provider controls, no POST.
+- 2 Owner surface prior social permission review/revoke preserved via
+  direct current Agent permissions section, exact grant id/revision
+  and no publication.
+- 3 Settings ordering modes preserve inventory-first/read count, actual
+  current receipt presence/absence and native 44px disclosure controls.
+- 2 Owner surface separate project channel receipts retain all four
+  existing rows' provider/ID/state/custodian/counters and no POST, add
+  current heading, no old selector/action/form.
+- 48 Pass22 exact identity/focus and actual reader motion cases retained
+  1:1, old X post/Reddit question synthetic fixture replaced by current
+  folder/Mastodon exact account+revision+job receipt identities. Existing
+  movement, focus/hit, no automatic reveal, before/after and exact reads/
+  no writes preserved. Unchanged payload now explicitly proves intact
+  existing DOM (rather than forced rebuild of old action-bearing rows).
+
+No actor-local application, media, SDK, provider, current Storyboard,
+Team/Work, or current Community source/auth semantics changed. Current
+receipt tests run in synthetic offline Chromium; backend native
+`tests/test_project_distribution.py` remains untouched.

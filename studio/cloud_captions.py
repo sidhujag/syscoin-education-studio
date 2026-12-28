@@ -283,7 +283,7 @@ class Captions:
                 CASE WHEN n.withdrawn_at IS NULL AND n.superseded_by IS NULL THEN n.body END AS text,
                 s.start_ms AS "from",s.end_ms AS "to",s.note FROM org_calls c
                 JOIN org_spoken s ON c.id=s.call JOIN org_notes n ON s.note=n.id AND n.member_id=c.actor
-                WHERE c.ticket=? AND c.channel='Meet' AND c.status='live'
+                WHERE c.ticket=%s AND c.channel='Meet' AND c.status='live'
                 AND s.end_ms<=(c.expires-c.start)*1000
                 ORDER BY s.start_ms,n.id""",(ticket,))]
         with store.database(path) as db:
@@ -294,36 +294,36 @@ class Captions:
             lines=heard(db)
             labels=self._matches(lines)
             db.execute("""CREATE TABLE IF NOT EXISTS org_meet_names(
-                note INTEGER PRIMARY KEY REFERENCES org_notes(id) ON DELETE CASCADE, display TEXT NOT NULL)""")
+                note BIGINT PRIMARY KEY REFERENCES org_notes(id) ON DELETE CASCADE, display TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS org_meet_parts(
-                note INTEGER PRIMARY KEY REFERENCES org_notes(id) ON DELETE CASCADE,
-                head INTEGER NOT NULL REFERENCES org_notes(id) ON DELETE CASCADE,
+                note BIGINT PRIMARY KEY REFERENCES org_notes(id) ON DELETE CASCADE,
+                head BIGINT NOT NULL REFERENCES org_notes(id) ON DELETE CASCADE,
                 position INTEGER NOT NULL, spacer TEXT NOT NULL)""")
             db.execute("CREATE INDEX IF NOT EXISTS org_meet_heads ON org_meet_parts(head,position)")
             db.execute("""CREATE TABLE IF NOT EXISTS org_meet_splits(
-                note INTEGER PRIMARY KEY REFERENCES org_meet_parts(note) ON DELETE CASCADE,
-                offset INTEGER NOT NULL, elapsed INTEGER NOT NULL, first TEXT NOT NULL, second TEXT NOT NULL)""")
+                note BIGINT PRIMARY KEY REFERENCES org_meet_parts(note) ON DELETE CASCADE,
+                "offset" INTEGER NOT NULL, elapsed INTEGER NOT NULL, first TEXT NOT NULL, second TEXT NOT NULL)""")
             ids={line["id"]:line["note"] for line in lines}
             visible={line["id"] for line in lines if line["text"]}
             updates=[]
             for key,(turns,parts,cut) in self.labels.items():
                 if labels.get(key)==self.labels[key] or key not in ids:
                     continue
-                db.execute("DELETE FROM org_meet_names WHERE note=?",(ids[key],))
-                db.execute("DELETE FROM org_meet_parts WHERE head=?",(ids[key],))
+                db.execute("DELETE FROM org_meet_names WHERE note=%s",(ids[key],))
+                db.execute("DELETE FROM org_meet_parts WHERE head=%s",(ids[key],))
                 if (key not in labels or labels[key][1:]!=(parts,cut)) and all(k in visible for k,_ in parts):
                     updates.extend(dict(display="unknown",heard=text) for _,text in turns)
             for key,(turns,parts,cut) in labels.items():
                 if self.labels.get(key)==labels[key]:
                     continue
                 if not cut:
-                    db.execute("INSERT OR REPLACE INTO org_meet_names VALUES(?,?)",(ids[key],turns[0][0]))
+                    db.execute("INSERT INTO org_meet_names VALUES(%s,%s) ON CONFLICT(note) DO UPDATE SET display=excluded.display",(ids[key],turns[0][0]))
                 # Both projections keep the raw note out of generic recall.
                 if len(parts)>1 or cut:
-                    db.executemany("INSERT INTO org_meet_parts VALUES(?,?,?,?)",
+                    db.executemany("INSERT INTO org_meet_parts VALUES(%s,%s,%s,%s)",
                         ((ids[event],ids[key],i,sep) for i,(event,sep) in enumerate(parts)))
                 if cut:
-                    db.execute("INSERT INTO org_meet_splits VALUES(?,?,?,?,?)",
+                    db.execute("INSERT INTO org_meet_splits VALUES(%s,%s,%s,%s,%s)",
                                (ids[key],*cut,turns[0][0],turns[1][0]))
                 updates.extend(dict(display=name,heard=text) for name,text in turns)
         self.labels=labels

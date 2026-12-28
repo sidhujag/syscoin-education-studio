@@ -1,6 +1,5 @@
 """Private note discovery, freshness and closed voice scope in local synthetic transactions."""
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -10,6 +9,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from studio import cloud_voice, org_personal, org_private_notes as notes, org_private_records as records
 from studio import org_spoken, org_store as store
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
+from tests.native_signed_checks import stored_text
 
 
 NOW=1_800_000_000
@@ -26,9 +27,9 @@ def proof():
 
 class PrivateNotes(TestCase):
     def setUp(self):
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"notes.db"
-        seeded_roster.init(self.path,NOW)
-        self.db=self.enterContext(store.database(self.path,write=True))
+        self.path=seeded_roster.init(self,now=NOW)
+        self.writer=self.enterContext(ExitStack())
+        self.db=self.writer.enter_context(store.database(self.path,write=True))
         self.who=store.member(self.db,A)
         self.key=AESGCM.generate_key(bit_length=256)
         self.records=self.reopen()
@@ -93,18 +94,20 @@ class PrivateNotes(TestCase):
         self.assertEqual(self.context["private_note_count"],0)
         self.records.put_note(self.db,A,"note",0,LABEL,TEXT)
         self.assertFalse(self.summary())
-        self.db.commit()
-        seeded_roster.init(self.path,NOW+1)
-        with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
+        self.writer.close()
+        cold=reopen_workspace(self,self.path)
+        with store.database(cold) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             (row,)=notes.lookup(db,self.who,"@private",proof(),NOW+1,self.context,records=self.reopen())["private_notes"]
             detail=notes.lookup(db,self.who,f"@private:{row['slot']}:{row['revision']}",proof(),
                                 NOW+1,self.context,records=self.reopen())
             self.assertEqual(detail["private_notes"][0]["text"],TEXT)
             self.assertFalse(db.execute("SELECT 1 FROM org_notes").fetchone())
             self.assertEqual(db.execute("SELECT count(*) FROM org_events").fetchone()[0],1)
-            for value in (TEXT,LABEL):
-                self.assertNotIn(value.encode(),db.serialize())
+            persisted=stored_text(db)
+            for value in (TEXT,*TEXT.splitlines(),LABEL):
+                self.assertNotIn(value,persisted)
+                self.assertNotIn(value.encode().hex(),persisted)
 
     def test_one_exact_label_lookup_returns_the_reference_for_edit_and_forget(self):
         self.seed()
@@ -251,7 +254,7 @@ class PrivateNotes(TestCase):
             self.assertFalse(self.snapshot())
             self.assertEqual(self.lookup()[0],[])
             self.records=self.reopen()
-        self.db.execute("INSERT INTO org_reading VALUES(?,NULL)",(A,))
+        self.db.execute("INSERT INTO org_reading VALUES(%s,NULL)",(A,))
         self.assertFalse(self.current(view))
         self.assertFalse(self.summary())
         self.db.execute("DELETE FROM org_reading")
@@ -269,7 +272,7 @@ class PrivateNotes(TestCase):
     def call(self,channel="Studio call",room=""):
         org_spoken.install(self.db)
         return self.db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,
-            revision,deployment,room) VALUES(?,?,?,?,?,?,'live',1,'synthetic',?) RETURNING *""",
+            revision,deployment,room) VALUES(%s,%s,%s,%s,%s,%s,'live',1,'synthetic',%s) RETURNING *""",
             ("offline-"+channel,A,channel,self.who["sector"],NOW,NOW+30,room)).fetchone()
 
     def test_live_voice_is_read_only_with_a_matching_verified_call(self):
@@ -313,8 +316,8 @@ class PrivateNotes(TestCase):
         self.assertFalse(self.snapshot(dict(ctx,voice_request=dict(voice,note=0))))
         self.assertFalse(self.snapshot(dict(ctx,voice_request=dict(voice,request="Other"))))
         turn=self.db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-            VALUES(?,1,?,?,'fixture','completed')""",(A,NOW,NOW+60)).lastrowid
-        self.db.execute("UPDATE org_voice_tools SET seen_turn=?",(turn,))
+            VALUES(%s,1,%s,%s,'fixture','completed') RETURNING id""",(A,NOW,NOW+60)).fetchone()[0]
+        self.db.execute("UPDATE org_voice_tools SET seen_turn=%s",(turn,))
         self.assertFalse(notes.summary_current(self.db,self.who,ctx,NOW,records=self.records))
         self.assertFalse(self.lookup(context=ctx)[0])
         self.assertEqual(self.records.count(self.db,A),1)

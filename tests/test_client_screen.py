@@ -52,10 +52,34 @@ class _Placement(IsolatedAsyncioTestCase):
 
 class BeforeCall(_Placement):
     async def test_no_request_before_first_call_is_read_only(self):
-        self.assertIsNone(await sdk.Client.screen_request(self.client))
-        self.assertIsNone(await self.f.agent.screen_request())
-        with self.f.db() as db:
-            self.assertFalse(org_spoken.installed(db))
+        from studio import pg_org
+        from tests.native_signed_checks import assert_read_only, schema, stored_text
+
+        def snapshot():
+            # Current native call tables are eagerly installed. A pre-call
+            # request must still leave every shared row and relation unchanged.
+            with org_store.database(self.f.path) as db:
+                self.assertTrue(org_spoken.installed(db))
+                for table in ("org_calls","org_voice_usage","org_spoken","org_voice_tools"):
+                    self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0],0)
+                shared=schema(db),stored_text(db)
+            with self.host.pool.connection() as pg:
+                self.assertIsNone(pg.execute("SELECT to_regclass('studio_screen')").fetchone()[0])
+            return shared
+
+        prior=snapshot()
+        queries=[]
+        execute=pg_org.Database.execute
+        def observed(db, query, params=None):
+            queries.append((db.write,str(query)))
+            return execute(db,query,params)
+        with patch.object(pg_org.Database,"execute",observed):
+            self.assertIsNone(await sdk.Client.screen_request(self.client))
+            self.assertIsNone(await self.f.agent.screen_request())
+        self.assertTrue(queries)
+        self.assertFalse(any(write for write,_ in queries))
+        assert_read_only([query for _,query in queries])
+        self.assertEqual(snapshot(),prior)
 
 
 class Screen(_Placement):
@@ -208,7 +232,7 @@ class Meeting(TestCase):
                 db.execute("""INSERT INTO org_assembly(batch,state,created,version,roster,build,model,revision,cap)
                            VALUES('batch','active',1,1,'roster','build','model',1,2)""")
             row = db.execute("""SELECT id,reference,identity,member,public_key FROM org_arrivals
-                                WHERE state='placed' AND member=?""", (self.visit.actor,)).fetchone()
+                                WHERE state='placed' AND member=%s""", (self.visit.actor,)).fetchone()
             self.link = dict(row, workspace=agent_arrival._public(org_arrivals._signer(db)))
 
     def test_display_chooses_one_audience_and_keeps_separate_permissions(self):

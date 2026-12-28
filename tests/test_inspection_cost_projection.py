@@ -1,22 +1,22 @@
 """Category-only owner inspection retains complete invoice attribution."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, cloud_inspection, org_expenses as expenses, org_outcome_costs as costs
 from tests.peer_workspace import peer_workspace
+from tests.native_signed_checks import schema as native_schema
 
 
 class CategoryProjection(TestCase):
-    def exercise(self, postgres):
-        with peer_workspace(postgres=postgres) as w:
+    def exercise(self):
+        with peer_workspace() as w:
             actor, other = w.members
             objective = expenses.objective_id(w.goal)
 
             def equal_views():
                 with w.db() as db:
-                    db.execute("PRAGMA query_only=ON")
-                    schema = db.execute("PRAGMA schema_version").fetchone()[0]
+                    self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                    schema = native_schema(db)
                     objectives=[]
                     expected=costs.snapshot(db,w.now,members=True,objectives=objectives)
                     original=costs.snapshot
@@ -27,7 +27,7 @@ class CategoryProjection(TestCase):
                     with patch.object(expenses,"Ledger",side_effect=AssertionError("No objective accumulator needed")):
                         self.assertEqual(costs.snapshot(db,w.now,members=True),expected)
                         self.assertEqual(cloud_inspection.view(db,w.service.swarm,actor,w.now),profile)
-                    self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+                    self.assertEqual(native_schema(db),schema)
                     return expected[1], objectives
 
             self.assertEqual(equal_views(),({},[]))
@@ -59,8 +59,4 @@ class CategoryProjection(TestCase):
             w.service.swarm.org_api_request.assert_not_called()
 
     def test_category_only_projection_retains_global_charge_ownership(self):
-        self.exercise(False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable PostgreSQL.")
-    def test_category_only_projection_retains_global_charge_ownership_postgres(self):
-        self.exercise(True)
+        self.exercise()

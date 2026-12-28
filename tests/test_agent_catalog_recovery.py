@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_local, agent_models, agent_tools, org_store
+from studio import agent_local, agent_models, agent_tools, org_store, org_portable_tools
 from studio.agent import Agent
 from studio.client_connector import WorkspaceOffline
 from tests import test_agent_cooperation as cooperation, test_agent_discovery as discovery
@@ -120,15 +120,17 @@ class Recovery(TestCase):
                     f.link()
                 else:
                     with org_store.database(f.team, write=True) as db:
-                        agent_tools.withdraw(db, "auxpow", tool["id"], tool["version"], now=f.now, reason="Review")
+                        org_portable_tools.withdraw(db, "auxpow", tool["id"], tool["version"], now=f.now, reason="Review")
                 f.reopen()
                 self.assertEqual(f.agent.run(goal=goal)["state"], "help")
                 self.assertFalse(f.agent.inspect()["goals"][0]["result"])
 
     def test_reserved_delivery_waits_on_the_same_observation_without_penalty(self):
+        from tests import seeded_roster
         home = Path(self.enterContext(TemporaryDirectory()))
+        workspace=seeded_roster.init(self)
         def reopen(create=False):
-            return cooperation.charter(home, create=create, limit=2, include_update=False)
+            return cooperation.charter(home, workspace=workspace, create=create, limit=2, include_update=False)
         trial = reopen(create=True)
         for _ in range(12):
             job = trial.board.inspect()["active"]

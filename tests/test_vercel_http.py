@@ -35,7 +35,6 @@ class VercelHTTP(TestCase):
         self.marketing=fixture.members["marketing"]
         with self.pool.connection() as db:
             db.execute("DELETE FROM studio_presence_workers")
-            db.execute("DELETE FROM studio_presence")
         for target in ("socket.socket.connect","socket.getaddrinfo"):
             self.enterContext(patch(target,side_effect=AssertionError("Offline fixtures only")))
         self.enterContext(patch.object(cloud_identity,"_verify",side_effect=self.identity))
@@ -87,6 +86,46 @@ class VercelHTTP(TestCase):
         for raw in (b'{"body":null,"body":null,"version":1}', b'{"body":NaN,"version":1}'):
             self.assertEqual(c.post(API+"message",content=raw,headers={"Content-Type":"application/json"}).status_code,400)
         self.assertEqual(c.post(API+"message",json={"body":"a"*13000}).status_code, 413)
+
+    def test_fresh_owner_public_media_without_historical_ledger_is_cleanly_rejected(self):
+        from studio import cloud_public, org_public_media
+        from tests.native_signed_checks import schema
+
+        self.login()
+        anonymous=self.open()
+        viewer=self.open()
+        self.login("reader",viewer)
+        path=self.service.swarm.db_path
+        def snapshot():
+            with org_store.database(path) as db:
+                for table in ("org_public_accounts","org_public_posts","org_public_media"):
+                    self.assertFalse(db.table_exists(table))
+                counts=tuple(db.execute("SELECT count(*) FROM "+table).fetchone()[0]
+                             for table in ("org_events","org_receipts","org_turns","studio_media"))
+                return schema(db),counts,path.revision()
+        before=snapshot()
+        file="f"*64
+        fields={"media_export":{},"media_file":{"format":"svg","sha256":file,"previous":""},
+                "media_confirm":{"format":"svg","sha256":file,"remote":"124"},
+                "media_withdraw":{}}
+        with patch.object(org_public_media,"_render",side_effect=AssertionError("No media rendering")) as render:
+            for action,extra in fields.items():
+                data=dict(action=action,approved=True,post_id=1,digest="a"*64,**extra)
+                with self.subTest(action=action):
+                    self.assertEqual(anonymous.post(API+"public",json=data).status_code,401)
+                    self.assertEqual(viewer.post(API+"public",json=data).status_code,403)
+                    with self.assertRaisesRegex(ValueError,r"^Project accounts are managed by independent agents\.$"):
+                        cloud_public.edit(self.service,data)
+                    result=self.client.post(API+"public",json=data)
+                    self.assertEqual(result.status_code,400,result.text)
+                    self.assertEqual(result.json(),{"error":"Invalid Studio request. Check the fields and limits."})
+                    self.assertIn("no-store",result.headers["cache-control"])
+                    self.assertEqual(snapshot(),before)
+            self.assertEqual(self.client.post(API+"public",json=dict(data,approved=False)).status_code,400)
+            self.assertEqual(self.client.post(API+"public",json=dict(action="questions",provider="x",page=1)).status_code,400)
+            render.assert_not_called()
+        self.assertEqual(snapshot(),before)
+        self.assert_no_hosted()
 
     def test_alias_has_its_own_sign_in_and_same_origin_requests(self):
         alias = "https://team.example.org"
@@ -185,7 +224,7 @@ class VercelHTTP(TestCase):
                 criteria=private, next_action=private, call_budget=5, due_at=now+600))["case_id"]
             db.execute("""INSERT INTO org_cases(revision,lead_id,title,criteria,next_action,due_at,
                           call_budget,remaining_calls,status,created_at,updated_at)
-                          VALUES(1,?,?,?,?,1,5,5,'unanswered',?,?)""", (self.engineering,private,private,private,now,now))
+                          VALUES(1,%s,%s,%s,%s,1,5,5,'unanswered',%s,%s)""", (self.engineering,private,private,private,now,now))
         for c in (self.client, self.cold(viewer)):
             view = c.get(API+"snapshot")
             self.assertNotIn(private,view.text)
@@ -299,13 +338,13 @@ class VercelHTTP(TestCase):
             now = int(time.time())
             key = archived.brief(db,now,dict(track="joint",title="Original",body="Review this."))["project_id"]
             report = org_store.event(db,now,"coordinator","progress","Withheld title","Withheld body")
-            db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,'dm:coordinator')", (report,))
-            db.execute("INSERT INTO org_brief_links VALUES('event',?,?)", (report,key))
+            db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,'dm:coordinator')", (report,))
+            db.execute("INSERT INTO org_brief_links VALUES('event',%s,%s)", (report,key))
             for i in range(51):
                 org_store.event(db,now,"owner","message","New direction",str(i),peer="coordinator")
         self.assertEqual(self.client.get(path).json()["reports"][0]["title"],"Withheld title")
         with org_store.database(self.service.swarm.db_path,write=True) as db:
-            db.execute("UPDATE org_briefs_workflow SET phase='archived' WHERE project_id=?", (key,))
+            db.execute("UPDATE org_briefs_workflow SET phase='archived' WHERE project_id=%s", (key,))
         latest = self.client.get(path)
         earlier = self.client.get(path+"&before="+str(latest.json()["before"]))
         for page in (latest,earlier):
@@ -380,22 +419,21 @@ class VercelHTTP(TestCase):
         env["CLOUD_API_MODEL"]="invalid obsolete model"
         check((0,"current"))
 
-    def test_legacy_heartbeat_retains_its_age_across_cold_upgrade(self):
+    def test_current_heartbeat_retains_its_age_across_cold_reopen(self):
         config=replace(self.config,deployment="rolling")
         for age in (15,300):
             with self.subTest(age=age):
                 with self.pool.connection() as db:
-                    db.execute("DROP TABLE studio_presence_workers")
-                    db.execute("DELETE FROM studio_presence")
-                    seen,=db.execute("""INSERT INTO studio_presence VALUES
-                        (1,clock_timestamp()-%s*interval '1 second',%s,%s,%s)
+                    db.execute("DELETE FROM studio_presence_workers")
+                    seen,=db.execute("""INSERT INTO studio_presence_workers(deployment,model,capacity,seen)
+                        VALUES(%s,%s,%s,clock_timestamp()-%s*interval '1 second')
                         RETURNING floor(extract(epoch FROM seen))::bigint""",
-                        (age,config.model,config.deployment,config.workers)).fetchone()
+                        (config.deployment,config.model,config.workers,age)).fetchone()
                 expected=(seen,age<90)
                 self.assertEqual(cloud.Service(config,self.pool).presence(),expected)
-                # A legacy daemon continues to write the original singleton.
-                with self.pool.connection() as db:
-                    db.execute("UPDATE studio_presence SET seen=clock_timestamp(), deployment='previous'")
+                # A recently reporting different deployment cannot supply this
+                # current worker's timestamp or turn its stale state healthy.
+                cloud.Service(replace(config,deployment="previous"),self.pool).heartbeat()
                 self.assertEqual(cloud.Service(config,self.pool).presence(),expected)
 
     def test_expired_daemon_does_not_discard_shared_history_or_owner_access(self):

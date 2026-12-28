@@ -1,43 +1,55 @@
 """Owner conversations seek one head per thread and count only its unread tail."""
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from contextlib import contextmanager
 from unittest import TestCase, mock
 
 from studio import org_chat as chat, org_groups, org_store as store
-from tests import seeded_roster
+from studio import pg_org
+from tests.native_pg_fixture import native_workspace, reopen_workspace
+from tests.native_signed_checks import measured
+
+
+@contextmanager
+def projected_text(values):
+    """Observe actual strings decoded into native PostgreSQL result rows."""
+    row_factory=pg_org.row_factory
+    def captured(cursor):
+        make=row_factory(cursor)
+        def row(cells):
+            values.extend(cell for cell in cells if isinstance(cell,str))
+            return make(cells)
+        return row
+    with mock.patch.object(pg_org,"row_factory",captured):
+        yield
 
 
 class ChatScale(TestCase):
     now = 1800000000
 
     def setUp(self):
-        folder = TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.path = Path(folder.name) / "workspace.sqlite"
-        seeded_roster.init(self.path, self.now)
+        self.path=self.enterContext(native_workspace("demo",now=self.now))
 
     def test_read_prefix_does_not_increase_query_work_after_reopen(self):
         with store.database(self.path, write=True) as db:
             db.executemany("""INSERT INTO org_events(member_id,kind,title,body,created_at)
-                     VALUES('coordinator','owner','Update',?,?)""",
+                     VALUES('coordinator','owner','Update',%s,%s)""",
                      ((str(i), self.now) for i in range(10000)))
             db.execute("""INSERT INTO org_chat_log(event_id,thread)
                 SELECT id,'dm:coordinator' FROM org_events WHERE kind='owner'""")
             through = db.execute("SELECT max(event_id) FROM org_chat_log").fetchone()[0]
             chat.seen(db, dict(thread="dm:coordinator", through=through))
             newest = store.event(db, self.now, "coordinator", "owner", "Update", "Ready")
+        previous=self.path
+        self.path=reopen_workspace(self,previous)
+        previous.pool.close()
         with store.database(self.path) as db:
-            # Count VM work, independent of CPU speed or a concurrent test run.
-            steps = []
-            db.set_progress_handler(lambda: steps.append(1), 100)
-            try:
+            # Count actual native executor rows independent of CPU contention.
+            work=[]
+            with measured(db,work=work):
                 self.assertEqual(chat.unseen(db), 1)
                 self.assertEqual(chat.inbox(db, self.now)["unread"], 1)
                 item, = chat.index(db, self.now)["items"]
                 self.assertEqual((item["last"], item["unread"]), (newest, 1))
-            finally:
-                db.set_progress_handler(None, 0)
-            self.assertLess(len(steps), 200)
+            self.assertLess(sum(work), 200)
 
     def test_independent_cursors_held_sources_and_legacy_rows(self):
         with store.database(self.path, write=True) as db:
@@ -49,7 +61,7 @@ class ChatScale(TestCase):
             latest = store.event(db, self.now, "engineering", "owner", "", "Held")
             chat.seen(db, dict(thread="dm:engineering", through=old))
             inferred = store.event(db, self.now, "marketing", "progress", "", "Earlier work")
-            db.execute("INSERT INTO org_chat_log VALUES(?, 'dm:marketing', 1)", (inferred,))
+            db.execute("INSERT INTO org_chat_log VALUES(%s, 'dm:marketing', 1)", (inferred,))
             pair = store.event(db, self.now, "marketing", "handoff", "", "Plan", peer="engineering")
             with mock.patch.object(chat, "_held", side_effect=lambda db, now, ids: {latest}.intersection(ids)):
                 self.assertEqual(chat.unseen(db), 3)
@@ -72,7 +84,7 @@ class ChatScale(TestCase):
             reply = chat.post(db, self.now, dict(data, body="Reviewed.", reply_to=opening),
                               actor="marketing", answer=True)["event_id"]
             trash = store.event(db, self.now, "marketing", "group", "", "@owner")
-            db.execute("INSERT INTO org_chat_log VALUES(?, 'trash:1', 0)", (trash,))
+            db.execute("INSERT INTO org_chat_log VALUES(%s, 'trash:1', 0)", (trash,))
             checkpoint = org_groups.groups(db, self.now, [room])[room]["status"]["checkpoint"]
             org_groups.owner(db, self.now, dict(action="archive_group", group_id=room, checkpoint=checkpoint))
         with store.database(self.path) as db:
@@ -112,7 +124,7 @@ class ChatScale(TestCase):
                 actor=f"former-{i}"
                 db.execute("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                     personality,interests,created_at,active,retired_at)
-                    VALUES(?,'coordinator','studio','staff',?,'Research','Global','','',?,0,?)""",
+                    VALUES(%s,'coordinator','studio','staff',%s,'Research','Global','','',%s,0,%s)""",
                     (actor,actor,self.now-1,self.now))
                 store.event(db,self.now,actor,"owner","Report",f"Historical preview {i} · "+"é🙂"*100)
             room=chat.change(db,self.now,dict(action="create_group",title="Empty discussion",
@@ -120,26 +132,19 @@ class ChatScale(TestCase):
             db.execute("INSERT INTO org_chat_seen SELECT thread,event_id FROM org_chat_log")
         with store.database(self.path) as db:
             projected=[]
-            def text(raw):
-                value=raw.decode()
-                if value.startswith("Historical preview "):projected.append(value)
-                return value
-            db.text_factory=text
-            try:
+            with projected_text(projected):
                 first=chat.index(db,self.now,kind="dm")
                 self.assertTrue(first["more"])
                 expected=[(f"Historical preview {i} · "+"é🙂"*100)[:140] for i in range(299,171,-1)]
                 self.assertEqual([item["preview"] for item in first["items"]],expected)
-                self.assertCountEqual(projected,expected)
+                self.assertCountEqual([v for v in projected if v.startswith("Historical preview ")],expected)
                 projected.clear()
                 self.assertEqual(chat.index(db,self.now,kind="group")["items"],
                     [dict(id=room,title="Empty discussion",revision=1,created_at=self.now,
                           stale=False,archived=False,concluded=False,thread=f"group:{room}",last=0,unread=0,preview="")])
-                self.assertEqual(projected,[])
+                self.assertFalse(any(v.startswith("Historical preview ") for v in projected))
                 self.assertEqual(chat.index(db,self.now,kind="dm",page=4)["items"],[])
-                self.assertEqual(projected,[])
-            finally:
-                db.text_factory=str
+                self.assertFalse(any(v.startswith("Historical preview ") for v in projected))
 
     def test_inbox_counts_all_replies_without_loading_bodies_or_older_room_titles(self):
         heads = []
@@ -155,15 +160,11 @@ class ChatScale(TestCase):
                                        reply_to=root), actor=actor, answer=True)
                 heads.append((answer["event_id"], title))
         with store.database(self.path) as db:
-            # Count only strings SQLite actually sends to the client. The
-            # engine can still check the body for possible owner mentions.
-            projected = []
-            def text(raw):
-                value = raw.decode()
-                projected.append(value)
-                return value
-            db.text_factory = text
-            inbox = chat.inbox(db, self.now)
+            # Observe actual decoded native result strings. PostgreSQL can
+            # still check the body for possible owner mentions internally.
+            projected=[]
+            with projected_text(projected):
+                inbox = chat.inbox(db, self.now)
             self.assertEqual(inbox["unread"], 140)
             self.assertEqual([(r["id"], r["title"]) for r in inbox["latest"]], heads[::-1][:64])
             self.assertTrue(all(r["count"] == 2 and r["sender"] == "engineering" for r in inbox["latest"]))
@@ -185,7 +186,7 @@ class ChatScale(TestCase):
             # in the visible message can attract attention in that case.
             for body in ("@Owner, checked.", "No mention.", "mail@owner.example"):
                 event = store.event(db, self.now, "rpc", "group", "", body, reply_to=root)
-                db.execute("INSERT INTO org_chat_log VALUES(?,?,0)", (event, f"group:{second}"))
+                db.execute("INSERT INTO org_chat_log VALUES(%s,%s,0)", (event, f"group:{second}"))
                 if body.startswith("@Owner"):
                     mention = event
             store.retire(db, self.now, store.member(db, "rpc"), "Finished.", False, owner=True)

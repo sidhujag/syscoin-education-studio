@@ -16,10 +16,10 @@ def _member(ctx, target):
         raise PermissionError()
     # Seek the unique indexes separately. Prefer an exact ID even if another
     # member uses it as a display name. Keep the exact-name requirement.
-    row = ctx.db.execute("SELECT id,name FROM org_members WHERE active AND id=?", (target,)).fetchone()
+    row = ctx.db.execute("SELECT id,name FROM org_members WHERE active=1 AND id=%s", (target,)).fetchone()
     if row:
         return row
-    row = ctx.db.execute("SELECT id,name FROM org_members WHERE active AND name=? COLLATE NOCASE",
+    row = ctx.db.execute("SELECT id,name FROM org_members WHERE active=1 AND lower(name COLLATE \"C\")=lower(%s::text COLLATE \"C\")",
                          (target,)).fetchone()
     if not row or row["name"] != target:
         raise ValueError("Choose a current member by ID or exact name.")
@@ -85,13 +85,25 @@ def _attendance(ctx, args):
             raise ValueError("Clear Continue after to look up one member.")
         rows = [_member(ctx, args["member"])]
     elif org_attendance.installed(ctx.db):
-        # Seek on the unique roster name. Match _current's one fresh occurrence
-        # rule before the limit so ambiguous members cannot strand later pages.
-        rows = ctx.db.execute("""SELECT m.id,m.name FROM org_members m
-            WHERE m.active AND m.name COLLATE NOCASE > ? AND 1=(
-                SELECT count(*) FROM org_attendance a WHERE a.actor=m.id AND a.expires>? AND a.checked>?)
-            ORDER BY m.name COLLATE NOCASE LIMIT ?""",
-            (cursor, ctx.now, ctx.now - org_attendance.FRESH, _PAGE + 1)).fetchall()
+        # Seek bounded raw name-ordered roster candidates before applying
+        # current visit eligibility. A whole page can be retired, stale or
+        # ambiguous; advance the internal raw cursor, not the visible cursor.
+        # Seek the exact current window for each actor before counting.
+        while len(rows) <= _PAGE:
+            candidates = ctx.db.execute("""WITH candidates AS MATERIALIZED (
+                SELECT id,name,active FROM org_members
+                WHERE lower(name COLLATE "C") > lower(%s::text COLLATE "C")
+                ORDER BY lower(name COLLATE "C") LIMIT %s)
+                SELECT m.id,m.name,CASE WHEN m.active=1 THEN 1=(
+                    SELECT count(*) FROM (
+                        SELECT 1 FROM org_attendance WHERE actor=m.id
+                        AND expires>%s AND checked>%s OFFSET 0) a) ELSE false END AS present
+                FROM candidates m ORDER BY lower(m.name COLLATE "C")""",
+                (cursor, _PAGE+1, ctx.now, ctx.now-org_attendance.FRESH)).fetchall()
+            rows.extend((member,name) for member,name,present in candidates if present)
+            if len(candidates)<_PAGE+1:
+                break
+            cursor=candidates[-1]["name"]
     items = []
     for member, name in rows[:_PAGE]:
         if visit := org_voice_access.meet_view(ctx.db, member, ctx.now, ctx.deployment):
@@ -108,7 +120,7 @@ def _attendance(ctx, args):
     if len(items) > 3:
         text += f" · {len(items) - 3} more on this page"
     if len(rows) > _PAGE:
-        data["next"] = rows[_PAGE - 1]["name"]
+        data["next"] = rows[_PAGE - 1][1]
         actions.append(Action("attendance", "Next page", f"Visits after {data['next']}", {"cursor": data["next"]}))
         text += f". Continue after {data['next']} for more visits."
     return Reply(text or "No current Meet invitation found.", data, actions=tuple(actions),
@@ -126,25 +138,26 @@ def _attendance_stamp(ctx):
         # Consent can change entry actions without changing the visit.
         # Seek only possible Meet grants of current visits; validate actual
         # authority below, not the rest of the voice roster.
-        consent = "0"
+        consent = "false"
         if org_voice_access._offered(ctx.deployment) and org_peer_access.installed(ctx.db, "org_voice_grants"):
             consent = """EXISTS (SELECT 1 FROM org_arrivals r JOIN org_voice_grants g ON g.applicant=r.id
                 WHERE r.member=a.actor AND r.state='placed' AND r.sponsor='' AND g.seat<>''
-                    AND g.seat NOT LIKE 'worker:%')"""
+                    AND g.seat NOT LIKE 'worker:%%')"""
         for row in ctx.db.execute(f"""SELECT a.actor,m.name,a.ticket,a.revision,a.expires,a.state,
-                c.status,c.status='live' AND c.last_ping>=?,a.state='held' AND a.bot<>'',
+                c.status,(c.status='live' AND c.last_ping>=%s)::int,(a.state='held' AND a.bot<>'')::int,
                 CASE WHEN (a.state='ready' AND NOT (a.bot='?' AND coalesce(c.status,'')='interrupted'))
                     OR (a.state='return' AND (a.bot='' OR coalesce(c.status,'') NOT IN ('ended','interrupted')))
                     OR (a.state='held' AND a.bot='' AND coalesce(c.status,'') NOT IN ('opening','live'))
                 THEN EXISTS (SELECT 1 FROM org_attendance prior WHERE prior.actor=a.actor AND prior.room<>a.room
                     AND prior.bot<>'' AND (prior.binding=a.binding OR (prior.physical=a.physical
-                    AND prior.physical<>'' AND prior.begins<a.expires AND prior.cleanup_until>a.begins+?)))
-                ELSE 0 END AS prior_departure,
+                    AND prior.physical<>'' AND prior.begins<a.expires AND prior.cleanup_until>a.begins+%s)))
+                ELSE false END AS prior_departure,
                 a.attempt,CASE WHEN a.bot='?' THEN '?' ELSE '' END AS bot,{consent} AS consent
-            FROM org_attendance a JOIN org_members m ON m.id=a.actor
+            FROM (SELECT a.*,count(*) OVER (PARTITION BY a.actor) AS current_count
+                FROM org_attendance a WHERE a.expires>%s AND a.checked>%s) a
+            JOIN org_members m ON m.id=a.actor
             LEFT JOIN org_calls c ON c.ticket=a.ticket
-            WHERE m.active AND a.expires>? AND a.checked>?
-            GROUP BY a.actor HAVING count(*)=1 ORDER BY a.actor""",
+            WHERE m.active=1 AND a.current_count=1 ORDER BY a.actor""",
             (ctx.now - 40, org_attendance.FRESH, ctx.now, ctx.now - org_attendance.FRESH)):
             # Use the same entry choices as the visible row, without
             # reprojecting it. A prior unconfirmed departure suppresses entry.
@@ -230,7 +243,7 @@ def _visit(ctx, *, speech=False):
             or org_voice_access.pinned(ctx.db, call) != grant):
         return None
     address = cloud_calendar.contacts(ctx.db, config=ctx.service.config).get(ctx.actor)
-    if not address or not ctx.db.execute("SELECT 1 FROM org_meet_contacts WHERE call=? AND proof=?",
+    if not address or not ctx.db.execute("SELECT 1 FROM org_meet_contacts WHERE call=%s AND proof=%s",
             (call["id"], digest([call["ticket"], address]))).fetchone():
         return None
     visit = dict(reference=ref, state="connected", ends=min(row["expires"], call["expires"]), actions=["leave"])
@@ -249,7 +262,7 @@ def _speech(ctx, call):
         return []
     return [dict(ref=r["ref"], at=r["at"]) for r in page.get("speech", ())
             if r["via"] == "Meet" and ctx.db.execute(
-                "SELECT 1 FROM org_spoken WHERE call=? AND note=?", (call, int(r["ref"][5:]))).fetchone()]
+                "SELECT 1 FROM org_spoken WHERE call=%s AND note=%s", (call, int(r["ref"][5:]))).fetchone()]
 
 
 def _active(ctx, args):
@@ -324,7 +337,7 @@ def offer(ctx):
         # Keep a just-completed request recoverable under this same approval.
         if org_peer_access.installed(ctx.db, "org_voice_call_grants") and ctx.db.execute("""
                 SELECT 1 FROM org_voice_call_grants g JOIN org_calls c ON c.id=g.call
-                WHERE g.applicant=? AND g.revision=? AND c.deployment=? AND c.actor=? AND c.channel='Meet' LIMIT 1""",
+                WHERE g.applicant=%s AND g.revision=%s AND c.deployment=%s AND c.actor=%s AND c.channel='Meet' LIMIT 1""",
                 (*grant, ctx.deployment, ctx.actor)).fetchone():
             yield Tool("my_visit", "My active visit", "Check this visit and any eligible speech references.",
                        _active, scope=scope, recheck=lambda c, stamp: digest({"meet": _visit(c, speech=True)}) == stamp)

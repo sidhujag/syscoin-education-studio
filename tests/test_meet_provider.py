@@ -43,6 +43,7 @@ class Rooms(ParticipantProvider):
 class Providers(IsolatedAsyncioTestCase):
     async def fixture(self):
         f = receipts.ReturnWatch()
+        f.addCleanup = self.addCleanup  # Includes ReturnWatch.addAsyncCleanup and nested workspace cleanups.
         f.enterContext = self.enterContext  # Register the temporary workspace on this test runner.
         await f.asyncSetUp()
         return f

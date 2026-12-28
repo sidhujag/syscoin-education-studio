@@ -8,7 +8,7 @@ from . import org_store as store
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_patch_scopes'").fetchone()
+    return db.table_exists("org_patch_scopes")
 
 
 def _key(*parts):
@@ -50,7 +50,7 @@ def retire(db, changed):
 
 
 def private_case(db, case):
-    return installed(db) and db.execute("SELECT reviewer FROM org_patch_proposals WHERE case_id=?",(case,)).fetchone()
+    return installed(db) and db.execute("SELECT reviewer FROM org_patch_proposals WHERE case_id=%s",(case,)).fetchone()
 
 
 def _pending(row,hold):
@@ -98,7 +98,7 @@ def attempts(db, now, job, *, check_source=True):
         return 2
     row = db.execute("""SELECT s.*,p.actor,p.reviewer,p.id AS proposal,g.target FROM org_patch_proposals p
         JOIN org_patch_scopes s USING(grant_id) JOIN org_grants g ON g.id=s.grant_id
-        WHERE p.job=?""",(job["id"],)).fetchone()
+        WHERE p.job=%s""",(job["id"],)).fetchone()
     if not row:
         return 2  # separately commissioned owner job, including an explicit revision
     if (not _permitted(db,now,row,row["actor"]) or job["engineer_id"]==row["reviewer"]

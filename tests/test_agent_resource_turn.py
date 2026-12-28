@@ -205,7 +205,6 @@ class Resources(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],1)
 
     def test_failed_launch_never_promises_that_a_worker_joined(self):
-        from studio import org_arrivals, org_formation
         self.h.second_host()
         self.h.sweep()
         self.method = "launch_workers"
@@ -221,8 +220,7 @@ class Resources(TestCase):
         lose.studio_origin = self.h.cfg.origin
         self.assertEqual(self.h.sweep(send=lose), "held")
         with self.f.db() as db:
-            for _ in range(org_formation._MAX_ACTIVE - 3):
-                org_arrivals.invite(db, team.NOW, batch=self.f.batch)
+            db.execute("UPDATE org_control SET staffing=0")
         self.assertEqual(self.h.sweep(), "failed")
         self.assertEqual(self.wake(), "completed")
         self.assertEqual(self.wake(), "idle")
@@ -472,7 +470,7 @@ class Resources(TestCase):
         for person in people:
             self.assertIn(person["name"] + " — application #", self.answers()[0])
         with f.db() as db:
-            data = list(db.execute("SELECT * FROM org_members WHERE active AND id!='coordinator'"))
+            data = list(db.execute("SELECT * FROM org_members WHERE active=1 AND id!='coordinator'"))
             self.assertEqual(len(data),len(people))
             for row in data:
                 sector,role = teams[row["name"]]

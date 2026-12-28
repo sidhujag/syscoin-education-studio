@@ -61,7 +61,7 @@ class Overlap(TestCase):
         issued = [p["data"]["index"] for p in t.f.sent if p["data"].get("action") == "fulfill"]
         self.assertEqual(issued.count(0), 1)
         with t.f.db() as db:
-            seats = db.execute("SELECT identity,state FROM org_arrivals WHERE identity IN (?,?) ORDER BY id",
+            seats = db.execute("SELECT identity,state FROM org_arrivals WHERE identity IN (%s,%s) ORDER BY id",
                                self.ids).fetchall()
             self.assertEqual([tuple(s) for s in seats], list(zip(self.ids, [outcome, "placed"])))
 
@@ -167,7 +167,7 @@ class Direct(TestCase):
         self.assertEqual([s["state"] for s in t.info()["slots"]], ["invited", "ready", "draft"])
         self.second = t.child(1)
         with t.f.db() as db:
-            self.original = db.execute("SELECT id FROM org_arrivals WHERE identity=?",
+            self.original = db.execute("SELECT id FROM org_arrivals WHERE identity=%s",
                                        (self.second.identity,)).fetchone()[0]
 
     def review(self):

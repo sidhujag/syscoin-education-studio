@@ -7,6 +7,7 @@ from unittest.mock import patch
 from studio import agent_apps, agent_inference, agent_models, agent_studio_turn, app_knowledge, org_apps, org_knowledge, org_store
 from studio.agent import Agent
 from studio.agent_store import digest
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_apps
 
 ROUTE = "llama:private-studio"
@@ -17,8 +18,7 @@ class NativeSource(TestCase):
     def setUp(self):
         self.enterContext(patch.object(test_agent_apps.SignedApps.exchange,"studio_origin",ORIGIN,create=True))
         self.f = test_agent_apps.SignedApps()
-        self.f.setUp()
-        self.addCleanup(self.f.doCleanups)
+        setup_fixture(self,self.f)
         self.agent = self.f.agent
         self.f.service.apps = self.f.service.swarm.org_apps = org_apps.Hub(str(self.f.config), native=(app_knowledge.APP,))
         with org_store.database(self.f.path, write=True) as db:

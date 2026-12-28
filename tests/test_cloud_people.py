@@ -292,8 +292,20 @@ class Channels(TestCase):
         self.assertEqual(owner["names"][actor], NAME)
         self.assertNotIn(EMAIL, str(owner))
         with org_store.database(self.service.swarm.db_path) as db:
-            self.assertNotIn(EMAIL.encode(), db.serialize().lower())
-            self.assertFalse(db.execute("SELECT 1 FROM org_members WHERE id=?", (actor,)).fetchone())
+            from psycopg import sql
+            from tests.native_signed_checks import relations
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            self.assertEqual(tuple(db.execute("SELECT address,name FROM org_people WHERE id=%s",(actor,)).fetchone()),
+                             (sha256(EMAIL.encode()).hexdigest(),NAME))
+            # The old shared image included organization rows, not connector
+            # credentials. Check the same native domain without returning any
+            # raw stored rows (and account for JSON's hexadecimal BYTEA output).
+            for table in relations(db,'r'):
+                if table.startswith('org_'):
+                    found=db.execute(sql.SQL("SELECT 1 FROM {} t WHERE strpos(lower(row_to_json(t)::text),%s)>0 OR strpos(lower(row_to_json(t)::text),%s)>0 LIMIT 1").format(sql.Identifier(table)),
+                                     (EMAIL.lower(),EMAIL.lower().encode().hex())).fetchone()
+                    self.assertFalse(found,table)
+            self.assertFalse(db.execute("SELECT 1 FROM org_members WHERE id=%s", (actor,)).fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
     def test_owner_http_typed_mention_reaches_only_selected_signed_inbox(self):

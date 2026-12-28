@@ -1,27 +1,16 @@
 """Bound exact actor-local UTF-8 context through the live, unified projection."""
 import json
-import os
-from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_call_memory as memory, agent_live, agent_recall, agent_store, client_live
-from tests.test_agent_live import Live
+from tests.borrowed_fixture import setup_fixture
+from tests import test_agent_live
 
 
 class CaptionContext(TestCase):
-    def exercise(self, postgres):
-        if postgres:
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            class FixturePool:
-                db = SimpleNamespace(close=lambda: None)
-                connection = pool.connection
-            self.enterContext(patch("tests.test_agent_hiring._Pool", return_value=FixturePool()))
-
-        fixture = Live()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
+    def test_exact_utf8_local_context_bytes(self):
+        fixture = setup_fixture(self,test_agent_live.Live())
         agent = fixture.agent
         agent.memory(enabled=True)
         call = fixture.reserve()
@@ -94,10 +83,3 @@ class CaptionContext(TestCase):
                 self.assertTrue({r["id"] for r in body}.isdisjoint(r["id"] for r in extra))  # No duplicate append.
         future.settle({"seconds":1},final=True)
         future.end_observer("context-bytes-future",closed=True)
-
-    def test_exact_utf8_local_context_bytes(self):
-        self.exercise(False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_exact_utf8_local_context_bytes_postgres(self):
-        self.exercise(True)

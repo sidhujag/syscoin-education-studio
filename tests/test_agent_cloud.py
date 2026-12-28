@@ -11,6 +11,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from tests.pg_fixture import pg_pool
+from tests.native_signed_checks import stored_text
 
 import psycopg
 
@@ -182,7 +183,7 @@ with deployment() as fleet:
         from studio.pg_workspace import Workspace
         from tests.test_agent_cooperation import charter, advance
 
-        with pg_pool() as team:
+        with pg_pool(shared=True) as team:
             app = Workspace(team, ROOT / "sources")
             charter(None, workspace=app, slots=self.fleet, create=True)
             def reopen():
@@ -200,7 +201,7 @@ with deployment() as fleet:
         from studio.pg_workspace import Workspace
         from tests.test_agent_cooperation import charter, advance, OBJECTIVE, example
 
-        with pg_pool() as team:
+        with pg_pool(shared=True) as team:
             app = Workspace(team, ROOT / "sources")
             terms = dict(workspace=app, slots=self.fleet, include_update=False)
             charter(None, create=True, **terms)
@@ -241,7 +242,7 @@ with deployment() as fleet:
         from studio import agent_arrival_mail as mail, cloud_assembly, cloud as studio_cloud, sdk
         from studio.pg_store import Pool
         from tests.peer_workspace import peer_workspace
-        team=self.enterContext(peer_workspace(postgres=True))
+        team=self.enterContext(peer_workspace())
         a,b=team.agents
         with team.service.pool.connection() as pg:
             schema=pg.execute("SELECT current_schema()").fetchone()[0]
@@ -265,7 +266,7 @@ with deployment() as fleet:
         # independent cold reopen, deliver to the exact original question.
         with self.assertRaises(PoolClosed):
             mail.deliver(b,sent,result["text"],unavailable,source=item["source"])
-        fresh=Pool(team.service.pool.fixture_dsn,schema=schema)
+        fresh=Pool(team.service.pool.fixture_dsn,schema=schema,shared=True)
         self.addCleanup(fresh.close)
         current=studio_cloud.Service(team.service.config,fresh)
         def transport(packet):
@@ -281,15 +282,17 @@ with deployment() as fleet:
         self.assertEqual([r["body"] for r in inbox if r["body"]==result["text"]],[result["text"]])
         self.assertNotIn(result["text"],str(mail.poll(team.reopen(0),transport)["result"]["messages"]))
         with current.swarm.db_path.org_database() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE body=?",(result["text"],)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE body=%s",(result["text"],)).fetchone()[0],1)
             self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
-            self.assertNotIn(diary.encode(),db.serialize())
-            self.assertNotIn(b"Personal notebook",db.serialize())
+            retained=stored_text(db)
+            for value in (diary,"Personal notebook. Do not publish this.","Personal notebook"):
+                self.assertNotIn(value,retained)
+                self.assertNotIn(value.encode().hex(),retained)
 
     def test_owner_aster_personal_worker_aster_owner(self):
         from studio import agent_arrival_mail as mail, org_chat, org_store, organization, sdk
         from tests.peer_workspace import peer_workspace
-        team=self.enterContext(peer_workspace(postgres=True))
+        team=self.enterContext(peer_workspace())
         worker=team.reopen(0)
         with team.db() as db:
             version=org_store.settings(db)["version"]
@@ -332,5 +335,8 @@ with deployment() as fleet:
             posts=org_chat.history(db,team.now,"dm:coordinator",owner=True)["items"]
             self.assertEqual([row["body"] for row in posts if row["member_id"]=="coordinator"],[answer])
             self.assertEqual([row["answers"] for row in posts if row["member_id"]=="coordinator"],[[owner]])
-            self.assertNotIn(b"Personal private build diary",db.serialize())
+            retained=stored_text(db)
+            for value in ("Personal private build diary",):
+                self.assertNotIn(value,retained)
+                self.assertNotIn(value.encode().hex(),retained)
             self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)

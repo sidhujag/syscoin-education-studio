@@ -137,7 +137,7 @@ def checks(db,job,exits):
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_task_outcomes'").fetchone()
+    return db.table_exists("org_task_outcomes")
 
 
 def returned(db, actor, job, now):
@@ -154,7 +154,7 @@ def returned(db, actor, job, now):
 def _supervisor(db,lead,depth):
     """An escalation follows the current reporting chain, including replacements."""
     for _ in range(depth):
-        row=db.execute("SELECT parent_id FROM org_members WHERE id=? AND active",(lead,)).fetchone()
+        row=db.execute("SELECT parent_id FROM org_members WHERE id=%s AND active=1",(lead,)).fetchone()
         if not row or not row[0]:
             break
         lead=row[0]
@@ -472,14 +472,14 @@ def details(db, jobs):
         if job.get("verify") and org_evidence.route_held(db,job["id"]):
             job["quality"]=dict(status="unscored")
             continue
-        receipt=db.execute("SELECT receipt FROM org_task_outcomes WHERE job=?",(job["id"],)).fetchone()
+        receipt=db.execute("SELECT receipt FROM org_task_outcomes WHERE job=%s",(job["id"],)).fetchone()
         if receipt and job["status"] in ("running","completed"):
             job["assessment"]=_assessment(receipt["receipt"],job.get("session"))
         row=db.execute("""SELECT q.status,q.reviewer,q.reviewed,q.route,q.cents,q.followup,q.depth,t.evidence,
-                coalesce(m.parent_id,m.id) AS lead,m.active AND m.sector=s.sector AS active
+                coalesce(m.parent_id,m.id) AS lead,m.active=1 AND m.sector=s.sector AS active
                 FROM org_quality q JOIN org_sessions s ON s.id=q.job
                 JOIN org_task_tests t ON t.job=s.id
-                JOIN org_members m ON m.id=s.actor WHERE q.job=?""",(job["id"],)).fetchone()
+                JOIN org_members m ON m.id=s.actor WHERE q.job=%s""",(job["id"],)).fetchone()
         if not row:
             continue
         details={k:row[k] for k in ("status","reviewer","reviewed","route","cents","followup")}
@@ -492,7 +492,7 @@ def details(db, jobs):
             details.update(status="archived",followup=None,route="",cents=0)
         if job.get("research_scope") and details["status"]=="met":
             details["credit"]=bool(db.execute(f"""SELECT 1 FROM org_milestones WHERE kind='verified'
-                AND member_id=? AND reference=? AND {org_growth.current(db)}""",
+                AND member_id=%s AND reference=%s AND {org_growth.current(db)}""",
                 (job["lead_id"],str(job["id"]))).fetchone())
         if details["reviewed"] and details["status"]!="archived":
             results=json.loads(row["evidence"])

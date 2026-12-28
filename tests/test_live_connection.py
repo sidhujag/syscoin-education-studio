@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from studio import client_live,client_turn,cloud_ice,agent_camera
 from studio import agent_arrival as wire, agent_inference, agent_live, agent_live_command as command
 from studio import agent_live_sdk, client_stream, cloud_operator_live as gateway, cloud_ring, cloud_voice, org_store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_hiring as hire, test_agent_model_pool as pool
 from tests.test_client_turn import RAW as TURN_SDP, DATA as TURN_RELAY
 
@@ -67,9 +68,7 @@ class Frames(TestCase):
         from studio import org_arrivals
         from studio.agent_store import digest
         from tests.test_agent_live import Live
-        f=Live()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f=setup_fixture(self,Live())
         entered,release=Event(),Event()
         authorize=command._authorize
         def delayed(*args,**kwargs):
@@ -132,9 +131,7 @@ class Frames(TestCase):
 
 class Connection(TestCase):
     def setUp(self):
-        self.f = f = hire.Hiring()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f = f = setup_fixture(self,hire.Hiring())
         self.clock = hire.NOW
         self.enterContext(patch("time.time",side_effect=lambda:self.clock))
         self.settings = self.settings_for(f.agent)
@@ -165,6 +162,7 @@ class Connection(TestCase):
         self.provider_events=[]
         self.provider_commands=[]
         self.native_events=[]
+        self.on_peer_run=None
         self.on_provider_send=self.on_provider_ack=lambda event:None
         @asynccontextmanager
         async def connection(key):
@@ -202,6 +200,8 @@ class Connection(TestCase):
                 async def run(peer,live,relay):
                     # No actual RTC media in the signed pipe fixture. The
                     # actual loopback PCM tests independently exercise it.
+                    if self.on_peer_run is not None:
+                        await self.on_peer_run(relay)
                     for event in self.native_events:
                         self.provider_queue.put_nowait(event)
                     await live.send(dict(type="session.close"))
@@ -286,7 +286,7 @@ class Connection(TestCase):
 
     def status(self):
         with self.f.db() as db:
-            return tuple(db.execute("SELECT status,remote FROM org_calls WHERE ticket=?",(TICKET,)).fetchone())
+            return tuple(db.execute("SELECT status,remote FROM org_calls WHERE ticket=%s",(TICKET,)).fetchone())
 
     def test_encrypted_slot_creates_live_without_sending_studio_any_model_key(self):
         self.assertEqual(self.start()["sdp"],audio_sdp(answer=True))

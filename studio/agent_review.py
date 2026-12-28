@@ -1,7 +1,7 @@
 """Worker review of a deliberately shared artifact. Never read an author's private examples here."""
 import json
 
-from . import agent_tools, org_expenses
+from . import org_portable_tools as agent_tools, org_expenses
 from .agent_connector import Unavailable, operation_key
 from .agent_store import digest
 
@@ -40,8 +40,8 @@ def _receipt(db, author, op, objective):
     studio, binding = author._studio, author._binding
     studio._check(db, author.identity, "tool", expected=binding)
     transfer = db.execute("""SELECT receipt FROM org_portable_operations
-        WHERE operation=? AND identity=? AND actor=? AND revision=? AND state='shared'
-        AND kind='tool' AND objective=?""", (op, author.identity, binding.actor,
+        WHERE operation=%s AND identity=%s AND actor=%s AND revision=%s AND state='shared'
+        AND kind='tool' AND objective=%s""", (op, author.identity, binding.actor,
                                              binding.revision, objective)).fetchone()
     if not transfer or org_expenses.current(db) != objective:
         raise Unavailable("A current transfer receipt is required before review.")

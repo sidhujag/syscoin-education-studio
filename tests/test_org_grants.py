@@ -1,8 +1,7 @@
-"""Standing authority, turnover and accounting in disposable local SQLite workspaces."""
+"""Standing authority, turnover and accounting in disposable native PostgreSQL workspaces."""
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from threading import Barrier
+from threading import Barrier, Event
+from time import monotonic, sleep
 from unittest import TestCase
 
 from studio import org_grants as grants, org_store as store
@@ -35,26 +34,24 @@ def reserve(db, key="try-1", actor="rpc", when=NOW, **changes):
 
 class StandingPermissions(TestCase):
     def setUp(self):
-        self.path = Path(self.enterContext(TemporaryDirectory())) / "workspace.sqlite"
-        seeded_roster.init(self.path, NOW-1)
+        self.path = seeded_roster.init(self, NOW-1)
 
     def write(self):
         return store.database(self.path, write=True)
 
     def test_empty_workspace_query_only_and_rollback(self):
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
             self.assertEqual(grants.view(db, NOW), [])
             self.assertIsNone(grants.find(db, NOW, "rpc", "draft_pr", REPO))
             self.assertIsNone(reserve(db))
             self.assertFalse(grants.current(db, NOW, 1))
-            self.assertFalse(grants.installed(db))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_grants").fetchone()[0],0)
         with self.assertRaisesRegex(RuntimeError, "rollback"), self.write() as db:
             issue(db)
             self.assertTrue(reserve(db))
             raise RuntimeError("rollback")
         with store.database(self.path) as db:
-            self.assertFalse(grants.installed(db))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_grants").fetchone()[0],0)
 
     def test_owner_scope_and_amounts_are_exact(self):
         invalid = [
@@ -197,7 +194,6 @@ class StandingPermissions(TestCase):
             self.assertTrue(grants.current(db, NOW, claim))
             grants.finish(db, NOW, claim, "succeeded", receipt="pull-1")
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
             self.assertEqual(grants.find(db, NOW+1, "rpc", "draft_pr", REPO)["id"], key)
             self.assertFalse(grants.current(db, NOW+1, claim))
             self.assertEqual(grants.view(db, NOW+1)[0]["spent_micros"], 0)
@@ -274,3 +270,55 @@ class StandingPermissions(TestCase):
             self.assertIsNone(reserve(db, when=at+1, evidence="version-a", grant_id=new))
             self.assertTrue(reserve(db, "new-request", when=at+1, evidence="version-a", grant_id=new))
             self.assertEqual({g["id"]: g["status"] for g in grants.view(db, at+1)}, {old:"expired", new:"active"})
+
+    def test_parallel_approvals_cannot_stack_current_overlapping_scopes(self):
+        start=Barrier(2)
+        def approve(team):
+            start.wait(timeout=10)
+            try:
+                with self.write() as db:
+                    return issue(db,actor="engineering" if team else "rpc",team=team)
+            except store.Conflict:
+                return None
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results=list(workers.map(approve,(False,True)))
+        self.assertEqual(sum(key is not None for key in results),1)
+        with store.database(self.path) as db:
+            row,=grants.view(db,NOW)
+            self.assertEqual(grants.find(db,NOW,"rpc","draft_pr",REPO)["id"],row["id"])
+
+    def test_revoked_grant_is_rechecked_after_blocked_reservation(self):
+        with self.write() as db:
+            key=issue(db)
+        ready=Event()
+        waiting=[]
+        def reserve_once():
+            # Obtain the actual backend PID before entering the authority
+            # transaction, so the test proves a genuine PostgreSQL lock wait.
+            with self.path.pool.connection() as pg:
+                waiting.append(pg.execute("SELECT pg_backend_pid()").fetchone()[0])
+                ready.set()
+                with self.write() as db:
+                    return reserve(db,key="racing",max_micros=60)
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            with self.write() as db:
+                self.assertEqual(grants.manage(db,NOW,dict(action="revoke",id=key,revision=1),[]),
+                                 dict(id=key,revision=2))
+                owner=db.execute("SELECT pg_backend_pid()").fetchone()[0]
+                attempt=worker.submit(reserve_once)
+                self.assertTrue(ready.wait(5))
+                deadline=monotonic()+5
+                blocked=False
+                while monotonic()<deadline and not attempt.done():
+                    blocked=db.execute("SELECT %s = ANY(pg_blocking_pids(%s))",
+                                       (owner,waiting[0])).fetchone()[0]
+                    if blocked:
+                        break
+                    sleep(.01)
+                self.assertTrue(blocked,"The exact current reservation did not fence its revocation.")
+            self.assertIsNone(attempt.result(timeout=5))
+        with self.write() as db:
+            self.assertIsNone(reserve(db,key="after-revoke"))
+            self.assertFalse(db.execute("SELECT 1 FROM org_grant_claims WHERE grant_id=%s",(key,)).fetchone())
+            row,=grants.view(db,NOW)
+            self.assertEqual((row["status"],row["spent_micros"],row["held_micros"]),("revoked",0,0))

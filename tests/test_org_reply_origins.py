@@ -3,12 +3,12 @@ from unittest import TestCase
 
 from studio import org_chat, org_replies, org_store, organization, sdk
 from tests import test_sdk
+from tests.borrowed_fixture import borrow_fixture
 
 
 class ReplyOrigins(TestCase):
     def setUp(self):
-        self.fixture=f=test_sdk.Independent()
-        self.addCleanup(f.doCleanups)
+        self.fixture=f=borrow_fixture(self,test_sdk.Independent())
         self.client=f.connect()
         self.team,self.lead=f.team,f.coordinator
         self.member=self.client.status()["member"]
@@ -52,5 +52,5 @@ class ReplyOrigins(TestCase):
         self.assertEqual([m["id"] for m in self.client.inbox()["result"]["messages"]],[owner])
         self.client.reply(owner,"Release reviewer.",source=messages[owner]["source"])
         with self.team.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_routes WHERE event=? AND answer IS NOT NULL",(question,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_routes WHERE event=%s AND answer IS NOT NULL",(question,)).fetchone()[0],1)
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())

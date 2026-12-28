@@ -32,7 +32,7 @@ class InvitationCheck(TestCase):
         with store.database(f.owner.swarm.db_path, write=True) as db:
             db.executemany("""INSERT INTO org_accounts
                 (member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(?,'email','agentmail',?,?,'fixture',?)""",
+                VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",
                 [(f.members[key],key,key+"@example.org",f.now) for key in ("engineering","coordinator")])
 
     def deploy(self, deployment):
@@ -76,7 +76,7 @@ class InvitationCheck(TestCase):
         self.fresh_poll([])
         self.assertEqual(self.member(),first)
         with store.database(self.f.owner.swarm.db_path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_calendar_updates'").fetchone())
+            self.assertFalse(db.table_exists("org_calendar_updates"))
         self.fresh_poll([event])
         self.assertNotIn("recent_changes",self.member())
 
@@ -189,7 +189,7 @@ class InvitationCheck(TestCase):
         self.tick()
         self.assertTrue(self.member()["invitations"])
         with store.database(self.f.owner.swarm.db_path,write=True) as db:
-            db.execute("UPDATE org_accounts SET member_id=? WHERE member_id=?",(self.f.members["marketing"],self.f.members["engineering"]))
+            db.execute("UPDATE org_accounts SET member_id=%s WHERE member_id=%s",(self.f.members["marketing"],self.f.members["engineering"]))
         self.assertIsNone(self.member())
         self.assertNotIn("calendar",self.page("engineering"))
         self.assertEqual(self.member("marketing"),{"state":"unavailable"})
@@ -198,7 +198,7 @@ class InvitationCheck(TestCase):
     def test_mailbox_replaced_while_fetching_invalidates_the_result(self):
         def change(_,now):
             with store.database(self.f.owner.swarm.db_path,write=True) as db:
-                db.execute("UPDATE org_accounts SET account_id='other' WHERE member_id=?",(self.f.members["engineering"],))
+                db.execute("UPDATE org_accounts SET account_id='other' WHERE member_id=%s",(self.f.members["engineering"],))
             return [self.event()]
         self.fetch.side_effect = change
         self.tick()
@@ -364,7 +364,7 @@ class InvitationCheck(TestCase):
         # follow projection. Connector health alone cannot signal private
         # former guests or a member with an empty authorized Calendar.
         with store.database(service.swarm.db_path,write=True) as db:
-            db.execute("DELETE FROM org_accounts WHERE member_id=? AND channel='email'",(actor,))
+            db.execute("DELETE FROM org_accounts WHERE member_id=%s AND channel='email'",(actor,))
         self.assertIsNone(calendar())
         acknowledge()
         f.owner.calendar_checked(False)

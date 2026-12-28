@@ -25,11 +25,11 @@ class WorkDescriptionLimit(TestCase):
         with store.database(f.path,write=True) as db:
             key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,sent_at,
                 finished_at,input_tokens,output_tokens,result,charged)
-                VALUES('engineering',1,?,?,?,'failed',?,?,1,1,?,1)""",
-                (f.now,f.now+60,"historical",f.now,f.now,f"Turn rejected. {CAUSE} No changes applied.")).lastrowid
+                VALUES('engineering',1,%s,%s,%s,'failed',%s,%s,1,1,%s,1) RETURNING id""",
+                (f.now,f.now+60,"historical",f.now,f.now,f"Turn rejected. {CAUSE} No changes applied.")).fetchone()[0]
             db.execute("""CREATE TABLE IF NOT EXISTS org_work_lengths(
-                turn INTEGER PRIMARY KEY REFERENCES org_turns(id),field TEXT NOT NULL,measured INTEGER NOT NULL,maximum INTEGER NOT NULL)""")
-            db.execute("INSERT INTO org_work_lengths VALUES(?,?,?,?)",(key,err.label,err.length,err.limit))
+                turn BIGINT PRIMARY KEY REFERENCES org_turns(id),field TEXT NOT NULL,measured INTEGER NOT NULL,maximum INTEGER NOT NULL)""")
+            db.execute("INSERT INTO org_work_lengths VALUES(%s,%s,%s,%s)",(key,err.label,err.length,err.limit))
         self.assertFalse(f.rows("SELECT id FROM org_work"))
         notices=[r["title"] for r in cloud_briefing.read(f.swarm,now=f.now)["items"]
                    if r["category"]=="Turn" and r["lead_id"]=="engineering"]
@@ -49,7 +49,7 @@ class WorkDescriptionLimit(TestCase):
         with store.database(f.path,write=True) as db:
             org_work.save(db,f.now,store.member(db,"engineering"),spec,[])
             db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
-                VALUES('engineering',1,?,?,?,'completed',?)""",(f.now,f.now+60,"historical",f.now))
+                VALUES('engineering',1,%s,%s,%s,'completed',%s)""",(f.now,f.now+60,"historical",f.now))
         self.assertEqual(f.one("SELECT body FROM org_work")[0],body[:-1])
         self.assertFalse([r for r in cloud_briefing.read(f.swarm,now=f.now)["items"] if r["category"]=="Turn"])
 

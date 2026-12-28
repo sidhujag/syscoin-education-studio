@@ -35,7 +35,7 @@ def _aliases(db, config, actor=None):
           if org_peer_access.installed(db,"org_email_invites") else "")
     for row in db.execute(f"""SELECT m.id,m.name,g.applicant,g.revision,g.seat FROM org_voice_grants g
         JOIN org_arrivals a ON a.id=g.applicant JOIN org_members m ON m.id=a.member
-        WHERE g.seat!='' AND m.active AND a.state='placed' AND a.sponsor='' AND (? IS NULL OR m.id=?)
+        WHERE g.seat!='' AND m.active=1 AND a.state='placed' AND a.sponsor='' AND (%s::text IS NULL OR m.id=%s)
         AND NOT EXISTS(SELECT 1 FROM org_accounts c WHERE c.member_id=m.id AND c.channel='email') {mail}""",
         (actor,actor)):
         pin=org_voice_access._grant(db,row["id"],config.deployment,route=route,meeting=True)

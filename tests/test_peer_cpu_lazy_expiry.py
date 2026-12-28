@@ -9,8 +9,8 @@ from tests.peer_workspace import peer_workspace
 
 
 class LazyExpiry(TestCase):
-    def exercise(self, postgres):
-        with peer_workspace(postgres=postgres) as w:
+    def exercise(self):
+        with peer_workspace() as w:
             deployment = w.service.config.deployment
             actor = w.members[0]
             client = agent_peer_compute.Client(w.reopen(0), w.transport)
@@ -101,7 +101,7 @@ class LazyExpiry(TestCase):
             w.now = expires
             with w.db() as db:
                 pending = list(db.execute("""SELECT id,created,deadline FROM org_peer_cpu_jobs
-                    WHERE state IN ('queued','claimed') OR (state='running' AND deadline<=?)""", (w.now,)))
+                    WHERE state IN ('queued','claimed') OR (state='running' AND deadline<=%s)""", (w.now,)))
                 self.assertEqual({r["id"] for r in pending}, {third["id"], fourth["id"]})
                 self.assertTrue(all(not r["deadline"] and r["created"] > w.now-1800 for r in pending))
             with patch.object(cpu, "_end", wraps=cpu._end) as ended:
@@ -117,16 +117,14 @@ class LazyExpiry(TestCase):
                     proof = agent_peer_compute.verify(receipt, workspace=client.workspace, job=job["id"])
                     self.assertEqual((proof["state"], proof["operation"]), (state, operation))
                 self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_jobs").fetchone()[0], 4)
-            # The existing upgrade remains in the signed write transaction,
-            # even if every job is already settled and no expiry view is due.
-            with w.db(write=True) as db:
-                db.execute("DROP INDEX org_peer_cpu_current_permissions")
+            # Current signed writes never install schema, including terminal idle status.
             self.assertEqual(status(0), dict(grants=[], jobs=[]))
             with w.db() as db:
-                self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_cpu_current_permissions'").fetchone())
+                from tests.native_pg_metrics import index_exists
+                self.assertTrue(index_exists(db,"org_peer_cpu_current_permissions"))
             w.service.swarm.org_api_request.assert_not_called()
 
-    def _exact_supervisor_inspection(self, postgres):
+    def _exact_supervisor_inspection(self):
         from contextlib import contextmanager
         try:
             from httpx2 import HTTPStatusError
@@ -134,7 +132,7 @@ class LazyExpiry(TestCase):
             from httpx import HTTPStatusError
         from studio import org_store as store
         from tests.independent_fixtures import current
-        with peer_workspace(postgres=postgres) as w:
+        with peer_workspace() as w:
             deployment=w.service.config.deployment
             actor=w.members[0]
             client=agent_peer_compute.Client(w.reopen(0),w.transport)
@@ -147,20 +145,9 @@ class LazyExpiry(TestCase):
             token=client.status()["grants"][0]["grant"]
             job=client.submit(grant=token,operation="inspect-current",purpose=sample.PURPOSE,
                               program=sample.PROGRAM)
-            database=store.database
-
+            from tests.native_pg_metrics import trace_statements
             def measure(expected=None):
-                work=[]
-                @contextmanager
-                def counted(path,write=False):
-                    with database(path,write=write) as db:
-                        db.set_progress_handler(lambda:work.append(1) or 0,100)
-                        try:
-                            yield db
-                        finally:
-                            db.set_progress_handler(None,0)
-                with patch.object(store,"database",counted), patch.object(
-                        cpu,"_View",wraps=cpu._View) as views:
+                with trace_statements() as work, patch.object(cpu,"_View",wraps=cpu._View) as views:
                     result=manager.inspect(job["id"])
                 builds=[call.args[2] if len(call.args)>2 else call.kwargs.get("deployment","")
                         for call in views.call_args_list]
@@ -168,7 +155,7 @@ class LazyExpiry(TestCase):
                 if expected is not None:
                     self.assertEqual(builds,expected)
                 with w.db() as db:
-                    db.execute("PRAGMA query_only=ON")
+                    self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                     self.assertEqual(result,cpu.inspect(db,w.now,job["id"],actor=manager_id,
                                                        deployment=deployment))
                 return result,len(work)
@@ -225,15 +212,8 @@ class LazyExpiry(TestCase):
             w.service.swarm.org_api_request.assert_not_called()
 
     def test_exact_supervisor_inspection_reuses_current_signed_view(self):
-        self._exact_supervisor_inspection(False)
+        self._exact_supervisor_inspection()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable loopback PostgreSQL.")
-    def test_exact_supervisor_inspection_reuses_current_signed_view_postgres(self):
-        self._exact_supervisor_inspection(True)
 
     def test_signed_idle_and_terminal_deadlines_skip_unused_expiry_view(self):
-        self.exercise(False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL.")
-    def test_signed_idle_and_terminal_deadlines_skip_unused_expiry_view_postgres(self):
-        self.exercise(True)
+        self.exercise()

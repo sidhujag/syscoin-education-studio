@@ -40,10 +40,9 @@ class CommitmentPages(TestCase):
                 db.execute(org_roster._INSERT,(actor,parent,"studio","staff" if n%16 else "manager",
                     "ش"+long(57)+f"{n:02}",long(100),"Global","Helpful","Art",self.p.now))
             scope=org_peer_access.Scope(db,self.p.now,"coordinator")
-            org_peer_tasks._install(db)
             db.executemany("""INSERT INTO org_peer_task_events
                 (target,actor,seat,name,at,step,member,recipient,body,through,output,submission,reservation,progress)
-                VALUES(?,?,?,?,?,?,'','',?,?,0,0,'',?)""",
+                VALUES(%s,%s,%s,%s,%s,%s,'','',%s,%s,0,0,'',%s)""",
                 [(self.key,a,scope.seat(a).key,scope.seat(a).name,self.p.now,step,long(300),self.key,
                   encode(report) if step=="volunteer" else None)
                  for a in scope._members if scope.eligible_seat(a) for step in ("interest","volunteer","submit")])

@@ -18,7 +18,7 @@ from tests import test_agent_model_pool as pool
 from tests.test_agent_arrival import PROFILE
 from tests.test_agent_invitation_bots import detail, listing
 from tests.test_agent_invitation_mail import NOW, ORIGIN, SENDER, emit
-from tests.independent_fixtures import _Pool
+from tests.native_pg_fixture import native_pool, native_workspace
 from tests.independent_fixtures import place
 
 
@@ -34,19 +34,19 @@ OTHER = dict(PROFILE, name="Ina Wood")
 
 class Hiring(TestCase):
     def setUp(self):
+        fixture_dsn = os.environ["STUDIO_TEST_PG_URL"]
         self.enterContext(patch.dict(os.environ, dict(zip(pool.NAMES, pool.VALUES)), clear=True,
+                                     STUDIO_TEST_PG_URL=fixture_dsn,
                                      AGENT_INVITE_TEAM=INBOX, AGENT_MODEL_POOLS=pool.config()))
         for target in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(target, side_effect=AssertionError("Offline only")))
         self.enterContext(patch.object(agent_onboarding, "time", SimpleNamespace(time=lambda: NOW)))
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.personal, self.key = _Pool(), token_bytes(32)
-        self.addCleanup(self.personal.db.close)
+        self.personal, self.key = native_pool(self), token_bytes(32)
         self.fleet = agent_cloud.Fleet(self.personal, self.key)
         self.agent = Agent.create(self.fleet.slot(PARENT), "Lena River")
         self.agent.remember("Keep this personal observation in Lena's private store.")
-        self.path = self.root / "studio"
-        self.path.write_bytes(org_founder.initial(None))
+        self.path = self.enterContext(native_workspace("independent",now=NOW))
         with self.db() as db:
             self.batch, revision = db.execute("SELECT batch,revision FROM org_founder").fetchone()
             self.options = dict(batch=self.batch, key=token_bytes(32))

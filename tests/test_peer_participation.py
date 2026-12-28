@@ -701,7 +701,7 @@ class Personal(TestCase):
         first, second = self.w.members
         def roles():
             with self.w.db() as db:
-                return [tuple(db.execute("SELECT role,parent_id FROM org_members WHERE id=?",(member,)).fetchone())
+                return [tuple(db.execute("SELECT role,parent_id FROM org_members WHERE id=%s",(member,)).fetchone())
                         for member in self.w.members]
         before = roles()
         for n in (0,1):

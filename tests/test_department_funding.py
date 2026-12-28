@@ -7,7 +7,7 @@ from tests.peer_workspace import peer_workspace
 
 class DepartmentFunding(TestCase):
     def test_independent_seat_has_no_studio_model_route(self):
-        w=self.enterContext(peer_workspace(postgres=False))
+        w=self.enterContext(peer_workspace())
         actor=w.members[0]
         with w.db() as db:
             detail=cloud_inspection.view(db,w.service.swarm,actor,w.now)

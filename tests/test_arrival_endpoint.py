@@ -28,12 +28,10 @@ class Endpoint(TestCase):
         self.enterContext(patch.object(cloud_assembly, "time", SimpleNamespace(time=lambda: _NOW)))
         root = Path(self.enterContext(TemporaryDirectory()))
         self.agent = Agent.create(root / "personal", _PROFILE["name"])
-        self.path = root / "workspace"
-        seeded_roster.init(self.path, _NOW)
+        self.path = seeded_roster.init(self, _NOW)
         with org_store.database(self.path, write=True) as db:
-            db.execute(cloud_assembly._TABLE)
             db.execute("""INSERT INTO org_assembly(batch,state,created,version,roster,build,model,revision,cap)
-                VALUES('batch','active',?,1,'roster','build','model',1,1)""", (_NOW,))
+                VALUES('batch','active',%s,1,'roster','build','model',1,1)""", (_NOW,))
             self.invitation = org_arrivals.invite(db, _NOW, batch="batch")
         service = SimpleNamespace(swarm=SimpleNamespace(db_path=self.path),
                                   config=SimpleNamespace(origin=_ORIGIN, alias="", deployment="build"))

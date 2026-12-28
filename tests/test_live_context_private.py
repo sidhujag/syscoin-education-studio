@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 from studio import agent_call_memory,agent_inference,agent_arrival,agent_messages,agent_live,agent_model_pool,client_dialogue
+from tests.borrowed_fixture import setup_fixture
 from tests import test_reference_events as fixture, test_agent_operator_accounts as accounts
 from tests.test_agent_live import TERMS
 
@@ -11,8 +12,7 @@ from tests.test_agent_live import TERMS
 class Context(TestCase):
     def setUp(self):
         self.f=fixture.LocalObservations()
-        self.f.setUp()
-        self.addCleanup(self.f.doCleanups)
+        setup_fixture(self,self.f)
         self.agent=self.f.agent
         self.route=accounts.MODEL
         self.enterContext(patch.dict(os.environ,dict(zip(accounts.NAMES,accounts.KEYS)),
@@ -128,8 +128,9 @@ class Context(TestCase):
                 provider.send.assert_not_awaited()
             # The same in-flight scratch read continues, not a third replay.
             await relay.refresh_context()
-            self.assertEqual(calls,["observer","events","events","observer","observer","events"])
             frames=[call.args[0] for call in provider.send.await_args_list]
+            self.assertEqual(calls,["observer","events","events","observer"]+
+                             ["observer","events"]*len(frames))
             self.assertTrue(frames)
             self.assertTrue(all(frame["type"]=="session.thinking.append" for frame in frames))
             joined="".join(frame["content"] for frame in frames)

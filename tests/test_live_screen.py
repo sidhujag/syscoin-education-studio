@@ -27,7 +27,7 @@ class ScreenLookup(IsolatedAsyncioTestCase):
                                                      now-10,now+180,"member@example.invalid")
         with store.database(self.path,write=True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                       VALUES(?,'email','agentmail','member',?,'test',?)""",(invite.actor,invite.address,now))
+                       VALUES(%s,'email','agentmail','member',%s,'test',%s)""",(invite.actor,invite.address,now))
         self.service=self.team.service
         self.revision=1
         # Exact signed route replacement invalidates a pinned call.

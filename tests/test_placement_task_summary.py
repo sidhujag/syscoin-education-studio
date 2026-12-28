@@ -1,6 +1,5 @@
 """A signed chart reads work evidence without constructing unused action menus."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_peer_tasks
@@ -9,18 +8,11 @@ from tests import test_peer_standing_roles as fixture
 
 
 class TaskSummary(TestCase):
-    def exercise(self, postgres=False):
+    def test_signed_summary(self):
         f = fixture.StandingRoles()
         self.addCleanup(f.doCleanups)
         f.setUp()
         p = f.p
-        if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
-                p.path=p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
-
         root=f.post()
         published=f.post(kind="contribution",target=root)
         f.act(root,"approve","Useful proof.",name="Ada",person="Bo")
@@ -66,9 +58,9 @@ class TaskSummary(TestCase):
 
         with p.db() as db:
             def clone(key, count=1, **changes):
-                row=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=?",(key,)).fetchone(),**changes)
+                row=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=%s",(key,)).fetchone(),**changes)
                 fields=[k for k in row if k!="id"]
-                db.executemany(f"INSERT INTO org_peer_entries({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+                db.executemany(f"INSERT INTO org_peer_entries({','.join(fields)}) VALUES({','.join('%s' for _ in fields)})",
                                [tuple(row[k] for k in fields)]*count)
             clone(empty,12000)
             db.execute("ANALYZE")
@@ -85,10 +77,3 @@ class TaskSummary(TestCase):
         f.act(empty,"interest","An additional direction.")
         self.assertEqual(p.call(p.decision("current-chart",
             lambda packet: dict(placements=list(fixture.current(packet).values()))))["changed"],0)
-
-    def test_signed_summary(self):
-        self.exercise()
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Disposable PostgreSQL fixture required")
-    def test_signed_summary_postgres(self):
-        self.exercise(postgres=True)

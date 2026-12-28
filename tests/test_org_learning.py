@@ -1,11 +1,11 @@
 """Reproducible studies with synthetic clocks, role IDs and aggregate observations."""
-import sqlite3
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from contextlib import ExitStack
+from psycopg import IntegrityError
 from unittest import TestCase
 
 from studio import org_learning as studies, org_store as store, org_weekly
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace, restart_community
 
 
 NOW=1800000000
@@ -36,10 +36,18 @@ def with_control(db,now,design,actor="rpc"):
 
 class Learning(TestCase):
     def setUp(self):
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"local"
         self.now=NOW
-        seeded_roster.init(self.path,NOW)
-        self.db=self.enterContext(store.database(self.path,write=True))
+        self.path=seeded_roster.init(self,NOW)
+        self.scope=self.enterContext(ExitStack())
+        self.db=self.scope.enter_context(store.database(self.path,write=True))
+
+    def finish_write(self):
+        # Commit the production native boundary, not a cursor-level commit.
+        self.scope.close()
+
+    def start_write(self):
+        self.db=self.scope.enter_context(store.database(self.path,write=True))
+        return self.db
 
     def propose(self,actor="rpc",**extra):
         return studies.act(self.db,self.now,actor,dict(DESIGN,action="propose",**extra))
@@ -70,11 +78,11 @@ class Learning(TestCase):
 
     def test_empty_get_and_replay_never_write_or_award(self):
         self.assertEqual(studies.view(self.db,NOW),[])
-        self.assertFalse(studies.installed(self.db))
+        self.assertTrue(studies.installed(self.db))
         due=self.due()
         self.assertEqual((due["status"],due["change_pp"],due["meets_threshold"]),("review",20,True))
         self.assertFalse(due["verified"])
-        self.assertEqual(self.db.execute("SELECT status FROM org_studies WHERE id=?",(due["id"],)).fetchone()[0],"running")
+        self.assertEqual(self.db.execute("SELECT status FROM org_studies WHERE id=%s",(due["id"],)).fetchone()[0],"running")
         self.assertEqual(studies.tick(self.db,self.now),1)
         self.assertEqual(studies.tick(self.db,self.now+1),0)
         self.assertEqual(due["revision"],self.read(due)["revision"])
@@ -91,7 +99,7 @@ class Learning(TestCase):
             self.assertEqual(self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0],0)
 
     def test_all_42_members_can_initiate_and_only_authorized_role_can_start(self):
-        for actor, in self.db.execute("SELECT id FROM org_members WHERE active ORDER BY id").fetchall():
+        for actor, in self.db.execute("SELECT id FROM org_members WHERE active=1 ORDER BY id").fetchall():
             proposal=self.propose(actor,subject="Study "+actor)
             self.assertEqual(proposal["proposer_id"],actor)
         self.assertEqual(len(studies.view(self.db,NOW)),42)
@@ -174,7 +182,7 @@ class Learning(TestCase):
 
     def test_reviewers_retiring_before_adoption_require_a_fresh_check(self):
         checked=self.verify(self.due(),"auxpow")
-        self.db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id='auxpow'",(self.now,))
+        self.db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id='auxpow'",(self.now,))
         self.assertFalse(self.read(checked)["verified"])
         with self.assertRaises(store.Conflict):
             self.call(checked,"decide",**LEARN)
@@ -276,7 +284,7 @@ class Learning(TestCase):
                        dict(simulated=False),dict(direction="sideways"),dict(status="kept")):
             with self.subTest(fields=fields),self.assertRaises((ValueError,PermissionError)):
                 self.propose(**fields)
-        self.assertFalse(studies.installed(self.db))
+        self.assertTrue(studies.installed(self.db))
 
     def test_stopping_an_open_review_prevents_stale_verification(self):
         verified=self.verify(self.due())
@@ -332,25 +340,20 @@ class Learning(TestCase):
                 studies.act(self.db,self.now,"owner",data)
         self.assertEqual(self.read(row)["reports"],0)
 
-    def test_legacy_weekly_upgrade_preserves_prior_rows_and_allows_independent_goals(self):
+    def test_current_weekly_constraint_allows_independent_goals_without_affecting_studies(self):
         for lead in ("community","engineering"):
             self.db.execute("""INSERT INTO org_cases(revision,lead_id,title,criteria,next_action,due_at,
                 call_budget,remaining_calls,status,created_at,updated_at)
-                VALUES(1,?,'Guide','Review','Read',?,0,0,'unanswered',?,?)""",(lead,NOW+100,NOW,NOW))
-        self.db.execute("DROP INDEX org_open_experiment")
-        self.db.execute("CREATE UNIQUE INDEX org_one_experiment ON org_experiments((1)) WHERE decision IS NULL")
-        self.db.execute("""INSERT INTO org_experiments(case_id,goal,target,start,end)
-            VALUES(1,'successful_quickstarts',4,?,?)""",(NOW,NOW+org_weekly.WEEK))
+                VALUES(1,%s,'Guide','Review','Read',%s,0,0,'unanswered',%s,%s)""",(lead,NOW+100,NOW,NOW))
+        self.db.execute("""INSERT INTO org_experiments(case_id,goal,target,start,"end")
+            VALUES(1,'successful_quickstarts',4,%s,%s)""",(NOW,NOW+org_weekly.WEEK))
         original=tuple(self.db.execute("SELECT * FROM org_experiments").fetchone())
-        # The actual startup schema still upgrades the old global constraint
-        # without rewriting historical records. New weekly writers are retired.
-        self.db.executescript(org_weekly.SCHEMA)
         for case,goal in ((2,"successful_quickstarts"),(1,"returning_readers")):
-            self.db.execute("""INSERT INTO org_experiments(case_id,goal,target,start,end)
-                VALUES(?,?,3,?,?)""",(case,goal,NOW,NOW+org_weekly.WEEK))
-        with self.assertRaises(sqlite3.IntegrityError):
-            self.db.execute("""INSERT INTO org_experiments(case_id,goal,target,start,end)
-                VALUES(1,'successful_quickstarts',8,?,?)""",(NOW,NOW+org_weekly.WEEK))
+            self.db.execute("""INSERT INTO org_experiments(case_id,goal,target,start,"end")
+                VALUES(%s,%s,3,%s,%s)""",(case,goal,NOW,NOW+org_weekly.WEEK))
+        with self.assertRaises(IntegrityError),self.db.transaction():
+            self.db.execute("""INSERT INTO org_experiments(case_id,goal,target,start,"end")
+                VALUES(1,'successful_quickstarts',8,%s,%s)""",(NOW,NOW+org_weekly.WEEK))
         self.assertEqual(tuple(self.db.execute("SELECT * FROM org_experiments WHERE id=1").fetchone()),original)
         self.assertEqual(self.db.execute("SELECT count(*) FROM org_experiments").fetchone()[0],3)
         self.assertEqual(org_weekly.latest(self.db,NOW,case_id=2)["goal"],"successful_quickstarts")
@@ -409,7 +412,13 @@ class Onboarding(TestCase):
         for user in people[:returns]:
             f.submit(user,"return",confirmed=True)
 
-    def test_two_week_improvement_and_control_with_both_withdrawal_paths(self):
+    def test_two_week_improvement_and_trial_withdrawal(self):
+        self._verify_improvement_and_withdraw("trial")
+
+    def test_two_week_improvement_and_control_withdrawal(self):
+        self._verify_improvement_and_withdraw("control")
+
+    def _verify_improvement_and_withdraw(self,which):
         f=self.f
         control,trial=f.viewers[:6],f.viewers[6:]
         previous=f.invite(control[0])
@@ -429,7 +438,7 @@ class Onboarding(TestCase):
             self.assertEqual(early["observed"]["first_stops"]["network"],1)
             self.assertEqual(early["baseline"]["first_stops"]["network"],4)
         f.now+=7*store.DAY
-        seeded_roster.init(f.path,f.now)
+        restart_community(self,f)
         with store.database(f.path,write=True) as db:
             self.assertEqual(studies.tick(db,f.now),4)
             self.assertEqual(studies.tick(db,f.now),0)
@@ -460,24 +469,23 @@ class Onboarding(TestCase):
             self.assertEqual(len(lessons),1)
             self.assertEqual(db.execute("SELECT count(*) FROM org_milestones").fetchone()[0],0)
         # A withdrawal in either cohort independently invalidates every related claim.
-        original=f.path
-        for which,user in (("trial",trial[0]),("control",control[0])):
-            f.path=f.s.swarm.db_path=original.parent/which
-            f.path.write_bytes(original.read_bytes())
-            f.now+=1
-            f.submit(user,"withdraw")
-            with store.database(f.path) as db:
-                self.assertEqual(studies.lessons(db,f.now),[])
-                withdrawn=studies.view(db,f.now)
-                self.assertTrue(all(r["status"]=="withdrawn" and not r["lesson"] and not r["verified"]
-                                    for r in withdrawn))
-                self.assertTrue(all(not r["reason"] for r in studies.history(db,f.now,row["id"])))
-            with store.database(f.path,write=True) as db:
-                self.assertEqual(studies.tick(db,f.now),4)
-                self.assertEqual(studies.tick(db,f.now+1),0)
-            seeded_roster.init(f.path,f.now)
-            with store.database(f.path) as db:
-                self.assertEqual(studies.summary(db,f.now)["counts"],{"withdrawn":4})
+        # Both controls independently prepare all actual signed cohort receipts
+        # in their own fresh native schema; no serialized SQLite image clone.
+        user=trial[0] if which=="trial" else control[0]
+        f.now+=1
+        f.submit(user,"withdraw")
+        with store.database(f.path) as db:
+            self.assertEqual(studies.lessons(db,f.now),[])
+            withdrawn=studies.view(db,f.now)
+            self.assertTrue(all(r["status"]=="withdrawn" and not r["lesson"] and not r["verified"]
+                                for r in withdrawn))
+            self.assertTrue(all(not r["reason"] for r in studies.history(db,f.now,row["id"])))
+        with store.database(f.path,write=True) as db:
+            self.assertEqual(studies.tick(db,f.now),4)
+            self.assertEqual(studies.tick(db,f.now+1),0)
+        restart_community(self,f)
+        with store.database(f.path) as db:
+            self.assertEqual(studies.summary(db,f.now)["counts"],{"withdrawn":4})
 
     def test_small_unpaired_cohort_has_no_claim_and_cannot_be_backdated(self):
         f=self.f
@@ -520,8 +528,7 @@ class ConcurrentStudies(TestCase):
     def test_simultaneous_aster_choices_and_aggregate_uploads_have_one_winner(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
-        path=Path(self.enterContext(TemporaryDirectory()))/"local"
-        seeded_roster.init(path,NOW)
+        path=seeded_roster.init(self,NOW)
 
         def act(actor,data):
             with store.database(path,write=True) as db:
@@ -546,7 +553,7 @@ class ConcurrentStudies(TestCase):
         observed=race("owner",[dict(data,**SAMPLE),dict(data,**dict(SAMPLE,source_ref="alternate"))])
         self.assertEqual(observed["reports"],1)
         self.assertEqual(observed["observed"]["denominator"],10)
-        seeded_roster.init(path,NOW)
+        path=reopen_workspace(self,path)
         with store.database(path) as db:
             self.assertEqual(studies.summary(db,NOW)["counts"],{"proposed":1,"running":1})
             self.assertEqual(studies.get(db,NOW,running["id"])["spend_micros"],1_200_000)

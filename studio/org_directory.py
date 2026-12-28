@@ -29,7 +29,7 @@ def _person(row):
 def position(db, actor, *, members=None):
     path=org_roster._lineage(db,actor,members=members)
     # An optional roster is the same current, name-ordered lookup snapshot.
-    reports=(db.execute("SELECT name,role,region FROM org_members WHERE parent_id=? AND active ORDER BY name",
+    reports=(db.execute("SELECT name,role,region FROM org_members WHERE parent_id=%s AND active=1 ORDER BY name",
                         (actor,)) if members is None else
              (row for row in members.values() if row["parent_id"]==actor))
     return {"management_chain":[_person(r) for r in path[1:]],
@@ -39,8 +39,8 @@ def position(db, actor, *, members=None):
 def overview(db):
     """An inexpensive map even for an unprompted turn or a large organization."""
     rows=db.execute("""SELECT head.name AS coordinator,m.name,m.role FROM org_members head
-        LEFT JOIN org_members m ON m.active AND m.parent_id=head.id
-        WHERE head.active AND head.rank='coordinator' ORDER BY m.name""").fetchall()
+        LEFT JOIN org_members m ON m.active=1 AND m.parent_id=head.id
+        WHERE head.active=1 AND head.rank='coordinator' ORDER BY m.name""").fetchall()
     return {"head":rows[0]["coordinator"] if rows else None,
             "teams":[r["name"]+" · "+r["role"] for r in rows if r["name"]]}
 
@@ -90,8 +90,8 @@ def search(db, query):
 def chart(db, query="", *, mentions=False):
     """Small teams fit in one compact chart. For larger teams include the requested branch."""
     rows=db.execute("""SELECT m.name,m.role,p.name AS manager FROM org_members m
-        LEFT JOIN org_members p ON p.id=m.parent_id AND p.active WHERE m.active
-        ORDER BY p.name,m.name LIMIT 65""").fetchall()
+        LEFT JOIN org_members p ON p.id=m.parent_id AND p.active=1 WHERE m.active=1
+        ORDER BY p.name NULLS FIRST,m.name LIMIT 65""").fetchall()
     if len(rows)>64:
         return {**overview(db),"partial":True,"matches":lookup(db,query)}
     teams={}
@@ -160,23 +160,23 @@ def work(db,who,now,query="",*,recent=False):
             result["project_window"]="Recent and requested projects only. Search by Project # for older ones."
     requested=keys("work")
     if recent and not requested:
-        requested=[r[0] for r in db.execute("SELECT id FROM org_work WHERE member_id=? ORDER BY id DESC LIMIT 3",
+        requested=[r[0] for r in db.execute("SELECT id FROM org_work WHERE member_id=%s ORDER BY id DESC LIMIT 3",
                                              (actor,))]
     if requested:
         hidden=inputs.filter(db,now,"work",requested)
         result["my_work"]=[dict(r) for r in db.execute("""SELECT id,title,kind,version FROM org_work
-            WHERE member_id=? AND id IN (SELECT value FROM json_each(?))""",
+            WHERE member_id=%s AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",
             (actor,store.compact(requested))) if r["id"] not in hidden]
     if org_coding.installed(db):
         cases=org_cases.coding_cases(db,actor,query)
         if recent and not cases:
-            active=db.execute("""SELECT case_id FROM org_coding WHERE (engineer_id=? OR lead=?)
+            active=db.execute("""SELECT case_id FROM org_coding WHERE (engineer_id=%s OR lead=%s)
                 AND status IN ('queued','working','testing','submitting','ready','opened','revision_requested')
                 ORDER BY id DESC LIMIT 3""",(actor,actor))
             cases=org_cases.coding_cases(db,actor," ".join(f"Case #{r[0]}" for r in active))
         for case in cases:
             if case["current"]:
-                case["title"]=db.execute("SELECT title FROM org_cases WHERE id=?",(case["case_id"],)).fetchone()[0]
+                case["title"]=db.execute("SELECT title FROM org_cases WHERE id=%s",(case["case_id"],)).fetchone()[0]
         if cases:
             result["coding_cases"]=cases
     return result
@@ -187,7 +187,7 @@ def private(db, who, now, query=""):
     actor=who["id"]
     from . import org_sessions
     inputs=org_lineage.Inputs()
-    waiting=list(db.execute("""SELECT id,title FROM org_events WHERE peer_id=? AND unread
+    waiting=list(db.execute("""SELECT id,title FROM org_events WHERE peer_id=%s AND unread=1
         AND kind IN ('handoff','coach') ORDER BY id LIMIT 5""",(actor,)))
     held=inputs.filter(db,now,"event",[r["id"] for r in waiting])
     pending=[r["title"] for r in waiting if r["id"] not in held and org_readers.visible(who,r["title"])]

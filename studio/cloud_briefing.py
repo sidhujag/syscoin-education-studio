@@ -6,13 +6,13 @@ from . import org_chat, org_decisions, org_lineage, org_operations, org_store, o
 
 def _writing_limits(db,now):
     """One unresolved length rejection per member, with no model-written text."""
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_work_lengths'").fetchone():
+    if not db.table_exists("org_work_lengths"):
         return
     for row in db.execute("""SELECT t.id,t.member_id,t.finished_at,w.field,w.measured,w.maximum
           FROM org_work_lengths w JOIN org_turns t ON t.id=w.turn
-          JOIN org_members m ON m.id=t.member_id AND m.active
-          WHERE t.finished_at>? AND NOT EXISTS (SELECT 1 FROM org_turns r WHERE r.member_id=t.member_id
-          AND r.id>t.id AND (r.status='completed' OR (r.status='failed' AND r.charged)))
+          JOIN org_members m ON m.id=t.member_id AND m.active=1
+          WHERE t.finished_at>%s AND NOT EXISTS (SELECT 1 FROM org_turns r WHERE r.member_id=t.member_id
+          AND r.id>t.id AND (r.status='completed' OR (r.status='failed' AND r.charged=1)))
           ORDER BY t.id DESC LIMIT 8""",(now-org_store.DAY,)):
         excess=row["measured"]-row["maximum"]
         unit="character" if excess==1 else "characters"
@@ -65,7 +65,7 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
                 except (ValueError,TypeError):
                     row["media_revision"]=[]
             cards.append(dict(row,category="Project"))
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_cloud_jobs'").fetchone():
+        if db.table_exists("org_cloud_jobs"):
             from . import cloud_engineering
             repos=cloud_engineering._repositories(db)
             for data in db.execute("""SELECT j.id FROM org_coding j JOIN org_cloud_jobs h ON h.job_id=j.id
@@ -110,11 +110,11 @@ def _update_work(db,now,links,*,detail=False):
     if not links:
         return {}
     rows=db.execute("""SELECT e.id AS message,w.id,w.version,w.title,w.kind,
-            CASE WHEN ? THEN w.body END AS body
+            CASE WHEN %s THEN w.body END AS body
         FROM org_events e JOIN org_chat_log l ON l.event_id=e.id AND l.thread='dm:'||e.member_id
         JOIN org_chat_update_work u ON u.message=e.id
         JOIN org_work w ON w.id=u.work_id AND w.member_id=e.member_id
-        WHERE e.id IN (SELECT value FROM json_each(?))
+        WHERE e.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))
           AND NOT EXISTS (SELECT 1 FROM org_simulated_events s WHERE s.id=e.id)
           AND NOT EXISTS (SELECT 1 FROM org_simulated_work s WHERE s.id=w.id)
           AND NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version)""",
@@ -156,12 +156,12 @@ def details(swarm,item,now=None):
             decision=next(org_decisions.owner_requests(db,now,key),None)
             if decision:
                 if decision["work_id"]:
-                    decision["work"]=dict(db.execute("SELECT title,body FROM org_work WHERE id=?",
+                    decision["work"]=dict(db.execute("SELECT title,body FROM org_work WHERE id=%s",
                                                      (decision["work_id"],)).fetchone())
                 return decision
         elif kind=="case":
             row = db.execute("""SELECT id,title,lead_id,updated_at,revision,status,criteria,next_action,
-                    due_at,decision,evidence FROM org_cases c WHERE c.id=?
+                    due_at,decision,evidence FROM org_cases c WHERE c.id=%s
                     AND NOT EXISTS (SELECT 1 FROM org_coding j WHERE j.case_id=c.id)""",(key,)).fetchone()
             if row:
                 return dict(row)
@@ -170,7 +170,7 @@ def details(swarm,item,now=None):
                     p.body,p.blocker,p.work_id,p.last_update AS revision,u.body AS latest,u.member_id AS updated_by
                     FROM org_projects p LEFT JOIN org_project_updates u
                       ON u.id=p.last_update AND u.project_id=p.id
-                    WHERE p.id=? AND NOT EXISTS
+                    WHERE p.id=%s AND NOT EXISTS
                       (SELECT 1 FROM org_briefs_workflow WHERE project_id=p.id)""",(key,)).fetchone()
             inputs = org_lineage.Inputs()
             if row and (visible:=inputs.projects(db,now,[dict(row)])):
@@ -180,7 +180,7 @@ def details(swarm,item,now=None):
                     detail.setdefault("held_fields",[]).append("work")
                 elif work:
                     result = db.execute("""SELECT w.id,w.title,w.body,w.version,w.ok,w.kind FROM org_work w
-                         WHERE w.id=? AND NOT EXISTS (SELECT 1 FROM org_simulated_work s WHERE s.id=w.id)""",
+                         WHERE w.id=%s AND NOT EXISTS (SELECT 1 FROM org_simulated_work s WHERE s.id=w.id)""",
                          (work,)).fetchone()
                     if result:
                         if result["kind"]=="storyboard":
@@ -227,7 +227,7 @@ def conversation(swarm,thread,before,root=None):
         steering=org_steering.receipts(db,visible)
         if pool := getattr(swarm.db_path,"pool",None):
             from . import cloud_media
-            cloud_media.describe(pool,items,db=db)
+            cloud_media.describe(pool,items)
         keys=("id","member_id","body","created_at","held","kind","reply","answers","media","simulated","subject",
               "work","work_unavailable","meet_delivery","tasks","discussion","app_card")
         def project(item):

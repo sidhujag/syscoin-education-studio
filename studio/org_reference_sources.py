@@ -3,7 +3,27 @@ from . import org_review_links, org_store as store
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_reference_sources'").fetchone()
+    return db.table_exists("org_reference_sources")
+
+
+def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_reference_sources(
+        kind TEXT,entry TEXT,revision BIGINT,part TEXT,job BIGINT REFERENCES org_sessions(id),
+        source BIGINT NOT NULL REFERENCES org_notes(id),
+        PRIMARY KEY(kind,entry,revision,part,job))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_public_excerpts(
+        post BIGINT REFERENCES org_public_posts(id),part TEXT,job BIGINT REFERENCES org_sessions(id),
+        "start" BIGINT,"end" BIGINT,PRIMARY KEY(post,part,job,"start","end"))""")
+
+
+def _entry(key):
+    # Numeric guide/post IDs and opaque Wasm IDs have distinct kind namespaces.
+    # Preserve exact opaque text; numeric callers use their canonical decimal.
+    if type(key) is int and key > 0:
+        return str(key)
+    if type(key) is str and key:
+        return key
+    raise ValueError("Choose an exact reference entry.")
 
 
 def _valid(db):
@@ -15,7 +35,7 @@ def _valid(db):
 def _links(db,kind,row):
     if row and installed(db):
         yield from db.execute(f"""SELECT part,job,source,{_valid(db)} FROM org_reference_sources r
-            WHERE kind=? AND entry=? AND revision=?""",(kind,row["id"],row["revision"]))
+            WHERE kind=%s AND entry=%s AND revision=%s""",(kind,_entry(row["id"]),row["revision"]))
 
 
 def hidden(db,kind,row):
@@ -24,7 +44,7 @@ def hidden(db,kind,row):
 
 def copied(db,context,kind,prior,**fields):
     """Only the exact visible spans count. Editing a card cannot shed an unchanged citation."""
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_sessions'").fetchone():
+    if not db.table_exists("org_sessions"):
         return []
     previous=list(_links(db,kind,prior))
     if previous:
@@ -40,9 +60,9 @@ def _checked(db,matches,previous):
         return []
     ids=sorted({job for _,job in matches})
     from . import org_sessions
-    notes=dict(db.execute(f"""SELECT id,note FROM org_sessions WHERE id IN (SELECT value FROM json_each(?))
+    notes=dict(db.execute(f"""SELECT id,note FROM org_sessions WHERE id = ANY(%s::bigint[])
         AND note IS NOT NULL AND state='completed' AND cancel=0 AND {org_sessions.visible_sql(db)}""",
-        (store.compact(ids),)))
+        (ids,)))
     if len(notes)!=len(ids) or any(not valid and job in notes for _,job,_,valid in previous):
         raise ValueError("Reviewed text changed. Check the current evidence.")
     return [(field,job,notes[job]) for field,job in matches]
@@ -50,16 +70,16 @@ def _checked(db,matches,previous):
 
 def _public_excerpts(db,post):
     from . import org_evidence
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_public_excerpts'").fetchone():
-        for part,job,start,end in db.execute("""SELECT part,job,start,end FROM org_public_excerpts
-                                              WHERE post=?""",(post["id"],)):
+    if db.table_exists("org_public_excerpts"):
+        for part,job,start,end in db.execute("""SELECT part,job,"start","end" FROM org_public_excerpts
+                                              WHERE post=%s""",(post["id"],)):
             yield part,job,org_evidence.key(post[part])[start:end]
 
 
 def quotations(db,context,prior,**fields):
     """Carry only the cited words from an earlier public post into a correction."""
     from . import org_evidence
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_sessions'").fetchone():
+    if not db.table_exists("org_sessions"):
         return [],set()
     previous=list(_links(db,"public",prior))
     inherited={(job,phrase) for _,job,phrase in _public_excerpts(db,prior)} if previous else set()
@@ -80,21 +100,14 @@ def bind_public(db,post,revision,citations):
     bind(db,"public",post,revision,links)
     # Posts are immutable. Offsets into the normalized fields keep private
     # evidence out of copy, exports and correction receipts.
-    db.execute("""CREATE TABLE IF NOT EXISTS org_public_excerpts(
-        post INTEGER REFERENCES org_public_posts(id),part TEXT,job INTEGER REFERENCES org_sessions(id),
-        start INTEGER,end INTEGER,PRIMARY KEY(post,part,job,start,end)) WITHOUT ROWID""")
-    db.executemany("INSERT INTO org_public_excerpts VALUES(?,?,?,?,?)",((post,*span) for span in spans))
+    db.executemany("INSERT INTO org_public_excerpts VALUES(%s,%s,%s,%s,%s)",((post,*span) for span in spans))
 
 
 def bind(db,kind,key,revision,links):
     if not links:
         return
-    db.execute("""CREATE TABLE IF NOT EXISTS org_reference_sources(
-        kind TEXT,entry INTEGER,revision INTEGER,part TEXT,job INTEGER REFERENCES org_sessions(id),
-        source INTEGER NOT NULL REFERENCES org_notes(id),
-        PRIMARY KEY(kind,entry,revision,part,job)) WITHOUT ROWID""")
-    db.executemany("INSERT INTO org_reference_sources VALUES(?,?,?,?,?,?)",
-                   ((kind,key,revision,*link) for link in links))
+    db.executemany("INSERT INTO org_reference_sources VALUES(%s,%s,%s,%s,%s,%s)",
+                   ((kind,_entry(key),revision,*link) for link in links))
 
 
 def observe(db,inputs,kind,cards):
@@ -115,8 +128,9 @@ def current(db,refs):
         return True
     ids=sorted({(job,source) for job,source,_ in refs})
     return not db.execute(f"""WITH r(job,source) AS (
-        SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))
-        SELECT 1 FROM r WHERE NOT {_valid(db)} LIMIT 1""",(store.compact(ids),)).fetchone()
+        SELECT * FROM unnest(%s::bigint[],%s::bigint[]))
+        SELECT 1 FROM r WHERE NOT {_valid(db)} LIMIT 1""",
+        ([job for job,_ in ids],[source for _,source in ids])).fetchone()
 
 
 def relay(inputs):

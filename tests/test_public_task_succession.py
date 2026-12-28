@@ -1,6 +1,5 @@
 """Participant Work is current open public work, not the owner's held archive."""
-import os
-from unittest import TestCase,skipUnless
+from unittest import TestCase
 from studio import cloud_assembly,org_chat,org_people,org_people_view,org_task_threads,org_worklog,sdk
 from studio.agent_peers import Client
 from tests.peer_workspace import peer_workspace
@@ -8,8 +7,8 @@ from tests.test_peer_records import need
 
 
 class PublicTaskSuccession(TestCase):
-    def exercise(self,postgres,*,paged=False):
-        with peer_workspace(postgres=postgres) as team:
+    def exercise(self,*,paged=False):
+        with peer_workspace() as team:
             writer=Client(team.agents[1],team.transport)
             def publish(name,operation,audience='studio'):
                 return writer.publish(dict(need(audience=audience),title=name),grant=writer.sync()['grant'],operation=operation)['id']
@@ -17,11 +16,11 @@ class PublicTaskSuccession(TestCase):
             private=publish('Team-only checklist','old-team','team')
             with team.db(True) as db:
                 room=org_chat.change(db,team.now,dict(action='create_group',title='Open tasks',members=list(team.members)))['group_id']
-                revision=db.execute('SELECT revision FROM org_chat_groups WHERE id=?',(room,)).fetchone()[0]
+                revision=db.execute('SELECT revision FROM org_chat_groups WHERE id=%s',(room,)).fetchone()[0]
                 visitor=org_people.change(db,team.now,dict(action='add',group_id=room,revision=revision,name='Sample Guest',email='sample@example.org'),owner='owner@example.org')['id']
                 thread=f'group:{room}'
             def link_task(db,ref,body):
-                revision=db.execute('SELECT revision FROM org_chat_groups WHERE id=?',(room,)).fetchone()[0]
+                revision=db.execute('SELECT revision FROM org_chat_groups WHERE id=%s',(room,)).fetchone()[0]
                 event=org_chat.post(db,team.now,dict(group_id=room,revision=revision,body=body),actor='owner')['event_id']
                 org_task_threads.bind(db,team.now,'owner',f'peer:{ref}',thread,event)
                 return event
@@ -29,7 +28,7 @@ class PublicTaskSuccession(TestCase):
                 original_event=link_task(db,old,'Public checklist discussion.')
             def overview(**kwargs):
                 with team.db() as db:
-                    db.execute('PRAGMA query_only=ON')
+                    self.assertEqual(db.execute('SHOW transaction_read_only').fetchone()[0],'on')
                     return org_people_view.overview(db,team.now,visitor,**kwargs)
             current=overview()['tasks']
             self.assertEqual([t['key'] for t in current],[f'peer:{old}'])
@@ -65,7 +64,7 @@ class PublicTaskSuccession(TestCase):
                     live.append(publish(f'Current task {i}',f'current-{i}'))
             after=overview()
             with team.db() as db:
-                db.execute('PRAGMA query_only=ON')
+                self.assertEqual(db.execute('SHOW transaction_read_only').fetchone()[0],'on')
                 owner=org_worklog.View(db,team.now,'owner')
                 held=owner.detail(f'peer:{old}')
                 self.assertEqual(held['card']['state'],'held')
@@ -96,14 +95,10 @@ class PublicTaskSuccession(TestCase):
             # Leaving the only current channel denies the participant view;
             # neither the historical owner record nor current work is changed.
             with team.db(True) as db:
-                revision=db.execute('SELECT revision FROM org_chat_groups WHERE id=?',(room,)).fetchone()[0]
+                revision=db.execute('SELECT revision FROM org_chat_groups WHERE id=%s',(room,)).fetchone()[0]
                 org_people.change(db,team.now,dict(action='remove',group_id=room,revision=revision,id=visitor),owner='owner@example.org')
             with self.assertRaises(PermissionError): overview()
 
-    def test_current_public_tasks_after_succession(self):self.exercise(False)
-    @skipUnless(os.getenv('STUDIO_TEST_PG_URL'),'Use isolated local PG')
-    def test_current_public_tasks_after_succession_postgres(self):self.exercise(True)
+    def test_current_public_tasks_after_succession(self):self.exercise()
 
-    def test_current_public_task_pages_exclude_held_archive(self):self.exercise(False,paged=True)
-    @skipUnless(os.getenv('STUDIO_TEST_PG_URL'),'Use isolated local PG')
-    def test_current_public_task_pages_exclude_held_archive_postgres(self):self.exercise(True,paged=True)
+    def test_current_public_task_pages_exclude_held_archive(self):self.exercise(paged=True)

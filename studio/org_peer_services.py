@@ -9,6 +9,15 @@ _CHANGED = "Check the current seat, shared work, service permission and plan."
 _PREVIEW = {"action", "grant", "grant_id", "revision", "target", "method", "arguments", "purpose"}
 
 
+def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_service_grants(
+        grant_id BIGINT PRIMARY KEY REFERENCES org_grants(id), deployment TEXT NOT NULL, seat TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_service_jobs(
+        id BIGINT PRIMARY KEY REFERENCES org_service_requests(id),
+        grant_id BIGINT NOT NULL REFERENCES org_peer_service_grants(grant_id),
+        packet TEXT NOT NULL, payload TEXT NOT NULL, plan TEXT NOT NULL)""")
+
+
 def binding(scope, deployment, *, actor=None):
     """A current shared-work scope, never an implied grant from a hosted Start."""
     if deployment and scope and scope.direction:
@@ -31,8 +40,8 @@ def stale_approvals(db, now, deployment, keys, *, current=None, actor=None):
         return set()
     rows = db.execute("""SELECT p.grant_id,p.deployment,p.seat,g.actor
         FROM org_peer_service_grants p JOIN org_grants g ON g.id=p.grant_id
-        WHERE p.grant_id IN (SELECT value FROM json_each(?))
-        AND g.status='active' AND g.expires_at>?""", (store.compact(keys),now)).fetchall()
+        WHERE p.grant_id = ANY(%s::bigint[])
+        AND g.status='active' AND g.expires_at>%s""", (list(keys),now)).fetchall()
     if not rows:
         return set()
     if current is None:
@@ -49,13 +58,10 @@ def bind(db, now, grant_id, actor, deployment):
     """Only the owner route may extend a new direct approval to this exact outside seat."""
     if (not deployment or not access.sharing(db) or not org_coord_events.current_placements(db, [actor])):
         return
-    access.install(db)
     grant = uses.token(db, now, actor, "services")
     if not grant:
         raise store.Conflict(_CHANGED)
-    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_service_grants(
-        grant_id INTEGER PRIMARY KEY REFERENCES org_grants(id), deployment TEXT NOT NULL, seat TEXT NOT NULL)""")
-    db.execute("INSERT INTO org_peer_service_grants VALUES(?,?,?)", (grant_id, deployment, grant))
+    db.execute("INSERT INTO org_peer_service_grants VALUES(%s,%s,%s)", (grant_id, deployment, grant))
 
 
 def _services(db, now, actor, deployment, seat, target=None):
@@ -64,7 +70,7 @@ def _services(db, now, actor, deployment, seat, target=None):
 
     def direct(grant):
         return (not grant["team"] and grant["actor"] == actor and db.execute("""SELECT 1 FROM org_peer_service_grants
-                WHERE grant_id=? AND deployment=? AND seat=?""", (grant["id"], deployment, seat)).fetchone())
+                WHERE grant_id=%s AND deployment=%s AND seat=%s""", (grant["id"], deployment, seat)).fetchone())
 
     return org_requests.discover(db, actor, now, target, seat_grant=direct)
 
@@ -90,7 +96,7 @@ def _record(db, actor, *, key=None, request=None):
             FROM org_service_requests r JOIN org_grant_claims c ON c.id=r.claim
             JOIN org_peer_service_jobs j ON j.id=r.id AND j.plan=r.digest AND j.grant_id=c.grant_id
             JOIN org_peer_service_grants p ON p.grant_id=j.grant_id
-            WHERE r.actor=? AND c.actor=r.actor AND (r.id=? OR r.request=?)""", (actor, key, request)).fetchone()
+            WHERE r.actor=%s AND c.actor=r.actor AND (r.id=%s OR r.request=%s)""", (actor, key, request)).fetchone()
 
 
 def _receipt(row):
@@ -114,7 +120,7 @@ def _available(scope, deployment, item):
     # if a lost acknowledgment resulted in a fresh transport signature.
     db, now, actor = scope.db, scope.now, scope.actor
     return (access.installed(db, "org_peer_use") and db.execute("""SELECT 1 FROM org_peer_use
-                WHERE actor=? AND resource='services' AND reference=? AND binding=? AND request=?""",
+                WHERE actor=%s AND resource='services' AND reference=%s AND binding=%s AND request=%s""",
                 (actor, item["id"], seat, encode(item["packet"]))).fetchone() is not None
             and org_requests.source_current(db, item["id"])
             and any((s["grant_id"], s["revision"]) == (item["grant_id"], item["revision"])
@@ -171,15 +177,10 @@ def exchange(scope, signed, deployment):
         return dict(digest=plan["digest"], max_micros=plan["max_micros"])
     if data["digest"] != plan["digest"]:
         raise store.Conflict(_CHANGED)
-    org_requests._install(db)
-    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_service_jobs(
-        id INTEGER PRIMARY KEY REFERENCES org_service_requests(id),
-        grant_id INTEGER NOT NULL REFERENCES org_peer_service_grants(grant_id),
-        packet TEXT NOT NULL, payload TEXT NOT NULL, plan TEXT NOT NULL)""")
     key = org_requests.enqueue(db, now, store.member(db, actor), service, plan, encoded, request)
     if not key:
         raise store.Conflict("Check the service budget, daily limit and unresolved attempts.")
-    db.execute("INSERT INTO org_peer_service_jobs VALUES(?,?,?,?,?)",
+    db.execute("INSERT INTO org_peer_service_jobs VALUES(%s,%s,%s,%s,%s)",
                (key, service["grant_id"], digest(signed), digest(data), plan["digest"]))
     result = status(db, now, actor, key)
     summary = f"Service #{result['grant_id']} · {result['method']} · request #{key}"

@@ -3,10 +3,9 @@ from contextlib import closing, nullcontext
 from http.client import HTTPException, HTTPSConnection
 import json
 import os
-from pathlib import Path
 import re
 import time
-from .org_store import connect
+from .org_store import database
 
 RPC = {
     "zksys_rpc": ("zkSYS Genesis testnet RPC", "rpc-zk.tanenbaum.io", 57057),
@@ -73,10 +72,10 @@ MAX_REPLY = 524288
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS operations_poll(
- id INTEGER PRIMARY KEY CHECK(id=1), token TEXT, lease_until INTEGER, started INTEGER);
+ id INTEGER PRIMARY KEY CHECK(id=1), token TEXT, lease_until BIGINT, started BIGINT);
 CREATE TABLE IF NOT EXISTS operations_samples(
- check_id TEXT NOT NULL, at INTEGER NOT NULL, observed_at INTEGER,
- status TEXT NOT NULL, detail TEXT NOT NULL, head INTEGER, delta INTEGER, since_at INTEGER,
+ check_id TEXT NOT NULL, at BIGINT NOT NULL, observed_at BIGINT,
+ status TEXT NOT NULL, detail TEXT NOT NULL, head BIGINT, delta BIGINT, since_at BIGINT,
  PRIMARY KEY(check_id,at));
 CREATE INDEX IF NOT EXISTS operations_time ON operations_samples(at);
 """
@@ -250,14 +249,14 @@ def state(db_path, *, now=None, db=None, include_operator=True):
     keys = {sid: key for sid, key in _SAMPLE_KEYS.items() if include_operator or key not in OPERATOR}
     history = {key: [] for key in keys.values()}
     checked = None
-    if enabled and (db is not None or Path(db_path).is_file()):
-        with (nullcontext(db) if db is not None else closing(connect(db_path))) as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='operations_samples'").fetchone():
+    if enabled and (db is not None or db_path is not None):
+        with (nullcontext(db) if db is not None else database(db_path)) as db:
+            if db.table_exists("operations_samples"):
                 # Keep archived readings under normal retention. Filter before
                 # pagination so a retiring sampler cannot displace this history.
                 for row in db.execute("""SELECT * FROM operations_samples
-                        WHERE check_id IN (SELECT value FROM json_each(?)) ORDER BY at DESC LIMIT ?""",
-                                      (json.dumps(list(keys)), HISTORY * len(keys))):
+                        WHERE check_id = ANY(%s) ORDER BY at DESC LIMIT %s""",
+                                      (list(keys), HISTORY * len(keys))):
                     history[keys[row["check_id"]]].append(row)
                     checked = checked or row["at"]
     checks = {}

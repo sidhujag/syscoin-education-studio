@@ -46,7 +46,8 @@ class Idle(TestCase):
                 JOIN org_peer_hosts h ON h.provider=a.id""").fetchone())
         with h.provider.store() as db:
             serial = wire._link(db)["serial"]
-        revision, = h.fleet._pool.db.execute("SELECT revision FROM agent_snapshots").fetchone()
+        with h.fleet._pool.connection() as pg:
+            revision, = pg.execute("SELECT revision FROM agent_snapshots").fetchone()
         return state, serial, revision
 
     def test_worker_unchanged_until_early_renewal(self):
@@ -302,11 +303,11 @@ class Idle(TestCase):
                     self.assertIsNone(db.execute("SELECT 1 FROM operator_host").fetchone())
                     self.assertIsNone(db.execute("SELECT 1 FROM operator_jobs").fetchone())
                 with self.h.f.db() as db:
-                    accepted = tuple(db.execute("SELECT * FROM org_peer_host_jobs WHERE operation=?", (ref["operation"],)).fetchone())
+                    accepted = tuple(db.execute("SELECT * FROM org_peer_host_jobs WHERE operation=%s", (ref["operation"],)).fetchone())
                 self.warm()  # Only a new offer and pull, never another check or finish.
                 self.assertEqual(self.h.result(ref), receipt)
                 with self.h.f.db() as db:
-                    self.assertEqual(tuple(db.execute("SELECT * FROM org_peer_host_jobs WHERE operation=?", (ref["operation"],)).fetchone()), accepted)
+                    self.assertEqual(tuple(db.execute("SELECT * FROM org_peer_host_jobs WHERE operation=%s", (ref["operation"],)).fetchone()), accepted)
 
     def test_lost_finish_receipt_precedes_idle_even_with_an_empty_remote_queue(self):
         self.warm()

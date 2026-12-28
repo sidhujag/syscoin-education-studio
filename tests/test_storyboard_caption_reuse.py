@@ -1,8 +1,7 @@
-"""Exact per-record caption rendering on both disposable workspace stores."""
+"""Exact per-record caption rendering on the disposable native workspace."""
 from hashlib import sha256
 import json
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 import zlib
 
@@ -37,7 +36,7 @@ def storyboard(*, regional=False):
     return story
 
 
-class CaptionReuse:
+class CaptionReuse(TestCase):
     setUp = projection.Projection.setUp
 
     def test_exact_record_packets_and_scope(self):
@@ -57,9 +56,9 @@ class CaptionReuse:
                     b.save(story)
                 with b.db() as db:
                     rows = list(map(tuple, db.execute("""SELECT language,renderer,input_digest,output_digest,packet
-                        FROM org_story_renders WHERE work=? ORDER BY language""", (b.work,))))
+                        FROM org_story_renders WHERE work=%s ORDER BY language""", (b.work,))))
                 self.assertEqual(rows, expected)
-                print("STORYBOARD_CAPTION_RECORD", self.postgres, kind, layout.call_count,
+                print("STORYBOARD_CAPTION_RECORD", "postgres", kind, layout.call_count,
                       [row[3] for row in rows], flush=True)
                 self.assertEqual(layout.call_count, distinct)
 
@@ -101,12 +100,3 @@ class CaptionReuse:
             b.action(current, language="zh-Hans")
         with self.assertRaises(org_store.Conflict):
             b.publish(b.args())
-
-
-class SQLiteCaptions(CaptionReuse, TestCase):
-    postgres = False
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL workspace")
-class PostgresCaptions(CaptionReuse, TestCase):
-    postgres = True

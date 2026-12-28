@@ -1,5 +1,6 @@
 """Exact source-linked historical lookup projections and withdrawal, no hosted turn."""
 from unittest import TestCase
+from tests import archived_review_fixture
 
 from studio import (org_knowledge, org_lineage, org_perspective,
                     org_review_links, org_store as store)
@@ -14,7 +15,7 @@ OTHER="Another check reported that "+HIDDEN
 
 class LookupSources(TestCase):
     def setUp(self):
-        self.t=review.ReviewMemory()
+        self.t=archived_review_fixture.ArchivedReview()
         self.addCleanup(self.t.doCleanups)
         self.t.setUp()
         self.f=self.t.f

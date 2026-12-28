@@ -30,15 +30,12 @@ def actor(user, service):
 
 def _previews(db, path, visible):
     """Only explicitly shared owner posts already visible in this channel stay."""
-    from . import cloud_media, org_arrival_media, org_channel_media, org_peer_access
+    from . import cloud_media, org_arrival_media, org_channel_media
     marked = org_channel_media.marked(db, visible)
     if not marked:
         return
     ids = {row[0] for row in db.execute("""SELECT id FROM org_events WHERE member_id='owner'
-        AND kind='group' AND id IN (SELECT value FROM json_each(?))""", (store.compact(sorted(marked)),))}
-    if ids and org_peer_access.installed(db, "org_clip_access"):
-        ids.difference_update(row[0] for row in db.execute("""SELECT event FROM org_clip_access
-            WHERE event IN (SELECT value FROM json_each(?))""", (store.compact(sorted(ids)),)))
+        AND kind='group' AND id = ANY(%s)""", (sorted(marked),))}
     if not ids:
         return
     for event, slot, mime, size, preview in org_arrival_media._rows(path, sorted(ids)):
@@ -74,7 +71,7 @@ def route(service, user, op, data, member, *, current=None):
             raise PermissionError()
 
     path = service.swarm.db_path
-    with store.database(path, write=op=="channel-post") as db:
+    with store.database(path, write=op=="channel-post", current_media=op in ("channel-read","channel-preview")) as db:
         now = int(time.time())
         authorize(now)
         if op == "channel-list" and not member and not (set(data) - {"before"}):

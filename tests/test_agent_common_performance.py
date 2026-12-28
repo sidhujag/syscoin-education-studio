@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from studio import agent_arrival, agent_memory, client_dialogue, client_live
 from studio.agent_store import digest, encode
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_live, test_agent_live_sdk, test_live_connection, test_agent_anam_transport
 from tests.anam_local import local_camera_peer
 
@@ -42,9 +43,7 @@ class Native(TestCase):
             self.assertNotIn("[happy]",instructions)
 
     def test_private_native_worker_uses_own_current_style_on_single_provider_start(self):
-        call=test_live_connection.Connection()
-        self.addCleanup(call.doCleanups)
-        call.setUp()
+        call=setup_fixture(self,test_live_connection.Connection())
         declared(call.f.agent)
         with patch.object(agent_memory,"recent_mood",return_value=MOOD):
             self.assertEqual(call.start()["sdp"],test_live_connection.audio_sdp(answer=True))
@@ -61,9 +60,7 @@ class Native(TestCase):
         self.addCleanup(helper.doCleanups)
         helper.setUpClass()
         helper.setUp()
-        worker=test_agent_live.Live()
-        self.addCleanup(worker.doCleanups)
-        worker.setUp()
+        worker=setup_fixture(self,test_agent_live.Live())
         declared(worker.agent)
         packet=helper.packet(True)
         helper.grant=worker.reserve("Meet",content=digest(packet))
@@ -82,9 +79,7 @@ class Native(TestCase):
             self.assertNotIn(value,str(helper.out))
 
     def test_credential_like_persisted_style_never_crosses_any_provider_boundary(self):
-        call=test_live_connection.Connection()
-        self.addCleanup(call.doCleanups)
-        call.setUp()
+        call=setup_fixture(self,test_live_connection.Connection())
         # Inject the exact synthetically stored account key, not a fake regex
         # match, to prove the dispatch boundary also screens active credentials.
         with call.f.agent.store(write=True) as db:

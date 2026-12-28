@@ -16,7 +16,7 @@ CASES = [dict(input=s, output=s) for s in ("A checked value.", "A second example
 
 class PeerReview(TestCase):
     def start(self, signed=False):
-        w = self.w = self.enterContext(peer_workspace(postgres=False))
+        w = self.w = self.enterContext(peer_workspace())
         if signed:
             w.now += 1
             with w.db(write=True) as db:

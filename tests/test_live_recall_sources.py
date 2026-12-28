@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from studio import (agent_arrival, agent_call_memory, agent_inference, agent_live, agent_live_sdk,
                     agent_messages, agent_models, agent_observation_turn as attention, agent_store, client_live)
+from tests.borrowed_fixture import setup_fixture
 from tests import test_live_context_private as fixture
 
 
@@ -173,9 +174,7 @@ class RemoteConsent(TestCase):
     def fixture(self):
         from studio import org_store,organization,org_arrivals,org_arrival_mail
         from tests.test_agent_live import Live
-        f=Live()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f=setup_fixture(self,Live())
         f.agent.memory(enabled=True)
         grant=f.open()
         f.outside(grant.ticket,state="live",seconds=0)

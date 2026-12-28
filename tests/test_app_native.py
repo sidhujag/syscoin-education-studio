@@ -5,14 +5,13 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_apps, app_native, org_apps, org_store as store
+from tests.borrowed_fixture import setup_fixture
 from tests import test_studio_apps
 
 
 class NativeApps(TestCase):
     def setUp(self):
-        f = self.f = test_studio_apps.Apps()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        f = self.f = setup_fixture(self,test_studio_apps.Apps())
         self.service, self.p = f.service, f.p
         self.service.swarm.org_index = object()
         self.source = "Private version at enrollment"

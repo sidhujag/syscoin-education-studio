@@ -53,7 +53,7 @@ def _current(db, now, hub, actor, data, session):
         if "event" in data:
             fields(data, common + "event stamp")
             event = store.integer(data["event"], 1, 2**63-1, "message")
-            row = next(org_app_chat._rows(db, "c.event=?", (event,)), None)
+            row = next(org_app_chat._rows(db, "c.event=%s", (event,)), None)
             card = row and org_app_chat._View(db, now, hub, actor).card(row)
             require(card and card.get("provider_view") and card["app"] == data["app"]
                     and card["revision"] == data["revision"] and card["stamp"] == data["stamp"])

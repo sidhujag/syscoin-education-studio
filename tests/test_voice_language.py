@@ -1,13 +1,10 @@
 """Inspect actual private and Meet session payloads, with no audio or transport."""
 from importlib.util import find_spec
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from unittest import SkipTest, TestCase
-from unittest.mock import patch
 
 from studio import cloud_voice, org_spoken, org_store as store
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 
 if not find_spec("agents"):
     raise SkipTest("Session profiles need the hosted Agents SDK.")
@@ -15,11 +12,10 @@ if not find_spec("agents"):
 
 class VoiceLanguage(TestCase):
     def test_no_history_does_not_suggest_a_previous_conversation(self):
-        path=Path(self.enterContext(TemporaryDirectory()))/"org.db"
         now=1800000000
-        seeded_roster.init(path,now=now)
+        path=seeded_roster.init(self,now=now)
         with store.database(path) as db:
-            for actor, in db.execute("SELECT id FROM org_members WHERE active"):
+            for actor, in db.execute("SELECT id FROM org_members WHERE active=1"):
                 profile=cloud_voice.setup(db,store.member(db,actor),now,"offline")
                 opener,=profile["input"]
                 self.assertEqual(opener["role"],"developer")
@@ -30,25 +26,23 @@ class VoiceLanguage(TestCase):
                 self.assertIn("send_studio_message",profile["instructions"])
 
     def archive(self,db,actor,now,ticket,channel,role,words):
-        org_spoken.install(db)
         who=store.member(db,actor)
         ident=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
-            remote,deployment,room,finished) VALUES(?,?,?,?,?,?,'ended',1,'historical','test',?,?)""",
-            (ticket,actor,channel,who["sector"],now,now+1,"room-old" if channel=="Meet" else "",now+1)).lastrowid
-        call=db.execute("SELECT * FROM org_calls WHERE id=?",(ident,)).fetchone()
+            remote,deployment,room,finished) VALUES(%s,%s,%s,%s,%s,%s,'ended',1,'historical','test',%s,%s) RETURNING id""",
+            (ticket,actor,channel,who["sector"],now,now+1,"room-old" if channel=="Meet" else "",now+1)).fetchone()[0]
+        call=db.execute("SELECT * FROM org_calls WHERE id=%s",(ident,)).fetchone()
         return call,who,dict(id="item",role=role,**{"from":0,"to":400},text=words)
 
     def test_historical_sources_remain_attributed_but_never_feed_new_private_call(self):
-        path=Path(self.enterContext(TemporaryDirectory()))/"org.db"
         now=1800000000
-        seeded_roster.init(path,now=now)
+        path=seeded_roster.init(self,now=now)
         actor="engineering"
         with store.database(path,write=True) as db:
             for i,(channel,role,words) in enumerate([("Studio call","assistant","I suggested the launch theme."),
                     ("Meet","user","I prefer the green logo."),("Studio call","user","Could you review the guide?")]):
                 call,who,line=self.archive(db,actor,now+i*100,f"old-ticket-{i}",channel,role,words)
                 self.assertEqual(org_spoken.write(db,call,who,[line],now+i*100+1),1)
-        seeded_roster.init(path,now=now+86400)
+        path=reopen_workspace(self,path)
         with store.database(path) as db:
             who=store.member(db,actor)
             archived=org_spoken.history(db,actor,now+86400)
@@ -65,9 +59,8 @@ class VoiceLanguage(TestCase):
 
     def test_historical_draft_never_spoken_evidence_or_new_private_context(self):
         from studio import org_voice_recall
-        path=Path(self.enterContext(TemporaryDirectory()))/"org.db"
         now=1800000000
-        seeded_roster.init(path,now=now)
+        path=seeded_roster.init(self,now=now)
         actor="engineering"
         with store.database(path,write=True) as db:
             for i,channel in enumerate(("Studio call","Meet")):
@@ -76,7 +69,7 @@ class VoiceLanguage(TestCase):
                 self.assertEqual(org_spoken.write(db,call,who,[line],now),0)
                 with self.assertRaises(store.Conflict):
                     org_spoken.write(db,call,who,[dict(line,role="assistant")],now)
-        seeded_roster.init(path,now=now+60)
+        path=reopen_workspace(self,path)
         with store.database(path) as db:
             history=org_spoken.history(db,actor,now+60)
             self.assertEqual([(r["role"],r["playback"]) for r in history],[("assistant","unconfirmed")]*2)
@@ -87,11 +80,10 @@ class VoiceLanguage(TestCase):
                 self.assertNotIn("All set.",str(private))
 
     def test_live_speaker_controls_language_across_members_and_channels(self):
-        path=Path(self.enterContext(TemporaryDirectory()))/"org.db"
         now=1800000000
-        seeded_roster.init(path,now=now)
+        path=seeded_roster.init(self,now=now)
         with store.database(path,write=True) as db:
-            actors=[r[0] for r in db.execute("SELECT id FROM org_members WHERE active")]
+            actors=[r[0] for r in db.execute("SELECT id FROM org_members WHERE active=1")]
             self.assertGreater(len(actors),30)
             for actor in actors:
                 store.event(db,now,"owner","message","Owner direction",

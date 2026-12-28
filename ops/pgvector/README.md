@@ -1,101 +1,130 @@
-# PostgreSQL 17.12 with pgvector 0.8.2
+# PostgreSQL 19 with pgvector 1.0.0
 
-Use the prepared Linux AMD64 image for a registry-free transfer. The build and the administrator SQL are separate. Loading the image leaves every database unchanged.
+Shared Studio uses native PostgreSQL. Select the official pgvector image by
+immutable multi-platform digest, not a floating tag:
 
-## Transfer the tested image
-
-On the sender, work in the directory containing the image and its adjacent checksum. Set `destination` to the approved SSH destination and private directory. Confirm its host key through the normal trusted channel.
-
-```sh
-file=studio-vector-pg17.12-pgvector0.8.2-linux-amd64.tar.gz
-shasum -a 256 -c "$file.sha256"
-scp "$file" "$file.sha256" "$destination"
+```text
+pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
 ```
 
-On the receiving AMD64 Linux machine, first compare the image checksum against the trusted release record. Then load this single tagged image.
+Published platform manifests:
 
-```sh
-set -eu
-file=studio-vector-pg17.12-pgvector0.8.2-linux-amd64.tar.gz
-tag=local/studio-vector:pg17.12-pgv0.8.2-84962f84-amd64-r2
-printf '%s  %s\n' 84f7bca26d080353accb8c9c7c65e4b558db007b7ba75d7b31b4bc6fd59a42b6 "$file" | sha256sum -c -
-sha256sum -c "$file.sha256"
-docker image load --input "$file"
-docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' "$tag"
-docker run --rm --network none --pull=never --platform linux/amd64 \
-    --read-only --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=2m \
-    --cap-drop=ALL --user postgres --entrypoint sh "$tag" \
-    -ec 'postgres --version; sha256sum /usr/local/lib/postgresql/vector.so'
-```
+| Platform | Manifest SHA-256 |
+| --- | --- |
+| linux/amd64 | `c71e395d8274c161cbf7007138594676f3821bcab233632d51183cc996e63c40` |
+| linux/arm64 | `7bf7f2ab25798b54990a32f6cce30b1327cad7b7eade4bc7354bbcbab19999cd` |
 
-Expected values for this package
+The [upstream v1.0.0 Dockerfile](https://github.com/pgvector/pgvector/blob/v1.0.0/Dockerfile)
+builds against PostgreSQL 19 headers on Debian Trixie. The published image
+metadata identifies PostgreSQL 19.0 and pgvector 1.0.0; this is a candidate
+pin, not a record of Studio runtime qualification.
 
-| Field | Expected |
-|---|---|
-| Platform | `linux/amd64` |
-| PostgreSQL | `17.12` |
-| Image manifest | `sha256:a35000e9e0c4a494299ac8a4067c73f91f86a2ae8657cd8d718971bd3ac7cf4b` |
-| Image config | `sha256:1648502db43aa9e4f325abf78474d9f083d38c6e10bfd3e0c21475194c3c5555` |
-| `vector.so` SHA-256 | `7e773988d22ca0aeb4f0416699cd2597ae2f80f9dfe71ef4da54d53b2a1b39cc` |
+## Fresh shared database
 
-The Docker image store determines whether the local image ID is the manifest or config digest. The archive contains only this image. No registry login, volume transfer, or build tools on the destination are required. Use the verified local tag with `pull_policy: never` in Compose.
+Use a fresh PostgreSQL 19 data volume with the image's standard entrypoint
+and versioned PGDATA; mount persistent storage under `/var/lib/postgresql`.
+Keep the database private, and use the deployment's administrator credential
+and restricted `studio_app` login. Never initialize over existing data.
+The application role needs USAGE and CREATE in its ordinary workspace schema
+for fresh table and index creation, not in the administrator-owned extension
+schema. Use a direct or session-affine connection for shared Studio; realtime
+listeners and the daemon advisory lock require stable database sessions. The
+independent agent and Meet databases have their own deployment settings.
 
-## Rebuild offline instead
-
-The Docker builder must already have the exact Linux AMD64 base `postgres@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325`. Use the default Docker driver with this image locally available. If the selected builder requires a remote metadata lookup, use the tested image transfer above.
-
-```sh
-set -eu
-ctx=studio-pgvector-build-inputs-0.8.2-alpine3.25-linux-amd64.tar.gz
-tag=local/studio-vector:pg17.12-pgv0.8.2-84962f84-amd64-r2
-printf '%s  %s\n' c8da95e34464822795eb61ecd338d1bee8da8a138c3ae6b270777c41bf3eb946 "$ctx" | sha256sum -c -
-docker build --platform linux/amd64 --network=none --pull=false --no-cache \
-    --build-arg SOURCE_DATE_EPOCH=1772045217 --provenance=false \
-    --progress plain --tag "$tag" - < "$ctx"
-```
-
-Run the image inspection and library check above. To create a fresh transfer file, choose an unused filename. Export the tagged image only and record a fresh checksum. Docker packaging and compression can differ across versions.
-
-```sh
-file=studio-vector-local-rebuild.tar.gz
-docker image save --platform=linux/amd64 --output "$file.tar" "$tag"
-gzip -n -6 -c "$file.tar" > "$file"
-sha256sum "$file" > "$file.sha256"
-```
-
-On macOS substitute `shasum -a 256` for `sha256sum`. A connected staging machine can recreate the directory with `sh stage.sh NEW_DIRECTORY`, then use that directory as the Docker context in place of `- < "$ctx"`. Keep the offline bundle because Alpine repositories can rotate older APK versions.
-
-[Official tag](https://api.github.com/repos/pgvector/pgvector/git/ref/tags/v0.8.2) v0.8.2 points to [commit cab9da72](https://github.com/pgvector/pgvector/commit/cab9da72c04353f143bb06b42ab70a403daac64a). The source hash and 12 Alpine 3.25 package hashes are locked in `SHA256SUMS`. The APKs are signature-checked against the base image's keys. The upstream pgvector commit is unsigned. Compilation uses the base PGXS headers, no native CPU tuning and no LLVM bitcode. The final stage adds the extension library, SQL, control file and license.
-
-## Enable on the existing Studio database
-
-Rehearse and record a restorable backup first. Quiesce writers, stop the database cleanly for a cold backup and keep the prior image. Preserve PostgreSQL settings, mounts, PGDATA, user IDs, networking and credentials. Start only one PostgreSQL instance against that volume. Avoid initializing a fresh cluster over existing data.
-
-With the extension-capable image running, set `container` and `db` to the reviewed Studio database container and database. Run the companion SQL through the existing trusted administrator connection. This example assumes the PostgreSQL container's local socket permits the postgres administrator.
+After creating the Studio database and its application role, run the companion
+`enable.sql` using the trusted database administrator:
 
 ```sh
 docker exec -i -u postgres "$container" psql -X -v ON_ERROR_STOP=1 \
     -U postgres -d "$db" -f - < enable.sql
 ```
 
-The script requires `postgres`, an existing `studio_app` role, and either a fresh namespace or an already validated extension. It preserves `public` and the search path. Stop for review on any conflict. Confirm the expected version and namespace as administrator, then check the operation as the normal Studio role.
+This example assumes the existing administrative local socket is authorized;
+otherwise use the deployment's trusted administrator connection. The SQL
+requires an administrator-owned extension namespace, exact version, and no
+writer CREATE access. It preserves public permissions and the search path.
+It is safe to repeat on the same correctly configured database.
+
+Verify the engine and extension as administrator:
 
 ```sql
+SHOW server_version_num;
 SELECT extversion, extnamespace::regnamespace, extowner::regrole
 FROM pg_extension WHERE extname = 'vector';
--- 0.8.2 | studio_extensions | postgres
+-- Expected major 19; 1.0.0 | studio_extensions | postgres
 
 SELECT has_schema_privilege('studio_app', 'studio_extensions', 'USAGE'),
        has_schema_privilege('studio_app', 'studio_extensions', 'CREATE');
 -- true | false
+```
 
+Using the normal Studio role, verify exact vector operations:
+
+```sql
 SELECT '[1,0]'::studio_extensions.vector
        OPERATOR(studio_extensions.<#>) '[0.5,0.5]'::studio_extensions.vector;
 -- -0.5
+SELECT encode(studio_extensions.vector_send('[1,0]'::studio_extensions.vector), 'hex');
+-- 000200003f80000000000000
 ```
 
-Qualify the column type as `studio_extensions.vector(384)` and the inner-product index operator class as `studio_extensions.vector_ip_ops`. The operator returns the negative inner product. Use ascending distance for nearest neighbors.
+Studio's native vector workspace uses `studio_extensions.vector(384)` and
+exact inner-product ranking, not approximate indexes. Enable it with
+`STUDIO_PGVECTOR=1` only after qualification.
 
-## Recovery
+## Optional offline transfer
 
-Prefer rolling back application code while retaining the same extension-capable database image. If the image must also revert, stop vector writes first. Review all affected databases and detach only disposable derived dependencies via a reviewed application migration. Where the extension and schema were newly introduced here, run `BEGIN; DROP EXTENSION vector RESTRICT; DROP SCHEMA studio_extensions RESTRICT; COMMIT;` as the administrator while the extension-capable image is still running. A dependency failure requires review. Avoid `CASCADE`. Verify no remaining database on that cluster needs the extension, stop cleanly and return to the pinned prior image on the same volume. A separate recovery option restores the verified cold backup to a fresh volume. That copy retains data only through its backup time.
+On an authorized connected machine, pull the exact platform manifest from the
+table above, verify its platform and image ID, and save that image under an
+explicit local tag. For example, for Linux AMD64:
+
+```sh
+set -eu
+platform=linux/amd64
+upstream=pgvector/pgvector@sha256:c71e395d8274c161cbf7007138594676f3821bcab233632d51183cc996e63c40
+tag=local/studio-vector:pg19-pgv1.0.0-amd64
+file=studio-vector-pg19-pgv1.0.0-amd64.tar
+test ! -e "$file" && test ! -e "$file.sha256"
+docker pull --platform "$platform" "$upstream"
+docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}} {{.RepoDigests}}' "$upstream"
+docker image tag "$upstream" "$tag"
+docker image save --platform "$platform" --output "$file" "$tag"
+sha256sum "$file" > "$file.sha256"
+```
+
+For ARM64, use its manifest, platform and distinct local tag. Record the
+actual inspected platform, image ID, manifest and generated archive checksum
+through a trusted release channel. Transfer the archive and checksum to the
+approved private destination. Use the recorded checksum to verify the archive
+before loading, then confirm the loaded platform and image ID match the
+release record. The offline Compose configuration should use the verified
+local tag with `pull_policy: never`. Loading does not change any database.
+No archive checksum is asserted until an archive has actually been generated.
+
+## Qualification and operation
+
+On a disposable loopback PostgreSQL 19 database with the same image,
+extension and role settings, verify fresh initialization and repeated
+installation, rejection of incompatible extension version/namespace or
+writable extension schema, and the normal role's exact vector operations.
+Test with the actual PostgreSQL version, extension version and image manifest
+recorded. For example, with the disposable connection in
+`STUDIO_TEST_PG_URL`:
+
+```sh
+STUDIO_PGVECTOR=1 python -B -m unittest -v \
+    tests.test_pg_vectors tests.test_pg_vector_sources \
+    tests.test_pg_vector_recovery tests.test_pg_vector_repair \
+    tests.test_org_semantic tests.test_org_public_semantic \
+    tests.test_native_pg_knowledge
+```
+
+The extension-dependent tests must actually run. The full native suite and
+the relevant signed-workload, ranking, visibility, withdrawal and cold restart
+controls must qualify the same release candidate before launch. Older engine
+results are separate evidence, not PostgreSQL 19 qualification.
+
+For normal operation, keep tested database backups and rehearse restores
+into an isolated PostgreSQL 19 environment. Retain the pinned database image
+when rolling back compatible application code. Do not mount a different major
+server image on the same data volume.

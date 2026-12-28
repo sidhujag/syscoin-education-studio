@@ -7,6 +7,7 @@ from unittest.mock import patch
 from studio import agent_inference, agent_local, agent_models, agent_studio_turn, app_native, org_apps, org_store
 from studio.agent import Agent
 from studio.agent_store import digest
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_apps
 
 ROUTE="llama:private-studio"
@@ -17,8 +18,7 @@ class Turn(TestCase):
     def setUp(self):
         self.enterContext(patch.object(test_agent_apps.SignedApps.exchange,"studio_origin",ORIGIN,create=True))
         f=self.f=test_agent_apps.SignedApps()
-        f.setUp()
-        self.addCleanup(f.doCleanups)
+        setup_fixture(self,f)
         self.agent=f.agent
         self.calls=[]
         self.source_current=True
@@ -351,9 +351,7 @@ class Turn(TestCase):
 
 class MetadataRecovery(TestCase):
     def setUp(self):
-        self.turn=Turn()
-        self.addCleanup(self.turn.doCleanups)
-        self.turn.setUp()
+        self.turn=setup_fixture(self,Turn())
         self.agent=self.turn.agent
 
     def cold(self):
@@ -582,7 +580,6 @@ class MetadataRecovery(TestCase):
 class PostgresMetadataRecovery(MetadataRecovery):
     def setUp(self):
         from studio.agent_postgres import Postgres
-        from studio import pg_workspace
         from tests.pg_fixture import pg_pool
         self.pool=self.enterContext(pg_pool())
         with self.pool.connection() as pg:
@@ -594,11 +591,8 @@ class PostgresMetadataRecovery(MetadataRecovery):
         with patch.object(Agent,"create",side_effect=lambda path,name,**kw:
                           original(Postgres(self.pool,"read-backoff",self.secret),name,**kw)):
             super().setUp()
-        # Also commit the signed Studio side in real PostgreSQL. Use the
-        # fixture's exact already-placed workspace, not a replacement identity.
-        f=self.turn.f
-        with patch.object(pg_workspace,"_initial_image",return_value=f.path.read_bytes()):
-            f.path=f.service.swarm.db_path=pg_workspace.Workspace(self.pool,None)
+        # The signed Studio side already uses the native shared workspace;
+        # keep that authoritative placement separate from this encrypted slot.
 
     def test_model_selected_signed_catalog_and_tool_pages(self):
         self.turn._catalogue_menu()
@@ -608,6 +602,8 @@ class PostgresMetadataRecovery(MetadataRecovery):
         from studio.pg_store import Pool
         pool=Pool(self.pool.fixture_dsn,schema=self.schema)
         self.addCleanup(pool.close)
+        from tests.activity_fixture import register_activity_drains
+        register_activity_drains(self)
         return Agent(Postgres(pool,"read-backoff",self.secret))
 
 
@@ -617,8 +613,7 @@ class ChannelCard(TestCase):
         from tests import test_peer_placement
         self.enterContext(patch.object(test_peer_placement.Placement.exchange,"studio_origin",ORIGIN,create=True))
         team=test_peer_placement.Placement()
-        team.setUp()
-        self.addCleanup(team.doCleanups)
+        setup_fixture(self,team)
         bob=team.submit("Bob")
         team.call(team.decision())
         agent_arrival.call(bob,"status",{},team.exchange)
@@ -668,7 +663,7 @@ class ChannelCard(TestCase):
         self.assertEqual([p["data"]["action"] for p in team.sent[sent:] if p["action"]=="chat"],["card","card"])
         provider.assert_called_once()
         with team.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_coord_events WHERE json_extract(payload,'$.type')='card.response'").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_coord_events WHERE payload::jsonb->>'type'='card.response'").fetchone())
         for _ in range(2):
             self.assertEqual(Agent(bob.path).run(goal=goal,steps=1)["state"],"ready")
         self.assertEqual(Agent(bob.path).run(goal=goal,steps=1)["text"],"Responded.")
@@ -710,8 +705,7 @@ class ContactPreference(TestCase):
         from tests import test_peer_placement
         self.enterContext(patch.object(test_peer_placement.Placement.exchange,"studio_origin",ORIGIN,create=True))
         team=self.team=test_peer_placement.Placement()
-        team.setUp()
-        self.addCleanup(team.doCleanups)
+        setup_fixture(self,team)
         self.agent=team.submit("Bob")
         self.other=team.submit("Ana")
         team.call(team.decision())
@@ -972,7 +966,7 @@ class ContactPreference(TestCase):
         # The exact originally offered peer is no longer an active placement.
         # The actual signed server must refuse the stale preference.
         with self.team.db() as db:
-            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id=?",(self.team.now,self.target))
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id=%s",(self.team.now,self.target))
         now=agent_local.now()
         with patch.object(agent_local,"now",return_value=now):
             result=Agent(self.agent.path).run(steps=1)
@@ -1058,8 +1052,7 @@ class AssignedStudio(TestCase):
         from tests.peer_workspace import PeerWorkspace
         self.enterContext(patch.object(PeerWorkspace.transport,"studio_origin",ORIGIN,create=True))
         assigned=assignments.Assigned()
-        assigned.setUp()
-        self.addCleanup(assigned.doCleanups)
+        setup_fixture(self,assigned)
         assigned.prepare(calls=7,model_calls=7)
         assigned.agent.continuation(dict(route=base.LOCAL,effort="low",steps=5,budget_micros=0,
                                           studio_actions=["services"]))
@@ -1119,8 +1112,7 @@ class AssignedStudio(TestCase):
         from tests.peer_workspace import PeerWorkspace
         self.enterContext(patch.object(PeerWorkspace.transport,"studio_origin",ORIGIN,create=True))
         assigned=assignments.Assigned()
-        assigned.setUp()
-        self.addCleanup(assigned.doCleanups)
+        setup_fixture(self,assigned)
         assigned.prepare(calls=15,model_calls=15)
         worker=assigned.agent
         worker.continuation(dict(route=base.LOCAL,effort="low",steps=11,budget_micros=0,studio_actions=["apps","channels","changes"]))

@@ -18,13 +18,24 @@ def _normalized(text):
     return normalized
 
 
+_WORD = re.compile(r"[^\W_]+")
+
+
 def _words(text):
-    return re.findall(r"[^\W_]+", _normalized(text))
+    return _WORD.findall(_normalized(text))
 
 
 def _terms(text, *, omitted=None):
     """Literal normalized whole words, independent of the workspace's domain."""
-    words = _words(text)
+    return _kept_terms(_words(text), omitted)
+
+
+def _normalized_terms(text):
+    """Literal terms from an already normalized field."""
+    return _kept_terms(_WORD.findall(text))
+
+
+def _kept_terms(words, omitted=None):
     if omitted is not None:
         omitted.update(word for word in words if word in _STOP)
     return (word for word in words if word not in _STOP and len(word) <= 64)

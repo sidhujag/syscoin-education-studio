@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival, agent_models
+from tests.borrowed_fixture import setup_fixture
 from tests import test_studio_apps as fixture
 
 
@@ -17,9 +18,7 @@ _SCRIPT = Path(__file__).resolve().parents[1] / "ops/apps/studio-reader/server.p
 class StudioReader(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.make = runpy.run_path(str(_SCRIPT))["make_server"]
-        self.f = f = fixture.Apps()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f = f = setup_fixture(self,fixture.Apps())
         self.enterContext(patch.object(agent_models, "complete", side_effect=AssertionError("No inference")))
         f.p.sent.clear()
 

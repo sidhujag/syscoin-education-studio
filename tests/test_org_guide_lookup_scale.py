@@ -1,10 +1,11 @@
 """An exact guide lookup still rechecks its evidence, not every other guide's."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_history, agent_resources, guide_sources, org_guides, org_learning as studies
-from studio import org_library_view, org_lineage, org_store as store, pg_workspace
+from studio import org_library_view, org_lineage, org_store as store
+from tests.native_pg_fixture import reopen_workspace
+from tests.native_pg_metrics import measure_reads
 from tests import independent_fixtures as cards, test_org_learning as learning, test_peer_placement as placement
 
 
@@ -73,19 +74,14 @@ class GuideLookupScale(TestCase):
         return org_library_view.page(db, self.now, item=f"guide:{key}:{revision}")["item"]
 
     def bounded(self, db, fn):
-        work = []
-        db.set_progress_handler(lambda: work.append(1), 100)
-        try:
-            result = fn()
-        finally:
-            db.set_progress_handler(None, 0)
-        return result, len(work)
+        with measure_reads() as work:
+            result=fn()
+        return result,work.blocks
 
     def check(self):
         with store.database(self.f.path) as db:
-            db.execute("PRAGMA query_only=ON")
             who = store.member(db, self.reader)
-            before = db.total_changes
+            before = self.f.path.revision()
             # Broad browsing is the full, current verdict oracle.
             rows = {c["id"]: c for c in org_guides._visible(db, who, self.now)}
             self.assertEqual(len(rows), self.count)
@@ -117,7 +113,7 @@ class GuideLookupScale(TestCase):
             result, work = self.bounded(db, lambda: org_guides.discover(db, who, "@guides:1", org_lineage.Inputs(), self.now))
             self.assertEqual(result["guides"], [expect])
             self.assertLess(work, 350)
-            self.assertEqual(db.total_changes, before)
+            self.assertEqual(self.f.path.revision(),before)
 
         # Signed lookup sees the identical published card. A staged revision
         # leaves its approved fallback current until evidence promotes it.
@@ -165,11 +161,8 @@ class GuideLookupScale(TestCase):
     def test_exact_current_public_guide_ignores_unrelated_trials(self):
         self.check()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable loopback PostgreSQL.")
-    def test_exact_current_public_guide_after_encrypted_workspace_reopen(self):
-        from tests.pg_fixture import pg_pool
-        pool = self.enterContext(pg_pool())
-        with patch.object(pg_workspace, "_initial_image", return_value=self.f.path.read_bytes()):
-            pg_workspace.Workspace(pool, None)
-        self.f.path = self.f.service.swarm.db_path = pg_workspace.Workspace(pool, None)
+    def test_exact_current_public_guide_after_native_workspace_reopen(self):
+        previous=self.f.path
+        self.f.path=self.f.service.swarm.db_path=reopen_workspace(self,previous)
+        previous.pool.close()
         self.check()

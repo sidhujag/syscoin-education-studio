@@ -32,11 +32,11 @@ def frame(number, op, **fields):
 
 class Stream(TestCase):
     def setUp(self):
-        for target in ("socket.socket.connect","socket.getaddrinfo"):
-            self.enterContext(patch(target,side_effect=AssertionError("offline")))
         fixture = local.Projection()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
+        for target in ("socket.socket.connect","socket.getaddrinfo"):
+            self.enterContext(patch(target,side_effect=AssertionError("offline")))
         self.enterContext(patch("time.time",return_value=fixture.now))
         self.user = cloud_identity.Principal("owner@example.invalid","owner",fixture.now+900,0)
         self.service = fixture.s

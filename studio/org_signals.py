@@ -1,7 +1,7 @@
 """Read the same public evidence and aggregate outcomes across teams."""
 import json
 import re
-import sqlite3
+import psycopg
 from . import operations, org_observations, research_feed
 
 _PUBLIC_STATUS = {
@@ -19,7 +19,7 @@ def _read(reader, *args):
     """Leave a missing, outdated or damaged section unknown. Never return raw errors."""
     try:
         return reader(*args)
-    except (sqlite3.Error, OSError, ValueError, OverflowError, TypeError, KeyError, IndexError, RecursionError):
+    except (psycopg.Error, OSError, ValueError, OverflowError, TypeError, KeyError, IndexError, RecursionError):
         return None
 
 
@@ -31,10 +31,10 @@ def _research(db, now):
     repos = cloud_readings.REPOS if hosted else research_feed.PROJECTS
     total = len(repos) * len(research_feed.ROUTES)
     fresh, stale, failed, oldest, latest = 0, 0, 0, None, 0
-    for row in db.execute("""SELECT last_checked,last_success, (problem IS NOT '' OR failures IS NOT 0) AS failed
+    for row in db.execute("""SELECT last_checked,last_success, (problem IS DISTINCT FROM '' OR failures IS DISTINCT FROM 0) AS failed
             FROM research_activity
-            WHERE repo IN (SELECT value FROM json_each(?)) AND route IN (SELECT value FROM json_each(?))""",
-            (json.dumps(list(repos)), json.dumps(list(research_feed.ROUTES)))):
+            WHERE repo = ANY(%s) AND route = ANY(%s)""",
+            (list(repos), list(research_feed.ROUTES))):
         at = row["last_success"]
         checked = row["last_checked"]
         if hosted and type(checked) is int and latest<checked<=now:
@@ -69,7 +69,7 @@ def _testnet(db, path, now):
         return {"status": status, "summary": "", "observed_at": None}
     keys = [operations.sample_id(key) for key in org_observations.TESTNET_CHECKS]
     at = db.execute("""SELECT max(at) FROM operations_samples
-        WHERE check_id IN (SELECT value FROM json_each(?))""", (json.dumps(keys),)).fetchone()[0]
+        WHERE check_id = ANY(%s)""", (keys,)).fetchone()[0]
     body = report["body"]
     if (type(at) is not int or not 0 < at <= now or now - at > operations.STALE_AFTER
             or not isinstance(body, str) or len(body) > 2200

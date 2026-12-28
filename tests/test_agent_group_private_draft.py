@@ -1,12 +1,11 @@
 from unittest import TestCase
 from studio.agent import Agent
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_mail_context as fixture
 
 class GroupPrivateDraft(TestCase):
     def test_withdrawn_private_source_blocks_paid_draft_after_restart(self):
-        f=fixture.Context()
-        f.setUp()
-        self.addCleanup(f.doCleanups)
+        f=setup_fixture(self,fixture.Context())
         note=f.actor.remember("Retain private Westport evidence.")
         f.actor.memory(enabled=True,profile="I compare options.",core=[note])
         thread,event=f.f.group_question()

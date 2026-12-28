@@ -124,20 +124,13 @@ def _wait(stop, interval, workspace, revision):
 
 
 def _external(db,swarm,now):
-    """Read queue hints for signed shared services and old receipt settlement."""
-    from . import cloud_operations, cloud_requests, org_requests, cloud_public, cloud_signup
-    from . import cloud_correspondence, org_correspondence
-    for ledger,worker in ((None,cloud_operations),(None,cloud_public),(None,cloud_signup),(org_requests,cloud_requests),
-                          (org_correspondence,cloud_correspondence)):
-        try:
-            if ledger is None:
-                due=worker.due(db,swarm,now)
-            else:
-                due=ledger.installed(db) and db.execute(worker._NEXT,(now,)).fetchone()
-            if due:
-                yield worker.tick
-        except Exception:
-            LOG.error("%s check unavailable. Rechecking saved state.",worker.__name__)
+    """Read the current signed shared-service queue without reviving old hosted work."""
+    from . import cloud_requests, org_requests
+    try:
+        if org_requests.installed(db) and db.execute(cloud_requests._NEXT,(now,)).fetchone():
+            yield cloud_requests.tick
+    except Exception:
+        LOG.error("%s check unavailable. Rechecking saved state.",cloud_requests.__name__)
 
 
 def _reap(dispatchers):

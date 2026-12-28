@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from studio import agent_inference as ai, agent_models, agent_outcomes, agent_store, cloud_usage, model
 from studio.agent import Agent
+from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_app_turn as apps, test_agent_resource_turn as resources
 
 
@@ -25,9 +26,7 @@ def totals(score):
 
 class Routing(TestCase):
     def setUp(self):
-        self.f = apps.AppTurn()
-        self.addCleanup(self.f.doCleanups)
-        self.f.setUp()
+        self.f = setup_fixture(self, apps.AppTurn())
         self.agent = self.f.agent
         self.enterContext(patch.dict(os.environ, TEST_MAIL_MODEL="synthetic-local-fixture-only"))
         for route in (FAST, CHEAP):
@@ -237,6 +236,70 @@ class Routing(TestCase):
         self.assertEqual(self.f.wake(), "held")
         self.provider.assert_called_once()
         self.assertEqual(totals(scores(self.agent)[CHEAP, "low"]), ("answer", 1, 1, 10, 0, 0))
+
+
+class RoutingFixtureLifetime(TestCase):
+    def test_reporter_finishes_before_borrowed_workspace_closes(self):
+        # The worker's ordinary finish is deliberately best-effort. Hold
+        # its actual reporter until the fixture drains it, rather than
+        # relying on a scheduler delay or allowing it to race schema DROP.
+        from contextlib import contextmanager
+        from threading import Event, Thread, current_thread
+        from unittest import TestResult
+        from studio import agent_activity
+        from tests import native_pg_fixture
+
+        started, release, dispatched = Event(), Event(), Event()
+        reporters, closing = [], []
+        send = agent_activity._Reporter.send
+        workspace = native_pg_fixture.native_workspace
+        join = Thread.join
+
+        def held(reporter):
+            reporters.append(current_thread())
+            started.set()
+            if release.wait(10):
+                dispatched.set()
+                send(reporter)
+
+        def join_reporter(thread, timeout=None):
+            # The normal worker's 0.1-second join must not release the
+            # report. The fixture's bounded drain owns completion.
+            if thread in reporters and (timeout is None or timeout > .1):
+                release.set()
+            return join(thread, timeout)
+
+        @contextmanager
+        def observed(*args, **kwargs):
+            with workspace(*args, **kwargs) as ws:
+                try:
+                    yield ws
+                finally:
+                    closing.append(tuple(t.is_alive() for t in reporters))
+                    release.set()
+
+        class Owner(Routing):
+            def runTest(self):
+                self.assertEqual(self.turn(FAST, "fixed", 1), [FAST])
+                self.assertTrue(started.wait(2))
+                self.assertEqual(len(reporters), 1)
+                self.assertTrue(reporters[0].is_alive())
+                self.assertFalse(release.is_set())
+
+        try:
+            with patch.object(agent_activity._Reporter, "send", held), \
+                    patch.object(Thread, "join", join_reporter), \
+                    patch.object(native_pg_fixture, "native_workspace", observed):
+                result = Owner().run(TestResult())
+                self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+                self.assertEqual(closing, [(False,)])
+                self.assertTrue(dispatched.is_set(), "Reporter delay expired before actual send")
+        finally:
+            release.set()
+            for reporter in reporters:
+                join(reporter, 5)
+        self.assertEqual(len(reporters), 1)
+        self.assertFalse(reporters[0].is_alive())
 
 
 class Handoff(TestCase):

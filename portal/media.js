@@ -178,67 +178,12 @@ export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
   return {list:()=>entries.slice(),reset:()=>discard([...entries,...parked]),upload,park,restore,discard,setMode,available};
 }
 
-function evidence(rows,name){
-  const detail=node("details","analysis");
-  const warning=(rows.some(r=>r.state==="unavailable")?" · original unavailable":"")+
-    (rows.some(r=>r.cleanup==="expiry_requested")?" · check deletion":
-    rows.some(r=>r.gaps||["unconfirmed","unknown"].includes(r.state))?" · incomplete":"");
-  if(rows.some(r=>r.state==="unavailable"))detail.open=true;
-  detail.append(node("summary","","Analysis · "+rows.length+(rows.length===1?" recipient":" recipients")+warning));
-  const descriptions={pending:"Waiting for a reply",expired:"Permission expired",processing:"Reading",
-    audio_sent:"Audio sent inline · no timeline receipt",unconfirmed:"Analysis unconfirmed",
-    unavailable:"Original unavailable",unknown:"Coverage unknown",sampled:"Samples returned"};
-  const validTime=n=>typeof n==="number"&&Number.isFinite(n)&&n>=0;
-  const stamp=n=>Number(n.toFixed(3))+"s";
-  for(const row of rows){
-    const lines=[name(row.actor)+" · "+(descriptions[row.state]||"Unknown")];
-    if(row.state==="unavailable"&&row.reason)lines.push(row.reason);
-    // A retained receipt can omit or contain unreadable timing fields. Do
-    // not let them hide the conversation or invent observations/deletion.
-    let incomplete=false;
-    if(row.duration!=null){
-      if(validTime(row.duration))lines.push(stamp(row.duration)+(row.has_audio===true?" · audio track":
-        row.has_audio===false?" · no audio track":" · audio track unknown"));
-      else incomplete=true;
-    }
-    const samples=Array.isArray(row.samples)?row.samples:[];
-    if(row.samples!=null&&!Array.isArray(row.samples))incomplete=true;
-    for(const sample of samples){
-      if(!sample||typeof sample!=="object"){incomplete=true;continue;}
-      const frames=Array.isArray(sample.frames)?sample.frames:null;
-      const pics=(frames||[]).filter(validTime).map(stamp);
-      const count=sample.count,knownCount=Number.isSafeInteger(count)&&count>=0&&(!frames||count>=frames.length);
-      // Preserve each recorded timestamp independently. A missing timestamp
-      // is not proof that its frame was absent, and a missing count is not zero.
-      if(!frames||pics.length!==frames.length||!knownCount)incomplete=true;
-      if(pics.length)lines.push("Frames at "+pics.join(", "));
-      if(knownCount){
-        const remaining=count-pics.length;
-        if(remaining)lines.push(remaining+(pics.length?" more ":" ")+"frame"+(remaining===1?"":"s")+
-          " · "+(remaining===1?"timestamp":"timestamps")+" not shown");
-        else if(!pics.length)lines.push("No observed frames");
-      }else lines.push("Frame count unknown.");
-      if(row.has_audio!==false||sample.audio_start!=null){
-        if(sample.audio_start==null)lines.push("No audio confirmed");
-        else if(validTime(sample.audio_start))lines.push("Audio starts at "+stamp(sample.audio_start));
-        else incomplete=true;
-      }
-    }
-    if(incomplete)lines.push("Recorded timing details unavailable.");
-    if(row.gaps)lines.push("Some requested coverage could not be verified.");
-    if(row.cleanup)lines.push(row.cleanup==="removed"?"Temporary file deleted":row.cleanup==="expiry_requested"?
-      "Deletion unconfirmed · 1-hour file expiry requested":"Deletion status unknown");
-    detail.append(node("p","",lines.join("\n")));
-  }
-  return detail;
-}
-
 export function validMedia(file){
   return file&&typeof file.id==="string"&&file.id.length>0&&formats.has(file.mime)&&
     Number.isSafeInteger(file.size)&&file.size>0&&file.size<=maxBytes;
 }
 
-export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=false,removed}={}){
+export function mediaViewer(api,hint,refresh,{root=$("messages"),readOnly=false,removed}={}){
   const urls=new Set(),pending=new Set();
   let generation=0;
   const close=()=>{$("photo-view").close();$("photo-full").removeAttribute("src");};
@@ -269,10 +214,7 @@ export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=f
     const remove=node("button","delete-file","×");
     remove.type="button";remove.title=remove.ariaLabel="Remove attachment";
     frame.append(button);
-    if(!readOnly){
-      frame.append(remove);
-      if(file.analysis?.length)frame.append(evidence(file.analysis,name));
-    }
+    if(!readOnly)frame.append(remove);
     let released=false,opening;
     const valid=()=>!released&&gen===generation&&frame.isConnected;
     const local=new Set();

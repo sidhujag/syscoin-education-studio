@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import socket
-import sqlite3
 import sys
 from types import SimpleNamespace as Event
 from unittest import TestCase, skipUnless
@@ -21,7 +20,6 @@ from tests.meet_fixtures import event
 
 
 HOST = "127.0.0.1"
-DB = "personal.sqlite"
 LOG = "provider.txt"
 SESSION = "synthetic_session"
 
@@ -63,11 +61,14 @@ class _Live:
 
 
 def _worker():
-    """Run the actual command and authorization. Replace only the store adapter and provider."""
+    """Run the actual command and authorization with real sealed native slots; replace only provider."""
     read = agent_hiring.config
-    db = hire._Pool()
-    db.db.close()
-    db.db = sqlite3.connect(DB,check_same_thread=False)
+    from studio.pg_store import Pool
+    from psycopg.conninfo import conninfo_to_dict
+    endpoint=os.environ["STUDIO_FIXTURE_PINNED_DSN"]
+    if conninfo_to_dict(endpoint).get("hostaddr") not in ("127.0.0.1","::1"):
+        raise AssertionError("Offline disposable PostgreSQL only")
+    db=Pool(endpoint,schema=os.environ["STUDIO_FIXTURE_SCHEMA"],shared=True)
     fleet = agent_cloud.Fleet(db,bytes.fromhex(os.environ["AGENT_KEY"]))
     try:
         with (
@@ -82,7 +83,7 @@ def _worker():
         ):
             return agent_live_command.main()
     finally:
-        db.db.close()
+        db.close()
 
 
 @skipUnless(find_spec("asyncssh"),"Requires the SSH extra")
@@ -117,12 +118,12 @@ class Wire(TestCase):
         self.enterContext(patch.object(socket.socket,"connect",loopback))
         self.enterContext(patch.object(socket,"getaddrinfo",numeric))
         self.f = f = test.f
-        db = sqlite3.connect(f.root/DB,check_same_thread=False)
-        self.addCleanup(db.close)
-        f.personal.db.backup(db)
-        f.personal.db = db
+        with f.personal.connection() as pg:
+            schema,=pg.execute("SELECT current_schema()").fetchone()
         self.env = dict(PYTHONPATH=os.pathsep.join(str(Path(p).absolute()) for p in sys.path if p),
                         PYTHONNOUSERSITE="1",HOME=str(f.root),AGENT_KEY=f.key.hex(),
+                        STUDIO_TEST_PG_URL=os.environ["STUDIO_TEST_PG_URL"],
+                        STUDIO_FIXTURE_PINNED_DSN=f.personal.fixture_dsn,STUDIO_FIXTURE_SCHEMA=schema,
                         AGENT_MODEL_POOLS=pool.config(),**dict(zip(pool.NAMES,pool.VALUES)))
         self.frames, self.errors, self.returncodes = [], [], []
         self.drop = None
@@ -246,7 +247,7 @@ class Wire(TestCase):
         invite = event(actor,hire.NOW)
         with self.f.db() as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(?,'email','agentmail',?,?,'fixture',?)""",(actor,actor,invite.address,hire.NOW))
+                VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",(actor,actor,invite.address,hire.NOW))
         cloud_voice.reserve(service,actor,invite.ticket,room=invite.room,expiry=invite.end,invitation=invite)
         cloud_meet._name(service,invite)
         cloud_meet._bot(service,invite.ticket,"bot_synthetic")

@@ -381,6 +381,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
   // A temporary response cannot settle an outstanding decision. Use the
   // same classification for the read and the user-initiated write.
   const temporary=status=>!status||status===408||status===429||status>=500;
+  const waitAdvice="Wait before retrying.";
   function close(){
     if(current){
       current.layout.disconnect();
@@ -467,7 +468,8 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
         else if(!item.replay)status.textContent="Multiple answers unconfirmed. "+check+".";
         else{
           const answer=numbered?"Answer "+item.replay.number:"Answer";
-          const guidance=item.replay.error?"Retry declined. "+check+".":
+          const caution=item.replay.limited?waitAdvice:item.replay.error?"Retry declined.":"";
+          const guidance=caution?caution+" "+check+".":
             numbered?check+" before resending.":check+" or retry the original answer.";
           status.textContent=answer+" unconfirmed. "+guidance;
         }
@@ -489,8 +491,8 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       if(unconfirmed.has(body)){
         const which=serial>1?"Answer "+attempt.number:"Answer";
         if(error)return which+" unconfirmed. "+error;
-        return "No confirmation received for answer "+attempt.number+
-          (attempt.limited?". Wait before retrying.":". Send retries it.");
+        return "No confirmation received for answer "+attempt.number+". "+
+          (attempt.limited?waitAdvice:"Send retries it.");
       }
       const warning=unconfirmed.size>1?"Multiple answers unconfirmed.":"Earlier answer unconfirmed.";
       return body?warning+" "+(error||"Send uses your edit."):warning;

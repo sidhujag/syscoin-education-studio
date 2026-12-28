@@ -2693,11 +2693,39 @@ test("Owner decision reading · unresolved answers after a refused edit · "+mod
       await dialog.waitFor({state:"detached"});assert.equal(posts.length,3);return;
     }
     await dialog.getByRole("button",{name:"Retry answer 1",exact:true}).waitFor();
+    assert.equal((await status.innerText()).includes("Wait before retrying"),first.status===429);
   }
   assert.equal(posts.length,multiple?3:2);
   assert.notEqual(posts.at(-1).body.request_id,posts[pick].body.request_id);
   await send.press("Enter");await dialog.waitFor({state:"detached"});
   assert.equal(posts.length,multiple?4:3);assert.deepEqual(posts.at(-1),posts[pick]);
+});
+
+for(const phase of ["during submission","on retry"])
+test("Owner decision reading · rate limit after withdrawal · "+phase,async t=>{
+  const {p,open,handlers,dialog,items,posts,receipt}=await decisionFixture(t,320);
+  const pending=Promise.withResolvers(),limited={status:429,error:"Too many requests."};
+  t.after(()=>pending.resolve(limited));
+  const attempt=phase==="on retry"?2:1;
+  handlers.decision=body=>posts.length<attempt?"drop":posts.length===attempt?
+    pending.promise:{...receipt,request_id:body.request_id};
+  await p.setViewportSize({width:320,height:236});await p.emulateMedia({reducedMotion:"reduce"});
+  await open("/#activity");
+  await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
+  const field=dialog.getByRole("textbox"),status=dialog.getByRole("status"),send=dialog.locator("button.primary");
+  await field.fill("Hold this version.");await send.press("Enter");
+  await status.filter({hasText:attempt===2?/No confirmation/:/Sending/}).waitFor();
+  items.pop();await p.clock.fastForward(16000);await field.waitFor({state:"detached"});
+  if(attempt===2){
+    await decisionKeyTarget(p,send);await p.keyboard.press("Enter");
+    await status.filter({hasText:/Sending/}).waitFor();
+  }
+  pending.resolve(limited);await status.filter({hasText:/Wait before retrying/}).waitFor();
+  await decisionKeyTarget(p,send);assert.match(await status.innerText(),/private chat/);
+  assert.doesNotMatch(await dialog.innerText(),/Hold this version/);
+  await p.clock.fastForward(16000);assert.equal(posts.length,attempt);
+  await p.keyboard.press("Enter");await dialog.waitFor({state:"detached"});
+  assert.deepEqual(posts,Array(attempt+1).fill(posts[0]));
 });
 
 for(const [width,height,choice] of [[320,118,0],[320,236,1],[320,236,null],[1180,620,null]])

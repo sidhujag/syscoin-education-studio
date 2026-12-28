@@ -32676,6 +32676,18 @@ test("Team filters · preserve department, focus and working scope across a resi
  const snapshot=handlers.snapshot,departments=[];
  handlers.snapshot=()=>({...snapshot(),departments});
  await ready();await p.locator("#team-working").press("Enter");
+ // Keep the default department label and Search on one line. Compare
+ // with this browser's own native control, including its disclosure arrow.
+ assert.ok(await menu.evaluate(el=>{
+   const copy=el.cloneNode(false);
+   copy.append(el.selectedOptions[0].cloneNode(true));
+   copy.style.cssText="position:absolute;visibility:hidden;width:max-content";
+   el.after(copy);
+   const natural=copy.getBoundingClientRect().width;
+   copy.remove();
+   const menu=el.getBoundingClientRect(),search=document.querySelector("#find").getBoundingClientRect();
+   return menu.width>=natural-1&&search.width>=88&&Math.abs(search.top-menu.top)<2;
+ }));
  // Native selects differ on whether arrow navigation commits a choice.
  await menu.focus();await menu.press("E");
  assert.ok(await menu.evaluate(el=>{
@@ -46294,12 +46306,12 @@ test("Channel history · focus on "+focus+" when a channel read is refused at "+
   }else if(focus==="reader"){
     const r=await check.boundingBox(),list=p.locator("#person-more");
     await p.mouse.move(r.x+r.width/2,r.y+r.height/2);
-    // Some browsers cap each wheel movement at one page of names.
+    // Each wheel can stop after a single page, over several frames.
+    // Finish reading to the top before releasing the held refusal.
     for(let i=0;i<20;i++){
       const y=await list.evaluate(el=>el.scrollTop);
       if(!y)break;
-      await p.mouse.wheel(0,-4000);
-      await p.waitForFunction(top=>document.querySelector("#person-more").scrollTop<top,y);
+      await scrollChannelReader(p,list,-4000);
     }
     assert.equal(await list.evaluate(el=>el.scrollTop),0);
   }else if(focus==="article")await p.locator("#messages .thread-summary").focus();

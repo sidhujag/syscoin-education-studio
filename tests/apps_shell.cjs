@@ -2616,6 +2616,45 @@ for(const [width,loss] of [[320,"first save"],[390,"none"],[1320,"catalog"]]){
   });
 }
 
+for(const mode of ["visible","reading earlier posts","newer draft focus"])
+test("Private response · empty Apps read retires the inline editor · "+mode,async t=>{
+  const {p,dm,card,history,state,requests,writes}=await mount(t,{width:1180,height:760});
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  await dm();
+  const messages=p.locator("#messages"),row=messages.locator('[data-message="39"]'),draft=p.locator("#draft");
+  const field=row.getByLabel("Build",{exact:true}),text="Separate chat draft",fallback=history.at(-1).body;
+  await draft.fill(text);await button(row,"Choose build").click();await field.fill("Private answer");
+  const held=Promise.withResolvers();t.after(()=>held.resolve({items:[],next:null}));
+  state.hook=b=>b.action==="shared"?held.promise:undefined;
+  const read=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="shared");
+  await button(row,"Open").click();await read;await p.locator(".apps-host[open]:not(:modal)").waitFor();
+  const visible=async el=>{
+    const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+    return el===document.activeElement&&elementPlacement(el)?.full&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  };
+  await field.click();assert.ok(await field.evaluate(visible));
+  if(mode==="reading earlier posts"){
+    await messages.hover();await p.mouse.wheel(0,-10000);
+    await p.waitForFunction(()=>document.querySelector("#messages").scrollTop===0);
+    assert.ok(await field.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=el.closest("#messages").getBoundingClientRect().bottom));
+  }else if(mode==="newer draft focus"){
+    await draft.focus();await draft.evaluate(el=>el.setSelectionRange(2,8,"backward"));
+  }
+  held.resolve({items:[],next:null});
+  await p.locator(".apps-host").getByText("This shared item is no longer available.",{exact:true}).waitFor();
+  await row.getByText(fallback,{exact:true}).waitFor({state:"attached"});
+  assert.equal(await row.locator(".ap-card,input").count(),0);
+  if(mode==="newer draft focus"){
+    assert.deepEqual(await draft.evaluate(el=>[el===document.activeElement,el.selectionStart,el.selectionEnd,el.selectionDirection]),[true,2,8,"backward"]);
+  }else{
+    assert.ok(await row.evaluate((el,text)=>el.contains(document.activeElement)&&document.activeElement.textContent.includes(text),fallback));
+    if(mode==="visible")assert.ok(await p.locator(":focus").evaluate(visible));
+    else assert.equal(await messages.evaluate(el=>el.scrollTop),0);
+  }
+  assert.equal(await draft.inputValue(),text);assert.deepEqual(writes,[]);
+  assert.ok(requests.every(b=>["catalog","shared"].includes(b.action)));
+});
+
 function signedPrivateCard(card,history){
   Object.assign(card,{app:"",mode:"interactive",revision:"immutable-card",stamp:"signed-private-card",
     name:"Choose build",summary:"Which build should I review?",author:"Sam",receiver:"eng",
@@ -2831,6 +2870,78 @@ test("Private response · chat reads "+change+" before Apps finishes checking",a
     assert.ok(await button(panel,"Send another privately").isEnabled());
   }else assert.equal(await field.count(),0);
   assert.equal(attempts.length,1);assert.deepEqual(writes,[]);
+});
+
+for(const [older,change] of [
+  ["Apps","replacement"],["Apps","same stamp"],["Apps","withdrawal"],["Apps","empty"],["Apps","503"],["Apps","other page"],
+  ["chat","replacement"],["chat","same stamp"],["chat","withdrawal"]
+])test("Private response · delayed "+older+" read after "+change,async t=>{
+  const {p,dm,card,history,channel,requests,writes}=await mount(t,{width:1180,height:760});
+  signedPrivateCard(card,history);card.sent=false;delete card.actions[0].inputSchema.properties.build.enum;
+  await dm();await p.fill("#draft","Separate chat draft");
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host"),chat=older==="chat";
+  const open=()=>button(row,"Open").click(),source=chat?panel:row;
+  if(chat){await open();await button(panel,"Choose build").waitFor();}
+  // Snapshot the old question before changing either source. A separate
+  // gate prevents a later access check from masking a transient rollback.
+  const old=structuredClone(card),page=structuredClone(history);
+  page.at(-2).body="Earlier chat update";
+  const first=Promise.withResolvers(),later=Promise.withResolvers();
+  t.after(()=>{first.resolve();later.resolve();});
+  const match=r=>chat?r.url().includes("op=messages"):r.url().endsWith("?op=apps")&&r.postDataJSON().action==="shared";
+  let seen=false;const queued=[];
+  await p.route(chat?"**/api/studio?op=messages*":"**/api/studio?op=apps",async route=>{
+    if(!match(route.request()))return route.fallback();
+    if(seen){queued.push(route.request());await later.promise;return route.fallback();}
+    seen=true;await first.promise;
+    if(change==="503")return route.fulfill({status:503,json:{error:"Unavailable"}});
+    return route.fulfill({json:chat?{member:"eng",items:page,media_previews:true}:{items:change==="empty"?[]:[old],next:null}});
+  });
+  const pending=p.waitForRequest(match);
+  if(chat)await p.clock.fastForward(6600);else await open();
+  const request=await pending;
+  if(change==="other page")history.pop();
+  else if(change==="withdrawal"){card.actions=[];card.can_respond=false;}
+  else{
+    if(change!=="same stamp")card.stamp="replacement-question";
+    card.actions[0].label="Publish replacement";
+  }
+  if(chat)await open();
+  else{
+    history[37].body="Current chat update";
+    if(change!=="other page")channel.app_revision++;
+    await p.clock.fastForward(6600);
+    await p.locator('#messages [data-message="38"]').getByText("Current chat update",{exact:true}).waitFor();
+  }
+  const field=source.getByLabel("Build",{exact:true}),answer="Keep the confirmed "+(chat?"Apps":"chat")+" answer";
+  if(change==="withdrawal")await source.getByText("Read-only",{exact:true}).waitFor();
+  else if(change!=="other page"){
+    await button(source,"Publish replacement").click();await field.fill(answer);
+  }
+  first.resolve();await (await request.response()).finished();
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  if(change==="other page"){
+    // Omitting the entire post cannot withdraw a valid detail read.
+    await button(panel,"Choose build").waitFor();
+  }else{
+    for(const scope of [row,panel])assert.equal(await button(scope,"Choose build").count(),0);
+    if(chat)assert.equal(await (change==="withdrawal"?row.getByText("Read-only",{exact:true}):button(row,"Publish replacement")).count(),1);
+    if(change==="withdrawal")assert.equal(await source.getByText("Read-only",{exact:true}).count(),1);
+    else{
+      assert.equal(await field.count(),1);assert.equal(await field.inputValue(),answer);
+      assert.ok(await field.isEditable());assert.equal(await button(source,"Publish replacement").count(),1);
+    }
+  }
+  later.resolve();
+  for(const r of queued)await (await r.response()).finished();
+  if(change==="replacement"){
+    // A genuinely newer read may return to the original question.
+    Object.assign(card,old);
+    await open();await button(panel,"Choose build").waitFor();await button(row,"Choose build").waitFor();
+    assert.equal(await field.count(),0);
+  }
+  assert.equal(await p.inputValue("#draft"),"Separate chat draft");assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(r=>["respond","vote","call","share"].includes(r.action)));
 });
 
 for(const readback of [false,true])

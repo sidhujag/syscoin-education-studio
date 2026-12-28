@@ -19,7 +19,7 @@ function glyph(kind){
   }[kind]||"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z");
 }
 
-export function appShell({owner,allowed,api,target,changed,knowledge,openReference,openPerson,members,memberLabel}){
+export function appShell({owner,allowed,api,target,changed,knowledge,openReference,openPerson,members,memberLabel,questionRead}){
   const chat=$("detail"),root=node("dialog","apps-host"),menu=node("dialog","apps-chooser");
   const nav=node("div","apps-nav"),sources=new WeakMap(),projections=new WeakMap();
   let epoch=0,retired=false,returnTo,active,picker,guest,expanded=false,leaving=false;
@@ -43,7 +43,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     return !!now&&now.destination?.thread===o.destination?.thread&&now.destination?.root===o.destination?.root&&
       now.revision===o.revision&&now.readOnly===o.readOnly;
   }
-  const panel=createApps({root,origin,current,show,hide,pins,changed,paint,revision:()=>revision,
+  const panel=createApps({root,origin,current,show,hide,pins,changed,paint,questionRead,revision:()=>revision,
     owner,knowledge,openReference,openPerson,rememberApp,members,memberLabel,
     api:data=>alive()?api(data):Promise.reject(Error("Session ended."))});
 
@@ -631,16 +631,24 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const key=JSON.stringify(card??null);
     if(projections.get(slot)===key)return;
     projections.set(slot,key);
-    const prior=document.activeElement,owned=slot.contains(prior)&&slot.dataset.appEvent===String(card?.event);
+    const prior=document.activeElement,event=slot.dataset.appEvent;
+    const owned=slot.contains(prior)&&event!==undefined&&(!card||event===String(card.event));
     const focus=owned&&slot.dataset.appStamp===card?.stamp&&prior.dataset.returnKey;
     const reveal=owned&&elementPlacement(prior)?.full;
+    let fallback;
     if(card)panel.card(slot,card);
-    else slot.replaceChildren(node("p","",slot.fallback));
+    else{
+      // The withdrawn question leaves only this message to read. A held
+      // key must not activate a different action or move to another post.
+      fallback=node("p","",slot.fallback||"This shared item is no longer available.");
+      fallback.tabIndex=-1;
+      slot.replaceChildren(fallback);
+    }
     // A changed projection can retire an action or an editor. Never use a
     // button position as identity, or move focus from a different reader.
     if(owned&&!prior.isConnected&&document.activeElement===document.body){
       const controls=[...slot.querySelectorAll("[data-return-key]")].filter(el=>!el.disabled&&el.ariaDisabled!=="true"&&el.getClientRects().length);
-      const target=controls.find(el=>el.dataset.returnKey===focus)||controls.find(el=>el.dataset.returnKey==="open-card");
+      const target=fallback||controls.find(el=>el.dataset.returnKey===focus)||controls.find(el=>el.dataset.returnKey==="open-card");
       target?.focus({preventScroll:true});
       if(reveal&&target===document.activeElement&&!elementPlacement(target)?.full)
         target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
@@ -649,8 +657,9 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   // A participant can keep older pages above the live page. Recheck those
   // projections in batches only after the host signals a change. No per-card
   // polling and no cached private fields on an unavailable or denied read.
+  const orders=new WeakMap();
   async function earlier(rows,valid){
-    const groups=new Map(),cards=new Map();
+    const groups=new Map(),cards=new Map(),reads=new Map();
     for(const row of rows){
       if(!row.app_card)continue;
       const dest=row.app_card.destination,key=JSON.stringify(dest);
@@ -663,15 +672,27 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
         let cursor=0;
         try{
           do{
+            const order=questionRead();
+            // A failed batch cannot confirm a withdrawal. Keep its start
+            // so it cannot erase a later successful read of the same row.
+            for(const event of events)if(!cursor||event<cursor)reads.set(event,{order,checked:false});
             const page=await api({action:"shared",destination,events,cursor});
             for(const card of page.items)if(events.includes(card.event))cards.set(card.event,card);
+            // Only this slice of the descending page was actually checked.
+            for(const event of events)
+              if((!cursor||event<cursor)&&(!page.next||event>=page.next))reads.get(event).checked=true;
             if(!page.next||cursor&&page.next>=cursor)break;
             cursor=page.next;
           }while(alive()&&valid());
         }catch{break;}
       }
     }
-    return rows.map(row=>row.app_card?{...row,app_card:cards.get(row.id)}:row);
+    return rows.map(row=>{
+      if(!row.app_card)return row;
+      const next={...row,app_card:cards.get(row.id)};
+      if(reads.has(row.id))orders.set(next,reads.get(row.id));
+      return next;
+    });
   }
   check();panel.catalog().catch(()=>{});
   return {
@@ -687,7 +708,8 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     },
     // A workspace with no preferences yet omits its revision. Keep that
     // first snapshot distinct from a shell that has never had a snapshot.
-    watchContacts:panel.watchContacts,updateQuestion:panel.updateQuestion,
+    watchContacts:panel.watchContacts,
+    updateQuestion(page,retained){panel.updateQuestion(page,retained,orders);},
     changed(value=null,reader){
       const stale=revision!==undefined&&revision!==value;
       revision=value;

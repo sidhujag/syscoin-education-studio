@@ -1578,7 +1578,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       // If a refresh retires the active command, keep keyboard focus in
       // the reader. A replacement row may have different permissions.
       const focused=document.activeElement;
-      if(old.contains(focused)&&focused.closest(".message-actions")){
+      if(old.contains(focused)&&focused.closest(".message-actions,.apps-inline")){
         box.tabIndex=-1;box.focus({preventScroll:true});
       }
       old.remove();

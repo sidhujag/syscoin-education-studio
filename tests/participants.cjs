@@ -1416,7 +1416,7 @@ test("Participant composer · two large lines can show the matched name and dist
   await draft.press("Enter");assert.equal(await draft.inputValue(),"@Rosa Ferreira Ramos ");await noParticipantWrites(p);
 });
 
-for(const [width,height] of [[320,180],[390,620],[568,240]])for(const dir of ["ltr","rtl"])
+for(const [width,height] of [[320,180],[390,620],[568,240],[568,300]])for(const dir of ["ltr","rtl"])
 test("Participant composer · opening review twice cannot confirm at "+width+" "+dir,async t=>{
   const p=await mount(t,width,"UTC",{height,touch:true});
   await p.evaluate(dir=>{document.documentElement.dir=dir;},dir);
@@ -1425,6 +1425,10 @@ test("Participant composer · opening review twice cannot confirm at "+width+" "
   await draft.fill(text);
   await p.evaluate(async()=>{fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;await home.refresh();});
   await review.waitFor();assert.equal(await confirm.count(),0);assert.ok(await send.isDisabled());
+  if(height>=280){
+    const r=await send.boundingBox();
+    assert.ok(r.height>=44&&r.y>=0&&r.y+r.height<=height,"Keep Send fully visible alongside the draft");
+  }
   await review.scrollIntoViewIfNeeded();
   const r=await review.boundingBox(),tap=()=>p.touchscreen.tap(r.x+r.width/2,r.y+r.height/2);
   assert.ok(r.height>=44&&r.width>=44,JSON.stringify(r));

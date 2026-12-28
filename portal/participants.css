@@ -304,6 +304,9 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   body:has(#participant-home:not([hidden]) .ph-space:not([hidden])>:is(.ph-main,.ph-side):not([hidden]))>header:not(:has(nav:not([hidden]))),
   #participant-home .ph-sidebar:has(~ :is(.ph-main,.ph-side):not([hidden])){display:none}
   #participant-home{--ph-gutter:17px}
+  /* With the site header hidden the conversation needs less height.
+     Keep the whole composer inside a short landscape viewport. */
+  #participant-home:has(.ph-space>:is(.ph-main,.ph-side):not([hidden])){--ph-min:280px}
   #participant-home .ph-sidebar,#participant-home .ph-side{flex:1;width:100%;border:0}
   #participant-home .ph-search input{font-size:16px}
   #participant-home .ph-head{padding-inline:8px;gap:5px}

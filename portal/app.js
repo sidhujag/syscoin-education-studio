@@ -123,7 +123,7 @@ function syncApps(){
   const load=appLoad=import("./apps-shell.js");
   load.then(({appShell})=>{
     if(load!==appLoad||!allowed())return;
-    apps=appShell({allowed,api:data=>api("apps",data),owner:owner(),
+    apps=appShell({allowed,api:data=>api("apps",data),owner:owner(),questionRead,
       members:()=>allowed()&&owner()&&state?roster:null,
       memberLabel:(id,name)=>memberContact.label(id,name),
       knowledge:owner()&&session.conversations?key=>api("knowledge",null,"&item="+encodeURIComponent(key)):null,
@@ -782,7 +782,13 @@ function readJSON(text){
     return value;
   });
 }
+// Order a chat page and a separate Apps read by dispatch, including pages
+// requested before Apps finished loading. A cached redraw keeps its order.
+const chatReads=new WeakMap();
+let nextRead=0;
+const questionRead=page=>page?chatReads.get(page)??0:++nextRead;
 async function api(op, body, query="", keepalive=false,signal){
+  const read=["messages","conversation","channel-read"].includes(op)&&questionRead();
   const timeout=AbortSignal.timeout(op==="resource"&&body?.action==="prepare_cpu"?135000:18000);
   const sent=!keepalive&&!signal&&stream.request(op,body,query);
   const res=sent?await sent:await fetch("/api/studio?op="+op+query, {method:body?"POST":"GET",
@@ -798,6 +804,7 @@ async function api(op, body, query="", keepalive=false,signal){
   const item=sent?res.data:["apps","messages","conversation","channel-read"].includes(op)?
     readJSON(await res.text()):await res.json();
   if(res.status<200||res.status>=300) throw Object.assign(Error(item.error||"Request failed."),{status:res.status,code:item.code,field:item.field});
+  if(read&&item&&typeof item==="object")chatReads.set(item,read);
   return item;
 }
 function elapsed(t){

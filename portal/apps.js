@@ -644,7 +644,9 @@ export function createApps(host){
   frame.setAttribute("role","region");frame.ariaLabel="Apps";
   body.append(main);frame.append(top,tabs,body,bar);host.root.replaceChildren(frame);
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
-  const cards=new Map(),contactChecks=new WeakMap();
+  const cards=new Map(),contactChecks=new WeakMap(),questions=new Map();
+  let readOrder=0;
+  const questionRead=host.questionRead||(()=>++readOrder);
   let receiptReader;
   function releaseReceiptReader(job){
     if(!receiptReader||job&&receiptReader.job!==job)return;
@@ -697,7 +699,7 @@ export function createApps(host){
     releaseReceiptReader();installs.clear();
     for(const map of [drafts,calls,sends,votes])map.clear();
     for(const slot of cards.keys())slot.replaceChildren();
-    cards.clear();
+    cards.clear();questions.clear();
   }
   function resize(){
     expanded=!expanded;
@@ -823,18 +825,20 @@ export function createApps(host){
       return;
     }
     if(v.kind==="card"&&v.card.mode==="interactive"){
-      const token=serial;
-      const relevant=()=>change===accessRead&&current()===v&&live(token);
+      const token=serial,read=questionRead(),previous=v.card;
+      const relevant=()=>change===accessRead&&current()===v&&live(token)&&!superseded(previous,read);
       try{
-        const c=await currentCard(v.card);
+        const c=await currentCard(previous);
         if(!relevant())return;
-        updateInline(v.card,c);
+        updateInline(previous,c,read);
         refreshQuestion(v,c);
       }catch(e){
         if(!relevant())return;
-        if(cardUnavailable(e))updateInline(v.card,null);
+        if(cardUnavailable(e))updateInline(previous,null,read);
+        const owned=ownsQuestionFocus();
         serial++;dropResponse(v);delete v.projection;bar.replaceChildren();
         main.replaceChildren(hint(message(e)),button("Try again",()=>refresh(),"ap-retry"));
+        if(owned)recoverFocus(top.querySelector(".ap-heading"));
       }
       return;
     }
@@ -2632,38 +2636,109 @@ export function createApps(host){
   // question. Every other field must match before keeping an answer.
   function responseProjection({sent,...card}){return JSON.stringify(card);}
   const cardUnavailable=e=>[401,403,404,409,410].includes(e?.status);
-  // Chat and the Apps reader can learn of a new question at different
-  // times. Apply the first confirmed change to both copies. A receipt
-  // alone must leave each local editor and its selection intact.
-  function updateInline(previous,next){
+  // An event number alone is not permission to display a question. Keep
+  // only ordering and destination here. A projection can be reused only
+  // from a mounted reader of that exact message, never from an answer.
+  function sameQuestion(scope,card){
+    return scope&&card?.mode==="interactive"&&scope.event===card.event&&
+      scope.thread===card.destination.thread&&scope.root===card.destination.root;
+  }
+  function confirmed(card,order,present){
+    const {event,destination:{thread,root}}=card;
+    questions.set(event,{event,thread,root,order,present});
+  }
+  function superseded(card,order){
+    const latest=questions.get(card.event);
+    return sameQuestion(latest,card)&&latest.order>order;
+  }
+  function mountedQuestion(scope){
+    if(scope.present)for(const [slot,render] of cards){
+      if(!slot.isConnected||slot.dataset.appEvent!==String(scope.event))continue;
+      const card=render?.question?.();
+      if(sameQuestion(scope,card))return card;
+    }
+  }
+  // After two reads disagree, confirm just that event once. A temporary
+  // failure here cannot replace a newer successful read or its editor.
+  async function recheck(v,scope){
+    if(!v||v!==current()||!live(serial)||checking||scope.rechecking||!sameQuestion(scope,v.card))return;
+    scope.rechecking=true;
+    const token=serial,previous=v.card,order=questionRead();
+    let next;
+    try{next=await currentCard(previous);}
+    catch(e){if(!cardUnavailable(e))return;}
+    if(!live(token)||v!==current()||questions.get(scope.event)!==scope)return;
+    updateInline(previous,next,order);
+    refreshQuestion(v,next);
+  }
+  function updateInline(previous,next,order){
     if(previous.mode!=="interactive")return;
+    confirmed(previous,order,!!next);
+    const scope=questions.get(previous.event);
     if(!next)votes.delete(previous.event);
     for(const slot of cards.keys()){
       if(!slot.isConnected||slot.dataset.appFull!=="false"||slot.dataset.appEvent!==String(previous.event))continue;
-      if(!next)cards.delete(slot);
+      const rendered=cards.get(slot)?.question?.();
+      if(rendered&&!sameQuestion(scope,rendered))continue;
+      if(!next)cards.set(slot,null);
       if(host.paint)host.paint(slot,next);
       else if(next)card(slot,next);
       else slot.replaceChildren();
     }
   }
+  function ownsQuestionFocus(){
+    return main.contains(document.activeElement)||bar.contains(document.activeElement);
+  }
   function refreshQuestion(v,c){
     if(c&&cards.get(main.querySelector(".ap-slot"))?.refresh?.(c))return;
-    serial++;main.replaceChildren();bar.replaceChildren();
-    if(c)presentCard(v,c);
+    const owned=ownsQuestionFocus(),title=top.querySelector(".ap-heading");
+    main.replaceChildren();bar.replaceChildren();
+    if(c){
+      if(title&&c.name!==v.title)title.textContent=title.title=v.title=c.name;
+      presentCard(v,c);
+    }
     else {
       votes.delete(v.card.event);dropResponse(v);delete v.projection;
       main.append(hint("This shared item is no longer available."));
     }
+    if(owned)recoverFocus(title);
   }
-  function updateQuestion({items,root}){
+  function updateQuestion(page,retained=[],orders){
     const v=current();
-    if(v?.kind!=="card"||v.card.mode!=="interactive"||!live(serial))return;
-    if(!main.querySelector(".ap-slot"))return;
-    const prior=v.card,post=root?.id===prior.event?root:items.find(item=>item.id===prior.event);
-    // An absent page says nothing about an older item. A present message
-    // without its previous interactive card does withdraw that question.
-    if(!post)return;
-    refreshQuestion(v,sameCard(prior,post.app_card)?post.app_card:null);
+    function observe(post,order,checked=true){
+      const event=post.id,latest=questions.get(event),next=post.app_card;
+      const reading=v?.kind==="card"&&v.card.mode==="interactive"&&v.card.event===event&&live(serial);
+      if(!reading&&!latest)return;
+      if(next&&(next.event!==event||latest&&!sameQuestion(latest,next)||reading&&!sameCard(v.card,next)))return;
+      // A delayed chat page still owns the rest of the conversation. Keep
+      // only the newer, confirmed question in its matching message row.
+      if(latest&&order<=latest.order){
+        if(order===latest.order)return;
+        const card=mountedQuestion(latest);
+        if(card&&!post.held&&!post.simulated)post.app_card=card;
+        else delete post.app_card;
+        if(reading&&JSON.stringify(next)!==JSON.stringify(card))recheck(v,latest);
+        return;
+      }
+      if(!checked)return;
+      if(reading)updateInline(v.card,next,order);
+      else questions.set(event,{...latest,order,present:!!next,rechecking:false});
+      // A confirmed question can precede the first full render. A page
+      // that omits this post provides no information about it.
+      if(reading&&order>=v.opened)refreshQuestion(v,sameCard(v.card,next)?next:null);
+    }
+    const order=questionRead(page);
+    if(page.root)observe(page.root,order);
+    for(const post of page.items){
+      orders?.set(post,{order,checked:true});
+      observe(post,order);
+    }
+    // A participant can have older posts mounted outside this page. They
+    // keep the order of their own read, even when rendered together.
+    for(const post of retained){
+      const earlier=orders?.get(post);
+      if(earlier&&earlier.order!==order)observe(post,earlier.order,earlier.checked);
+    }
   }
   function presentCard(v,c){
     if(c.mode==="interactive"){
@@ -2679,14 +2754,23 @@ export function createApps(host){
     card(slot,c,true,v);
   }
   async function detail(v,token){
+    const previous=v.card,interactive=previous.mode==="interactive";
+    const read=interactive?questionRead():0;
+    if(interactive)v.opened=read;
+    const relevant=()=>live(token)&&(!interactive||!superseded(previous,read));
     let c;
-    try{c=await currentCard(v.card);}
+    try{c=await currentCard(previous);}
     catch(e){
-      if(live(token)&&cardUnavailable(e))updateInline(v.card,null);
+      if(!relevant())return;
+      if(cardUnavailable(e))updateInline(previous,null,read);
       throw e;
     }
-    if(!live(token))return;
-    updateInline(v.card,c);
+    if(!relevant()){
+      if(interactive&&live(token)&&superseded(previous,read))recheck(v,questions.get(previous.event));
+      return;
+    }
+    updateInline(previous,c,read);
+    if(interactive){refreshQuestion(v,c);return;}
     if(!c){
       dropResponse(v);main.append(hint("This shared item is no longer available."));return;
     }
@@ -2807,6 +2891,12 @@ export function createApps(host){
       pruning=true;
       queueMicrotask(()=>{
         for(const el of cards.keys())if(!el.isConnected)cards.delete(el);
+        // Retire ordering metadata along with its reader and inline row.
+        if(questions.size){
+          const visible=new Set([...cards.keys()].map(el=>Number(el.dataset.appEvent)));
+          for(const event of questions.keys())
+            if(!visible.has(event)&&current()?.card?.event!==event)questions.delete(event);
+        }
         pruning=false;
       });
     }
@@ -2956,6 +3046,7 @@ export function createApps(host){
     // its Retry button beside a replacement that reused the event number.
     const previous=votes.get(c.event);
     if(previous?.question&&previous.question!==projection)votes.delete(c.event);
+    render.question=()=>sent&&!c.sent?{...c,sent:true}:c;
     render.refresh=next=>{
       if(!mounted()||projection!==responseProjection(next))return false;
       // This flag confirms a prior answer, never a particular pending
@@ -3152,7 +3243,7 @@ export function createApps(host){
   function updateVotes(job,item,error){
     for(const [slot,render] of cards){
       if(!slot.isConnected){cards.delete(slot);continue;}
-      if(slot.dataset.appEvent===String(job.body.event))render(job,item,error);
+      if(slot.dataset.appEvent===String(job.body.event))render?.(job,item,error);
     }
   }
   return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,

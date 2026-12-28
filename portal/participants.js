@@ -1035,7 +1035,6 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     });
     function render(page,older,version){
       checkResume();
-      apps()?.updateQuestion(page);
       const action=rememberPostAction();
       const save=position?.feed||older&&resume?.restore||rememberPosition(feed);
       const pager=older&&drawn.get("older")?.row;
@@ -1053,6 +1052,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }else{
         items=page.items;before=page.before;
       }
+      apps()?.updateQuestion(page,items);
       const rows=thread||items.length?[write.skip]:[],next=new Map();
       function keep(key,version,create){
         const prior=drawn.get(key);
@@ -1168,6 +1168,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
             const kept=items.slice(0,index);
             const older=apps()?await apps().earlier(kept,current):kept.map(({app_card,...post})=>post);
             if(!current())return;
+            if(pending.appRevision!==channel(id).app_revision){pending.refresh=true;return;}
             items.splice(0,index,...older);
           }
         }

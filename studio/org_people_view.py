@@ -25,6 +25,13 @@ def _names(members):
     return {"owner":"Owner",**{key:row["name"] for key,row in members.items()}}
 
 
+def former_names(db, ids):
+    if not ids:
+        return {}
+    return dict(db.execute("""SELECT id,name FROM org_members m WHERE id=ANY(%s::text[])
+        AND active=0 AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)""",(sorted(ids),)))
+
+
 def _visible(db, now, ids, rooms, names, *, committed=False):
     """Recheck the original events, even when using the index to find candidates."""
     if not ids:
@@ -39,12 +46,12 @@ def _visible(db, now, ids, rooms, names, *, committed=False):
           AND NOT EXISTS(SELECT 1 FROM org_brief_links WHERE family='event' AND ref=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_held_events WHERE event_id=e.id)"""+org_chat.replay_filter(db),
         arguments))
+    rows=[row for row in rows if row["thread"] in rooms and row["id"]>rooms[row["thread"]].after]
+    held=org_chat._held(db,now,[row["id"] for row in rows])
+    rows=[row for row in rows if row["id"] not in held]
     names.update(org_people.names(db,{r["member_id"] for r in rows}-names.keys()))
-    candidates = {key:at for key,author,thread,at in rows
-                  if thread in rooms and key>rooms[thread].after and author in names}
-    for key in org_chat._held(db,now,candidates):
-        candidates.pop(key,None)
-    return candidates
+    names.update(former_names(db,{r["member_id"] for r in rows}-names.keys()))
+    return {key:at for key,author,thread,at in rows if author in names}
 
 
 def _heads(db, now, rooms, names):

@@ -148,7 +148,54 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const fieldSize=new ResizeObserver(entries=>{
     for(const {target} of entries)fields.get(target)?.();
   });
+  // A wheel gesture can coast past a keyboard jump to the composer.
+  // Keep a single handoff until the original scroll settles or a new
+  // gesture, pane, control or destination supersedes it.
+  let wheel,landing;
+  function releaseJump(){
+    wheel=null;
+    landing?.events.abort();landing=null;
+  }
+  function checkJump(composer){
+    // Replacing an approval or retry button blurs it before the same
+    // action can transfer focus. Check ownership after that handoff.
+    if(landing?.composer===composer)queueMicrotask(()=>{
+      const active=document.activeElement;
+      if(landing?.composer===composer&&(!composer.contains(active)||!active.getClientRects().length))releaseJump();
+    });
+  }
+  function jumpTo(target,composer,gesture=wheel){
+    restoreRowFocus(target,true);
+    if(landing||!gesture||gesture.aborted||document.activeElement!==target)return;
+    const events=new AbortController();landing={composer,events,gesture};
+    const options={capture:true,passive:true,signal:events.signal};
+    for(const type of ["pointerdown","touchstart","wheel","resize","visibilitychange"])
+      window.addEventListener(type,releaseJump,options);
+    // A quick Tab can already have reached the decision. Follow only
+    // the current control in this composer, never its former destination.
+    composer.addEventListener("focusout",e=>{
+      if(!composer.contains(e.relatedTarget))checkJump(composer);
+    },options);
+    composer.addEventListener("keydown",e=>{
+      // Let the reader handle its own keys before checking for a page scroll.
+      if(e.defaultPrevented)return;
+      const target=e.target;
+      // Native reading keys can scroll the page at either end of a list.
+      const space=e.key===" "&&target.tagName!=="BUTTON";
+      const down=["End","PageDown","ArrowDown"].includes(e.key)||space&&!e.shiftKey;
+      const up=["Home","PageUp","ArrowUp"].includes(e.key)||space&&e.shiftKey;
+      if(target.tagName!=="TEXTAREA"&&(up&&target.scrollTop<=0||down&&target.scrollTop+target.clientHeight>=target.scrollHeight))releaseJump();
+    },{signal:options.signal});
+    gesture.addEventListener("abort",releaseJump,options);
+    document.addEventListener("scroll",()=>{
+      const active=document.activeElement;
+      if(!composer.contains(active)||elementPlacement(active)?.full)return;
+      // Keep the current target visible while the original wheel is still coasting.
+      active.scrollIntoView({block:"nearest",behavior:"instant"});
+    },{signal:options.signal});
+  }
   function watchComposers(...panels){
+    releaseJump();
     fieldSize.disconnect();fields.clear();
     for(const panel of panels)panel?.watch?.(fields);
     for(const target of fields.keys())fieldSize.observe(target);
@@ -784,13 +831,34 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     function name(who){
       return who===overview.id?overview.name:member(who)?.name||people[who]||(who==="owner"?"Owner":"Past member");
     }
+    // A new reply can move its launcher from the header to the end of
+    // the post. Only the same action on the same destination may inherit
+    // focus. When it goes away, keep the keyboard in the message list.
+    function postButton(kind,label,click,destination,glyph){
+      const el=button(kind,label,click,glyph);
+      el.dataset.postAction=kind+":"+destination;
+      return el;
+    }
+    function rememberPostAction(){
+      const active=document.activeElement;
+      const row=feed.contains(active)&&active.closest("article[data-message]");
+      if(!row)return;
+      const key=active.dataset.postAction,reveal=key&&elementPlacement(active)?.full;
+      return ()=>{
+        if(active.isConnected||document.activeElement!==document.body)return;
+        const post=key&&Array.from(feed.children).find(el=>el.dataset.message===row.dataset.message);
+        const next=post&&Array.from(post.querySelectorAll("[data-post-action]")).find(el=>el.dataset.postAction===key);
+        if(next)restoreRowFocus(next,reveal,feed);
+        else feed.focus({preventScroll:true});
+      };
+    }
     function postRow(item,original=false){
       const who=item.member_id,person=member(who),label=name(who);
       const human=who==="owner"||who.startsWith("human-")||who===overview.id;
       const row=node("article",original?"ph-post ph-original":"ph-post");
       row.dataset.message=item.id;
       const text=node("div","ph-message"),meta=node("div","ph-meta");
-      const author=person?button("ph-author",label,()=>inspect(info("person",who))):node("strong","ph-author",label);
+      const author=person?postButton("ph-author",label,()=>inspect(info("person",who)),who):node("strong","ph-author",label);
       const kind=who===overview.id?"You":human?"Human":"Agent";
       meta.append(author,time(item.created_at),node("small","ph-kind",kind));
       text.append(meta);
@@ -798,7 +866,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const open=()=>inspect(chat(id,target));
       if(item.reply&&!original&&item.reply.id!==entry.root){
         const quote=name(item.reply.member_id)+" · "+item.reply.body;
-        text.append(thread?node("span","ph-quote",quote):button("ph-quote",quote,open));
+        text.append(thread?node("span","ph-quote",quote):postButton("ph-quote",quote,open,target));
       }
       if(item.app_card&&!item.held&&apps())apps().card(text,item,appTarget);
       else{
@@ -810,7 +878,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(!thread){
         const n=item.discussion?.count||0;
         const caption=target!==item.id?"View thread":n?(n===1?"1 reply":n+" replies"):"";
-        const action=button("ph-reply",caption,open,"reply");
+        const action=postButton("ph-reply",caption,open,target,"reply");
         action.title=n?"View thread · "+caption:"Reply to "+label;
         action.setAttribute("aria-label",action.title);
         (caption?text:meta).append(action);
@@ -896,9 +964,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     });
     feed.addEventListener("blur",()=>pendingFeeds.delete(feed));
     // A wheel can move the page before resize and scroll are delivered together.
-    el.addEventListener("wheel",()=>followPendingFeed(document.activeElement),{passive:true});
+    el.addEventListener("wheel",event=>{
+      followPendingFeed(document.activeElement);
+      // Bound a wheel with no scrollend just as in watchReaderScroll.
+      if(!event.ctrlKey&&event.deltaY)wheel=AbortSignal.timeout(500);
+    },{passive:true});
     function render(page,older,version){
       checkResume();
+      const action=rememberPostAction();
       const save=position?.feed||older&&resume?.restore||rememberPosition(feed);
       if(older)stopResume();
       entry.room=page.group;entry.root=page.root?.id;people={...people,...page.names};
@@ -954,6 +1027,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         feed.scrollTop+=cue.getBoundingClientRect().top-feed.getBoundingClientRect().top;
         resume={restore:save,top:feed.scrollTop};
       }
+      action?.();
       position?.draft();position=null;
       if(detail?.type==="people")detail.update();
     }
@@ -1057,12 +1131,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const agents=()=>panel.room.members.map(member).filter(Boolean);
     const mentions=mentionDraft(draft,()=>agents().map(a=>a.id),id=>member(id)?.name||"");
     const message=node("span","ph-prompt");
+    // Keep both ends of a long recipient list in view. At its boundary a
+    // native Home or End can scroll the page away from the focused reader.
+    message.onkeydown=e=>{
+      if(e.defaultPrevented||e.isComposing||e.keyCode===229||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||
+         (e.key!=="Home"&&e.key!=="End")||message.scrollHeight<=message.clientHeight)return;
+      e.preventDefault();
+      message.scrollTop=e.key==="Home"?0:message.scrollHeight;
+      if(!fullyVisible(message))message.scrollIntoView({block:"nearest",behavior:"instant"});
+    };
     // Skip the message actions, never a pending decision. Resolve the
     // current destination in this pane when the shortcut is activated.
-    const skip=button("ph-skip","",()=>{
-      const target=note.contains(message)?message:draft.disabled?note:draft;
-      restoreRowFocus(target,true);
-    });
+    const skipTarget=()=>note.contains(message)?message:draft.disabled?note:draft;
+    const skip=button("ph-skip","",()=>jumpTo(skipTarget(),el));
     // WebKit blurs the focus-only button on mouse down, even after a tap.
     // Keep it visible through release and let the native click decide.
     skip.onmousedown=e=>{if(e.button===0)e.preventDefault();};
@@ -1133,7 +1214,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const selection=[draft.selectionStart,draft.selectionEnd,draft.selectionDirection];
       // The message list stays mounted while access is checked. Leaving it,
       // even briefly, ends the keyboard handoff.
-      let focus=[draft,skip].find(el=>el===document.activeElement&&fullyVisible(el)),page=scrollY;
+      const gesture=landing?.composer===el?landing.gesture:null;
+      let focus=[draft,skip].find(field=>field===document.activeElement&&(gesture||fullyVisible(field))),page=scrollY;
       const following=()=>focus&&document.activeElement===feed&&scrollY===page&&!document.hidden;
       // A clipped editor is also about to disappear. Keep Tab in the
       // conversation without returning to a field the reader scrolled away.
@@ -1155,12 +1237,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           if(document.activeElement!==draft&&caret?.isCollapsed&&caret.anchorNode===box&&box.childNodes[caret.anchorOffset]===draft)
             caret.removeAllRanges();
           if(!draft.disabled)draft.setSelectionRange(...selection);
-          if(following()&&focus.isConnected&&!focus.disabled)restoreRowFocus(focus,true);
+          if(following()&&focus.isConnected&&!focus.disabled)jumpTo(focus,el,gesture);
           if(!draft.disabled)restore();
         }
       };
     }
     function reset(){
+      if(landing?.composer===el)releaseJump();
       dismiss();reader.reset();discarding=undefined;draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();el.hidden=true;
     }
     function target(){
@@ -1314,6 +1397,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // in the message list can still edit the re-enabled field.
       if(park)note.focus({preventScroll:true});
       draft.disabled=!!pending;
+      checkJump(el);
       mention.hidden=!agents().length;mention.disabled=!!pending;
       send.disabled=!size||size>1200||!!pending||!!changed||!!item?.standalone;
       resize();
@@ -1355,7 +1439,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           item.error=staleAudience?"":error.message||"Check your message and try again.";
         }
       }
-      const resume=keyboard&&key===destination&&document.activeElement===note&&!document.hidden&&fullyVisible(note);
+      const resume=keyboard&&key===destination&&document.activeElement===note&&!document.hidden&&
+        (landing?.composer===el||fullyVisible(note));
       main.sync?.();detail?.sync?.();
       if(resume&&!draft.disabled)restoreRowFocus(draft,true);
       await refresh();

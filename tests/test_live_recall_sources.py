@@ -37,9 +37,14 @@ def recall_stream(test, grant, args):
         test.assertEqual(packet,dict(type="session.usage.updated",usage=dict(seconds=1)))
         processed.set()
     async def run():
-        relay=agent_live_sdk._Relay(grant,Socket(),notice,{"local_recall"},"fixture",worker=object())
+        stopped=asyncio.Event()
+        worker=SimpleNamespace(stop_output=stopped.set)
+        relay=agent_live_sdk._Relay(grant,Socket(),notice,{"local_recall"},"fixture",worker=worker)
         with test.assertRaisesRegex(RuntimeError,"Missing Live receipt"):
             await relay.outgoing()
+        # EOF stops local output without a close write or final receipt.
+        test.assertTrue(stopped.is_set())
+        test.assertFalse(relay.closed)
     asyncio.run(run())
     test.assertTrue(processed.is_set())
     return captured
@@ -286,7 +291,7 @@ class RemoteConsent(TestCase):
             reply=send(packet)
             if "sources" in packet["data"]:
                 entered.set()
-                self.assertTrue(release.wait(5), "Socket did not close during source read")
+                self.assertTrue(release.wait(5), "Output did not stop during source read")
                 self.assertEqual(output,expected)
                 returned.set()
             return reply
@@ -318,7 +323,7 @@ class RemoteConsent(TestCase):
                 with self.assertRaisesRegex(RuntimeError,"Missing Live receipt"):
                     await reader
                 self.assertFalse(relay.closed)
-                self.assertTrue(returned.is_set())
+                self.assertTrue(returned.is_set(), "Reader left the source check running")
             finally:
                 release.set()
                 reader.cancel()

@@ -146,8 +146,10 @@ export function threadFiles({root,api,name,jump}){
     else if(pagerView?.control===control)rememberPanePosition(pagerView);
     else pagerView=null;
   }
-  nav.addEventListener("focusin",()=>{
-    samplePager();
+  nav.addEventListener("focusin",event=>{
+    // Enter may arrive before the browser scrolls a newly focused button
+    // into view. Track this position so a later reader move still wins.
+    pagerView=pagerPosition(event.target);
     if(pagerWatch)return;
     pagerWatch=new AbortController();
     const options={passive:true,signal:pagerWatch.signal};
@@ -253,9 +255,10 @@ export function threadFiles({root,api,name,jump}){
       tabs.querySelector('[data-category="'+parked.category+'"]');
     target.focus({preventScroll:true});
     if(document.activeElement!==target)return;
-    // Reader movement was sampled before render. Inserting or removing
-    // rows above the reading anchor can now change scrollTop on its own.
-    if(!pagerView&&target===control&&parked.followPager)pagerView=pagerPosition(target);
+    // Restoring parked focus is not a new navigation. Carry forward
+    // only the same pager's intent when the reader left it out of view.
+    if(pagerView&&!parked.reveal&&!fullyVisible(target))
+      pagerView.reveal=target===control&&parked.followPager;
     // The shelf records reader movement. The landing button must also
     // fit the visible viewport and any ancestors that clip the shelf.
     if(parked.reveal&&(!fullyVisible(target)||pagerControl(target)&&!elementPlacement(target)?.full)){

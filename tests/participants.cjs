@@ -678,6 +678,71 @@ test("Participant composer · skip the feed to the live recipients or draft at "
   assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),0);
 });
 
+for(const homeFirst of [false,true])
+test("Participant composer · a quick jump from the header keeps the last recipient visible"+(homeFirst?" after Home":""),async t=>{
+  const p=await mount(t,568,"UTC",{height:180}),main=p.locator(".ph-main");
+  const feed=main.locator(".ph-feed"),draft=main.locator("textarea"),list=main.locator(".ph-prompt");
+  await draft.fill("Check the support schedule.");
+  await p.evaluate(async()=>{
+    fixture.people.push(...Array.from({length:18},(_,i)=>({id:"guest"+i,name:"Project reviewer "+(i+1)})));
+    fixture.info.channels[0].revision++;await home.refresh("chat");
+  });
+  await button(main,"Use current audience").waitFor();
+  await feed.evaluate(el=>{el.focus();scrollTo(0,20);});
+  // Reach the top with a wheel, then use the keyboard before any bounce settles.
+  await p.mouse.move(100,20);await p.mouse.wheel(0,-640);
+  await p.waitForFunction(()=>scrollY===0);
+  await nextAction(p);await p.keyboard.press("Enter");
+  if(homeFirst)await p.keyboard.press("Home");
+  await p.keyboard.press("End");
+  await p.evaluate(async()=>{fixture.add(1,102,"kai","Arrival during the jump");await home.refresh("chat");});
+  await p.waitForFunction(()=>{
+    const el=document.querySelector(".ph-prompt");
+    return el===document.activeElement&&el.scrollTop>0&&el.scrollTop+el.clientHeight>=el.scrollHeight;
+  });
+  const lastVisible=el=>{
+    const text=document.createRange();text.selectNodeContents(el);
+    const line=Array.from(text.getClientRects()).at(-1),box=el.getBoundingClientRect();
+    return document.activeElement===el&&line.top>=Math.max(0,box.top)&&line.bottom<=Math.min(innerHeight,box.bottom);
+  };
+  // The page can still be settling after the inner list reaches its end.
+  await p.waitForFunction(lastVisible,await list.elementHandle());
+  await p.evaluate(async()=>{fixture.add(1,103,"kai","A new update");await home.refresh("chat");});
+  await main.getByText("A new update",{exact:true}).waitFor();
+  assert.ok(await list.evaluate(lastVisible));
+  await nextAction(p);assert.ok(await button(main,"Use current audience").evaluate(el=>el===document.activeElement));
+  await nextAction(p,true);assert.ok(await list.evaluate(lastVisible));
+  assert.ok(await button(main,"Send message").isDisabled());
+  assert.equal(await draft.inputValue(),"Check the support schedule.");await noParticipantWrites(p);
+});
+
+for(const key of [null,"Enter","Space"])
+test("Participant composer · a quick jump keeps the "+(key?"draft visible after "+key:"approval button visible"),async t=>{
+  const p=await mount(t,568,"UTC",{height:key?180:210}),main=p.locator(".ph-main");
+  const draft=main.locator("textarea"),decision=button(main,"Use current audience"),text="The west door opens at eight.";
+  await draft.fill(text);
+  await p.evaluate(async()=>{
+    fixture.people.push(...Array.from({length:18},(_,i)=>({id:"guest"+i,name:"Project reviewer "+(i+1)})));
+    fixture.info.channels[0].revision++;await home.refresh("chat");
+  });
+  await decision.waitFor();
+  await main.locator(".ph-feed").evaluate(el=>{el.focus();scrollTo(0,20);});
+  await p.mouse.move(100,20);await p.mouse.wheel(0,-640);await p.waitForFunction(()=>scrollY===0);
+  await nextAction(p);await p.keyboard.press("Enter");await nextAction(p);
+  if(key)await p.keyboard.press(key);
+  const target=key?draft:decision;
+  assert.ok(await target.evaluate(el=>el===document.activeElement));
+  // Reproduce the last movement of the same scroll even on platforms
+  // that clamp a wheel immediately at the top.
+  await p.evaluate(async()=>{scrollTo(0,0);fixture.add(1,102,"kai","Updated hours");await home.refresh("chat");});
+  await p.waitForFunction(el=>{
+    const r=el.getBoundingClientRect();
+    return el===document.activeElement&&r.top>=0&&r.bottom<=innerHeight;
+  },await target.elementHandle());
+  assert.equal(await draft.inputValue(),text);await noParticipantWrites(p);
+  assert.equal(await button(main,"Send message").isEnabled(),!!key);
+});
+
 test("Participant composer · Space still scrolls the thread after a keyboard send",async t=>{
   const p=await mount(t,390),side=p.locator(".ph-side"),feed=side.locator(".ph-feed"),draft=side.locator("textarea");
   await p.evaluate(()=>{
@@ -880,6 +945,77 @@ test("Participant composer · prompt actions leave a full enlarged line in the "
   }
   await approve.press("Enter");assert.equal(await draft.inputValue(),"ÁgJy");
   assert.ok(await draft.evaluate(el=>document.activeElement===el));await noParticipantWrites(p);
+});
+
+for(const [thread,height,size,name,font,label=""] of [
+  [false,280,28,"Ágj ปู่ญ",'"Noto Sans Thai",sans-serif'],
+  [true,180,42,"مُتَأَلِّقٌ",'"Noto Sans","Noto Sans Arabic",sans-serif'],
+  [true,180,42,"مُتَأَلِّقٌ",'Arial,"Noto Sans Arabic",sans-serif'," with mixed fonts"],
+  [true,180,42,"مُتَأَلِّقٌ",'"Noto Sans Arabic",sans-serif'," with tall fonts"]
+])test("Participant composer · last name keeps its accents in the "+(thread?"thread":"channel")+label,async t=>{
+  const p=await mount(t,320,"UTC",{height});
+  if(thread)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const pane=p.locator(thread?".ph-side":".ph-main"),list=pane.locator(".ph-prompt"),draft=pane.locator("textarea");
+  await draft.fill("Check the names.");
+  await p.evaluate(async name=>{
+    fixture.groupMembers=[];
+    fixture.people.push(...Array.from({length:22},(_,i)=>({id:"reader"+i,name:"Reviewer "+(i+1)})),{...fixture.joined,name});
+    fixture.info.channels[0].revision++;await home.refresh("chat");
+  },name);
+  const approve=button(pane,"Use current audience");await approve.waitFor();
+  await list.evaluate((el,{size,font})=>{
+    el.style.fontSize=size+"px";el.style.fontFamily=font;
+    scrollTo(0,document.documentElement.scrollHeight);
+  },{size,font});
+  await list.focus();await p.keyboard.press("End");
+  await p.waitForFunction(el=>el.scrollTop>0&&el.scrollTop+el.clientHeight>=el.scrollHeight,await list.elementHandle());
+  // The final line box can fit while accents extend beyond it. Measure
+  // the ink relative to an empty inline block on its actual baseline.
+  const ink=await list.evaluate((el,name)=>{
+    const marker=document.createElement("span");marker.style.display="inline-block";el.append(marker);
+    const baseline=marker.getBoundingClientRect().top;marker.remove();
+    const style=getComputedStyle(el),ctx=document.createElement("canvas").getContext("2d");
+    ctx.font=style.fontSize+" "+style.fontFamily;
+    const glyphs=ctx.measureText(name),box=el.getBoundingClientRect();
+    return {first:baseline-glyphs.actualBoundingBoxAscent,last:baseline+glyphs.actualBoundingBoxDescent,
+      top:Math.max(0,box.top),bottom:Math.min(innerHeight,box.bottom),end:el.textContent.endsWith(name+".")};
+  },name);
+  assert.ok(ink.end&&ink.first>=ink.top-.5&&ink.last<=ink.bottom+.5,JSON.stringify(ink));
+  await nextAction(p);assert.ok(await approve.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");assert.equal(await draft.inputValue(),"Check the names.");
+  await noParticipantWrites(p);
+});
+
+test("Participant composer · Home and End keep the focused recipient list in view",async t=>{
+  const p=await mount(t,320,"UTC",{height:180}),text="Review the plan.";
+  await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const pane=p.locator(".ph-side"),draft=pane.locator("textarea"),list=pane.locator(".ph-prompt");
+  await draft.click();await p.keyboard.type(text);
+  await p.evaluate(async()=>{
+    fixture.people.push(...Array.from({length:22},(_,i)=>({id:"reader"+i,name:"Reviewer "+(i+1)})));
+    fixture.info.channels[0].revision++;await home.refresh("chat");
+  });
+  const approve=button(pane,"Use current audience");await approve.waitFor();
+  for(let i=0;i<4&&!await list.evaluate(el=>el===document.activeElement);i++)await nextAction(p,true);
+  assert.ok(await list.evaluate(el=>el===document.activeElement&&el.scrollHeight>el.clientHeight));
+  // Home at the top can move the entire page, hiding the names that End reaches.
+  for(const key of ["Home","End","End","Home"]){
+    await p.keyboard.press(key);
+    await p.waitForFunction(key=>{
+      const el=document.querySelector(".ph-side .ph-prompt"),r=el.getBoundingClientRect();
+      const reached=key==="Home"?el.scrollTop===0:el.scrollTop+el.clientHeight>=el.scrollHeight;
+      return reached&&el===document.activeElement&&r.top>=0&&r.bottom<=innerHeight;
+    },key);
+  }
+  await nextAction(p);assert.ok(await approve.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");
+  // In a macOS text field Command+Left/Right moves to the line boundaries.
+  const mac=process.platform==="darwin";
+  await p.keyboard.press(mac?"Meta+ArrowLeft":"Home");
+  assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.selectionStart===0));
+  await p.keyboard.press(mac?"Meta+ArrowRight":"End");
+  assert.equal(await draft.evaluate(el=>el.selectionStart),text.length);
+  assert.equal(await draft.inputValue(),text);await noParticipantWrites(p);
 });
 
 test("Participant composer · a newly clipped audience stays accessible before approval",async t=>{
@@ -2348,6 +2484,86 @@ for(const [width,zone,offset,hours] of [[320,"UTC",0,[12,13]],[1280,"UTC",0,[12,
   // Same local calendar dates share a heading even across a UTC date boundary.
   // Equal weekday/month/day strings in different years must stay distinct.
   assert.deepEqual(report,[{day:labels[0]},times[0],times[1],{day:labels[1]},times[2],times[3],{day:labels[2]},times[4]]);
+});
+
+for(const width of [320,568])test("Participant navigation · incoming posts keep the chosen message action at "+width,async t=>{
+  const p=await mount(t,width,"UTC",{height:180}),main=p.locator(".ph-main"),editor=main.locator("textarea");
+  const copy="I can check the inbound schedule.";
+  await editor.click();await p.keyboard.type(copy);
+  const chosen=main.locator('[data-message="42"] '+(width===320?".ph-reply":".ph-author"));
+  for(let i=0;i<5&&!await chosen.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+  const check=()=>chosen.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js");
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    const {rect,full}=elementPlacement(el);
+    return el===document.activeElement&&el.matches(":focus-visible")&&full&&
+      el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
+  });
+  assert.ok(await check());
+  for(const id of [43,44]){
+    await p.evaluate(async id=>{
+      fixture.add(1,id,"ana","The crossing moved to the other terminal. Check the next shuttle before the meeting.");
+      await home.refresh("chat");
+    },id);
+    await main.locator('[data-message="'+id+'"]').waitFor();
+    assert.ok(await check());
+  }
+  await p.keyboard.press("Enter");
+  if(width===320){
+    await p.locator(".ph-side textarea").waitFor();
+    assert.match(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read").at(-1).query),/&root=42\b/);
+  }else await p.locator(".ph-side").getByText("Kai Lee",{exact:true}).first().waitFor();
+  await p.keyboard.press("Enter");await editor.waitFor();
+  assert.equal(await editor.inputValue(),copy);await noParticipantWrites(p);
+});
+
+for(const away of [false,true])test("Participant navigation · a new post "+(away?"respects Home":"follows the latest message while drafting"),async t=>{
+  const p=await mount(t,568,"UTC",{height:180}),main=p.locator(".ph-main"),editor=main.locator("textarea");
+  const feed=main.locator(".ph-feed"),reply=feed.locator('[data-message="42"] .ph-reply');
+  await editor.fill("Check the names");
+  if(away){
+    for(let i=0;i<5&&!await reply.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+    assert.ok(await reply.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Home");
+    await p.waitForFunction(()=>document.querySelector(".ph-main .ph-feed").scrollTop===0);
+  }
+  await p.evaluate(async()=>{
+    fixture.add(1,43,"ana","I have the tickets.");
+    await home.refresh("chat");
+  });
+  await feed.locator('[data-message="43"]').waitFor();
+  const distance=await feed.evaluate(el=>[el.scrollTop,el.scrollHeight-el.scrollTop-el.clientHeight]);
+  if(away){
+    assert.equal(distance[0],0);
+    assert.ok(await reply.evaluate(async el=>el===document.activeElement&&!(await import("/ui.js")).elementPlacement(el)?.visible));
+  }else{
+    assert.ok(distance[1]<1);
+    assert.ok(await editor.evaluate(el=>el===document.activeElement));
+  }
+  assert.equal(await editor.inputValue(),"Check the names");await noParticipantWrites(p);
+});
+
+test("Participant navigation · the first reply keeps its thread and a retired message parks on the feed",async t=>{
+  const p=await mount(t,320,"UTC",{height:180}),main=p.locator(".ph-main"),editor=main.locator("textarea");
+  const action=main.locator('[data-message="42"] .ph-reply');
+  await editor.fill("Check this on Monday");
+  for(let i=0;i<5&&!await action.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+  assert.ok(await action.evaluate(e=>e===document.activeElement));
+  await p.evaluate(async()=>{
+    fixture.add(1,43,"ana","I can help.",42);
+    await home.refresh("chat");
+  });
+  assert.equal(await action.textContent(),"1 reply");
+  assert.ok(await action.evaluate(async e=>e===document.activeElement&&(await import("/ui.js")).elementPlacement(e).full));
+  await p.evaluate(async()=>{
+    for(let i=44;i<90;i++)fixture.add(1,i,"ana","Next update "+i);
+    await home.refresh("chat");
+  });
+  assert.equal(await action.count(),0);
+  assert.ok(await main.locator(".ph-feed").evaluate(e=>e===document.activeElement));
+  await p.keyboard.press("Enter");
+  assert.equal(await p.locator(".ph-side textarea").count(),0);
+  assert.equal(await editor.inputValue(),"Check this on Monday");await noParticipantWrites(p);
 });
 
 test("Refreshing a 200-post feed retains unchanged rows and refreshes the changed discussion",async t=>{

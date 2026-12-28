@@ -1481,6 +1481,11 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const discussion=discussionPanel({pane:targets.discussion,api,name,recipientLabels,rememberAudience,thread,ready,busy,version,changed,posted,settled,renderPost,edits,focusMessage,apps,
     seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion"),channelActionState,channelRestricted,acceptThreadStatus});
   const {syncSize,restoreDock}=sizeChat({resize});
+  // WebKit can focus the dialog between a press and its click. Start each
+  // profile at the active pane and only switch when a pane takes focus.
+  const body=$("chat-body"),main=$("chat-main");
+  function anchorProfile(target){body.classList.toggle("main-current",main.contains(target));}
+  body.addEventListener("focusin",e=>{if(panel==="profile")anchorProfile(e.target);});
   // On a narrow screen a sheet temporarily takes the log's place. A poll may
   // replace the article in the meantime, so retain its message ID and offset.
   let anchor=null,workOrigin=null,threadTask=false;
@@ -1518,6 +1523,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     workOrigin=next==="work"&&log.contains(document.activeElement)?document.activeElement.dataset.workTrigger:null;
     panel=next;
     reposition(()=>{
+      if(panel==="profile")anchorProfile(document.activeElement);
       modal.dataset.side=panel;
       syncSize();
       side.hidden=!panel;

@@ -115,8 +115,15 @@ class Standing(TestCase):
         def profile():
             with store.database(c.p.path) as db:
                 self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                # Compare like-for-like steady reads in each snapshot. ANALYZE
+                # and index DDL can evict catalog entries between fixtures.
+                with measure_reads() as first:
+                    cold=org_standing.view(db,actor,c.p.now)
                 with measure_reads() as work:
                     view=org_standing.view(db,actor,c.p.now)
+                self.assertEqual(view,cold)
+                self.assertEqual(work.statements,first.statements)
+                print(f"owner profile blocks: first {first.blocks}, steady {work.blocks}")
                 return view,work.blocks
 
         def installed(db):
@@ -466,11 +473,11 @@ class Standing(TestCase):
                 owner = org_worklog.View(db, c.p.now, "owner")
                 with patch.object(tasks.org_peers, "Board", wraps=tasks.org_peers.Board) as boards:
                     read = owner.detail(key)
-                    boards.assert_called_once_with(owner._scope, opportunities=[c.key])
+                    boards.assert_called_once_with(owner._scope, opportunities=[c.key], task_order=True)
                     self.assertEqual(read, full.detail(key))
                     self.assertEqual(owner._labels(ids), full._labels(ids))
                     self.assertEqual(boards.call_count, 2)
-                    self.assertEqual(boards.call_args.kwargs["opportunities"], [c.key, extra])
+                    boards.assert_called_with(owner._scope, opportunities=[c.key, extra], task_order=True)
                     self.assertEqual(owner.card(second), full.card(second))
                     self.assertIn(other, owner.board.records)
                 return read

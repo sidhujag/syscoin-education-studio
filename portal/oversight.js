@@ -1,4 +1,4 @@
-import { $, node, button, elementPlacement, ownedReader, localTimestamp as stamp } from "./ui.js";
+import { $, node, statusText, button, elementPlacement, ownedReader, localTimestamp as stamp } from "./ui.js";
 import { dollars, hasReportedCost, operations } from "./learning.js";
 
 const names={...operations,private_patch:"Prepare a private patch",ordinary:"Historical hosted model calls",helper:"Historical hosted child calls",
@@ -306,7 +306,7 @@ export function memberInspection(api,member){
     const key=++generation;
     const current=()=>generation===key&&actor===member()&&panel.open&&!panel.hidden;
     const reader=ownedReader(refresh,{port:pane,current});
-    status.textContent="Checking…";
+    statusText(status,"Checking…");
     // The exact member read owns only its disabled keyboard launcher.
     const begin=()=>{refresh.disabled=true;body.replaceChildren();};
     if(reader){releaseFocus=reader.close;reader.park(status,begin);}else begin();
@@ -316,9 +316,9 @@ export function memberInspection(api,member){
       if(data.member!==actor)throw Error();
       reader?.beforeApply();
       body.replaceChildren(...report(data));
-      status.textContent="As of "+stamp(data.as_of);
+      statusText(status,"As of "+stamp(data.as_of));
     }catch{
-      if(current()){reader?.beforeApply();status.textContent="Couldn’t verify this profile. Refresh to retry.";}
+      if(current()){reader?.beforeApply();statusText(status,"Couldn’t verify this profile. Refresh to retry.");}
     }finally{
       if(releaseFocus===reader?.close)releaseFocus=null;
       if(current()){refresh.disabled=false;reader?.handoff(refresh);}

@@ -94,6 +94,13 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     if(!event.relatedTarget&&!access.clientWidth)queueMicrotask(returnFromNotice);
   };
   const failed=$("failed-file"),removeFailed=$("remove-failed");
+  const previews=$("file-previews"),cross=pathIcon("M6 6l12 12M18 6 6 18");
+  removeFailed.replaceChildren(cross);
+  // Native Tab can leave just a sliver of the newly focused photo in view.
+  previews.addEventListener("focusin",event=>{
+    if(previews.scrollWidth>previews.clientWidth&&event.target.matches(":focus-visible"))
+      event.target.scrollIntoView({inline:"center",block:"nearest",behavior:"instant"});
+  });
   const types=input.accept,title=attach.title,label=attach.ariaLabel;
   const available=()=>mode!=="none";
   function setMode(next){
@@ -132,7 +139,8 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     for(const entry of entries){
       if(entry.failed)continue;
       if(!entry.frame){
-        const frame=node("span","thumb"),image=node("img"),remove=node("button","remove","×");
+        const frame=node("span","thumb"),image=node("img"),remove=node("button","remove");
+        remove.append(cross.cloneNode(true));
         entry.frame=frame;entry.remove=remove;
         image.alt="Preparing…";
         remove.type="button";remove.ariaLabel="Remove "+entry.file.name;
@@ -147,18 +155,20 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
       }
       const image=entry.frame.querySelector("img");
       if(image&&entry.poster&&!image.src){image.alt=entry.file.name;image.src=entry.poster;}
-      if(!entry.frame.parentNode)strip.insertBefore(entry.frame,notice);
+      if(!entry.frame.parentNode)previews.append(entry.frame);
       keep.add(entry.frame);
     }
     for(const frame of strip.querySelectorAll(".thumb"))if(!keep.has(frame))frame.remove();
     strip.hidden=!keep.size;
+    if(strip.hidden)strip.classList.remove("keep-space");
     notice.textContent=mode==="channel"?
       "People in this channel and tagged agents with preview access can see images or silent video stills. Originals stay in Studio.":
       available()?"This agent can receive image previews and silent video stills only. Originals stay in Studio.":
       "Previews unavailable. Remove the attachments to send text.";
     const scope=available()?"Previews only":"No access";
     access.querySelector("span").textContent=scope;
-    access.ariaLabel=scope+" · Preview access";
+    $("file-count").textContent=keep.size>1?String(keep.size):"";
+    access.ariaLabel=scope+" · Preview access"+(keep.size>1?" · "+keep.size+" attachments":"");
     $("preview-description").textContent=notice.textContent;
     if(strip.hidden&&details.open)details.close();
     changed?.();
@@ -229,6 +239,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     const tooMany=entries.length+files.length>4;
     if(tooMany||[...entries.map(f=>f.file),...files].reduce((n,f)=>n+f.size,0)>maxBytes)
       return reject("Use up to four attachments, 24 MiB total.",tooMany?"Max four files.":"24 MiB maximum.");
+    strip.classList.remove("keep-space");
     rejection=null;feedback();
     for(const file of files){
       const f={id:crypto.randomUUID(),file,mime:normalize(file.type),url:URL.createObjectURL(file),next:0};
@@ -270,6 +281,9 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     if(e.key==="Enter"&&e.repeat&&(e.target===removeFailed||e.target===launcher()||strip.contains(e.target)))e.preventDefault();
   });
   removeFailed.onclick=()=>{
+    // Keep the cleared target free until the user picks new files or
+    // the strip empties. A repeat tap must not remove a surviving photo.
+    strip.classList.add("keep-space");
     discard(entries.filter(f=>f.failed));
     focusAttachment();
   };

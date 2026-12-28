@@ -1,4 +1,4 @@
-import { $, node, text, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader } from "./ui.js";
+import { $, node, text, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus } from "./ui.js";
 
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
@@ -199,7 +199,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     list.querySelector("[aria-current]")?.removeAttribute("aria-current");
   }
   function reset(){
-    clearTimeout(timer);read?.abort();resetDetail();list.replaceChildren();
+    clearTimeout(timer);timer=null;read?.abort();read=null;resultFocus.cancel();
+    resetDetail();list.replaceChildren();
     status.textContent="";more.hidden=first.hidden=counts.hidden=true;before="";target=null;anchor=undefined;cursors=[];
   }
   function closeBox(){
@@ -588,6 +589,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       if(handoff)(cards[0]||(!more.hidden?more:list.querySelector(".kb-entry:last-child .kb-card"))||search).focus({preventScroll:preservePosition});
       else if(revealStatus&&readingStatus&&!elementPlacement(status)?.full)
         status.scrollIntoView({block:"nearest",behavior:"instant"});
+      resultFocus.loaded(request);
       if(saved){
         scroll.scrollTop=saved.offset;
         if(saved.key)inspect(saved.key,cards.find(b=>b.dataset.item===saved.key),saved.anchor);
@@ -610,6 +612,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(handoff)retry.focus({preventScroll:preservePosition});
       }
     }finally{
+      if(request===read){read=null;resultFocus.cancel();}
       reader?.close();status.removeEventListener("blur",releasePaging);
       if(readerTransfer?.move===transfer)readerTransfer=null;
       if(paging){box.removeEventListener("scroll",observe,true);window.removeEventListener("resize",observe);}
@@ -653,10 +656,14 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     reset();status.textContent="Searching…";
     timer=setTimeout(()=>load(),150);
   };
+  const firstResult=()=>list.querySelector("[data-item]");
+  const resultFocus=searchResultFocus(search,firstResult,()=>{
+    if(timer)load();
+    return read;
+  });
   search.onkeydown=e=>{
-    if(e.isComposing)return;
-    if(e.key==="ArrowDown"&&list.firstChild){e.preventDefault();list.querySelector("[data-item]")?.focus();}
-    if(e.key==="Enter"){e.preventDefault();const b=list.querySelector("[data-item]");if(b)b.click();else load();}
+    if(e.isComposing||e.keyCode===229)return;
+    if(e.key==="Enter"){e.preventDefault();const b=firstResult();if(b)b.click();else load();}
   };
   more.onclick=()=>load(true);
   $("knowledge-refresh").onclick=()=>load(false,key?position():null);
@@ -666,8 +673,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   issues.onclick=()=>{filter(kind==="contested"?"":"contested");load();};
   box.oncancel=e=>{e.preventDefault();if(key)toResults();else close();};
   box.onkeydown=e=>{
-    if(e.key!=="Escape"||e.isComposing)return;
+    if(e.key!=="Escape")return;
     e.stopPropagation();e.preventDefault();
+    // Keep the native dialog cancel from closing a composing search.
+    if(e.isComposing||e.keyCode===229)return;
     if(key)toResults();
     else if(e.target===search&&search.value){search.value="";load();}
     else close();
@@ -679,7 +688,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     search.focus();search.select();
   }
   document.addEventListener("keydown",e=>{
-    if(e.isComposing||e.defaultPrevented)return;
+    if(e.isComposing||e.keyCode===229||e.defaultPrevented)return;
     // The composer gets Escape first for its mention and emoji menus.
     if(e.key==="Escape"&&e.target===$("draft")&&isDocked()){
       e.preventDefault();close(false);return;

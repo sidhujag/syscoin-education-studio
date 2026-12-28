@@ -57,12 +57,8 @@
 .kb-browser{display:flex;flex-direction:column;flex:1;min-height:0}
 .kb-query{padding:16px 18px 0;border-bottom:1px solid var(--line)}
 .kb-query label{display:flex;align-items:center;gap:9px;padding:0 10px;color:var(--sub);background:#101815;border:1px solid #374942;border-radius:10px}
-.kb-query label:focus-within{border-color:var(--accent)}
-/* Forced colors can make both borders identical while the input's own
-   outline is suppressed. Keep a native focus-visible indicator in the
-   existing field without changing its geometry or ordinary colors. */
-@media(forced-colors:active){
-  .kb-query label:has(#knowledge-search:focus-visible){outline:2px solid Highlight;outline-offset:-2px}
+@media not (forced-colors:active){
+  .kb-query label:focus-within{border-color:var(--accent)}
 }
 #knowledge-search{padding:0;width:100%;height:max(40px,1.75em);font:inherit;font-size:15px;outline:0;background:transparent;box-shadow:none;border:0}
 #knowledge-search::placeholder{color:#95a99f}

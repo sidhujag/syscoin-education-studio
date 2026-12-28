@@ -1132,14 +1132,22 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     else $("profile-toggle").removeAttribute("aria-describedby");
   }
   // Keep a complete identity when the compact heading runs out of room.
-  function fitProfile(){
+  function fitProfile(channelTitle){
     const heading=$("person"),detail=$("profile-name");
     const name=active?.dm&&heading.scrollWidth>heading.clientWidth?active.title:"";
     if(detail.textContent!==name)detail.textContent=name;
     if(active?.group){
-      const title=$("profile-channel");
-      title.classList.toggle("in-heading",heading.textContent===title.textContent&&
-        heading.scrollWidth<=heading.clientWidth&&!!elementPlacement(heading)?.full);
+      const title=$("profile-channel"),reader=$("person-more");
+      const value=channelTitle??title.textContent;
+      const repeated=heading.textContent===value&&heading.scrollWidth<=heading.clientWidth&&!!elementPlacement(heading)?.full;
+      if(title.textContent!==value||title.classList.contains("in-heading")!==repeated){
+        // A full title can appear, wrap or disappear above the recipients.
+        // Anchor the roster only once the reader has passed the title.
+        const top=reader.scrollTop,before=title.offsetHeight;
+        if(title.textContent!==value)title.textContent=value;
+        title.classList.toggle("in-heading",repeated);
+        if(top>0&&top>=before)reader.scrollTop=top+title.offsetHeight-before;
+      }
     }
     const status=$("sector"),activity=$("description").querySelector(".profile-activity");
     if(!activity)return;
@@ -1147,19 +1155,18 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       status.scrollWidth<=status.clientWidth&&!!elementPlacement(status)?.full;
     if(activity.hidden!==repeated)activity.hidden=repeated;
   }
-  const profileSize=new ResizeObserver(fitProfile);
+  const profileSize=new ResizeObserver(()=>fitProfile());
+  // Focusing a profile action can scroll the dialog and clip the heading without resizing it.
+  $("detail").addEventListener("scroll",()=>{if(active?.group)fitProfile();});
   for(const el of [$("person"),$("sector"),$("person-more")])profileSize.observe(el);
   function channelIdentity(title,identity){
     if(!active?.group)return;
-    // The compact heading can ellipsize. Keep the full confirmed title
-    // with the recipients, including while the owner has a draft.
-    if($("profile-channel").textContent!==title)text("profile-channel",title);
     // A known collision belongs to this exact opened title, not a later
     // rename or conversation. Paging the directory does not erase that fact.
     if(active.title!==title){active.title=title;active.identity="";}
     if(identity)active.identity=identity;
     identifyContact(active.identity||"");
-    fitProfile();
+    fitProfile(title);
   }
   function begin({title,sub,group=false,person=false,owner=true,independent=false,channel=false,identity=""}){
     active={title,group,owner,independent,channel,identity,dm:owner&&person&&!group};

@@ -115,8 +115,15 @@ class Standing(TestCase):
         def profile():
             with store.database(c.p.path) as db:
                 self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                # Compare like-for-like steady reads in each snapshot. ANALYZE
+                # and index DDL can evict catalog entries between fixtures.
+                with measure_reads() as first:
+                    cold=org_standing.view(db,actor,c.p.now)
                 with measure_reads() as work:
                     view=org_standing.view(db,actor,c.p.now)
+                self.assertEqual(view,cold)
+                self.assertEqual(work.statements,first.statements)
+                print(f"owner profile blocks: first {first.blocks}, steady {work.blocks}")
                 return view,work.blocks
 
         def installed(db):

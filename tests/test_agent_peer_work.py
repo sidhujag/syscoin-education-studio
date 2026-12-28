@@ -131,6 +131,7 @@ class WorkerLifetime(TestCase):
     def test_final_activity_finishes_before_peer_workspace_closes(self):
         from contextlib import contextmanager
         from threading import Event, current_thread
+        from time import time
         from unittest import TestResult
         from studio import org_presence
 
@@ -167,6 +168,9 @@ class WorkerLifetime(TestCase):
         class Owner(Workers):
             def runTest(self):
                 self.start()
+                # Setup can outlast the activity window. Start the frozen
+                # server clock at the tick that signs the real idle report.
+                self.team.now = int(time())
                 self.assertEqual(self.tick(1), "idle")
                 self.assertTrue(entered.wait(5))
                 thread, = threads

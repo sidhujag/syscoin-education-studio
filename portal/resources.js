@@ -1,4 +1,4 @@
-import { $, text, node, elementPlacement, watchReaderScroll, ownedReader } from "./ui.js";
+import { $, text, node, elementPlacement, watchReaderScroll, ownedReader, preventRepeatedActivation } from "./ui.js";
 import { projectAccounts } from "./public.js";
 
 export function resourcePanel({api,visible,expires,members}){
@@ -16,39 +16,40 @@ export function resourcePanel({api,visible,expires,members}){
     else if(status.nextElementSibling!==refresh)refresh.before(status);
   }
   const selectedProvider=()=>inventory?.providers[serviceSlot()]||{revision:0,configured:false};
+  const providerIdentity=()=>JSON.stringify([serviceSlot(),selectedProvider().revision]);
+  const retiredList=$("retired-mail-items"),removeKey=$("compute-remove"),summary=$("resources").querySelector(":scope > summary");
+  const removal=control=>control===removeKey||control.matches("#retired-mail-items button");
   function update(){
     projects.update(inventory?.public);
+    // A Settings refresh can retire editing rights without a new report.
+    const active=document.activeElement;
+    if(!fresh()&&resourceVisible()&&removal(active)){
+      const reveal=elementPlacement(active)?.full;
+      refresh.focus({preventScroll:true});
+      if(reveal&&document.activeElement===refresh)revealResourceControl(refresh);
+    }
     resourceControls();
   }
+  for(const control of [retiredList,removeKey,refresh])control.addEventListener("keydown",preventRepeatedActivation);
   function drawRetired(wait){
-    const box=$("retired-mail"), rows=[];
-    async function cleanup(payload, question){
-      if(wait||requesting||!fresh()||!resourceVisible()||keyEditing()||!confirm(question))return;
-      const epoch=++resourceEpoch;
-      clearTimeout(resourceTimer);hideResources();requesting=true;resourceControls();
-      placeStatus();text("resource-status","Checking…");
-      try{
-        const result=await api("resource",payload);
-        if(epoch!==resourceEpoch||!resourceVisible())return;
-        if(payload.action==="remove"&&result.providers?.[payload.slot])throw Error();
-        inventory=result;syncServers();text("resource-status","Retired permission removed.");
-      }catch(e){
-        if(epoch!==resourceEpoch||!resourceVisible())return;
-        inventory=null;text("resource-status",e.status===428?"Confirm with Google, then refresh Resources.":"No confirmation. Refresh Resources before trying again.");
-      }finally{
-        if(epoch===resourceEpoch){requesting=false;drawResources();nextReport();}
-      }
-    }
+    const previous=new Map([...retiredList.children].map(item=>[item.dataset.permission,item]));
     for(const [slot,p] of Object.entries(inventory?.providers||{})){
       if(!p.retired||!p.configured)continue;
-      const item=node("p",null,slot+" · Retired connection ");
-      const button=node("button",null,"Remove saved key");
-      button.disabled=wait||keyEditing();
-      button.onclick=()=>cleanup({action:"remove",slot,revision:p.revision},"Remove the retired saved key for "+slot+"?");
-      item.append(button);rows.push(item);
+      // A Settings tick can update availability without changing the permission.
+      const revision=p.revision,key=JSON.stringify([slot,revision]);
+      let item=previous.get(key);
+      if(item)previous.delete(key);
+      else{
+        item=node("p",null,slot+" · Retired connection ");
+        item.dataset.permission=key;
+        const button=node("button",null,"Remove saved key");
+        button.onclick=()=>resourcesRequest("remove",false,{button,slot,revision});
+        item.append(button);retiredList.append(item);
+      }
+      item.querySelector("button").disabled=wait||keyEditing();
     }
-    box.hidden=!rows.length;
-    $("retired-mail-items").replaceChildren(...rows);
+    for(const item of previous.values())item.remove();
+    $("retired-mail").hidden=!retiredList.childElementCount;
   }
   function closeLogin(){
     $("ssh").reset();
@@ -268,13 +269,14 @@ export function resourcePanel({api,visible,expires,members}){
   }
   function captureSelectorFocus(poll,epoch){
     const control=document.activeElement;
-    if(!poll||![$("server"),$("provider")].includes(control)||control.disabled||!control.getClientRects().length)return;
-    const label=control.labels[0];
+    if(!poll||control.disabled||!control.getClientRects().length)return;
+    const label=removal(control)?control.parentElement:[serverControl,$("provider")].includes(control)&&control.labels[0];
     if(!label)return;
-    // A disabled native select loses focus. Park beside it, not on a
-    // different action, so a later click or Tab can release ownership.
-    const reader=ownedReader(control,{current:()=>resourceVisible()&&epoch===resourceEpoch});
-    if(reader)readingSelector={control,label,value:control.value,tabIndex:label.getAttribute("tabindex"),reader};
+    // A report disables the controls. Park beside the current selection.
+    // Retired rows have a distinct button per revision, but Remove key is reused.
+    const identity=control===removeKey?providerIdentity:()=>control.value;
+    const value=identity(),reader=ownedReader(control,{current:()=>resourceVisible()&&epoch===resourceEpoch});
+    if(reader)readingSelector={control,label,same:()=>identity()===value,tabIndex:label.getAttribute("tabindex"),reader};
     return readingSelector;
   }
   function clearRefreshFocus(){
@@ -308,6 +310,9 @@ export function resourcePanel({api,visible,expires,members}){
     if(prior.reveal&&document.activeElement===target)revealResourceControl(target);
   }
   function resetResources(){
+    // Reconfirmation can close an owned request while Settings stays open.
+    const pending=readingRefresh||readingSelector?.reader;
+    pending?.beforeApply();pending?.handoff(summary);
     projects.reset();clearSelectorFocus();clearRefreshFocus();helpScroll.reset();
     resourceEpoch++;requesting=false;inventory=null;
     placeStatus();
@@ -456,36 +461,38 @@ export function resourcePanel({api,visible,expires,members}){
       },30000);
     }
   }
-  async function resourcesRequest(action="",poll=false){
+  async function resourcesRequest(action="",poll=false,retired=null){
     if(!resourceVisible()||requesting||!$("ssh").hidden||action&&(!fresh()||!inventory))return;
     if(action!=="save"&&keyEditing())return;
     const server=["pair","revoke"].includes(action), area=server?"servers":"providers";
-    const target=$(server?"server":"provider"), current=()=>server?target.value:serviceSlot(), slot=current();
-    const prev=server?inventory?.servers[slot]:selectedProvider();
+    const target=$(server?"server":"provider"), current=()=>server?target.value:serviceSlot(), slot=retired?.slot??current();
+    const prev=retired?inventory.providers[slot]:server?inventory?.servers[slot]:selectedProvider();
     const name=target.selectedOptions[0].textContent;
     const token=action==="save"?tokenFile():undefined;
-    if(prev?.configured&&["save","pair","revoke","remove"].includes(action)&&
-        !confirm(({pair:"Replace the pairing code for ",revoke:prev.mode==="ssh"?"Disconnect and delete the saved login for ":"Revoke reporting for ",save:"Replace the saved key for ",
-          remove:"Remove the saved key for "})[action]+name+"?"))return;
+    const origin=action==="remove"?retired?.button||removeKey:!action&&!poll?refresh:null;
+    if(action==="remove"){
+      const ready=()=>prev?.configured&&inventory?.providers[slot]===prev&&!requesting&&resourceVisible()&&fresh()&&
+        !keyEditing()&&!origin.disabled&&(retired?retiredList.contains(origin)&&prev.retired&&prev.revision===retired.revision:current()===slot);
+      const question=retired?"Remove the retired saved key for "+slot+"?":"Remove the saved key for "+name+"?";
+      if(!ready()||!confirm(question)||!ready())return;
+    }else if(prev?.configured&&["save","pair","revoke"].includes(action)&&
+        !confirm(({pair:"Replace the pairing code for ",revoke:prev.mode==="ssh"?"Disconnect and delete the saved login for ":"Revoke reporting for ",
+          save:"Replace the saved key for "})[action]+name+"?"))return;
     const epoch=++resourceEpoch;
     let projectReader=projects.watchReader(),projectMotion;
     const captureProjectMotion=()=>{
       if(!projectReader)return;
       projectMotion=projectReader.focused();projectReader.close();projectReader=null;
     };
-    const readFocus=!action&&!poll?ownedReader(refresh,{current:()=>resourceVisible()&&epoch===resourceEpoch}):null;
+    const readFocus=origin?ownedReader(origin,{current:()=>resourceVisible()&&epoch===resourceEpoch}):null;
     clearTimeout(resourceTimer);hideResources();
     const parked=captureSelectorFocus(poll,epoch);
     const busy=()=>{requesting=true;resourceControls();};
+    if(!poll){placeStatus();text("resource-status",action?"Checking…":"Refreshing…");}
     if(readFocus){
-      placeStatus();text("resource-status","Refreshing…");
       readingRefresh=readFocus;readFocus.park(status,busy);
     }else if(parked)parked.reader.park(parked.label,busy);
     else busy();
-    if(!poll&&!readFocus){
-      placeStatus();
-      text("resource-status",action?"Checking…":"Refreshing…");
-    }
     let helpFocus,selectorFocused;
     // Sample the reader's actual viewport before the response changes the
     // status or collapses/restores the resource body.
@@ -522,12 +529,13 @@ export function resourcePanel({api,visible,expires,members}){
       const result=await api(action?"resource":"resources",payload);
       if(!resourceVisible()||epoch!==resourceEpoch)return;
       captureViewport();
-      if(action&&!(action==="revoke"&&!result[area][slot])&&result[area][slot].revision!==prev.revision+(["check","reveal"].includes(action)?0:1))throw Error();
+      if(retired){if(!result.providers||Object.hasOwn(result.providers,slot))throw Error();}
+      else if(action&&!(action==="revoke"&&!result[area][slot])&&result[area][slot].revision!==prev.revision+(["check","reveal"].includes(action)?0:1))throw Error();
       inventory={servers:result.servers,providers:result.providers,compute:result.compute,public:result.public};
       if(poll&&prev?.revision!==selectedProvider().revision)text("resource-status","");
       syncServers();
       let message=({pair:"Paired. Waiting for a report.",revoke:prev?.mode==="ssh"?"Server disconnected.":"Pairing revoked.",save:"Key saved.",
-        remove:"Key removed.",reveal:"",check:""})[action]||"";
+        remove:retired?"Retired permission removed.":"Key removed.",reveal:"",check:""})[action]||"";
       if(action==="check"){
         const c=result.check;
         const one=c.count===1&&!c.more;
@@ -552,13 +560,14 @@ export function resourcePanel({api,visible,expires,members}){
       const pendingImage=!action&&preparation()?.state==="unconfirmed";
       inventory=null;
       text("resource-status",pendingImage?uncertainImage+" Refresh Resources for the latest report.":
+        retired?"No confirmation. Refresh Resources before trying again.":
         e.status?e.message:action?"No confirmation. Refresh before trying again.":"Could not load Resources. Refresh to try again.");
     }finally{
       captureProjectMotion();
       if(epoch===resourceEpoch){
         requesting=false;drawResources(projectMotion);
         if(parked&&readingSelector===parked){
-          const same=parked.control.isConnected&&!parked.control.disabled&&parked.control.value===parked.value&&parked.control.getClientRects().length;
+          const same=parked.control.isConnected&&!parked.control.disabled&&parked.same()&&parked.control.getClientRects().length;
           // A removed server or failed read must never move focus to an
           // unrelated selected value. Use the visible, read-only retry.
           const next=same?parked.control:refresh;
@@ -579,7 +588,10 @@ export function resourcePanel({api,visible,expires,members}){
     }
   }
   // The toggle event is deferred. Clear the file selection on the closing click.
-  $("resources").querySelector("summary").addEventListener("click",()=>{
+  summary.addEventListener("keydown",e=>{
+    if(e.repeat&&(e.key==="Enter"||e.key===" "))e.preventDefault();
+  });
+  summary.addEventListener("click",()=>{
     if($("resources").open){projects.reset();closeLogin();hideResources();$("inbox-token").value="";}
   });
   $("resources").ontoggle=()=>{
@@ -605,7 +617,15 @@ export function resourcePanel({api,visible,expires,members}){
   $("compute-key").oninput=()=>{hideResources();resourceControls();};
   $("compute").onsubmit=e=>{e.preventDefault();resourcesRequest("save");};
   $("dismiss-code").onclick=$("compute-hide").onclick=hideResources;
+  // Pointer release can still click the same button after a report replaces the key.
+  let pressedKey;
+  removeKey.onpointerdown=()=>{pressedKey=providerIdentity();};
+  removeKey.onclick=e=>{
+    const changed=e.detail&&pressedKey&&pressedKey!==providerIdentity();
+    pressedKey=null;
+    if(!changed)resourcesRequest("remove");
+  };
   for(const [id,action] of Object.entries({pair:"pair",revoke:"revoke","compute-check":"check",
-    "compute-show":"reveal","compute-remove":"remove"}))$(id).onclick=()=>resourcesRequest(action);
+    "compute-show":"reveal"}))$(id).onclick=()=>resourcesRequest(action);
   return {reset:resetResources,hide:hideResources,update};
 }

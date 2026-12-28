@@ -48,6 +48,25 @@ def _identifier_words(text):
             yield from (word for word in _words(token) if len(word)<=64)
 
 
+def _query_words(text, *, literal=False):
+    """Use ordinary words first. Explicit spelling can resolve ties."""
+    primary = set(_terms(text))
+    identifiers = set(_identifier_words(text)) - primary
+    if literal and not (primary or identifiers):
+        # A direct note lookup can name any token, including a common word.
+        primary = {word for word in _words(text) if len(word) <= 64}
+    return primary or identifiers, identifiers
+
+
+def _match_score(text, terms, identifiers=()):
+    """Prefer explicit spelling over ordinary prose at equal whole-word overlap."""
+    matched = len(terms.intersection(_words(text)))
+    if not matched or not identifiers:
+        return matched
+    exact = len(identifiers.intersection(_identifier_words(text)))
+    return matched * (len(identifiers) + 1) + exact
+
+
 _JOIN = re.compile(r"\b(?:correction[.!]|correcci[oó]n[.!]|(?:mr|mrs|ms|dr|prof|sr|sra|dra|e\.g|i\.e)\.)$",re.I)
 _DATE_UNIT = re.compile(r"\b(?:jan|ene|feb|mar|apr|abr|may|jun|jul|aug|ago|sep|sept|oct|nov|dec|dic|"
                         r"approx|aprox|no|n[uú]m)\.$",re.I)

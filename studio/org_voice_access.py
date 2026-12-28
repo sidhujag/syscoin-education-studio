@@ -251,11 +251,20 @@ def pinned(db, call):
 
 
 def current(db, call, deployment):
-    pin = pinned(db, call)
+    return _current(db, call, deployment, pinned(db, call))
+
+
+def _current(db, call, deployment, pin):
     if pin:
         return call["deployment"] == deployment and pin == _grant(
             db, call["actor"], deployment, meeting=call["channel"] == "Meet")
     return call["actor"] not in org_arrival_mail.external(db,[call["actor"]])
+
+
+def connected_call(db, call, deployment, pin):
+    """Check a call and its original grant read together in this transaction."""
+    from . import org_appearance
+    return _current(db, call, deployment, pin) and org_appearance.call_current(db, call)
 
 
 def connected(db, ticket, deployment):
@@ -263,6 +272,5 @@ def connected(db, ticket, deployment):
     if not (org_peer_access.installed(db,"org_voice_call_grants")
             or org_peer_access.installed(db,"org_call_appearance")):
         return True
-    from . import org_appearance
     call = db.execute("SELECT * FROM org_calls WHERE ticket=%s", (ticket,)).fetchone()
-    return bool(call and current(db, call, deployment) and org_appearance.call_current(db,call))
+    return bool(call and connected_call(db, call, deployment, pinned(db, call)))

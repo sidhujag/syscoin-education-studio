@@ -162,8 +162,10 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   }
   function revealControl(el){
     if(!fullyVisible(el)){
-      el.scrollIntoView({block:"nearest",behavior:"instant"});
-      const r=el.getBoundingClientRect(),b=readingBounds();
+      // Nearest can leave both edges clipped when the title outgrows the pane.
+      const b=readingBounds(),block=el.getBoundingClientRect().height>b.bottom-b.top?"start":"nearest";
+      el.scrollIntoView({block,behavior:"instant"});
+      const r=el.getBoundingClientRect();
       const delta=r.top<b.top?Math.floor(r.top-b.top):r.bottom>b.bottom?Math.ceil(r.bottom-b.bottom):0;
       if(delta&&Math.abs(delta)<=1)scroller.scrollBy({top:delta,behavior:"instant"});
     }
@@ -193,9 +195,12 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   }
   function anchor(el){
     const action=el.dataset.workControl,at={key:el.dataset.key,source:el.dataset.source,action,y:offset(el)};
-    const detailControl=action?.startsWith("detail:")||team&&at.source||
-      (page?.item&&!signature.startsWith("error:")&&(action==="refresh"||action==="back"||/^(links|outputs|events):(older|newer):/.test(action||"")));
-    if(detailControl)at.reading=readingFocus(el);
+    // Carry keyboard tracking only while the reader still owns this control.
+    // Replacing the page ends the original focus visit and its resize observer.
+    if((action||at.source)&&readingIds.get(el)?.())at.followControl=true;
+    else if(action?.startsWith("detail:")||at.source||action==="refresh"||
+      (page?.item&&!signature.startsWith("error:")&&(action==="back"||/^(links|outputs|events):(older|newer):/.test(action||""))))
+      at.reading=readingFocus(el);
     if(at.reading?.offscreen)at.article=outputAnchor();
     return at;
   }
@@ -213,7 +218,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     el.focus({preventScroll:true});
     if(!reveal||document.activeElement!==el)return;
     // Restored recovery actions can move again when the pane reflows.
-    if(el.matches(":focus-visible"))followReading(el);
+    if(el.matches(":focus-visible,.task-title"))followReading(el);
     else revealControl(el);
   }
   function position(box,at,focusPage,reveal=true){
@@ -233,6 +238,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         return;
       }
       if(reveal)scroller.scrollTop+=offset(row)-at.y;
+      if(at.followControl)return focusControl(row,reveal);
       row.focus({preventScroll:true});
       if(at.followId&&document.activeElement===row)return followTask(row);
       const y=offset(row),height=embedded?innerHeight:root.clientHeight;
@@ -259,7 +265,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         // An explicit new task or Retry can focus a title below the compact
         // toolbar. Reveal that owned title, not a previous reading anchor.
         if((team||root.id==="side-work")&&!at&&focusPage&&reveal&&target.matches(".task-title"))
-          focusReading(target,{fullyVisible:true});
+          focusControl(target,true);
         else target.focus({preventScroll:true});
         if(page.search&&target.matches(".task-card:focus-visible"))followTask(target);
       }
@@ -383,19 +389,24 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     // A viewport change can also clamp the old scroll offset. A scrollbar
     // movement in an unchanged layout belongs to the reader instead.
     const layout=()=>[scroller.clientWidth,scroller.clientHeight,scroller.scrollHeight].join();
-    let prior; // Native focus can center the card before the first layout sample.
+    // Focus can center the card before the first layout sample. If the
+    // reader instead scrolls it out of view, even before the scroll event,
+    // neither the first sample nor a replacement should bring it back.
+    let prior,shown=scroller.scrollTop;
+    const limit=()=>Math.max(0,scroller.scrollHeight-scroller.clientHeight);
     const motion=watchReaderScroll({events,scrollEvents:embedded?window:root,focused,
-      position:()=>scroller.scrollTop,limit:()=>Math.max(0,scroller.scrollHeight-scroller.clientHeight),
+      position:()=>scroller.scrollTop,limit,
       sampled:scroll=>{if(scroll&&layout()===prior)stop();}});
     const size=new ResizeObserver(follow);
-    const owned=()=>focused()&&!motion.focused();
+    const owned=()=>focused()&&!motion.focused()&&
+      (scroller.scrollTop===Math.min(shown,limit())||!readingFocus(target).offscreen);
     function stop(){
       motion.close();size.disconnect();readingIds.delete(target);
       window.removeEventListener("resize",follow);
     }
     function follow(){
       if(!owned())return stop();
-      reveal();motion.reset();prior=layout();
+      reveal();motion.reset();prior=layout();shown=scroller.scrollTop;
     }
     readingIds.set(target,owned);
     size.observe(root);size.observe(label);size.observe(container);
@@ -731,9 +742,10 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     const valid=()=>cycle===request&&current();
     let origin=document.activeElement;
     let resultNotice;
-    // A direct task can replace its opener (for example, a profile review).
-    // Move focus only if the user hasn't moved on during the request.
-    const focusPage=!!next.back||(!page&&!!next.item)||(!searchBar.contains(origin)&&origin?.matches("button:focus-visible"));
+    // Direct opens and explicit task retries replace their opener. A tap
+    // may leave focus on the dialog. A later focus move still wins.
+    const openingTask=!!next.item&&(!page||!quiet&&next===page);
+    const focusPage=!!next.back||openingTask||(!searchBar.contains(origin)&&origin?.matches("button:focus-visible"));
     const previous=page;
     if(!next.item&&!next.message&&(!previous||previous.item||previous.message||previous.search!==next.search))
       taskQuery.value=next.search||"";
@@ -813,9 +825,10 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         if(quiet&&!active)root.scrollTop=top;
         else if(!firstIndex&&(quiet||ownsFocus(focus)))position(box,active||at,focusPage,reveal);
       }
-      // Restore the reader's position first. Subsequent keyboard focus can
-      // enter the grid from either side, including filters and pagination.
-      box.querySelector(".task-refresh")?.addEventListener("focus",followControl);
+      // Restore the reader's position first. Follow new keyboard visits to
+      // detail actions, including the linked discussion and its Back button.
+      const actions=page.item||page.message?box:box.querySelector(".task-refresh");
+      actions?.addEventListener("focusin",followControl);
       grid?.addEventListener("focusin",({target})=>{
         if(target.matches(".task-card:focus-visible"))followTask(target);
       });

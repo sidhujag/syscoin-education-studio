@@ -24,6 +24,12 @@ Use [Impeccable](https://github.com/pbakaus/impeccable)'s critique/audit distinc
 
 ## Reproduce Team and Chats
 
+At 320 × 180, search for the shared middle part of two long names. Check that both the match and the distinguishing text stay visible as text size doubles. Highlight a recipient, scroll the result out of sight and try Enter and Tab. Confirm the selected identity before sending. Change a large audience and read the first and last names alongside an unsent draft.
+
+Scroll a short Profile with a mouse, then press the assigned task without switching to the keyboard first. Its target must stay under the pointer through release. Tab back through attachments after opening and closing the Apps tray. Check every focused control against the real edge of the keyboard and verify that removing a file keeps the draft and selection.
+
+Hold Enter on Mute through a state change and a repeat. Confirm one change, then unmute with a fresh press. In Settings, hold a removal action while a report refreshes. A replacement resource needs a fresh confirmation. An unchanged report should preserve the reading position and the selected resource.
+
 When a channel action loses its response, hold Space on Restore or Agree while Studio checks the result. Release it after the action becomes available. Check the saved state and request count before pressing again. Only a fresh press may start a new request. Repeat after moving away and back with Tab. For Archive, record whether the first confirmation was accepted or dismissed.
 
 Give ten people the same first name. Choose the last match from a channel and a thread. Check the submitted recipient ID. Change the audience to two members whose names include commas or middle dots. Verify that each name has a distinct boundary in the review and that the last name remains reachable after enlarging the text. Approving the list must leave the draft unsent.

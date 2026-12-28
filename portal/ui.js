@@ -584,16 +584,27 @@ const mentionWords=row=>mentionRows.get(row).label.slice(1).trim().split(/\s+/u)
 // Observe the highlighted row too. Larger type can wrap a label without
 // resizing the menu. Reflow outside the observer's measurement pass.
 export function mentionPreview(list){
-  let selected,query,frame;
+  let selected,query,frame,position,height;
+  function track(){
+    position=list.scrollTop;height=list.scrollHeight;
+  }
+  function browse(){
+    if(position!==null&&list.scrollTop!==position&&list.scrollHeight===height&&
+       !elementPlacement(selected.firstElementChild||selected)?.full)position=null;
+  }
   const resize=new ResizeObserver(()=>{
     if(frame!==undefined)return;
     frame=requestAnimationFrame(()=>{
       frame=undefined;
-      if(!list.hidden&&selected?.parentNode===list)revealMention(list,selected,query,true);
+      if(list.hidden||selected?.parentNode!==list)return;
+      // Wrapping earlier names can displace the selected row. Follow
+      // that row until the reader scrolls away or pages through it.
+      revealMention(list,selected,query,position===null);
+      if(position!==null)track();
     });
   });
   function clear(){
-    resize.disconnect();selected=undefined;
+    resize.disconnect();selected=undefined;list.removeEventListener("scroll",browse);
     if(frame!==undefined)cancelAnimationFrame(frame);
     frame=undefined;
     list.style.removeProperty("scroll-snap-type");
@@ -602,9 +613,43 @@ export function mentionPreview(list){
   function show(row,term){
     selected=row;query=term;
     revealMention(list,row,term);
+    track();list.addEventListener("scroll",browse);
     resize.observe(list);resize.observe(row);
   }
-  return {clear,show};
+  function place(option,reveal){
+    const placed=elementPlacement(option);
+    if(!placed)return false;
+    const {rect:row,clip:port}=placed,height=port.bottom-port.top;
+    // A readable glyph can still fit in a strip too short to touch. Check
+    // the scrollport on placement and the actual exposed row on selection.
+    if(matchMedia("(any-pointer:coarse)").matches){
+      if(height<44)return false;
+      const exposed=Math.min(row.bottom,port.bottom)-Math.max(row.top,port.top);
+      if(!reveal&&Math.round(exposed)<44)return false;
+    }
+    const label=new Range();label.selectNodeContents(option);
+    const text=label.getBoundingClientRect();
+    // Show the whole label when possible. Oversized labels can be read a
+    // line at a time with native scrolling and Page Up/Down.
+    const lines=(text.height<=height+.5?[text]:[...label.getClientRects()]).filter(r=>
+      r.height>0&&r.width>0&&r.height<=height+.5&&r.left>=port.left-.5&&r.right<=port.right+.5);
+    if(!lines.length)return false;
+    const visible=r=>r.top>=port.top-.5&&r.bottom<=port.bottom+.5;
+    // A resize or scroll may beat the observer. Never reveal an unseen
+    // recipient and accept it on the same key or pointer action.
+    if(!reveal)return lines.some(r=>visible(r)&&option.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+    const target=row.height<=height+.5?row:lines.find(visible)||lines.find(r=>r.bottom>port.top)||lines.at(-1);
+    if(!visible(target)){
+      // On a snapping list a move of just a few pixels can settle back on
+      // the old name. Move to the new row's center, keeping long labels pageable.
+      // WebKit can truncate a fractional scroll and leave the last glyph clipped.
+      const snap=target===row&&getComputedStyle(list).scrollSnapType!=="none";
+      list.scrollTop+=snap?row.top-port.top-(height-row.height)/2:
+        target.top<port.top?Math.floor(target.top-port.top):Math.ceil(target.bottom-port.bottom);
+    }
+    return true;
+  }
+  return {clear,show,place};
 }
 
 // Keep a grapheme run that distinguishes this word from the other
@@ -642,6 +687,25 @@ function mentionClip(word,alternatives){
   };
 }
 
+// If no short substring identifies a repeated ID, show the same positions
+// for all namesakes. Keep a character only if it separates a remaining tie.
+function mentionID(list,choice){
+  const name=wordKey(choice.name);
+  const ids=Array.from(list.children,row=>mentionRows.get(row))
+    .filter(peer=>wordKey(peer.name)===name).map(peer=>peer.id);
+  if(ids.length<2||ids.some(id=>id.length!==choice.id.length))return;
+  let count=1,part="",keys=ids.map(()=>"");
+  for(let i=0;i<choice.id.length;i++){
+    const next=keys.map((key,j)=>key+ids[j][i]),groups=new Set(next).size;
+    if(groups===count){
+      if(part&&!part.endsWith("…"))part+="…";
+    }else{
+      part+=choice.id[i];count=groups;keys=next;
+    }
+  }
+  return "ID "+part;
+}
+
 // Treat the words of a compound surname like other name parts. Keep
 // the matched word intact, along with any ID used to resolve a tie.
 function mentionParts(row,prefix){
@@ -675,14 +739,22 @@ function mentionDetail(list,option,prefix){
   const key=wordKey(title);
   let peers=others.filter((_,i)=>otherTitles[i]===key);
   const unique=peers.length===0;
+  const frequency=new Map();
+  for(const row of [words.map(wordKey),...others])for(const word of new Set(row))
+    frequency.set(word,(frequency.get(word)||0)+1);
   const detail=[];
   for(let i=words.length-1;i>=0&&peers.length;i--){
     if(i===match||words[i]==="·")continue;
     const same=peers.filter(peer=>peer.at(i-words.length)===wordKey(words[i]));
     if(same.length===peers.length)continue;
+    // One word unique to this choice is clearer than a row of initials.
+    if(frequency.get(wordKey(words[i]))===1)detail.length=0;
     detail.unshift(i);
     peers=detail.length===1?peers.filter(peer=>peer.includes(wordKey(words[i]))):same;
   }
+  // When every other match has a word of its own, this one can show
+  // a readable pair instead of shrinking a long list of shared names.
+  if(detail.length>2&&others.every(row=>row.some(key=>frequency.get(key)===1)))detail.length=2;
   if(!detail.length&&!peers.length&&words.length>1)detail.push(match?0:words.length-1);
   // The match itself can be what distinguishes two people. Do not
   // abbreviate it to their shared prefix to make a surname fit.
@@ -694,14 +766,20 @@ function mentionDetail(list,option,prefix){
 
 // A person may match on a middle name even when they're the only result.
 // Keep that word and the parts that tell the choices apart in view.
-function revealMention(list,option,query,resize=false){
+function revealMention(list,option,query,reading=false){
   if(!option)return;
   const label=option.lastChild,height=list.clientHeight,range=new Range();
   range.selectNodeContents(label);
   const prior=option.firstElementChild;
-  if(!height||range.getBoundingClientRect().height<=height+.5){prior?.remove();return;}
   const top=list.getBoundingClientRect().top+list.clientTop;
-  if(resize){
+  if(!height||range.getBoundingClientRect().height<=height+.5){
+    prior?.remove();
+    const rect=range.getBoundingClientRect();
+    if(height&&!reading&&(rect.top<top-.5||rect.bottom>top+height+.5))
+      list.scrollTop+=Math.round(rect.top-top+(rect.height-height)/2);
+    return;
+  }
+  if(reading){
     // A reader can be further down the name or browsing other options.
     const rect=(prior||option).getBoundingClientRect();
     // Zoom can snap a previously short name to the middle before the
@@ -787,12 +865,17 @@ function revealMention(list,option,query,resize=false){
         if(!parts.includes(""))return fits(word,parts,true);
       }))return true;
     }
+    const choice=mentionRows.get(option);
+    if(choice.marked&&names.length===1&&names[0]===choice.id){
+      const id=mentionID(list,choice);
+      if(id&&(fits(title,[id])||fits(short,[id])))return true;
+    }
     return false;
   }
   if(!present()){
     preview.remove();
     const first=range.getClientRects()[0];
-    if(first&&!resize)list.scrollTop+=Math.floor(first.top-top);
+    if(first&&!reading)list.scrollTop+=Math.floor(first.top-top);
     return;
   }
   preview.style.setProperty("--mention-center",height/2+"px");

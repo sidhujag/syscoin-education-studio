@@ -18,9 +18,9 @@ def install_work_indexes(db):
     """Select current and completion-day roots without walking the goal archive."""
     # A deployment reopens the same native workspace. Avoid taking a table
     # lock for index DDL on subsequent cold starts.
-    if db.execute("""SELECT count(*)=2 FROM pg_catalog.pg_class
-            WHERE relnamespace=to_regnamespace(quote_ident(current_schema())) AND relkind='i'
-            AND relname IN ('org_peer_current_opportunity','org_peer_closed_opportunity')""").fetchone()[0]:
+    names = ("org_peer_current_opportunity", "org_peer_closed_opportunity")
+    indexes = db.relation_kinds(*names)
+    if all(indexes.get(name) == "i" for name in names):
         return
     db.execute("""CREATE INDEX IF NOT EXISTS org_peer_current_opportunity
         ON org_peer_entries(goal,id) WHERE kind='opportunity' AND state IN ('open','claimed')""")
@@ -152,10 +152,7 @@ class Board:
         if opportunities is not None and descendants is None:
             # Resolve both relations in this workspace with one catalog read.
             # A matching name elsewhere cannot index a branch in this schema.
-            relations = {row[0]:row[1] for row in scope.db.execute("""SELECT relname,relkind
-                FROM pg_catalog.pg_class
-                WHERE relnamespace=to_regnamespace(quote_ident(current_schema()))
-                AND relname IN ('org_peer_entries','org_peer_references')""")}
+            relations = scope.db.relation_kinds("org_peer_entries", "org_peer_references")
             if relations.get("org_peer_entries") not in ("r","p"):
                 return
         elif not access.installed(scope.db):

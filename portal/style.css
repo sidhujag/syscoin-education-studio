@@ -488,14 +488,16 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #copy-calendar-tag{padding:8px 12px;font-size:13px}
 #calendar-tag{display:block;margin:6px 0;overflow-wrap:anywhere;font-size:12px;-webkit-user-select:all;user-select:all}
 #member-guidance,#member-inspection{margin-top:6px;font-size:14px}
-#member-guidance summary{color:var(--mint);cursor:pointer;padding:9px 0}
+#member-guidance summary,#member-inspection summary{color:var(--mint);cursor:pointer;padding:9px 0;
+ align-content:center}
+/* Leave a full touch row at fractional scroll offsets, even after expansion. */
+#member-guidance summary,#member-inspection summary,#inspection-refresh{min-height:45px;scroll-margin-block:1px;outline-offset:-2px}
 #member-guidance textarea{display:block;width:100%;min-height:92px;margin:7px 0;resize:vertical}
 #member-guidance .buttons{gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:8px}
 #member-guidance button{padding:8px 12px}
 #role-note{flex:1 1 110px}
 #role-conflict{padding:9px 0}
 #role-current{margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere}
-#member-inspection summary{color:var(--mint);cursor:pointer;padding:9px 0}
 #inspection-refresh{padding:8px 12px;flex:none}
 #inspection-report .inspection-model{padding:8px 0}
 #inspection-report strong,#inspection-report small{display:block;overflow-wrap:anywhere}
@@ -645,7 +647,10 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  padding-left:7px;font-size:12px;line-height:1;flex:none}
 /* Keep damaged attachments alongside the others, away from the send action.
    Reserve the same end of the row on removal until the selection changes. */
-#detail #send{--file-caption-line:1.375;--file-gap:2px;--file-slot:calc(44px + var(--file-gap));--touch-space:14px}
+#detail #chat-main{
+ --file-caption-line:1.375;--touch-space:14px;--cleared-row:calc(44px + 2 * var(--touch-space))
+}
+#detail #send{--file-gap:2px;--file-slot:calc(44px + var(--file-gap))}
 #detail #send:has(#attachments:not([hidden])):has(#failed-file:not([hidden])){
  /* Reserve a thumbnail and Preview. Let the longest word widen the
     middle track without moving Emoji away from Send. */
@@ -775,7 +780,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 /* Leave a full touch target and clearance on both sides in the cleared
    strip. A repeat tap should miss both the history and the caption. */
 #detail #send:not(:has(~ #receipt .file-rejection)){
- & #attachments.keep-space{box-sizing:content-box;min-height:calc(44px + 2 * var(--touch-space))}
+ & #attachments.keep-space{box-sizing:content-box;min-height:var(--cleared-row)}
  /* A lone failure can leave the transcript under a second tap. Keep
     its place until the editor regains focus, including a separate row. */
  @container chat (max-height:540px){
@@ -783,7 +788,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
    --cleared-file:"Removed";
    & .composer-bar::before{min-height:calc(2 * var(--file-label-size));align-content:center}
    &:has(#failed-file.own-row){
-    padding-block-start:calc(44px + 2 * var(--touch-space));
+    padding-block-start:var(--cleared-row);
     & .composer-bar::before{content:var(--cleared-file);position:absolute;bottom:calc(100% + var(--touch-space));
      inset-inline:0;min-height:44px;text-align:center;color:var(--muted);font-size:.75em}
    }
@@ -846,17 +851,22 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
   #send:has(#attachments[hidden]) #file-warning{line-height:normal}
  }
 }
-@container chat (max-height:540px){
- /* Measure the composer itself. Its text can be enlarged independently
-    of the conversation, even beside an open Profile. */
- #detail #send:has(#attachments[hidden]):has(#failed-file.own-row:not([hidden])){
+/* Keep measuring the failed caption through height changes. The picker
+   can stay open as the warning moves between one row and two. */
+#detail #send:has(#attachments[hidden]):has(#failed-file.own-row:not([hidden])){
+ container:failed-draft / inline-size;
+ @container chat (max-height:540px){
   /* fitDraft subtracts the form's height outside the bar. Keep this
      the same as the compact row so a reflow cannot undo its own fit. */
-  container:failed-draft / inline-size;padding:0;
+  padding:0;
+  /* Without form padding, keep Send clear of the chat scrollbar. */
+  & #post{margin-inline-end:0}
   /* The warning already uses the space available for a second row. */
   & #emoji-tray{--emoji-rows:1;--emoji-row:max(46px,1em + 4px);line-height:1}
   &:has(#emoji-tray:not([hidden])){font-size:max(1em,var(--caption-size,1em))}
  }
+}
+@container chat (max-height:540px){
  @container failed-draft (max-width:max(370px,10.5em)){
   #detail #send:has(#attachments[hidden]) .composer-bar:has(#failed-file.own-row:not([hidden])){
    display:grid;grid-template-columns:minmax(0,1fr) 44px 44px;gap:0 4px;align-items:center;
@@ -1334,14 +1344,14 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 }
 .task-page{font-size:14px;overflow-wrap:anywhere}
 .task-page h4{margin:18px 0 8px;font-weight:600;font-size:15px;letter-spacing:-.02em}
-.task-page .task-title{margin:4px 0 9px;font-size:20px;line-height:1.24}
+.task-page .task-title{margin:4px 0 9px;scroll-margin-block:6px;font-size:20px;line-height:1.24}
 .task-nav,.task-filter,.task-byline{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .task-nav{justify-content:space-between;margin:0 0 10px}
 .task-nav>strong{font-size:15px;flex:1}
 .task-action,.task-back,.task-unlink,.task-refresh,.task-open{padding:7px 10px;font-size:13px}
 .task-back,.task-refresh,.task-unlink{font-weight:500;padding:6px;background:transparent;border:none;color:var(--muted)}
 .task-refresh{margin-left:auto;outline-offset:-2px}
-.task-back,.task-open{color:var(--mint)}
+.task-back,.task-open{color:var(--mint);outline-offset:-2px}
 .task-search{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
 .task-search input{flex:1 1 max(10rem,6.5em);min-width:0;width:auto}
 .task-search input::placeholder{color:var(--muted);opacity:1}
@@ -1393,7 +1403,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 }
 .task-copy{white-space:pre-wrap;unicode-bidi:plaintext;color:#dcebe3;margin:6px 0 12px;line-height:1.5}
 .task-source{border:1px solid var(--hair);border-radius:10px;background:#0e201b;margin:7px 0}
-.task-conversation{display:block;text-align:left;width:100%;border:0;padding:11px 12px;background:transparent}
+.task-conversation{outline-offset:-2px;display:block;text-align:left;width:100%;border:0;padding:11px 12px;background:transparent}
 .task-sample{color:var(--muted);font-size:13px;margin-top:5px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 .task-unlink{display:block;margin:-4px 5px 3px auto;font-size:12px}
 .task-update{padding:11px 0;border-top:1px solid var(--hair)}
@@ -2038,6 +2048,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail #chat{gap:3px;padding-block-end:max(6px,env(safe-area-inset-bottom))}
  #detail #messages{min-height:0;padding-block:2px}
  #detail #messages .message-more{scroll-margin-block:1px;outline-offset:-2px}
+ /* A keyboard action needs a full target and its outline even when the
+    editor fills the pane. */
+ #detail #messages:has(:focus-visible){flex:1 0 58px;scroll-padding-block:5px}
  /* Preserve the same two lines when a failed preview becomes a warning. */
  #detail #chat:has(#emoji-tray:not([hidden])) #messages{min-height:clamp(58px,calc(2lh + 4px),75px)}
  #detail #chat:has(#follow-up:not([hidden])) #messages{min-height:1lh}
@@ -2170,7 +2183,12 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail.channel-chat[data-side=profile] #chat-side:has(#group-status[hidden]){
   flex-basis:auto;max-height:min(55%,clamp(110px,28cqh,145px))}
  #detail[data-side=profile]:has(#pages:not([hidden])) #chat-side{flex-basis:max(110px,21cqh)}
- #detail[data-side=profile]:has(#pages:not([hidden])) #chat-side:has(#profile-work:not([hidden])){flex-basis:max(90px,21cqh)}
+ #detail[data-side=profile]:has(#pages:not([hidden])) #chat-side:has(#profile-work:not([hidden])){
+  flex-basis:max(100px,21cqh);
+  & #person-more{padding-block:2px;margin-block-end:0}
+  & :is(.manager-contact,#profile-work){outline-offset:0}
+  & #profile-assignment{margin-top:0}
+ }
 }
 @container chat (max-height:320px) and (max-width:500px){
  /* On a very short phone keep Close beside the profile content. */
@@ -2180,6 +2198,10 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail #chat-side #profile-work{padding:2px;outline-offset:-2px;scroll-margin-block:0}
  #detail[data-side=profile] #person-more:has(#profile-work:not([hidden])){padding-inline:4px 14px}
  #detail[data-side=profile] #person-more{flex:1;min-width:0}
+ /* Keep the focused profile row reachable above a tall caption. Give
+    wrapping disclosures the full reader while navigating their contents. */
+ #detail[data-side=profile] #chat-side:has(:focus-visible){min-height:max(45px,1.4em)}
+ #detail[data-side=profile] #chat-side:has(details :focus-visible){min-height:100%}
  #detail[data-side=profile] #chat-side .side-head{padding:0 4px;border-bottom:0}
  /* Phones have no side grip. Give the decisions that space and keep
     a pixel between the reader and Close for rounded hit tests. */
@@ -2209,7 +2231,11 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  /* Keep an enlarged two-line restore or check action in view. */
  #detail:not(.view-only)[data-side=profile] #chat-side:has(#group-status:not([hidden])){flex-basis:min(160px,46cqh);max-height:62%}
  /* Let the transcript shrink before Earlier and Send have to scroll. */
- #detail[data-side=profile]:has(#profile-work:not([hidden])) #chat:has(#pages:not([hidden])) #messages{min-height:min(1lh,36px)}
+ #detail[data-side=profile]:has(#profile-work:not([hidden])) #chat:has(#pages:not([hidden])){
+  gap:2px;
+  & #messages{min-height:min(1lh,36px)}
+  & #messages .message-post:last-child{padding-bottom:0;margin-bottom:0}
+ }
 }
 @container chat (max-width:370px) and (max-height:280px){
  /* Give the check notice room for tall glyphs above the two actions. */
@@ -2384,14 +2410,19 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   & #chat-body:has(#group-status[hidden]){container:chat-body / size}
   /* Keep large captions and the preview controls below the profile.
      Where the rows need to scroll, leave Close a full touch target. */
-  & #chat-body:has(#attachments:not([hidden])):has(#failed-file:not([hidden]),#attachments.keep-space) #chat-side{
+  & #chat-body:has(#attachments:not([hidden]),#failed-file.own-row):has(#failed-file:not([hidden]),#attachments.keep-space) #chat-side{
    min-height:max(45px,1.4em);
    & #side-close{margin-inline-end:14px}
   }
   & #chat-body #chat-main:has(#attachments[hidden]):has(#failed-file:not([hidden]),#attachments.keep-space){
    /* Two warning lines above the buttons, their 9px gap and the form border. */
    --file-row-height:calc(2 * 11 / 12 * var(--file-label-size) + 44px + 9px + 2px);
-   min-height:min(100%,max(3em,2.5 * var(--caption-size,1em),var(--file-row-height,0px)))
+   min-height:min(100%,max(3em,2.5 * var(--caption-size,1em),var(--file-row-height,0px)));
+   /* On closing the picker the profile returns above this pane. Keep
+      the entire cleared row and the caption below it in the chat. */
+   &:has(#failed-file.own-row[hidden]){
+    --file-row-height:calc(var(--cleared-row) + max(44px,var(--file-caption-line) * var(--caption-size)) + 2px)
+   }
   }
   /* A mixed row also needs two lines of warning above one full line
      of the caption, plus the form borders. */
@@ -2469,6 +2500,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  }
 }
 @container chat (max-height:540px){
+ /* When a result gives way to Retry, leave room for the explanation above it. */
+ #detail #chat-side #side-work:has(>.task-error-actions){padding-block-end:4px;
+  & >.task-caption{margin-block-end:4px}}
  #detail:not(.view-only):is([data-side=work],[data-side=shared]) #chat-side{
   container:short-side / size;display:grid;grid-template:auto minmax(0,1fr) / minmax(0,1fr)
  }

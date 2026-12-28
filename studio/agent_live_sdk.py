@@ -23,7 +23,9 @@ _CONTEXT_INTERVAL = 5
 _CLIENT = ["response.item.create","response.create","session.close","session.input_audio.mute",
            "session.thinking.append"]
 _RESULTS = ("response.completed","response.incomplete","response.failed")
-_CALLER = ("session.input_transcript.delta",agent_call_memory.INPUT_COMPLETE,agent_call_memory.INPUT_PARTIAL)
+_RENDERER_INPUTS = (agent_call_memory.INPUT_COMPLETE,agent_call_memory.INPUT_PARTIAL)
+_RENDERER_CAPTIONS = (*_RENDERER_INPUTS,*agent_call_memory.RENDERER_OUTPUTS)
+_CALLER = ("session.input_transcript.delta",*_RENDERER_INPUTS)
 # The operator needs no hosted tool executor. Accept only the Studio voice functions
 # with their fixed argument types. No remote connectors, headers or custom endpoints.
 _FUNCTIONS = {"present_steps":{"deck":"string"}, "search_studio":{"query":"string"}, "studio_status":{"refresh_servers":"boolean"},
@@ -372,21 +374,34 @@ class _Relay:
         data=dict(type=event.type,event_id=_id(event.event_id),start_ms=event.start_ms,end_ms=event.end_ms,
                   delta=agent_store.text(event.delta,8192,empty=True))
         _bounded(data,_keys(self.grant))
-        if event.type in (agent_call_memory.INPUT_COMPLETE,agent_call_memory.INPUT_PARTIAL):
+        if event.type in _RENDERER_CAPTIONS:
             _require(bool(getattr(self.grant,"media",None)))
+        if event.type==agent_call_memory.INPUT_PARTIAL:
+            _require(event.end_ms==0)  # Untimed renderer fragments, as in local storage.
         if event.type=="session.input_transcript.delta" and event.start_ms==event.end_ms:
             return None  # Context echoes are not received speech.
         return data
 
-    async def _caption(self,data,*,incoming=False,renderer=False):
+    def _keep_on_close(self,kind):
+        # Local renderers finish both sides of the transcript before stopping.
+        # A native input delta belongs to the tail only on a remote hang-up.
+        if kind=="session.input_transcript.delta":
+            return self._remote_end
+        return kind in (*_RENDERER_CAPTIONS,client_live.OUTPUT_DRAFT) and bool(getattr(self.grant,"media",None))
+
+    async def _caption(self,data,*,incoming=False):
         if self.captions is None or self.draining or self.authority_lost:
             return
         observed=int(time.time())
+        kind=data["type"]
+        if kind=="session.output_transcript.delta":
+            # Preserve the source kind for admission. Draft is a storage label.
+            data=dict(data,type=client_live.OUTPUT_DRAFT)
         # The incoming writer has its own lifetime. Only a provider read
         # can own the reader's interruptible wait.
         current=await asyncio.to_thread(self._current) if incoming else await self._permission()
         if (not incoming and self.draining and self.caption_writer and not self.authority_lost
-                and (renderer or self._remote_end and data["type"] in _CALLER)):
+                and self._keep_on_close(kind)):
             # A close can interrupt the wait, not the check itself. Keep
             # this observation ahead of the buffered tail and require its
             # original decision as well as the final grant.
@@ -413,24 +428,10 @@ class _Relay:
             if not await self._while_open(enqueue()):
                 self._closing_captions.append(record)
 
-    async def _renderer_caption(self,event):
-        # Only the local Anam adapter emits these observations. Never put
-        # provider-generated provisional text on the Meet or browser wire.
-        _require(event.type in (*agent_call_memory.RENDERER_OUTPUTS,client_live.OUTPUT_DRAFT)
-                 and bool(getattr(self.grant,"media",None))
-                 and type(event.start_ms) is type(event.end_ms) is int
-                 and 0<=event.start_ms<=event.end_ms<=86400000)
-        data=dict(type=event.type,event_id=_id(event.event_id),start_ms=event.start_ms,end_ms=event.end_ms,
-                  delta=agent_store.text(event.delta,8192,empty=True))
-        _bounded(data,_keys(self.grant))
-        if self.draining:
-            # The local renderer stops its producers and drains its bounded
-            # event queue. Qualify these together with its last observation
-            # before settlement, never one storage read per buffered word.
-            if self.caption_writer and not self.authority_lost:
-                self._caption_tail.append((int(time.time()),data))
-        else:
-            await self._caption(data,renderer=True)
+    def _buffer_caption(self,event):
+        data=self._transcript(event)
+        if data and self.caption_writer and not self.authority_lost:
+            self._caption_tail.append((int(time.time()),data))
 
     async def _remember(self):
         while True:
@@ -617,7 +618,7 @@ class _Relay:
                 await self._discard_native()
                 if not self.authority_lost and (output:=getattr(event,"local_output",None)) is not None:
                     _require(output.type in (agent_call_memory.OUTPUT_PARTIAL,agent_call_memory.OUTPUT_PROVIDER))
-                    await self._renderer_caption(output)
+                    self._buffer_caption(output)
                 if self._caption_tail and not self.authority_lost:
                     # Input already on the wire before a remote hang-up and
                     # final renderer observations share one bounded check.
@@ -1154,17 +1155,16 @@ class _Relay:
                             await self._while_open(self._send_tool(self.live.send,dict(type="response.create"),call))
                     continue  # Tool args/results/response events stay worker-local.
                 data["event"] = nested
-            elif kind in agent_call_memory.RENDERER_OUTPUTS or (
-                    kind==client_live.OUTPUT_DRAFT and self.draining and getattr(self.grant,"media",None)):
-                await self._renderer_caption(event)
-                continue
             elif self.draining:
-                if self._remote_end and self.caption_writer and not self.authority_lost and kind in _CALLER:
-                    # Already buffered input is optional evidence. A malformed
+                if self._keep_on_close(kind) and self.caption_writer and not self.authority_lost:
+                    # Already buffered speech is optional evidence. A malformed
                     # caption cannot prevent processing the terminal behind it.
                     with contextlib.suppress(ValueError,TypeError,AttributeError):
-                        if data:=self._transcript(event):
-                            self._caption_tail.append((int(time.time()),data))
+                        self._buffer_caption(event)
+                continue
+            elif kind in agent_call_memory.RENDERER_OUTPUTS:
+                # Renderer output stays on the worker, never on the Meet or browser wire.
+                await self._caption(self._transcript(event))
                 continue
             elif kind=="session.output_video.delta":
                 _require(self.grant.context=="meet" and self.grant.media
@@ -1183,11 +1183,7 @@ class _Relay:
             elif kind in (*_CALLER,"session.output_transcript.delta",client_live.OUTPUT_DRAFT):
                 if not (data:=self._transcript(event)):
                     continue
-                capture=dict(data)
-                if kind=="session.output_transcript.delta":
-                    capture["type"]=client_live.OUTPUT_DRAFT  # No local playback proof.
-                renderer=kind==client_live.OUTPUT_DRAFT and bool(getattr(self.grant,"media",None))
-                if await self._caption(capture,renderer=renderer) is False:
+                if await self._caption(data) is False:
                     continue
                 if self.worker is not None:
                     continue

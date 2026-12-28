@@ -175,7 +175,7 @@ def _bare_tag(body, name):
     return org_roster._name_key(body.strip(" ,.!?？")) in ("@"+name,"@"+name.split()[0])
 
 
-def branch_reader(db, now, *, committed=False):
+def branch_reader(db, now, *, committed=False, retain_authors=False):
     """Reuse exact room/stay checks only for one caller's read snapshot."""
     from . import org_people_view as view
     names, rooms = None, {}
@@ -189,15 +189,16 @@ def branch_reader(db, now, *, committed=False):
         for scope, parents in branches.items():
             room, after = scope
             if scope not in rooms:
-                rooms[scope] = view._Room(db, now, dict(id=room, joined_after=after), names,committed=committed)
+                rooms[scope] = view._Room(db, now, dict(id=room, joined_after=after), names,
+                                          committed=committed, retain_authors=retain_authors)
             result[scope] = rooms[scope].discussion.visible(parents)
         return result
     return visible
 
 
-def visible_branches(db, now, branches, *, committed=False):
+def visible_branches(db, now, branches, *, committed=False, retain_authors=False):
     """Batch ancestry checks for the same channel and membership boundary."""
-    return branch_reader(db,now,committed=committed)(branches)
+    return branch_reader(db,now,committed=committed,retain_authors=retain_authors)(branches)
 
 
 def visible_parent(db, now, room, parent, joined_after, *, read=None, committed=False):

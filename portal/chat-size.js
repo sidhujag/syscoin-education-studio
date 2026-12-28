@@ -342,6 +342,11 @@ export function sizeChat({resize}){
       grip.onlostpointercapture=()=>{grip.onpointermove=null;};
     };
   }
+  // A primary press may blur the keyboard-focused button before click.
+  // Keep that same button in place until its action runs.
+  $("messages").addEventListener("mousedown",e=>{
+    if(!e.button&&e.target.closest("button:focus-visible"))e.preventDefault();
+  });
   for(const log of [$("messages"),modal.querySelector(".discussion-list")])follow(log);
   follow($("side-shared"),{mediaOnly:true});
   follow($("rail-scroll"),{navigation:true});

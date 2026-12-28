@@ -790,6 +790,73 @@ class Shutdown(IsolatedAsyncioTestCase):
                     self.assertEqual(saved,[vars(caption(i)) for i in (1,2,3)] if allowed else [])
                     self.assertEqual(self.ends[-1],("s1",allowed))
 
+    async def test_buffered_renderer_input_requires_both_the_original_and_final_grant(self):
+        output=agent_call_memory.OUTPUT_PROVIDER
+        complete,partial=agent_call_memory.INPUT_COMPLETE,agent_call_memory.INPUT_PARTIAL
+        def caption(kind,n):
+            start,end=(0,0) if kind==partial else (n,n+1)
+            return Event(type=kind,event_id=str(n),start_ms=start,end_ms=end,delta="speech")
+        for local in (True,False):
+            for kind,tail in ((complete,output),(partial,output),(output,output),(complete,partial),(partial,complete)):
+                for original,latest in ((True,True),(False,True),(True,False)):
+                    with self.subTest(local=local,kind=kind,tail=tail,original=original,latest=latest):
+                        started=asyncio.Event()
+                        closing=asyncio.Event()
+                        buffered=threading.Event()
+                        loop=asyncio.get_running_loop()
+                        saved=[]; receipts=[]; checks=[]
+                        def current():
+                            checks.append(relay._terminal_received)
+                            if len(checks)>1:
+                                return latest
+                            loop.call_soon_threadsafe(started.set)
+                            if not buffered.wait(3):
+                                raise TimeoutError("Pending caption prevented the terminal read")
+                            return original
+                        def stop():
+                            # Local stop happens before the receipt. Hold the first
+                            # decision until the same reader has seen the terminal.
+                            if relay._terminal_received:
+                                buffered.set()
+                        first=caption(kind,1)
+                        second=caption(tail,2)
+                        last=caption(output,3)
+                        class Socket:
+                            async def __aiter__(inner):
+                                yield first
+                                await (closing if local else started).wait()
+                                if tail!=output:
+                                    # A malformed fragment before queued input must
+                                    # not discard the next word or the receipt.
+                                    yield Event(**dict(vars(caption(partial,4)),end_ms=1))
+                                    yield Event(**dict(vars(caption(output,5)),start_ms=-1))
+                                yield second
+                                yield terminal(7,local_output=last)
+                            async def send(inner,event):
+                                self.assertEqual(event,{"type":"session.close"})
+                                closing.set()
+                        async def receive():
+                            await started.wait()
+                            return {"type":"session.close"}
+                        async def notify(event):
+                            self.assertEqual(event["type"],"session.closed")
+                        self.grant.media={"renderer":"local"}
+                        self.grant.current=current
+                        self.grant.remember_captions=lambda sid,rows,**kw:saved.extend(rows)
+                        self.grant.settle=lambda usage,final:receipts.append((usage,final))
+                        relay=agent_live_sdk._Relay(self.grant,Socket(),notify,set(),"s1",worker=Event(stop_output=stop))
+                        relay.authorized=asyncio.Event().wait
+                        try:
+                            await asyncio.wait_for(relay.pump(receive if local else asyncio.Queue().get),4)
+                        finally:
+                            buffered.set()
+                            await relay.finish_observer()
+                        self.assertEqual(receipts,[({"seconds":7},True)])
+                        self.assertEqual(checks,[False,True] if original else [False])
+                        accepted=original and latest
+                        self.assertEqual(saved,[vars(e) for e in (first,second,last)] if accepted else [])
+                        self.assertEqual(self.ends[-1],("s1",accepted))
+
     async def test_full_caption_queue_does_not_block_final_usage(self):
         def caption(n):
             return Event(type=agent_call_memory.OUTPUT_PROVIDER,event_id=f"spoken-{n}",start_ms=n,end_ms=n+1,delta="speech")

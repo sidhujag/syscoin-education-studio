@@ -309,6 +309,10 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
   removeFailed.onclick=()=>{
     // Leave the cleared target inert beside surviving photos or a
     // separate refusal. A second touch must not select the caption.
+    // A wide composer can keep Remove beside the draft even when there
+    // is height for a separate row. Preserve the space it actually used.
+    if(strip.hidden&&removeFailed.getBoundingClientRect().bottom>$("draft").getBoundingClientRect().top)
+      failed.classList.remove("own-row");
     strip.classList.add("keep-space");
     discard(entries.filter(f=>f.failed));
     focusAttachment();

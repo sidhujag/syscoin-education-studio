@@ -256,6 +256,8 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-prompt{
     line-height:round(up,2em,1px);min-height:1lh;max-height:round(nearest,max(56px,30dvh - 56px),1lh);
   }
+  /* A changed audience needs a heading and at least one recipient. */
+  #participant-home .ph-prompt:has(.recipient-list){min-height:2lh}
 }
 #participant-home .ph-options{display:flex;flex:none;gap:4px;align-items:center}
 #participant-home .ph-options button{min-height:44px;scroll-margin-block:1px;padding:0 8px;line-height:1.15;text-decoration:none}
@@ -317,11 +319,18 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-box textarea{max-height:64px}
 }
 @media (max-height:240px){
-  /* Leave room for one enlarged draft line and the decision. Keep the
-     recipient list scrollable in whole lines on a short screen. */
   #participant-home .ph-prompt{max-height:round(nearest,25dvh,1lh)}
+  /* Two 42px lines leave room for the decision and one draft line. */
+  #participant-home .ph-prompt:has(.recipient-list){line-height:round(up,clamp(1.5em,42px,2em),1px)}
+}
+/* Short chats need room for the header, message shortcut, review,
+   decision and one enlarged draft line, even between rotations. */
+@media (max-height:380px){
+  #participant-home .ph-compose .ph-notice:has(.recipient-list){padding-inline:6px}
   #participant-home .ph-compose .ph-notice:has(.ph-prompt){padding-block:0;margin-bottom:0}
   #participant-home .ph-compose:has(.ph-options){padding-block:0 env(safe-area-inset-bottom)}
   #participant-home .ph-notice:has(.ph-options)~.ph-box{padding-block:0}
-  #participant-home .ph-notice:has(.ph-options)~.ph-box textarea{max-height:44px;padding-block:0}
+  /* Keep two ordinary lines. Scale the side inset with the type so
+     the editor also measures a font change at its capped height. */
+  #participant-home .ph-notice:has(.ph-options)~.ph-box textarea{max-height:44px;padding:0 .125em}
 }

@@ -63,4 +63,58 @@ async function visibleMention(option){
     return shown;
   });
 }
-module.exports={rememberPassage,readMiddle,visibleMention};
+// Identical names and repeated digits can require the location of a difference.
+// In the other roster each surname is shared except one per variant.
+function crowdedMentions(same){
+  const words="Costa Silva Ramos Gomes Cruz Dias Oliveira".split(" ");
+  const variants="Castro Sousa Reyes Gomez Pena Diaz Rios".split(" ");
+  return [13,14,0,4,10,18,24,30].map((at,i)=>({
+    id:"human-"+("1".repeat(at)+"2").padEnd(32,"1"),role:"Writer",
+    name:same?"Leandro Alberto Ferreira de Almeida Carvalho":
+      "Leo Ferreira "+words.map((w,j)=>i===j+1?variants[j]:w).join(" ")
+  }));
+}
+async function chooseCrowdedMention(draft,list,people,role){
+  const same=people[0].name===people[1].name;
+  await draft.fill("@Fer");
+  const rows=list.locator("button");
+  await rows.last().evaluate(el=>{
+    const size=parseFloat(getComputedStyle(el).fontSize)*2;
+    document.styleSheets[0].insertRule(".ph-pick,#mentions button{font-size:"+size+"px!important;font-family:monospace!important;letter-spacing:.03em!important}");
+  });
+  const settled=()=>list.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))));
+  await settled();
+  const labels=new Set();
+  for(const [i,person] of people.entries()){
+    if(i)await draft.press("ArrowDown");
+    const name="@"+person.name+(same?" · "+person.id:"");
+    const choice=list.getByRole(role,{name,exact:true});
+    assert.ok(await choice.evaluate(el=>el.matches(".ph-selected,[aria-selected=true]")));
+    const visible=await visibleMention(choice),key=visible.replace(/[^a-z0-9]/gi,"");
+    assert.ok(key.includes("Fer")&&!labels.has(key),visible);
+    if(same)assert.ok(/\d/.test(key),visible);
+    else assert.ok(person.name.split(" ").slice(2).some(word=>visible.includes(word)),visible);
+    if(i===3){
+      // Wrapping earlier options on rotation must not hide the current one.
+      const page=draft.page();
+      await page.setViewportSize({width:390,height:640});await settled();
+      const wide=await visibleMention(choice);
+      assert.ok(wide.includes("Fer")&&(same?/\d/.test(wide):wide.includes("Reyes")),wide);
+      await page.setViewportSize({width:320,height:180});await settled();
+      assert.equal(await visibleMention(choice),visible);
+      if(role==="button"){
+        // Browsing another row is deliberate. Reveal before accepting.
+        await list.evaluate(el=>el.scrollTop=el.scrollHeight);await settled();
+        await page.setViewportSize({width:414,height:820});await settled();
+        assert.equal(await visibleMention(choice),"");
+        await draft.press("Enter");await settled();
+        assert.ok((await visibleMention(choice)).includes("Fer"));
+        await page.setViewportSize({width:320,height:180});await settled();
+      }
+    }
+    assert.equal(await draft.inputValue(),"@Fer");labels.add(key);
+  }
+  await draft.press("ArrowDown");await draft.press("ArrowDown");await draft.press("Enter");
+  assert.equal(await draft.inputValue(),"@"+people[1].name+" ");
+}
+module.exports={rememberPassage,readMiddle,visibleMention,crowdedMentions,chooseCrowdedMention};

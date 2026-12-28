@@ -80,6 +80,8 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
     try{
       const req=route.request(),u=new URL(req.url());
       assert.equal(u.origin,origin);
+      // WebKit routes locally created preview URLs through this handler.
+      if(u.protocol==="blob:"&&req.resourceType()==="image")return route.continue();
       if(u.pathname!=="/api/studio"){
         assert.match(u.pathname,/^\/(?:[\w-]+\.(js|css|svg)|(?:p01|team)\.png)?$/);
         assets.push(u.pathname);
@@ -243,6 +245,48 @@ async function touchTarget(p,selector){
   });
 }
 
+for(const scale of [1,3])
+test("Attachment keyboard · backward from Attach shows the focused action at "+scale+"×",async t=>{
+  const {p,dm,writes,requests}=await mount(t,{width:320,height:610});await dm();
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  const draft=p.locator("#draft");await draft.fill("Road 26");await choosePhoto(p,true,true);
+  if(scale>1)await enlargeComposerText(p,scale,"#send");
+  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("note")});
+  await p.waitForSelector(".file-rejection");await draft.focus();
+  await draft.evaluate(el=>el.setSelectionRange(5,7,"backward"));
+  await p.setViewportSize({width:320,height:240});await p.tap("#emoji");await p.waitForSelector("#emoji-tray");
+  await p.setViewportSize({width:320,height:180});
+  assert.ok(await touchTarget(p,"#remove-failed"));
+  const r=await p.locator("#remove-failed").boundingBox();
+  await p.touchscreen.tap(r.x+r.width/2,r.y+r.height/2);
+  await p.waitForSelector("#send .apps-add:focus");
+
+  // On macOS, WebKit includes buttons with Option-Tab.
+  const tab=process.platform==="darwin"&&browser.browserType().name()==="webkit"?"Alt+Tab":"Tab";
+  await p.keyboard.press("Shift+"+tab);
+  const open="#messages .ap-open:focus-visible";
+  assert.ok(await touchTarget(p,open));
+  assert.equal(requests.some(r=>r.action==="shared"),false);
+  if(scale===1)await p.keyboard.press("Enter");
+  else{
+    const b=await p.locator(open).boundingBox();
+    await p.touchscreen.tap(b.x+b.width/2,b.y+b.height/2);
+  }
+  await p.waitForSelector(".apps-host[open]");await p.keyboard.press("Escape");
+  assert.ok(await touchTarget(p,open));
+  await p.keyboard.press(tab);assert.ok(await touchTarget(p,"#send .apps-add:focus"));
+  await p.keyboard.press(tab);assert.ok(await touchTarget(p,"#draft:focus"));
+  await p.keyboard.type("5");assert.equal(await draft.inputValue(),"Road 5");
+  assert.deepEqual(writes,[]);assert.equal(requests.some(r=>["vote","call"].includes(r.action)),false);
+
+  // Traverse the Profile even on hosts where buttons are in the default Tab order.
+  await p.focus("#profile-methods");await p.keyboard.press("Tab");
+  const summary="#member-inspection > summary:focus-visible";
+  assert.ok(await touchTarget(p,summary));
+  await enlargeComposerText(p,1.5,"#member-inspection");
+  assert.ok(await touchTarget(p,summary));
+});
+
 for(const apps of [false,true])
 test("Attachment keyboard · doubled text and mixed photos with Apps "+(apps?"on":"off"),async t=>{
   const {p,dm,writes}=await mount(t,{apps,width:320,height:670});await dm();
@@ -388,27 +432,41 @@ test("Attachment keyboard · a locally enlarged caption stays readable through f
   assert.equal(await p.locator("#attachments img").count(),1);assert.deepEqual(writes,[]);
 });
 
-for(const [apps,good,dir,inset] of [[true,false,"ltr",4],[false,true,"rtl",4],[false,false,"ltr",2]])
-test("Attachment keyboard · repeating Remove beside a refusal preserves the caption with Apps "+(apps?"on":"off")+" at "+inset+"px",async t=>{
+for(const [apps,good,dir,inset,refusal=true,scale=3,center=false] of [
+  [true,false,"ltr",4],[false,true,"rtl",4],[false,false,"ltr",2],
+  [true,false,"ltr",2,false],[false,false,"rtl",2,false],[true,false,"ltr",2,false,2,true]
+])
+test("Attachment keyboard · repeating Remove "+(refusal?"beside a refusal":"on a lone failure at "+scale+"×")+
+  " preserves the caption with Apps "+(apps?"on":"off")+" at "+inset+"px",async t=>{
   const {p,dm,writes}=await mount(t,{apps,width:320,height:610});await dm();
   await p.evaluate(dir=>document.documentElement.dir=dir,dir);
   await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
   const draft=p.locator("#draft");await draft.fill("Road 26");
   if(good)await choosePhoto(p,apps);
-  await choosePhoto(p,apps,true);await enlargeComposerText(p,3,"#send");
-  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("note")});
-  await p.waitForSelector(".file-rejection");await draft.focus();
+  await choosePhoto(p,apps,true);await enlargeComposerText(p,scale,"#send");
+  if(refusal){
+    await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("note")});
+    await p.waitForSelector(".file-rejection");
+  }
+  await draft.focus();
   await draft.evaluate(el=>el.setSelectionRange(5,7,"backward"));
   await p.setViewportSize({width:320,height:240});
   await p.tap("#emoji");await p.waitForSelector("#emoji-tray");
   await p.setViewportSize({width:320,height:180});
   assert.ok(await touchTarget(p,"#remove-failed"));
   const r=await p.locator("#remove-failed").boundingBox();
-  const tap=()=>p.touchscreen.tap(r.x+(dir==="ltr"?4:r.width-4),r.y+inset);
+  const x=center?r.width/2:dir==="ltr"?4:r.width-4;
+  const tap=()=>p.touchscreen.tap(r.x+x,r.y+inset);
+  const person=await p.locator("#person").innerText();
+  let opened=0;p.on("filechooser",()=>opened++);
   await tap();await p.waitForSelector("#remove-failed",{state:"hidden"});
   await tap();
+  assert.equal(await p.locator("#person").innerText(),person);
+  assert.equal(await draft.inputValue(),"Road 26");
   assert.ok(await p.isVisible(apps?"#send .apps-add:focus":"#attach:focus"));
   await p.keyboard.press("Tab");assert.ok(await touchTarget(p,"#draft:focus"));
+  assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[5,7,"backward"]);
+  assert.equal(opened,0);
   await p.keyboard.type("5");assert.equal(await draft.inputValue(),"Road 5");
   assert.equal(await p.locator("#attachments img[src]").count(),good?1:0);
   assert.deepEqual(writes,[]);

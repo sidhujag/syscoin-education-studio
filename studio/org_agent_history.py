@@ -242,15 +242,24 @@ def _items(db, now, params, names, terms, *, annotate=True):
             ids.add(source)
         # Raw participant history is conversation, not a central fact resolver.
         # Existing explicit privacy/lineage holds continue to gate every row.
-        visible = org_task_threads._messages(db, now, actor, ids, history=True,
+        visible = org_task_threads._messages(db, now, actor, ids, history=True, retain_authors=True,
                     wire=params.get("wire",False),committed=params.get("replay",False))
         names.update(org_people.names(db, {m["member_id"] for m in visible.values()} - names.keys()))
+        # Keep former authors out of the contact and direct conversation directory.
+        from . import org_people_view
+        group_names = org_people_view.former_names(db, {m["member_id"] for m in visible.values()
+                    if m["thread"].startswith("group:")} - names.keys())
         superseded=org_chat_sources.replaced(db,{source for group in origins.values() for source in group})
         projected = []
         for row in batch:
             key, sender = row["id"], row["member_id"]
             msg = visible.get(key)
-            if not msg or sender not in names:
+            if not msg:
+                continue
+            author_name = names.get(sender)
+            if author_name is None and msg["thread"].startswith("group:"):
+                author_name = group_names.get(sender)
+            if author_name is None:
                 continue
             if params.get("visit"):
                 from . import org_meet_chat
@@ -265,7 +274,7 @@ def _items(db, now, params, names, terms, *, annotate=True):
             if thread == params["direct"] and not origins.get(key, set()).issubset(visible):
                 continue
             item = dict(id=key, at=msg["created_at"], thread=thread, sender=sender,
-                        name=names[sender], title=msg["title"], text=msg["body"])
+                        name=author_name, title=msg["title"], text=msg["body"])
             if "after" in params:
                 item["kind"] = row["kind"]
             if row["subject"]:

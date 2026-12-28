@@ -122,7 +122,8 @@ def _communication_text(value):
         return False
 
 
-def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, committed=False):
+def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, committed=False,
+              retain_authors=False):
     """Resolve exact current messages. Oversight allows reading only, never a new audience."""
     if not ids:
         return {}
@@ -130,7 +131,9 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, c
     if not owner and not db.execute("""SELECT 1 FROM org_members m WHERE id=%s AND active=1
             AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""",(actor,)).fetchone():
         return {}
-    if (wire and (owner or writing or history is None)) or (committed and (writing or (not owner and history is not True))):
+    if ((wire and (owner or writing or history is None))
+            or (committed and (writing or (not owner and history is not True)))
+            or (retain_authors and (owner or writing or history is not True))):
         raise ValueError("Use the authenticated read-only communication history.")
     oversight = not (writing or history) and org_peer_dialogue._coordinator(db,actor)
     oversight_after = org_peer_dialogue.oversight_after(db) if oversight else 0
@@ -241,7 +244,10 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, c
         visible[event] = dict(id=event,thread=thread,title=title,member_id=sender,created_at=created,body=body)
     if scoped_branches:
         from . import org_replies
-        branches = org_replies.visible_branches(db,now,scoped_branches,committed=committed)
+        # An amendment can also read its target with history=True. Only a
+        # history reader asks to retain a former group author's byline.
+        branches = org_replies.visible_branches(db, now, scoped_branches, committed=committed,
+                                                 retain_authors=retain_authors)
         for scope, events in scoped_branches.items():
             for event in events:
                 if event not in branches[scope]:

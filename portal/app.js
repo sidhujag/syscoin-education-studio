@@ -1229,7 +1229,7 @@ function memberControl(anchor){
   const disclosure=anchor.disclosure&&[...anchor.section.querySelectorAll("[data-report-branch]")].find(b=>b.dataset.reportBranch===anchor.id);
   return disclosure||task||person;
 }
-function restoreMemberFocus(anchor){
+function restoreMemberFocus(anchor,fromChat=false){
   if(!anchor||$("detail").open)return;
   if(anchor.restore){anchor.restore();return;}
   if(anchor.workContact){if(view==="activity")tools.restoreWorkContact(anchor.workContact);return;}
@@ -1263,12 +1263,10 @@ function restoreMemberFocus(anchor){
   }
   const target=memberControl(anchor)||$("find");
   target.focus({preventScroll:true});
-  // A different assignment returns to the member; an unchanged task can
-  // also move after a roster update. Reveal only prior visible task focus.
-  if(anchor.task&&anchor.taskVisible&&document.activeElement===target){
-    const r=target.getBoundingClientRect();
-    if(r.top<0||r.bottom>innerHeight)target.scrollIntoView({block:"center",behavior:"instant"});
-  }
+  // The viewport can shrink while a conversation is open. Reveal the
+  // returning member once. Passive roster updates only follow a visible task.
+  if((fromChat||anchor.task&&anchor.taskVisible)&&document.activeElement===target&&!elementPlacement(target)?.full)
+    target.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
 }
 // Passive Team directory reads may reposition a visible selection but
 // must not reclaim focus or scroll from a reader who moved elsewhere.
@@ -1949,7 +1947,9 @@ function changeGroupStatus(group,action){
 }
 function revealChannelAction(target){
   const at=elementPlacement(target);
-  if(!at||at.full)return;
+  // A pressed action can inherit :focus-visible from a keyboard opener.
+  // Don't move it under the pointer. Space also sets :active.
+  if(!at||at.full||profilePointer&&target.matches(":active"))return;
   // Centering a tall action can leave two partial lines in a short reader.
   const block=at.rect.height>at.clip.bottom-at.clip.top?"start":
     target===$("profile-work")?"center":"nearest";
@@ -1958,10 +1958,10 @@ function revealChannelAction(target){
 const channelReader=$("person-more"),profileWork=$("profile-work");
 function profileAction(){
   const action=document.activeElement;
-  return action===$("profile-work")||$("group-status").contains(action)?action:null;
+  return action===profileWork||$("group-status").contains(action)||action?.matches("#person-more summary")?action:null;
 }
 // Keep a selected edge through reflow until the reader moves or focus leaves.
-let profileEdge=null;
+let profileEdge=null,profilePointer=false;
 function showProfileEdge(){
   channelReader.scrollTop=profileEdge==="End"?channelReader.scrollHeight:0;
 }
@@ -1980,7 +1980,8 @@ profileWork.addEventListener("keydown",event=>{
   }
 });
 profileWork.addEventListener("blur",()=>profileEdge=null);
-channelReader.addEventListener("pointerdown",()=>profileEdge=null);
+channelReader.addEventListener("pointerdown",()=>{profileEdge=null;profilePointer=true;});
+channelReader.addEventListener("keydown",()=>profilePointer=false);
 const channelMotion=watchReaderScroll({
   events:channelReader,
   focused:profileAction,
@@ -2012,6 +2013,7 @@ const channelSize=new ResizeObserver(()=>{
 channelSize.observe(channelReader);
 channelSize.observe($("group-status"));
 channelSize.observe(profileWork);
+for(const summary of channelReader.querySelectorAll("summary"))channelSize.observe(summary);
 // A fast Tab can reach the button before the resize callback.
 profileWork.addEventListener("focus",fitProfileWork);
 // Activity or a new assignment can move the shortcut without resizing it.
@@ -2939,12 +2941,14 @@ function leaveChat(back=true){
       taskDialog.showModal();teamReader.resume();
     }else closeTeamTask(false);
   }
-  restoreMemberFocus(returnMemberFocus);
+  restoreMemberFocus(returnMemberFocus,true);
   returnMemberFocus=null;
   if(previousHistory&&historyAllowed()){openHistory(previousHistory);return;}
   if(view==="activity"&&!briefing&&owner()&&session.briefing)readView();
   board.draw();board.refresh();
 }
+// Close can inherit keyboard focus while the previous action is still held.
+$("close").onkeydown=preventRepeatedActivation;
 $("close").onclick=leaveChat;
 $("detail").oncancel=e=>{e.preventDefault();if(!rail.back()&&!tools.collapse(true))leaveChat();};
 $("activity").addEventListener("click",event=>{

@@ -50,6 +50,11 @@ page and is still absent locally can be seen on the next refresh.
 The worker never repeats a piece it tried to send, even if delivery is
 uncertain. This recovery applies only to context updates.
 
+If a call ends during a renderer transcript check, the worker waits for
+that decision before saving any remaining speech. Both the original
+check and the closing permission check must allow it. A later grant
+cannot reverse a refusal. A malformed fragment can be dropped while
+the worker still records the provider's final usage.
 
 1. The actor-local worker needs the existing `avatar` extra for WebRTC
    media transport, even for audio-only calls. Audio-only does not require

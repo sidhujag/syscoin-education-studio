@@ -525,39 +525,6 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
       {value:input.value,start:input.selectionStart,end:input.selectionEnd}:null;
     dismiss();lost=pending;return false;
   }
-  function placeOption(option,reveal){
-    const placed=elementPlacement(option);
-    if(!placed)return false;
-    const {rect:row,clip:port}=placed,height=port.bottom-port.top;
-    // A readable glyph can still fit in a strip too short to touch. Check
-    // the scrollport on placement and the actual exposed row on selection.
-    if(matchMedia("(any-pointer:coarse)").matches){
-      if(height<44)return false;
-      const exposed=Math.min(row.bottom,port.bottom)-Math.max(row.top,port.top);
-      if(!reveal&&Math.round(exposed)<44)return false;
-    }
-    const label=new Range();label.selectNodeContents(option);
-    const text=label.getBoundingClientRect();
-    // Show the whole label when possible. Oversized labels can be read a
-    // line at a time with native scrolling and Page Up/Down.
-    const lines=(text.height<=height+.5?[text]:[...label.getClientRects()]).filter(r=>
-      r.height>0&&r.width>0&&r.height<=height+.5&&r.left>=port.left-.5&&r.right<=port.right+.5);
-    if(!lines.length)return false;
-    const visible=r=>r.top>=port.top-.5&&r.bottom<=port.bottom+.5;
-    // A resize or scroll may beat the observer. Never reveal an unseen
-    // recipient and accept it on the same key or pointer action.
-    if(!reveal)return lines.some(r=>visible(r)&&option.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
-    const target=row.height<=height+.5?row:lines.find(visible)||lines.find(r=>r.bottom>port.top)||lines.at(-1);
-    if(!visible(target)){
-      // On a snapping list a move of just a few pixels can settle back on
-      // the old name. Move to the new row's center, keeping long labels pageable.
-      // WebKit can truncate a fractional scroll and leave the last glyph clipped.
-      const snap=target===row&&getComputedStyle(menu).scrollSnapType!=="none";
-      menu.scrollTop+=snap?row.top-port.top-(height-row.height)/2:
-        target.top<port.top?Math.floor(target.top-port.top):Math.ceil(target.bottom-port.bottom);
-    }
-    return true;
-  }
   function fit(){
     if(menu.hidden)return false;
     if(!menu.isConnected||!elementPlacement(input)?.visible)return unplaced();
@@ -571,7 +538,7 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
     if(nextShift!==shift){shift=nextShift;menu.style.marginBottom=shift?shift+"px":"";}
     const cap=available+"px";
     if(menu.style.getPropertyValue("--mention-clip")!==cap)menu.style.setProperty("--mention-clip",cap);
-    return placeOption(menu.children[choice],true)||unplaced();
+    return preview.place(menu.children[choice],true)||unplaced();
   }
   function outerScroll(e){if(e.target!==menu)fit();}
   function watchPlacement(){
@@ -619,7 +586,7 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
       button.onmousedown=e=>e.preventDefault();
       button.onclick=()=>{
         if(menu.hidden||button.parentElement!==menu)return;
-        if(!elementPlacement(input)?.visible||!placeOption(button,false)){unplaced();warn();return;}
+        if(!elementPlacement(input)?.visible||!preview.place(button,false)){unplaced();warn();return;}
         if(!ready()||!members().includes(id)||author(id)!==label||input.selectionStart!==end||input.selectionEnd!==end)return dismiss();
         const rest=input.value.slice(end);
         const length=label.length-match[1].length;
@@ -664,7 +631,7 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
       pageListOption(menu,option,e.key==="PageDown"?1:-1,label);return true;
     }
     if(!e.shiftKey&&(e.key==="Enter"||e.key==="Tab"&&!e.ctrlKey&&!e.altKey&&!e.metaKey)){
-      e.preventDefault();menu.children[choice].click();return true;
+      e.preventDefault();if(!e.repeat)menu.children[choice].click();return true;
     }
     if(["ArrowLeft","ArrowRight","Home","End"].includes(e.key))dismiss();
     return false;

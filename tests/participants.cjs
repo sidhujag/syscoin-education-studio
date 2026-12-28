@@ -1338,6 +1338,9 @@ test("Participant composer · text zoom makes a capped approval list keyboard re
   await draft.fill("Review privately.");
   await p.evaluate(async()=>{fixture.info.channels[0].revision++;await home.refresh("chat");});
   const approve=button(pane,"Use current audience");await approve.focus();
+  // Keep the same two-line scrollport as the names wrap. Only the
+  // content grows, so the reader must notice overflow without a resize.
+  await list.evaluate(el=>el.style.lineHeight="36px");
   const enlarge=size=>list.evaluate(async(el,size)=>{
     el.style.fontSize=size+"px";
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
@@ -1405,7 +1408,7 @@ test("Participant composer · retired retry and discard controls cannot act on a
   const sent=await posts();assert.equal(sent.length,3);assert.deepEqual(sent[1],sent[2]);assert.equal(await p.evaluate(()=>fixture.saved.size),2);
 });
 
-for(const [width,height] of [[320,180],[390,720]])for(const path of ["retry","cancel","forget","audience","mention"])
+for(const [width,height] of [[320,180],[390,720]])for(const path of ["retry","cancel","forget","audience","audience enlarged","mention"])
 test("Participant composer · new post during "+path+" "+height,async t=>{
   const p=await mount(t,width,"UTC",{height}),draft=typed(p,"Message #Release planning");
   const text="Could you check both pictures and let me know which one to send?";
@@ -1432,7 +1435,7 @@ test("Participant composer · new post during "+path+" "+height,async t=>{
     const rect=await entry.boundingBox();await p.touchscreen.tap(rect.x+rect.width/2,rect.y+rect.height-1);
     assert.equal((await draft.inputValue()).trim(),text+" @Ana Cruz");assert.deepEqual(await posts(),[]);return;
   }
-  if(path==="audience"){
+  if(path==="audience"||path==="audience enlarged"){
     await p.evaluate(async()=>{
       fixture.people.push(...Array.from({length:32},(_,i)=>({...fixture.joined,id:"guest"+i,name:"Reviewer "+(i+1)})));
       fixture.info.channels[0].revision++;await home.refresh("chat");
@@ -1455,6 +1458,28 @@ test("Participant composer · new post during "+path+" "+height,async t=>{
       });
       assert.ok(lines.length&&lines.every(Boolean),"Show complete recipient lines above the decision");
     };
+    if(path==="audience enlarged"){
+      // Read both the change and the first name before moving the list.
+      for(const target of [list,current])await target.evaluate(el=>{
+        el.style.fontSize=2*parseFloat(getComputedStyle(el).fontSize)+"px";
+      });
+      await draft.evaluate(el=>el.style.fontSize=2*parseFloat(getComputedStyle(el).fontSize)+"px");
+      await reach("Use current audience");
+      assert.ok(await draft.evaluate(el=>el.selectionEnd===el.value.length&&
+        el.scrollHeight-el.clientHeight-el.scrollTop<=1&&parseFloat(getComputedStyle(el).lineHeight)<=el.clientHeight),
+        "Keep the last edited draft line readable during review");
+      const first=await list.evaluate(el=>{
+        const box=el.getBoundingClientRect(),range=new Range();
+        const visible=node=>{
+          range.selectNodeContents(node);
+          const r=range.getBoundingClientRect();
+          return r.height>0&&r.top>=Math.max(0,box.top)&&r.bottom<=Math.min(innerHeight,box.bottom)&&
+            r.left>=Math.max(0,box.left)&&r.right<=Math.min(innerWidth,box.right);
+        };
+        return el.scrollTop===0&&visible(el.firstChild)&&visible(el.querySelector("[role=listitem] bdi"));
+      });
+      assert.ok(first,"Show the change and the first recipient together at double text size");
+    }
     await checkNames();
     if(height===180){
       // A wider font can put the introduction on both available lines.
@@ -1723,6 +1748,67 @@ for(const size of [42,160])test("Participant history · the next Tab stays with 
   assert.ok(await feed.locator(".ph-skip").evaluate(el=>el===document.activeElement));
   const after=await top();
   assert.ok(Math.abs(after-before)<=1,JSON.stringify({before,after}));
+  await noParticipantWrites(p);
+});
+
+for(const mode of ["clipped","during read","last page","click","tap","visible thread"])
+test("Participant history · the next key follows the reader · "+mode,async t=>{
+  const thread=mode==="during read"||mode==="tap"||mode==="visible thread",size=mode==="last page"?77:160;
+  const p=await mount(t,mode==="tap"||mode==="visible thread"?390:1180,"UTC",{height:540});
+  if(thread)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+  const pane=p.locator(thread?".ph-side":".ph-main"),feed=pane.locator(".ph-feed");
+  const earlier=button(pane,"Earlier messages"),draft=pane.locator("textarea");
+  await draft.fill("Keep this draft.");
+  await p.evaluate(async({size,thread})=>{
+    for(let i=43;i<=size;i++)fixture.add(1,i,"kai","Team log "+i,thread?40:undefined);
+    await home.refresh();fixture.calls.length=0;fixture.wait=true;fixture.waitForThread=thread;
+  },{size,thread});
+  await earlier.waitFor();
+  await feed.evaluate(el=>el.scrollTop=0);
+  // Leave the original thread post in view for the visible-pager control.
+  if(mode==="tap")await earlier.evaluate(el=>el.scrollIntoView({block:"start",behavior:"instant"}));
+  if(mode==="visible thread")await earlier.tap();
+  else if(mode==="click"||mode==="tap")await earlier[mode]();
+  else{
+    await earlier.focus();
+    if(mode==="clipped"){
+      const top=await earlier.evaluate(el=>{
+        const feed=el.closest(".ph-feed"),offset=()=>el.getBoundingClientRect().top-feed.getBoundingClientRect().top;
+        feed.scrollTop+=offset()+1;
+        return offset();
+      });
+      assert.ok(top<0&&top>=-2);
+    }
+    await p.keyboard.press("Enter");
+  }
+  await p.waitForFunction(()=>!!fixture.release);
+  if(mode==="during read"||mode==="last page"){
+    const box=await feed.boundingBox();
+    await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
+    await p.mouse.wheel(0,380);
+    await p.waitForFunction(el=>el.scrollTop>=379,await feed.elementHandle());
+  }
+  const prior=await feed.evaluate(el=>{
+    const bounds=el.getBoundingClientRect();
+    const row=[...el.querySelectorAll("[data-message]")].find(r=>r.getBoundingClientRect().bottom>bounds.top);
+    return {id:row.dataset.message,top:row.getBoundingClientRect().top-bounds.top};
+  });
+  await p.evaluate(()=>fixture.release());
+  await feed.locator('[data-message="'+Math.max(1,size-79)+'"]').waitFor();
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  if(mode==="visible thread"){
+    assert.ok(await earlier.evaluate(el=>el===document.activeElement&&
+      el.getBoundingClientRect().bottom<=el.closest(".ph-feed").getBoundingClientRect().bottom));
+  }else{
+    assert.ok(await feed.evaluate(el=>el===document.activeElement));
+    await nextAction(p);
+    assert.ok(await feed.locator(".ph-skip").evaluate(el=>el===document.activeElement));
+  }
+  const top=await feed.locator('[data-message="'+prior.id+'"]').evaluate(el=>
+    el.getBoundingClientRect().top-el.closest(".ph-feed").getBoundingClientRect().top);
+  assert.ok(Math.abs(top-prior.top)<=1,JSON.stringify({prior,top}));
+  assert.equal(await draft.inputValue(),"Keep this draft.");
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read"&&c.query.includes("&before=")).length),1);
   await noParticipantWrites(p);
 });
 
@@ -2067,6 +2153,21 @@ test("Participant audience · a replacement cannot reuse a departed recipient’
   assert.match(note,/Kim · second/);assert.doesNotMatch(note,/first/);
   await approve.press("Enter");assert.equal(await draft.inputValue(),"Still editing.");
   assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});
+
+for(const same of [true,false])test("Participant mentions · "+(same?"similar IDs":"shared surnames")+" stay distinct in enlarged choices",async t=>{
+  const {crowdedMentions,chooseCrowdedMention}=require("./support/draft_reader.cjs");
+  const p=await mount(t,320,"UTC",{height:180}),people=crowdedMentions(same);
+  await p.evaluate(async list=>{
+    fixture.groupMembers=list.map(m=>m.id);fixture.info.members.push(...list);
+    fixture.info.channels[0].revision++;await home.refresh();
+  },people);
+  const panel=p.locator(".ph-main"),draft=panel.locator("textarea");
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await chooseCrowdedMention(draft,panel.locator(".ph-choices"),people,"button");
+  assert.deepEqual(await posts(),[]);
+  await p.keyboard.type("Review");await button(panel,"Send message").press("Enter");await p.waitForFunction(()=>!home.hasDraft());
+  assert.deepEqual((await posts()).map(b=>b.mentions),[[people[1].id]]);
 });
 
 test("Participant mentions · reversed parts of a compound surname in a reply",async t=>{

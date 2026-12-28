@@ -1032,7 +1032,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const action=rememberPostAction();
       const save=position?.feed||older&&resume?.restore||rememberPosition(feed);
       const pager=older&&drawn.get("older")?.row;
-      const paging=pager&&pager===document.activeElement&&(resume||fullyVisible(pager,feed));
+      const paging=pager&&pager===document.activeElement;
       if(older)stopResume();
       entry.room=page.group;entry.root=page.root?.id;people={...people,...page.names};
       labels=memberLabels(page.group.people);
@@ -1066,7 +1066,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(thread&&page.root)display(page.root,true);
       if(before){
         if(resume)rows.push(cue);
-        keep("older",true,()=>button("ph-older","Earlier messages",()=>read(before)));
+        keep("older",true,()=>button("ph-older","Earlier messages",event=>{
+          // A pointer can focus the feed but leave native Tab navigation
+          // anchored to this button. Give the request one focus owner.
+          if(document.activeElement===feed)event.currentTarget.focus({preventScroll:true});
+          read(before);
+        }));
       }else stopResume();
       let day;
       for(const post of items){
@@ -1088,8 +1093,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         feed.scrollTop+=cue.getBoundingClientRect().top-feed.getBoundingClientRect().top;
         resume={restore:save,top:feed.scrollTop};
       }else if(paging&&!fullyVisible(pager,feed)){
-        // Native focus scrolling can reveal the old pager after a page
-        // arrives. Keep the restored position and the next Tab in the feed.
+        // Respect a newer read even when the user has scrolled the pager
+        // away while waiting. Keep the next Tab in the restored feed.
         feed.focus({preventScroll:true});
       }
       action?.();
@@ -1258,7 +1263,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(typeof text==="string")message.textContent=text;
       else{
         reviewList.replaceChildren(...text.childNodes);
-        message.replaceChildren("Members changed. Review names.",reviewList);
+        message.replaceChildren("Members changed.",reviewList);
       }
       const buttons=node("div","ph-options");
       buttons.append(...actions);
@@ -1441,7 +1446,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           pageListOption(choices,pick,e.key==="PageDown"?1:-1,label);return;
         }
         const tab=e.key==="Tab"&&!e.altKey&&!e.ctrlKey&&!e.metaKey;
-        if(pick&&!e.shiftKey&&(e.key==="Enter"||tab)){e.preventDefault();pick.click();return;}
+        if(pick&&!e.shiftKey&&(e.key==="Enter"||tab)){
+          e.preventDefault();
+          if(e.repeat)return;
+          // Scrolling or reflow can hide the active choice. Reveal it
+          // before a fresh press commits that recipient.
+          if(!preview.place(pick,false)){
+            pick.scrollIntoView({block:"nearest"});
+            preview.show(pick,target()?.query||"");return;
+          }
+          pick.click();return;
+        }
       }
       if(e.key==="Enter"&&!e.shiftKey&&(!compact.matches||e.metaKey||e.ctrlKey)){
         e.preventDefault();if(!send.disabled)submit();

@@ -96,23 +96,24 @@ def receipt(db, applicant, ticket, *, observer=False, deployment=None):
     if (not isinstance(ticket,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{20,96}",ticket)
             or not org_peer_access.installed(db,"org_operator_voice_calls")):
         raise ValueError(_UNAVAILABLE)
-    row = db.execute("""SELECT c.*
+    row = db.execute("""SELECT c.id,c.actor,c.deployment,c.channel,c.status,c.remote,c.live_seconds,
+            c.usage_final,c.expires,g.applicant AS grant_applicant,g.revision AS grant_revision
         FROM org_calls c JOIN org_voice_call_grants g ON c.id=g.call
         JOIN org_operator_voice_calls o ON o.call=g.call
-        WHERE ticket=%s AND g.applicant=%s""", (ticket, applicant["id"])).fetchone()
+        WHERE c.ticket=%s AND g.applicant=%s""", (ticket, applicant["id"])).fetchone()
     if row is None:
         raise ValueError(_UNAVAILABLE)
     status,remote,seconds,terminal,expires,channel=(row[k] for k in
         ("status","remote","live_seconds","usage_final","expires","channel"))
     opened = status in ("opening","live") and int(time.time()) < expires
-    authorized = (deployment==row["deployment"] and org_voice_access.connected(db,ticket,deployment)) if observer else True
     known = bool(remote and remote != "pending")
     final = (known and seconds is not None and
              (bool(terminal) if channel == "Meet" else status == "ended"))
     result=dict(state="open" if opened else "ended" if known else "unknown",
                 seconds=seconds,final=bool(final))
     if observer:
-        result["authorized"]=bool(authorized)
+        pin = row["grant_applicant"], row["grant_revision"]
+        result["authorized"]=bool(org_voice_access.connected_call(db, row, deployment, pin))
     return result
 
 
@@ -136,7 +137,8 @@ def source_receipt(db,service,applicant,now,data):
         except (ValueError,PermissionError):
             pass
     authored={}
-    scope=(wire._public(org_arrivals._signer(db)),applicant["reference"],applicant["member"])
+    if checks["authored"]:
+        scope=(wire._public(org_arrivals._signer(db)),applicant["reference"],applicant["member"])
     for key,parent,checksum in checks["authored"]:
         try:
             if parent=="chat-post":

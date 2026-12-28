@@ -2090,6 +2090,63 @@ class Scenarios:
         self.bob.reply(q,"Checked.",source=renewed["source"])
         self.assertEqual(self.bob.inbox()["result"]["messages"],[])
 
+    def test_retired_group_author_preserves_current_recipient_raw_replay(self):
+        room=self.create(); self.join(room,self.ada,self.bob); self.join(room,self.ada,self.cam,'cam')
+        def drain(client):
+            result=[]
+            for page in client.event_pages(limit=2):
+                result.extend(page['events']); client.acknowledge_events(page['cursor'])
+            return result
+        drain(self.bob)
+        old=self.cam.chat.get(room)
+        first=self.cam.chat.post(old,'Passive result from Cam.',operation='retiring-passive')['event_id']
+        asked=self.cam.chat.post(self.cam.chat.get(room),'Check the result?',operation='retiring-request',mentions=[self.ids['Bob']])['event_id']
+        pending=next(m for m in self.bob.inbox()['result']['messages'] if m['id']==asked)
+        with self.team.db() as db:
+            store.retire(db,self.team.now,store.member(db,self.ids['Cam']),'Retired.',False,owner=True)
+            audit=org_chat.history(db,self.team.now,'group:'+str(room),owner=True)['items']
+            self.assertEqual(next(e for e in audit if e['id']==first)['body'],'Passive result from Cam.')
+        self.assertRaises(ValueError,self.cam.events,after=0)
+        self.assertRaises(ValueError,self.cam.chat.post,old,'No longer authorized.',operation='retiring-denied')
+        self.assertNotIn(asked,[m['id'] for m in self.bob.inbox()['result']['messages']])
+        self.assertRaises(ValueError,self.bob.reply,asked,'Stale answer.',source=pending['source'])
+        latest=self.ada.chat.post(self.ada.chat.get(room),'Subsequent ordinary message.',operation='retiring-later')['event_id']
+        received=drain(self.bob); relevant=[e for e in received if e['id'] in (first,latest)]
+        self.assertEqual([(e['id'],e['sender'],e['name'],e['kind'],e['thread'],e['text']) for e in relevant],[(first,self.ids['Cam'],'Cam','group','group:'+str(room),'Passive result from Cam.'),(latest,self.ids['Ada'],'Ada','group','group:'+str(room),'Subsequent ordinary message.')])
+        self.assertEqual(drain(self.bob),[])
+        self.assertEqual(set(self.bob.event_stamps([first,latest])),{first,latest})
+        self.bob.chat.leave(self.bob.chat.get(room),operation='retiring-recipient-leaves')
+        self.assertEqual(self.bob.event_stamps([first,latest]),{})
+
+    def test_retained_byline_is_not_a_contact_or_a_new_reply_target(self):
+        room = self.create()
+        self.join(room,self.ada,self.cam,"cam")
+        def post(operation, body):
+            return self.cam.chat.post(self.cam.chat.get(room),body,operation=operation)["event_id"]
+        old = post("before-join","Earlier draft.")
+        self.join(room,self.ada,self.bob,"bob")
+        root = post("after-join","Available draft.")
+        child = self.bob.chat.post(self.bob.chat.get(room),"I read it.",
+                                    operation="current-child",reply_to=root)["event_id"]
+        self.cam.post(self.ids["Bob"],"Private note.",operation="private-note")
+        def read(**kw):
+            return self.bob.history(group=str(room),**kw)["items"]
+        self.assertEqual([row["id"] for row in read(query="draft")],[root])
+        self.assertTrue(self.bob.history(query="Private note")["items"])
+        with self.team.db() as db:
+            store.retire(db,self.team.now,store.member(db,self.ids["Cam"]),"Left.",False,owner=True)
+        self.assertEqual([(row["id"],row["name"]) for row in read(query="draft")],[(root,"Cam")])
+        self.assertEqual(set(self.bob.event_stamps([old,root,child])),{root,child})
+        self.assertEqual(self.bob.history(query="Private note")["items"],[])
+        self.assertNotIn(self.ids["Cam"],{p["id"] for p in self.bob.chat.contacts()["items"]})
+        current = self.bob.chat.get(room)
+        self.assertNotIn(self.ids["Cam"],{p["id"] for p in current["members"]})
+        self.assertRaises(ValueError,self.bob.chat.post,current,"Ask again.",
+                          operation="departed-reply",reply_to=root)
+        self.assertRaises(ValueError,self.bob.chat.post,current,"Read again.",
+                          operation="amend-child",supersedes=child)
+        self.assertRaises(ValueError,self.bob.post,self.ids["Cam"],"Follow up.",operation="departed-contact")
+
     def test_archive_survives_owner_removal_and_roster_retirement(self):
         room=self.create()
         self.join(room,self.ada,self.bob)

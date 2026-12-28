@@ -109,6 +109,13 @@ class Result:
         return next(self._cursor)
 
 
+def relation_kinds(connection, *names):
+    """Resolve tables and indexes in this workspace together, including uncommitted DDL."""
+    return {row[0]: row[1] for row in connection.execute("""SELECT relname,relkind FROM pg_catalog.pg_class
+        WHERE relnamespace=to_regnamespace(quote_ident(current_schema()))
+        AND relname=ANY(%s::name[])""", (list(names),))}
+
+
 class Database:
     """Scoped connection; statements use psycopg's native SQL and parameters."""
     def __init__(self, pg, *, write=False, vectors=None, scoped=False):
@@ -183,11 +190,11 @@ class Database:
             WHERE c.relnamespace=to_regnamespace(quote_ident(current_schema()))
             AND c.relname=%s AND c.relkind IN ('r','p')""",(name,)).fetchone())
 
+    def relation_kinds(self, *names):
+        return relation_kinds(self, *names)
+
     def existing_tables(self, *names):
-        """Resolve a projection's optional tables together. DDL can change the next projection."""
-        return {row[0] for row in self.execute("""SELECT relname FROM pg_catalog.pg_class
-            WHERE relnamespace=to_regnamespace(quote_ident(current_schema()))
-            AND relname=ANY(%s::name[]) AND relkind IN ('r','p')""", (list(names),))}
+        return {name for name, kind in self.relation_kinds(*names).items() if kind in ("r", "p")}
 
 
 # PostgreSQL's durable revision is a wake hint only. A transaction changing

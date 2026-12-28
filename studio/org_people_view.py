@@ -25,6 +25,14 @@ def _names(members):
     return {"owner":"Owner",**{key:row["name"] for key,row in members.items()}}
 
 
+def former_names(db, ids):
+    """Display names for retained messages only. These authors cannot act."""
+    if not ids:
+        return {}
+    return dict(db.execute("""SELECT id,name FROM org_members m WHERE id=ANY(%s::text[])
+        AND active=0 AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)""", (sorted(ids),)))
+
+
 def _visible(db, now, ids, rooms, names, *, committed=False):
     """Recheck the original events, even when using the index to find candidates."""
     if not ids:
@@ -39,12 +47,15 @@ def _visible(db, now, ids, rooms, names, *, committed=False):
           AND NOT EXISTS(SELECT 1 FROM org_brief_links WHERE family='event' AND ref=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_held_events WHERE event_id=e.id)"""+org_chat.replay_filter(db),
         arguments))
+    rows = [r for r in rows if r["thread"] in rooms and r["id"] > rooms[r["thread"]].after]
+    held = org_chat._held(db,now,[r["id"] for r in rows])
+    rows = [r for r in rows if r["id"] not in held]
     names.update(org_people.names(db,{r["member_id"] for r in rows}-names.keys()))
-    candidates = {key:at for key,author,thread,at in rows
-                  if thread in rooms and key>rooms[thread].after and author in names}
-    for key in org_chat._held(db,now,candidates):
-        candidates.pop(key,None)
-    return candidates
+    # Only an agent reading its history can retain a retired member's byline.
+    # Participant views and fresh replies still require an available author.
+    archived = {r["member_id"] for r in rows if rooms[r["thread"]].retain_authors}
+    names.update(former_names(db, archived - names.keys()))
+    return {key:at for key,author,thread,at in rows if author in names}
 
 
 def _heads(db, now, rooms, names):
@@ -71,8 +82,9 @@ def _heads(db, now, rooms, names):
 class _Room:
     """A single stay. Never page an owner's view and try to redact it afterward."""
 
-    def __init__(self, db, now, grant, names, *, committed=False):
+    def __init__(self, db, now, grant, names, *, committed=False, retain_authors=False):
         self.db, self.now, self.grant, self.names = db, now, grant, names
+        self.retain_authors = retain_authors
         self.committed=committed
         self.thread = "group:"+str(grant["id"])
         self.after = grant["joined_after"]

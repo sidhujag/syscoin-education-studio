@@ -5468,7 +5468,7 @@ for(const [width,height] of [[320,340],[568,320],[1180,420]])test("Resources · 
   assert.equal(await status.textContent(),"");assert.equal(reads.filter(op=>op==="resources").length,count+2);assert.deepEqual(posts,[]);
 });
 for(const [width,height] of [[320,340],[1180,420]])for(const mode of ["wheel or key","clipped","newer focus","leave and refocus"])test("Resources · explicit Refresh respects "+mode+" at "+width+"x"+height,async t=>{
-  const {p,handlers,reads,posts}=await resourcesPage(t,{width});await p.setViewportSize({width,height});
+  const {p,handlers,reads,posts}=await resourcesPage(t,{width,wheel:mode==="wheel or key"&&width===320});await p.setViewportSize({width,height});
   const refresh=p.locator("#resource-refresh"),status=p.locator("#resource-status"),outside=p.locator("#prefs"),count=reads.filter(op=>op==="resources").length;
   await refresh.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
   if(mode==="clipped")await refresh.evaluate(el=>scrollBy({top:el.getBoundingClientRect().bottom-8,behavior:"instant"}));
@@ -5569,7 +5569,7 @@ test("Resources · explicit Refresh closed read cannot reclaim reopened keyboard
 for(const width of [320,1180])for(const mode of ["unchanged","unavailable","ssh replacement","newer focus","wheel unavailable","wheel ssh replacement",
   width===320?"clipped unavailable":"clipped ssh replacement",width===320?"pre-read wheel unavailable":"pre-read wheel ssh replacement",
   width===320?"pre-read wheel unchanged unavailable":"untrusted wheel ssh replacement"])test("Resources · passive Help preserves "+mode+" reader context at "+width,async t=>{
-  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});await p.setViewportSize({width,height:340});
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width,wheel:/^(?:wheel|clipped|pre-read wheel)/.test(mode)});await p.setViewportSize({width,height:340});
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
   await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
   const help=p.locator("#report-help > summary"),outside=p.locator("#resources > summary"),failed=mode.includes("unavailable")||mode==="newer focus",ssh=mode.includes("ssh replacement");
@@ -34379,7 +34379,8 @@ for(const width of [320,1180])for(const [id,mode] of [
   ...["server"].flatMap(id=>["stationary","wheel return","raw return","wheel small"].map(mode=>[id,mode])),
   ...["clipped","key","touch","newer focus","first blur","first blur failed","success return","removed return"].map(mode=>["server",mode])
 ])test("Resources · passive selector reader context "+width+" "+id+" "+mode,async t=>{
-  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+  if(mode==="touch"&&browser.browserType().name()!=="chromium"){t.skip("Native swipe requires Chromium CDP");return;}
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width,wheel:mode.includes("return")&&mode!=="raw return"||mode==="wheel small"});
   await p.setViewportSize({width,height:340});
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
   await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
@@ -41058,8 +41059,8 @@ for(const width of [320,1180])test("Chats · pointer approval keeps an active dr
   assert.deepEqual(posts,[]);
 });
 
-test("Chats · a changed audience remains reviewable by scrolling and keyboard",async t=>{
-  const {p,start,channel,user,handlers,posts}=await chatDesk(t,320),room=handlers.conversation("group:7").group;
+for(const motion of ["wheel","mobile keyboard"])test("Chats · a changed audience remains reviewable by scrolling and keyboard"+(motion==="wheel"?"":" · mobile keyboard and tap"),async t=>{
+  const {p,start,channel,user,handlers,posts}=await chatDesk(t,320,{wheel:motion==="wheel"}),room=handlers.conversation("group:7").group;
   user.channel_previews=true;
   await p.setViewportSize({width:320,height:180});await start();await p.locator(channel).press("Enter");
   await p.waitForSelector("#messages article");await p.fill("#draft","Keep this");
@@ -41075,7 +41076,8 @@ test("Chats · a changed audience remains reviewable by scrolling and keyboard",
   // Use the chat gutter to move the outer pane without scrolling the message log.
   const chat=await p.locator("#chat").boundingBox(),button=await p.locator("#audience").boundingBox();
   const center=chat.y+chat.height/2;
-  await p.mouse.move(chat.x+5,center);await p.mouse.wheel(0,Math.round(button.y+button.height/2-center));
+  if(motion==="wheel"){await p.mouse.move(chat.x+5,center);await p.mouse.wheel(0,Math.round(button.y+button.height/2-center));}
+  else{await p.focus("#draft");await nextAction(p,true);await nextAction(p,true);await p.waitForSelector("#audience:focus");}
   await p.waitForFunction(async()=>(await import("/ui.js")).elementPlacement(document.getElementById("audience")).full);
   await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
   const review=await composerTarget(p,"#audience");

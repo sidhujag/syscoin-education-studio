@@ -308,6 +308,12 @@ def _terms(text):
     return set(client_terms._terms(text))
 
 
+def _score(fields, terms, identifiers=(), *, attribution=""):
+    words=set(client_terms._words(attribution))
+    words.update(word for field in fields for word in client_terms._words(field))
+    return client_terms._match_score(words,terms,identifiers)
+
+
 def _note_sentences(text):
     """Keep each adjacent terminator and Unicode closing punctuation with its sentence."""
     start = 0
@@ -322,25 +328,25 @@ def _note_sentences(text):
         yield text[start:]
 
 
-def _snippet(text, terms, *, direct_note=False):
+def _snippet(text, terms, identifiers=(), *, direct_note=False):
     if len(text.encode()) <= _FIELD:
         return text
     # Keep qualifications, abbreviations, signs and quantities intact. Include
     # adjacent sentences, especially short amendments following a matched fact.
     parts = [s.strip() for line in text.splitlines() for s in client_terms._sentences(line) if s.strip()]
-    excerpt = _excerpt(parts, terms)
+    excerpt = _excerpt(parts, terms, identifiers)
     if direct_note and not excerpt and any(stop in text for stop in _NOTE_STOPS):
         # Only recover a previously omitted, single-field note. Do not
         # reinterpret an already visible excerpt or a multi-field receipt.
         parts = [piece.strip() for part in parts for piece in _note_sentences(part) if piece.strip()]
-        excerpt = _excerpt(parts, terms)
+        excerpt = _excerpt(parts, terms, identifiers)
     return excerpt
 
 
-def _excerpt(parts, terms):
+def _excerpt(parts, terms, identifiers=()):
     if not parts:
         return ""
-    i = max(range(len(parts)), key=lambda n: (len(_terms(parts[n]) & terms), n))
+    i = max(range(len(parts)), key=lambda n: (_score((parts[n],),terms,identifiers), n))
     excerpt = parts[i]
     if len(excerpt.encode()) > _FIELD:
         return ""
@@ -355,8 +361,8 @@ def _excerpt(parts, terms):
     return excerpt
 
 
-def _snippets(source, fields, terms):
-    return tuple(_snippet(field, terms, direct_note=source in ("note", "transferred note")) for field in fields)
+def _snippets(source, fields, terms, identifiers=()):
+    return tuple(_snippet(field, terms, identifiers=identifiers, direct_note=source in ("note", "transferred note")) for field in fields)
 
 
 def _record(key, source, at, parts, meta):
@@ -547,10 +553,10 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
         # This is receipt recovery, not a new ranked search. An unchanged
         # full source needs no current query match, and its original order
         # was already selected. A newly saved page binds the exact excerpt.
-        terms=set(client_terms._terms(selector["query"]))
+        terms,identifiers=client_terms._query_words(selector["query"])
         by_id={}
         for key,source,at,_,fields,meta in _sources(db,selector["query"],len(ids),agent,only=set(ids)):
-            parts=_snippets(source,fields,terms)
+            parts=_snippets(source,fields,terms,identifiers)
             if not any(parts):
                 raise ValueError("A selected local memory changed.")
             record=_record(key,source,at,parts,meta)
@@ -609,13 +615,13 @@ def _cursor(binding,rank,*,version=3):
     return f"mem{version}_"+base64.urlsafe_b64encode(agent_store.encode([binding,list(rank)]).encode()).decode().rstrip("=")
 
 
-def _before(binding,cursor,*,legacy=False):
+def _before(binding,cursor,*,legacy=False,version=3):
     if not cursor:
         return None
     try:
         if (type(cursor)is not str or len(cursor)>900
-                or not re.fullmatch(r"mem[123]_[A-Za-z0-9_-]+",cursor)
-                or cursor.startswith(("mem1_","mem2_")) and not legacy):
+                or not re.fullmatch(r"mem[1234]_[A-Za-z0-9_-]+",cursor)
+                or not legacy and not cursor.startswith(f"mem{version}_")):
             raise ValueError
         raw=cursor[5:]
         saved,rank=json.loads(base64.b64decode(raw+"="*(-len(raw)%4),altchars=b"-_",validate=True))
@@ -638,10 +644,11 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
     if type(limit) is not int or limit < 1 or not isinstance(query, str) or type(cursor) is not str:
         raise ValueError("Use a text query and a positive result limit.")
     query = query.strip()
-    terms = set(client_terms._terms(query))
+    terms,identifiers = client_terms._query_words(query)
+    version = 4 if set(client_terms._identifier_words(query))-set(client_terms._terms(query)) else 3
     result = dict(items=[], truncated=False)
     binding=_history_binding(db,query,exclude)
-    before=_before(binding,cursor)
+    before=_before(binding,cursor,version=version)
     if query and not terms:
         return result
 
@@ -649,21 +656,21 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
         for key, source, at, order, fields, meta in _sources(db, query, min(128, limit+1), agent,only=only):
             if key == exclude or only is not None and key not in only:
                 continue
-            attribution=_terms(meta.get("claimed_sender","")) & terms if query else set()
-            matched = set().union(attribution,*(_terms(field) & terms for field in fields)) if query else set()
-            if query and not matched:
+            attribution=meta.get("claimed_sender","") if query else ""
+            score=_score(fields,terms,identifiers,attribution=attribution) if query else 0
+            if query and not score:
                 continue
-            parts = _snippets(source, fields, terms)
+            parts = _snippets(source, fields, terms, identifiers)
             # Rank only the evidence that actually fits. An indivisible line
             # cannot consume a slot and hide the next readable result.
             if query and parts != fields:
-                matched = set().union(attribution,*(_terms(part) & terms for part in parts))
-            if not any(parts) or query and not matched:
+                score=_score(parts,terms,identifiers,attribution=attribution)
+            if not any(parts) or query and not score:
                 result["truncated"] = True
                 continue
             # Rows from different tables have unrelated row numbers. At equal
             # relevance and time, prefer a direct note to a prior answer.
-            rank = len(matched), at, source.endswith("note"), order, key, source
+            rank = score, at, source.endswith("note"), order, key, source
             if before is None or rank<before:
                 yield rank, key, source, parts, parts != fields, meta
 
@@ -681,12 +688,12 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
             result["truncated"] = True
         result["items"].append(item)
         # Reserve cursor bytes when more candidates are available.
-        trial=dict(result,cursor=_cursor(binding,rank))
+        trial=dict(result,cursor=_cursor(binding,rank,version=version))
         if len(agent_store.encode(trial).encode()) > _BUDGET:
             result["items"].pop()
             result["truncated"] = more = True
             break
         last=rank
     if more and last is not None:
-        result["cursor"]=_cursor(binding,last)
+        result["cursor"]=_cursor(binding,last,version=version)
     return result

@@ -342,6 +342,43 @@ class CallMemory(IsolatedAsyncioTestCase):
         current.settle({"seconds":1},final=True)
         current.end_observer(final_sid,closed=True)
 
+    async def test_literal_recall_pins_private_partial_until_same_source_completes(self):
+        self.agent.memory(enabled=True)
+        self.agent.remember("Unrelated garden note.")
+        grant=self.open()
+        sid="literal-private-source"
+        grant.dispatch()
+        grant.settle({"session_id":sid},final=False)
+        grant.begin_observer(sid)
+        partial=dict(type=agent_call_memory.INPUT_PARTIAL,event_id="identifier",start_ms=0,end_ms=0,
+                     delta="HTTP transport received fragment")
+        grant.remember_captions(sid,[partial])
+        selector=dict(query="HTTP",cursor="",open=[])
+        with self.agent.store() as db:
+            found,pin=agent_recall.capture_page(db,self.agent,selector)
+            item,=found["items"]
+            self.assertEqual(item["source"],"studio_calls")
+            self.assertEqual((item["audience"],item["direction"],item["speech"]),("private_call","incoming","fragment"))
+            self.assertIn(partial["delta"],item["text"])
+            self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin),found)
+            observed,=attention.observations(db,self.agent,["studio_calls"],"HTTP")
+            self.assertEqual(observed["id"],item["id"])
+            self.assertEqual(attention.observations(db,self.agent,["studio_calls"],"HTTPS"),[])
+        grant.settle({"seconds":1},final=True)
+        grant.end_observer(sid,closed=True)
+        complete=dict(partial,type=agent_call_memory.INPUT_COMPLETE,
+                      delta=partial["delta"]+" now completed.")
+        grant.remember_captions(sid,[complete],admitted=True)
+        with self.agent.store() as db:
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,self.agent,selector,pin)
+            current,=agent_recall.page(db,"HTTP",agent=self.agent)["items"]
+            self.assertEqual(current["id"],item["id"])
+            self.assertEqual(current["source"],"studio_calls")
+            self.assertIn(complete["delta"],current["text"])
+            self.assertNotIn("Unrelated garden note",current["text"])
+        self.assertNotIn(partial["delta"],str(self.f.f.sent))
+
     async def test_renderer_cache_rechecks_exact_stamp_before_fresh_provider_request(self):
         from studio import agent_observation_turn as attention
         from unittest.mock import AsyncMock

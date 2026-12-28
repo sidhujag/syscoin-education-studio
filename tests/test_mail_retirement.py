@@ -14,7 +14,7 @@ class RetiredProvider(TestCase):
         self.addCleanup(f.doCleanups)
         f.setUp()
         f.login()
-        self.assertEqual(set(f.inventory().json()["providers"]),{"runpod","clore"})
+        self.assertEqual(f.inventory().json()["providers"],{})
         with patch("socket.socket.connect",side_effect=AssertionError("No provider")):
             for provider in ("agentmail","botsinbox","agentmail:coordinator","botsinbox:coordinator"):
                 for action,more in (("save",dict(value=f.code)),("reveal",{}),("check",{}),
@@ -38,4 +38,5 @@ class RetiredProvider(TestCase):
         self.assertNotIn("agentmail",response.json()["providers"])
         with store.database(f.service.swarm.db_path) as db:
             self.assertEqual(tuple(db.execute("SELECT enabled,revision FROM org_mail_pool WHERE provider='agentmail'").fetchone()),(0,8))
-        self.assertEqual(f.edit("save","runpod",value=f.code).status_code,200)
+        self.assertEqual(f.edit("save","runpod",value=f.code).status_code,400)
+        self.assertNotIn("runpod",f.inventory().json()["providers"])

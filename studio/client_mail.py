@@ -32,7 +32,7 @@ def _request(host, credential, path, *, params=None, body=None, before_send=None
         raise MailError("Provide an API key for the connected mail organization.")
     target = path + ("?" + urlencode(params) if params else "")
     headers = {"Accept": "application/json", "Authorization": "Bearer " + credential,
-               "User-Agent": "Syscoin-Education-Studio/1.0"}
+               "User-Agent": "Studio/1.0"}
     payload = None
     if before_read is not None and (host != HOST or not callable(before_read) or body is not None
                                     or before_send is not None):

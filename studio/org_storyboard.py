@@ -3,14 +3,13 @@
 No network, credentials, publication or external assets. Publication callers must
 separately verify channel permission in the same transaction as the last check.
 """
-from functools import lru_cache
 from hashlib import sha256
 import json
 import re
 import time
 from urllib.parse import urlsplit
 
-from . import org_lineage, org_store as store
+from . import org_cases, org_lineage, org_store as store
 
 
 SCENES = ("studio", "workshop", "conversation", "outdoors")
@@ -18,8 +17,6 @@ STAGES = ("educational", "proposed", "testnet", "released")
 _LANGUAGE = re.compile(r"[a-z]{2,3}(?:-[A-Za-z]{2,4})?")
 _RELEASE = re.compile(r"\b(?:shipped|released|now available|generally available|latest release|now live|"
                       r"ya disponible|se lanzó|en producción|lancé|en production)\b", re.I)
-_RELEASE_URL = re.compile(r"https://github\.com/syscoin/[a-zA-Z0-9_.-]+/releases/tag/"
-                          r"(?:zksync-os-(?:server-)?|syscoin-|pali-wallet-)?v?\d{1,6}(?:[.-]\d{1,6}){1,4}")
 _DEPLOYMENT = re.compile(r"\b(?:in production|deployed|live on mainnet|on mainnet now|mainnet is live|"
                          r"en producción|en production|en la red principal)\b",re.I)
 _TESTNET = re.compile(r"\b(?:testnet|red de pruebas|réseau de test)\b",re.I)
@@ -109,28 +106,6 @@ def _sources(value):
         return []
 
 
-@lru_cache(maxsize=1)
-def _guides():
-    # Exactly the pinned passages in read=media. Only bundled public documents
-    # can establish this path, never an agent-provided address or a private note.
-    from . import org_briefs
-    index={}
-    for topic in org_briefs._GUIDES:
-        guide=org_briefs._guide(0,topic=topic)
-        if guide:
-            _,excerpt,_,source=guide
-            index[source["url"],source["title"]]=excerpt
-    return index
-
-
-def evidence(sources):
-    """Bounded excerpts in citation order. These stay in the review packet."""
-    if not sources or len(sources)>8:
-        return []
-    result=[_guides().get((s.get("url"),s.get("title"))) for s in sources]
-    return result if all(result) else []
-
-
 def _issues(story,sources,title):
     problems=[]
     rights=story.get("rights")
@@ -146,7 +121,11 @@ def _issues(story,sources,title):
     if story.get("language","und")=="und":
         problems.append("Identify the caption language.")
     if not sources:
-        problems.append("Attach a public source from Studio’s reading list.")
+        problems.append("Attach a public source for review.")
+    # Keep numbered sources visible for correction, including those in older work.
+    for number,source in enumerate(sources,1):
+        if not org_cases.public_evidence_host(urlsplit(source["url"]).hostname):
+            problems.append(f"Source {number} needs a public HTTPS link.")
     stages=set()
     for n,frame in enumerate(story["frames"]):
         stage=frame.get("stage")
@@ -164,8 +143,6 @@ def _issues(story,sources,title):
         source=frame.get("source",0)
         if not 1<=source<=len(sources):
             problems.append(label+"needs a matching source number.")
-        elif stage=="released" and not _RELEASE_URL.fullmatch(sources[source-1]["url"]):
-            problems.append(label+"needs a tagged project release as evidence.")
     if _DEPLOYMENT.search(title):
         problems.append("The title claims a deployment that this review cannot verify.")
     if _TESTNET.search(title) and stages!={"testnet"}:
@@ -254,7 +231,7 @@ def _load(db,now,project_id,work_id,pin=None):
                         (project_id,work_id,row["member_id"])).fetchone()
     from . import org_projects
     routine=bool(attached and org_projects.confirmed(db,project_id,work_id)
-                 and story.get("rights")=="original" and evidence(sources)
+                 and story.get("rights")=="original" and not issues
                  and all(f.get("stage") in ("educational","proposed") for f in story["frames"]))
     info=dict(pin=digest,project_id=project_id,work_id=work_id,version=row["version"],
               supersedes=row["prior"],languages=[story.get("language","und"),*story.get("subtitles",{})],
@@ -333,7 +310,7 @@ def manager_review(db,now,who,project_id,decision,context):
         raise ValueError("Use the exact approval on one line, then explain the source checks.")
     if (row["manager_id"]!=who["id"] or row["member_id"]==who["id"] or
             store.member(db,row["member_id"])["parent_id"]!=who["id"] or
-            not info["routine"] or seen.get("media_evidence")!=evidence(sources)):
+            not info["routine"]):
         raise ValueError("This storyboard needs independent review or a correction.")
     _decide(db,now,info,who["id"],"approve")
 

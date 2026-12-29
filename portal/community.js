@@ -1,6 +1,5 @@
 import { $, node, button, ownedReader, localTimestamp as date } from "./ui.js";
 
-const steps={guide:"Encontrar la guía",network:"Identificar la red de prueba",explorer:"Consultar el explorador",other:"Otro paso"};
 // Each existing measure has its own sample unit. Withdrawals are people
 // even on question-level measures, not omitted or withdrawn questions.
 const feedbackUnit=["question with requester feedback recorded in the measurement window",
@@ -8,26 +7,12 @@ const feedbackUnit=["question with requester feedback recorded in the measuremen
 const missingFeedback=["question without requester feedback recorded in the measurement window",
   "questions without requester feedback recorded in the measurement window"];
 const stats={
-  onboarding_completion:["Reported task completions",["reported outcome","reported outcomes"],
-    ["participant without a reported outcome","participants without a reported outcome"]],
   return_7d:["Community follow-ups",["initial participant","initial participants"],
     ["initial participant pending observation","initial participants pending observation"]],
   question_resolution:["Confirmed resolutions",feedbackUnit,missingFeedback],
   repeat_questions:["Asked again",feedbackUnit,missingFeedback]
 };
 const withUnit=(n,[one,many])=>n+" "+(n===1?one:many);
-// Mark only generated, known-language reader text, never its authored container.
-const spanishReadWarning="No se pudieron actualizar los proyectos. Inténtalo de nuevo.";
-function readerLanguage(el,spanish){
-  if(spanish)el.lang="es";else el.removeAttribute("lang");
-  return el;
-}
-function readerPhase(spanish,es,en,dates){
-  const row=node("small");
-  if(spanish)row.append(readerLanguage(node("span","",es),true),dates);
-  else row.textContent=en+dates;
-  return row;
-}
 const labels={invited:"Invited",active:"Participating",withdrawn:"Withdrawn",declined:"Declined",revoked:"Removed",cancelled:"Cancelled"};
 function field(form,title,name,limit=0,choices=null,required=true){
   const label=node("label","",title);
@@ -54,7 +39,6 @@ function form(title,save){
 export function communityPanel(api){
   const root=$("community"),panel=$("community-panel");
   let account,seq=0,busy=false,last="",retry=null,checked=0;
-  let readSpanish=false;
   const readingProjects=new WeakSet(),readerRows=new WeakMap();
   const info=node("p"),readInfo=node("p");
   info.setAttribute("role","status");readInfo.setAttribute("role","status");
@@ -200,9 +184,9 @@ export function communityPanel(api){
   function clear(){
     account=null;seq++;busy=false;last="";retry=null;checked=0;
     root.hidden=true;root.open=false;panel.replaceChildren();
-    info.replaceChildren();readInfo.replaceChildren();readerLanguage(readInfo,false);readSpanish=false;
+    info.replaceChildren();readInfo.replaceChildren();
   }
-  async function update(payload,passive=false,spanish=false){
+  async function update(payload,passive=false){
     if(!account||busy)return;
     const call=++seq;
     checked=Date.now();
@@ -249,7 +233,7 @@ export function communityPanel(api){
          root.contains(document.activeElement))hiddenOwned=document.activeElement;
       const motionOwner=motion?.current();
       motion?.clear();
-      readInfo.replaceChildren();readerLanguage(readInfo,false);readInfo.remove();
+      readInfo.replaceChildren();readInfo.remove();
       if(redraw){
         last=tag;draw(data,payload,!payload&&passive,motionOwner);
       }
@@ -266,17 +250,13 @@ export function communityPanel(api){
         feedback.replaceChildren(payload?"Confirm before sharing. ":"Confirm to refresh projects. ",login);
       }else if(!payload){
         feedback.textContent=e.status===403?"Check your invitation and the exact viewer address.":
-          readSpanish?spanishReadWarning:"Could not refresh projects. Try again.";
+          "Could not refresh projects. Try again.";
       }else{
         info.textContent=e.status===409?"This project changed. Refresh before continuing.":
           e.status===403?"Check your invitation and the exact viewer address.":
-          e.status===400&&payload?.action==="developer_result"?"Check the observer’s signature, sample, challenge and submission window.":
-          e.status===400&&payload?.kind==="zksys-build"?"Check the observer’s public key and project details.":
-          e.status===400?(spanish?"Revisa el texto y la invitación. La fuente opcional debe ser un enlace público a una incidencia o pull request de GitHub, una publicación en X o un comentario canónico de Reddit.":
-            "Check the text and the invitation. An optional source must be a public GitHub issue or pull request, X post or canonical Reddit comment link."):
+          e.status===400?"Check the text and the invitation. An optional source must be a public GitHub issue or pull request, X post or canonical Reddit comment link.":
           "Could not confirm the update. Try again or refresh.";
       }
-      if(!payload)readerLanguage(readInfo,readInfo.textContent===spanishReadWarning);
       if(!feedback.isConnected)panel.prepend(feedback);
       if(restoreRead)restoreFocus(readInfo.querySelector("a")||refreshControl());
     }finally{
@@ -297,139 +277,62 @@ export function communityPanel(api){
     box.dataset.key=project?.id||"new";
     const [f,go]=form("Invite in Studio",body=>{
       if(confirm("Share this brief with "+body.email+" in Studio? No email will be sent."))
-        update({...body,action:"invite",project:project?.id||"",approved:true});
+        update({...body,...(!project?{kind:"general"}:{}),action:"invite",project:project?.id||"",approved:true});
     });
     f.append(node("small","","Only a named Google viewer can accept."));
     if(!project){
       field(f,"Project or cohort name","label",80);
-      const kind=field(f,"Project","kind",0,{general:"Community feedback","es-zksys":"Spanish zkSYS testnet onboarding","zksys-build":"zkSYS local build and return"});
       const brief=field(f,"Invitation for this group","brief",600);
-      const hint=node("small");hint.id="community-brief-hint";
+      const hint=node("small","","Describe the purpose and what feedback you are inviting.");hint.id="community-brief-hint";
       brief.setAttribute("aria-describedby",hint.id);f.append(hint);
-      const observer=field(f,"Independent observer’s public key","observer",72);
-      observer.placeholder="ed25519:…";
-      observer.pattern="ed25519:[a-f0-9]{64}";
-      const rules=node("small","","An independent observer checks each local run. Keep their private key off Studio. Enroll first-time developers during the first 24 hours. A comparison needs all first attempts witnessed, at least five successful builders and a 60% build rate in each group.");
-      f.append(rules);
       const baseline=field(f,"Earlier cohort","baseline",0,{},false);
-      kind.onchange=()=>{
-        const dev=kind.value==="zksys-build";
-        hint.textContent=kind.value==="es-zksys"?"Include the testnet guide in Spanish.":
-          dev?"Describe the witnessed local build and later return task.":"Describe the purpose and what feedback you are inviting.";
-        observer.disabled=rules.hidden=observer.parentElement.hidden=!dev;
-        observer.required=dev;
-        if(!dev)observer.value="";
-        baseline.replaceChildren(new Option("No baseline",""));
-        for(const p of projects)if(p.kind===kind.value&&p.end<=now&&!p.archived)
-          baseline.add(new Option(p.label+" · "+date(p.start),p.id));
-        baseline.parentElement.hidden=baseline.length===1;
-      };
-      kind.onchange();
+      baseline.add(new Option("No baseline",""));
+      for(const p of projects)if(p.end<=now)
+        baseline.add(new Option(p.label+" · "+date(p.start),p.id));
+      baseline.parentElement.hidden=baseline.length===1;
     }
     field(f,"Approved viewer email","email",254);
     f.append(go);box.append(f);return box;
   }
-  function developer(box,p,m,send,now){
+  function participation(box,p,m,send,now){
     if(m.state==="invited"){
-      if(now<p.enroll_until&&!p.archived){
-        box.append(node("p","","Optional. Join one cohort for this version. An independent observer witnesses your local build and later diagnosis. Studio checks the signed observations and timing and shares aggregate results with the team. You can withdraw."),
-          button("Consent and join the exercise",()=>{
-            if(confirm("Allow verification of this sample and comparison of your participation across cohorts?"))
-              send("join",{consent:true,developer_consent:true});
-          }));
+      if(now<p.initial_end){
+        const [f,go]=form("Join voluntarily",body=>send("join",{...body,consent:true}));
+        f.dataset.key="join-"+m.id;
+        f.append(node("small","","Optional. The owner sees your contributions. Studio shares case topics with its AI team and measures outcomes in aggregate. You can withdraw."));
+        field(f,"Credit name, optional","credit",60,null,false);
+        f.append(go);box.append(f);
       }
       box.append(button("Decline",()=>send("decline")));
       return;
     }
-    const d=m.developer;
-    if(!d)return;
-    const state={enrolling:"Enrollment open. Check back after "+date(d.opens)+".",
-      build:"Build the local sample with the network in the guide. Keep the zipapp for your return.",
-      built:"First build verified. Return from "+date(d.opens)+" until "+date(d.closes)+".",
-      "wrong-network":"This first build used the other network. You can practice again offline.",
-      diagnose:"Use the same zipapp to diagnose the second transaction batch for the observer.",
-      unverified:"Studio could not recheck this observation. Ask the observer for help.",
-      returned:"Return diagnosis verified.",closed:"No exercise is open. Refresh to check for an update."};
-    box.append(node("p","",state[d.state]));
-    if(!d.challenge)return;
-    box.append(node("small","","Use the Studio checkout and the network ID in your guide. Share this challenge only with the observer."),
-      node("p","answer",d.challenge),node("p","answer",d.state==="build"?
-        'python -B -m scripts.developer_sample build --app reader.pyz --challenge "$CHALLENGE" --chain-id "$CHAIN_ID"':
-        'python -B -m scripts.developer_sample run --app reader.pyz --challenge "$CHALLENGE"'),
-      node("small","","Set CHALLENGE to the value above. See docs/developer-builds.md for the observer steps. Submit before "+date(d.closes)+"."));
-    const [f,go]=form("Verify observation",body=>{
-      let receipt;
-      try{receipt=JSON.parse(body.receipt);}
-      catch{info.textContent="Paste the observer’s complete JSON receipt.";return;}
-      send("developer_result",{receipt});
-    });
-    f.dataset.key="developer-"+m.id+"-"+m.revision;
-    field(f,"Signed JSON receipt","receipt",2048);
-    f.append(go);box.append(f);
-  }
-  function participation(box,p,m,send,spanish,now){
-    if(p.kind==="zksys-build")return developer(box,p,m,send,now);
-    const t=(en,es)=>spanish?es:en;
-    if(m.state==="invited"){
-      if(now<p.initial_end){
-        const [f,go]=form(t("Join voluntarily","Quiero participar"),body=>send("join",{...body,consent:true}));
-        f.dataset.key="join-"+m.id;
-        f.append(node("small","",t(
-          "Optional. The owner sees your contributions. Studio shares case topics with its AI team and measures outcomes in aggregate. You can withdraw.",
-          "Participar es opcional. El responsable ve tus aportes. Studio comparte el tema de tu caso con su equipo de IA y mide resultados agregados. Puedes retirarte.")));
-        field(f,t("Credit name, optional","Nombre para el crédito, opcional"),"credit",60,null,false);
-        f.append(go);box.append(f);
-      }
-      box.append(button(t("Decline","No participar"),()=>send("decline")));
-      return;
-    }
     if(now<p.initial_end){
-      if(spanish){
-        if(m.tutorial?.scope){
-          const version=m.tutorial.revisions.map(v=>"v"+v).join(", ");
-          box.append(node("small","","Puedes empezar sin confirmar la lectura. Studio contará en conjunto cuántas personas que leyeron esta guía finalizaron la prueba o volvieron la segunda semana. Al retirarte, se elimina la confirmación."),
-            button("Leí la guía de arriba · "+version,()=>{
-              if(confirm("¿Confirmas que leíste esta versión antes de empezar y aceptas incluir tu resultado en el recuento del grupo?"))
-                send("confirm_tutorial",{scope:m.tutorial.scope,confirmed:true});
-            }));
-        }else if(m.tutorial?.confirmed)box.append(node("small","needed","Lectura confirmada."));
-        box.append(node("p","","Con la guía del proyecto, busca la red de prueba de zkSYS y abre un bloque público en el explorador. No conectes una cartera ni firmes nada."));
-        if(!m.attempted)box.append(button("Ya empecé la prueba",()=>send("attempt")));
-        else if(!m.completed){
-          const [f,go]=form("Registrar resultado",body=>send("outcome",body));
-          field(f,m.stopped?"Si ya terminaste":"¿Dónde te detuviste por primera vez?","step",0,
-            {"":"Elige un resultado",...(!m.stopped?steps:{}),completed:"Pude ver un bloque de prueba"});
-          f.append(go);box.append(f);
-        }else box.append(node("small","needed","Prueba completada según tu informe."));
-      }
-      const [f,go]=form(t("Share with the owner","Enviar al responsable"),({action,...body})=>send(action,body));
+      const [f,go]=form("Share with the owner",({action,...body})=>send(action,body));
       f.dataset.key="post-"+m.id;
-      field(f,t("Your contribution","Tu aporte"),"action",0,{question:t("Question","Pregunta"),proposal:t("Proposal","Propuesta")});
-      field(f,t("Leave out personal details and account data.","No incluyas datos personales ni de cuentas."),"body",800);
-      field(f,t("Public GitHub issue or pull request, X post or canonical Reddit comment link (optional)","Enlace público a una incidencia o pull request de GitHub, publicación en X o comentario canónico de Reddit (opcional)"),"source",500,null,false);
+      field(f,"Your contribution","action",0,{question:"Question",proposal:"Proposal"});
+      field(f,"Leave out personal details and account data.","body",800);
+      field(f,"Public GitHub issue or pull request, X post or canonical Reddit comment link (optional)","source",500,null,false);
       f.append(go);box.append(f);
     }else if(m.first_action&&now<p.end&&!m.returned){
       const from=Math.max(p.initial_end,m.first_action+86400);
-      if(now>=from)box.append(button(t("I returned to this project","Volví a participar en el proyecto"),()=>send("return",{confirmed:true})));
-      else box.append(node("small","",t("Return from ","Vuelve a partir de ")+date(from)));
+      if(now>=from)box.append(button("I returned to this project",()=>send("return",{confirmed:true})));
+      else box.append(node("small","","Return from "+date(from)));
     }
-    if(m.returned)box.append(node("small","needed",t("Return recorded","Regreso registrado")));
+    if(m.returned)box.append(node("small","needed","Return recorded"));
   }
   function member(p,m,owner,now){
-    const box=node("article","initiative"),es=p.kind==="es-zksys"&&!owner;
-    const send=(action,values={})=>update({...values,action,member:m.id,revision:m.revision},false,es);
-    box.append(node("strong","",(m.credit?m.credit+" · ":"")+(es?"Participante":"Contributor")+" #"+m.id+" · "+
-      (es?(m.state==="active"?"Participando":"Invitación"):labels[m.state])));
-    if(!owner)participation(box,p,m,send,es,now);
-    if(m.stopped)box.append(node("small","",(es?"Primer obstáculo · ":"First stop · ")+steps[m.stopped]));
+    const box=node("article","initiative");
+    const send=(action,values={})=>update({...values,action,member:m.id,revision:m.revision});
+    box.append(node("strong","",(m.credit?m.credit+" · ":"")+"Contributor #"+m.id+" · "+labels[m.state]));
+    if(!owner)participation(box,p,m,send,now);
     for(const post of m.posts){
       const part=node("div","initiative");
-      const name=post.kind==="question"?(es?"Pregunta":"Question")+" · #"+post.ticket:(es?"Propuesta":"Proposal");
+      const name=post.kind==="question"?"Question"+" · #"+post.ticket:"Proposal";
       part.append(node("strong","",name),node("p","answer",post.body));
       if(post.source)part.append(node("small","",post.source));
-      if(post.reply)part.append(node("small","",es?"Respuesta del responsable":"Owner reply"),node("p","answer",post.reply));
-      if(post.state==="resolved")part.append(node("strong","needed",es?"Confirmaste la solución":"Confirmed by requester"));
-      if(post.state==="reopened")part.append(node("strong","",es?"Sigue pendiente":"More help requested"));
+      if(post.reply)part.append(node("small","","Owner reply"),node("p","answer",post.reply));
+      if(post.state==="resolved")part.append(node("strong","needed","Confirmed by requester"));
+      if(post.state==="reopened")part.append(node("strong","","More help requested"));
       if(owner&&["pending","reopened"].includes(post.state)){
         const [f,go]=form("Share reply",body=>{
           if(confirm("Share this reply only with this contributor in Studio?"))
@@ -440,15 +343,15 @@ export function communityPanel(api){
         f.append(go);part.append(f);
       }else if(!owner&&post.state==="replied"){
         const buttons=node("div","buttons");
-        buttons.append(button(es?"Se resolvió":"That resolved it",()=>send("resolve",{post:post.id})),
-          button(es?"Sigo con la duda":"I still need help",()=>send("reopen",{post:post.id})));
+        buttons.append(button("That resolved it",()=>send("resolve",{post:post.id})),
+          button("I still need help",()=>send("reopen",{post:post.id})));
         part.append(buttons);
       }
       box.append(part);
     }
     if(m.state==="active"||owner&&m.state==="invited")
-      box.append(button(owner?"Remove invitation":es?"Retirarme del proyecto":"Withdraw",()=>{
-        if(confirm(es?"¿Retirar tus aportes y dejar de participar?":"Remove participation, posts, credit and outcomes from this project?"))
+      box.append(button(owner?"Remove invitation":"Withdraw",()=>{
+        if(confirm("Remove participation, posts, credit and outcomes from this project?"))
           send(owner?"revoke":"withdraw");
       },"quiet"));
     return box;
@@ -467,19 +370,16 @@ export function communityPanel(api){
       forms.set(box.dataset.key,box);
     }
     const open=new Set([...panel.querySelectorAll("[data-project][open]")].map(box=>box.dataset.project));
-    const spanish=!owner&&projects.length&&projects.every(p=>p.kind==="es-zksys");
-    readSpanish=Boolean(spanish);
-    readerLanguage(root.querySelector("summary"),spanish).textContent=spanish?"Proyectos comunitarios":"Community projects";
+    root.querySelector("summary").textContent="Community projects";
     // A refreshed list is not a receipt for a pending submission.
     if(sent||!retry)info.textContent=sent?.action==="invite"?"Invitation saved in Studio.":sent?.action==="answer"?"Reply shared with the contributor.":"";
-    const refresh=readerLanguage(button(spanish?"Actualizar proyectos":"Refresh projects",()=>update(),"quiet"),spanish);
+    const refresh=button("Refresh projects",()=>update(),"quiet");
     refresh.dataset.communityRefresh="true";
     const children=[info,refresh];
     if(readInfo.textContent)children.unshift(readInfo);
     if(can_invite)children.push(invitation(null,projects,now));
     for(const p of projects){
-      const es=p.kind==="es-zksys",box=section(p.label);
-      if(es)box.querySelector("summary").append(readerLanguage(node("span",""," · zkSYS en español"),true));
+      const box=section(p.label);
       box.dataset.project=p.id;
       const readOnly=!owner&&!can_invite&&!p.members.length;
       if(readOnly)readingProjects.add(box);
@@ -487,24 +387,11 @@ export function communityPanel(api){
         uniqueProject(previous,box.dataset.project);
       box.open=prior?prior.open:open.has(p.id)||(!owner&&projects.length===1)||sent?.project===p.id;
       box.append(node("p","answer",p.brief));
-      if(p.kind==="zksys-build")box.append(
-        node("small","",p.protocol.sample+" · Enrollment closes "+date(p.enroll_until)),
-        node("small","","First build by "+date(p.initial_end)+". Return 24 hours to seven days after the witnessed build."),
-        node("small","","Observation closes "+date(p.end)),
-        node("p","answer","Observer · "+p.observer));
-      else box.append(readerPhase(es&&!owner,"Primera semana · ","Initial week · ",date(p.start)+" – "+date(p.initial_end)),
-        readerPhase(es&&!owner,"Seguimiento · ","Follow-up · ",date(p.initial_end)+" – "+date(p.end)));
-      if(p.archived)box.append(readerLanguage(node("small","",es&&!owner?"Esta muestra o invitación cambió. Ya no se aceptan nuevos envíos.":
-        "This sample or invitation changed. New submissions are closed."),es&&!owner));
+      box.append(node("small","","Initial week · "+date(p.start)+" – "+date(p.initial_end)),
+        node("small","","Follow-up · "+date(p.initial_end)+" – "+date(p.end)));
       if(owner){
-        if(can_invite&&!p.archived&&now<(p.enroll_until??p.initial_end))box.append(invitation(p,projects,now));
+        if(can_invite&&now<p.initial_end)box.append(invitation(p,projects,now));
         for(const r of p.evidence){
-          if(r.metric==="developer_retention_7d"){
-            box.append(node("small","",r.attempts+" of "+r.enrolled+" first attempts observed · "+r.builds+" built · "+
-              r.recorded+" completed the later diagnosis · "+r.withdrawn+" withdrawn"));
-            if(r.reason)box.append(node("small","",r.reason));
-            continue;
-          }
           const [label,sample,missing]=Object.hasOwn(stats,r.metric)?stats[r.metric]:
             [r.metric,["observation","observations"],["missing observation","missing observations"]];
           const pending=r.metric==="return_7d"&&now<p.end;
@@ -536,13 +423,11 @@ export function communityPanel(api){
         const replacement=current[i];
         if(field.name==="baseline"&&![...replacement.options].some(o=>o.value===field.value)){
           // A retired cohort is no longer selectable. Keep the replacement
-          // selector only if visible; otherwise return to the project kind.
-          if(field===focused)restoreFocus(replacement.getClientRects().length?replacement:box.querySelector('[name="kind"]'));
+          // selector only if visible; otherwise return to the invitation brief.
+          if(field===focused)restoreFocus(replacement.getClientRects().length?replacement:box.querySelector('[name="brief"]'));
           return;
         }
-        replacement.value=field.name==="kind"&&!Array.from(replacement.options).some(o=>o.value===field.value)?"general":field.value;
-        // Only the invitation's project kind repopulates a baseline list.
-        if(field.name==="kind")replacement.onchange?.();
+        replacement.value=field.value;
         if(field===focused){
           replacement.focus({preventScroll:true});
           if(field.selectionStart!=null)

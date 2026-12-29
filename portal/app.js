@@ -706,7 +706,7 @@ function clean(){
   nativeChannels.clear();
   closeTeamTask(false);
   plainDrafts.clear();window.removeEventListener("beforeunload",draftWarning);
-  workReturning=false;reviewContext=null;returnHistory=focusHistory=null;closeHistory(false);
+  workReturning=false;workOrigin="team";reviewContext=null;returnHistory=focusHistory=null;closeHistory(false);
   chatPage=1;chatKind="";maxChats=6;filterRemote=revealChats=false;
   portraits.close();
   clearTimeout(sessionTimer);
@@ -972,6 +972,20 @@ const toolbar=document.querySelector(".roster-toolbar"),mode=toolbar.querySelect
 const finder=toolbar.querySelector(".search"),results=document.querySelector(".directory-results");
 // Keep the existing launchers and their focus/return contracts. People and
 // Hierarchy still share the directory, filters, contacts and reporting tree.
+// Keep the existing history route beside the Team modes on a normal
+// viewport. Short screens retain the compact decision and blocker view.
+const shortTeamHistory=matchMedia("(max-height:460px)");
+function placeTeamHistory(){
+  if(!teamEnabled||view!=="team")return;
+  const work=$("workspace-work"),host=shortTeamHistory.matches?$("team-all"):toolbar;
+  if(work.parentNode===host)return;
+  const focused=document.activeElement===work,retain=board.retainAction();
+  if(host===$("team-all"))host.prepend(work);else host.append(work);
+  if(focused&&document.activeElement===document.body&&work.getClientRects().length)
+    work.focus({preventScroll:true});
+  retain?.();
+}
+shortTeamHistory.addEventListener("change",placeTeamHistory);
 function teamLayout(enabled){
   if(enabled!==teamEnabled){
     teamEnabled=enabled;teamRendered=null;
@@ -980,7 +994,7 @@ function teamLayout(enabled){
     for(const id of ["team-work","team-summary","team-size","team-all"])$(id).hidden=!enabled;
     if(enabled){
       mode.append($("team-hierarchy"));
-      toolbar.append($("team-chat"));$("roster-query").prepend(finder);
+      toolbar.after($("team-chat"));$("roster-query").prepend(finder);
       $("team-all").append($("team-sharing"));
       $("workspace-goal-link").ariaLabel="View shared goal in Settings";
       text("workspace-goal-link","Shared goal");
@@ -1011,11 +1025,13 @@ function teamLayout(enabled){
   }
   if(here){
     if(goal.parentNode!==$("team-summary"))$("team-summary").prepend(goal);
-    if(work.parentNode!==$("team-all"))$("team-all").prepend(work);
-    if(work.firstChild.textContent!=="All work & history")work.firstChild.textContent="All work & history";
+    placeTeamHistory();
+    if(work.firstChild.textContent!=="History")work.firstChild.textContent="History";
+    if(work.getAttribute("aria-label")!=="All work & history")work.setAttribute("aria-label","All work & history");
   }else{
+    if(work.getAttribute("aria-label")==="All work & history")work.removeAttribute("aria-label");
     if(goal.parentNode!==$("workspace"))$("team").before(goal);
-    if(work.parentNode===$("team-all")){
+    if($("directory").contains(work)){
       $("work-back").after(work);
       if(view!=="engineering"||!reviewContext)work.firstChild.textContent="Work";
     }
@@ -1983,7 +1999,7 @@ function revealChannelAction(target){
 const channelReader=$("person-more"),profileWork=$("profile-work");
 function profileAction(){
   const action=document.activeElement;
-  return action===profileWork||$("group-status").contains(action)||action?.matches("#person-more summary")?action:null;
+  return action===profileWork||$("group-status").contains(action)||action?.matches("#person-more summary,#reports button[data-report]")?action:null;
 }
 // Keep a selected edge through reflow until the reader moves or focus leaves.
 let profileEdge=null,profilePointer=false;
@@ -2401,7 +2417,10 @@ function adoptRoster(next){
   }
 }
 let returningWork,workIntent=false;
-let workReturning=false,returnHistory=null,focusHistory=null;
+let workReturning=false,workOrigin="team",returnHistory=null,focusHistory=null;
+// Only this page's exact Work visit has an origin. A fresh link or reload
+// starts at Team; browser Back/Forward restores the original route label.
+const workDocument=crypto.randomUUID();
 const historyAllowed=()=>owner()&&!retired&&session?.briefing===true&&state&&!state.founder_pending&&Date.now()<session.expires_at*1000;
 function historyOpen(){return $("chat-history").open&&historyAllowed();}
 function closeHistory(refocus=true){
@@ -2467,8 +2486,12 @@ $("chat-history").addEventListener("focusin",e=>{
 $("work-history").onclick=openHistory;
 $("history-close").onclick=()=>closeHistory();
 $("chat-history").oncancel=e=>{e.preventDefault();closeHistory();};
+function workReturnTarget(){
+  return owner()&&["settings","engineering"].includes(workOrigin)?workOrigin:"team";
+}
+function workEntry(){return {workDocument,workOrigin:workReturnTarget()};}
 $("work-back").onclick=()=>{
-  workReturning=true;moveToView("team",$("work-back"));
+  workReturning=true;moveToView(workReturnTarget(),$("work-back"));
 };
 let routeFocus,reviewContext;
 function moveToView(target,launcher){
@@ -2945,26 +2968,30 @@ function drawPairContacts(source){
   if([...existing.values()].includes(focused)&&!keep.has(focused))$("profile-toggle").focus({preventScroll:true});
 }
 function drawReports(id){
-  const reports=directReports(id);
-  const shown=$("reports").querySelectorAll("button");
-  if(shown.length===reports.length&&reports.every((p,i)=>shown[i].dataset.report===p.id)){
-    reports.forEach((p,i)=>{
-      const b=shown[i];
-      setMemberName(b,rosterContact(p));
-      b.onclick=e=>openRelatedMember(id,p.id,p.name,false,!e.detail);
-    });
-    return;
-  }
-  $("reports").replaceChildren();
-  if(reports.length){
-    $("reports").append(node("h3","","Direct reports"));
-    for(const m of reports) {
-      const b=setMemberName(node("button","sub"),rosterContact(m));
-      b.dataset.report=m.id;
-      b.onclick=e=>openRelatedMember(id,m.id,m.name,false,!e.detail);
-      $("reports").append(b);
+  const box=$("reports"),reports=directReports(id),focused=document.activeElement;
+  const existing=new Map([...box.querySelectorAll("button[data-report]")].filter(b=>b.dataset.from===id).map(b=>[b.dataset.report,b]));
+  const owned=existing.get(focused?.dataset.report)===focused;
+  const reveal=owned&&focused.matches(":focus-visible")&&elementPlacement(focused)?.full&&!channelMotion.focused();
+  const desired=reports.length?[box.querySelector("h3")||node("h3","","Direct reports"),...reports.map(person=>{
+    let b=existing.get(person.id);
+    if(!b){
+      b=node("button","sub");b.type="button";b.dataset.report=person.id;b.dataset.from=id;
     }
+    setMemberName(b,rosterContact(person));
+    b.onclick=e=>openRelatedMember(id,person.id,person.name,false,!e.detail);
+    return b;
+  })]:[];
+  const keep=new Set(desired);
+  for(const child of [...box.children])if(!keep.has(child))child.remove();
+  // Reorder around keyboard focus rather than detaching its exact contact.
+  let anchor=null;
+  for(let i=desired.length-1;i>=0;i--){
+    const child=desired[i];
+    if(child!==focused&&(child.parentNode!==box||child.nextSibling!==anchor))box.insertBefore(child,anchor);
+    anchor=child;
   }
+  if(owned&&!keep.has(focused))channelReader.focus({preventScroll:true});
+  else if(reveal&&document.activeElement===focused)revealChannelAction(focused);
 }
 function inspect(id,cursor=null){
   const p=roster.get(id);if(!p)return;
@@ -3633,15 +3660,21 @@ function navigate(verified){
   if(target!==view&&!retired&&(learning.editing()||community.hasDraft()||participant?.hasDraft()||hosting.hasDraft())&&
      !confirm("Discard unsaved edits and drafts to leave this section?")){
     workIntent=false;workReturning=false;
-    history.replaceState(null,"","#"+view);
+    history.replaceState(view==="activity"?workEntry():
+      view==="engineering"&&reviewContext?{workDocument,reviewFromWork:true}:null,"","#"+view);
     if(document.activeElement===document.body&&trigger?.getClientRects().length)trigger.focus({preventScroll:true});
     return;
   }
   const prior=trigger||document.activeElement;
   const returningReview=target==="activity"&&view==="engineering"?reviewContext:null;
   if(target==="engineering"&&view!=="engineering"){
-    reviewContext=view==="activity"?{tasks:$("task-directory").open,archive:$("work-archive").open,
+    // The direct Review source and a nested Review reached from Work are
+    // different history entries, even though both display the same route.
+    const nested=view==="activity"&&!workReturning&&(route||workOrigin!=="engineering"||
+      history.state?.workDocument===workDocument&&history.state.reviewFromWork);
+    reviewContext=nested?{tasks:$("task-directory").open,archive:$("work-archive").open,
       launcher:route?.launcher===$("engineering-tab"),reveal:route?.full}:null;
+    if(reviewContext)history.replaceState({workDocument,reviewFromWork:true},"");
   }else if(view==="engineering"&&target!==view)reviewContext=null;
   const outgoingFocus=target!==view&&$(view).contains(prior);
   if(target!=="activity")workIntent=false;
@@ -3654,7 +3687,15 @@ function navigate(verified){
     issues.leave();
   }
   const enteringWork=target==="activity"&&target!==view;
-  const traversingWork=!trigger&&target!==view&&[target,view].every(v=>v==="team"||v==="activity");
+  if(enteringWork){
+    if(history.state?.workDocument===workDocument&&history.state.workOrigin)
+      workOrigin=history.state.workOrigin;
+    else if(!returningReview)
+      workOrigin=route?.launcher===$("workspace-work")?view:"team";
+    history.replaceState(workEntry(),"");
+  }
+  const traversingWork=!trigger&&target!==view&&([target,view].every(v=>v==="team"||v==="activity")||
+    enteringWork&&view===workReturnTarget()||view==="activity"&&target===workReturnTarget());
   const returningFromWork=workReturning;
   workReturning=false;
   if(target!==view)closeHistory(false);
@@ -3667,6 +3708,7 @@ function navigate(verified){
   $("workspace-work").hidden=view==="activity";
   $("workspace-work").firstChild.textContent=view==="engineering"&&reviewContext?"Back to Work":"Work";
   $("work-back").hidden=view!=="activity";
+  text("work-back","Back to "+({team:"Team",settings:"Settings",engineering:"Review"})[workReturnTarget()]);
   document.title=(view==="team"?"Team":heading)+" · Syscoin Studio";
   for(const b of document.querySelectorAll("[data-view]")){
     $(b.dataset.view).hidden=b.dataset.view!==view;
@@ -3693,7 +3735,7 @@ function navigate(verified){
       const launcher=$(returningFromWork?"workspace-work":"work-back");
       launcher.focus({preventScroll:true});
       // A fully visible button can still have its focus outline offscreen.
-      if(teamEnabled)launcher.scrollIntoView({block:"nearest",behavior:"instant"});
+      if(document.activeElement===launcher)launcher.scrollIntoView({block:"nearest",behavior:"instant"});
     }
     else if(trigger?.getClientRects().length)trigger.focus({preventScroll:true});
     else if(traversingWork&&document.activeElement===document.body&&state){

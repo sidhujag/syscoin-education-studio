@@ -17,7 +17,7 @@ personal_social() {
 }
 personal_social create-folder "$work/feed" AlexNotes --confirm
 personal_social allow post read correct media --hours 2 --confirm
-personal_social draft "Today I tried the zkSYS sample."
+personal_social draft "Today I tried the project sample."
 ```
 
 A trusted Python caller can also select a public result directly. No goal, memory or model output is shared automatically.
@@ -27,7 +27,7 @@ from studio.agent import Agent
 from studio.agent_social import Personal
 
 account = Personal(Agent("alex.db"))
-key = account.draft("Today I tried the zkSYS sample.")
+key = account.draft("Today I tried the project sample.")
 print(account.status(key))  # Inspect the selected public copy.
 # After selection, account.submit(key) followed by account.measure(key).
 ```
@@ -60,14 +60,14 @@ Use a captioned WebM you are authorized to share and copy it to `$work/personal.
 Review the claims, captions and license independently. A project approval does not transfer rights. In this synthetic file-only example the agent explicitly selects the reviewed clip. Only the WebM bytes and public description are supplied. Keep all project data and credentials separate.
 
 ```sh
-personal_social draft "I checked the zkSYS Genesis sample against chain ID 57057." \
+personal_social draft "I checked the example against the test environment." \
     --video "$work/personal.webm" --rights \
     --description "I show how to convert the hexadecimal chain ID before running the sample." > "$work/clip.json"
 cat "$work/clip.json"
 original=$(python -c 'import json,sys; print(json.load(sys.stdin)["digest"])' < "$work/clip.json")
 personal_social submit "$original" --video "$work/personal.webm"
 personal_social measure "$original"
-personal_social draft "Tanenbaum 5700 is separate. Use Genesis testnet 57057 here." \
+personal_social draft "Use the documented test environment, not production." \
     --prior "$original" > "$work/fix.json"
 cat "$work/fix.json"
 fix=$(python -c 'import json,sys; print(json.load(sys.stdin)["digest"])' < "$work/fix.json")

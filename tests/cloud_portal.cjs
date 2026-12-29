@@ -27667,6 +27667,50 @@ for(const width of [320,1180])test("Work return · an interrupted briefing resum
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["unchanged","changed","withdrawn","newer"])test("Work linked discussion return · "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width);
+ await open();await p.locator("#workspace-work").press("Enter");
+ const scope=p.locator("#directory-work"),card=scope.locator(".task-card");
+ await card.press("Enter");await scope.locator(".task-conversation").last().press("Enter");
+ const source=scope.locator(".task-open");await source.waitFor();
+ const geometry=()=>p.evaluate(()=>{const a=document.activeElement,b=document.querySelector("#directory-work .task-open"),r=b?.getBoundingClientRect();return {active:a.id||a.dataset.workControl||a.tagName,focus:b===a,scrollY,top:r?.top,bottom:r?.bottom,hit:!!r&&b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),hash:location.hash,source:document.querySelector("#directory-work .task-target")?.textContent};});
+ await source.scrollIntoViewIfNeeded();await source.focus();const before=await geometry();assert.ok(before.focus&&before.hit,JSON.stringify(before));
+ const old=await source.elementHandle();await source.press("Enter");await p.waitForSelector('#messages [data-message="44"]');
+ const base=handlers.conversation;
+ handlers.conversation=(...args)=>{const data=base(...args);return {...data,items:mode==="withdrawn"?[]:data.items.map(m=>m.id===44&&mode==="changed"?{...m,body:"Refreshed linked source"}:m)}};
+ await p.clock.fastForward(17000);
+ if(mode==="changed")await scope.locator(".task-target").filter({hasText:"Refreshed linked source"}).waitFor({state:"attached"});
+ if(mode==="withdrawn")await scope.getByText("This message is no longer available.",{exact:true}).waitFor({state:"attached"});
+ const retained=await old.evaluate(el=>el.isConnected),during=await geometry();
+ assert.equal(retained,mode==="unchanged"||mode==="newer");
+ assert.equal(before.active,"open:group:7:44");
+ await p.locator("#close").press("Enter");await p.waitForSelector("#detail",{state:"hidden"});
+ const after=await geometry();console.log("WORK_LINKED_RETURN",JSON.stringify({width,mode,before,during,retained,after,reads:reads.filter(r=>r==="conversation").length}));
+ assert.equal(after.hash,"#activity");assert.deepEqual(posts,[]);
+ if(mode==="withdrawn"){
+   assert.equal(after.active,"back");
+   assert.ok(await scope.locator(".task-back").evaluate(el=>{const r=el.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+   await p.keyboard.press("Enter");await scope.locator(".task-conversation").last().waitFor();assert.ok(await p.isHidden("#detail"));
+ }else{
+   assert.ok(after.focus&&after.hit,JSON.stringify(after));
+   assert.equal(after.active,before.active);
+   assert.equal(after.scrollY,before.scrollY);
+   if(mode==="newer"){
+     await p.keyboard.press("Shift+Tab");
+     const chosen=await p.evaluate(()=>document.activeElement.dataset.workControl);
+     assert.equal(chosen,"refresh");
+     handlers.conversation=(...args)=>{const data=base(...args);return {...data,items:data.items.map(m=>m.id===44?{...m,body:"Later linked source"}:m)};};
+     await p.clock.fastForward(17000);await scope.locator(".task-target").filter({hasText:"Later linked source"}).waitFor();
+     assert.equal(await p.evaluate(()=>document.activeElement.dataset.workControl),chosen);
+     assert.ok(await p.isHidden("#detail"));
+   }else{
+     await p.keyboard.press("Enter");await p.waitForSelector('#messages [data-message="44"]');
+     assert.equal(await p.locator("#detail").isVisible(),true);
+   }
+ }
+ assert.deepEqual(posts,[]);
+});
+
 for(const close of ["button","Escape"])test("Work return · follow the same row after a history refresh and "+close,async t=>{
   const {p,open,handlers,posts,reads}=await chatDesk(t,390);
   const row='#conversations [data-thread="dm:eng"]';

@@ -980,10 +980,23 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     linking:()=>linking,
     contactFocus(){
       const b=document.activeElement;
-      if(contact&&page?.item&&root.contains(b)&&b.matches(".task-contact"))return {item:page.item,at:anchor(b)};
+      if(!contact||!root.contains(b))return;
+      if(page?.item&&b.matches(".task-contact"))return {item:page.item,at:anchor(b)};
+      if(page?.message&&b.matches(".task-open"))return {discussion:page,at:anchor(b)};
     },
     restoreContact(saved){
-      if(contact&&current()&&page?.item===saved.item)position(root,saved.at,false);
+      if(!contact||!current())return;
+      if(saved.discussion){
+        if(page!==saved.discussion)return;
+        const open=root.querySelector(".task-open");
+        if(open?.dataset.workControl===saved.at.action)position(root,saved.at,false);
+        else{
+          // The exact source was withdrawn while the conversation was open.
+          // Return to the current task's Back action, not another discussion.
+          const back=root.querySelector(".task-back");
+          if(back)focusControl(back,true);
+        }
+      }else if(page?.item===saved.item)position(root,saved.at,false);
     },
     watchContacts,
     refresh(reader,workChanged=false){

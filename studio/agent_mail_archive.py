@@ -56,6 +56,15 @@ def compact(db, reference, event, reply, source, checksum):
     rows = db.execute("""SELECT request_id,proposed FROM agent_model_runs
         WHERE actor=? AND request_id IN (SELECT value FROM json_each(?)) AND scope='private'
           AND state='completed' AND ended IS NOT NULL AND text!=''""", (actor, encode(selected))).fetchall()
+    # Compaction consumes the lookup selectors. Release the exact private
+    # context pins here, even if the sender missed the first acknowledgement.
+    # Keep a receipt-bound owner decision for normal memory settlement.
+    from . import agent_memory
+    if rows and agent_memory._present(db):
+        db.execute("""DELETE FROM agent_pending_insights
+            WHERE request IN (SELECT value FROM json_each(?))
+              AND ((event=0 AND checksum IN ('',?)) OR (event=? AND checksum=''))""",
+                   (encode([request for request, _ in rows]), checksum, event))
     for request, proposed in rows:
         proposal = json.loads(proposed) if proposed else None
         receipt = agent_outcomes.APP_STATUS if status_only and request == "mail-choose:" + stamp else None

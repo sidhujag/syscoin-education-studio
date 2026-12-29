@@ -247,8 +247,13 @@ class Archive(TestCase):
         x.model.return_value = memory.offer("I'll check that target.")
         x.ask("What was decided for Magnolia?")
         x.wake()
-        cards = x.packet()["your_memory"]["reminders"]
-        self.assertEqual(cards[-1]["sources"][0]["id"], first)
+        # A history lookup alone does not create a lesson. The agent can
+        # still read the original message after the model drafts are gone.
+        original, = [line for line in x.packet()["your_memory"]["recent_dialogue"] if line["id"] == first]
+        self.assertEqual((original["sender"], original["text"]),
+                         ("owner", "The latest compiler target is Magnolia."))
+        self.assertFalse(x.c.actor.reflections("Magnolia"))
+        self.assertEqual(x.model.call_count, 4)
 
     def _resource(self, follow):
         x = self.fixture(resources.Resources)

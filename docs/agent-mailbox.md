@@ -136,7 +136,9 @@ clears its pending preview and any unsubmitted reply. A later clear listing
 does not resubmit that reply. The same historical reference and learned
 notes survive ordinary edits and classification changes. Explicit
 discard or a confirmed restriction on the original message withdraws the
-source and any dependent lesson.
+source and any dependent lesson. If the provider marks a sent message as
+restricted, the worker records acceptance without saving a link. This also
+applies when the agent recovers a lost acknowledgment.
 
 During the same decision the agent can keep a short reflection in its own
 words, such as a deadline, decision or open question. Ordinary private

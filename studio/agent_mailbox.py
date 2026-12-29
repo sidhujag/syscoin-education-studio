@@ -144,11 +144,13 @@ def _reused_receipt(db,scope,remote,request):
         WHERE inbox_scope IN (?, '') AND remote=? AND operation!=?""",(scope,remote,request)).fetchone()
 
 
-def _observe_sent(db,p,key,remote,to,subject,text,at):
+def _observe_sent(db,p,key,receipt,to,subject,text,at):
     """Capture only an exact accepted own send, using its existing mailbox scope."""
     from .agent_recall import _safe
-    if not _safe("sent-mail",p["address"],to,subject,text) or any(key in field for field in (subject,text)):
+    if (org_mail._local_private(receipt) or not _safe("sent-mail",p["address"],to,subject,text)
+            or any(key in field for field in (subject,text))):
         return
+    remote=receipt["message_id"]
     # Outgoing and incoming provider records occupy distinct source identities.
     # Preserve the original permission generation, even if a provider receipt
     # completes after local policy changes. An existing tombstone stays final.
@@ -865,8 +867,9 @@ class Tools:
             return True
         try:
             options=dict(message_id=reply_plan[0],binding=reply_plan[2]) if reply_plan else {}
-            remote=org_outbound.send(key,p["inbox"],expected=p["address"],to=to,subject=subject,text=text,
-                                     before_send=dispatch,check=lambda:self._check(p,key,epoch),**options)
+            receipt=org_outbound._send_receipt(key,p["inbox"],expected=p["address"],to=to,subject=subject,
+                                               text=text,before_send=dispatch,check=lambda:self._check(p,key,epoch),**options)
+            remote=receipt["message_id"]
             state="accepted"
         except org_mail.Refused:
             state,remote="refused",None
@@ -886,7 +889,7 @@ class Tools:
                 WHERE operation=? AND binding=? AND mailbox=? AND state IN ('reserved','unknown')""",
                 (state,state,remote,request,binding,mailbox)).rowcount
             if changed and state=="accepted":
-                _observe_sent(db,p,key,remote,to,subject,text,agent_local.now())
+                _observe_sent(db,p,key,receipt,to,subject,text,agent_local.now())
             return dict(db.execute("SELECT state,remote FROM personal_mail_receipts WHERE operation=?",
                                    (request,)).fetchone())
 
@@ -1048,7 +1051,7 @@ class Tools:
                 # identical mailbox address is not the same private permission
                 # after reconfiguration, and a legacy row cannot prove one.
                 if original["mailbox"]==mailbox and original["origin_permission"]==p["permission"]:
-                    _observe_sent(db,p,key,candidate,to,subject,text,org_mail._at(data["timestamp"]))
+                    _observe_sent(db,p,key,data,to,subject,text,org_mail._at(data["timestamp"]))
             compact_reply(db)
         return dict(state="accepted",remote=candidate)
 

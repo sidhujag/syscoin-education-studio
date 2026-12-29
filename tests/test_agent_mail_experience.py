@@ -16,6 +16,48 @@ class MailExperience(TestCase):
         self.box.consider(reply=True)
         self.lesson,=[r["id"] for r in self.agent.reflections() if r["insight"]==mail.LEARNED]
 
+    def check_sent_link(self,*,lost,restricted):
+        fields={"extracted_code":"withheld"} if restricted else {}
+        def provider(host,key,path,**options):
+            if path.endswith("/messages/sent-1"):
+                options["before_read"]()
+                return dict(inbox_id=mail.INBOX,message_id="sent-1",thread_id="thread-1",labels=["sent","trash"],
+                            timestamp=mail.NOW,to=[mail.CONTACT],text=mail.REPLY,**{"from":mail.INBOX},**fields)
+            data=self.box.provider(host,key,path,**options)
+            if path.endswith("/reply"):
+                if lost:
+                    raise OSError("Acknowledgment lost")
+                return dict(data,**fields)
+            return data
+
+        with patch.object(client_agentmail,"_request",side_effect=provider):
+            self.assertEqual(self.agent.mailbox.dispatch_reply(),"unknown" if lost else "accepted")
+            agent=Agent(self.agent.path)
+            if lost:
+                with agent.store() as db:
+                    operation,=db.execute("SELECT operation FROM personal_mail_replies").fetchone()
+                self.assertEqual(agent.mailbox.recover_reply(operation,candidate="sent-1",confirmed=True),
+                                 dict(state="accepted",remote="sent-1"))
+        agent=Agent(self.agent.path)
+        self.assertEqual(agent.mailbox.dispatch_reply(),"idle")
+        self.assertEqual(len(self.box.sent),1)
+        with agent.store() as db:
+            reply,=db.execute("SELECT state,body FROM personal_mail_replies")
+            self.assertEqual(tuple(reply),("accepted",None))
+        items=agent.history(mail.CONTACT)["personal"]["items"]
+        self.assertIn(self.ident,[i["id"] for i in items])
+        self.assertIn(mail.LEARNED,{r["insight"] for r in agent.reflections()})
+        self.assertEqual(len([i for i in items if i.get("direction")=="outgoing"]),0 if restricted else 1)
+
+    def test_recovered_restricted_reply_settles_without_a_link(self):
+        self.check_sent_link(lost=True,restricted=True)
+
+    def test_recovered_label_change_keeps_link(self):
+        self.check_sent_link(lost=True,restricted=False)
+
+    def test_acknowledged_restricted_reply_settles_without_a_link(self):
+        self.check_sent_link(lost=False,restricted=True)
+
     def assert_held(self,agent):
         self.assertIn(agent.mailbox.dispatch_reply(),("idle","held"))
         with agent.store() as db:

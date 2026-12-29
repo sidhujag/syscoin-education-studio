@@ -145,8 +145,13 @@ def _verify(credential, inbox_id, expected, recipient, source, binding, check=No
     return base, origin[1]
 
 
-def send(credential, inbox_id, *, expected, to, subject, text, message_id="", consent_id="",
-         binding="", before_send, check=None):
+def send(credential, inbox_id, **options):
+    """Return the accepted message ID without exposing provider metadata."""
+    return _send_receipt(credential, inbox_id, **options)["message_id"]
+
+
+def _send_receipt(credential, inbox_id, *, expected, to, subject, text, message_id="", consent_id="",
+                  binding="", before_send, check=None):
     """One authorized AgentMail POST. A receipt confirms API acceptance, never delivery.
 
     The worker must recheck blocked(), permission and the same eligible source
@@ -188,7 +193,7 @@ def send(credential, inbox_id, *, expected, to, subject, text, message_id="", co
         ident, topic = mail._id(receipt["message_id"]), mail._id(receipt["thread_id"])
         if (dispatched and ident != source and receipt.get("inbox_id", inbox_id) == inbox_id
                 and (not message_id or _hash(inbox_id, topic) == thread)):
-            return ident
+            return receipt
     except Refused:
         raise
     except (ValueError, TypeError, KeyError, AttributeError):

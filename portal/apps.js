@@ -3278,7 +3278,9 @@ export function createApps(host){
     if(!full){
       render.hasDraft=()=>slot.isConnected&&responseDirty(answer);
       render.discardDraft=clearEditor;
-      render.answer=()=>(answer?.sending||render.hasDraft())?answer:null;
+      // A refused answer still needs its explanation after a redraw,
+      // even when its values match the defaults and need no discard prompt.
+      render.answer=()=>(answer?.sending||answer?.refusal||render.hasDraft())?answer:null;
       render.restoreAnswer=restored=>{if(!answer)restoreAnswer(restored);};
     }
     render.refresh=next=>{

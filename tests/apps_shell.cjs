@@ -3158,7 +3158,7 @@ async function ownerPrivateThread(t,width,preset){
     const root=history.at(-1),item={...history[16],id:before?40:41,body:before?"Earlier":"Latest",
       reply:{id:root.id,member_id:root.member_id,body:root.body}};
     return route.fulfill({json:{thread:"group:8",group:{...channel,members:["eng"],people:[human]},
-      names:{[human.id]:human.name},root,items:[item],before:before?null:41}});
+      names:{[human.id]:human.name,...state.names},root,items:[item],before:before?null:41}});
   });
   await p.route("**/api/studio?op=group-message",route=>{
     posts.push(route.request().postDataJSON());return route.fulfill({json:{event_id:42}});
@@ -3174,6 +3174,41 @@ async function ownerPrivateThread(t,width,preset){
   await choice.waitFor();
   return {...data,source,state,reads,warnings,posts,log,field,choice,reply:p.locator("#discussion-draft")};
 }
+
+for(const [width,reload] of [[1180,false],[390,true]])
+test("Private response · unchanged answer refusal · "+(reload?"thread reload":"byline redraw"),async t=>{
+  const {p,log,state,choice,field,warnings,posts,writes}=await ownerPrivateThread(t,width);
+  const root=log.locator('[data-message="39"]'),reason=root.getByText("Check this answer.",{exact:true});
+  const attempts=[];
+  await p.route("**/api/studio?op=apps",route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="respond")return route.fallback();
+    attempts.push(data);
+    return attempts.length===1?route.fulfill({status:reload?400:422,json:{error:"Check this answer."}}):
+      route.fulfill({json:{event:data.event,submitted:true}});
+  });
+  await choice.click();assert.equal(await field.inputValue(),"");
+  if(reload){await field.fill("Friday");await field.fill("");}
+  await button(root,"Send privately").press("Enter");await reason.waitFor();
+  const prior=await root.elementHandle();
+  if(reload)state.fail=true;
+  else state.names={eng:"Sam Rivera"};
+  await p.clock.fastForward(9000);
+  await p.waitForFunction(el=>!el.isConnected,prior);
+  if(reload)await button(log,"Reload thread").press("Enter");
+  await reason.waitFor();assert.equal(await field.inputValue(),"");
+  assert.equal(attempts.length,1);assert.deepEqual(attempts[0].values,{build:""});
+  if(reload){
+    await button(log,"Earlier replies").press("Enter");await log.locator('[data-message="40"]').waitFor();
+    assert.equal(await field.count(),0);assert.equal(await reason.count(),0);
+  }else{
+    await field.fill("Tuesday");await button(root,"Send privately").press("Enter");
+    await root.getByText("Sent privately.",{exact:true}).waitFor();
+    assert.equal(attempts.length,2);assert.notEqual(attempts[0].request_id,attempts[1].request_id);
+    assert.deepEqual(attempts[1].values,{build:"Tuesday"});assert.equal(await reason.count(),0);
+  }
+  assert.deepEqual(warnings,[]);assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
+});
 
 test("Private response · cleared default · thread retry and undo",async t=>{
   const {p,log,state,field,choice,reads,warnings,posts,requests,writes}=await ownerPrivateThread(t,390,"Monday");

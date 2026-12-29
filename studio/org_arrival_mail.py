@@ -294,7 +294,7 @@ def _receipt(db, now, applicant, data):
         dict(event=event, actor=actor, thread="dm:"+actor, applicant=applicant["id"],
              operation="reply:"+str(event), checksum=checksum, placed_after=applicant["placed_after"])).fetchone()
     if not row:
-        return _group_receipt(db,now,applicant,event,checksum,placed)
+        return _thread_receipt(db,now,applicant,event,checksum,placed)
     if not _current(db,now,event,row[0]):
         return {"event":0}
     key,at,kind,subject,body,thread=row
@@ -314,20 +314,25 @@ def _receipt(db, now, applicant, data):
 
 
 
-def _group_receipt(db,now,applicant,event,checksum,placed):
+def _thread_receipt(db,now,applicant,event,checksum,placed):
     from . import org_agent_history as history, org_interactive
     actor=applicant["member"]
-    row=db.execute("""SELECT m.event,h.thread FROM org_arrival_mail m
-        JOIN org_chat_answers a ON a.report=m.event AND a.message=%s
-        JOIN org_events e ON e.id=m.event AND e.member_id=%s AND e.kind='group'
+    row=db.execute("""SELECT m.event,h.thread,e.kind FROM org_arrival_mail m
+        JOIN org_events e ON e.id=m.event AND e.member_id=%s AND e.kind IN ('group','handoff')
+        JOIN org_events q ON q.id=e.reply_to
         JOIN org_chat_log h ON h.event_id=e.id AND h.inferred=0
         WHERE m.applicant=%s AND m.operation=%s AND m.checksum=%s AND e.reply_to=%s
-        AND e.id>%s AND a.message>%s AND e.created_at>0 AND e.work_id IS NULL AND length(e.body)>0
-        AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)""",
-        (event,actor,applicant["id"],"reply:"+str(event),checksum,event,applicant["placed_after"],applicant["placed_after"])).fetchone()
+        AND e.id>%s AND q.id>%s AND e.created_at>0 AND e.work_id IS NULL AND length(e.body)>0
+        AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)
+        AND (e.kind='group' AND EXISTS(SELECT 1 FROM org_chat_answers a WHERE a.report=e.id AND a.message=q.id)
+             OR e.kind='handoff' AND q.kind='handoff' AND q.peer_id=e.member_id AND e.peer_id=q.member_id)""",
+        (actor,applicant["id"],"reply:"+str(event),checksum,event,applicant["placed_after"],applicant["placed_after"])).fetchone()
     if not row or not _current(db,now,event,row[0]):
         return {"event":0}
-    key,thread=row
+    key,thread,kind=row
+    if kind=="handoff":
+        item=history.own_post(db,now,applicant,key,kind)
+        return dict(event=key,observation=item) if item and item.get("reply_to")==event else {"event":0}
     group=_group(db,now,actor,event,key,committed=True)
     if not group or thread!="group:"+str(group["id"]):
         return {"event":0}
@@ -911,7 +916,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             if (not ack or not _current(db, now, event, ack[0])
                     or ack[1]=="group" and not _group(db, now, actor, event, ack[0],committed=True)):
                 return {"event": 0}
-            if ack[1] in ("progress","group") and not applicant["sponsor"]:
+            if ack[1] in ("progress","group","handoff") and not applicant["sponsor"]:
                 own=_receipt(db,now,applicant,dict(receipt=event,checksum=checksum))
                 if own["event"]==ack[0]:
                     return own

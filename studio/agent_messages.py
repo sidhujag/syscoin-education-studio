@@ -632,23 +632,37 @@ def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None,chec
     fields={"id","at","kind","thread","sender","name","title","text","reply_to"}
     optional={"subject","supersedes","superseded_by","superseded"}
     is_group=isinstance(item,dict) and item.get("kind")=="group"
+    is_pair=isinstance(item,dict) and item.get("kind")=="handoff"
     is_card=isinstance(item,dict) and ("attachment" in item or "card_content" in item)
+    if is_pair:
+        optional.add("superseded_sources")
     if is_card or is_group:
         optional|={"attachment","card_content","superseded_sources"}
     if (not scope or scope[1]!=reference or not isinstance(item,dict)
             or not fields<=item.keys() or set(item)-fields-optional
             or type(item.get("id")) is not int or item["id"]!=reply
             or type(item.get("reply_to")) is not int or item["reply_to"]!=event
-            or item.get("kind") not in ("progress","group") or item.get("sender")!=scope[2]
+            or not _own_authored_replay(scope,item)
+            or is_pair and is_card
             or (is_group and (not isinstance(item.get("thread"),str) or not item["thread"].startswith("group:")
                 or not item["thread"][6:].isdecimal()))
-            or (not is_group and item.get("thread")!="dm:"+scope[2])
             or type(item.get("at")) is not int
             or item["at"]<=0 or any(type(item.get(k)) is not str for k in ("name","title","text"))
-            or not is_group and item["title"]!=item["name"]
+            or not (is_group or is_pair) and item["title"]!=item["name"]
             or "subject" in item and type(item["subject"]) is not str
             or "superseded" in item and item["superseded"] is not True):
         raise ValueError("Check the original authored reply receipt.")
+    if is_pair and _has_observations(db):
+        # An already observed parent supplies the actual pair, never a
+        # model-selected recipient. A discarded or not yet captured parent
+        # does not erase a current signed own observation.
+        prior=db.execute("""SELECT payload FROM arrival_observations WHERE workspace=? AND reference=?
+            AND member=? AND event=?""",(*scope,event)).fetchone()
+        if prior and prior[0]:
+            parent=json.loads(prior[0])
+            peer=next(p for p in item["thread"][5:].split(":") if p!=scope[2])
+            if (parent["kind"],parent["thread"],parent["sender"])!=("handoff",item["thread"],peer):
+                raise ValueError("Check the original authored reply receipt.")
     if is_card:
         from . import client_cards
         ref=item.get("attachment")

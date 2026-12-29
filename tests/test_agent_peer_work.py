@@ -644,8 +644,7 @@ class Collaboration(Workers):
             # original raw storage exclusion check for these too.
             self.assertNotIn(marker.encode().hex().encode(),shared)
         with self.team.reopen(1).store() as db:
-            self.assertEqual(db.execute("SELECT state FROM private_accounts WHERE id=?", (ref,)).fetchone()[0],
-                             "stored")
+            self.assertEqual(agent_accounts._account(db, reader, ref)["state"], "stored")
         with self.assertRaises(ValueError):
             work.report(author, "waiting")
         self.assertEqual(self.authority(), self.grants)

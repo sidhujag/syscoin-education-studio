@@ -1124,6 +1124,50 @@ class Scenarios:
         self.assertNotIn(first,{e["id"] for e in self.cam.events(after=0)["events"]})
         self.assertNotIn(second,{e["id"] for e in self.cam.events(after=0)["events"]})
 
+    def test_signed_channel_list_batches_only_current_creator_stays(self):
+        from studio import org_agent_chat, org_peer_access
+        rooms=[self.ada.chat.create(f"Current list room {i}",operation=f"list-admin-{i}")["group_id"]
+               for i in range(22)]
+        foreign=self.lead.chat.create("Other creator",operation="list-admin-other")["group_id"]
+        self.join(foreign,self.lead,self.ada,"list-admin-member")
+        actor=self.ids["Ada"]
+        with self.team.db() as db:
+            classic=org_chat.change(db,self.team.now,dict(action="create_group",title="Owner channel",
+                                        members=[actor]))["group_id"]
+        visible=sorted(rooms+[foreign,classic],reverse=True)
+        def expected(before=0):
+            ids=[r for r in visible if not before or r<before]
+            return dict(items=[{k:v[k] for k in ("group_id","title","revision","owner_visible","admin")}
+                        for v in (self.ada.chat.get(r) for r in ids[:20])],
+                        before=ids[19] if len(ids)>20 else 0)
+        def scoped(before=0):
+            with store.database(self.team.path) as db:
+                applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",
+                                     (actor,)).fetchone()
+                scope=org_peer_access.Scope(db,self.team.now,actor,read_only=True)
+                sql=[]
+                with measured(db,sql=sql):
+                    result=org_agent_chat._read(db,self.team.now,applicant,scope,dict(action="list",before=before))
+                native=[q for q in sql if "FROM org_agent_channels" in q]
+                self.assertEqual(len(native),1)
+                self.assertIn("room=ANY",native[0])
+                markers=[q for q in sql if "FROM org_chat_changes c" in q]
+                self.assertLessEqual(len(markers),1)
+                return result
+        for enabled in (True,False,True):
+            self.team.share(enabled)
+            first=expected()
+            with patch.object(org_agent_chat,"_admin",wraps=org_agent_chat._admin) as scalar:
+                self.assertEqual(self.ada.chat.list(),first)
+                scalar.assert_not_called()
+            self.assertEqual(scoped(),first)
+            last=expected(first["before"])
+            self.assertEqual(self.ada.chat.list(before=first["before"]),last)
+            self.assertEqual(scoped(first["before"]),last)
+            self.assertEqual([i["group_id"] for p in (first,last) for i in p["items"]],visible)
+            self.assertEqual({i["group_id"] for p in (first,last) for i in p["items"] if i["admin"]},
+                             set(rooms) if enabled else set())
+
     def test_current_channel_reads_do_not_load_unrelated_closed_archive(self):
         from studio import org_chat_cleanup
         room=self.create()

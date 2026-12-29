@@ -428,10 +428,10 @@ class Context(TestCase):
             self.assertFalse(grant.context_access({"studio_chat"}))
             self.assertIsInstance(grant.live_tool("local_recall","denied",json.dumps(dict(query="Atlas",cursor="",open=[])))["result"],str)
 
-    def test_recall_source_withdrawn_during_observer_does_not_return_raw_item(self):
+    def test_recall_retains_received_source_when_group_removed_during_observer(self):
         import json
         room=self.f.room()
-        self.f.post(room,"Birch source removed during voice observer.")
+        event=self.f.post(room,"Birch source removed during voice observer.")
         agent_messages.catch_up(self.agent,self.f.team.exchange)
         grant=agent_live.Grant(accounts.KEYS[0],"model","","private","ticket",self.agent,self.agent,
                                self.grant._cfg,self.grant._record)
@@ -448,7 +448,12 @@ class Context(TestCase):
                 return True
             with patch.object(agent_live.Grant,"observer_current",side_effect=observer):
                 value=grant.current_recall(raw["result"],raw["pins"],raw["shared"])
-            self.assertEqual(value["items"],[])
+            self.assertEqual(value,raw["result"])
+            self.assertNotIn(event,[item["id"] for item in agent_messages.events(
+                self.agent,self.f.team.exchange,after=event-1)["events"]])
+            key,=(item["id"] for item in raw["result"]["items"])
+            self.agent.consume_observations([key],retain=False)
+            self.assertEqual(grant.current_recall(raw["result"],raw["pins"],raw["shared"])["items"],[])
 
     def test_recall_result_pins_reopen_current_local_source_without_copying_body(self):
         import json

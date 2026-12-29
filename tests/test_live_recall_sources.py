@@ -98,7 +98,7 @@ class RecallSources(TestCase):
         return room,event,ids[event],ids[other]
 
     def test_removed_group_retains_prior_local_memory_but_not_fresh_access(self):
-        from studio import agent_recall,agent_iterative
+        from studio import agent_recall,cloud_usage
         room,event,key,other=self.shared()
         self.agent.consume_observations([key,other],retain=True)
         self.assertIn("Original private group source.",str(self.recall(ids=[key,other])))
@@ -119,6 +119,7 @@ class RecallSources(TestCase):
         prompts=[]
         def choose(route,prompt,**kw):
             self.assertEqual(route,self.route)
+            kw["before_post"]()  # The actual signed reservation is still current at dispatch.
             data=json.loads(prompt)
             prompts.append(data)
             value=(dict(action="reconsider",text=selector,next="keep") if len(prompts)==1 else
@@ -129,11 +130,13 @@ class RecallSources(TestCase):
                 blank=dict(topic="",insight="",summary="",importance="normal",aspect="lesson",
                            feeling="",performance=None,replaces=0,parents=[],used=[])
                 value["reflection"]={k:blank[k] for k in fields if k in blank}
-            return json.dumps(value),(30,8)
+            # Paid external routes need a confirmed cost, not merely token counts.
+            return json.dumps(value),cloud_usage.Usage((30,8),{},cost_micros=1)
         with patch.object(agent_models,"complete",side_effect=choose):
             goal=self.agent.goal("Review the prior local observation.",loop=dict(
                 route=self.route,effort="low",steps=2,budget_micros=5000))
-            self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
+            result=self.agent.run(goal=goal)
+            self.assertEqual(result["state"],"completed",result)
         self.assertEqual(prompts[-1]["local_history"],ordinary)
         self.signed.clear()
         self.assertEqual(self.recall(ids=[key,other]),ordinary)
@@ -175,9 +178,39 @@ class RecallSources(TestCase):
 
     def test_voice_revoke_before_local_recall_admission_never_delivers(self):
         _,_,key,other=self.shared()
-        self.recall(ids=[key,other],after=lambda:setattr(
-            self.grant,"current",lambda db=None:False),expect_none=True)
+        captured,settled=[],[]
+        self.grant.settle=lambda usage,final:settled.append((usage,final))
+        read=self.grant.live_tool
+        def revoke(*args):
+            result=read(*args)
+            self.assertTrue(result["result"]["items"])
+            self.grant.current=lambda db=None:False
+            return result
+        async def run():
+            closing=asyncio.Event()
+            stopped=asyncio.Event()
+            class Socket:
+                async def send(self,packet):
+                    captured.append(packet)
+                    self.assertEqual(packet,{"type":"session.close"})
+                    closing.set()
+                async def __aiter__(self):
+                    yield request(json.dumps(dict(query="",cursor="",open=[key,other])))
+                    await asyncio.wait_for(closing.wait(),3)
+                    yield SimpleNamespace(type="session.closed",reason="close_requested",
+                                          session=SimpleNamespace(id="fixture"),usage=SimpleNamespace(seconds=1))
+            relay=agent_live_sdk._Relay(self.grant,Socket(),None,{"local_recall"},"fixture",
+                                       worker=SimpleNamespace(stop_output=stopped.set))
+            with self.assertRaises(ValueError):
+                await relay.outgoing(notify=False)
+            self.assertTrue(stopped.is_set())
+            self.assertTrue(relay.closed)
+        with patch.object(self.grant,"live_tool",side_effect=revoke) as tool:
+            asyncio.run(run())
+        tool.assert_called_once()
         self.assertFalse(self.grant.current())
+        self.assertEqual(captured,[{"type":"session.close"}])
+        self.assertEqual(settled,[({"seconds":1},True)])
 
     def test_renderer_cache_rechecks_group_at_each_actual_provider_turn(self):
         room,event,key,other=self.shared()

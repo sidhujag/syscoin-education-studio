@@ -83,7 +83,7 @@ class RecallBatch(TestCase):
         with patch.object(self.grant,"observer_current",return_value=True) as observer, \
                 patch.object(self.grant,"recall_current",wraps=self.grant.recall_current) as local:
             self.assertEqual(relay.current_tool_results({"first","last"}),{"first","last"})
-            self.assertEqual([p["action"] for p in self.signed],["events"])
+            self.assertEqual(self.signed,[])  # Exact local projections, signed visit only.
             observer.assert_called_once()
             self.assertEqual(local.call_count,2)
 

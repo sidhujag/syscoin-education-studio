@@ -50999,8 +50999,13 @@ for(const width of [320,1180])for(const failure of [false,true])test("Learning Â
     if(before&&failRead){failRead=false;return {status:503,error:"Unavailable"};}
     return before?{...data,studies:[old],older_studies:""}:data;
   };
+  const targetSize=async button=>button.evaluate(el=>{const r=el.getBoundingClientRect();return {width:r.width,height:r.height,coarse:matchMedia("(any-pointer:coarse)").matches};});
+  const assertTarget=async button=>{
+    const size=await targetSize(button);console.log("LEARNING_PAGE_TARGET",JSON.stringify({width,size,text:await button.textContent()}));
+    if(width===320)assert.ok(size.coarse&&size.width>=44&&size.height>=44,JSON.stringify(size));
+  };
   assert.equal(await box.locator("details[data-study-id]").count(),100);
-  await older.press("Enter");
+  await assertTarget(older);await older.press("Enter");
   if(failure){
     await box.getByText("Could not refresh. Check your connection and try again.",{exact:true}).waitFor();
     assert.equal(await box.locator("details[data-study-id]").count(),100);
@@ -51010,7 +51015,7 @@ for(const width of [320,1180])for(const failure of [false,true])test("Learning Â
   await card.waitFor();await ownedResizeTarget(p,'#experiments details[data-study-id="10"] > summary');
   assert.equal(await older.isVisible(),false);assert.equal(await box.locator("details[data-study-id]").count(),1);
   assert.ok(await box.getByText("First cohort",{exact:true}).isVisible());
-  await latest.press("Enter");await box.locator('details[data-study-id="110"]').waitFor();
+  await assertTarget(latest);await latest.press("Enter");await box.locator('details[data-study-id="110"]').waitFor();
   assert.equal(await box.locator("details[data-study-id]").count(),100);
   await older.press("Enter");await card.waitFor();await card.locator(":scope > summary").press("Enter");
   await card.locator("summary").filter({hasText:"Withdraw result"}).click();

@@ -302,6 +302,9 @@ def _item(source,scope,key,original,observed):
         item.update(body=body,body_stamp=agent_store.digest(body))
     # Direction is derived entirely from the authenticated original and scope
     # above, not additional evidence. Keep valid older content/source pins.
+    # The link, like direction, is derived from the original signed event.
+    if source=="studio_chat" and type(original.get("supersedes")) is int and not body.get("withheld"):
+        body["supersedes"]=qualify(source,original["supersedes"],scope,{})
     body["direction"]=_direction(original,source,scope)
     if source=="personal_mail" and body["direction"]=="incoming" and not body.get("withheld"):
         # The screened From address is a claim, never an authenticated person

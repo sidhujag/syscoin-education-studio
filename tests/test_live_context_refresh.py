@@ -22,12 +22,9 @@ class ContextRefresh(IsolatedAsyncioTestCase):
                        content="Same text",event_id=f"chat-{key}-end-"+"a"*32)
             with self.assertRaises(StopAsyncIteration):
                 await relay.incoming(AsyncMock(side_effect=[event,StopAsyncIteration()]))
-        # Two independent messages are already present in the same private
-        # renderer input. A late explicit frame must not displace either.
-        cache=("combined",{"studio_chat"},{ident(1):"a",ident(2):"b"},{})
-        relay.renderer_context=cache
+        # A frame already submitted on the native path is not sent again.
+        relay.context_seen[ident(1)]="a"
         await send(1)
-        self.assertIs(relay.renderer_context,cache)
         provider.send.assert_not_awaited()
         # A rejected frame never suppresses the same signed observation.
         await send(3)

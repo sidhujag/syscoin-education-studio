@@ -800,6 +800,27 @@ test("Apps chooser · participant actions stay in reach during "+method,async t=
   assert.deepEqual(requests.filter(r=>["call","share","vote","tools"].includes(r.action)),[]);
 });
 
+for(const width of [320,1180])test("Participant mention editor · modified vertical arrows keep native editing at "+width,async t=>{
+ const {p,writes,requests}=await mount(t,{role:"participant",width,height:680});
+ const pane=p.locator(".ph-main"),draft=pane.locator("textarea"),menu=pane.locator(".ph-choices");
+ const text="First line for review.\nSecond line for notes.\nPlease ask @";
+ const selection=()=>draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]);
+ async function reopen(){
+   await draft.fill("");await draft.fill(text);await menu.waitFor();
+   assert.deepEqual((await selection()).slice(0,3),[text,text.length,text.length]);
+ }
+ for(const key of ["Shift+ArrowUp","Control+ArrowUp"]){
+   await reopen();await draft.press("Escape");await menu.waitFor({state:"hidden"});
+   await draft.press(key);const native=await selection();
+   assert.ok(native[1]<text.length,JSON.stringify({key,native}));
+   await reopen();await draft.press(key);assert.deepEqual(await selection(),native,JSON.stringify({key,native}));
+   await menu.waitFor({state:"hidden"});
+ }
+ await reopen();const before=await selection(),selected=await menu.locator(".ph-selected").textContent();
+ await draft.press("ArrowDown");assert.deepEqual(await selection(),before);
+ if(await menu.locator("button").count()>1)assert.notEqual(await menu.locator(".ph-selected").textContent(),selected);
+ assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["call","share","vote"].includes(r.action)));
+});
 for(const [width,height,reply] of [[320,180,false],[390,640,true]])
 test("Apps chooser · mention an agent at the participant caret in a "+(reply?"reply":"message"),async t=>{
   const {p,writes,requests}=await mount(t,{role:"participant",width,height});

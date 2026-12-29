@@ -451,12 +451,16 @@ def exact_record(db,ident,agent=None,memo=None):
 
 # Additive derived labels are not source evidence. A page records which
 # presentation fields it originally used, independently of its source stamps.
-_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance","audience")
+_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance","audience","supersedes")
 
 
 def _presentation_fields(record):
     if record.get("source")=="personal_mail":
         return _PRESENTATION_LABELS[:2]
+    if record.get("source")=="studio_chat":
+        # The original signed event fixes the predecessor. Adding its local
+        # link does not change what was stored in an earlier history page.
+        return ("direction","supersedes")
     # Only local records derive their audience. An observation's original
     # audience stays in its source stamp and in every saved presentation.
     if record.get("source")=="reflection":

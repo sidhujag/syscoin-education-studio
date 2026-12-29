@@ -850,7 +850,7 @@ class UnifiedExperience(TestCase):
 
     def test_direction_comes_from_original_sender_and_call_role_not_text(self):
         from studio import agent_arrival,agent_chat,agent_call_memory,agent_memory,agent_recall,agent_store
-        dm,_,amended=self.seed_shared()
+        dm,original,amended=self.seed_shared()
         message,=agent_messages.poll(self.agent,self.transport)["result"]["messages"]
         self.assertEqual(message["id"],dm)
         own_dm="I sent the DM reply."
@@ -909,16 +909,25 @@ class UnifiedExperience(TestCase):
             for text,(direction,audience) in expected.items():
                 item=by_text[text]; body=item["body"]
                 self.assertEqual((body["direction"],body["audience"]),(direction,audience))
-                old_body={k:v for k,v in body.items() if k!="direction"}
+                if text==CORRECTION:
+                    self.assertEqual(body["supersedes"],attention.qualify("studio_chat",original,item["scope"],{}))
+                else:
+                    self.assertNotIn("supersedes",body)
+                old_body={k:v for k,v in body.items() if k not in ("direction","supersedes")}
                 self.assertEqual(item["body_stamp"],agent_store.digest(old_body))
                 self.assertTrue(attention.open_observation(db,self.agent,attention.pin_item(item)))
                 record=agent_recall.exact_record(db,item["id"],self.agent)
-                old_stamp=agent_store.digest({k:v for k,v in record.items() if k not in ("pending","direction")})
+                old_stamp=agent_store.digest({k:v for k,v in record.items() if k not in ("pending","direction","supersedes")})
                 self.assertEqual(agent_recall.record_pin(db,item["id"],self.agent),old_stamp)
                 selector=dict(query="",cursor="",open=[item["id"]])
                 _,pin=agent_recall.capture_page(db,self.agent,selector)
                 self.assertEqual(pin["rows"],[[item["id"],old_stamp]])
                 self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin)["items"][0]["direction"],direction)
+                if text==CORRECTION:
+                    self.assertIn("supersedes",pin["labels"])
+                    previous=dict(pin,labels=["direction"])
+                    restored=agent_recall.restore_page(db,self.agent,selector,previous)["items"][0]
+                    self.assertEqual(restored,{k:v for k,v in record.items() if k!="supersedes"})
                 if text in (own_voice,own_meet,unknown):
                     self.assertEqual((body["role"],body["speech"]),("draft","playback_unconfirmed"))
         for text,(direction,audience) in expected.items():

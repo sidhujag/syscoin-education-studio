@@ -455,6 +455,10 @@ def live_context(grant,query="",seen=None):
             # A previous exposed source disappearing from the actor's current
             # exact local compartment is itself a withdrawal, not an omission.
             withdrawn=[key for key in prior if key not in prior_current and (seen[key] is not None or complete)]
+            if isinstance(seen,ContextPins) and getattr(grant,"media",None):
+                # Each fresh renderer prompt needs the correction while
+                # the original direct input is still in the conversation.
+                withdrawn.extend(key for key in seen.presented if seen.get(key)=="withdrawn")
             rows.update({key:item for key,item in prior_current.items() if key not in rows and seen[key]!="withdrawn"})
         # Use the same signed snapshot as explicit recall and dispatch. Its
         # exact event IDs stay valid across unrelated traffic and pagination.

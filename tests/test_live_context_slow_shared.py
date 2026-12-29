@@ -18,6 +18,51 @@ class SlowShared(TestCase):
         self.grant.context_fresh=MethodType(agent_live.Grant.context_fresh,self.grant)
         self.grant.live_context=MethodType(agent_live.Grant.live_context,self.grant)
 
+    def test_quiet_reads_reach_a_discarded_direct_input_beyond_the_first_page(self):
+        from studio import agent_messages,agent_observation_turn as attention,cloud_live_chat
+        self.grant.context="meet"
+        with self.agent.store() as db:
+            self.grant._record=agent_live._seat(db,self.agent)
+        events=[]
+        for i in range(18):
+            text=f"Workshop topic {i:02d}."
+            key=self.f.dm(text)
+            events.append(dict(type="session.thinking.append",delegation_id=None,
+                              event_id=f"chat-{key}-end-"+"a"*32,
+                              content=cloud_live_chat._parts(text,"",owner=True)[0]))
+        self.assertEqual(agent_messages.catch_up(self.agent,self.f.team.exchange),"caught_up")
+
+        async def exercise():
+            live=SimpleNamespace(send=AsyncMock(return_value=None))
+            native=agent_live_sdk._Relay(self.grant,live,None,set(),"native")
+            renderer=agent_live_sdk._Relay(self.grant,SimpleNamespace(send=AsyncMock()),None,set(),"renderer")
+            for relay in (native,renderer):
+                with self.assertRaises(StopAsyncIteration):
+                    await relay.incoming(AsyncMock(side_effect=[*events,StopAsyncIteration()]))
+                self.assertEqual(relay.live.send.await_count,len(events))
+            self.grant.media=None
+            await native.refresh_context()
+            self.grant.media=True
+            await renderer.refresh_context()
+            self.assertEqual(list(native.context_seen),list(renderer.context_seen))
+            self.assertEqual(len(native.context_seen),len(events))
+            target=list(native.context_seen)[-1]
+            self.agent.consume_observations([target],retain=False)
+            with self.agent.store() as db:
+                self.assertFalse(attention.open_ids(db,self.agent,[target]))
+            for _ in range(4):
+                self.grant.media=None
+                await native.refresh_context()
+                self.grant.media=True
+                await renderer.refresh_context()
+            notices="".join(c.args[0]["content"] for c in live.send.await_args_list[len(events):])
+            self.assertEqual(notices.count(target),1)
+            self.assertIn("corrected or withdrawn",notices)
+            self.assertIn(target,renderer.renderer_context[0])
+            self.assertIn("corrected or withdrawn",renderer.renderer_context[0])
+            self.assertEqual(renderer.live.send.await_count,len(events))
+        asyncio.run(exercise())
+
     def _run(self,stop):
         room=self.f.room()
         self.f.post(room,"A genuinely authorized group update.")

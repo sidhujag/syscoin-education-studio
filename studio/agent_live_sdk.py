@@ -536,6 +536,7 @@ class _Relay:
                         if await self.live.send(part) is False:
                             if not index:
                                 self._chat_inputs.discard(ident)
+                                self.context_seen.pop(ident,None)
                             break
                     parts.clear()
                     continue
@@ -1495,8 +1496,11 @@ class _Relay:
     async def _local_current(self):
         if not await asyncio.to_thread(self._current):
             return False
-        if self.recalled or self.context_seen:
-            sources=self.recall_sources | {ident.partition(":")[0] for ident in self.context_seen}
+        # Direct visit inputs have their own call authority. Only actual
+        # memory exposure requires continuing personal-memory access.
+        sources=self.recall_sources | {key.partition(":")[0] for key in self.context_seen
+                                       if key not in self._chat_inputs}
+        if self.recalled or sources:
             if not await asyncio.to_thread(self._current,self.grant.context_access,sources):
                 # This native provider run cannot forget previously exposed
                 # input after its authority is withdrawn.
@@ -1643,7 +1647,7 @@ class _Relay:
         # This does not acknowledge a source until actual provider dispatch.
         reused=self._context_read is not None
         if not reused:
-            seen=agent_call_memory.ContextPins({} if renderer else self.context_seen)
+            seen=agent_call_memory.ContextPins(self.context_seen)
             seen.presented=frozenset(self._chat_inputs)
             seen.resuming=not renderer and tail is not None
             self._context_read=(asyncio.create_task(self._signed(
@@ -1659,18 +1663,24 @@ class _Relay:
         if not self._can_deliver() or not await asyncio.to_thread(self._current) or not self._can_deliver():
             self._context_read=None
             return
+        if not seen.presented<=self._chat_inputs:
+            self._context_read=None
+            return
+        # Carry the rotated order of inputs already presented, even when
+        # this read produced no new text. A direct frame has no body stamp.
+        # A prepared renderer window itself is never a presented input.
         if renderer:
+            self.context_seen={key:seen[key] for key in seen if key in seen.presented}
             self.renderer_context=seen.renderer_view(context,self._chat_inputs)
             if not getattr(self.live,"private_input_context",None):
                 self.live.private_input_context=self.current_renderer_context
             self._context_read=None
             return
+        self.context_seen={key:self.context_seen.get(key) for key in seen
+                           if key in self.context_seen or key in seen.presented}
         if (self._chat_inputs-seen.presented).intersection(seen):
             self._context_read=None
             return
-        # Keep the independently rechecked key order even when there was
-        # no new provider input. Never commit changed stamps before sending.
-        self.context_seen={ident:self.context_seen[ident] for ident in seen if ident in self.context_seen}
         # New observations or withdrawals take precedence. Only an uninterrupted
         # call can continue an unattempted suffix on the next ordinary wake.
         sources={ident.partition(":")[0] for ident in seen}

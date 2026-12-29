@@ -1,6 +1,5 @@
 """Historical simulated-reader receipt projection for tests, not a runtime or prompt."""
 import re
-from studio import org_lab
 from studio.org_readers import _neutral, _resource, OUTCOMES
 
 _WORK = ("design", "proposal", "program", "chart", "funding")
@@ -88,7 +87,7 @@ def _prototypes(work, actor, attached, invitations):
     own = item.get("member_id") == actor
     shared = any((item.get("id"), source) in attached for source in (item.get("member_id"), "owner", "project"))
     if item.get("kind") in _VISIBLE_WORK and (own or (shared and item["kind"]!="funding")):
-        fields = ["id", "title", "kind", "body", "output", "ok", "version"]
+        fields = ["id", "title", "kind", "body", "ok", "version"]
         if own:
             fields.append("code")
         copy = {key: item[key] for key in fields if key in item}
@@ -137,7 +136,6 @@ def prepare(context, schema):
         "simulation": True, "you": you, "memory": memory, "messages": messages,
         "contacts": [{"id": key, "relation": rel} for key, rel in contacts.items()],
         "my_work": _prototypes(context.get("my_work", {}), you["id"], attached, invitations),
-        "analysis_language": org_lab.LANGUAGE,
         "last_read": _resource(context.get("last_read") or {}),
     }
     if previous.get("member_id") == you["id"]:

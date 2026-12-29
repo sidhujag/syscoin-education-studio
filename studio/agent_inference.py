@@ -57,6 +57,7 @@ _DEFAULT = models.LOCAL[0]
 _POLICIES = ("fixed", "fast", "economy", "measured")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:.-]{0,99}")
 _UNSET = object()
+SOURCE_REFUSED = "Current source could not be confirmed before dispatch."
 
 
 def install(db):
@@ -747,12 +748,18 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
 def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="", context="minimal",
           tools=(), delegate=False, modality="text", allow_external=True, check_id="", kind="ordinary",
           output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None,
-          goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False, bind_context=False, source_only=False):
-    """Reserve once. Repeating a request, including after a crash, only returns the existing receipt."""
+          goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False, bind_context=False, source_only=False, verify_source=None):
+    """Reserve once. Repeating a request, including after a crash, only returns its receipt.
+
+    A signed personal source verifier must confirm current evidence after
+    provider connection, separately from the local transaction admission.
+    """
     if (not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 64000 or _unsafe(prompt)
             or kind not in ("ordinary", "helper") or type(now) is not int or now < 0
             or type(output_limit) is not int or not 16 <= output_limit <= 8192):
         raise ValueError("Check the prompt, usage type and limits.")
+    if verify_source is not None and (not callable(verify_source) or personal is None or not callable(before_send)):
+        raise ValueError("Check the current source verifier.")
     _id(actor)
     _id(objective)
     _id(request_id)
@@ -995,10 +1002,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 at = now + (time.monotonic_ns() - start + 999_999_999) // 1_000_000_000
                 ticket.cooldown(tx, at + seconds)
 
-        def before_post():
-            # A committed reservation is not proof that request bytes left the worker.
-            # Reuse the original current-source/grant check after DNS/TLS, and
-            # never send on a receipt already settled while connecting.
+        def check_admission():
             try:
                 with _write(store) as tx:
                     pending=tx.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
@@ -1011,6 +1015,20 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 current=False
             if not current:
                 raise pools.Refused("Authorization changed before dispatch.")
+
+        def before_post():
+            # A committed reservation is not proof that request bytes left the worker.
+            # Recheck the local grant after DNS/TLS and around a fresh signed
+            # source check. Never hold the personal writer during transport.
+            check_admission()
+            if verify_source is not None:
+                try:
+                    verified=verify_source() is True
+                except Exception:
+                    verified=False
+                if not verified:
+                    raise pools.Refused(SOURCE_REFUSED)
+                check_admission()
 
         def complete(credential):
             from . import agent_activity

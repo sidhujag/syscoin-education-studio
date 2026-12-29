@@ -280,7 +280,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const stage=copy("strong","",nextStep(item,name));
     facts.append(stage);
     if(item.state!=="approved"){
-      facts.append(node("span","",line(item.state==="checked"&&(item.kind==="skill"?"Independent check passed":"Tests passed"),
+      facts.append(node("span","",line(item.state==="checked"&&"Independent check passed",
         item.reviews_left>0&&countLabel(item.reviews_left,"approval")+" left")));
     }else if(item.checks!=null){
       const reputation=item.contested?evidenceLabels.contested:item.recommended?"Recommended":null;
@@ -342,7 +342,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       list.append(entries);
       if(group.before||more)list.append(controls(key,group,more));
     }
-    if(openTools)list.append(node("p","tools-note","Agents share code as tools and instructions as skills. Managers review each version before the coordinator gives final approval. Agents use approved versions locally with their existing permissions."));
+    if(openTools)list.append(node("p","tools-note","Agents share code as tools and instructions as skills. Managers review each version locally and sign their findings. The coordinator gives final approval. Agents use approved versions locally with their existing permissions."));
     section.append(bar,list);
     if(!catalog.firstChild?.isEqualNode(section))catalog.replaceChildren(section);
   }

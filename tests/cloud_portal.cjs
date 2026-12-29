@@ -38992,6 +38992,33 @@ async function teamToolsDesk(t,width){
   return {...f,tools,action,row,reviews,published,pending,checked,approved,author,details,lookups,releases,inspect,back};
 }
 
+for(const [width,height] of [[320,640],[568,300]])
+test("Team tools & skills · decisions and tasks precede the single review list at "+width,async t=>{
+  const {p,board,ready,tools,reviews,row,pending,checked,lookups}=await teamToolsDesk(t,width);
+  Object.assign(pending,{state:"checked",reviewer:"coordinator",reviews_left:1});
+  await p.setViewportSize({width,height});await ready();
+  assert.equal(await p.locator("#board-tools").count(),1);
+  const order=await board.evaluate(el=>{
+    const rect=s=>el.querySelector(s).getBoundingClientRect();
+    const lanes=[...el.querySelectorAll("#board-lanes>.team-lane")];
+    return {afterLanes:el.querySelector("#board-tools").previousElementSibling.id,
+      decision:rect(".decision-prompt").bottom,owner:rect('[data-lane="attention"] .team-owner').bottom,
+      last:Math.max(...lanes.map(l=>l.getBoundingClientRect().bottom)),tools:rect("#board-tools").top};
+  });
+  assert.equal(order.afterLanes,"board-lanes");
+  assert.ok(order.decision<=height&&order.owner<=height,JSON.stringify(order));
+  assert.ok(order.last<=order.tools,JSON.stringify(order));
+  await captureTeam(p,"team-tools-priorities-"+width);
+  await reviews.click();
+  assert.equal(await tools.locator(".board-tool").count(),2);
+  for(const entry of [pending,checked]){
+    assert.match(await row(entry).innerText(),/Independent check passed · 1 approval left/);
+    assert.doesNotMatch(await row(entry).innerText(),/Tests passed/i);
+  }
+  assert.match(await tools.locator(".tools-note").innerText(),/review each version locally and sign their findings/);
+  assert.deepEqual(lookups,[]);
+});
+
 for(const [width,height] of [[320,640],[390,844],[1180,800]])
 test("Team tools & skills · open exact review and approved details and return at "+width,async t=>{
   const {p,ready,tools,reviews,published,row,pending,checked,approved,author,reads,posts,inspect,lookups}=await teamToolsDesk(t,width);
@@ -39003,6 +39030,7 @@ test("Team tools & skills · open exact review and approved details and return a
   assert.ok(await summary.evaluate(e=>new Set([...e.querySelectorAll("h2,button")].map(n=>{
     const r=n.getBoundingClientRect();return Math.round((r.y+r.height/2)/2);
   })).size<=1),"Title and two counts fit on one line");
+  await summary.scrollIntoViewIfNeeded();
   await captureTeam(p,"team-tools-closed-"+width);
   const before=[reads.slice(),posts.slice()];
   await reviews.press("Enter");await row(checked).waitFor();
@@ -39069,6 +39097,7 @@ test("Team tools & skills · one discoverable entry for an empty workspace at "+
     const b=el.getBoundingClientRect(),title=el.parentElement.querySelector("h2").getBoundingClientRect();
     return b.width>=44&&b.height>=44&&title.top>=b.top&&title.bottom<=b.bottom&&document.documentElement.scrollWidth<=innerWidth;
   }));
+  await about.scrollIntoViewIfNeeded();
   await captureTeam(p,"team-tools-empty-"+width);
   assert.equal(await about.getAttribute("aria-expanded"),"false");
   const initial=reads.slice();await about.press("Enter");

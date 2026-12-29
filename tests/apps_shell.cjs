@@ -1550,6 +1550,51 @@ test("An unrelated catalog refresh does not realign a deliberately clipped focus
   assert.equal(await nav.evaluate(el=>el.scrollLeft),initial.scroll);
 });
 
+for(const dir of ["ltr","rtl"])
+test("Agent2 Apps pin · Team keeps a partial reader scroll when a duplicate name disappears · "+dir,async t=>{
+  const {p,app,channel,state,requests,writes}=await mount(t,{width:480,height:640,team:true});
+  await p.locator(".team-overview").waitFor();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const items=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  items.at(-1).name=items[1].name;
+  state.hook=data=>data.action==="catalog"?{items,pins:items.filter(item=>item.pinned),next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const row=p.locator("#nav .apps-nav"),pins=row.locator(".apps-pin");
+  await pins.nth(5).focus();await nextAction(p);
+  const pin=await pins.nth(6).elementHandle();
+  const sample=target=>target.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js"),port=el.parentElement;
+    let stable=0,last=port.scrollLeft;
+    for(let i=0;i<120&&stable<8;i++){
+      await new Promise(requestAnimationFrame);
+      stable=last===port.scrollLeft?stable+1:0;last=port.scrollLeft;
+    }
+    const {rect,clip,full,visible}=elementPlacement(el);
+    return {focused:el===document.activeElement&&el.matches(":focus-visible"),full,visible,raw:last,stable,
+      delta:getComputedStyle(port).direction==="rtl"?rect.right-clip.left-rect.width/4:rect.left-clip.right+rect.width/4};
+  });
+  const before=await sample(pin);
+  assert.ok(before.focused&&before.full&&before.stable===8);
+  const box=await row.boundingBox();
+  await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(Math.round(before.delta),0);
+  await p.waitForFunction(raw=>document.querySelector("#nav .apps-nav").scrollLeft!==raw,before.raw);
+  const clipped=await sample(pin);
+  assert.ok(clipped.focused&&clipped.visible&&!clipped.full&&clipped.stable===8,JSON.stringify(clipped));
+  // Unpinning a later twin in another session shortens an earlier label.
+  assert.notEqual(await pins.nth(1).textContent(),items[1].name);
+  items.at(-1).pinned=false;
+  const response=p.waitForResponse(r=>r.url().includes("op=snapshot"));
+  channel.app_revision++;await p.clock.fastForward(6500);await response;
+  await pins.nth(8).waitFor({state:"detached"});
+  assert.equal(await pins.nth(1).textContent(),items[1].name);
+  const after=await sample(pin);
+  assert.ok(after.focused&&after.stable===8);assert.equal(after.raw,clipped.raw);
+  await nextAction(p);
+  const next=await sample(pins.nth(7));
+  assert.ok(next.focused&&next.full&&next.stable===8,JSON.stringify(next));
+  assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+});
+
 test("An app picker stays inside a short panned visual viewport",async t=>{
   const {p,dm}=await mount(t,{width:390,height:844});
   await dm();await p.locator("#send .apps-add").click();

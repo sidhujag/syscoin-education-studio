@@ -146,14 +146,11 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
           restoringPin=true;
           try{next.focus({preventScroll:true});}finally{restoringPin=false;}
         }
-        if(prior?.visible){
+        // A label change can move a partially visible pin without the
+        // reader asking to follow it. Keep their scroll across that reflow.
+        if(prior?.visible&&(next!==focused||prior.full||follow)){
           const now=elementPlacement(next);
-          const displaced=now&&["left","right","top","bottom"].some(edge=>
-            Math.abs(prior.rect[edge]-now.rect[edge])>.5);
-          // A reader may intentionally leave even a sliver of the focused
-          // shortcut in view. Unrelated refreshes must not realign it.
-          if(now&&!now.full&&(next!==focused||prior.full||displaced))
-            revealPin(next);
+          if(now&&!now.full)revealPin(next);
         }
       }
       if(follow)rememberPin(next===focused&&document.activeElement===next?next:null);

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from unittest import TestCase,skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_cli,agent_cloud,agent_models
@@ -100,7 +100,7 @@ class Cases:
 
 
 class Local(Cases,TestCase):
-    postgres=False
+    hosted=False
 
     def test_native_cli_restore_with_legacy_ascii_pipe(self):
         path=self.location('native-ascii')
@@ -115,5 +115,4 @@ class Local(Cases,TestCase):
         self.assertEqual(json.loads(proc.stdout),self.person)
 
 
-@skipUnless(os.getenv('STUDIO_TEST_PG_URL'),'Uses disposable PostgreSQL')
-class PG(Cases,TestCase): postgres=True
+class Hosted(Cases,TestCase): hosted=True

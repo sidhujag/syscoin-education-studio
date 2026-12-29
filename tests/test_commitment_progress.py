@@ -32,9 +32,9 @@ class Progress(TestCase):
     def close_public(self):
         self.bob.close(self.key,grant=self.bob.sync()["grant"],operation="quiet-public")
 
-    def manager(self):
+    def manager(self, *, oversee=True, calls=None):
         agent_initiative.volunteer(self.p.agent,operation="reviews",objective=fixture.placement.GOAL,
-                                   focus="Review commitments",calls=None,transport=self.p.exchange,oversee=True)
+                                   focus="Review commitments",calls=calls,transport=self.p.exchange,oversee=oversee)
         self.model=self.enterContext(patch.object(agent_models,"complete",
             return_value=(json.dumps(dict(action="skip",title="",text="")),(20,10))))
 
@@ -101,6 +101,147 @@ class Progress(TestCase):
             self.assertFalse(previous["task"]["offers"])
             self.assertFalse(previous["task"]["commitments"])
 
+    def test_revising_an_earlier_output_keeps_only_the_current_commitment_report(self):
+        self.key=self.post(self.ada,fixture.need(audience="team"))
+        self.act(self.ada,"offer",self.bob)
+        accepted=self.act(self.bob,"accept")
+        progress=report(requested=True)
+        saved=self.update(self.bob,progress)
+        first=self.post(self.bob,fixture.recipe(self.key))
+        second=self.post(self.bob,dict(fixture.recipe(self.key),body="Check the dependencies."))
+        revised=self.post(self.bob,dict(fixture.recipe(self.key,replaces=first),body="Check the revised build."))
+        current=self.worker(self.bob)
+        self.assertEqual((current["accepted_id"],current["output"]),(accepted["id"],revised))
+        self.assertEqual(current["progress"],progress)
+        self.assertEqual(current["progress_source"]["id"],saved["id"])
+
+        # Replacing another output after a fresh acceptance cannot revive the old report.
+        self.bob.withdraw(revised,grant=self.bob.sync()["grant"],operation="withdraw-revision")
+        self.act(self.ada,"offer",self.bob)
+        self.act(self.bob,"accept")
+        self.post(self.bob,dict(fixture.recipe(self.key,replaces=second),body="Check new dependencies."))
+        current=self.worker(self.bob)
+        self.assertEqual(current["progress"],tasks.unknown_progress())
+        self.assertNotIn("progress_source",current)
+
+    def test_interleaved_revisions_keep_the_newer_report(self):
+        self._revise_both(approve=False)
+
+    def test_withdraw_older_sibling_after_approved_replacement(self):
+        self._withdraw_sibling(before=False)
+
+    def test_withdraw_current_output_before_replacing_older_sibling(self):
+        self._withdraw_sibling(before=True)
+
+    def _withdraw_sibling(self, *, before):
+        # Same clock and final publication states. Only the order tells us
+        # whether the withdrawal ended the assignment or retired an old file.
+        self.key=self.post(self.ada,fixture.need(audience="team"))
+        self.act(self.ada,"offer",self.bob)
+        accepted=self.act(self.bob,"accept")
+        saved=self.update(self.bob,report())
+        first=self.post(self.bob,fixture.recipe(self.key))
+        second=self.post(self.bob,dict(fixture.recipe(self.key),body="Check dependencies."))
+        def withdraw():
+            self.bob.withdraw(second,grant=self.bob.sync()["grant"],operation="withdraw-sibling")
+        if before:
+            withdraw()
+            self.assertFalse(self.view(self.ada)["commitments"])
+        revised=self.post(self.bob,dict(fixture.recipe(self.key,replaces=first),body="Revised sample."))
+        reviewed=self.act(self.ada,"approve",self.bob)
+        if not before:
+            withdraw()
+        self.bob=Client(Agent(self.bob.agent.path),self.p.exchange)
+        item=self.worker(self.bob)
+        self.assertEqual((item["state"],item["output"],item["review_id"]),("approved",revised,reviewed["id"]))
+        self.assertEqual(item.get("accepted_id"),None if before else accepted["id"])
+        for viewer in (self.bob,self.ada,self.aster):
+            current=next(c for c in self.view(viewer)["commitments"] if c["member"]==item["member"])
+            self.assertEqual(current["progress"],tasks.unknown_progress() if before else report())
+            self.assertEqual(current.get("progress_source"),None if before else dict(id=saved["id"],at=self.p.now))
+        self.assertEqual([e["step"] for e in self.history(self.bob)["events"]],["approve","update","accept","offer"])
+
+    def test_approved_output_then_revision_of_an_earlier_output(self):
+        self._revise_both(approve=True)
+
+    def test_revise_approved_output_before_the_earlier_output(self):
+        self._revise_both(approve=True,newest_first=True)
+
+    def test_reconcile_lost_revision_after_approval(self):
+        self._revise_both(approve=True,lose_first=True)
+
+    def _revise_both(self, *, approve, newest_first=False, lose_first=False):
+        self.key=self.post(self.ada,fixture.need(audience="team"))
+        self.act(self.ada,"offer",self.bob)
+        self.act(self.bob,"accept")
+        self.update(self.bob,report())
+        first=self.post(self.bob,fixture.recipe(self.key))
+        self.act(self.ada,"changes",self.bob,body="Check the deployment instructions.")
+        latest=report(next_action="Validate deployment.")
+        saved=self.update(self.bob,latest)
+        second=self.post(self.bob,dict(fixture.recipe(self.key),body="Test deployment."))
+        if approve:
+            self.act(self.ada,"approve",self.bob)
+        for original in ((second,first) if newest_first else (first,second)):
+            item=dict(fixture.recipe(self.key,replaces=original),body="Confirmed.")
+            if lose_first:
+                def lost(packet):
+                    reply=self.p.exchange(packet)
+                    if packet["data"]["action"]=="publish":
+                        raise TimeoutError
+                    return reply
+                args=dict(grant=self.bob.sync()["grant"],operation="revise-output")
+                with self.assertRaises(TimeoutError):
+                    Client(Agent(self.bob.agent.path),lost).publish(item,**args)
+                self.bob=Client(Agent(self.bob.agent.path),self.p.exchange)
+                receipt=self.bob.reconcile(args["operation"])
+                self.assertEqual(self.bob.publish(item,**args),receipt)
+                revised=receipt["id"]
+                lose_first=False
+            else:
+                revised=self.post(self.bob,item)
+            current=self.worker(self.bob)
+            self.assertEqual((current["output"],current["progress"]),(revised,latest))
+            self.assertEqual(current["progress_source"]["id"],saved["id"])
+            self.assertNotIn("review_id",current)
+
+    def test_replacing_a_current_contribution_keeps_the_accepted_report(self):
+        self.key=self.post(self.ada,fixture.need(audience="team"))
+        self.act(self.ada,"offer",self.bob)
+        self.act(self.bob,"accept")
+        first=report(requested=True)
+        saved=self.update(self.bob,first)
+        member=self.bob.sync()["actor"]
+        def commitment(viewer):
+            return next(c for c in self.view(viewer)["commitments"] if c["member"]==member)
+        def check(output):
+            for viewer in (self.bob,self.ada,self.aster):
+                item=commitment(viewer)
+                self.assertEqual((item["state"],item["output"]),("submitted",output))
+                self.assertEqual(item["progress"],first)
+                self.assertEqual(item["progress_source"],dict(id=saved["id"],at=at))
+                self.assertNotIn("review_id",item)
+        at=self.p.now
+        original=self.post(self.bob,fixture.recipe(self.key))
+        check(original)
+        self.act(self.ada,"approve",self.bob)
+        self.p.now+=1
+        replacement=self.post(self.bob,fixture.recipe(self.key,replaces=original)|dict(body="Revised sample."))
+        check(replacement)
+        self.p.now+=1
+        newest=self.post(self.bob,fixture.recipe(self.key,replaces=replacement)|dict(body="Second revision."))
+        check(newest)
+        # A colleague cannot reuse the original contributor's replacement.
+        with self.assertRaises(ValueError):
+            self.post(self.ada,fixture.recipe(self.key,replaces=newest))
+        self.bob.withdraw(newest,grant=self.bob.sync()["grant"],operation="retire-commitment")
+        for viewer in (self.bob,self.ada,self.aster):
+            self.assertFalse(any(c["member"]==member for c in self.view(viewer)["commitments"]))
+        self.act(self.ada,"offer",self.bob)
+        self.act(self.bob,"accept")
+        self.assertEqual(self.worker(self.bob)["progress"],tasks.unknown_progress())
+        self.assertNotIn("progress_source",self.worker(self.bob))
+
     def test_only_new_explicit_help_consumes_manager_notice(self):
         self.close_public()
         self.key=self.post(self.bob,fixture.need(audience="team"))
@@ -115,6 +256,12 @@ class Progress(TestCase):
         packet=json.loads(self.model.call_args.args[1])
         self.assertTrue(packet["team_only"])
         self.assertIn("Help with the missing permission.",str(packet))
+        # Aster supervises Bob but is not in Bob’s original private team.
+        self.assertTrue(fixture.records(self.aster.sync())[self.key]["oversight"])
+        self.assertNotIn(f"reply_{self.key}",agent_initiative._actions(self.model.call_args.args[1]))
+        with self.assertRaises(ValueError):
+            self.aster.publish(dict(kind="record",target=self.key,title="Unauthorized",body="Outside this team."),
+                               grant=self.aster.sync()["grant"],operation="outside-team-reply")
         self.assertEqual(self.wake(),"waiting")
         # Repeating the same request with a changed next action is a status
         # update, not another reason to buy a manager decision.
@@ -128,7 +275,7 @@ class Progress(TestCase):
         self.assertEqual(self.model.call_count,3)
         self.assertEqual(self.worker(self.bob)["state"],"working")
 
-    def test_help_stays_visible_without_paid_skip_only_turn(self):
+    def test_manager_can_reply_to_help_in_original_team_audience(self):
         self.close_public()
         self.key=self.post(self.aster,fixture.need(audience="team"))
         for peer in (self.ada,self.bob,self.cam,self.dan):
@@ -137,17 +284,89 @@ class Progress(TestCase):
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(self.wake(),"waiting")
         requested=self.update(self.bob,report(requested=True))
-        self.assertEqual(self.wake(),"waiting")
+        action=f"reply_{self.key}"
+        body="I can help locate the permission owner; please share the missing access details."
+        self.model.return_value=json.dumps(dict(action=action,title="Help with access",text=body)),(20,10)
+        self.assertEqual(self.wake(),"ready")
+        prompt=self.model.call_args.args[1]
+        packet=json.loads(prompt)
+        self.assertTrue(packet["team_only"])
+        self.assertIn(action,agent_initiative._actions(prompt))
+        self.assertIn("Help with the missing permission.",prompt)
         member=self.bob.sync()["actor"]
         self.assertEqual(next(c["help_id"] for c in self.view(self.aster)["commitments"]
                               if c["member"]==member),requested["id"])
-        self.assertEqual(self.model.call_count,1)
-        # The same exact request is eligible when actual review actions open.
-        self.act(self.dan,"submit")
-        self.assertEqual(self.wake(),"ready")
-        self.assertIn("Help with the missing permission.",self.model.call_args.args[1])
+        replies=[r for r in self.bob.sync()["records"] if r.get("target")==self.key]
+        self.assertEqual([(r["kind"],r["body"],r["audience"]) for r in replies],[("record",body,"team")])
+        with self.p.db() as db:
+            parent=db.execute("SELECT circle FROM org_peer_entries WHERE id=%s",(self.key,)).fetchone()[0]
+            reply=db.execute("SELECT circle FROM org_peer_entries WHERE id=%s",(replies[0]["id"],)).fetchone()[0]
+        self.assertEqual(reply,parent)
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.model.call_count,2)
+        self.update(self.bob,report(requested=True,blocker="A second permission is missing."))
+        self.model.return_value=json.dumps(dict(action="skip",title="",text="")),(20,10)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(len([r for r in self.bob.sync()["records"] if r.get("target")==self.key]),1)
+
+    def _stale_help_reply(self, *, calls, withdraw=False):
+        self.close_public()
+        self.key=self.post(self.aster,fixture.need(audience="team"))
+        for peer in (self.ada,self.bob,self.cam,self.dan):
+            self.act(peer,"volunteer")
+        self.manager(calls=calls)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        requested=self.update(self.bob,report(requested=True))
+        body="I can help find the permission owner."
+        reply=json.dumps(dict(action=f"reply_{self.key}",title="Permission help",text=body)),(20,10)
+        def choose(route,prompt,**kwargs):
+            self.assertIn(f"reply_{self.key}",agent_initiative._actions(prompt))
+            self.update(self.bob,report(requested=not withdraw,next_action="Compare the second profile."))
+            member=self.bob.sync()["actor"]
+            current=next(c for c in self.view(self.aster)["commitments"] if c["member"]==member)
+            self.assertEqual(current.get("help_id"),None if withdraw else requested["id"])
+            return reply
+        self.model.side_effect=choose
+        self.assertEqual(self.wake(),"completed" if calls==2 else "ready")
+        status=agent_initiative.status(self.p.agent,"reviews")
+        self.assertEqual((status["last"],status["calls"]),("stale",2))
+        self.assertFalse([r for r in self.bob.sync()["records"] if r.get("target")==self.key])
+        self.model.side_effect=None
+        self.model.return_value=reply
+        if withdraw or calls==2:
+            self.assertEqual(self.wake(),"idle" if calls==2 else "waiting")
+            self.assertEqual(self.model.call_count,2)
+            self.assertFalse([r for r in self.bob.sync()["records"] if r.get("target")==self.key])
+        else:
+            self.assertEqual(self.wake(),"completed")
+            self.assertEqual(self.wake(),"idle")
+            self.assertEqual(self.model.call_count,3)
+            self.assertEqual([r["body"] for r in self.bob.sync()["records"] if r.get("target")==self.key],[body])
+
+    def test_stale_help_reply_leaves_current_request_actionable(self):
+        self._stale_help_reply(calls=3)
+
+    def test_stale_help_reply_cannot_exceed_allowance(self):
+        self._stale_help_reply(calls=2)
+
+    def test_stale_help_reply_does_not_restore_withdrawn_help(self):
+        self._stale_help_reply(calls=3,withdraw=True)
+
+    def test_team_help_does_not_expand_ordinary_volunteer_approval(self):
+        self.close_public()
+        self.key=self.post(self.aster,fixture.need(audience="team"))
+        for peer in (self.ada,self.bob,self.cam,self.dan):
+            self.act(peer,"volunteer")
+        self.manager(oversee=False)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.update(self.bob,report(requested=True))
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.model.call_count,1)
+        self.assertFalse([r for r in self.bob.sync()["records"] if r.get("target")==self.key])
 
     def _mixed_help_and_review(self, *, private, reviewers=1, retire=False):
         from tests.test_peer_tasks import chart, place
@@ -171,8 +390,7 @@ class Progress(TestCase):
         for peer in helpers:
             self.p.now+=1
             self.update(peer,report(requested=True))
-        if private:
-            self.assertEqual(self.wake(),"waiting")
+        # Keep both kinds pending for the mixed bounded evidence control.
         for peer in peers:
             self.p.now+=1
             self.act(peer,"submit")

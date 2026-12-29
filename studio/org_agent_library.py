@@ -352,7 +352,8 @@ def _board(scope, grants, query, *, reference=None, author=None, adopters=None, 
     # fetch() would read the executable artifact.
     if len(formats)==len(BOARD_KINDS):
         formats = None
-    board = org_peers.Board(scope, references=True, reference=reference, author=author,formats=formats)
+    board = org_peers.Board(scope, references=True, reference=reference, author=author,formats=formats,
+                            collect_adopters=adopters is not None)
     for row in board.records.values():
         if (row["kind"] != "contribution" or row["state"] != "active"
                 or row["audience"] != "studio" or row.get("oversight")):

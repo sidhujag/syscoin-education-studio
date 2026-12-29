@@ -335,7 +335,7 @@ class CalendarTags(TestCase):
         t=self.team
         self.config.model=""
         t.service.vault.metadata=lambda:dict(revision=1,configured=False)
-        t.service.vault.for_sector=Mock(side_effect=AssertionError("No hosted key"))
+        t.service.vault.read=Mock(side_effect=AssertionError("No hosted key"))
         self.enterContext(patch.dict(os.environ,STUDIO_LIVE_OPERATOR="synthetic"))
         route=self.enterContext(patch.object(operator,"route",return_value="operator-one"))
         t.join(t.invite())
@@ -356,4 +356,4 @@ class CalendarTags(TestCase):
         self.assertNotIn("calendar_tag",self.messages())
         self.assert_absent(event(tag))
         self.assertRaises(store.Conflict,operator._signed,identity,"nonce",packet)
-        t.service.vault.for_sector.assert_not_called()
+        t.service.vault.read.assert_not_called()

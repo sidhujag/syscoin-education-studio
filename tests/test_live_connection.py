@@ -150,9 +150,9 @@ class Connection(TestCase):
                                       model_provider=None,org_index=Item(query=lambda text:None)),
                             config=Item(deployment="test-build",model=""),
                             vault=Item(metadata=lambda:dict(configured=False,revision=0),
-                                       for_sector=Mock(side_effect=AssertionError("No workspace key"))))
+                                       read=Mock(side_effect=AssertionError("No workspace key"))))
         self.assertTrue(wire.voice(f.agent,f.send,enabled=True,worker=True,meet=True)["enabled"])
-        self.addCleanup(self.service.vault.for_sector.assert_not_called)
+        self.addCleanup(self.service.vault.read.assert_not_called)
         self.ctx = self.enterContext(patch.object(agent_live_sdk,"_append_context",new_callable=AsyncMock))
         # The former direct HTTP create and hidden attach are no longer a
         # production path. Keep the mock name only for dependent historical

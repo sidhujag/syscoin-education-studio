@@ -519,17 +519,20 @@ def record_evidence(db,ident,agent=None,memo=None):
 
 
 class _ContextMemo(dict):
-    """Collect observations during exact validation without using receipt memo slots."""
-    def __init__(self, *, direct=False):
+    """Collect distinct local dependencies and shared observations during exact validation."""
+    def __init__(self, *, direct=False, reminders=False):
         super().__init__()
         self.direct = direct
         self.observations = set()
         self.notes = {}
         self.records = {}
+        self.studio_reads = {}
+        self.unqualified = set() if reminders else None
         self.checked_work = set()
 
     def references(self, *extra):
-        return self.observations.union(self.notes, self.records, *extra)
+        reads = (("studio_reads", goal) for goal in self.studio_reads)
+        return self.observations.union(self.notes, self.records, reads, self.unqualified or (), *extra)
 
     def over_limit(self, *extra):
         from . import agent_history
@@ -678,7 +681,7 @@ def work_pin(db, ident, agent=None, memo=None, *, authored=False):
     return pin if memo.get(("local-record-source", ident)) == "work" else None
 
 
-def context_evidence(db, ident, agent, *, authored=False, origins=None):
+def context_evidence(db, ident, agent, *, authored=False, origins=None, studio_reads=None):
     """One exact local pin and all qualified observations the caller must reauthorize."""
     current = _actor(db)
     if not isinstance(ident, str) or (agent.identity, agent.actor) != (current.identity, current.actor):
@@ -691,6 +694,8 @@ def context_evidence(db, ident, agent, *, authored=False, origins=None):
     if origins is not None:
         # Local planning only. Never put private note IDs on a shared read.
         origins[ident] = memo.references()
+    if studio_reads is not None:
+        studio_reads.update(memo.studio_reads)
     return pin, tuple(sorted(memo.observations))
 
 
@@ -699,23 +704,19 @@ def context_origins(db, pins):
     from . import agent_history
     if len(pins) > agent_history.MAX_REFERENCES:
         return None
-    notes, records = {}, {}
+    memo = _ContextMemo()
     for ident, expected in pins.items():
-        memo = _ContextMemo()
         pin = (record_pin(db, ident, memo=memo) if ":" in ident
                else work_pin(db, ident, memo=memo, authored=True))
-        if not pin or pin != expected:
+        if not pin or pin != expected or memo.over_limit():
             return None
-        notes.update(memo.notes)
-        records.update(memo.records)
-        if memo.over_limit(notes, records):
+    for key in memo.observations:
+        stamp = record_pin(db, key, memo=memo)
+        if not stamp:
             return None
-        for key in memo.observations:
-            stamp = record_pin(db, key, memo=memo)
-            if not stamp:
-                return None
-            records[key] = stamp
-    return {k:v for k,v in (("notes", notes), ("local_records", records)) if v}
+        memo.records[key] = stamp
+    return {k:v for k,v in (("notes", memo.notes), ("local_records", memo.records),
+                             ("studio_reads", memo.studio_reads)) if v}
 
 
 def model_page(db,agent,selector):

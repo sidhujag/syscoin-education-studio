@@ -1268,10 +1268,96 @@ class ObservationStudio(TestCase):
             self.assertEqual(origins["studio_reads"],{result["goal"]:proof["stamp"]})
             self.assertTrue(origins["observations"])
         self.assertIn("studio_app",str(lesson["provenance"]))
+        # This completed signed native read produced a valid actor-local lesson.
+        # The ordinary private model should be able to use it without any
+        # new Studio read or external action.
+        from tests.test_agent_personal_reflections import lesson as draft
+        goal=self.agent.goal("Verified count inquiry",text="Recall the previous measurement catalogue.",context="private",
+                             operation="ordinary-tool-lesson-review")
+        with self.agent.store() as db:
+            from studio import agent_memory
+            ranked=agent_memory.personal(db,goal,agent_local.now()).cards
+            self.assertIn("reflection:"+lesson["id"],[c["view"]["source_id"] for c in ranked])
+        before=len(self.f.team.sent)
+        self.model.side_effect=None
+        self.model.return_value=(json.dumps(dict(text="Reviewed the historical lesson.",reflection=draft("",""))),(30,8))
+        ordinary=Agent(self.agent.path).run(goal=goal,route=ROUTE)
+        self.assertEqual(ordinary["state"],"completed")
+        packet=json.loads(self.model.call_args.args[1])["your_memory"]
+        selected,=(r for r in packet["reminders"] if r["source_id"]=="reflection:"+lesson["id"])
+        self.assertIn("studio_app",selected["provenance"])
+        self.assertIn(lesson["insight"],selected["thought"])
+        self.assertEqual(len(self.f.team.sent),before)
+
+        # A later private decision inherits the original local receipt,
+        # including when it sees only the prior answer, without its lesson.
+        from studio import agent_recall
+        with Agent(self.agent.path).store() as db:
+            pin=agent_recall.work_pin(db,goal,self.agent,authored=True)
+            self.assertTrue(pin)
+            exposure=json.loads(db.execute("SELECT sources FROM agent_iteration_context WHERE goal=?",
+                                           (goal,)).fetchone()[0])
+            self.assertEqual(exposure["studio_reads"],origins["studio_reads"])
+            leaves=agent_recall.context_origins(db,{goal:pin})
+            self.assertEqual(leaves["studio_reads"],origins["studio_reads"])
+            carried=agent_memory._context_sources(db,(),{goal:pin})
+            card,=agent_memory._context_cards(db,{},**carried)
+            self.assertEqual(card["origins"]["studio_reads"],origins["studio_reads"])
+
+        check_live=self._live_lesson(lesson,origins["studio_reads"])
+        check_live(True)
         # The original tool receipt is a source, not unbound permanent prose.
         with self.agent.store(write=True) as db:
             db.execute("UPDATE agent_studio_turn SET value='{}' WHERE goal=?",(result["goal"],))
         self.assertEqual(self.agent.reflections("Verified count inquiry"),[])
+        with Agent(self.agent.path).store() as db:
+            self.assertIsNone(agent_recall.work_pin(db,goal,self.agent,authored=True))
+            self.assertIsNone(agent_recall.context_origins(db,{goal:pin}))
+            self.assertFalse(agent_memory._valid(db,card["origins"]))
+        check_live(False)
+
+    def _live_lesson(self,lesson,reads):
+        """Use the same signed chat fixture as live context, with a synthetic voice lease."""
+        from types import SimpleNamespace
+        from studio import agent_arrival, agent_call_memory, agent_context, agent_live, agent_model_pool
+        from tests import live_source_fixture, test_agent_operator_accounts as accounts
+        from tests.test_agent_live import TERMS
+        self.agent.continuation(False)
+        self.enterContext(patch.dict(os.environ,dict(zip(accounts.NAMES,accounts.KEYS)),
+                          AGENT_MODEL_POOLS=accounts.config(accounts=accounts.NAMES)))
+        terms=dict(TERMS,private=True)
+        label=terms.pop("pool")
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,key_env=agent_model_pool.reference(label),**terms)
+        self.enterContext(patch.object(agent_arrival,"https",return_value=self.f.team.exchange))
+        grant=SimpleNamespace(context="private",media=True,_agent=Agent(self.agent.path),
+            _cfg=SimpleNamespace(live_route=accounts.MODEL,origin=ORIGIN,voice=True),
+            _record=dict(member=self.f.actor),api_key=accounts.KEYS[0],anam_account=None,
+            observer_current=lambda:True,current=lambda db=None:True)
+        def snapshot(pins,native):
+            self.assertTrue(all(agent_context.source(key)=="studio_chat" for key in pins))
+            return live_source_fixture.visible(grant,pins),set()
+        grant.source_snapshot=snapshot
+        seen=agent_call_memory.ContextPins()
+        key="reflection:"+lesson["id"]
+        native=self.wire.call_count
+        def check(current):
+            packet=agent_call_memory.live_context(grant,lesson["topic"],seen)
+            if current:
+                self.assertIn(lesson["insight"],packet)
+                self.assertEqual(dict(seen[key].studio_reads),reads)
+                self.assertTrue(agent_context.shared({key:seen[key]}))
+                # Local historical receipts cannot replace current chat authority.
+                with patch.object(grant,"source_snapshot",return_value=({},set())):
+                    denied=agent_call_memory.live_context(grant,lesson["topic"],{})
+                self.assertNotIn(lesson["insight"],denied)
+            else:
+                self.assertNotIn(lesson["insight"],packet)
+                self.assertEqual(seen[key],"withdrawn")
+            self.assertEqual(self.wire.call_count,native)
+            self.assertEqual(self.calls,[])
+            self.assertNotIn(next(iter(reads.values())),packet)
+        return check
 
     def test_native_result_lesson_retires_with_original_observation(self):
         self.agent.memory(enabled=True,profile="Learn from attributable experiences.")

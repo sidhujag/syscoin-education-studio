@@ -348,6 +348,41 @@ class ContextEvidence(TestCase):
             self.assertTrue(pin)
             self.assertCountEqual(observations, [self.received, self.sent])
 
+    def test_retained_lesson_fits_private_request_without_granting_live_access(self):
+        from studio import agent_local
+        from tests.test_agent_personal_reflections import lesson
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=2)
+            app = self.save(db, "workshop", dict(apps={"workshop":"receipt"}))
+        goal = self.agent.goal("Inspection of the workshop", text="What did I learn?")
+        with self.agent.store() as db:
+            ranked = agent_memory.personal(db, goal, agent_local.now()).cards
+            self.assertEqual([card["view"]["source_id"] for card in ranked], [app])
+            self.assertEqual(agent_recall.context_evidence(db, app, self.agent), (None, ()))
+        reply = json.dumps(dict(text="Checked.", reflection=lesson("", ""))), (12, 6)
+        with patch.object(agent_models, "complete", return_value=reply) as model:
+            result = Agent(self.agent.path).run(goal=goal, route=practice.ROUTE)
+            self.assertEqual(result["state"], "completed")
+            self.assertIn("memory_context", result["receipt"])
+            self.assertEqual(Agent(self.agent.path).run(goal=goal, route=practice.ROUTE), result)
+            model.assert_called_once()
+            packet = json.loads(model.call_args.args[1])["your_memory"]
+            self.assertEqual([(card["source_id"], card["provenance"]) for card in packet["reminders"]],
+                             [(app, ["studio_app"])])
+        with self.agent.store() as db:
+            self.assertEqual(agent_recall.context_evidence(db, goal, self.agent, authored=True), (None, ()))
+
+    def test_private_reminder_budget_counts_each_typed_source_once(self):
+        from studio import agent_context
+        reminders = [dict(key="first", origins=dict(apps={"4":"app"})),
+                     dict(key="same", origins=dict(apps={"4":"app"})),
+                     dict(key="other", origins=dict(events={"4":"event"}))]
+        with self.agent.store() as db, patch.object(agent_history, "MAX_REFERENCES", 2):
+            kept, used = agent_context._fit_reminders(db, reminders, {self.received})
+            self.assertEqual(kept, reminders[:2])
+            self.assertEqual(len(used), 2)
+            self.assertEqual(agent_context._fit_reminders(db, reminders, set())[0], reminders)
+
     def test_context_rejects_an_overfull_selection_before_reopening_it(self):
         with self.agent.store(write=True) as db:
             oversized = {self.received:agent_recall.record_pin(db, self.received),

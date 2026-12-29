@@ -19,9 +19,10 @@ SHARED=("studio_chat","studio_callbacks")
 
 
 class LocalPin(NamedTuple):
-    """An actor-local result and the exact observations it depends on."""
+    """An actor-local result, its shared observations and its local receipt stamps."""
     stamp: str
     parents: tuple
+    studio_reads: tuple = ()
 
 
 def source(ident):
@@ -57,7 +58,9 @@ def visible(key,pin,verified):
 def private_pin(db,agent,approved,ident,*,authored=False,origins=None):
     """Reopen a local result and its sources in the same private snapshot."""
     from . import agent_recall
-    stamp,parents=agent_recall.context_evidence(db,ident,agent,authored=authored,origins=origins)
+    reads={}
+    stamp,parents=agent_recall.context_evidence(db,ident,agent,authored=authored,origins=origins,
+                                                studio_reads=reads)
     if not stamp:
         return None
     evidence=attention.open_ids(db,agent,parents) if parents else ()
@@ -65,7 +68,7 @@ def private_pin(db,agent,approved,ident,*,authored=False,origins=None):
             row["source"] not in approved or row["body"].get("withheld") or attention.stale(row["body"])
             for row in evidence):
         return None
-    return LocalPin(stamp,tuple((row["id"],row["body_stamp"]) for row in evidence))
+    return LocalPin(stamp,tuple((row["id"],row["body_stamp"]) for row in evidence),tuple(sorted(reads.items())))
 
 
 def open_ids(db,agent,approved,ids):
@@ -197,7 +200,7 @@ def _fit_reminders(db, reminders, fresh):
     used = set(fresh)
     ranked = {}
     for i, card in enumerate(reminders):
-        evidence = agent_recall._ContextMemo()
+        evidence = agent_recall._ContextMemo(reminders=True)
         current = agent_memory._valid(db, card["origins"], evidence)
         if card.get("key"):
             ranked[i] = evidence.references() if current else None

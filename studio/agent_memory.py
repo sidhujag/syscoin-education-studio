@@ -494,11 +494,15 @@ def _related(requested, saved, frequency):
 
 def _valid(db, origins, memo=None):
     memo={} if memo is None else memo
-    # Owner replies and Studio app reads need their own signed proof. A
-    # qualified observation list alone cannot represent those permissions.
     if isinstance(memo, agent_recall._ContextMemo):
-        if (any(origins.get(k) for k in ("events", "apps", "studio_reads"))
-                or memo.over_limit(origins.get("local_records", {}), origins.get("notes", {}))):
+        # A retained lesson can inform a private answer. Bare event and
+        # app labels cannot establish an independently qualified live pin.
+        for kind in ("events", "apps"):
+            if refs := origins.get(kind):
+                if memo.unqualified is None or not isinstance(refs, dict):
+                    return False
+                memo.unqualified.update((kind, key) for key in refs)
+        if memo.over_limit(origins.get("local_records", {}), origins.get("notes", {})):
             return False
     for ident,expected in origins.get("local_records",{}).items():
         if not expected or agent_recall.record_pin(db,ident,memo=memo)!=expected:
@@ -508,9 +512,17 @@ def _valid(db, origins, memo=None):
         if not isinstance(reads,dict) or len(reads)>agent_history.MAX_REFERENCES:
             return False
         for goal,stamp in reads.items():
+            if isinstance(memo, agent_recall._ContextMemo) and goal in memo.studio_reads:
+                if memo.studio_reads[goal] != stamp:
+                    return False
+                continue
             receipt=agent_studio_turn.attention_origin(db,goal)
             if not receipt or receipt["stamp"]!=stamp:
                 return False
+            if isinstance(memo, agent_recall._ContextMemo):
+                memo.studio_reads[goal] = stamp
+                if memo.over_limit():
+                    return False
     if pages:=origins.get("observations"):
         from . import agent_observation_turn as attention
         if not attention.origins_current(db,pages,retained=True):
@@ -1804,7 +1816,9 @@ def _context_sources(db, cards, recent):
     parents, observations = {}, {}
     notes = leaves.get("notes", {})
     local_records = leaves.get("local_records", {})
+    studio_reads = leaves.get("studio_reads", {})
     for card in cards:
+        studio_reads.update(card["origins"].get("studio_reads",{}))
         if key:=card.get("key"):
             parents[key] = digest(card["origins"])
         else:
@@ -1827,6 +1841,8 @@ def _context_sources(db, cards, recent):
         source["observations"]=observations
     if local_records:
         source["local_records"]=local_records
+    if studio_reads:
+        source["studio_reads"]=studio_reads
     if sum(map(len, source.values())) <= ITERATION_CONTEXT_REFERENCES:
         return source
 
@@ -1865,7 +1881,7 @@ def _recent_current(db, recent, memo):
     return True
 
 
-def _context_cards(db, memo, parents, notes, observations=None, local_records=None, recent=None):
+def _context_cards(db, memo, parents, notes, observations=None, local_records=None, recent=None, studio_reads=None):
     if not _recent_current(db, recent, memo):
         return None
     cards = []
@@ -1878,7 +1894,7 @@ def _context_cards(db, memo, parents, notes, observations=None, local_records=No
             return None
         cards.append(dict(key=key,origins=origins))
     source={k:v for k,v in (("notes", notes), ("observations", observations),
-                             ("local_records", local_records)) if v}
+                             ("local_records", local_records), ("studio_reads", studio_reads)) if v}
     if source:
         if not _valid(db, source, memo):
             return None
@@ -1902,14 +1918,15 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
         saved = {r["step"]:json.loads(r["receipt"]).get("memory_context")
                  for r in db.execute("""SELECT step,receipt FROM checkpoints
                     WHERE goal=? AND phase='iterate' AND step<?""", (goal,end))}
-        pins,parents,notes,observations,local_records,recent = {},{},{},{},{},{}
+        pins = {}
+        sources = {k:{} for k in ("parents","notes","observations","local_records","recent","studio_reads")}
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
             for n,request,raw in db.execute("""SELECT step,request,sources FROM agent_iteration_context
                          WHERE goal=? AND step<? ORDER BY step""", (goal,end)):
                 if not 0 <= n < end or request != agent_local.decision_key(identity,goal,n):
                     return None
                 source=json.loads(raw)
-                if (not {"parents","notes"}<=set(source)<={"parents","notes","observations","local_records","recent"} or
+                if (not {"parents","notes"}<=set(source)<=sources.keys() or
                         not all(isinstance(v,dict) for v in source.values()) or
                         sum(map(len,source.values()))>ITERATION_CONTEXT_REFERENCES):
                     return None
@@ -1917,7 +1934,7 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
                 if n in saved and saved[n]!=pin or n not in saved and (not active or n!=step):
                     return None
                 pins[n]=pin
-                for category,known in (("parents",parents),("notes",notes),("observations",observations),("local_records",local_records),("recent",recent)):
+                for category,known in sources.items():
                     for k,v in source.get(category,{}).items():
                         if known.get(k,v)!=v or not isinstance(v,dict if category=="observations" else str):
                             return None
@@ -1932,15 +1949,15 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
             staged=pending(db,agent_local.decision_key(identity,goal,step)) or {}
             if staged.get("iteration_context")!=pins.get(step):
                 return None
-        if len(parents)+len(notes)+len(observations)+len(local_records)+len(recent)>ITERATION_CONTEXT_REFERENCES*agent_iterative._MAX_STEPS:
+        if sum(map(len,sources.values()))>ITERATION_CONTEXT_REFERENCES*agent_iterative._MAX_STEPS:
             return None
         if active and pins and not settings(db):
             return None
         if _receipt_links:
             # Internal erasure/eviction only: receipt-authenticated references
             # are still useful after their source becomes unavailable.
-            return dict(parents=parents,local_records=local_records,observations=observations,recent=recent)
-        cards = _context_cards(db, memo, parents, notes, observations, local_records, recent)
+            return {k:sources[k] for k in ("parents","local_records","observations","recent")}
+        cards = _context_cards(db, memo, **sources)
         if cards is None:
             return None
         return dict(pins={str(k):v for k,v in pins.items()},cards=cards)

@@ -1,9 +1,8 @@
 """Signed peer choices and receipts across two independent personal stores."""
 from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from threading import Barrier
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 try:
@@ -11,7 +10,7 @@ try:
 except ImportError:
     from httpx import HTTPStatusError
 
-from studio import agent_arrival, agent_cloud, agent_wasm, org_formation, org_peers, org_store, organization
+from studio import agent_arrival, agent_wasm, org_formation, org_peers, org_store, organization
 from studio.agent_peers import Client
 from studio.agent_store import digest
 from tests import peer_reviews
@@ -268,7 +267,7 @@ class SignedRecords(TestCase):
 
     def test_same_host_independent_keys_do_not_add_external_credit(self):
         def cohosted(w, index):
-            return agent_cloud.Fleet(w.pools[0], w._keys[0]).slot(w.actors[index])
+            return w.fleet(0).slot(w.actors[index])
         self.enterContext(patch.object(PeerWorkspace, "_slot", cohosted))
         self.start()
         self.assertNotEqual(self.a.agent.identity, self.b.agent.identity)

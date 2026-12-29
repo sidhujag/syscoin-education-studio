@@ -6,25 +6,24 @@ from unittest.mock import patch
 from studio import agent_arrival, agent_arrival_mail as mail, agent_cloud, org_arrival_mail
 from studio import agent_template, org_chat, org_shared_work, org_store, organization
 from studio.agent import Agent
-from studio.agent_postgres import StoreError
+from studio.agent_store import StoreError
 from tests.peer_workspace import peer_workspace
 
 
 class IndependentWorkers(TestCase):
-    def test_three_disposable_postgres_schemas(self):
+    def test_two_private_disks_and_one_shared_studio(self):
         for method in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(method, side_effect=AssertionError("Stay offline.")))
         goal = "Check the release logs against approved build evidence."
         team = self.enterContext(peer_workspace(goal))
-        pools = (*team.pools, team.service.pool)
-        self.assertEqual(len(set(pools)), 3)
-        schemas = set()
-        for pool in pools:
-            with pool.connection() as pg:
-                schemas.add(pg.execute("SELECT current_schema()").fetchone()[0])
-        self.assertEqual(len(schemas), 3)
+        self.assertEqual(len(set(team.directories)), 2)
+        for index, agent in enumerate(team.agents):
+            self.assertEqual(agent.path.file.parent, team.directories[index])
+            self.assertTrue(agent.path.file.is_file())
+        with team.service.pool.connection() as pg:
+            self.assertIsNotNone(pg.execute("SELECT to_regclass('org_members')").fetchone()[0])
         with self.assertRaises(StoreError):
-            Agent(agent_cloud.Fleet(team.pools[0], team._keys[1]).slot("worker"))
+            Agent(agent_cloud.Fleet(team.directories[0], team._keys[1]).slot("worker"))
 
         signed = {}
         for i, agent in enumerate(team.agents):

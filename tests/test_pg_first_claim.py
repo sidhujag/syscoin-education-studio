@@ -101,7 +101,7 @@ class FirstClaim(TestCase):
                 checked.assert_called_once()
         self.assertEqual(self.workspace.revision(), revision)
         self.assertEqual(self.api()["founder_manual_expires"], 0)
-        self.assertEqual(pg_workspace.Workspace(self.cold_pool(), None).revision(), revision)
+        self.assertEqual(pg_workspace.Workspace(self.cold_pool()).revision(), revision)
         self.login()
         self.assertIn("invitation", self.api(data))
 
@@ -159,7 +159,7 @@ class FirstClaim(TestCase):
             checked.assert_called_once()
         self.assertIsNone(self.service.identity.validate(session))
         self.assertEqual(self.workspace.revision(), revision)
-        self.assertEqual(pg_workspace.Workspace(self.cold_pool(), None).revision(), revision)
+        self.assertEqual(pg_workspace.Workspace(self.cold_pool()).revision(), revision)
         self.login()
         self.assertEqual(self.api()["founder_manual_expires"], 0)
         self.assertIn("invitation", self.api(data))
@@ -170,7 +170,7 @@ class FirstClaim(TestCase):
 
         def boot(pool):
             start.wait(10)
-            return pg_workspace.Workspace(pool, None)
+            return pg_workspace.Workspace(pool)
 
         with patch.object(org_founder, "initial", wraps=org_founder.initial) as seed, \
                 ThreadPoolExecutor(len(pools)) as workers:
@@ -194,7 +194,7 @@ class FirstClaim(TestCase):
 
     def test_existing_roster_preserved_but_not_admitted_to_new_runtime(self):
         with seeded_roster.workspace():
-            image=pg_workspace.Workspace(self.cold_pool(),None)
+            image=pg_workspace.Workspace(self.cold_pool())
         with image.org_database() as db:
             self.assertFalse(org_founder.independent(db))
             roster=dict(db.execute("SELECT id,name FROM org_members WHERE active=1"))
@@ -230,7 +230,7 @@ class FirstClaim(TestCase):
 
     def test_no_model_does_not_start_a_preexisting_hosted_team(self):
         with seeded_roster.workspace():
-            image=pg_workspace.Workspace(self.cold_pool(),None)
+            image=pg_workspace.Workspace(self.cold_pool())
         self.without_model()
         before=image.revision()
         with self.assertRaisesRegex(ValueError,"independent signed team"):

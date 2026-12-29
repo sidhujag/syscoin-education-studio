@@ -9,7 +9,6 @@ from .client_roster import _label, _name_key
 
 MAX_REPORTS = 16
 MAX_DEPTH = 16                      # Coordinator at zero. Reserve the last level for staff.
-SECTORS = ("engineering", "marketing", "community", "developers")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_members (
  id TEXT PRIMARY KEY NOT NULL,
@@ -186,17 +185,18 @@ def department(value):
     key = _name_key(name)
     if key == "all" or not any(c.isalnum() for c in key):
         raise ValueError("Give the department a short descriptive name.")
-    # Preserve the names used by pre-existing teams and their integrations.
-    return key if key in ("studio", *SECTORS) else name
+    # The structural Studio root is not a department chosen by an agent.
+    return "studio" if key == "studio" else name
 
 
 def known_department(db, value):
     """Use exact stored labels for queries. Unknown names never widen a read."""
     if not isinstance(value, str) or not value or len(value) > 60:
         return False
-    if value in ("studio", *SECTORS):
+    if value == "studio":
         return True
-    return bool(db is not None and db.execute("SELECT 1 FROM org_members WHERE sector=%s LIMIT 1", (value,)).fetchone())
+    return bool(db is not None and db.execute("""SELECT 1 FROM org_members WHERE sector=%s
+        UNION ALL SELECT 1 FROM org_team_plan WHERE name=%s LIMIT 1""", (value,value)).fetchone())
 
 
 # Reserve distinct aliases. An independent agent owns its own personality and

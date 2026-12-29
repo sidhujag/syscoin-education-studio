@@ -1,6 +1,5 @@
 """Optional lane discovery stops only at proven payer saturation."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_inference as ai, agent_models, agent_parallel
@@ -32,9 +31,7 @@ class Cases:
     def test_only_payer_saturated_before_large_ready_queue(self):
         with self.agent.store(write=True) as db:
             ai.grant(db,self.agent.actor,calls=1)
-        # Genuine local goals, not fabricated pending model receipts. The
-        # native large queue and sealed PG both use the production driver.
-        ids=self.goals(256 if self.postgres else 12000)
+        ids=self.goals(12000)
         chosen,=self.choose(ids[:1],1)
         self.assertEqual(chosen.run(),"completed")
         self.assertEqual(agent_parallel.choose(self.agent,4),[])
@@ -69,9 +66,8 @@ class Cases:
 
 
 class Native(Cases,TestCase):
-    postgres=False
+    hosted=False
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable PostgreSQL")
-class Postgres(Cases,TestCase):
-    postgres=True
+class Hosted(Cases,TestCase):
+    hosted=True

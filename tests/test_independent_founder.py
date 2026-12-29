@@ -11,7 +11,7 @@ from studio import (agent_arrival, agent_email_invite, cloud_assembly as assembl
                     organization, pg_workspace)
 from studio.agent import Agent
 from tests import test_cloud_email_invites as relay
-from tests.native_pg_fixture import native_workspace, SOURCES
+from tests.native_pg_fixture import native_workspace
 from tests.native_signed_checks import unvalidated_fks, reopen
 from tests.test_agent_arrival import PROFILE
 from tests.independent_fixtures import place

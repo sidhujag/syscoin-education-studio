@@ -219,7 +219,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not os.environ.get("STUDIO_TEST_PG_URL"):
         parser.error("Set STUDIO_TEST_PG_URL to a disposable loopback PostgreSQL server.")
-    from tests.native_pg_fixture import native_workspace,SOURCES
+    from tests.native_pg_fixture import native_workspace
     if args.tick:
         from psycopg.conninfo import conninfo_to_dict
         from studio import pg_workspace
@@ -231,7 +231,7 @@ if __name__ == "__main__":
                 or not re.fullmatch(r"test_[0-9a-f]{32}",schema)):
             raise ValueError("Use an isolated local test workspace.")
         with closing(Pool(dsn,schema=schema,shared=True)) as pool:
-            workspace=pg_workspace.Workspace(pool,SOURCES)
+            workspace=pg_workspace.Workspace(pool)
             step = workshop(args.directory,workspace).tick()
         print(json.dumps(dict(pid=os.getpid(), state=step["state"], operation=step.get("operation"),
                               **{k: step[k] for k in ("awaiting", "tool", "version") if k in step})))

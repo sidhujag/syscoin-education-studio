@@ -89,30 +89,30 @@ def _proof(trial,author,reviewer,task,baseline,measurement):
                        author,reviewer,task,baseline,measurement])
 
 
-def _controls(trial,goal):
+def _control_cases(trial,goal):
     # A largest adjacent gap can equal the overall spread on every random case.
     # These fixed controls distinguish the goals, including on binary pass data.
     cases = ([[1,1],[0,1,0],[0,1,1],[1,0]] if trial["field"]=="lookup_pass"
              else [[1,7,11,4],[11,1,7,4]])
     if goal!="largest_gap":
         cases.append([1])
-    return checks._quality(trial["steps"],goal,cases),len(cases)
+    return cases
 
 
-def _valid(db,row,measurement, *, replay=True):
+def _valid(db,row,measurement):
     if row["withdrawn"] is not None:
         return False
     try:
-        trial,version,reviewer = _use(db,row["consumer"],row["trial"],replay=replay)
+        trial,version,reviewer = _use(db,row["consumer"],row["trial"],replay=False)
         goal = measurement.get("objective")
         if goal not in checks.OBJECTIVES:
             return False
         if measurement.get("outcome") in _WIN:
-            # Catalog reads require the saved controls bound into the proof.
-            # Credit decisions still independently recheck even legacy winners.
-            passed,total = (_controls(trial,goal) if replay else
-                            (measurement.get("control_passed"),measurement.get("control_checks")))
-            if type(total) is not int or total <= 0 or passed!=total:
+            # A legacy result without controls stays in history. A read cannot
+            # execute its calculation to manufacture a current verification.
+            passed,total = measurement.get("control_passed"),measurement.get("control_checks")
+            if (type(passed) is not int or type(total) is not int or passed!=total
+                    or total!=len(_control_cases(trial,goal))):
                 return False
         return (row["code"]==trial["digest"] and row["artifact"]==trial["artifact_sha256"]
                 and (row["skill"],row["revision"])==(version["id"],version["revision"])
@@ -123,7 +123,7 @@ def _valid(db,row,measurement, *, replay=True):
         return False
 
 
-def _winners(db, *, tasks=None, replay=True):
+def _winners(db, *, tasks=None):
     """One live contributor per adopter, field and objective. Rollback restores eligible history."""
     if (tasks is not None and not tasks) or not installed(db):
         return {}
@@ -134,7 +134,7 @@ def _winners(db, *, tasks=None, replay=True):
         if row["task"] in winners:
             continue
         measurement = json.loads(row["measurement"])
-        if measurement.get("outcome") in _WIN and _valid(db,row,measurement,replay=replay):
+        if measurement.get("outcome") in _WIN and _valid(db,row,measurement):
             winners[row["task"]] = row
     return winners
 
@@ -248,7 +248,8 @@ def adopt(db,actor,now,trial_id,objective,reason):
         """SELECT inputs FROM org_skill_trials WHERE skill=%s AND revision=%s AND phase!='run'""",
         (version["id"],version["revision"]))}
     excluded.add(tuple(sorted(trial["inputs"])))
-    passed,total = _controls(trial,objective)
+    controls = _control_cases(trial,objective)
+    passed,total = checks._quality(trial["steps"],objective,controls),len(controls)
     measurement = checks.compare(trial,previous if passed==total else None,objective,task,excluded)
     measurement.update(control_passed=passed,control_checks=total)
     if passed!=total:

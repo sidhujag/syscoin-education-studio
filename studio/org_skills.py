@@ -5,14 +5,15 @@ a numerical example and state the intended use. An independent manager must
 check a different example and explicitly promote the exact version.
 """
 
-from . import org_roster
+from collections import defaultdict
 from math import isclose
 import json
 import re
 import time
 from statistics import median
 
-from . import org_skill_ops as ops, org_store as store
+from . import org_roster, org_skill_ops as ops, org_store as store
+from .agent_release import release_parts, typed_key
 from . import org_reference_sources as origins, org_tool_review
 
 _SCHEMA = (
@@ -234,7 +235,7 @@ def _measure(db, row, actor, phase, values, expected, now, *, binding=None, requ
     baseline = None
     if phase=="review" and row["parent"]:
         previous = _version(db,row["id"],row["parent"])
-        if row["field"]==previous["field"] and _verified(db,previous):
+        if row["field"]==previous["field"] and _verified(db,previous,replay=True):
             before,prior = ops.measure(previous["field"],json.loads(previous["steps"]),values)
             baseline = store.compact(dict(revision=previous["revision"],digest=previous["digest"],
                 observed=before,ok=before is not None and isclose(before,expected,abs_tol=1e-9,rel_tol=1e-9),
@@ -344,11 +345,16 @@ def _test(db, who, now, row, action):
         "passed independent testing. Promotion needs a separate decision." if ok else "failed independent testing.")
 
 
-def _verified(db, row, *, reviewer=None, author_only=False, replay=True):
+def _verified(db, row, *, reviewer=None, author_only=False, replay=False):
+    tests = db.execute("""SELECT * FROM org_skill_trials WHERE skill=%s AND revision=%s
+                       AND phase IN ('author','review') ORDER BY id""",(row["id"],row["revision"]))
+    return _receipts(row, tests, reviewer, author_only, replay=replay)
+
+
+def _receipts(row, tests, reviewer, author_only, *, replay=False):
     """Check both bound receipts. Catalog reads never run a submitted calculation."""
     results = {}
-    for test in db.execute("""SELECT * FROM org_skill_trials WHERE skill=%s AND revision=%s
-                          AND phase IN ('author','review') ORDER BY id""",(row["id"],row["revision"])):
+    for test in tests:
         if test["phase"] == "review" and reviewer and test["actor"] != reviewer:
             continue
         values, expected = _example(dict(example=json.loads(test["inputs"]), expected=test["expected"]), row["field"])
@@ -394,7 +400,7 @@ def adopt(db, actor, now, id, revision, decision, reason):
         outcome = "rejected"
     elif (decision==("promote_studio" if requested else "promote") and row["state"]=="checked"
           and row["parent"]==row["active"] and (not requested or _participants(db,row,actor))
-          and _verified(db,row,reviewer=_reviewer(db,row))):
+          and _verified(db,row,reviewer=_reviewer(db,row),replay=True)):
         pending = _remaining(db,row) if requested else ()
         if len(pending)>1:
             decision = "endorse"
@@ -415,7 +421,7 @@ def adopt(db, actor, now, id, revision, decision, reason):
     return f"Skill #{id} v{revision} {outcome}."
 
 
-def _executable(db, actor, id, revision, *, replay=True):
+def _executable(db, actor, id, revision, *, replay=False):
     who = _member(db,actor)
     row = _version(db,id,revision)
     if not _available(db,who,row,replay=replay):
@@ -425,7 +431,7 @@ def _executable(db, actor, id, revision, *, replay=True):
 
 def call(db, actor, now, id, revision, refs, *, catalog=None, turn=0, call_id=""):
     """Run a currently approved tool. A repeated delivery returns the same result once."""
-    row = _executable(db,actor,id,revision)
+    row = _executable(db,actor,id,revision,replay=True)
     values, source = ops.resolve(db,actor,row["field"],refs,catalog)
     binding = _binding(db,actor,row,refs,source)
     request = ops.digest([actor,turn,call_id]) if turn and call_id else None
@@ -568,95 +574,131 @@ def trial(db, actor, trial_id):
                 artifact_sha256=item["artifact"],active=row["active"]==row["revision"])
 
 
-def _team_usage(db, row, now):
-    """Count current receipts and distinct adopters without disclosing anyone's inputs."""
-    from . import org_economy
-    runs, people = 0, set()
-    economy = org_economy.installed(db)
-    with db.stream("""SELECT * FROM org_skill_trials WHERE skill=%s AND revision=%s AND digest=%s
-            AND phase='run' AND ok=1 AND created<=%s""",
-            (row["id"],row["revision"],row["digest"],now)) as trials:
-        while batch := trials.fetchmany(256):
-            valid, resolved = set(), set()
-            for item in batch:
+def _team_rows(db, now, *, selected=(), shared=False):
+    """Read current release pointers, frozen signers and recorded checks in bounded batches."""
+    if not installed(db) or not db.table_exists("org_tool_reviews"):
+        return
+    where = "AND v.state='approved'" if shared else ""
+    params = ()
+    if selected:
+        where += " AND (s.id,v.revision) IN (SELECT * FROM unnest(%s::bigint[],%s::bigint[]))"
+        params = tuple(map(list,zip(*selected)))
+    members = None
+    with db.stream("""SELECT s.id,s.author,s.sector,v.revision,v.field,v.steps,v.digest,v.state,
+            true AS studio,r.reviewers,d.votes,d.final,greatest(v.created,d.updated) AS updated
+            FROM org_skills s JOIN org_skill_versions v ON s.id=v.skill
+            JOIN org_tool_reviews r ON r.kind='skill' AND r.tool=s.id::text AND r.version=v.revision
+                AND r.author=s.author AND r.digest=v.digest
+            CROSS JOIN LATERAL (
+                SELECT max(created) AS updated,
+                    array_agg(actor ORDER BY id) FILTER (WHERE decision IN ('endorse','promote_studio')) AS votes,
+                    array_agg(actor) FILTER (WHERE decision='promote_studio') AS final
+                FROM org_skill_decisions WHERE skill=s.id AND revision=v.revision AND digest=v.digest
+                HAVING bool_or(decision='propose_studio' AND actor=s.author) AND NOT bool_or(decision='withdraw_studio')
+            ) d WHERE (v.state='approved' AND s.active=v.revision OR
+                     v.state IN ('pending','checked') AND v.parent=s.active) """+where, params) as rows:
+        while batch := rows.fetchmany(256):
+            if members is None:
+                members = {m["id"]:m for m in db.execute("""SELECT m.id,m.sector,m.rank,m.parent_id,
+                    b.id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id) AS eligible
+                    FROM org_members m LEFT JOIN org_minds b ON b.id=m.id WHERE m.active=1""")}
+            tests = defaultdict(list)
+            for trial in db.execute("""SELECT t.* FROM org_skill_trials t
+                    JOIN unnest(%s::bigint[],%s::bigint[]) wanted(id,version)
+                    ON t.skill=wanted.id AND t.revision=wanted.version
+                    WHERE t.phase IN ('author','review') ORDER BY t.id""",
+                    ([r["id"] for r in batch],[r["revision"] for r in batch])):
+                tests[trial["skill"],trial["revision"]].append(trial)
+            for row in batch:
+                author, ident, version = row["author"], row["id"], row["revision"]
                 try:
-                    if not _intact(item,row):
+                    if not members[author]["eligible"] or members[author]["sector"] != row["sector"]:
                         continue
-                    binding = item["actor"], item["inputs"]
-                    if binding not in resolved:
-                        _run_values(db,item["actor"],row,json.loads(item["inputs"]))
-                        resolved.add(binding)
-                    valid.add(item["id"])
-                except (ValueError, TypeError, IndexError):
+                    managers = org_tool_review.path(db,author,members=members)
+                    request = ("skill",str(ident),version,author,row["digest"],row["reviewers"])
+                    pending = org_tool_review.remaining(db,"skill",ident,version,author,row["digest"],
+                              ((v,) for v in row["votes"] or ()), review_path=lambda *_: managers, requests={request})
+                    if row["state"]=="approved":
+                        if pending or managers[-1] not in (row["final"] or ()):
+                            continue
+                    elif not pending:
+                        continue
+                    if not members[pending[0] if pending else managers[0]]["eligible"]:
+                        continue
+                    card = _show(db,row,shared=True)
+                    receipts = tests[ident,version]
+                    updated = max([row["updated"]] + [t["created"] for t in receipts
+                                  if t["phase"]=="review" and t["digest"]==row["digest"]])
+                    if updated<=now and _receipts(row,receipts,managers[0],row["state"]=="pending"):
+                        yield row, card, pending, updated
+                except (KeyError, TypeError, ValueError):
                     continue
-            runs += len(valid)
-            if valid and economy:
-                tasks = {r[0] for r in db.execute("""SELECT task FROM org_contributions
-                    WHERE trial=ANY(%s::bigint[]) AND withdrawn IS NULL AND created<=%s""",(list(valid),now))}
-                people.update(w["consumer"] for w in org_economy._winners(db,tasks=tasks,replay=False).values()
-                              if w["trial"] in valid and w["created"]<=now)
-    return runs, len(people) if economy else None
-
-
-def _team_release(db, row):
-    return (row["studio"] and row["active"]==row["revision"]
-            and not _decision(db,row,"withdraw_studio") and _approved(db,row,replay=False))
 
 
 def team_usage(db, items, now):
-    """Complete only displayed releases in the same snapshot as team_versions."""
+    """Only the displayed current versions need trial and adoption details."""
+    from . import org_economy
+    shown = {}
     for item in items:
-        if item["state"]!="approved" or not item["key"].startswith("skill:"):
-            continue
-        try:
-            _, skill, revision = item["key"].split(":")
-            row = _version(db,int(skill),int(revision))
-            if (item["key"]==f"skill:{row['id']}:{row['revision']}" and item["version"]==row["revision"]
-                    and _team_release(db,row)):
-                item["runs"], item["reusers"] = _team_usage(db,row,now)
-        except ValueError:
-            continue
+        if item["state"]=="approved" and item["key"].startswith("skill:"):
+            try:
+                _, ident, version = release_parts(item["key"])
+                if version == item["version"]:
+                    shown[ident, version] = item
+            except ValueError:
+                continue
+    if not shown:
+        return
+    current = {(r["id"],r["revision"]):r for r, *_ in _team_rows(db,now,selected=shown,shared=True)}
+    if not current:
+        return
+    economy = org_economy.installed(db)
+    people = defaultdict(set)
+    for key in current:
+        shown[key]["runs"] = 0
+    with db.stream("""SELECT t.* FROM org_skill_trials t
+            JOIN unnest(%s::bigint[],%s::bigint[]) wanted(id,version)
+            ON t.skill=wanted.id AND t.revision=wanted.version
+            WHERE t.phase='run' AND t.ok=1 AND t.created<=%s""",
+            (*map(list,zip(*current)),now)) as trials:
+        while batch := trials.fetchmany(256):
+            valid, resolved = {}, set()
+            for item in batch:
+                key = item["skill"], item["revision"]
+                row = current[key]
+                try:
+                    if not _intact(item,row):
+                        continue
+                    binding = key, item["actor"], item["inputs"]
+                    if binding not in resolved:
+                        _run_values(db,item["actor"],row,json.loads(item["inputs"]))
+                        resolved.add(binding)
+                    valid[item["id"]] = key
+                    shown[key]["runs"] += 1
+                except (ValueError, TypeError, IndexError):
+                    continue
+            if valid and economy:
+                tasks = {r[0] for r in db.execute("""SELECT task FROM org_contributions
+                    WHERE trial=ANY(%s::bigint[]) AND withdrawn IS NULL AND created<=%s""",(list(valid),now))}
+                for winner in org_economy._winners(db,tasks=tasks).values():
+                    if winner["trial"] in valid and winner["created"]<=now:
+                        people[valid[winner["trial"]]].add(winner["consumer"])
+    for key in current:
+        shown[key]["reusers"] = len(people[key]) if economy else None
 
 
 def team_versions(db, now, *, selection=None, shared=False, artifact=False):
     """Project live Team releases or just the public catalog, optionally by (ID, revision)."""
-    if not installed(db) or not db.table_exists("org_tool_reviews"):
-        return
-    where = " AND r.id=%s AND r.revision=%s" if selection else ""
-    if shared:
-        where += " AND r.state='approved'"
-    with db.stream("""SELECT r.*, greatest(r.created,
-            (SELECT max(created) FROM org_skill_decisions WHERE skill=r.id AND revision=r.revision AND digest=r.digest),
-            (SELECT max(created) FROM org_skill_trials WHERE skill=r.id AND revision=r.revision
-                AND digest=r.digest AND phase='review')) AS updated
-            FROM (""" + _JOIN + """) r WHERE r.studio AND
-            (r.state='approved' AND r.active=r.revision OR r.state IN ('pending','checked') AND r.parent=r.active)"""
-            + where, selection or ()) as rows:
-        for row in rows:
-            if row["updated"]>now:
-                continue
-            try:
-                card = _show(db,row,shared=True)
-                if row["state"]=="approved":
-                    if not _team_release(db,row):
-                        continue
-                    pending = ()
-                else:
-                    pending = _remaining(db,row)
-                    if (not pending or _decision(db,row,"withdraw_studio") or not _participants(db,row,pending[0])
-                            or not _verified(db,row,reviewer=_reviewer(db,row),
-                                             author_only=row["state"]=="pending",replay=False)):
-                        continue
-            except ValueError:
-                continue
-            item = dict(key=f"skill:{row['id']}:{row['revision']}",kind="skill",title=card["intent"].capitalize(),
-                        version=row["revision"],author=row["author"],state=row["state"],updated=row["updated"],
-                        reviewer=pending[0] if pending else "",reviews_left=len(pending),reference="")
-            if shared:
-                item.update(body=card["intent"], fingerprint=card["digest"])
-                if artifact and selection:
-                    item["artifact"] = dict(field=card["field"], steps=card["steps"])
-            yield item
+    selected = (selection,) if selection else ()
+    for row, card, pending, updated in _team_rows(db, now, selected=selected, shared=shared):
+        item = dict(key=typed_key("skill",row["id"],row["revision"]),kind="skill",title=card["intent"].capitalize(),
+                    version=row["revision"],author=row["author"],state=row["state"],updated=updated,
+                    reviewer=pending[0] if pending else "",reviews_left=len(pending),reference="")
+        if shared:
+            item.update(body=card["intent"], fingerprint=card["digest"])
+            if artifact and selection:
+                item["artifact"] = dict(field=card["field"], steps=card["steps"])
+        yield item
 
 
 def recent(db, actor, now, *, trial_ids=None):

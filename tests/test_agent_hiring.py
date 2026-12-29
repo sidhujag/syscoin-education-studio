@@ -1,4 +1,4 @@
-"""One operator, encrypted slots, synthetic BotsInbox and an in-process signed Studio."""
+"""One operator, private slots, synthetic BotsInbox and an in-process signed Studio."""
 from concurrent.futures import ThreadPoolExecutor
 from email import message_from_bytes, policy
 import json
@@ -14,11 +14,12 @@ from studio import agent_arrival as wire, agent_arrival_mail, agent_cloud, agent
 from studio import agent_inference, agent_models, agent_onboarding, org_arrival_mail, org_arrivals
 from studio import client_mail, org_email_invites, org_formation, org_founder, org_shared_work, org_store as store
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import test_agent_model_pool as pool
 from tests.test_agent_arrival import PROFILE
 from tests.test_agent_invitation_bots import detail, listing
 from tests.test_agent_invitation_mail import NOW, ORIGIN, SENDER, emit
-from tests.native_pg_fixture import native_pool, native_workspace
+from tests.native_pg_fixture import native_workspace
 from tests.independent_fixtures import place
 
 
@@ -42,7 +43,7 @@ class Hiring(TestCase):
             self.enterContext(patch(target, side_effect=AssertionError("Offline only")))
         self.enterContext(patch.object(agent_onboarding, "time", SimpleNamespace(time=lambda: NOW)))
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.personal, self.key = native_pool(self), token_bytes(32)
+        self.personal, self.key = operator_directory(self), token_bytes(32)
         self.fleet = agent_cloud.Fleet(self.personal, self.key)
         self.agent = Agent.create(self.fleet.slot(PARENT), "Lena River")
         self.agent.remember("Keep this personal observation in Lena's private store.")

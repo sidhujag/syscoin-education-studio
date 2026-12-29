@@ -54,12 +54,7 @@ _DIRECTION = re.compile(
 _ENDORSEMENT = re.compile(
     r"\b(?:(?<!if )(?<!whether )(?:as|i(?: am|['’]m)|we(?: are|['’]re)) "
     r"(?:an? )?(?:real|actual|paying) (?:customers?|users?)|"
-    r"(?<!if )(?<!whether )(?:i|we) (?:personally )?use (?:syscoin|zksys|(?:this|the|my|our) wallet) "
-    r"(?:every (?:day|week|month)|daily|weekly|regularly)|"
-    r"(?:i|we) (?:personally |actually )?(?:endorsed?|recommend buying|bought|invested in|paid with) "
-    r"(?:syscoin|zksys|sys)|buy (?:syscoin|zksys|sys) now|"
-    r"(?:everyone|let['’]s) (?:retweet|promote (?:syscoin|zksys|sys))|"
-    r"compra (?:syscoin|zksys|sys) ahora|como usuari[oa] real)\b", re.I)
+    r"como usuari[oa] real)\b", re.I)
 _EXTERNAL_SURVEY = re.compile(
     r"(?<!if )(?<!whether )\b(?:(?:i|we|our team)(?: have|['’]ve)? "
     r"(?:surveyed|interviewed|polled|(?:spoken?|talked) (?:to|with)) "
@@ -82,17 +77,8 @@ def _claimed_experience(value):
 
 
 def _neutral(value):
-    from .org_direction import CHARTER, PURPOSE, FIELDWORK, OUTREACH, SERVICE_SCOPE, EARNING, USES, SUPPORT, REVIEW, HISTORICAL_GOAL
-    from .org_store import DEFAULT_GOAL
-
     text = " ".join(value.split()).casefold() if isinstance(value, str) else ""
-    if not text or _DIRECTION.search(text) or _claimed_experience(text):
-        return False
-    # Also suppress charter passages forwarded verbatim without a role label.
-    restricted = (*CHARTER, *FIELDWORK, *OUTREACH, SERVICE_SCOPE, *EARNING, *USES.values(),
-                  SUPPORT, REVIEW, PURPOSE, HISTORICAL_GOAL, DEFAULT_GOAL)
-    return not any(sentence.casefold() in text for part in restricted
-                   for sentence in part.split(". ") if len(sentence) >= 25)
+    return bool(text and not _DIRECTION.search(text) and not _claimed_experience(text))
 
 
 def visible(who, *parts):
@@ -109,12 +95,12 @@ def _resource(last):
     # activity has no public citation and never belongs in reader context.
     if not last.get("sources") or not _neutral(last.get("body")) or not _neutral(last.get("title")):
         return {}
+    from . import org_cases
     links = []
     for item in last["sources"]:
-        url = item.get("url", "")
-        if not re.match(r"^https://(?:docs\.syscoin\.org/docs/|github\.com/(?:syscoin|matter-labs|bitcoin|"
-                        r"ethereum|starkware-libs)/|(?:l1|community)\.starknet\.io/|"
-                        r"developer\.bitcoin\.org/|bitcoincore\.org/)", url):
+        try:
+            url = org_cases._evidence(item.get("url", ""))
+        except ValueError:
             return {}
         links.append({"url": url})
     return {"title": last["title"], "body": last["body"], "sources": links}

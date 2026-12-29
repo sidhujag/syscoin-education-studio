@@ -85,7 +85,7 @@ class Offline:
 
 
 class Selection(TestCase):
-    def test_invalid_bridge_never_reopens_either_legacy_database(self):
+    def test_invalid_bridge_never_falls_back_to_url(self):
         bridge = dict(user="worker", key="-----BEGIN OPENSSH PRIVATE KEY-----\nfixture",
                       host_key="ssh-ed25519 AA==")
         invalid = (None, {}, dict(bridge, user="a b"), dict(bridge, user=""),
@@ -94,11 +94,9 @@ class Selection(TestCase):
                    dict(bridge, host_key="ssh-rsa AA=="))
         duplicate = envelope(bridge=bridge).replace('"bridge": {', '"bridge": {"user":"extra",')
         for raw in [duplicate, *(envelope(bridge=x) for x in invalid)]:
-            for prefix in ("STUDIO", "AGENT"):
-                env = {"DATABASE_URL":"sslmode=require", "AGENT_DATABASE_URL":"old",
-                       prefix+"_DATABASE_MTLS":raw}
-                with self.assertRaisesRegex(ValueError, "^Invalid Postgres client certificate configuration.$"):
-                    pg_tls.settings(env, personal=prefix=="AGENT")
+            env = {"DATABASE_URL":"sslmode=require", "STUDIO_DATABASE_MTLS":raw}
+            with self.assertRaisesRegex(ValueError, "^Invalid Postgres client certificate configuration.$"):
+                pg_tls.settings(env)
 
 
 @skipUnless(find_spec("psycopg") and find_spec("asyncssh"), "Needs cloud and bridge extras")

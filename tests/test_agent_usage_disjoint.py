@@ -3,8 +3,9 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 
+from tests.agent_fixture import operator_directory
 from studio.agent import Agent
 from studio import agent_usage as usage
 
@@ -33,13 +34,12 @@ class RollingUsage(TestCase):
 
         return dict(hour=window(3600), day=window(86400))
 
-    def _exercise(self, postgres=False):
+    def _exercise(self, hosted=False):
         root = Path(self.enterContext(TemporaryDirectory()))
         path = root / "worker"
-        if postgres:
-            from studio.agent_postgres import Postgres
-            from tests.pg_fixture import pg_pool
-            path = Postgres(self.enterContext(pg_pool()), "worker", os.urandom(32))
+        if hosted:
+            from studio.agent_store import Slot
+            path = Slot(operator_directory(self), "worker", os.urandom(32))
         agent = Agent.create(path, "Synthetic rolling report")
         actor = agent.actor
         insert = """INSERT INTO agent_model_runs(actor,request_id,started,state,dispatches,inputs,outputs,cost,
@@ -98,6 +98,5 @@ class RollingUsage(TestCase):
     def test_disjoint_report_ranges(self):
         self._exercise()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Disposable PostgreSQL")
-    def test_disjoint_report_ranges_postgres(self):
-        self._exercise(postgres=True)
+    def test_disjoint_report_ranges_hosted(self):
+        self._exercise(hosted=True)

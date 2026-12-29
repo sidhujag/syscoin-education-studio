@@ -2,11 +2,12 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_decisions, agent_inference as ai, agent_local, agent_models, agent_store, client_expenses
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import test_agent_inference as fixture
 
 
@@ -185,11 +186,9 @@ class Local(Checks,TestCase):
         self.a=Agent.create(Path(self.enterContext(TemporaryDirectory()))/"agent","Builder")
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Set a disposable loopback PostgreSQL URL")
-class Postgres(Checks,TestCase):
+class Hosted(Checks,TestCase):
     def setUp(self):
-        from studio.agent_postgres import Postgres
-        from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
+        from studio.agent_store import Slot
+        directory=operator_directory(self)
         self.offline()
-        self.a=Agent.create(Postgres(pool,"builder",os.urandom(32)),"Builder")
+        self.a=Agent.create(Slot(directory,"builder",os.urandom(32)),"Builder")

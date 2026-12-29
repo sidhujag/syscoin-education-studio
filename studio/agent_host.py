@@ -388,18 +388,28 @@ def serve(fleet, cfg, *, transport=None, wake=False):
         if getattr(send, "studio_origin", cfg.origin) != cfg.origin:
             return "held"
         client = agent_resources.Client(agent, send)
-        host, audience = _offer(client, cfg, check_idle=check_idle)
-        if host is None:
-            return "idle"
-        jobs = client.resource(dict(action="host_pull", host=host))["jobs"]
-        outcomes = set(_confirm(client, host, jobs))
-        for job in jobs:
-            if job["public_key"] not in audience:
-                return "held"
-            try:
-                outcomes.add(_Job(fleet, cfg, client, host, job).run())
-            except Exception:
-                outcomes.add("held")
+        try:
+            host, audience = _offer(client, cfg, check_idle=check_idle)
+            if host is None:
+                return "idle"
+            jobs = client.resource(dict(action="host_pull", host=host))["jobs"]
+        except wire.SequenceRejected:
+            raise
+        except wire.ResponseRejected:
+            # A rejected offer cannot admit new work. The original checked
+            # job can still settle its saved outcome without a private body.
+            outcomes = set(_confirm(client, None, []))
+            if not outcomes:
+                raise
+        else:
+            outcomes = set(_confirm(client, host, jobs))
+            for job in jobs:
+                if job["public_key"] not in audience:
+                    return "held"
+                try:
+                    outcomes.add(_Job(fleet, cfg, client, host, job).run())
+                except Exception:
+                    outcomes.add("held")
         return next((s for s in ("held", "withheld", "failed", "busy", "completed") if s in outcomes), "idle")
     except Exception:
         # Worker diagnostics must never expose an inbox, identity, provider error or invitation.

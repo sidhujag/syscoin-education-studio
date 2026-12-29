@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from studio import agent, agent_cloud, agent_inference, client_provider
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import provider_fixtures as http
 
 
@@ -77,10 +78,9 @@ class Setup(TestCase):
             self.assertNotIn(secret, str(error))
             self.assertEqual(Agent(self.path).memory(), original)
 
-    def test_encrypted_slot_api_and_cli_use_only_the_selected_identity(self):
-        from tests.native_pg_fixture import native_pool
-        pool = native_pool(self)
-        fleet = agent_cloud.Fleet(pool, b"a" * 32)
+    def test_hosted_slot_api_and_cli_use_only_the_selected_identity(self):
+        directory = operator_directory(self)
+        fleet = agent_cloud.Fleet(directory, b"a" * 32)
         a = Agent.create(fleet.slot("build-1"), "Rowan Dale")
         b = Agent.create(fleet.slot("build-2"), "Eli Park")
         note = a.remember("Use an isolated build.")

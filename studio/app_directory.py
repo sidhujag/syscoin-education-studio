@@ -12,10 +12,8 @@ from .org_apps import fields, request_id, require
 class Installations:
     """One transaction snapshot for the whole catalog, including chat rendering."""
     def __init__(self, db, hub):
-        # Both tables belong to the fresh shared workspace schema.
-        self.preferences = self.journal = True
         self.latest = {}
-        if hub.items and self.journal:
+        if hub.items:
             # A current configured ID needs only its newest exact journal row.
             # Removed installations retain their original request receipts.
             self.latest = {r["app"]: r for r in db.execute("""
@@ -122,12 +120,11 @@ def dispatch(db, now, hub, actor, data, session):
         if actor == "owner" and not session.fresh():
             from .app_native import ConfirmAccount
             raise ConfirmAccount()
-        if state.journal:
-            prior = db.execute("""SELECT * FROM org_app_installations WHERE curator=%s AND request=%s""",
-                               (curator, request)).fetchone()
-            if prior:
-                require(prior["checksum"] == digest(data), "Choose a new request ID.")
-                return _receipt(prior)
+        prior = db.execute("""SELECT * FROM org_app_installations WHERE curator=%s AND request=%s""",
+                           (curator, request)).fetchone()
+        if prior:
+            require(prior["checksum"] == digest(data), "Choose a new request ID.")
+            return _receipt(prior)
 
     require((app in state.active) != desired, "Refresh the shared app list.")
     policy = item.profile["revision"]

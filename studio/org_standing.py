@@ -19,7 +19,7 @@ def _work(scope, member):
             WHERE e.goal=%s AND t.actor=%s AND t.step='submit'""", (scope.goal, member)))
     if not roots:
         return
-    board = org_peers.Board(scope, opportunities=sorted(roots))
+    board = org_peers.Board(scope, opportunities=sorted(roots), collect_adopters=True)
     result = dict(approved=0, changes=0, awaiting=0, latest=None,
                   contributions=0, checked=0, used=0, contested=0, adopters=0)
     latest, adopters = 0, set()
@@ -53,7 +53,7 @@ def _work(scope, member):
     return result
 
 
-def view(db, member, now, *, before=None):
+def view(db, member, now):
     if not isinstance(member, str) or not re.fullmatch(r"[a-z0-9_-]{1,100}", member):
         raise ValueError("Choose one member.")
     person = db.execute("""SELECT parent_id FROM org_members WHERE id=%s AND active=1
@@ -78,11 +78,6 @@ def view(db, member, now, *, before=None):
                   withdrawn_uses=withdrawn, assessment=None, advances=0, reassessment=0)
     if scope and (placed := org_coord_events.placement(db, member, scope, capture=True)):
         result["joined_at"] = placed["placed"]
-    from . import org_repairs
-    if repairs := org_repairs.cards(db, member, limit=7, before=before):
-        result.update(calculation_repairs=repairs[:6], version=store.settings(db)["version"])
-        if len(repairs)>6:
-            result["repair_before"] = repairs[5]["work"]
     if org_reviews.installed(db):
         review = db.execute("""SELECT manager,outcome,at FROM org_assessments
             WHERE actor=%s AND manager=%s ORDER BY id DESC LIMIT 1""", (member, person["parent_id"])).fetchone()

@@ -4,12 +4,11 @@ import re
 from unittest.mock import patch
 
 from studio import pg_workspace
-from tests.native_pg_fixture import SOURCES
 from tests.native_pg_metrics import is_pure_read
 
 
 def reopen(workspace):
-    return pg_workspace.Workspace(workspace.pool, SOURCES)
+    return pg_workspace.Workspace(workspace.pool)
 
 
 def relations(db, kind=None):

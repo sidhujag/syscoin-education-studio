@@ -45,36 +45,6 @@ def acknowledge(studio, binding, operations):
     return studio.relay_acknowledge(binding, operations)
 
 
-def require_accepted(agent, operation, sender, *, reconcile=False):
-    """A cached task alone is never authority to start work for another person.
-
-    Recovery of a saved result can revisit an answered task. Its original
-    reply must still match when the sender reconciles the result.
-    """
-    service = agent._connected()
-    binding = agent._binding
-    with agent.store() as db:
-        if not binding.relay or db.execute("SELECT paused FROM person").fetchone()[0]:
-            raise Unavailable("Resume the volunteer and check their relay permission.")
-        received = db.execute("SELECT data FROM relay_in WHERE operation=? AND workspace=?",
-                              (operation, binding.workspace)).fetchone()
-        task = json.loads(received[0]) if received else {}
-        responses = {row["kind"]: row for row in db.execute(
-            "SELECT kind,operation,checksum FROM relay_out WHERE parent=? AND workspace=?",
-            (operation, binding.workspace))}
-    if ("accept" not in responses or "decline" in responses or not reconcile and "reply" in responses
-            or task.get("kind") != "task" or task["sender"] != sender or task["recipient"] != binding.actor):
-        raise Unavailable("Confirm the original assignment before starting work.")
-    items, _, _ = _read(service, binding)
-    current = items.get(operation, {})
-    acceptance = responses["accept"]
-    receipt = items.get(acceptance["operation"], {})
-    if (current.get("checksum") != task["checksum"] or current.get("state") != task["state"]
-            or current["state"] != "accepted" and not (reconcile and current["state"] == "answered")
-            or receipt.get("checksum") != acceptance["checksum"] or receipt["state"] != "received"):
-        raise Unavailable("Wait for the coordinator to receive this acceptance under the current permission.")
-
-
 # The address book contains no authority. Received dialogue is never archived.
 _LOCAL = (
     """CREATE TABLE IF NOT EXISTS relay_port (

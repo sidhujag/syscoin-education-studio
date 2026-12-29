@@ -329,6 +329,28 @@ class Review(TestCase):
             self.assertGreater(queries,200)
             self.assertEqual(batched,1)
             self.assertEqual(heads,1)
+            # Current service receipts may require additional status reads.
+            # Only the exact three newest eligible cards enter a decision.
+            # Compare with the complete current projection before dropping
+            # this synthetic scale fixture; retain the original lineage checks.
+            with db.transaction(force_rollback=True):
+                for member in leaves:
+                    scope=org_peer_access.Scope(db,self.p.now,member)
+                    resources._record(db,scope,"services",dict(action="fixture"),"Check service status",
+                                      "Service summary",[],operation="service-fixture")
+                overview=resources.overview
+                def unbounded(*args,**kw):
+                    kw.pop("current_limit",None)
+                    return overview(*args,**kw)
+                with patch.object(resources,"overview",side_effect=unbounded), \
+                     patch.object(resources,"_service",wraps=resources._service) as full:
+                    expected=review._view(db,self.lead,self.p.now,standing=True,deployment="offline")
+                with patch.object(resources,"_service",wraps=resources._service) as bounded:
+                    actual=review._view(db,self.lead,self.p.now,standing=True,deployment="offline")
+                self.assertEqual(actual,expected)
+                self.assertEqual(full.call_count,len(leaves))
+                self.assertEqual(bounded.call_count,3)
+                self.assertEqual(len(actual[0]["events"]),3)
             leaf=leaves[-1]
             def path():
                 scope=org_peer_access.Scope(db,self.p.now,self.lead)

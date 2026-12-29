@@ -15,10 +15,11 @@ _BOARD_BYTES = 240_000
 
 
 def install_work_indexes(db):
-    """Select current and completion-day roots without walking the goal archive."""
+    """Select current work and review roots without walking the goal archive."""
     # A deployment reopens the same native workspace. Avoid taking a table
     # lock for index DDL on subsequent cold starts.
-    names = ("org_peer_current_opportunity", "org_peer_closed_opportunity")
+    names = ("org_peer_current_opportunity", "org_peer_closed_opportunity",
+             "org_peer_pending_review_roots")
     indexes = db.relation_kinds(*names)
     if all(indexes.get(name) == "i" for name in names):
         return
@@ -26,6 +27,9 @@ def install_work_indexes(db):
         ON org_peer_entries(goal,id) WHERE kind='opportunity' AND state IN ('open','claimed')""")
     db.execute("""CREATE INDEX IF NOT EXISTS org_peer_closed_opportunity
         ON org_peer_entries(goal,changed,id) WHERE kind='opportunity' AND state='closed'""")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_peer_pending_review_roots
+        ON org_peer_entries(goal,actor,target) WHERE kind='contribution'
+        AND state IN ('pending','checked') AND audience='studio'""")
 
 
 def install(db):
@@ -141,13 +145,14 @@ def draft_review(db, goal, item, author, seat, target, details, state):
 class Board:
     """Per-transaction scoped index. Tool bodies stay off all list/read paths."""
     def __init__(self, scope, *, opportunities=None, descendants=None, references=False, reference=None,
-                 author=None, formats=None, task_order=False, defer_tasks=False):
+                 author=None, formats=None, task_order=False, defer_tasks=False, collect_adopters=False):
         self.scope = scope
         self._defer_tasks = defer_tasks
         # Owner headlines and Work labels need exact current receipt order.
         self.task_receipts = {} if task_order and scope.owner else None
         self.records, self.details, self.circles, self.claims = {}, {}, {}, {}
         self.feedback, self._validations = {}, {}
+        self._adopters = {} if collect_adopters else None
         self._stale_authors = set()
         self._drafts = set()
         if opportunities is not None and descendants is None:
@@ -292,7 +297,10 @@ class Board:
             if record["kind"]=="contribution":
                 self._signals(record)
         for item in hidden:
-            self.feedback.pop(self.records[item]["target"],None)
+            target = self.records[item]["target"]
+            self.feedback.pop(target,None)
+            if self._adopters is not None:
+                self._adopters.pop(target,None)
             del self.records[item], self.circles[item], self.details[item]
         if not references and not defer_tasks:
             org_peer_tasks.attach(self, opportunities=opportunities)
@@ -335,15 +343,22 @@ class Board:
         """Private aggregate input, not a result or an additional authority."""
         if record["state"]!="active" or record["contested"] or not record["uses"]:
             return set()
+        # The same snapshot already computed these distinct operators.
+        # Hidden feedback is removed from this map with the visible records.
+        if self._adopters is not None:
+            return set(self._adopters.get(record["id"], ()))
         _,uses,_=self._validators(record)
         return self._operator_groups(record,uses)
 
     def _signals(self, record):
         checks, uses, objections = self._validators(record)
-        record.update(checks=len(self._operator_groups(record,checks)), uses=len(self._operator_groups(record,uses)),
+        adopters = self._operator_groups(record,uses)
+        record.update(checks=len(self._operator_groups(record,checks)), uses=len(adopters),
                       local_checks=len(checks), local_uses=len(uses), contested=bool(objections))
         if record["state"]!="active":
             return
+        if self._adopters is not None and adopters and not objections:
+            self._adopters[record["id"]] = adopters
         if record["format"]=="tool" and self.scope.actor in checks:
             self._validations[record["id"]] = checks[self.scope.actor]
         record["recommended"] = bool(uses and not objections)
@@ -579,6 +594,8 @@ class Board:
             raise ValueError("Choose a supported action.")
         state = "closed" if action=="close" else "withdrawn"
         reason = store.clean(request.get("reason",""),300,"reason",optional=True)
+        if target["kind"]=="contribution" and state_before=="active" and entry not in self._drafts:
+            org_peer_tasks.publication_event(db,entry,now,"withdraw")
         db.execute("UPDATE org_peer_entries SET state=%s,reason=%s,changed=%s WHERE id=%s",
                    (state,reason,now,entry))
         db.execute("DELETE FROM org_peer_claims WHERE entry=%s",(entry,))

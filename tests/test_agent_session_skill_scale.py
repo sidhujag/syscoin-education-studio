@@ -2,21 +2,21 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_session_skills as skills, agent_tools
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests.test_agent_session_skills import echo
 
 
 class SkillSelection(TestCase):
-    def _selection(self, postgres=False):
+    def _selection(self, hosted=False):
         root = Path(self.enterContext(TemporaryDirectory()))
-        if postgres:
-            from studio.agent_postgres import Postgres
-            from tests.pg_fixture import pg_pool
-            path = Postgres(self.enterContext(pg_pool()), "worker", os.urandom(32))
+        if hosted:
+            from studio.agent_store import Slot
+            path = Slot(operator_directory(self), "worker", os.urandom(32))
         else:
             path = root / "worker"
         agent = Agent.create(path, "Local label worker")
@@ -77,6 +77,5 @@ class SkillSelection(TestCase):
     def test_selected_private_inventory(self):
         self._selection()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
-    def test_selected_private_inventory_postgres(self):
-        self._selection(postgres=True)
+    def test_selected_private_inventory_hosted(self):
+        self._selection(hosted=True)

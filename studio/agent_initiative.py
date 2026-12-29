@@ -1,7 +1,7 @@
 """Personal initiative on an idle worker wake. Other host policies may use Client directly.
 
 The standing approval covers the public board and isolated accepted assignments.
-An optional supervisor uses the same allowance for separate private reviews.
+An optional supervisor uses the same allowance for private reviews and team coordination.
 Only an opted-in public decision may use an already approved shared resource.
 """
 from dataclasses import dataclass
@@ -138,6 +138,9 @@ class _Team(_Offer):
 
     def contract(self):
         guide,schema=super().contract()
+        if any(action.startswith("reply_") for action in self.methods):
+            guide += (" A reply stays with this task's original team. If a colleague asks for help, "
+                      "you can give a useful response in title and text, or skip. Write for that audience.")
         if any(action.startswith("work_") for action in self.methods):
             guide += (" A work option lets you pursue this exact accepted assignment privately within "
                       "the worker's already approved continuation. Choose it only if further work helps; "
@@ -180,6 +183,8 @@ def _actions(prompt):
             if step=="update":
                 options["update_continue_"+str(r["id"])] = r["id"]
         if page.get("team_only"):
+            if r.get("task",{}).get("reply"):
+                options["reply_"+str(r["id"])] = r["id"]
             continue
         if r["state"]=="open" and not r.get("exclusive"):
             options["contribute_"+str(r["id"])] = r["id"]
@@ -249,7 +254,11 @@ def _save(db, operation, spec):
 
 def volunteer(agent, *, operation, objective, focus, calls, transport=None, allow_paid=False, oversee=False,
               revisit=False):
-    """Explicit calls=None removes the decision limit. A provider grant is still required."""
+    """Explicit calls=None removes the decision limit. A provider grant is still required.
+
+    oversee=True also approves replies to explicit help requests within the
+    manager’s current team task audience, under the same decision limit.
+    """
     identifier(operation)
     text(objective,4000)
     text(focus,1000)
@@ -450,10 +459,16 @@ def _review(row, actor, seen, *, oversee):
     allowed = {"useful","duplicate","question","revise","offer","approve","changes"} if oversee else set()
     if row["actor"]==actor:
         allowed.add("answer")
-    task = tasks.card(row,actor,decide=True,pending_help=_pending_help(row,seen,team=True,oversee=oversee),
+    pending_help = _pending_help(row,seen,team=True,oversee=oversee)
+    task = tasks.card(row,actor,decide=True,pending_help=pending_help,
                       pending_review=_pending_reviews(row,seen,team=True) if oversee else ())
     task["offers"] = {k:v for k,v in task["offers"].items() if k in allowed}
-    if not task["offers"]:
+    if (oversee and not row.get("oversight") and not row.get("historical")
+            and any(i["member"]!=actor and i.get("help_id") in pending_help for i in task["commitments"])):
+        # The signed board marks supervisors outside the original audience.
+        # Only a current audience member can publish a record back into it.
+        task["reply"] = True
+    if not task["offers"] and not task.get("reply"):
         return None
     if oversee:
         signals = [("opening",row["id"])] if row["actor"]!=actor else []
@@ -591,7 +606,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
 
     def public(r):
         return {k:r[k] for k in ("id","actor","name","kind","title","body","target","state",
-                "exclusive","expected","source","result","checks","uses","reason") if r[k]}
+                "exclusive","expected","source","format","result","checks","uses","reason") if r[k]}
 
     other = [r for r in rows if r["actor"]!=actor]
     # Direct replies can fill the entire cursor. Also notice the latest peer
@@ -781,40 +796,48 @@ def _item(proposal, prompt, stamps):
         row = next(r for r in page["records"] if r["id"]==target)
         return tasks.select(row,action.split("_")[0],proposal["title"],
                             text(body,1200).strip(),stamps[str(target)],status=status)
-    if page.get("team_only"):
+    if page.get("team_only") and not action.startswith("reply_"):
         raise ValueError("Respond only to this team task.")
     out = dict(title=text(proposal["title"],400).strip(),body=text(proposal["text"],3200).strip())
     if len(out["title"])>100 or len(out["body"])>800:
-        raise ValueError("Use concise public text.")
-    # Quietly abstain when a model merely concatenates existing sentences.
-    # Preserve punctuation, code and numbers rather than guessing meaning.
-    def sentences(body):
-        return {" ".join(part.split()) for part in re.split(r"(?<=[.!?])\s+",body) if part.strip()}
-    seen = set()
-    for record in page["records"]:
-        seen.update(sentences(record.get("body","")))
-    # A bare extract from a reference is not a new observation. Keep the
-    # agent free to add findings, including evidence against the source.
-    if action=="lesson" and page.get("reference_guides","").startswith("["):
-        for card in json.loads(page["reference_guides"]):
-            for field in ("summary","example","body"):
-                if isinstance(card,dict) and isinstance(card.get(field),str):
-                    seen.update(sentences(card[field]))
-    if sentences(out["body"])<=seen:
-        return None
+        raise ValueError("Use concise shared text.")
     if action=="lesson":
+        # A bare extract from a guide is not a new observation. Do not
+        # infer duplicate public work from unrelated records' prose.
+        if page.get("reference_guides","").startswith("["):
+            def sentences(body):
+                return {" ".join(part.split()) for part in re.split(r"(?<=[.!?])\s+",body) if part.strip()}
+            seen = set()
+            for card in json.loads(page["reference_guides"]):
+                for field in ("summary","example","body"):
+                    if isinstance(card,dict) and isinstance(card.get(field),str):
+                        seen.update(sentences(card[field]))
+            if sentences(out["body"])<=seen:
+                return None
         if "reference_guides" not in page and not _knowledge_key(page.get("services",())):
             raise ValueError("Choose an available public knowledge action.")
         return dict(out,kind="lesson")
     if action=="idea":
-        return dict(out,kind="record")
-    if action=="new_need":
-        return dict(out,kind="opportunity",expected="A checkable result or a reproducible counterexample.")
-    target = _actions(prompt)[action]
-    if action.startswith(("contribute_","recipe_")):
-        mode = "recipe" if action.startswith("recipe_") else "note"
-        return dict(out,kind="contribution",format=mode,target=target,source="Contributor's proposal")
-    return dict(out,kind="record",target=target)
+        out["kind"]="record"
+    elif action=="new_need":
+        out.update(kind="opportunity",expected="A checkable result or a reproducible counterexample.")
+    else:
+        target = _actions(prompt)[action]
+        if page.get("team_only") and not stamps.get(str(target)):
+            raise ValueError("Refresh this team task.")
+        if action.startswith(("contribute_","recipe_")):
+            mode = "recipe" if action.startswith("recipe_") else "note"
+            out.update(kind="contribution",format=mode,target=target,source="Contributor's proposal")
+        else:
+            out.update(kind="record",target=target)
+    # Preserve a literal repeat of our own same typed public choice. A
+    # different actor, target or wording is not an idempotency key.
+    if page.get("member") and any(record.get("actor")==page["member"]
+            and record.get("target",0)==out.get("target",0)
+            and not record.get("exclusive")
+            and all(record.get(k)==v for k,v in out.items()) for record in page["records"]):
+        return None
+    return out
 
 
 def _followup(db, operation, run, minutes, posted, **details):
@@ -1103,7 +1126,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                     db.execute("UPDATE peer_initiative SET run=? WHERE operation=?",
                                (encode(dict(run,queued=True)),operation))
             return "waiting"
-        if decision in ("succeeded","failed") and (summary:=outcome.get("summary")):
+        if decision in ("succeeded","failed","withheld") and (summary:=outcome.get("summary")):
             if "reference" in outcome:
                 result_check = dict(reference=outcome["reference"],reference_digest=digest(summary))
             else:
@@ -1228,8 +1251,11 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
             # A charged but stale isolated choice did not settle the event.
             # If it becomes actionable again, offer a fresh bounded choice.
             # An unknown receipt never reaches this settlement transaction.
-            if decision=="stale" and (assignment:=run.get("stamps",{}).get("assignment")):
-                stamps = [s for s in stamps if s!=assignment]
+            if decision=="stale":
+                if packet.get("team_only") and action.startswith("reply_"):
+                    stamps = []
+                elif assignment:=run.get("stamps",{}).get("assignment"):
+                    stamps = [s for s in stamps if s!=assignment]
             # Only an acknowledged undertaking or explicitly requested
             # continuation under this approval can rearm the exact event.
             if undertaking:

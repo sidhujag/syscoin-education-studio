@@ -352,7 +352,8 @@ def _peer_tools(board, keys, *, with_evidence):
                 evidence = {key: row[key] for key in _REPUTATION}
             if org_agent_library._item(row, org_library_view._TEXT):
                 reference = org_agent_library.reference_key("tools", row)
-        yield dict(key=f"peer:{row['id']}:{row['version']}", kind="tool", title=row["title"],
+        yield dict(key=f"peer:{row['id']}:{row['version']}", kind="skill" if row.get("skill") else "tool",
+                   title=row["title"],
                    version=row["version"], author=row["actor"], state=review.get("state","approved"),
                    updated=max(row["changed"], row["created"]), reviewer=review.get("awaiting", ""),
                    reviews_left=review.get("reviews_left", 0), reference=reference, **evidence)

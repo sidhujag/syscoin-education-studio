@@ -81,8 +81,10 @@ def studio_audience(board, row):
 def _contributions(scope, kind, detail, ref, *, author=None, categories=None):
     # This projection checks the actual author, parent and current objective.
     # It never fetches a tool or materializes unrelated tasks and invitations.
-    formats = library.board_formats(categories if categories is not None else
-                                    (kind,) if kind in library.BOARD_KINDS.values() else None)
+    # Older written recipes are unreviewed references. Keep their original
+    # citation keys while including them with notes in the owner library.
+    selected = ("note", "method") if kind == "note" else (kind,) if kind in library.BOARD_KINDS.values() else None
+    formats = library.board_formats(categories if categories is not None else selected)
     if not formats:
         return
     if len(formats)==len(library.BOARD_KINDS):
@@ -92,7 +94,7 @@ def _contributions(scope, kind, detail, ref, *, author=None, categories=None):
         if row["kind"]!="contribution" or row["state"]!="active":
             continue
         category = library.BOARD_KINDS.get(row["format"])
-        if not category or kind not in ("", "contested", category):
+        if not category or selected is not None and category not in selected:
             continue
         if kind=="contested" and not row["contested"]:
             continue
@@ -108,6 +110,8 @@ def _contributions(scope, kind, detail, ref, *, author=None, categories=None):
         item = _entry(key, category, text, row["created"], status=method_status(row), task_key=f"peer:{row['target']}",
                       revision=row["version"], version=str(row["version"]), published=row.get("published", False), search=search)
         item.update(author=row["actor"], checks=row["checks"], uses=row["uses"])
+        if row.get("skill"):
+            item["skill"] = True
         if detail:
             _evidence(board, row, item)
         yield item
@@ -266,6 +270,13 @@ def check_citations(db, now, body, rows):
     return "\n".join(line for line in lines if line.strip() not in citations)
 
 
+def _card(row):
+    card = {key: row[key] for key in _CARD}
+    if row.get("skill"):
+        card["skill"] = True
+    return card
+
+
 def page(db, now, *, search="", kind="", before="", item="", limit=_PAGE):
     """A cursor or saved key only selects among references still visible now."""
     limit = store.integer(limit, 1, _PAGE, "library page size")
@@ -281,7 +292,7 @@ def page(db, now, *, search="", kind="", before="", item="", limit=_PAGE):
     cited = library.citation(query)
     if cited and not before:
         rows = [r for r in _entries(db, now, scope, kind, cited) if r["key"]==cited]
-        return dict(items=[{k:r[k] for k in _CARD} for r in rows], before="", total=len(rows),
+        return dict(items=[_card(r) for r in rows], before="", total=len(rows),
                     disputed=sum(r["status"]=="contested" for r in rows))
 
     scope_key = [scope.goal, scope.epoch] if scope else None
@@ -305,6 +316,6 @@ def page(db, now, *, search="", kind="", before="", item="", limit=_PAGE):
             if not start or order<start:
                 yield order, row
     rows = nlargest(limit+1, eligible(), key=lambda pair: pair[0])
-    items = [{key:row[key] for key in _CARD} for _, row in rows[:limit]]
+    items = [_card(row) for _, row in rows[:limit]]
     return dict(items=items, before=cursor(items[-1]["key"]) if len(rows)>limit else "",
                 total=total, disputed=disputed)

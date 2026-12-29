@@ -370,6 +370,8 @@ def _board(scope, grants, query, *, reference=None, author=None, adopters=None, 
         rank={} if query or search is not None else None
         item = _item(row, fields, search=rank)
         if item:
+            if row.get("skill"):
+                item["skill"] = True
             rank=rank or {}
             text = " ".join(rank.get(k,item[k]) for k in ("title", "body", "source", "name"))
             score = len(terms.intersection(_projected_terms(text))) if terms else 0

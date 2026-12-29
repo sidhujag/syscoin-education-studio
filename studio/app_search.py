@@ -114,6 +114,8 @@ def _contribution(card, row):
     if "author" in row or "actor" in row:
         card.update(author=row.get("author", row.get("actor")), version=str(row["version"]),
                     checks=row["checks"], uses=row["uses"])
+    if row.get("skill"):
+        card["skill"] = True
     return card
 
 

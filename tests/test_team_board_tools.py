@@ -6,7 +6,7 @@ from studio import agent_wasm, org_library_view, org_peer_methods, org_portable_
 from studio import org_skills, org_store, org_team_board
 from studio.agent import Agent
 from studio.agent_connector import Studio
-from tests import test_peer_signoffs as peers
+from tests import peer_reviews, test_peer_signoffs as peers
 from tests.borrowed_fixture import borrow_fixture
 from tests.test_agent_tools import copy_tool, module
 from tests.test_org_shared_skills import APPROVE, CHECK, SHARE
@@ -35,7 +35,10 @@ class TeamTools(TestCase):
     def decide(self, manager, decision, **args):
         self.w.now += 1
         with self.w.db(write=True) as db:
-            org_peer_methods.act(db, manager, self.peer.offer(db,manager), self.w.now, decision, **args)
+            card = self.peer.offer(db,manager)
+            if decision=="evaluate":
+                args["report"] = peer_reviews.report(db,self.w.now,card,args.pop("cases"))
+            org_peer_methods.act(db, manager, card, self.w.now, decision, **args)
 
     def test_signed_review_handoff_release_replacement_and_pause(self):
         p = self.peer

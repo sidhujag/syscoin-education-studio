@@ -262,11 +262,35 @@ class Client(arrival.Connection):
         return self._send(dict(action="review_source", grant=grant, target=card["id"],
                                stamp=digest(card["review"]), purpose=purpose))
 
-    def review_tool(self, card, *, grant, operation, decision, cases=None, reason=""):
-        """Sign one review decision. Evaluate uses public cases or worked examples for guidance."""
-        fields = dict(cases=cases) if decision=="evaluate" else dict(reason=reason)
-        return self.write(dict(action="review_tool", grant=grant, operation=operation,
-                               target=card["id"], stamp=digest(card["review"]), decision=decision, **fields))
+    def review_tool(self, card, *, grant, operation, decision, cases=None, report=None, reason=""):
+        """Sign a private review summary or an explicit decision on the current version."""
+        from . import agent_peer_review, agent_wasm
+        request = dict(action="review_tool", grant=grant, operation=operation,
+                       target=card["id"], stamp=digest(card["review"]), decision=decision)
+        if decision!="evaluate":
+            if report is not None or cases is not None:
+                raise ValueError("Provide review evidence only for evaluation.")
+            return self.write(dict(request,reason=reason))
+        if cases is not None:
+            if report is not None:
+                raise ValueError("Choose local examples or an existing review report.")
+            # A lost acknowledgement can follow an already committed check.
+            # Recover its exact outbox entry without running the worker twice.
+            with self.agent.store(write=True) as db:
+                self._guard(db)
+                _outbox(db)
+                saved = self._saved(db,operation)
+            if saved:
+                report = json.loads(saved["payload"]).get("report")
+                if not report or report["suite_sha256"]!=agent_wasm.digest(cases):
+                    raise ValueError("An existing peer operation has different contents.")
+            else:
+                selected = self.review_source(card,grant=grant)
+                if selected["record"]["id"]!=card["id"] or selected["record"]["review"]!=card["review"]:
+                    raise ValueError("The assigned version changed.")
+                report = agent_peer_review.report(selected,cases)
+        agent_peer_review.validate(report,request["stamp"])
+        return self.write(dict(request,report=report))
 
     def task_history(self, target, *, grant, before=0):
         page=self._send(dict(action="task_history",target=target,grant=grant,before=before))

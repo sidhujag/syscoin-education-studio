@@ -27,11 +27,10 @@ def install(db):
 
 
 def _record(db, actor, now, request, phase, inputs, result):
-    ref, signature, goal = request
-    response = dict(result, usage_ref=ref)
-    if result.get("assessment") != "examples":
-        org_expenses.record(db, now, objective=goal, kind="tools", usage_ref=ref, actor=actor,
-                            state="completed" if result.get("fresh_ok", result["ok"]) else "failed")
+    """Publish the reviewer's signed claim. No hosted tool execution occurred."""
+    ref, signature, _ = request
+    response = dict(result, usage_ref=ref,inputs_sha256=agent_wasm.digest(inputs),
+                    calls=0,executions=0,fuel=0,elapsed_ns=0)
     db.execute("INSERT INTO agent_tool_runs VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                (ref, actor, result["id"], result["version"], phase, signature,
                 agent_wasm.canonical(inputs), agent_wasm.canonical(response), agent_wasm.digest(response), now))
@@ -64,7 +63,7 @@ def status(db, entry, author, data, state, *, review_path=None):
     ident, version, checksum = key(entry), data["version"], digest(data)
     check, proof = None, ""
     if state != "pending":
-        trial = db.execute("""SELECT r.result,r.proof,d.actor FROM agent_tool_runs r
+        trial = db.execute("""SELECT r.result,r.proof,d.actor,r.inputs FROM agent_tool_runs r
             JOIN agent_tool_decisions d ON d.tool=r.tool AND d.version=r.version
             AND d.actor=r.actor AND d.evidence=r.proof AND d.decision='checked'
             WHERE r.tool=%s AND r.version=%s AND r.phase='peer_review' AND d.digest=%s""",
@@ -76,8 +75,13 @@ def status(db, entry, author, data, state, *, review_path=None):
                 or result["passed"]!=result["total"] or result["total"]<2
                 or trial[2]!=(review_path or org_tool_review.path)(db,author)[0]):
             raise ValueError("The review evidence changed.")
-        manual = data.get("skill") and not data["steps"]
-        if manual and result.get("assessment") != "examples":
+        # Earlier receipts predate the private summary and retain their original proof.
+        if "artifact_digest" in result and (
+                result["artifact_digest"]!=data["artifact_digest"] or result.get("id")!=ident
+                or result.get("version")!=version or result.get("inputs_sha256")!=agent_wasm.digest(json.loads(trial[3]))):
+            raise ValueError("The reviewed implementation or examples changed.")
+        manual = result.get("assessment") == "examples"
+        if data.get("skill") and not data.get("steps") and not manual:
             raise ValueError("Missing independent worked examples.")
         check = {k:result[k] for k in ("passed","total","assessment" if manual else "module_sha256","ok")}
     votes = db.execute("""SELECT actor,decision FROM agent_tool_decisions
@@ -93,8 +97,10 @@ def status(db, entry, author, data, state, *, review_path=None):
     if not pending or any(v[1]!="endorse" for v in votes):
         raise ValueError("Check this review.")
     card = dict(id=ident, version=version, digest=checksum, author=author, state=state,
-                name=data["title"], contract=data["contract"], awaiting=pending[0],
+                name=data["title"], awaiting=pending[0],
                 reviews_left=len(pending), evaluation=check)
+    if "contract" in data:
+        card["contract"] = data["contract"]
     if data.get("skill"):
         card["skill"] = True
     return card
@@ -248,28 +254,30 @@ def inspect(board, entry, stamp):
     return _selection(board,entry,stamp)
 
 
-def decide(board, entry, stamp, decision, *, cases=(), reason=""):
+def decide(board, entry, stamp, decision, *, report=None, reason=""):
     """Perform only the explicitly selected manager action in its own transaction."""
-    selected, parts = _selection(board,entry,stamp)
+    selected = _selection(board,entry,stamp)
     data, scope = board.details[entry], board.scope
     db, actor, now = scope.db, scope.actor, scope.now
     card = selected["record"]["review"]
     checksum = card["digest"]
     if decision=="evaluate":
+        from . import agent_peer_review
         if card["state"]!="pending":
             raise store.Conflict("This version has already been checked.")
-        inputs, check = agent_peer_tools.measure(selected["artifact"],cases,components=parts)
+        agent_peer_review.validate(report,stamp,selected["artifact"])
         request = agent_tools._request(actor,scope.goal,"peer-review/"+checksum+"/"+str(entry),
-                                       "peer_review",[card,cases])
-        if check.get("error")==agent_wasm.UNAVAILABLE:
-            raise store.Conflict("The isolated runner is unavailable. No approval was recorded.")
-        result = _record(db,actor,now,request,"peer_review",inputs,
-                dict(check,id=card["id"],version=card["version"],digest=checksum))
+                                       "peer_review",[card,report])
+        check = dict(report,id=card["id"],version=card["version"],digest=checksum)
+        inputs = check.pop("inputs")
+        result = _record(db,actor,now,request,"peer_review",inputs,check)
         state = "checked" if result["ok"] else "rejected"
         decision = state
         proof = agent_wasm.digest(result)
         reason = "Independent examples passed." if result["ok"] else "Independent examples failed."
     else:
+        if report is not None:
+            raise ValueError("Evidence belongs to the evaluation step.")
         reason = agent_tools._plain(reason,240)
         proof = ""
         if card["evaluation"]:
@@ -289,8 +297,7 @@ def decide(board, entry, stamp, decision, *, cases=(), reason=""):
         board.get(selected["record"]["target"],
                   kind="opportunity",states=("open","claimed","closed"))
         if "replaces" in data:
-            old = board.get(data["replaces"],kind="contribution")
-            db.execute("UPDATE org_peer_entries SET state='superseded',changed=%s WHERE id=%s",(now,old["id"]))
+            board.supersede(data,selected["record"]["actor"],selected["record"]["target"])
         org_peer_tasks.release(db,entry,now)
     _log(db,card,actor,now,decision,reason,evidence=proof)
     db.execute("UPDATE org_peer_entries SET state=%s,reason=%s,changed=%s WHERE id=%s",

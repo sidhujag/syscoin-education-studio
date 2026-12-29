@@ -131,6 +131,26 @@ for(const pending of ["warming","partial"]){
   });
 }
 
+for(const width of [320,1180])test("Find · tools and skills share a filter and older writing stays a note at "+width,async t=>{
+  const {panel,directory,find,pick,button,rows,calls,state}=await mount(t,width);
+  const tool=rows.find(row=>row.id==="tool:1"),legacy=rows.find(row=>row.kind==="method");
+  Object.assign(tool,{skill:true,status:"untested",checks:0,uses:0});
+  state.knowledgeDetails={"tool:1":{published:true,status:"untested",skill:true}};
+  await directory();const filter=panel.getByLabel("Filter results");
+  assert.equal(await filter.locator('option[value="methods"]').count(),0);
+  await filter.selectOption({label:"Tools & skills"});await find();
+  const row=pick(tool.title);await row.waitFor();
+  assert.match(await row.innerText(),/Skill/);
+  assert.equal(await pick(legacy.title).count(),0);
+  await row.click();await panel.getByText("Current text for tool:1").waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Skill.*Independent check passed/);
+  await button("Back").click();await row.waitFor();
+  await filter.selectOption("knowledge");await pick(legacy.title).waitFor();
+  assert.match(await pick(legacy.title).innerText(),/Note/);
+  assert.equal(await row.count(),0);
+  assert.ok(calls.every(d=>["catalog","knowledge","discover"].includes(d.action)));
+});
+
 for(const width of [320,1180])test("Find · exact published tool detail distinguishes release tests and later evidence at "+width,async t=>{
   const {panel,directory,find,pick,button,rows,calls,state}=await mount(t,width);
   const tool=rows.find(row=>row.id==="tool:1");
@@ -418,7 +438,7 @@ test("New input wins over a delayed query, an opaque cursor and a ranking reset"
 
 test("Empty categories and overlong input send no universal request",async t=>{
   const {panel,find,pick,directory,calls,search}=await mount(t);
-  await directory();await panel.getByLabel("Filter results").selectOption("methods");
+  await directory();await panel.getByLabel("Filter results").selectOption({label:"Tools & skills"});
   await panel.getByText(/Type a word or name/).waitFor();
   await find("x".repeat(161));
   await panel.getByText(/160 characters/).waitFor();
@@ -997,10 +1017,10 @@ for(const width of [320,1180])test("Find passive author references · note-only 
   assert.match(await pick("Release timing").innerText(),/Note/);
   const filter=panel.getByLabel("Filter results");
   await filter.selectOption("knowledge");await pick("Release timing").waitFor();
-  await filter.selectOption("methods");
+  await filter.selectOption("tools");
   await panel.getByText("No published references found.",{exact:true}).waitFor();
   assert.equal(await panel.locator(".ap-row").count(),0);
-  assert.deepEqual(calls.filter(d=>d.author).map(d=>d.kinds),[["method","tool","note"],["tool","note"],["method"]]);
+  assert.deepEqual(calls.filter(d=>d.author).map(d=>d.kinds),[["method","tool","note"],["method","note"],["tool"]]);
   assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
 });
 

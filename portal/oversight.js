@@ -27,13 +27,13 @@ function version(t){
   const scope=t.scope==="review"?"For review":t.shared?"Shared now":t.personal?"Personal use":"Inactive";
   const approval=t.review_changed||t.review_closed?"Review closed":
     t.state==="approved"&&!t.shared?"Previously approved":state[t.state];
-  return line(t.name+" · v"+t.version,approval,scope,
+  return line(t.name+" · v"+t.version,t.skill&&"Skill",approval,scope,
     t.review_changed&&"Reporting line changed. Submit a new revision",
     t.review_closed&&"Check the latest version",
     t.awaiting&&(t.reviews_left===1?"Final review by ":"Next review by ")+(t.reviewer_name||t.awaiting),
     t.reviews_left>1&&t.reviews_left+" sign-offs left",
     t.tested!=null&&"Author tests "+t.passed+"/"+t.tested,
-    t.independent&&"Independent "+t.independent.passed+"/"+t.independent.tested,
+    t.independent&&(t.independent.assessment==="examples"?"Examples checked ":"Independent ")+t.independent.passed+"/"+t.independent.tested,
     t.regression&&(t.regression.tested?"Previous cases "+t.regression.passed+"/"+t.regression.tested:
       "Previous cases unavailable"),
     t.restored!=null&&(t.restored?"Restored v"+t.restored:"Disabled on rollback"),"ID "+t.id.slice(0,8));

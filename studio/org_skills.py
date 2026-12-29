@@ -606,7 +606,7 @@ def _team_release(db, row):
 def team_usage(db, items, now):
     """Complete only displayed releases in the same snapshot as team_versions."""
     for item in items:
-        if item["kind"]!="skill" or item["state"]!="approved":
+        if item["state"]!="approved" or not item["key"].startswith("skill:"):
             continue
         try:
             _, skill, revision = item["key"].split(":")

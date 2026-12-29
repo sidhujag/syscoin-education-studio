@@ -24216,14 +24216,15 @@ for(const width of [320,1180])test("Knowledge · category empty state describes 
     const kind=q.get("kind")||"",term=q.get("search")||"";
     reads.push([kind,term]);
     const items=hasGuide&&!term&&(!kind||kind==="guide")?[guide]:[];
-    if(hasDispute&&!term&&(!kind||kind==="method"||kind==="contested"))items.push({...item,status:"contested"});
+    if(hasDispute&&!term&&(!kind||kind==="note"||kind==="contested"))items.push({...item,status:"contested"});
     return {items,before:"",total:items.length,disputed:items.filter(row=>row.status==="contested").length};
   };
   const filter=name=>p.locator("#knowledge-filters").getByRole("button",{name,exact:true});
   const status=p.locator("#knowledge-status"),card=p.locator('[data-item="'+guide.key+'"]');
   await p.fill("#draft","Keep this draft.");await p.click("#top-knowledge");
   await card.waitFor();
-  for(const [name,empty] of [["Methods","No methods found."],["Tools","No tools found."],["Notes","No notes found."]]){
+  assert.equal(await filter("Methods").count(),0);
+  for(const [name,empty] of [["Tools & skills","No tools or skills found."],["Notes","No notes found."]]){
     const control=filter(name);await control.press("Enter");
     await status.getByText(empty,{exact:true}).waitFor();
     assert.equal(await control.getAttribute("aria-pressed"),"true");
@@ -24243,8 +24244,8 @@ for(const width of [320,1180])test("Knowledge · category empty state describes 
   await p.locator("#knowledge-issues").waitFor();
   hasDispute=false;
   await p.locator("#knowledge-issues").press("Enter");
-  await status.getByText("No disputed methods or tools.",{exact:true}).waitFor();
-  assert.deepEqual(reads,[["",""],["method",""],["tool",""],["note",""],["guide",""],["",""],["guide",""],["",""],["","absent"],["",""],["contested",""]]);
+  await status.getByText("No disputed entries.",{exact:true}).waitFor();
+  assert.deepEqual(reads,[["",""],["tool",""],["note",""],["guide",""],["",""],["guide",""],["",""],["","absent"],["",""],["contested",""]]);
   assert.deepEqual(posts,[]);
   await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this draft.");
 });
@@ -24410,7 +24411,7 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["repeat fa
  const retry=box.getByRole("button",{name:"Try again",exact:true});
  await retry.waitFor();
  // Reproduce the actual first-page filtered read, not a stale cursor.
- await box.getByRole("button",{name:"Methods",exact:true}).press("Enter");await retry.waitFor();
+ await box.getByRole("button",{name:"Notes",exact:true}).press("Enter");await retry.waitFor();
  await pauseAfterSetup(p);await search.fill("release");await p.clock.fastForward(200);await retry.waitFor();
  await retry.evaluate(el=>{el.scrollIntoView({block:"nearest",behavior:"instant"});el.focus({preventScroll:true});});
  const geometry=target=>target.evaluate(el=>{const r=el.getBoundingClientRect();return {active:document.activeElement.id||document.activeElement.tagName,focus:el===document.activeElement,top:r.top,bottom:r.bottom,h:innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
@@ -24439,7 +24440,7 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["repeat fa
    const recovered=await geometry(card);console.log("KNOWLEDGE_FIRST_RETRY_RECOVERED",JSON.stringify({width,recovered}));
    assert.ok(recovered.focus&&recovered.hit&&recovered.top>=0&&recovered.bottom<=height,JSON.stringify(recovered));
  }
- assert.deepEqual(queries.map(q=>[q.search||"",q.kind||"",q.before||"",q.item||""]),[["","","",""],["","method","",""],["release","method","",""],["release","method","",""],...(mode==="repeat failure then success"?[["release","method","",""]]:[])]);
+ assert.deepEqual(queries.map(q=>[q.search||"",q.kind||"",q.before||"",q.item||""]),[["","","",""],["","note","",""],["release","note","",""],["release","note","",""],...(mode==="repeat failure then success"?[["release","note","",""]]:[])]);
  assert.deepEqual(posts,[]);
 });
 for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220,"failure"],[568,220,"failure"],[568,247,"boundary"],[568,231,"small motion"],[568,220,"compact motion"]])test("Pass26 Knowledge first-page Retry keyboard reader wheel "+mode+" at "+width,async t=>{
@@ -39057,7 +39058,7 @@ async function boardDesk(t,width,options){
 
 const captureTeam=async(p,name)=>{
   if(!process.env.STUDIO_TEST_SHOTS)return;
-  await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
+  await require("node:fs/promises").writeFile(path.join(process.env.STUDIO_TEST_SHOTS,name+".png"),await controlPixels(p));
 };
 
 async function teamToolsDesk(t,width){
@@ -39094,6 +39095,10 @@ test("Team tools & skills · read reviews, visit a profile and return from evide
   await tools.getByRole("heading",{name:"Tools & skills",exact:true}).waitFor();
   assert.equal(await reviews.innerText(),"2 in review");assert.equal(await published.innerText(),"1 approved");
   assert.equal(await tools.locator("[data-tool-key]:visible").count(),0);
+  const summary=tools.locator(".tools-summary");
+  assert.ok(await summary.evaluate(e=>new Set([...e.querySelectorAll("h2,button")].map(n=>{
+    const r=n.getBoundingClientRect();return Math.round((r.y+r.height/2)/2);
+  })).size<=1),"Title and two counts fit on one line");
   await captureTeam(p,"team-tools-closed-"+width);
   const before=[reads.slice(),posts.slice()];
   await reviews.press("Enter");await row(checked).waitFor();
@@ -39107,7 +39112,11 @@ test("Team tools & skills · read reviews, visit a profile and return from evide
   assert.match(await row(pending).innerText(),/Independent testing by Sam/);
   assert.match(await row(pending).innerText(),/2 approvals left/);
   assert.match(await row(checked).innerText(),/Final review by Aster/);
-  assert.match(await row(checked).innerText(),/Tests passed · 1 approval left/);
+  assert.match(await row(checked).innerText(),/Independent check passed · 1 approval left/);
+  assert.ok(await row(pending).locator(".tool-author .avatar").evaluate(e=>{
+    const r=document.createRange();r.selectNodeContents(e);const b=e.getBoundingClientRect();
+    return r.getClientRects().length===1&&r.getBoundingClientRect().height<=b.height+1&&e.scrollWidth<=e.clientWidth+1;
+  }),"Portrait initials fit without breaking above or below the image");
   assert.equal(await row(pending).getByRole("button",{name:/evidence/i}).count(),0);
   assert.ok(await row(checked).getByRole("button",{name:/Aster/}).isVisible());
   assert.ok(await tools.evaluate(el=>document.documentElement.scrollWidth<=innerWidth&&

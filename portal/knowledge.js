@@ -1,7 +1,7 @@
 import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog } from "./ui.js";
 
-const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
-const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
+const kinds=[["","All"],["tool","Tools & skills"],["note","Notes"],["guide","Guides"]];
+const kindName={method:"Note",tool:"Tool",note:"Note",guide:"Guide"};
 const results={pass:"Check passed",fail:"Check failed",used:"Reused",stopped:"Stopped using",rejected:"Rejected"};
 
 const icons={
@@ -43,7 +43,7 @@ function badge(item){
   const state=release?"checked":item.status;
   const status=node("span","kb-status "+state,evidenceLabel(item)||item.scope);
   status.prepend(icon(["contested","untested","local"].includes(state)?"question":state==="reference"?"book":"check"));
-  tags.append(status,node("span","kb-kind",kindName[item.kind]));
+  tags.append(status,node("span","kb-kind",item.skill?"Skill":kindName[item.kind]));
   return tags;
 }
 function facts(item){
@@ -175,7 +175,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     resetInline();
     if(key)resetDetail();
     present(b,null);target=null;
-    status.textContent=total?"This entry is no longer disputed.":"No disputed methods or tools.";
+    status.textContent=total?"This entry is no longer disputed.":"No disputed entries.";
     if(!b){
       // Returning from a task may re-read the reference after it has left
       // the filtered list. Reload hides the dispute control, so use the
@@ -597,8 +597,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       summary(data.total??list.childElementCount,data.disputed??list.querySelectorAll(".contested").length);
       const handoff=ownsFocus();
       const readingStatus=(append||retryFrom)&&!handoff&&document.activeElement===status;
-      const empty=({method:"No methods found.",tool:"No tools found.",note:"No notes found.",
-        guide:"No guides found.",contested:"No disputed methods or tools."})[kind]||"Nothing shared here yet.";
+      const empty=({tool:"No tools or skills found.",note:"No notes found.",
+        guide:"No guides found.",contested:"No disputed entries."})[kind]||"Nothing shared here yet.";
       status.textContent=list.childElementCount?(readingStatus?(append?
         (rows.length?"More results loaded.":"No additional results on this page."):"Results loaded."):""):
         data.total>0&&(initial||before)?"No results on this page.":term?"No matches. Try a shorter search.":empty;

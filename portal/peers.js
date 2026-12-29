@@ -2,16 +2,16 @@ import { $, node, memberDisplayName, showProgress, evidenceLabels, button, opera
 import { dollars } from "./learning.js";
 
 const results={pass:"Check passed",fail:"Check failed",used:"Used",rejected:"Rejected",stopped:"Stopped using"};
-const methods={tool:"Tool",recipe:"Recipe",note:"Note"};
+const methods={tool:"Tool",recipe:"Note",note:"Note"};
 const states={open:"Open",claimed:"Claimed",closed:"Closed",pending:"Awaiting independent tests",checked:"Tests passed",rejected:"Changes requested",withdrawn:"Withdrawn",superseded:"Superseded",held:"Held"};
 
 function record(item,library,authorContact){
   const method=item.kind==="contribution",evidence=item.kind==="evidence",need=item.kind==="opportunity";
-  const kind=method?methods[item.format]:evidence?results[item.result]:need?"Opportunity":"Update";
+  const kind=method?(item.skill?"Skill":methods[item.format]):evidence?results[item.result]:need?"Opportunity":"Update";
   const label=item.state==="claimed"&&item.claimant_name?"Claimed by "+memberDisplayName(item.claimant_name):
-    states[item.state]||(method&&item.state==="active"?item.contested?evidenceLabels.contested:
+    (item.skill&&item.state==="checked"?"Independent check passed":states[item.state])||(method&&item.state==="active"?item.contested?evidenceLabels.contested:
     item.uses?(item.recommended?"Recommended · ":"")+evidenceLabels.proven:
-    item.checks?evidenceLabels.checked:item.local_checks?evidenceLabels.local:item.published?"Tests passed":evidenceLabels.untested:"");
+    item.checks?evidenceLabels.checked:item.local_checks?evidenceLabels.local:item.published?(item.skill?"Independent check passed":"Tests passed"):evidenceLabels.untested:"");
   const entry=node("details","learn-item"),head=node("summary");
   const title=node("strong","",item.title);title.dir="auto";head.append(title);
   const line=["#"+item.id,item.name&&memberDisplayName(item.name),kind,label,item.target&&"On #"+item.target];

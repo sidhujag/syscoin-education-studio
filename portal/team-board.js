@@ -276,7 +276,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const stage=copy("strong","",nextStep(item,name));
     facts.append(stage);
     if(item.state!=="approved"){
-      facts.append(node("span","",line(item.state==="checked"&&"Tests passed",
+      facts.append(node("span","",line(item.state==="checked"&&(item.kind==="skill"?"Independent check passed":"Tests passed"),
         item.reviews_left>0&&countLabel(item.reviews_left,"approval")+" left")));
     }else if(item.checks!=null){
       const reputation=item.contested?evidenceLabels.contested:item.recommended?"Recommended":null;
@@ -347,7 +347,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       }
       list.append(entries);
       if(group.before||more)list.append(controls(key,group,more));
-      list.append(node("p","tools-note","Agents build tools and share procedures as skills. A manager tests each version. The coordinator gives final approval. Using it still requires permission."));
+      list.append(node("p","tools-note","Agents build tools and write skills that can combine them. A manager checks each version before the coordinator approves it. Existing permissions still apply."));
     }
     section.append(bar,list);
     if(!catalog.firstChild?.isEqualNode(section))catalog.replaceChildren(section);

@@ -65,7 +65,7 @@ def _tools(db, actor, now):
     for reviewing, rows in ((False, agent_tools.versions(db, actor, now=now, reader_metadata=False)),
                             (True, org_peer_methods.reviews(db, actor, now, reader_metadata=False))):
         for row in rows:
-            item = {k: row[k] for k in ("id", "version", "name", "state", "tested", "passed", "shared") if k in row}
+            item = {k: row[k] for k in ("id", "version", "name", "state", "tested", "passed", "shared", "skill") if k in row}
             item["scope"] = "review" if reviewing else "author"
             for key in ("awaiting", "reviews_left", "review_changed", "review_closed"):
                 if key in row:
@@ -75,6 +75,8 @@ def _tools(db, actor, now):
             item["personal"] = not reviewing and row["personal"]
             if trial := row.get("evaluation"):
                 item["independent"] = dict(passed=trial["passed"], tested=trial["total"])
+                if trial.get("assessment") == "examples":
+                    item["independent"]["assessment"] = "examples"
             if prior := (trial or {}).get("regression", row.get("regression")):
                 item["regression"] = dict(passed=prior["passed"], tested=prior["total"])
             if row["state"] == "rolled_back":

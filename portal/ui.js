@@ -139,7 +139,7 @@ const taskLabels={offered:"Invited",offer:"Invited",working:"Accepted",update:"P
 export const taskLabel=state=>Object.hasOwn(taskLabels,state)?taskLabels[state]:state.replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());
 export const evidenceLabels = {contested:"Disputed",proven:"Used by another operator",checked:"Checked by another operator",
   local:"Operator independence unconfirmed",untested:"No reported checks"};
-export const evidenceLabel=({status,published})=>published&&status==="untested"?"Tests passed":evidenceLabels[status];
+export const evidenceLabel=({status,published,skill})=>published&&status==="untested"?(skill?"Independent check passed":"Tests passed"):evidenceLabels[status];
 // Tie feedback to this particular placeholder. A newer read, a view switch
 // or an error can replace it without an old timer changing the new status.
 export function showProgress(target,initial,slow,{announce=true}={}){

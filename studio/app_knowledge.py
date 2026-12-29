@@ -256,7 +256,11 @@ def offer(c):
         binding = digest([scope.goal, scope.epoch]) if scope else ""
         yield Tool("search", "Search Knowledge", "Find tools, skills, notes, reports and guides by topic or key.",
                    _browse, inputs=dict(query=_text(240), before=_text(80),
-                   kind=dict(type="string", enum=["", "method", "tool", "note", "guide", "contested"])), scope=binding)
+                   kind=dict(type="string", title="Category", oneOf=[
+                       dict(const="", title="All", deprecated=True),
+                       dict(const="method", title="Legacy notes", deprecated=True),
+                       dict(const="tool", title="Tools & skills"), dict(const="note", title="Notes"),
+                       dict(const="guide", title="Guides"), dict(const="contested", title="Disputed")])), scope=binding)
         yield Tool("open_reference", "Open a reference", "Read a key or copied citation, its source, task and evidence.",
                    _detail, inputs=dict(query=_text(240)), required=("query",), scope=binding)
         return

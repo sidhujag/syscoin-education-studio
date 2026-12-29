@@ -29,7 +29,9 @@ class RecentReflections(TestCase):
         self.save("second", 4)
         self.save("late-import", 2, used=["early"])
         self.save("pointer", 5, insight="")
-        self.save("private-reply", 6, scope="owner:seat", origins=dict(events={"3":"stamp"}))
+        # Current learning is actor-local. Simulate the historical stored scope.
+        self.save("private-reply", 6, origins=dict(events={"3":"stamp"}))
+        self.db.execute("UPDATE agent_insights SET scope='owner:seat' WHERE id='private-reply'")
         before = self.db.total_changes
         cards = memory.recent_reflections(self.db)
         self.assertEqual([card["key"] for card in cards], ["second", "first"])
@@ -58,7 +60,7 @@ class RecentReflections(TestCase):
         card, = memory.recent_reflections(self.db)
         view = card["view"]
         self.assertEqual((view["source_id"], view["audience"], view["recalled_provenance"]),
-                         ("reflection:revised", "agent_private", ["note"]))
+                         ("reflection:revised", "agent_private", ["note", "reflection"]))
         self.assertNotIn("origins", view)
         self.assertTrue(agent_recall.record_pin(self.db, view["source_id"]))
         original = memory.open_reflection(self.db, "reflection:initial")

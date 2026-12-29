@@ -84,11 +84,20 @@ class ConversationIdentity(TestCase):
             self.assertEqual(model.call_count,2)
         for n,packet in enumerate(packets):
             cards=packet["reminders"]
-            self.assertEqual([c["number"] for c in cards],list(range(1,3+n)))
+            self.assertEqual([c["number"] for c in cards],list(range(1,5+n)))
+            self.assertCountEqual([c["thought"] for c in cards if c["kind"]=="reminder"],["report","review"])
             self.assertEqual([c["source_id"] for c in cards if c["kind"]=="history"],[first]*n)
             sources=[s["id"] for c in cards for s in c.get("sources",())]
             self.assertCountEqual(sources,[second] if n else [first,second])
-            self.assertCountEqual([r["id"] for r in packet["recent_observations"]],set(self.exact)-{first,second})
+            # Matching pending sources are ranked directly. They keep their
+            # original identities and do not reappear in the recent window.
+            pending=[c for c in cards if c["kind"]=="observation"]
+            self.assertCountEqual([c["source_id"] for c in pending],set(self.exact)-{first,second})
+            self.assertFalse(packet.get("recent_observations"))
+            for card in pending:
+                self.assertTrue(card["pending"])
+                for key in IDENTITY:
+                    self.assertEqual(card["record"][key],self.exact[card["source_id"]][key])
         with self.agent.store() as db:
             self.assertCountEqual(recall.context_evidence(db,goal,self.agent,authored=True)[1],self.exact)
             retained=recall.exact_record(db,second,self.agent)
@@ -232,7 +241,7 @@ class ConversationIdentity(TestCase):
                                      observation_sources=["studio_chat"]))
         with self.agent.store() as db:
             terms={"crate"}
-            cards=agent_memory._retained_sources(db,"crate",terms,set(),terms,{},4)
+            cards=agent_memory._matched_sources(db,"crate",terms,set(),terms,{},4)
             self.assertEqual(len(cards),4)
             for card in cards:
                 view=card["view"]

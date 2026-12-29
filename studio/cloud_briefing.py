@@ -26,22 +26,22 @@ def _projects(db, now, page):
     """Page visible cards. A withdrawn source cannot count toward a page or a next link."""
     size = 60
     skip = (page-1)*size
-    rows = db.execute("""SELECT p.id,p.title,p.lead_id,p.status,p.updated_at,p.last_update AS revision,p.work_id,
+    visible = []
+    inputs = org_lineage.Inputs()
+    with db.stream("""SELECT p.id,p.title,p.lead_id,p.status,p.updated_at,p.last_update AS revision,p.work_id,
           (SELECT w.id FROM org_work w WHERE w.id=p.work_id AND w.kind='storyboard') AS storyboard
           FROM org_projects p WHERE NOT EXISTS
           (SELECT 1 FROM org_briefs_workflow b WHERE b.project_id=p.id)
-          ORDER BY p.status='blocked' DESC,p.status IN ('done','paused'),p.updated_at DESC,p.id DESC""")
-    visible = []
-    inputs = org_lineage.Inputs()
-    while batch:=rows.fetchmany(size+1):
-        allowed = inputs.projects(db,now,[dict(r) for r in batch],summary=True)
-        if skip>=len(allowed):
-            skip -= len(allowed)
-            continue
-        visible.extend(allowed[skip:])
-        skip = 0
-        if len(visible)>size:
-            break
+          ORDER BY p.status='blocked' DESC,p.status IN ('done','paused'),p.updated_at DESC,p.id DESC""") as rows:
+        while batch:=rows.fetchmany(size+1):
+            allowed = inputs.projects(db,now,[dict(r) for r in batch],summary=True)
+            if skip>=len(allowed):
+                skip -= len(allowed)
+                continue
+            visible.extend(allowed[skip:])
+            skip = 0
+            if len(visible)>size:
+                break
     return visible[:size],len(visible)>size
 
 

@@ -227,7 +227,9 @@ def menu(db,row,config,records):
                     plan=dict(studio="call",app=app,tool=tool,arguments=args)
                     if digest(plan) not in used:
                         _offer(methods,"call",app=app,tool=tool,arguments=args)
-                elif "studio_inputs" not in _typed(row) and not config.get("local_attention"):
+                elif row is not None and "studio_inputs" not in _typed(row) and not config.get("local_attention"):
+                    # Only a goal row uses the typed selection receiver. The
+                    # live reader accepts choice IDs and keeps fixed inputs.
                     # The standing read grant also admits a model-selected input
                     # against this exact signed schema. An explicit input map,
                     # including an empty one, remains a fixed input policy.

@@ -637,6 +637,40 @@ class ActorAudio(IsolatedAsyncioTestCase):
         await self.close()
         self.assertEqual(self.calls,1)
 
+    async def test_live_native_required_input_is_not_offered_but_fixed_read_still_works(self):
+        _,release,calls,signed=self.native_fixture(knowledge=True)
+        self.agent.continuation(dict(route=self.live_fixture.cfg.live_route,effort="low",steps=15,
+                                     budget_micros=100000,studio_actions=["apps"]))
+        release.set()
+        await self.open()
+        await self.native_choice("catalog","catalog")
+        page=await self.native_result("catalog")
+        for app,operation,prefix in (("studio.knowledge","search","knowledge"),
+                                     ("studio.measurement","measure","measurement")):
+            key,=[item["id"] for item in page["choices"] if item["name"]=="inspect_app" and item["app"]==app]
+            await self.native_choice(key,prefix+"-app")
+            page=await self.native_result(prefix+"-app")
+            key,=[item["id"] for item in page["choices"] if item["name"]=="inspect_operation"
+                  and item["app"]==app and item["operation"]==operation]
+            await self.native_choice(key,prefix+"-schema")
+            page=await self.native_result(prefix+"-schema")
+            self.assertEqual(page["state"],"read")
+            self.assertFalse(self.native_reader.stopped.is_set())
+            if operation=="search":
+                self.assertEqual(page["observations"][-1]["result"]["inputSchema"]["required"],["query"])
+                self.assertFalse(any(item["name"]=="search" for item in page["choices"]))
+                self.assertFalse(calls)
+        selected,=[item["id"] for item in page["choices"] if item["name"]=="measure"]
+        await self.native_choice(selected,"measurement-read")
+        value=await self.native_result("measurement-read")
+        self.assertEqual(value["observations"][-1]["result"]["data"],{"count":42})
+        self.assertFalse(self.native_reader.stopped.is_set())
+        self.assertEqual(calls,[{}])
+        invoked=[p["data"] for p in signed if p["data"]["action"]=="call"]
+        self.assertEqual(len(invoked),1)
+        self.assertEqual(invoked[0]["tool"],"measure")
+        await self.close()
+
     async def test_unheard_discovery_can_resume_but_an_executed_operation_stays_spent(self):
         _,release,calls,signed=self.native_fixture()
         self.agent.continuation(dict(route=self.live_fixture.cfg.live_route,effort="low",steps=13,

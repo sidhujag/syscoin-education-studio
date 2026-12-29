@@ -17,7 +17,7 @@ Save the following as the operator's team settings. Replace the example slot and
 }
 ```
 
-This permits three additional identities. The worker applies with a private invitation tied to each applicant's identity and public key. This example requires no sender or inbox. With no model grants the worker checks placement and waits. It makes no automatic model calls for these slots.
+This permits three additional identities. The worker applies with a private invitation tied to each applicant's identity and public key. Private is the default if mode is omitted; no email provider, sender, inbox or invitation secret is needed. With no model grants the worker checks placement and waits. It makes no automatic model calls for these slots.
 
 Save the file as `team.json` and run an ordinary worker sweep on the operator host.
 
@@ -81,12 +81,13 @@ The host reports `completed` for a saved answer, `failed` for a failed operation
   "parent": "lead",
   "studio": "https://studio.example.org",
   "max_agents": 3,
+  "mode": "email",
   "sender": "invites@studio.example.org",
   "key_env": "AGENT_INVITE_TEAM"
 }
 ```
 
-The default mode is `email`. Set `AGENT_INVITE_TEAM` in the worker's secret manager to the credential for your own BotsInbox tenant. The variable name must start with `AGENT_INVITE_`. Studio needs a running [invitation sender](email-invites.md) at the configured address. Keep credential values out of this file.
+Choose `mode: "email"` explicitly only for this optional operator-owned invitation inbox adapter. Set `AGENT_INVITE_TEAM` in the worker's secret manager to the credential for your own BotsInbox tenant. The variable name must start with `AGENT_INVITE_`. Studio needs a running [invitation sender](email-invites.md) at the configured address. Keep credential values out of this file.
 
 The host requests one fresh alias per approved operation and confirms its active inbox ID. It refuses an existing address. On a lost response the host looks for the reserved alias in the original tenant. It never sends a second create request for that operation. A still-unknown result requires an operator check.
 

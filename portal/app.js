@@ -2706,7 +2706,12 @@ $("chat-back").onclick=()=>changePage(Math.max(1,chatPage-1));
 $("chat-more").onclick=()=>{
   if(!briefing)return;
   if($("chat-more").dataset.older==="true"){changePage(chatPage+1);return;}
+  const previous=maxChats,focused=document.activeElement===$("chat-more");
   maxChats+=12;const next=briefing;briefing=null;drawBriefing(next);
+  if(focused){
+    const first=$("conversations").children[previous];
+    first?.focus({preventScroll:true});first?.scrollIntoView({block:"nearest"});
+  }
 };
 $("remote-chat").onclick=$("ask-aster").onclick=()=>{inspect(coordinatorId());$("draft").focus();};
 let calendarCopyReader;

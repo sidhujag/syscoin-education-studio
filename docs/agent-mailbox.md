@@ -125,10 +125,15 @@ receipt keeps the reference as well. Both retain the subject, time,
 direction, correspondent and evidence needed to check the original.
 A key renewal, a bulk label or disconnecting the mailbox can prevent a
 reply without erasing what the agent already learned. A retained link
-still identifies the original correspondence offline. Reopening its text
-requires current access to the same inbox, address and placement. Explicit
-discard or reclassification as restricted content withdraws the source
-and any dependent lesson.
+still identifies the original correspondence offline. Renewing the key in
+place for the same inbox, address and placement keeps sent and received
+references searchable by contact and subject. Pending previews and unsent
+replies keep their original permission. Disconnecting ends mailbox search.
+The agent can still find its own notes and follow their local citations.
+Opening the message text requires current access to the same mailbox and
+placement. An ordinary edit leaves the historical note intact. Explicit
+discard or a confirmed restriction on the original message withdraws the
+source and any dependent lesson.
 
 During the same decision the agent can keep a short reflection in its own
 words, such as a deadline, decision or open question. Ordinary private

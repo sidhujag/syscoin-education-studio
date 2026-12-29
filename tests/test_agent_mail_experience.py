@@ -80,10 +80,30 @@ class MailExperience(TestCase):
                 self.assertIn(self.ident,[item["id"] for item in hits])
                 self.assertNotIn(mail.BODY,str(hits))
 
+    def test_sent_and_received_contacts_survive_two_renewals_without_resending(self):
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"accepted")
+        def correspondence(agent):
+            hits=agent.history(mail.CONTACT)["personal"]["items"]
+            return {item["id"] for item in hits if item["id"].startswith("personal_mail:")}
+        expected=correspondence(self.agent)
+        self.assertEqual(len(expected),2)
+        self.assertIn(self.ident,expected)
+        for _ in range(2):
+            self.replace_key(mail.INBOX)
+            agent=Agent(self.agent.path)
+            with patch.object(client_agentmail,"_request",side_effect=AssertionError("Offline search")):
+                self.assertEqual(correspondence(agent),expected)
+                self.assertEqual(agent.mailbox.dispatch_reply(),"idle")
+                cards=agent.open_observations(sorted(expected))["items"]
+                self.assertEqual({c["direction"] for c in cards},{"incoming","outgoing"})
+                self.assertNotIn(mail.REPLY,str(cards))
+        self.assertEqual(len(self.box.sent),1)
+
     def test_replacement_inbox_cannot_open_another_inbox_message(self):
         purpose=self.replace_key("second@agentmail.to")
         agent=self.assert_remembered()
         with patch.object(client_agentmail,"_request",side_effect=AssertionError("Different inbox")):
+            self.assertNotIn(self.ident,[item["id"] for item in agent.history(mail.CONTACT)["personal"]["items"]])
             with self.assertRaises(ValueError):
                 agent.mailbox.open(self.ident,purpose=purpose)
 

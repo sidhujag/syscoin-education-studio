@@ -413,11 +413,16 @@ class Mailbox(TestCase):
         self.assertLess(new[-1],max(40,small[-1]*3))
         self.assertLess(new[-1]*20,old[-1])
         self.assertEqual(len(self.sent),1)
-        # Index and receipt selection cannot make the former permission
-        # visible after an authorized replacement.
+        # A renewal keeps the same indexed retained history. An unconsidered
+        # preview still belongs only to the original permission.
         self.configure(replace=True)
-        self.assertEqual(read()[0],[])
-        self.assertEqual(read()[1],{})
+        renewed=read()
+        self.assertEqual([item["source_id"] for item in renewed[0]],new[3])
+        self.assertEqual(len(renewed[0]),12)
+        self.assertTrue(all(renewed[1].values()))
+        self.assertEqual(renewed[2],[])
+        self.assertEqual(renewed[3],new[3])
+        self.assertLess(renewed[-1],max(70,small[-1]*5))
 
     def test_installed_mail_recency_index_needs_no_repeated_writer_ddl(self):
         from contextlib import contextmanager
@@ -593,7 +598,7 @@ class Mailbox(TestCase):
         self.assertEqual(offset,len(first["text"]))
         # A different continuation with the same preview must not be spliced in.
         for changed in (dict(text=text[:-4]+"bay."),{"from":"other@example.org"},
-                        dict(labels=["spam","received"]),dict(extracted_code="123456")):
+                        dict(labels=["spam","received"])):
             with self.subTest(changed=tuple(changed)), patch.dict(self.native,changed), self.assertRaises(org_mail.MailError):
                 self.agent.mailbox.open(ident,purpose=PURPOSE,offset=offset)
         last=self.agent.mailbox.open(ident,purpose=PURPOSE,offset=offset)
@@ -611,8 +616,12 @@ class Mailbox(TestCase):
             self.assertNotIn(ident,archive.read_text())
             restored=Agent.restore(Path(directory)/"restored",archive)
             self.assertEqual(restored.open_observations([ident]),{"items":[]})
-        # A newly suppressed source revokes the old reference even after recovery.
+        # A confirmed restriction on the original revokes the local
+        # reference immediately, even on a continuation before an inbox poll.
         with patch.dict(self.native,extracted_code="123456"):
+            with self.assertRaises(org_mail.MailError):
+                self.agent.mailbox.open(ident,purpose=PURPOSE,offset=offset)
+            self.assertEqual(self.agent.open_observations([ident]),{"items":[]})
             hidden,=self.agent.mailbox.read(purpose=PURPOSE)["items"]
             self.assertTrue(hidden["redacted"])
         self.agent=Agent(self.agent.path)

@@ -1089,6 +1089,73 @@ class UnifiedExperience(TestCase):
         self.assertFalse(any(x in str(deliveries) for x in (CORRECTION,CALLBACK,EMAIL,CAPTION)))
         self.assertFalse(self.mail.sent)
 
+    def test_forget_is_scoped_to_exact_selected_private_memory_lineage(self):
+        from studio import agent_memory,agent_recall
+        self.seed_shared()
+        with self.agent.store() as db:
+            source,=attention.observations(db,self.agent,["studio_chat"],query="Juniper")
+            ident=source["id"]
+            pin=agent_recall.record_pin(db,ident,self.agent)
+            revision=agent_memory.settings(db)["revision"]
+        forgotten="Zebra unrelated independent method."
+        durable="Juniper durable interpretation from the current source."
+        parent_text="Cobalt independent premise."
+        child_text="Indigo method derived interpretation."
+        def response(kw,topic,insight,used=()):
+            fields=kw["schema"]["properties"]["reflection"]["properties"]
+            draft=dict(topic=topic,insight=insight,summary="",importance="high",aspect="lesson",
+                       feeling="",performance=None,replaces=0,parents=[],used=list(used))
+            return json.dumps(dict(text="Reviewed.",reflection={k:draft[k] for k in fields})),(40,12)
+        def goal(title,operation,choose,state="completed"):
+            key=self.agent.goal(title,operation=operation)
+            with patch.object(agent_models,"complete",side_effect=choose) as model:
+                self.assertEqual(self.agent.run(goal=key,route=ROUTE)["state"],state)
+                model.assert_called_once()
+            return key
+        goal("Zebra method","scope-forget-seed",lambda route,prompt,**kw:response(kw,"Zebra method",forgotten))
+        unrelated,=self.agent.reflections("Zebra method")
+        def current(route,prompt,**kw):
+            self.assertIn(DM,prompt)
+            self.assertNotIn(forgotten,prompt)
+            fresh=Agent(self.slot)
+            self.assertEqual(fresh.forget_reflection(unrelated["id"]),1)
+            with fresh.store() as db:
+                self.assertEqual(agent_recall.record_pin(db,ident,fresh),pin)
+            return response(kw,"Juniper work",durable)
+        done=goal("Juniper work","scope-forget-active",current)
+        with self.agent.store() as db:
+            self.assertEqual(agent_memory.settings(db)["revision"],revision)
+        self.assertEqual(self.agent.reflections("Zebra method"),[])
+        learned,=self.agent.reflections("Juniper work")
+        self.assertEqual(learned["insight"],durable)
+        with self.agent.store() as db:
+            record=agent_recall.exact_record(db,"reflection:"+learned["id"],self.agent)
+            self.assertIn(ident,[link["id"] for link in record["links"]])
+            current=agent_recall.exact_record(db,ident,self.agent)
+            self.assertEqual((current["source"],current["direction"]),("studio_chat","incoming"))
+        with patch.object(agent_models,"complete",side_effect=AssertionError("Do not repeat the settled model.")) as model:
+            self.assertEqual(Agent(self.slot).run(goal=done,route=ROUTE)["state"],"completed")
+            model.assert_not_called()
+        goal("Cobalt basis","scope-forget-parent",lambda route,prompt,**kw:response(kw,"Cobalt basis",parent_text))
+        parent,=self.agent.reflections("Cobalt basis")
+        def child(route,prompt,**kw):
+            card,=[c for c in json.loads(prompt)["your_memory"]["reminders"] if c.get("thought")==parent_text]
+            return response(kw,"Indigo method",child_text,[card["number"]])
+        goal("Cobalt basis","scope-forget-child",child)
+        descendant,=self.agent.reflections("Indigo method")
+        self.assertIn(parent["id"],descendant["parents"])
+        def selected(route,prompt,**kw):
+            self.assertIn(child_text,prompt)
+            self.assertNotIn(parent_text,prompt)
+            fresh=Agent(self.slot)
+            self.assertEqual(fresh.forget_reflection(parent["id"]),2)
+            return response(kw,"Indigo method","Do not learn from a deleted ancestor.")
+        goal("Indigo method","scope-forget-descendant",selected,state="failed")
+        with self.agent.store() as db:
+            self.assertEqual(agent_memory.settings(db)["revision"],revision)
+        self.assertEqual(self.agent.reflections("Indigo method"),[])
+        self.assertIn(durable,str(self.agent.reflections("Juniper work")))
+
     def test_natural_recent_callback_withdrawal_fences_paid_result(self):
         self.seed_callback()
         goal=self.agent.goal("Consider the current evidence.",loop=dict(route=ROUTE,effort="low",steps=2,budget_micros=0))

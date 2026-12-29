@@ -291,12 +291,9 @@ def _scrub_pending(db,keys,memo):
 
 def forget(db, key):
     identifier(key)
-    if not _present(db):
-        return 0
-    count = _retire(db, {key})
-    if count:
-        db.execute("UPDATE agent_mind SET revision=revision+1")
-    return count
+    # The exact dependency and exposure pins fence this removal, including
+    # its descendants. Unrelated private decisions keep their current mind.
+    return _retire(db, {key}) if _present(db) else 0
 
 
 def forget_observations(db,ids):

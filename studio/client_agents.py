@@ -166,8 +166,8 @@ def _result(api, remote, directions=0, helpers=0, *, expected=(), brief="", targ
         # A transport acknowledgement doesn't identify which input a final
         # answers. The list is newest-first, including ties within one second.
         # Zero submitted directions is still an exact input history.
-        updates=[(msg,text) for msg,text in messages_in if text!=brief]
-        if (unexpected_shape or len(messages_in)-len(updates)>1 or tuple(text for _,text in updates)!=expected
+        updates=messages_in[:len(expected)]
+        if (unexpected_shape or received not in (expected, (*expected, brief))
                 or updates and updates[0][0].turn_id!=final.turn_id
                 or any(items.index(msg)<items.index(final) for msg in requests)):
             return dict(state="failed",messages=received)

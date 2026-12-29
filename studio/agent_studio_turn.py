@@ -199,6 +199,7 @@ def menu(db,row,config,records):
             if contacts:
                 _offer(methods,"preference",contacts=contacts,source=digest(rec))
             break
+    controls=len(methods)
     # Inspect the newest page first. Older page results remain available as
     # receipts, but must not crowd out every newly discovered item.
     for rec in reversed(records):
@@ -288,9 +289,12 @@ def menu(db,row,config,records):
         release=_release(row)
         if set(release)=={"kind","title"} and digest(dict(studio="create",title=release["title"])) not in used:
             _offer(methods,"create",title=release["title"])
-    # Keep menus bounded; signed continuation and newest-page choices precede
-    # older per-item inspections.
-    return dict(list(methods.items())[:32])
+    # Keep navigation controls and approved operations reachable before
+    # optional per-item inspections, independent of unrelated browse volume.
+    choices=list(methods.items())
+    choices[controls:]=sorted(choices[controls:],key=lambda item:
+        item[1]["studio"] in _METADATA and item[1]["studio"]!="service_preview")
+    return dict(choices[:32])
 
 
 def incoming_peers(page):

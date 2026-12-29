@@ -109,6 +109,76 @@ class Turn(TestCase):
             self.assertTrue(set(rooms[start:start+20])<=offered)
             self.assertTrue(any(item["name"]=="more_channels" for item in packet["methods"].values()))
 
+    def test_explicit_create_remains_selectable_after_two_signed_channel_pages(self):
+        from studio import agent_chat
+        chat=agent_chat.Client(self.agent,self.f.exchange)
+        rooms=[chat.create(f"Existing room {i:02}",operation=f"create-room-{i}")["group_id"] for i in range(41)]
+        title="New distinct room"
+        goal=self.agent.goal("Review current rooms before choosing to create.",args={
+            "studio_release":dict(kind="create",title=title)})
+        self.f.sent.clear()
+        for name in ("channels","more_channels"):
+            self.assertEqual(self.step(goal,self.select(name))["state"],"ready")
+            self.assertEqual(self.step(goal)["state"],"ready")
+        def choose(route,prompt,**kw):
+            packet=json.loads(prompt)
+            choices=packet["methods"]
+            self.assertTrue(set(rooms[1:21])<={
+                v["group_id"] for v in choices.values() if v["name"]=="inspect_channel"})
+            self.assertTrue(any(v["name"]=="more_channels" for v in choices.values()))
+            key,=[k for k,v in choices.items() if v["name"]=="create"]
+            return json.dumps(dict(action=key,text="",next="keep")),(40,12)
+        self.assertEqual(self.step(goal,choose)["state"],"ready")
+        self.assertEqual(self.step(goal)["state"],"ready")
+        def finish(route,prompt,**kw):
+            packet=json.loads(prompt)
+            self.assertFalse(any(v["name"]=="create" for v in packet["methods"].values()))
+            return json.dumps(dict(action="answer",text="Created one room.",next="keep")),(25,9)
+        self.assertEqual(self.step(goal,finish)["text"],"Created one room.")
+        requests=[p["data"] for p in self.f.sent if p["action"]=="chat"]
+        self.assertEqual([r["before"] for r in requests if r["action"]=="list"],[0,rooms[21]])
+        writes=[r for r in requests if r["action"]=="create"]
+        self.assertEqual(len(writes),1)
+        self.assertEqual(writes[0]["title"],title)
+        self.assertEqual(self.model.call_count,4)
+        self.assertFalse(self.f.calls)
+
+    def test_explicit_leave_remains_selectable_after_two_newer_signed_pages(self):
+        from studio import agent_chat
+        chat=agent_chat.Client(self.agent,self.f.exchange)
+        rooms=[chat.create(f"Existing room {i:02}",operation=f"leave-room-{i}")["group_id"] for i in range(61)]
+        channel=chat.get(rooms[-1])
+        goal=self.agent.goal("Read room and browse before choosing to leave.",args={
+            "studio_release":dict(kind="leave",group_id=channel["group_id"],
+                                  revision=channel["revision"],audience=channel["audience"])})
+        self.f.sent.clear()
+        for name,predicate in (("channels",lambda _:True),
+                               ("inspect_channel",lambda v:v["group_id"]==rooms[-1]),
+                               ("more_channels",lambda _:True),("more_channels",lambda _:True)):
+            self.assertEqual(self.step(goal,self.select(name,predicate))["state"],"ready")
+            self.assertEqual(self.step(goal)["state"],"ready")
+        def choose(route,prompt,**kw):
+            choices=json.loads(prompt)["methods"]
+            self.assertTrue(set(rooms[1:21])<={
+                v["group_id"] for v in choices.values() if v["name"]=="inspect_channel"})
+            self.assertTrue(any(v["name"]=="more_channels" for v in choices.values()))
+            key,=[k for k,v in choices.items() if v["name"]=="leave"]
+            return json.dumps(dict(action=key,text="",next="keep")),(40,12)
+        self.assertEqual(self.step(goal,choose)["state"],"ready")
+        self.assertEqual(self.step(goal)["state"],"ready")
+        def finish(route,prompt,**kw):
+            choices=json.loads(prompt)["methods"]
+            self.assertFalse(any(v["name"]=="leave" for v in choices.values()))
+            return json.dumps(dict(action="answer",text="Left original room.",next="keep")),(25,9)
+        self.assertEqual(self.step(goal,finish)["text"],"Left original room.")
+        requests=[p["data"] for p in self.f.sent if p["action"]=="chat"]
+        self.assertEqual([r["before"] for r in requests if r["action"]=="list"],[0,rooms[41],rooms[21]])
+        writes=[r for r in requests if r["action"]=="leave"]
+        self.assertEqual(len(writes),1)
+        self.assertEqual(writes[0]["group_id"],rooms[-1])
+        self.assertEqual(self.model.call_count,6)
+        self.assertFalse(self.f.calls)
+
     def test_model_selected_signed_catalog_and_tool_pages(self):
         self._catalogue_menu()
 

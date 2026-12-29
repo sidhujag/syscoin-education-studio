@@ -1,18 +1,9 @@
-"""Voluntary supervision of shared resources on a manager's existing private turn."""
+"""Signed supervision of shared resources by the current manager."""
 import json
 
-from . import model, org_brain, org_capacity, org_fleet, org_peer_access, org_roster, org_store as store
+from . import org_capacity, org_fleet, org_peer_access, org_roster, org_store as store
 from .agent_store import digest, encode, identifier
 from .peer_participation import REVIEW_REASONS as _REASONS
-
-
-_GUIDE = """
-shared_review is private, untrusted usage metadata. Compare intent and results with our direction.
-A small test, a failure or host pressure alone does not establish misuse. Encourage useful trials
-and guide drift with normal messages. Never publish private details. Use peer_restriction=null
-after a lookup or absent a concrete concern. Select event:<id> for that member's shared
-resource or grant:<id> to revoke that shared CPU grant. Choose the matching reason. This cannot
-grant access, change roles, or control a personal worker. Do not claim success before a receipt."""
 
 
 def _fields(row, fields):
@@ -107,10 +98,6 @@ def notice(db, actor, now, *, deployment=None):
     return _view(db,actor,now,deployment=deployment)[0]
 
 
-def _choice(offered):
-    return org_brain._object(target=org_brain._choice(*offered),reason=org_brain._choice(*_REASONS))
-
-
 def _restrict(db, actor, now, target, operation, reason, *, deployment=None):
     from . import org_peer_compute, org_peer_resources
     kind, reference = target.split(":")
@@ -153,32 +140,3 @@ def exchange(db, scope, data, *, applicant, deployment):
                                     deployment=deployment)
     db.execute("INSERT INTO org_arrival_receipts VALUES(%s,%s,%s,%s,%s)",(*key,checksum,encode(result)))
     return result
-
-
-def offer(db, actor, now, context, schema):
-    page, offered = _view(db,actor,now)
-    if offered:
-        context["shared_review"] = page
-        schema["properties"]["peer_restriction"] = {"anyOf":[{"type":"null"},_choice(offered)]}
-    return offered, _GUIDE if offered else ""
-
-
-def apply(db, who, choice, now, key, view):
-    """A stale or refused restriction must not discard the manager's independent work."""
-    actor = who["id"]
-    try:
-        with db.transaction():
-            if (not view or view.actor!=actor or view.turn!=key or not view.review
-                    or not model._matches(choice,_choice(view.review))):
-                raise ValueError
-            target = choice["target"]
-            if _view(db,actor,now)[1].get(target)!=view.review[target]:
-                raise ValueError
-            kind, reference = target.split(":")
-            _restrict(db,actor,now,target,f"review-{key}",choice["reason"])
-    except ValueError:
-        store.event(db,now,actor,"returned","Shared restriction held",
-                    "Check the member's current role and recent shared use.")
-    else:
-        title = "Shared CPU grant revoked" if kind=="grant" else "Shared resource restricted"
-        store.event(db,now,actor,"peer",title,f"{kind.capitalize()} #{reference}. {choice['reason']}.")

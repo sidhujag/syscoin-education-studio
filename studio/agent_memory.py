@@ -1292,25 +1292,27 @@ def _observation_detail(db, origins, focus, links, terms):
                   reverse=True)[:2]
 
 
-def _retained_sources(db, query, focus, links, terms, origins, count):
+def _matched_sources(db, query, focus, links, terms, origins, count, *, exclude_events=()):
     """Use the same bounded local lookup when a question needs original detail."""
-    if not query or count<=0 or len(origins.get("observations",{}))>=OBSERVATION_PAGES:
+    if not query or count<=0:
         return ()
-    from . import agent_iterative, agent_observation_turn as attention
+    remaining=OBSERVATION_PAGES-len(origins.get("observations",{}))
+    from . import agent_observation_turn as attention
     from types import SimpleNamespace
-    setting=agent_iterative._standing(db)
-    config=json.loads(setting["config"]) if setting else None
-    if not config or not (allowed:=attention.sources(config)) or not (scope:=attention.scope(db)):
+    if not (scope:=attention.scope(db)):
         return ()
     identity,actor=db.execute("SELECT identity,actor FROM person").fetchone()
     agent=SimpleNamespace(identity=identity,actor=actor,path=None)
     seen={item["id"] for page in origins.get("observations",{}).values()
           for item in page["items"]}
     cards=[]
-    # Only already retained observations from the approved source scope, not
-    # another collection or a provider fetch. The raw source is not a lesson.
-    for item in attention.retained_observations(db,agent,allowed,query=query[:2000],limit=7):
+    # Already captured observations are readable before a separate attention
+    # decision. The existing local adapter checks source authority; matching
+    # does not consume a source, trigger another turn or authorize an action.
+    for item in attention.observations(db,agent,attention.SOURCES,query=query[:2000],
+            limit=min(128,7+len(exclude_events)),literal=False):
         if (item["id"] in seen or item["body"].get("superseded")
+                or item["source"] in ("studio_chat","studio_callbacks") and item["source_id"] in exclude_events
                 or not (line:=agent_recall.observation_text(item))):
             continue
         search=agent_recall.observation_search_text(item,line=line)
@@ -1320,20 +1322,31 @@ def _retained_sources(db, query, focus, links, terms, origins, count):
             continue
         if not (excerpt:=agent_recall._snippet(line,terms)):
             continue
-        page=dict(source="mixed",scope=list(scope),items=[attention.pin_item(item)])
         view=dict(kind="observation",source_kind=item["source"],origin="external",
                   who=_source_who(item["body"]),at=item["body"].get("at",item["observed"]),
-                  source_id=item["id"],thought=excerpt,tentative=True,
+                  source_id=item["id"],thought=excerpt,tentative=True,pending=item["pending"],
                   audience=item["body"].get("audience","private"),
                   **{k:item["body"][k] for k in ("direction","speech","timing") if k in item["body"]})
-        cards.append(dict(view=view,origins=dict(observations={digest(page):page})))
-        if len(cards)>=min(count,OBSERVATION_PAGES-len(origins.get("observations",{}))):
+        if item["pending"]:
+            # The durable attention disposition has not been chosen. Use the
+            # same exact current source pin as recent conversation context.
+            if not (pin:=agent_recall.record_pin(db,item["id"],agent)):
+                continue
+            lineage=dict(local_records={item["id"]:pin})
+        else:
+            if remaining<=0:
+                continue
+            page=dict(source="mixed",scope=list(scope),items=[attention.pin_item(item)])
+            lineage=dict(observations={digest(page):page})
+            remaining-=1
+        cards.append(dict(view=view,origins=lineage))
+        if len(cards)>=count:
             break
     return tuple(cards)
 
 
-def _personal_cards(db, cfg, query, subject, now, *, observations=None, include_seeds=True, auxiliary=""):
-    """One private personal mind across original work and retained observation sources."""
+def _personal_cards(db, cfg, query, subject, now, *, observations=None, include_seeds=True, auxiliary="", exclude_events=()):
+    """One private personal mind across original work and current observation sources."""
     cards = _seeds(db, cfg, "personal", query) if include_seeds else []
     terms = agent_recall._terms(query)
     focus = agent_recall._terms(subject)
@@ -1396,7 +1409,7 @@ def _personal_cards(db, cfg, query, subject, now, *, observations=None, include_
                     cards[i]=dict(_observed(card,reports,contents,"work"),observation_lineage=True)
                 else:
                     cards[i]=_observed(card,reports,contents,"work")
-    cards.extend(_retained_sources(db,query,focus,links,terms,origins,min(2,7-len(cards))))
+    cards.extend(_matched_sources(db,query,focus,links,terms,origins,min(2,7-len(cards)),exclude_events=exclude_events))
     return tuple(cards)
 
 
@@ -1421,7 +1434,7 @@ def observation(db, page, prompt, now):
                    source_terms=tuple(sorted(_terms(query)|_labels(query,writing=True))[:16]))
 
 
-def conversation(db, prompt, now, *, opportunities=""):
+def conversation(db, prompt, now, *, opportunities="", exclude_events=()):
     """Private actor-owned reasoning for a message that may have a public audience."""
     cfg=settings(db)
     if not cfg or not isinstance(prompt,dict):
@@ -1431,7 +1444,7 @@ def conversation(db, prompt, now, *, opportunities=""):
         labels.extend(value for item in prompt.get(opportunities,()) if isinstance(item,dict)
                       for value in item.values() if isinstance(value,str))
     query="\n".join(labels)
-    cards=_personal_cards(db,cfg,query,query,now) if query else ()
+    cards=_personal_cards(db,cfg,query,query,now,exclude_events=exclude_events) if query else ()
     return Context(cfg["revision"],"personal",_base(db,cfg),cards,draft_context=True)
 
 
@@ -1532,7 +1545,7 @@ def owner_plan(db, msg, now, *, speech=""):
             ids.extend(extra)
             choices.append(card)
     if len(choices)<7:
-        personal_cards=_personal_cards(db,cfg,query,msg["body"],now,include_seeds=False)
+        personal_cards=_personal_cards(db,cfg,query,msg["body"],now,include_seeds=False,exclude_events=ids)
         choices.extend(personal_cards[:7-len(choices)])
     return Context(cfg["revision"], scope, _base(db, cfg), tuple(choices),
                    event=msg["id"], recall=tuple(ids))

@@ -461,7 +461,39 @@ class Attention(TestCase):
             self.assertEqual((own["source_id"],own["body"]["direction"],own["pending"]),
                              (key,"outgoing",False))
             self.assertEqual(own["body"]["card_data"],card["data"])
-        self.agent.consume_observations([callback["id"]],retain=True)
+        # The initial native signed callback is already usable in an ordinary
+        # approved turn, even without an independent attention decision.
+        ident=callback["id"]
+        self.assertTrue(callback["pending"])
+        with self.agent.store() as db:
+            original_pin=agent_recall.record_pin(db,ident,self.agent)
+        self.assertTrue(original_pin)
+        def pending_answer(route,prompt,**kw):
+            packet=json.loads(prompt)["your_memory"]
+            cards=[c for c in packet["reminders"] if c.get("source_id")==ident]
+            self.assertEqual(len(cards),1,cards)
+            item=cards[0]
+            self.assertEqual((item["source_kind"],item["direction"],item["pending"]),
+                             ("studio_callbacks","observed",True))
+            self.assertIn("Artifact Atlas checked",item["thought"])
+            self.assertNotIn(ident,[r["id"] for r in packet.get("recent_observations",[])])
+            self.assertNotIn("Unrelated weather",str(packet["reminders"]))
+            draft=dict(topic="",insight="",summary="",importance="normal",aspect="lesson",
+                       feeling="",performance=None,replaces=0,parents=[],used=[])
+            props=kw["schema"]["properties"]["reflection"]["properties"]
+            return json.dumps(dict(text="Reviewed.",reflection={k:draft[k] for k in props})),(40,12)
+        self.model.side_effect=pending_answer
+        goal=self.agent.goal("Artifact Atlas",text="Recall the earlier source if useful.",operation="canonical-pending")
+        self.assertEqual(self.agent.run(goal=goal,route=ROUTE)["state"],"completed")
+        self.assertTrue(self.agent.open_observations([ident])["items"][0]["pending"])
+        self.agent.consume_observations([ident],retain=True)
+        for i in range(18,36):
+            self.f.dm(f"Unrelated weather bulletin {i}.")
+        while self.catch()=="more":
+            pass
+        self.assertEqual(self.model.call_count,1)
+        with self.agent.store() as db:
+            self.assertEqual(agent_recall.record_pin(db,ident,self.agent),original_pin)
         cases=(("status",callback,"Artifact Atlas checked"),("Artifact Atlas",callback,"Artifact Atlas checked"),
                ("thermometer",own,"318"),("kelvin",own,"318"),("318",own,"318"))
         for i,(query,expected,value) in enumerate(cases):
@@ -476,6 +508,7 @@ class Attention(TestCase):
                     cards=packet["your_memory"]["reminders"]
                     item=next(c for c in cards if c.get("source_id")==expected["id"])
                     self.assertEqual(item["source_kind"],expected["source"])
+                    self.assertFalse(item["pending"])
                     self.assertIn(value,item["thought"])
                     self.assertNotIn("Unrelated weather",str(cards))
                     draft=dict(topic="",insight="",summary="",importance="normal",aspect="lesson",
@@ -486,7 +519,7 @@ class Attention(TestCase):
                 fresh=Agent(self.agent.path)
                 goal=fresh.goal(query,text="Recall the earlier source if useful.",operation=f"canonical-query-{i}")
                 self.assertEqual(fresh.run(goal=goal,route=ROUTE)["state"],"completed")
-        self.assertEqual(self.model.call_count,5)
+        self.assertEqual(self.model.call_count,6)
 
     def test_typed_callback_private_awareness_and_unauthorized_other_placement(self):
         from studio import agent_chat as chat,agent_arrival,agent_observation_turn as attention

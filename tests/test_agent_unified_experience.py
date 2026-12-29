@@ -175,7 +175,7 @@ class UnifiedExperience(TestCase):
                                       observation_sources=["personal_mail"]))
         with self.agent.store() as db:
             terms={"maintainer"}
-            card,=agent_memory._retained_sources(db,"maintainer",terms,set(),terms,{},2)
+            card,=agent_memory._matched_sources(db,"maintainer",terms,set(),terms,{},2)
             self.assertEqual(card["view"]["who"],"claimed sender: "+mail.CONTACT)
             self.assertEqual(card["view"]["source_id"],first["id"])
             detail,=agent_memory._observation_detail(db,card["origins"],terms,set(),terms)
@@ -939,7 +939,19 @@ class UnifiedExperience(TestCase):
             observation_sources=["studio_calls"],observation_wake=False))
         with self.agent.store() as db:
             terms=agent_recall._terms(own_voice)
-            card,=agent_memory._retained_sources(db,own_voice,terms,set(),terms,{},2)
+            cards=agent_memory._matched_sources(db,own_voice,terms,set(),terms,{},2)
+            self.assertEqual([c["view"]["source_id"] for c in cards],
+                             [by_text[own_voice]["id"],by_text[own_meet]["id"]])
+            card,other=cards
+            self.assertFalse(card["view"]["pending"])
+            view=other["view"]
+            self.assertEqual((view["source_kind"],view["audience"],view["direction"],view["who"],
+                              view["speech"],view["pending"]),
+                             ("meet_calls","meeting","outgoing","self","playback_unconfirmed",True))
+            self.assertIn(own_meet,view["thought"])
+            self.assertEqual(other["origins"],dict(local_records={by_text[own_meet]["id"]:
+                             agent_recall.record_pin(db,by_text[own_meet]["id"],self.agent)}))
+            self.assertTrue(agent_memory._valid(db,other["origins"]))
             detail,=agent_memory._observation_detail(db,card["origins"],terms,set(),terms)
             for view in (card["view"],detail):
                 self.assertEqual((view["direction"],view["who"],view["speech"]),
@@ -1073,6 +1085,8 @@ class UnifiedExperience(TestCase):
             self.assertEqual(body["message"],DM)
             recent=body["your_memory"]["recent_observations"]
             self.assertFalse(any(item["id"].startswith(f"studio_chat:{current}:") for item in recent))
+            self.assertFalse(any(c.get("source_id","").startswith(f"studio_chat:{current}:")
+                                 for c in body["your_memory"]["reminders"]))
             for text in (CORRECTION,CALLBACK,EMAIL,CAPTION):
                 self.assertIn(text,str(recent))
             return json.dumps(dict(action="answer",text=reply)),(40,12)

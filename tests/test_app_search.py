@@ -739,6 +739,10 @@ class PublishedExpertise(TestCase):
         original=current(colleague)
         self.assertIn(colleague,find_ids("team peer"))
         lead=w.leads["engineering"]
+        # Like any newly placed independent worker, the lead must read its
+        # signed placement before opening a placement-bound client.
+        placement=lead.status()
+        self.assertEqual((placement["state"],placement["member"]),("placed",original["manager"]))
         reports={row["id"] for row in lead.chat.contacts(query="direct report")["items"]}
         self.assertEqual(reports,set(w.members))
         self.assertEqual(find_ids("direct report",lead.apps),reports)

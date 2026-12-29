@@ -1560,8 +1560,8 @@ for(const width of [320,1180])for(const target of ["manual summary","passive sum
  assert.equal(reads.filter(x=>x==="community").length,calls+1);assert.deepEqual(posts,[]);
 });
 
-async function inboxFixture(t,width){
-  const page=await portal(t,{width}),{user,handlers}=page,snapshot=handlers.snapshot;
+async function inboxFixture(t,width,{rasterScreenshot=false}={}){
+  const page=await portal(t,{width,rasterScreenshot}),{user,handlers}=page,snapshot=handlers.snapshot;
   user.briefing=true;
   handlers.briefing=()=>({items:[],threads:[],retired:[]});
   handlers.snapshot=()=>({...snapshot(),inbox:handlers.inbox()});
@@ -1716,7 +1716,7 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass15 passiv
 });
 for(const [width,height] of [[320,180],[320,240]])for(const dir of ["ltr","rtl"])for(const forcedColors of ["none","active"])
  test("Inbox long row · visible keyboard focus at "+width+"x"+height+" "+dir+" "+forcedColors,async t=>{
-  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{rasterScreenshot:true});
   await p.setViewportSize({width,height});await p.emulateMedia({forcedColors,colorScheme:"dark",reducedMotion:"reduce"});
   const title="Reference review — "+"教育資料の比較".repeat(20);
   handlers.inbox=()=>({unread:1,latest:[{thread:"group:1",id:21,title,sender:"eng",count:1,kind:"mention"}]});

@@ -788,35 +788,37 @@ def _item(proposal, prompt, stamps):
     out = dict(title=text(proposal["title"],400).strip(),body=text(proposal["text"],3200).strip())
     if len(out["title"])>100 or len(out["body"])>800:
         raise ValueError("Use concise public text.")
-    # Quietly abstain when a model merely concatenates existing sentences.
-    # Preserve punctuation, code and numbers rather than guessing meaning.
-    def sentences(body):
-        return {" ".join(part.split()) for part in re.split(r"(?<=[.!?])\s+",body) if part.strip()}
-    seen = set()
-    for record in page["records"]:
-        seen.update(sentences(record.get("body","")))
-    # A bare extract from a reference is not a new observation. Keep the
-    # agent free to add findings, including evidence against the source.
+    # A bare extract from a reference is not a new observation.
     if action=="lesson" and page.get("reference_guides","").startswith("["):
+        def sentences(body):
+            return {" ".join(part.split()) for part in re.split(r"(?<=[.!?])\s+",body) if part.strip()}
+        seen = set()
         for card in json.loads(page["reference_guides"]):
             for field in ("summary","example","body"):
                 if isinstance(card,dict) and isinstance(card.get(field),str):
                     seen.update(sentences(card[field]))
-    if sentences(out["body"])<=seen:
-        return None
+        if sentences(out["body"])<=seen:
+            return None
     if action=="lesson":
         if "reference_guides" not in page and not _knowledge_key(page.get("services",())):
             raise ValueError("Choose an available public knowledge action.")
         return dict(out,kind="lesson")
-    if action=="idea":
-        return dict(out,kind="record")
+
     if action=="new_need":
-        return dict(out,kind="opportunity",expected="A checkable result or a reproducible counterexample.")
-    target = _actions(prompt)[action]
-    if action.startswith(("contribute_","recipe_")):
+        out.update(kind="opportunity",expected="A checkable result or a reproducible counterexample.")
+    elif action.startswith(("contribute_","recipe_")):
         mode = "recipe" if action.startswith("recipe_") else "note"
-        return dict(out,kind="contribution",format=mode,target=target,source="Contributor's proposal")
-    return dict(out,kind="record",target=target)
+        out.update(kind="contribution",format=mode,target=_actions(prompt)[action],source="Contributor's proposal")
+    else:
+        out["kind"] = "record"
+        if action!="idea":
+            out["target"] = _actions(prompt)[action]
+    # Repeated wording elsewhere is no reason to suppress an independent reply.
+    if any(r["actor"]==page["member"] and r["kind"]==out["kind"]
+           and r.get("target",0)==out.get("target",0) and r.get("body")==out["body"]
+           for r in page["records"]):
+        return None
+    return out
 
 
 def _followup(db, operation, run, minutes, posted, **details):

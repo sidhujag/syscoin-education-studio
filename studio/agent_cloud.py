@@ -304,6 +304,7 @@ class Fleet:
         result = {}
         for name in names:
             activity = None
+            local_help_only = False
             try:
                 agent = Agent(self.slot(name))
                 with agent.store() as db:
@@ -327,6 +328,7 @@ class Fleet:
                 transport = (peers or {}).get(name)
                 result[name] = agent.run(steps=steps, decide=decide).get("state", "idle")
                 reply=_between_turns(agent, transport, mail=mail or mail_tools)
+                local_help_only = result[name] == "help" and reply in ("idle", "accepted")
                 if result[name] != "idle":
                     continue
                 if reply!="idle":
@@ -361,7 +363,12 @@ class Fleet:
                 result[name] = "check slot"
             finally:
                 if activity:
-                    activity.finish(result.get(name, "check slot"))
+                    state = result.get(name, "check slot")
+                    # Personal help may be an explicit terminal decline.
+                    # Let the existing idle report check the actual unresolved
+                    # local backlog. Separate receipt work or Studio help
+                    # still accounts for its own waiting state.
+                    activity.finish("idle" if local_help_only and state == "help" else state)
         return result
 
 

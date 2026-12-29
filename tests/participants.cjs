@@ -5117,3 +5117,48 @@ test("Public task directory · compact rotation preserves "+mode+" at "+width,as
   }
   assert.deepEqual(await p.evaluate(()=>fixture.calls),[]); // local filter and detail navigation only
 });
+
+// A rotated directory may cover an already-open detail; dismiss it to the
+// visible detail's Back control, not the now-hidden workspace heading.
+for(const width of [320,568])for(const action of ["button","escape"])
+test("Public task directory · dismiss rotated drawer with existing detail "+width+" "+action,async t=>{
+  const p=await mount(t,1180,undefined,{height:760,passiveDirectory:true,mouse:true});
+  const title="Review accessible wetland maps";
+  await p.evaluate(title=>{
+    fixture.info.tasks=[{key:"peer:11",title,state:"working",workers:[],links:[]}];
+    return home.refresh();
+  },title);
+  const main=p.locator('.ph-main [data-anchor="task:peer:11"]'),detail=p.locator(".ph-side");
+  await main.click();await detail.locator(".ph-title").waitFor();
+  const heading=await detail.locator(".ph-title").elementHandle();
+  const search=p.locator(".ph-search input");await search.focus();
+  assert.equal(await search.inputValue(),"");
+  // Escape on the desktop directory must not move to the open detail.
+  await p.keyboard.press("Escape");
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.ok(await heading.evaluate(el=>el.isConnected));
+  await p.evaluate(()=>fixture.calls.length=0);
+  await p.setViewportSize({width,height:300});
+  await p.waitForFunction(w=>innerWidth===w&&matchMedia("(max-width:750px)").matches,width);
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.ok(await p.locator(".ph-sidebar").isVisible());
+  await search.fill("accepted");await p.keyboard.press("Escape");
+  // Native search Escape may clear the text, but must not dismiss the drawer.
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.ok(await p.locator(".ph-sidebar").isVisible());
+  await search.fill("");
+  if(action==="escape")await p.keyboard.press("Escape");
+  else await p.getByRole("button",{name:"Back to workspace",exact:true}).press("Enter");
+  await p.locator(".ph-sidebar").waitFor({state:"hidden"});
+  const back=detail.getByRole("button",{name:"Back",exact:true});
+  assert.equal(await detail.locator(".ph-title").innerText(),title);
+  assert.ok(await heading.evaluate(el=>el.isConnected));
+  assert.ok(await back.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return el===document.activeElement&&r.top>=0&&r.bottom<=innerHeight&&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }));
+  await p.keyboard.press("Enter");await detail.waitFor({state:"hidden"});
+  assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
+});

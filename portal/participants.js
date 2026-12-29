@@ -471,7 +471,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   function showMenu(open){
     menu=open;layout();
-    focusNavigation(open?identity.querySelector(".ph-mobile"):base.querySelector(".ph-mobile"));
+    focusNavigation(open?identity.querySelector(".ph-mobile"):
+      compact.matches&&detail?side.querySelector(".ph-head button"):base.querySelector(".ph-mobile"));
   }
   function heading(title,sub="",inset=false){
     const h=node("div","ph-head"),copy=node("div","ph-heading");

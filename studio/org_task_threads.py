@@ -13,7 +13,7 @@ from . import org_group_sources, org_lineage, org_peer_dialogue, org_people, org
 
 PAGE = 20
 _MAX = 2**63-1
-_KEY = re.compile(r"(peer|project|session|job|work|case|research):([1-9][0-9]{0,18})")
+_KEY = re.compile(r"(peer|project|session|work|case|research):([1-9][0-9]{0,18})")
 _CHANGED = "Choose a current message in a conversation you can access."
 
 
@@ -302,8 +302,6 @@ def _anchors(db, tables, key, ids):
     parts = []
     if "org_projects" in tables:
         parts.append("SELECT 'project:'||id,assignment_id,NULL::bigint FROM org_projects WHERE assignment_id IS NOT NULL"+(" AND id=%(project)s" if project is not None else ""))
-    if project is None and "org_coding" in tables:
-        parts.append("SELECT 'job:'||id,failure_event_id,NULL::bigint FROM org_coding WHERE failure_event_id IS NOT NULL")
     sessions = []
     if project is None and "org_sessions" in tables:
         sessions.append("SELECT id job,event_id event FROM org_sessions")
@@ -386,7 +384,7 @@ def _adjacent(db, tables, ids, *, page=False):
 
 
 def _records(db, now, actor, *, key=None, ids=None):
-    tables = _tables(db,{"org_task_threads","org_projects","org_coding","org_sessions","org_steers",
+    tables = _tables(db,{"org_task_threads","org_projects","org_sessions","org_steers",
         "org_decision_reviews","org_review_events","org_research_tasks","org_research_scopes",
         "org_chat_update_work","org_attachment_pins","org_briefs_workflow","org_project_updates",
         "org_events","org_chat_answers","org_chat_routes","org_decision_queue","org_held_events"})

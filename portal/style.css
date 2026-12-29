@@ -51,7 +51,7 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
 #running.on::before,.time.active::before{box-shadow:0 0 11px currentColor}
 .intro{align-items:end;margin-bottom:34px}
 .workspace-heading{justify-content:flex-start;flex-wrap:wrap;gap:8px}
-#team-all button,#workspace-work,#work-back,#work-archive :is(summary,button){scroll-margin-block:8px}
+#team-all button,#workspace-work,#work-back{scroll-margin-block:8px}
 #workspace-work{white-space:nowrap}
 #workspace-work:not([aria-current]){border-color:#3c554c;color:var(--fg)}
 .workspace-goal{display:grid;grid-template-columns:minmax(0,max-content) minmax(0,max-content);align-items:baseline;justify-content:space-between;gap:12px;margin:0 0 14px;padding:0 2px;font-size:14px;line-height:1.45;container:goal-summary / inline-size}
@@ -123,7 +123,6 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
  #directory #filters button{min-width:44px;min-height:44px}
  header .mast :is(.brand,#nav button,#logout){min-width:44px;min-height:44px}
  .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a{min-height:44px}
- #work-archive :is(summary,button){min-height:44px;align-content:center}
  #work-tools>details.learn-item>summary,#compute-receipts>summary,#community>summary,#peer-uses>summary,#report-help>summary{min-height:44px;align-content:center}
  #copy-calendar-tag{min-width:44px;min-height:44px}
  /* Reuse the existing closed disclosure spacing as part of its native target. */
@@ -186,8 +185,6 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 #briefing h2{margin-bottom:22px}
 #briefing .copy{min-width:0;gap:6px}
 #briefing .copy small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-#job details{margin:10px 0}
-#job summary{cursor:pointer;color:var(--mint);padding:12px 0}
 #audience{container:audience / inline-size;position:relative;z-index:1;margin:12px 0;flex:none;min-height:44px;padding-block:0;line-height:normal}
 .time{color:#94b2a6;margin-top:7px;font-size:12px;line-height:18px}
 .avatar{display:grid;place-items:center;width:42px;height:42px;border-radius:50%;font-size:14px;font-weight:600;letter-spacing:-.04em;flex:none;background:color-mix(in srgb,var(--mint) 12%,#11241b);color:var(--mint);border:1px solid color-mix(in srgb,currentColor 35%,transparent)}
@@ -229,17 +226,8 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 .scope dt:first-child{margin-top:0}
 .scope dt{margin-top:14px;font-weight:600}
 .scope dd{margin:2px 0;color:var(--muted)}
-.pin,#job pre{font:13px/1.5 var(--mono);overflow-wrap:anywhere}
-#engineering-board:not([hidden])+#setup{margin-top:20px}
-#setup summary{cursor:pointer;color:var(--mint)}
-#engineering .buttons,#job .buttons{flex-wrap:wrap;margin-top:15px}
-#job{width:min(95vw,820px)}
-#job>.row{flex-wrap:wrap}
-#close-job{margin-inline-start:auto}
-#job-content p{white-space:pre-wrap;margin:12px 0}
-#job-alert:empty,.pin:empty{display:none}
-#job pre{max-height:35vh;overflow:auto;background:var(--bg);padding:12px;border-radius:8px}
-#job-list button{text-align:left;width:100%;display:grid;gap:4px;margin-bottom:10px}
+.pin{font:13px/1.5 var(--mono);overflow-wrap:anywhere}
+.pin:empty{display:none}
 .consent{align-items:flex-start;color:var(--muted);font-size:14px;margin-bottom:20px}
 .pill{padding:5px 10px;border:1px solid #375244;border-radius:24px;white-space:nowrap;font-size:10px}
 .alert,#alert{background:#2c392a;color:#e5edce;padding:16px;border-radius:10px;margin-bottom:20px}

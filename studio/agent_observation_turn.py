@@ -616,14 +616,21 @@ def iter_observations(db,agent,approved,*,retained=None,recent=None,speech_only=
                   pending=None if retained is None else not retained,recent=recent,speech_only=speech_only,exclude_ticket=exclude_ticket)
 
 
-def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only=False,exclude_ticket=None,literal=True):
-    """Generic source-labelled local recall. No provider, network or shared projection."""
+def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only=False,exclude_ticket=None,literal=True,
+                 per_source=False):
+    """Generic source-labelled local recall. No provider, network or shared projection.
+
+    Keep bounded recent candidates from each source when the caller needs
+    to filter and diversify them before imposing the overall limit.
+    """
     from heapq import nlargest
     from . import client_terms
     if (type(limit) is not int or not 1<=limit<=128 or type(query) is not str
             or len(query)>2000 or retained not in (None,True,False)):
         raise ValueError("Choose a topic and a bounded history count.")
     query=query.strip()
+    if per_source and (query or retained is not None):
+        raise ValueError("Per-source pages require unfiltered recent history.")
     if literal:
         terms,identifiers,soft=client_terms._literal_query(query)
     else:
@@ -640,7 +647,7 @@ def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only
         return client_terms._match_score(text,terms,identifiers,soft)
     items=iter_observations(db,agent,approved,retained=retained,recent=None if terms else limit,speech_only=speech_only,exclude_ticket=exclude_ticket)
     if not terms:
-        return nlargest(limit,items,key=_chronological)
+        return list(items) if per_source else nlargest(limit,items,key=_chronological)
     scored=((score,item) for item in items if not item["body"].get("withheld") and (score:=relevance(item)))
     return [item for _,item in nlargest(limit,scored,key=lambda pair:(pair[0],_chronological(pair[1])))]
 

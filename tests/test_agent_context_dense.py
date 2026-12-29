@@ -1,0 +1,64 @@
+"""Bounded private context across signed Studio events and local call receipts."""
+from unittest import TestCase
+
+from studio import agent_context, agent_observation_turn as attention, agent_recall, agent_reflection
+from tests import test_agent_unified_experience as experience
+from tests.borrowed_fixture import setup_fixture
+
+
+class DenseContext(TestCase):
+    def populate(self, *, callback=False):
+        f=setup_fixture(self,experience.UnifiedExperience())
+        self.agent=f.agent
+        if callback:
+            f.seed_callback()
+        f.live.now+=1
+        meeting=f.live.reserve("Meet")
+        meeting.dispatch()
+        meeting.settle({"session_id":"quiet-meeting"},final=False)
+        meeting.remember_captions("quiet-meeting",[dict(type="session.input_transcript.delta",
+            event_id="caption",start_ms=1,end_ms=10,delta="Attended meeting note.")])
+        meeting.settle({"seconds":1},final=True)
+        room=f.owner("create_group",title="Busy workshop",members=["coordinator"])["group_id"]
+        events=[f.owner("group_message",group_id=room,revision=1,body=f"Group update {i}.")["event_id"]
+                for i in range(32)]
+        f.catch()
+        return meeting.ticket,events
+
+    def test_busy_signed_group_leaves_room_for_pending_meet_and_callback(self):
+        ticket,events=self.populate(callback=True)
+        sources=["studio_chat","meet_calls","studio_callbacks"]
+        with self.agent.store() as db:
+            # Plain history still means the newest N observations overall.
+            page=attention.observations(db,self.agent,sources,limit=24)
+            self.assertEqual([r["source_id"] for r in page],events[::-1][:24])
+            rows,omitted=agent_context.recent(db,self.agent,sources)
+            self.assertEqual(len(rows),12)
+            self.assertTrue(omitted)
+            self.assertEqual({r["source"] for r in rows[:3]},set(sources))
+            self.assertTrue(all(r["pending"] for r in rows))
+            self.assertEqual([r["source_id"] for r in rows if r["source"]=="studio_chat"],events[::-1][:10])
+            records,pins,partial=agent_reflection._recent(db,experience.ROUTE)
+            self.assertTrue(partial)
+            self.assertEqual({r["source"] for r in records},set(sources))
+            self.assertEqual(pins,{r["id"]:agent_recall.record_pin(db,r["id"],self.agent) for r in records})
+            # Never expand approvals or reintroduce the current ticket.
+            restricted,_=agent_context.recent(db,self.agent,sources[:2],exclude_ticket=ticket)
+            self.assertEqual([r["source_id"] for r in restricted],events[::-1][:12])
+
+    def test_filtered_group_markers_cannot_erase_the_only_eligible_source(self):
+        _,events=self.populate()
+        with self.agent.store(write=True) as db:
+            # Vary only local eligibility on the signed group receipts.
+            for i,event in enumerate(events):
+                field,value=("superseded_by",event+1) if i%2 else ("text","password: synthetic fixture")
+                db.execute("UPDATE arrival_observations SET payload=json_set(payload,?,?) WHERE event=?",
+                           ("$."+field,value,event))
+            sources=["studio_chat","meet_calls"]
+            page=attention.observations(db,self.agent,sources,limit=24)
+            self.assertEqual(sum(bool(r["body"].get("withheld")) for r in page),12)
+            self.assertEqual(sum(bool(r["body"].get("superseded")) for r in page),12)
+            meet,=attention.observations(db,self.agent,["meet_calls"])
+            self.assertEqual(agent_context.recent(db,self.agent,sources),([meet],False))
+            self.assertEqual(agent_reflection._recent(db,experience.ROUTE),
+                             ((agent_context.payload(meet),),{meet["id"]:agent_recall.record_pin(db,meet["id"],self.agent)},False))

@@ -35,7 +35,7 @@ class AgentContextTests(TestCase):
         self.assertEqual(rows,[busy[-1],other,meet,group,busy[-2]])
         self.assertIs(rows[3],group)
         self.assertTrue(omitted)
-        self.rows.assert_called_once_with(self.db,self.agent,self.sources,limit=10,
+        self.rows.assert_called_once_with(self.db,self.agent,self.sources,limit=10,per_source=True,
                                           speech_only=False,exclude_ticket="ongoing")
 
     def test_exact_exclusions_and_hidden_rows_do_not_displace_valid_records(self):

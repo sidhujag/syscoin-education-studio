@@ -21,7 +21,10 @@ async function mount(t,role="owner",width=390,access="on"){
   p.on("pageerror",e=>{
     // Playwright's serviceWorkers:"block" injects a navigator.serviceWorker
     // read on every frame, even where the browser's sandbox forbids it.
-    if(state.html&&e.message==="Failed to read the 'serviceWorker' property from 'Navigator': Service worker is disabled because the context is sandboxed and lacks the 'allow-same-origin' flag.")return;
+    if(state.html&&state.frames&&!state.noPolicy&&[
+      "Failed to read the 'serviceWorker' property from 'Navigator': Service worker is disabled because the context is sandboxed and lacks the 'allow-same-origin' flag.",
+      "Service Worker is disabled because the context is sandboxed and lacks the 'allow-same-origin' flag"
+    ].includes(e.message))return;
     errors.push(e.message);
   });
   t.after(async()=>{await p.close();assert.deepEqual(errors,[]);});
@@ -899,7 +902,7 @@ for(const [role,outcome] of [["owner","saved"],["participant","saved"],["partici
   });
 }
 for(const [stateName,text] of [["failed","Failed: The operation failed."],
-  ["withheld","-32002 This result is unavailable with your current access."],
+  ["withheld","-32002 This result is unavailable. Check the private receipt in Studio."],
   ["rejected","-32003 Studio declined this request. Check the form."],
   ["unconfirmed","-32001 The outcome is unconfirmed. Check the private receipt in Studio."]]){
   test("The provider sees the correct "+stateName+" outcome after approval",async t=>{

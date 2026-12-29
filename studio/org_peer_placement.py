@@ -89,8 +89,10 @@ def _tasks(board, offer, standing, evidence):
         else:
             task[field] = event["body"]
             if field == "interest":
-                work = " ".join(event["body"].casefold().split())
-                notices.append((event["id"], digest([member, field, work]),refs[member]))
+                # The same words on another opportunity are a different
+                # request. Preserve the original public source and literal text.
+                task["interest_task"] = f'peer:{event["target"]}'
+                notices.append((event["id"], digest([member, field, event["target"], event["body"]]),refs[member]))
             else:
                 evidence.append((field, event["id"]))
     return notices
@@ -155,7 +157,7 @@ def _past_public_work(board, offer):
 def _signals(scope, offer, standing):
     """Count visible contributions, not messages. Never send posts or operator identities."""
     counts, evidence, adopters = {}, [], {}
-    board = org_peers.Board(scope, defer_tasks=True)
+    board = org_peers.Board(scope, defer_tasks=True, collect_adopters=True)
     # The chart consumes complete commitments and historical evidence, not
     # the per-task action menus or their authority stamps.
     org_peer_tasks.attach(board, actions=False)

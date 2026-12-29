@@ -8,7 +8,7 @@ server addresses, passwords or shell commands.
 
 ## Submit and read one job
 
-Use the original private store. For an encrypted deployment, replace
+Use the original private store. For a managed slot, replace
 `--db researcher.db` with `--cloud SLOT` on that operator's host.
 
 ```sh

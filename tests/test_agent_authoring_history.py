@@ -4,11 +4,12 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_authoring, agent_tools as tools, agent_wasm as wasm
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests.test_agent_tools import NOW, copy_tool
 from tests.test_peer_revisions import GOAL, NAME, ECHO, NARROW, labels, program
 
@@ -111,10 +112,8 @@ class SQLiteHistory(HistoryChecks, TestCase):
         self.setup_agent(Path(self.enterContext(TemporaryDirectory()))/"personal")
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
-class PostgresHistory(HistoryChecks, TestCase):
+class HostedHistory(HistoryChecks, TestCase):
     def setUp(self):
         from studio import agent_cloud
-        from tests.pg_fixture import pg_pool
-        fleet = agent_cloud.Fleet(self.enterContext(pg_pool()), os.urandom(32))
+        fleet = agent_cloud.Fleet(operator_directory(self), os.urandom(32))
         self.setup_agent(fleet.slot("personal"))

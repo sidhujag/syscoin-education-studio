@@ -1,17 +1,6 @@
 """Historical simulated-reader receipt projection for tests, not a runtime or prompt."""
 import re
-from studio import documents, org_lab
 from studio.org_readers import _neutral, _resource, OUTCOMES
-
-_READINGS = {
-    "library": "A public reference from reading_list.",
-    "community": "A terminology guide with a public source.",
-    "developers": "Public change metadata and documentation.",
-    "upstream": "Cached public releases and pull requests.",
-    "settlement": "Dated public references on application settlement.",
-}
-
-_LIBRARY = set(documents.PAGES) | {"auxpow-target", "auxpow-validation", "bitcoin-mining", "bitcoin-payment"}
 
 _WORK = ("design", "proposal", "program", "chart", "funding")
 
@@ -98,7 +87,7 @@ def _prototypes(work, actor, attached, invitations):
     own = item.get("member_id") == actor
     shared = any((item.get("id"), source) in attached for source in (item.get("member_id"), "owner", "project"))
     if item.get("kind") in _VISIBLE_WORK and (own or (shared and item["kind"]!="funding")):
-        fields = ["id", "title", "kind", "body", "output", "ok", "version"]
+        fields = ["id", "title", "kind", "body", "ok", "version"]
         if own:
             fields.append("code")
         copy = {key: item[key] for key in fields if key in item}
@@ -142,15 +131,11 @@ def prepare(context, schema):
     memory = [{"body": item["body"]} for item in context.get("memory", [])
               if item.get("scope") == "personal" and item.get("source") in (None, "Personal reflection")
               and _neutral(item.get("body"))]
-    library = [key for key in context.get("reading_list", []) if key in _LIBRARY]
-    reads = {key: label for key, label in _READINGS.items() if key in context.get("available_readings", {})
-             and (key != "library" or library)}
     previous = context.get("prior_reaction") or {}
     prepared = {
         "simulation": True, "you": you, "memory": memory, "messages": messages,
         "contacts": [{"id": key, "relation": rel} for key, rel in contacts.items()],
         "my_work": _prototypes(context.get("my_work", {}), you["id"], attached, invitations),
-        "analysis_language": org_lab.LANGUAGE, "reading_list": library, "available_readings": reads,
         "last_read": _resource(context.get("last_read") or {}),
     }
     if previous.get("member_id") == you["id"]:
@@ -169,8 +154,8 @@ def prepare(context, schema):
         props["project"] = _object(action=_choice("", "update"),
             id={"type": "integer", "enum": [0, *invitations]},
             title=_choice(""), body={"type": "string"}, status=_choice(""), lead_id=_choice(""))
-    props["read"] = _choice("", *reads)
-    props["reference"] = _choice("", *library)
+    props["read"] = _choice("")
+    props["reference"] = _choice("")
     props["signal"] = _choice("progress", "waiting", "blocked")
     props["messages"]["items"]["properties"]["to"] = _choice(*contacts) if contacts else _choice("")
     props["deliverable"]["properties"]["kind"] = _choice("", *_WORK)

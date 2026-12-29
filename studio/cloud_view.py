@@ -7,13 +7,16 @@ from . import org_founder, org_portraits, org_roster, org_store
 
 # Reports can double as private chat replies. Use the same visibility rule
 # for last_at so a newer private reply or voice turn cannot bump it.
+# The scalar primary-key chat marker keeps the work/member seek separate
+# from the chat lookup instead of scanning unrelated event history.
 _SHARED_EVENT = """
     e.kind IN ('progress','waiting','blocked','work','interruption')
     AND e.peer_id IS NULL AND e.reply_to IS NULL AND e.attention=0
     AND NOT EXISTS (SELECT 1 FROM org_chat_log WHERE event_id=e.id)
     AND (e.work_id IS NULL OR NOT EXISTS (
-        SELECT 1 FROM org_events r JOIN org_chat_log c ON c.event_id=r.id
-        WHERE r.member_id=e.member_id AND r.id>e.id AND r.work_id=e.work_id))
+        SELECT 1 FROM org_events r
+        WHERE r.member_id=e.member_id AND r.id>e.id AND r.work_id=e.work_id
+        AND (SELECT c.event_id FROM org_chat_log c WHERE c.event_id=r.id) IS NOT NULL))
     AND NOT EXISTS (SELECT 1 FROM org_brief_links WHERE family='event' AND ref=e.id)
     AND NOT EXISTS (SELECT 1 FROM org_brief_links WHERE family='work' AND ref=e.work_id)
 """

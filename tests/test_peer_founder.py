@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from studio import agent_arrival, cloud_assembly, org_founder, org_store as store, pg_workspace, sdk
 from tests.pg_fixture import pg_pool
-from tests.native_pg_fixture import native_workspace, SOURCES
+from tests.native_pg_fixture import native_workspace
 from tests.native_signed_checks import unvalidated_fks, reopen
 from tests.independent_fixtures import current, place, defer
 from tests import test_peer_placement
@@ -18,7 +18,7 @@ class Founder(TestCase):
             env={} if mode is None else {"STUDIO_INITIAL_ROSTER":mode}
             pool=self.enterContext(pg_pool(shared=True))
             with self.subTest(mode=mode),patch.dict(os.environ,env,clear=True):
-                work=pg_workspace.Workspace(pool,SOURCES)
+                work=pg_workspace.Workspace(pool)
             with store.database(work) as db:
                 self.assertTrue(org_founder.pending(db))
                 self.assertEqual(list(map(tuple,db.execute("SELECT id,name FROM org_members"))),
@@ -26,7 +26,7 @@ class Founder(TestCase):
                 self.assertFalse(store.settings(db)["enabled"] or store.settings(db)["budget"])
                 self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             with patch.dict(os.environ,STUDIO_INITIAL_ROSTER="demo"):
-                reopened=pg_workspace.Workspace(pool,SOURCES)
+                reopened=pg_workspace.Workspace(pool)
             with store.database(reopened) as db:
                 self.assertTrue(org_founder.pending(db))
                 self.assertEqual(db.execute("SELECT count(*) FROM org_members").fetchone()[0],1)

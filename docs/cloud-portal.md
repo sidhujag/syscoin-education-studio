@@ -38,9 +38,10 @@ questions and requests for a decision keep their usual delivery paths.
 | `CLOUD_VAULT_KEY` | A random 32-byte key encoded as URL-safe base64. Back it up separately from PostgreSQL. |
 | `STUDIO_DATABASE_MTLS` | Optional [certificate configuration](private-postgres.md) taking precedence over `DATABASE_URL`. Mark it sensitive. |
 | `CLOUD_WORKERS` | Advertised service-worker capacity for pairing and readiness, 1 to 8. Defaults to 8. |
-| `CLOUD_REPOSITORIES` | Optional historical repository pins in the form `owner/repository@<full lower-case commit SHA>` for archived records; not a hosted checkout or execution grant. |
-| `CLOUD_ENGINEERING_PROFILES` | Optional archived [native test profile](engineering-profiles.md) identities for historical pin verification. |
-| `CLOUD_DRAFT_REPOSITORIES`, `CLOUD_DRAFT_TOKEN_FILE` | Historical [draft delivery configuration](engineering-profiles.md#draft-pull-requests); independent agents own new publication and credentials. |
+
+The portal and its service worker must agree on `CLOUD_VIEWERS`,
+`CLOUD_SERVICE_CONNECTIONS` and `STUDIO_PGVECTOR`. Repository publication
+and test environments belong to the independent agents that use them.
 
 Budget PostgreSQL connections for concurrently serving API processes, not
 for member count. Each process has a pool of up to five connections, plus

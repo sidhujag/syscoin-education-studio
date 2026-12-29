@@ -250,7 +250,7 @@ def _cases(db, start, end, requested, *, ref=None):
         WHERE ((c.status!='answered' AND %s) OR (c.status='answered' AND %s AND c.answered_at>=%s AND c.answered_at<%s))
           AND c.lead_id NOT IN (SELECT member_id FROM org_reading)
           AND EXISTS (SELECT 1 FROM org_case_threads WHERE case_id=c.id)
-          AND NOT EXISTS (SELECT 1 FROM org_coding WHERE case_id=c.id) {held}{exact}""",
+          {held}{exact}""",
           (requested != "done", requested in ("", "done"), start, end) + ((ref,) if exact else ())) as rows:
         for row in rows:
             lane, state = org_work_state.case(row["status"], row["active"], row["decision"])

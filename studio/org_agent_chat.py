@@ -71,6 +71,33 @@ def _admin(db, room, applicant, scope, *, stay=None):
                 and row["stay"]==(stay if stay is not None else _stay(db,room,applicant["member"])))
 
 
+def _list_admins(db, rooms, applicant, scope):
+    """Check the original creator stays of only this authorized list page."""
+    if not rooms or not org_peer_access.installed(db,"org_agent_channels"):
+        return set()
+    native=dict(db.execute("""SELECT room,stay FROM org_agent_channels
+        WHERE room=ANY(%s::bigint[]) AND admin=%s""",(list(rooms),applicant["id"])))
+    actor=applicant["member"]
+    if not native or not scope.eligible_seat(actor):
+        return set()
+    stays=dict(db.execute("""SELECT c.group_id,c.joined_after FROM org_chat_members c
+        JOIN org_members m ON m.id=c.member_id AND m.active=1
+        WHERE c.group_id=ANY(%s::bigint[]) AND c.member_id=%s""",(sorted(native),actor)))
+    markers={}
+    if stays and org_peer_access.installed(db,"org_chat_changes"):
+        # The latest exact created/added marker, even when a new stay reused
+        # the same joined_after event number. Bound to the owned page rooms.
+        markers=dict(db.execute("""SELECT r.room,j.revision
+            FROM unnest(%s::bigint[]) r(room)
+            CROSS JOIN LATERAL (WITH matches AS MATERIALIZED (
+                SELECT c.revision FROM org_chat_changes c
+                WHERE c.room=r.room AND c.action IN ('created','added')
+                    AND c.members::jsonb @> jsonb_build_array(%s::text))
+                SELECT revision FROM matches ORDER BY revision DESC LIMIT 1) j""",(sorted(stays),actor)))
+    return {room for room,expected in native.items() if expected==(
+        _stay_stamp(room,actor,stays[room],markers.get(room,0)) if room in stays else "")}
+
+
 def _room(db, now, room):
     org_chat._group(db,room)
     group = org_groups.groups(db,now,[room]).get(room)
@@ -207,12 +234,20 @@ def membership(db, now, room, actor, action, people):
                                  dict(action=action,members=sorted(people)),audience)
 
 
-def event_visible(db, now, applicant, key, payload, pin, *, scope=None, committed=False):
+def event_visible(db, now, applicant, key, payload, pin, *, scope=None, committed=False, _memo=None):
     scope = scope or org_peer_access.Scope(db,now,applicant["member"],read_only=True)
     actor = applicant["member"]
+    if payload["type"] not in ("channel.membership","channel.agreement"):
+        _memo=None
+    def current(key, read):
+        if _memo is None:
+            return read()
+        if key not in _memo:
+            _memo[key]=read()
+        return _memo[key]
     # Existing channel membership facts are communication history, even if
     # work is paused. Invitations and mention actions remain grant-bound.
-    placed = _placed(db,actor,scope,capture=True)
+    placed = current("placement",lambda:_placed(db,actor,scope,capture=True))
     if not placed or placed["id"]!=applicant["id"]:
         return False
     room = int(payload["object"].removeprefix("group:"))
@@ -241,13 +276,14 @@ def event_visible(db, now, applicant, key, payload, pin, *, scope=None, committe
     if payload["type"] not in ("channel.membership","channel.agreement"):
         return False
     if pin=="exited":
-        latest=_membership(db,room,actor)
+        latest=current(("membership",room),lambda:_membership(db,room,actor))
         return bool(payload["type"]=="channel.membership" and payload["facts"]["action"] in ("left","removed")
-                    and actor in payload["facts"]["members"] and not _stay(db,room,actor)
+                    and actor in payload["facts"]["members"] and not current(("stay",room),lambda:_stay(db,room,actor))
                     and latest and latest["revision"]==payload["revision"]
                     and latest["action"]==payload["facts"]["action"])
     from . import org_chat_cleanup
-    return not org_chat_cleanup.closed(db,room) and _stay(db,room,actor)==pin
+    return (not current(("closed",room),lambda:org_chat_cleanup.closed(db,room))
+            and current(("stay",room),lambda:_stay(db,room,actor))==pin)
 
 
 def _read(db, now, applicant, scope, data):
@@ -281,8 +317,9 @@ def _read(db, now, applicant, scope, data):
             " ORDER BY g.id DESC LIMIT 21",(actor,before or _MAX))
         groups={r["id"]:dict(r) for r in rows}
         org_group_sources.mask(db,groups)
+        admins=_list_admins(db,groups,applicant,scope)
         items = [dict(group_id=r["id"],title=r["title"],revision=r["revision"],owner_visible=True,
-                      admin=_admin(db,r["id"],applicant,scope)) for r in groups.values()]
+                      admin=r["id"] in admins) for r in groups.values()]
         return dict(items=items[:20],before=items[19]["group_id"] if len(items)>20 else 0)
     if action=="contacts" and (set(data)=={"action","ids"} or set(data)-{"query"} in
             ({"action"},{"action","after"},{"action","after","grant"})):

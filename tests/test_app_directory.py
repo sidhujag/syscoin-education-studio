@@ -536,7 +536,7 @@ class SharedApps(TestCase):
                         rows = self.service.apps.read().catalog(db, self.p.now, "owner", _CATALOG)
                     self.assertTrue(rows["items"])
                     self.assertNotIn("manage", rows)
-                    journal, preferences = statements
+                    preferences, journal = statements
                     self.assertEqual(journal[0], "SELECT i.app,i.policy,i.installed,i.epoch FROM unnest(%s::text[]) AS k(app) JOIN LATERAL (SELECT app,policy,installed,epoch FROM org_app_installations WHERE app=k.app ORDER BY id DESC LIMIT 1) i ON TRUE")
                     self.assertEqual(journal[1], ([self.entry["id"]]+["other-"+str(i) for i in range(count-1)],))
                     self.assertEqual(preferences,("SELECT * FROM org_app_preferences WHERE actor=%s",("owner",)))

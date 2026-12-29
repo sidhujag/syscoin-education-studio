@@ -2,18 +2,19 @@
 import json
 from threading import Event
 from unittest import TestCase
+from unittest.mock import patch
 
 from studio import org_economy as eco, org_skills as skills, org_store as store
 from tests import historical_workspace_fixture as historical
 from tests.test_org_economy import allocate, run
-from tests.test_org_skills import action, apply, NOW, PROPOSE, PUBLIC
+from tests.test_org_skills import action, apply, NOW, PROPOSE, lookup_refs
 
 
 SHARE = dict(PROPOSE,action="propose_studio",name="orchid_private",intent="Quince personal example")
 CHECK = dict(id=1,revision=1,action="test",example=[3,7,9],expected=4)
 APPROVE = dict(id=1,revision=1,action="promote_studio",reason="Independent example passed.")
 WITHDRAW = dict(APPROVE,action="withdraw_studio",reason="No longer a general purpose method.")
-TOPIC = "Compare public source word counts and find the largest adjacent gap."
+TOPIC = "Compare public lookup speedups and find the largest adjacent gap."
 
 
 def release(db, tester="engineering-team", now=NOW, **options):
@@ -75,7 +76,7 @@ class SharedSkills(TestCase):
             self.assertIn("withdrawn",apply(db,"operations",**WITHDRAW))
             self.assertIn("rolled back",apply(db,"engineering-team",**dict(APPROVE,revision=2,action="rollback")))
             self.assertFalse(skills.discover(db,"marketing",TOPIC,NOW))
-            self.assertTrue(skills.call(db,"rpc",NOW,1,1,PUBLIC)["ok"])
+            self.assertTrue(skills.call(db,"rpc",NOW,1,1,lookup_refs(db,"rpc"))["ok"])
 
     def test_same_calculation_needs_independent_revalidation_after_reapproval(self):
         with store.database(self.f.path,write=True) as db:
@@ -90,14 +91,14 @@ class SharedSkills(TestCase):
         self.f.restart()
         with store.database(self.f.path,write=True) as db:
             self.assertEqual(eco.receipt(db,NOW+4,initial["id"])["status"],"invalidated")
-            skills.call(db,"marketing",NOW+5,1,2,PUBLIC)
+            skills.call(db,"marketing",NOW+5,1,2,lookup_refs(db,"marketing"))
             same=next(r for r in skills.recent(db,"marketing",NOW+5) if r["phase"]=="run")
             prior=eco.adopt(db,"marketing",NOW+5,same["trial_id"],"largest_gap","Same inputs.")
             self.assertEqual((prior["id"],prior["status"]),(initial["id"],"invalidated"))
             self.assertEqual(len(eco.evidence(db,NOW+5)),1)
-            skills.call(db,"marketing",NOW+6,1,2,[*PUBLIC,"comparison"])
+            skills.call(db,"marketing",NOW+6,1,2,lookup_refs(db,"marketing",3))
             current=next(r for r in skills.recent(db,"marketing",NOW+6) if r["phase"]=="run")
-            self.assertEqual(skills.trial(db,"marketing",current["trial_id"])["refs"],[*PUBLIC,"comparison"])
+            self.assertEqual(skills.trial(db,"marketing",current["trial_id"])["refs"],lookup_refs(db,"marketing",3))
             new=eco.adopt(db,"marketing",NOW+7,current["trial_id"],"largest_gap","Three pages.")
             self.assertTrue(new["earned"])
             self.assertFalse(new["allocated"])
@@ -112,7 +113,7 @@ class SharedSkills(TestCase):
             initial=eco.adopt(db,"marketing",NOW,run(db,1,"marketing"),"largest_gap","Spacing.")
             allocate(db,initial)
             self.assertIn("awaits",apply(db,"operations",now=NOW+1,
-                          **dict(SHARE,id=1,revision=1,intent="Compare adjacent guide lengths.")))
+                          **dict(SHARE,id=1,revision=1,intent="Compare adjacent lookup timings.")))
             self.assertIn("passed",apply(db,"engineering-team",now=NOW+2,**dict(CHECK,revision=2)))
             self.assertIn("approved",release(db,now=NOW+3,**dict(APPROVE,revision=2)))
             skills.adopt(db,"engineering-team",NOW+4,1,2,"rollback","Restore the prior version.")
@@ -139,8 +140,8 @@ class SharedSkills(TestCase):
             approved(db)
             job = dict(id=81,actor="visual",title=TOPIC,brief="Compare sources.")
             pin, = skills.session_tools(db,job,start=NOW)
-            result = skills.call(db,"visual",NOW,1,1,PUBLIC,turn=-81,call_id="once")
-            self.assertEqual(result,skills.call(db,"visual",NOW,1,1,PUBLIC,turn=-81,call_id="once"))
+            result = skills.call(db,"visual",NOW,1,1,lookup_refs(db,"visual"),turn=-81,call_id="once")
+            self.assertEqual(result,skills.call(db,"visual",NOW,1,1,lookup_refs(db,"visual"),turn=-81,call_id="once"))
             self.assertTrue(skills.current(db,"visual",result))
             self.assertFalse(skills.current(db,"marketing",result))
             self.assertFalse(skills.current(db,"operations",result))
@@ -164,7 +165,7 @@ class SharedSkills(TestCase):
             self.assertIsNone(eco.preferred(db,NOW,["rpc","operations"],1))
             self.assertFalse(eco.summary(db,"operations",NOW)["earned"])
             with self.assertRaises(ValueError):
-                skills.call(db,"visual",NOW,1,1,PUBLIC,turn=-81,call_id="once")
+                skills.call(db,"visual",NOW,1,1,lookup_refs(db,"visual"),turn=-81,call_id="once")
 
     def test_retired_moved_or_simulated_participants_cannot_back_a_preference(self):
         with store.database(self.f.path,write=True) as db:
@@ -181,7 +182,7 @@ class SharedSkills(TestCase):
                         self.assertFalse(eco.receipt(db,NOW,entry["id"])["earned"])
                         self.assertIsNone(eco.preferred(db,NOW,["auxpow","operations"],1))
                         with self.assertRaises(ValueError):
-                            skills.call(db,"visual",NOW,1,1,PUBLIC)
+                            skills.call(db,"visual",NOW,1,1,lookup_refs(db,"visual"))
                         db.execute("ROLLBACK TO control")
                         db.execute("RELEASE control")
             self.assertTrue(eco.receipt(db,NOW,entry["id"])["earned"])
@@ -257,11 +258,17 @@ class SharedSkills(TestCase):
             self.assertFalse(eco.receipt(db,NOW+4,credit["id"])["earned"])
             self.assertFalse(skills.recent(db,"marketing",NOW+4))
 
-    def test_team_credit_rechecks_legacy_winners_without_rewriting_receipts(self):
-        # Reproduce the old, genuine six-check receipts on the same two inputs.
-        # Only one of these two claimed objectives is actually a largest gap.
+    def test_team_credit_rechecks_lucky_retained_receipts_without_rewriting(self):
+        # These chosen independent cases have adjacent min/max, so both
+        # claimed objectives happen to pass all six ordinary comparisons.
+        # The separate fixed controls must still reject the wrong objective.
         from studio import org_skill_comparison as checks
-        with store.database(self.f.path,write=True) as db:
+        lucky = [[3,11,7], [5,13,9,10], [21,4,10], [12,3,6,9], [17,2,8,11,15]]
+        def cases(field, key, seen):
+            self.assertEqual(field, "lookup_speedup")
+            self.assertFalse(any(tuple(sorted(x)) in seen for x in lucky))
+            return iter(lucky)
+        with store.database(self.f.path,write=True) as db, patch.object(checks,"_cases",cases):
             self.assertIn("awaits",apply(db,"visual",**PROPOSE))
             self.assertIn("passed",apply(db,"design",**CHECK))
             self.assertIn("approved",apply(db,"design",**dict(APPROVE,action="promote")))

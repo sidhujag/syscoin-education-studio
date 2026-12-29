@@ -500,6 +500,23 @@ class Choices(TestCase):
         self.assertEqual(self.b.sync()["records"],[])
         self.use.assert_not_called()
 
+    def test_withheld_receipt_gets_only_existing_optional_interpretation(self):
+        self.approve(calls=3)
+        summary="Request 7 succeeded but the answer is unavailable. Reported cost 25 USD micros."
+        self.use.return_value=dict(state="withheld",job=7,summary=summary,spent_micros=25)
+        self.answer(USE)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["last"],"withheld")
+        self.answer(board.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        packet,actions=self.wire()
+        self.assertEqual(packet["service_result"],summary)
+        self.assertFalse(any(a.startswith("use_") for a in actions))
+        self.assertNotIn("services",packet)
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.local.request.call_count,2)
+        self.use.assert_called_once()
+
     def test_paid_strict_schema_and_held_result_do_not_buy_a_followup(self):
         self.grant(paid=True)
         self.approve(allow_paid=True)

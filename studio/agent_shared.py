@@ -336,15 +336,24 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
         if state in ("queued","running","claimed","dispatch","pending"):
             return dict(state="waiting",job=job)
         launch = kind == "host" and entry["method"] == "launch_workers"
-        if kind=="host" and state=="withheld":
+        data = item.get("response",item.get("output"))
+        charge = {"spent_micros":item["spent_micros"]} if kind=="service" and "spent_micros" in item else {}
+        if ((kind in ("host","service") and state=="withheld")
+                or kind=="service" and state=="succeeded" and data is None):
             note = (f"Request {job} succeeded but the answer is unavailable. "
                     "Check the result with the operator before considering another request.")
-            result = dict(state=state, job=job, summary=note)
+            if charge.get("spent_micros") is not None:
+                note += f" Reported cost {charge['spent_micros']} USD micros."
+            result = dict(state="withheld", job=job, summary=note, **charge)
             if launch and owner:
                 result["owner_report"] = note
             return result
+        if kind=="service" and state=="held":
+            result = dict(state=state,job=job,**charge)
+            if owner:
+                result["owner_report"] = f"Request {job} was held before dispatch."
+            return result
         if state in ("succeeded","completed"):
-            data = item.get("response",item.get("output"))
             if data is None:
                 return dict(state="held")
             agent_store._check(data)
@@ -361,13 +370,13 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
                                 owner_report=_launch_report(job,arguments,data))
             if kind=="cpu":
                 note += " Public result " + data
-            return dict(state="succeeded",job=job,summary=note,response=data)
+            return dict(state="succeeded",job=job,summary=note,response=data,**charge)
         status = "unknown" if state == "unknown" else "failed"
         if launch and owner:
             note = (f"The outcome of request {job} is unknown." if status == "unknown"
                     else f"The host reported that request {job} failed.")
             return dict(state=status, job=job, owner_report=note + " Check the roster before retrying.")
-        return dict(state=status, job=job)
+        return dict(state=status, job=job, **charge)
     except wire.Superseded:
         return dict(state="waiting",unconfirmed=True)
     except OSError:

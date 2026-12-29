@@ -49738,3 +49738,50 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
     }
   }
 });
+
+for(const width of [320,1180])for(const mode of ["stationary","newer resources disclosure","native Tab","reader wheel"])test("Independent onboarding pending destination "+width+" "+mode,async t=>{
+ const {p,open,handlers,config,user,posts,reads}=await portal(t,{width});
+ Object.assign(config,independentConfig,{founder_pending:false});
+ user.briefing=true;user.conversations=true;handlers.snapshot().members.forEach(m=>m.independent=true);
+ hostingFixture(handlers);
+ const info={revision:0,configured:false};
+ handlers.resources=()=>({servers:{sequencer:{...info},explorer:{...info},faucet:{...info}},
+   providers:{clore:{...info},runpod:{...info}}});
+ handlers.assembly=()=>({...activeAssembly,independent:true,founder_pending:false,placed:3,invite:true,
+   access:{...accessView,explicit:true,enabled:true,goal:"Review the release."}});
+ await open();await p.waitForSelector("#team-sharing");
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve(config));
+ handlers.settings=()=>{started.resolve();return held.promise;};
+ const count=reads.filter(r=>r==="settings").length;
+ await p.locator("#team-sharing").press("Enter");await started.promise;await p.waitForSelector("#settings:visible");
+ const geometry=()=>p.evaluate(()=>({active:document.activeElement?.id,tag:document.activeElement?.tagName,scrollY,
+   resourceFocus:document.activeElement===document.querySelector("#resources > summary"),
+   resourceRect:document.querySelector("#resources > summary").getBoundingClientRect().toJSON(),
+   resourceOpen:document.querySelector("#resources").open,manageOpen:document.querySelector("#hosting").open,
+   ready:document.querySelector("#settings").dataset.ready}));
+ const pending=await geometry();
+ if(mode==="newer resources disclosure"){
+   await p.locator("#resources > summary").click();await p.waitForFunction(()=>document.querySelector("#resources").open);
+   assert.ok((await geometry()).resourceFocus);
+ }
+ if(mode==="native Tab")await p.keyboard.press("Tab");
+ if(mode==="reader wheel"){
+   await p.mouse.move(10,200);await p.mouse.wheel(0,190);await p.waitForFunction(()=>scrollY>20);
+ }
+ const chosen=await geometry();await p.waitForSelector("#settings:not([data-ready])");
+ const assemblyCount=reads.filter(r=>r==="assembly").length;
+ held.resolve(config);await p.waitForSelector("#settings[data-ready=true]");
+ if(mode==="stationary")await p.waitForSelector("#shared-goal");
+ const after=await geometry();
+ console.log("ONBOARDING_DESTINATION",JSON.stringify({width,mode,pending,chosen,after}));
+ assert.equal(reads.filter(r=>r==="settings").length,count+1);assert.deepEqual(posts,[]);
+ if(mode==="stationary"){
+   assert.ok(after.manageOpen);assert.equal(await p.inputValue("#shared-goal"),"Review the release.");
+   assert.equal(after.active,"shared-goal");
+ }else {
+   assert.ok(!after.manageOpen);assert.equal(reads.filter(r=>r==="assembly").length,assemblyCount);
+   assert.equal(after.resourceOpen,chosen.resourceOpen);assert.equal(after.active,chosen.active);
+   assert.equal(after.resourceFocus,chosen.resourceFocus);
+   if(mode==="reader wheel")assert.equal(after.scrollY,chosen.scrollY);
+ }
+});

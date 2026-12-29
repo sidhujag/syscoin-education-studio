@@ -1,4 +1,4 @@
-import { $, node, text, ownedReader, elementPlacement, watchReaderScroll } from "./ui.js";
+import { $, node, text, ownedReader, elementPlacement, watchReaderScroll, followFocus } from "./ui.js";
 import { peerCompute } from "./peer-compute.js";
 
 const states={
@@ -14,23 +14,6 @@ const states={
   connected:"Calendar and the two-way audio connection checked in. The meeting host controls admission.",
   stopped:"The worker released the connection."
 };
-
-// A temporarily disabled or replaced control can lose focus to the body.
-// An actual newer interaction cancels the original operation's handoff.
-function followFocus(prior,wheel=false){
-  let moved=false;
-  const interact=()=>{moved=true;};
-  const focused=e=>{if(e.target!==prior&&e.target!==document.body)moved=true;};
-  const events=wheel?["pointerdown","keydown","wheel"]:["pointerdown","keydown"];
-  for(const type of events)document.addEventListener(type,interact,true);
-  document.addEventListener("focusin",focused,true);
-  const finish=()=>{
-    for(const type of events)document.removeEventListener(type,interact,true);
-    document.removeEventListener("focusin",focused,true);
-    return !moved;
-  };
-  return Object.assign(finish,{owns:()=>!moved});
-}
 
 // Reads are explicit. Approval always binds the roster or host shown on screen.
 export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,goalChanged}){

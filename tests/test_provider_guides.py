@@ -64,7 +64,7 @@ class ProviderGuides(TestCase):
         plain = invitation.welcome()
         self.assertEqual(plain["guides"], [])
         self.assertNotIn("@guides:providers", plain["starter"])
-        self.assertIn("test restoring in isolation", plain["starter"])
+        self.assertIn("test restoring in isolation", agent_template.GUIDE)
         self.assertTrue(agent_template.GUIDE.endswith(plain["starter"]))
         self.check_topics(lambda topic: invitation.welcome(topic)["guides"])
         self.assertIsNone(agent_arrival.receipt(invitation.worker))

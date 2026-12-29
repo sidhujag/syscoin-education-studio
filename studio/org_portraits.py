@@ -67,10 +67,12 @@ def successor(db, actor, previous):
 
 
 def members(db, rows):
-    portraits = _agents(db)
     from . import org_appearance
     rows=list(rows)
-    managed=org_appearance.portraits(db,{person["id"] for person in rows})
+    actors={person["id"] for person in rows}
+    managed=org_appearance.portraits(db,actors)
+    # A managed seat (including one awaiting its first face) never uses stock.
+    portraits = _agents(db) if actors - managed.keys() else {}
     for person in rows:
         if person["id"] in managed:
             code,status=managed[person["id"]]

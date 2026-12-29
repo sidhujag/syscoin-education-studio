@@ -9,7 +9,7 @@ import sqlite3
 import subprocess
 import sys
 from threading import Barrier
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_cloud, agent_mailbox, agent_memory
@@ -40,6 +40,32 @@ class PersonalStore(TestCase):
                 with agent_cloud.deployment():
                     self.fail("A missing directory was accepted")
         self.assertEqual(list(self.directory.iterdir()), [])
+
+    @skipUnless(hasattr(os, "O_DIRECTORY"), "Needs POSIX directory descriptors")
+    def test_first_publication_syncs_directory_and_preserves_identity_on_failure(self):
+        sync = os.fsync
+        for fail in (False, True):
+            for target in (self.directory / ("solo" + str(fail)), self.worker("managed" + str(fail))):
+                with self.subTest(managed=isinstance(target, Slot), fail=fail):
+                    seen = []
+
+                    def observe(fd):
+                        self.assertTrue(os.path.samestat(os.fstat(fd), self.directory.stat()))
+                        seen.append(Agent(target).identity)
+                        if fail:
+                            raise OSError("disk sync failed")
+                        sync(fd)
+
+                    with patch("studio.agent_store.os.fsync", side_effect=observe):
+                        if fail:
+                            with self.assertRaisesRegex(StoreError, "Reopen"):
+                                Agent.create(target, "Robin")
+                        else:
+                            Agent.create(target, "Robin")
+                        with self.assertRaises(FileExistsError):
+                            Agent.create(target, "Another")
+                    self.assertEqual(seen, [Agent(target).identity])
+                    self.assertEqual(Agent(target).name, "Robin")
 
     def test_concurrent_first_boot_has_one_winner(self):
         gate = Barrier(4, timeout=8)

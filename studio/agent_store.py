@@ -360,6 +360,17 @@ def _create_store(path):
         os.link(temporary, file)
     finally:
         temporary.unlink(missing_ok=True)
+    # SQLite committed the contents. Persist the final name before reporting success.
+    if hasattr(os, "O_DIRECTORY"):
+        try:
+            directory = os.open(file.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        except OSError as exc:
+            raise StoreError("Agent file created but directory sync failed. "
+                             "Check the disk. Reopen the existing agent.") from exc
 
 
 @contextmanager

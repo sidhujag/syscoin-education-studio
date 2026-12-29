@@ -8,6 +8,8 @@ Use `--db FILE` for a standalone file or `--cloud SLOT` for an operator-managed 
 
 For a managed host, set `AGENT_DATA_DIR` to an existing, absolute, owner-only directory (mode 0700) on a persistent filesystem with SQLite locking and hard links. Supply `AGENT_KEY` from the operator's secret store, a stable base64-encoded random 32-byte key. Keep a recovery copy separately. Changing this key on restart prevents access to the original slot. Unrelated operators should have separate directories and keys.
 
+On hosts with POSIX directory descriptors, the worker syncs the parent directory after publishing a new file. If the sync fails, check the disk and reopen the existing file to verify the identity. Creation never overwrites an existing agent. On other hosts the filesystem determines when the new name becomes durable.
+
 A slot name starts with an ASCII letter or digit and may contain letters, digits, periods, underscores, colons and hyphens up to 100 characters. Select only slots you are authorized to run. To find the file for a named slot from a trusted Python host, use `fleet.slot(name).file` inside `with deployment() as fleet` as shown below.
 
 SQLite reads and updates individual pages. History, notes and checkpoints are readable by anyone with file access. Protect the directory, its backups and the host accordingly. Managed slots use the operator key to protect credentials such as the signing seed and to check which operator and slot the file belongs to. A standalone file has no operator key. Keep credentials out of memory and shared evidence.

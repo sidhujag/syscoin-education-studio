@@ -1,4 +1,4 @@
-"""Ship one set of public assets. The encoder and code pack stay private."""
+"""Ship one set of public assets. The encoder stays private."""
 from pathlib import Path
 import os
 import shutil
@@ -8,7 +8,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts import setup_org_models, stage_call_assets
 from scripts.stage_call_assets import plain_file
-from studio import cloud_snapshot
 
 ASSETS = {"index.html","app.js","chat.js","chat-nav.js","chat-size.js","knowledge.js","knowledge.css","oversight.js","hosting.js","public.js","research.js","community.js","inbox.js","learning.js","media.js","groups.js","ui.js","work.js","storyboard.js","voice.js","turn.js",
           "portraits.js","portraits.css","portrait-image.js","p01.png","team.png","message-edits.js",
@@ -32,8 +31,8 @@ def copy_asset(source, target):
 def build():
     portal = ROOT / "portal"
     # The output allowlist is a source boundary, not merely a list of
-    # destination names. Reject links and missing inputs before preparing a
-    # private Git snapshot, models, or any public files.
+    # destination names. Reject links and missing inputs before preparing
+    # models or any public files.
     if portal.is_symlink() or not portal.is_dir():
         raise SystemExit("Missing or linked portal source directory.")
     for name in sorted(ASSETS):
@@ -48,7 +47,6 @@ def build():
     if output.is_symlink() or any(p.name not in ASSETS | {LICENSE_ASSET} or not plain_file(p)
                                   for p in output.iterdir()):
         raise SystemExit("Use a clean public output directory.")
-    cloud_snapshot.package()
     if os.environ.get("STUDIO_REMOTE_WORKER") != "1":
         setup_org_models.main([])
     for name in sorted(ASSETS):

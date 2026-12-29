@@ -38,9 +38,9 @@ questions and requests for a decision keep their usual delivery paths.
 | `CLOUD_VAULT_KEY` | A random 32-byte key encoded as URL-safe base64. Back it up separately from PostgreSQL. |
 | `STUDIO_DATABASE_MTLS` | Optional [certificate configuration](private-postgres.md) taking precedence over `DATABASE_URL`. Mark it sensitive. |
 | `CLOUD_WORKERS` | Advertised service-worker capacity for pairing and readiness, 1 to 8. Defaults to 8. |
-| `CLOUD_REPOSITORIES` | Optional comma-separated public repositories in the form `owner/repository@<full lower-case commit SHA>`. Python runs by default. Private patch review requires no GitHub write permission. |
-| `CLOUD_ENGINEERING_PROFILES` | Optional [native test profiles](engineering-profiles.md) with an operator-prepared Sandbox snapshot for each selected repository. |
-| `CLOUD_DRAFT_REPOSITORIES`, `CLOUD_DRAFT_TOKEN_FILE` | Optional [GitHub draft delivery](engineering-profiles.md#draft-pull-requests) for a named repository and branch, subject to a separate owner grant. Leave both unset to keep all patches private. |
+| `CLOUD_REPOSITORIES` | Optional historical repository pins in the form `owner/repository@<full lower-case commit SHA>` for archived records; not a hosted checkout or execution grant. |
+| `CLOUD_ENGINEERING_PROFILES` | Optional archived [native test profile](engineering-profiles.md) identities for historical pin verification. |
+| `CLOUD_DRAFT_REPOSITORIES`, `CLOUD_DRAFT_TOKEN_FILE` | Historical [draft delivery configuration](engineering-profiles.md#draft-pull-requests); independent agents own new publication and credentials. |
 
 Budget PostgreSQL connections for concurrently serving API processes, not
 for member count. Each process has a pool of up to five connections, plus
@@ -50,9 +50,7 @@ for overlapping releases and administrative reserve; measure connection
 usage and pool waits before increasing serving concurrency. `CLOUD_WORKERS`
 does not set the number of API processes.
 
-Use the Vercel Git integration for automatic Studio improvements. Both Preview and Production verify the Git owner, repository and commit against the checkout. Check the build log for “Verified Studio Git snapshot.” Preview discards the pack after verification. The deployment filter keeps HEAD, refs and objects available to the build and excludes the Git configuration. The function excludes the raw Git directory. Where the exact Git objects are available, the function bundle contains a compressed snapshot of that commit, including the tracked files the build omits from the website. The static site never serves this pack. If Git objects are missing, Studio leaves this option unavailable.
-
-The source pack has no separate application encryption. On owner approval, Studio saves it in a dedicated PostgreSQL table, separate from chat, the frequently read workspace and the encrypted credential vault. Treat access to deployment artifacts or the database as access to that revision of the source. Keep secrets out of Git, including tracked fixtures.
+Studio upgrades are managed by independent agents or operators through their own repository and review workflows. The portal build ships its explicit public asset allowlist and server runtime; it does not generate, install or bundle a Git source pack, and the deployment filter excludes the Git directory. Archived source pins can still be verified without registering or retrieving source code. Keep secrets out of Git, including tracked fixtures.
 
 Generate the vault key once in a private terminal. Keep the same value across deployments.
 

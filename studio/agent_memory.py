@@ -384,7 +384,9 @@ def compact(db, now):
             db.execute("""UPDATE agent_insights SET insight=?,summary='',stage=? WHERE id=?""",
                        (body, min(2, stage), key))
     if expired:
-        _retire(db, expired)
+        # Ordinary aging removes cached detail, not the learned conclusions
+        # or source ancestry of younger and more important reflections.
+        _evict(db, [row for row in rows if row["id"] in expired])
         rows = list(db.execute("SELECT * FROM agent_insights ORDER BY rowid"))
     if len(rows) > CAPACITY:
         _evict(db, sorted(rows, key=lambda r: _strength(r, now))[:len(rows) - CAPACITY])
@@ -489,7 +491,7 @@ def _valid(db, origins, memo=None):
         if keys != set(iterations):
             return False
     memo = {} if memo is None else memo
-    return all(isinstance(pin,str) and bool(pin) and agent_recall.iteration_receipt(db,goal,memo)==pin
+    return all(isinstance(pin,str) and bool(pin) and agent_recall.iteration_receipt(db,goal,memo,learned=True)==pin
                for goal,pin in iterations.items())
 
 
@@ -1703,9 +1705,10 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
         if active and pins and not settings(db):
             return None
         if _receipt_links:
-            # Internal erasure/eviction only: receipt-authenticated references
-            # are still useful after their source becomes unavailable.
-            return dict(parents=parents,local_records=local_records,observations=observations)
+            # Historical learned provenance and deliberate erasure retain
+            # receipt-authenticated links even after cached detail ages.
+            return dict(parents=parents,local_records=local_records,observations=observations,
+                        pins={str(k):v for k,v in pins.items()})
         for key,expected in parents.items():
             row=db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'", (key,)).fetchone()
             if not row:
@@ -1810,6 +1813,46 @@ def pending(db, request):
             return json.loads(row[0])
 
 
+def _learned_lineage(db,draft,memo):
+    """Keep source ancestry, not an old projection of an internal reflection.
+
+    The original selection has already been checked. Ordinary aging may
+    change its presentation without changing the experience the agent learned.
+    """
+    origins=json.loads(encode(draft["origins"]))
+    parents=list(draft["parents"])
+    records=origins.get("local_records",{})
+    seen,converted=set(),set()
+    while unseen:=next((key for key in records if key not in seen),None):
+        seen.add(unseen)
+        if unseen.startswith("reflection:"):
+            key=unseen.removeprefix("reflection:")
+            row=db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'",(key,)).fetchone()
+            if not row:
+                return
+            parents.append(key)
+            _add_origins(origins,[dict(origins=json.loads(row[0]))])
+        elif (":" not in unseen and agent_recall.record_source(db,unseen,records[unseen],memo)=="work"
+                and (pin:=agent_recall.iteration_receipt(db,unseen,memo))):
+            # The same completed-work receipt is stable. Keep its original
+            # source links instead of the exact old rendered work excerpt.
+            step=db.execute("SELECT step FROM goals WHERE id=?",(unseen,)).fetchone()[0]
+            lineage=iteration_context(db,unseen,step,memo=memo)
+            if lineage is None:
+                return
+            _add_origins(origins,[dict(origins=dict(work=[unseen],iterations={unseen:pin})),
+                                  *lineage["cards"]])
+            parents.extend(card["key"] for card in lineage["cards"] if card.get("key"))
+        else:
+            continue
+        converted.add(unseen)
+    for key in converted:
+        records.pop(key,None)
+    if not records:
+        origins.pop("local_records",None)
+    return origins,list(dict.fromkeys(parents))
+
+
 def _remember(db, key, scope, draft, now):
     """Consume a suggestion once. A repeated insight in the same context reinforces one row."""
     _refresh_terms(db)
@@ -1820,9 +1863,14 @@ def _remember(db, key, scope, draft, now):
             continue
         db.execute("""UPDATE agent_insights SET uses=uses+1,last_used=max(last_used,?)
                       WHERE id=? AND scope IN (?,?)""", (now, entry, *allowed))
-    if "topic" not in draft or not _valid(db, draft["origins"]):
+    memo={}
+    if "topic" not in draft or not _valid(db, draft["origins"],memo):
         return
-    parents = draft["parents"]
+    lineage=_learned_lineage(db,draft,memo)
+    if lineage is None:
+        return
+    origins,parents=lineage
+    draft=dict(draft,origins=origins,parents=parents)
     if parents and len(parents) != db.execute("""SELECT count(*) FROM agent_insights WHERE scope IN (?,?)
         AND id IN (SELECT value FROM json_each(?))""", (*allowed, encode(parents))).fetchone()[0]:
         return

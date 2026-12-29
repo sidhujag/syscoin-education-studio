@@ -487,6 +487,56 @@ class IterativePageRecoveryCases:
             self.assertFalse(db.execute("SELECT 1 FROM agent_insights").fetchone())
             self.assertFalse(child["insight"].encode() in db.serialize())
 
+    def test_ordinary_aging_keeps_learned_reflection_and_work_ancestry(self):
+        from studio import agent_memory
+        note=self.a.remember("The original compiler note.")
+        parent=self.remember_lesson("Cypress","A low detail.",source=note,importance="low")
+        child=self.remember_lesson("Willow","An enduring independent abstraction.",source="reflection:"+parent["id"])
+        middle=self.choose_page(dict(query="",cursor="",open=["reflection:"+parent["id"]]))
+        self.model.return_value=self.choice("answer","The immutable intermediate answer.")
+        self.assertEqual(self.cold().run(goal=middle)["state"],"completed")
+        work_child=self.remember_lesson("Fiber","An abstraction from the earlier result.",source=middle)
+        child_goal=child["work"][0]
+        with self.cold().store(write=True) as db:
+            now=max(r[0] for r in db.execute("SELECT last_used FROM agent_insights"))
+            old=agent_recall.record_pin(db,"reflection:"+parent["id"])
+            receipt=agent_recall.iteration_receipt(db,child_goal)
+            middle_receipt=agent_recall.iteration_receipt(db,middle)
+            self.assertTrue(receipt and middle_receipt)
+            agent_memory.maintain(db,now+7*agent_memory.DAY)
+            self.assertNotEqual(agent_recall.record_pin(db,"reflection:"+parent["id"]),old)
+            self.assertIsNone(agent_recall.iteration_receipt(db,child_goal))
+            self.assertIsNone(agent_recall.iteration_receipt(db,middle))
+            self.assertEqual(agent_recall.iteration_receipt(db,child_goal,learned=True),receipt)
+            self.assertEqual(agent_recall.iteration_receipt(db,middle,learned=True),middle_receipt)
+            for row in (child,work_child):
+                found=agent_recall.exact_record(db,"reflection:"+row["id"])
+                self.assertIn(row["insight"],found["text"])
+                self.assertIn(dict(id=note,relation="source"),found["links"])
+            agent_memory.maintain(db,now+21*agent_memory.DAY+1)
+            self.assertIsNone(agent_recall.exact_record(db,"reflection:"+parent["id"]))
+            for row in (child,work_child):
+                self.assertIn(row["insight"],agent_recall.exact_record(db,"reflection:"+row["id"])["text"])
+            # Natural age is not a current receipt. Deliberate erasure of
+            # the same ancestry still removes both learned children.
+        fresh=self.cold()
+        self.assertEqual(fresh.forget_reflection(parent["id"]),2)
+        self.assertEqual(fresh.reflections(),[])
+        with fresh.store() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM memories WHERE id=?",(note,)).fetchone())
+
+    def test_aged_reflection_preserves_actual_origin_correction(self):
+        from studio import agent_memory
+        note=self.a.remember("The original compiler note.")
+        parent=self.remember_lesson("Cypress","A low detail.",source=note,importance="low")
+        child=self.remember_lesson("Willow","An enduring abstraction.",source="reflection:"+parent["id"])
+        with self.cold().store(write=True) as db:
+            now=max(r[0] for r in db.execute("SELECT last_used FROM agent_insights"))
+            agent_memory.maintain(db,now+21*agent_memory.DAY+1)
+            self.assertIsNotNone(agent_recall.exact_record(db,"reflection:"+child["id"]))
+            db.execute("UPDATE memories SET text=? WHERE id=?",("The corrected original.",note))
+            self.assertIsNone(agent_recall.exact_record(db,"reflection:"+child["id"]))
+
     def test_forget_scrubs_only_linked_pending_draft_preserving_receipt_fence(self):
         from studio import agent_memory
         a=self.remember_lesson("Cypress","Compare distinct compiler manifests.")
@@ -585,8 +635,8 @@ class IterativePageRecoveryCases:
         with fresh.store(write=True) as db:
             for source,child in ((a,b),(b,c)):
                 row=db.execute("SELECT parents,origins FROM agent_insights WHERE id=?",(child["id"],)).fetchone()
-                self.assertIn("reflection:"+source["id"],json.loads(row["origins"])["local_records"])
-                self.assertNotIn(source["id"],json.loads(row["parents"]))
+                self.assertNotIn("reflection:"+source["id"],json.loads(row["origins"]).get("local_records",{}))
+                self.assertIn(source["id"],json.loads(row["parents"]))
             with patch.object(agent_memory,"CAPACITY",3):
                 agent_memory.compact(db,agent_local.now())
             self.assertFalse(db.execute("SELECT 1 FROM agent_insights WHERE id=?",(b["id"],)).fetchone())
@@ -610,9 +660,11 @@ class IterativePageRecoveryCases:
         fresh=self.cold()
         with fresh.store() as db:
             row=db.execute("SELECT parents,origins FROM agent_insights WHERE id=?",(child["id"],)).fetchone()
-            self.assertIn(middle,json.loads(row["origins"])["local_records"])
-            self.assertNotIn("reflection:"+a["id"],json.loads(row["origins"])["local_records"])
-            self.assertNotIn(a["id"],json.loads(row["parents"]))
+            origins=json.loads(row["origins"])
+            self.assertIn(middle,origins["work"])
+            self.assertIn(middle,origins["iterations"])
+            self.assertNotIn(middle,origins.get("local_records",{}))
+            self.assertIn(a["id"],json.loads(row["parents"]))
         # A synthetic ID collision proves that only the original typed work
         # record digest (not any note with that opaque ID) carries its ancestry.
         note=fresh.remember("A distinct note with no reflection ancestry.")

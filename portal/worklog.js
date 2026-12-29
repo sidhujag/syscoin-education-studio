@@ -222,7 +222,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   }
   function anchor(el){
     // A focused Retry still belongs to the requested page of this stream.
-    if(el.dataset.workSection)return {section:el.dataset.workSection};
+    if(el.dataset.workControl==="retry"&&page.landing)return page.landing;
     const action=el.dataset.workControl,at={key:el.dataset.key,source:el.dataset.source,action,y:offset(el)};
     // Carry keyboard tracking only while the reader still owns this control.
     // Replacing the page ends the original focus visit and its resize observer.
@@ -335,11 +335,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   function suspend(){
     if(!page)return;
     const focused=document.activeElement;
-    // The requested section belongs to the page even when a tap leaves
-    // focus on the document. Quiet recovery still yields to a newer choice.
-    const pending=pendingReturn?.page===page?pendingReturn.at:null;
     const at=page.message?page.anchor:focused===taskList?{action:"back"}:
-      pending?.section?pending:
       root.contains(focused)&&focused.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focused):null;
     const saved={member,page:page.message?page.parent:page,at,query:taskQuery.value};
     reset();suspended=saved;
@@ -368,9 +364,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     if(!previous&&!next)return;
     const bar=node("div","task-nav");
     const key=(dir,target)=>scope+":"+dir+":"+JSON.stringify(target[scope]||[]);
-    const landing=scope==="path"?null:{section:scope};
-    if(previous)bar.append(action("Newer",()=>load(previous,false,landing),key("newer",previous)));
-    if(next)bar.append(action(caption,()=>load(next,false,landing),key("older",next)));
+    if(previous)bar.append(action("Newer",()=>load(previous),key("newer",previous)));
+    if(next)bar.append(action(caption,()=>load(next),key("older",next)));
     parent.append(bar);
   }
   function title(card,now,showKey=false){
@@ -530,8 +525,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   }
   function paginator(box,field,cursor){
     const path=page[field]||[];
-    controls(box,path.length?{...page,[field]:path.slice(0,-1)}:null,
-      cursor?{...page,[field]:[...path,cursor]}:null,"Older",field);
+    const target=values=>({...page,[field]:values,landing:{section:field}});
+    controls(box,path.length?target(path.slice(0,-1)):null,cursor?target([...path,cursor]):null,"Older",field);
   }
   // Contact is offered only by a view that can return to this exact task.
   // A recorded name alone never grants a current contact.
@@ -829,6 +824,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   }
   async function load(next,quiet=false,at=null,warning="",announceSearch=null){
     if(!current())return;
+    // A history page keeps its destination through interrupted and failed
+    // reads. Only explicit navigation or Retry may reclaim that destination.
+    if(!quiet&&next.landing)at=next.landing;
     resultFocus.cancel();
     request?.abort();
     const cycle=request=new AbortController();
@@ -936,7 +934,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       grid?.addEventListener("focusin",({target})=>{
         if(target.matches(".task-card:focus-visible"))followTask(target);
       });
-      signature=mark;
+      signature=mark;delete next.landing;
     }catch(e){
       if(valid()){
         const message=e.status?e.message:"Couldn’t refresh this view.",mark="error:"+message;
@@ -946,11 +944,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         const restore=!quiet&&ownsFocus(focus);
         // A keyboard-selected task can be taller than its pane.
         const reveal=owned&&(inView(focus)||readingIds.get(focus)?.());
-        // A passive failure can replace Retry with different wording. Carry
-        // its destination only while this exact cursor page is still mounted.
-        const section=at?.section||quiet&&previous===page&&root.querySelector("[data-work-section]")?.dataset.workSection;
-        const retry=action("Retry",()=>load(next,false,section?{section}:at),"retry");
-        if(section)retry.dataset.workSection=section;
+        const retry=action("Retry",()=>load(next,false,at),"retry");
         const back=team&&next.message?null:next.parent?backButton(next):action("Tasks",()=>{selection=null;load(home());},"tasks");
         const actions=node("div","buttons task-error-actions");actions.append(retry);if(back)actions.append(back);
         render(...(warning?[node("p","task-warning",warning)]:[]),node("p","task-caption",message),actions);

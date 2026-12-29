@@ -49807,6 +49807,8 @@ for(const [surface,width,field,mode] of [
   ["Team task",1180,"outputs","interrupted"],
   ["Team task",320,"events","interrupted pointer"],
   ["Team task",1180,"outputs","interrupted pointer"],
+  ["Team task",320,"events","interrupted return"],
+  ["Team task",1180,"outputs","interrupted refusal"],
   ["Team task",320,"links","interrupted Retry"],
   ["Team task",320,"events","interrupted newer focus"],
   ["Work task",1180,"outputs","empty older"]
@@ -49821,8 +49823,9 @@ for(const [surface,width,field,mode] of [
     name:"Sam",body:"Recorded independent evidence. ".repeat(8),checks:1,uses:0});
   const event=(id,earlier)=>({id,kind:"update",actor:"eng",at:now-id,body:(earlier?"Earlier":"Current")+" update "+id});
   const interrupted=mode.startsWith("interrupted"),leaving=mode.endsWith("newer focus");
+  const refused=mode==="interrupted refusal",returning=refused||mode==="interrupted return";
   const manual=mode==="Retry"||mode==="interrupted Retry";
-  const failures=mode==="poll Retry"?2:manual||mode==="auto recovery"||mode==="poll newer focus"?1:0;
+  const failures=mode==="poll Retry"?2:manual||refused||mode==="auto recovery"||mode==="poll newer focus"?1:0;
   let failed=0;
   const started=Promise.withResolvers(),release=Promise.withResolvers();
   t.after(()=>release.resolve());
@@ -49877,7 +49880,7 @@ for(const [surface,width,field,mode] of [
   if(failures){
     const retry=scope.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
     assert.ok(await retry.evaluate(el=>el===document.activeElement));
-    if(!manual)await p.clock.fastForward(15000);
+    if(!manual&&!refused)await p.clock.fastForward(15000);
     if(failures===2){
       await scope.getByText("The requested page is still unavailable.",{exact:true}).waitFor();
       assert.ok(await retry.evaluate(focusedHit));
@@ -49886,13 +49889,21 @@ for(const [surface,width,field,mode] of [
   }
   const close=p.locator(interrupted?"#team-task-close":"#side-close");
   if(interrupted){
-    await started.promise;
-    assert.equal(await scope.getAttribute("aria-busy"),"true");
-    if(pointer)await scope.locator("p.task-caption").waitFor();
-    else assert.ok(await scope.locator("p:focus").evaluate(focusedHit));
+    if(!refused){
+      await started.promise;
+      assert.equal(await scope.getAttribute("aria-busy"),"true");
+      if(pointer)await scope.locator("p.task-caption").waitFor();
+      else assert.ok(await scope.locator("p:focus").evaluate(focusedHit));
+    }
+    if(returning){
+      await p.keyboard.press("Shift+Tab");assert.ok(await close.evaluate(focusedHit));
+    }
     const snapshot=handlers.snapshot,retry=scope.locator("[data-work-control=resume]");
     handlers.snapshot=()=>({status:503,error:"Connection lost"});
     await p.clock.fastForward(5500);await retry.waitFor();
+    if(returning){
+      assert.ok(await close.evaluate(focusedHit));await p.keyboard.press("Tab");
+    }
     if(!pointer)assert.ok(await retry.evaluate(focusedHit));
     handlers.snapshot=snapshot;
     if(pointer)await pressCenter(retry);
@@ -49927,7 +49938,7 @@ for(const [surface,width,field,mode] of [
     assert.ok(returned);
   }
   const next={item:"peer:31",links:null,outputs:null,events:null};next[field]=cursors[field];
-  const expected=Array(failures+(interrupted?2:1)).fill(next);
+  const expected=Array(failures+(interrupted&&!refused?2:1)).fill(next);
   if(!leaving)expected.push({item:"peer:31",links:null,outputs:null,events:null});
   assert.deepEqual(queries.slice(initial),expected);assert.equal(reads.filter(op=>op==="worklog").length,prior+expected.length);
   assert.deepEqual(posts,[]);if(f.kept)await f.kept();

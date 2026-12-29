@@ -1560,8 +1560,8 @@ for(const width of [320,1180])for(const target of ["manual summary","passive sum
  assert.equal(reads.filter(x=>x==="community").length,calls+1);assert.deepEqual(posts,[]);
 });
 
-async function inboxFixture(t,width){
-  const page=await portal(t,{width}),{user,handlers}=page,snapshot=handlers.snapshot;
+async function inboxFixture(t,width,{rasterScreenshot=false}={}){
+  const page=await portal(t,{width,rasterScreenshot}),{user,handlers}=page,snapshot=handlers.snapshot;
   user.briefing=true;
   handlers.briefing=()=>({items:[],threads:[],retired:[]});
   handlers.snapshot=()=>({...snapshot(),inbox:handlers.inbox()});
@@ -1714,6 +1714,31 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass15 passiv
   assert.ok(fallback.focus&&fallback.top>=0&&fallback.bottom<=height&&fallback.left>=0&&fallback.right<=width,JSON.stringify(fallback));
   await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});assert.deepEqual(posts,[]);
 });
+for(const [width,height] of [[320,180],[320,240]])for(const dir of ["ltr","rtl"])for(const forcedColors of ["none","active"])
+ test("Inbox long row · visible keyboard focus at "+width+"x"+height+" "+dir+" "+forcedColors,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{rasterScreenshot:true});
+  await p.setViewportSize({width,height});await p.emulateMedia({forcedColors,colorScheme:"dark",reducedMotion:"reduce"});
+  const title="Reference review — "+"教育資料の比較".repeat(20);
+  handlers.inbox=()=>({unread:1,latest:[{thread:"group:1",id:21,title,sender:"eng",count:1,kind:"mention"}]});
+  await open("/#activity");await p.click("#open-inbox");
+  const row=p.locator("#inbox-items .lineitem"),dialog=p.locator("#chat-inbox");await row.waitFor();
+  await dialog.evaluate((e,dir)=>{
+    e.dir=dir;const els=[...e.querySelectorAll("#inbox-items,#inbox-items *")];
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));els.forEach((el,i)=>el.style.fontSize=2*sizes[i]+"px");
+  },dir);
+  await p.keyboard.press("Tab");
+  const geometry=()=>row.evaluate(e=>{const list=e.closest("#inbox-items"),a=e.getBoundingClientRect(),b=list.getBoundingClientRect();return {focus:e===document.activeElement,visible:e.matches(":focus-visible"),row:a.toJSON(),list:b.toJSON(),scroll:list.scrollTop};});
+  const before=await geometry();assert.ok(before.focus&&before.visible&&before.row.height>before.list.height,JSON.stringify(before));
+  const snap=()=>p.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+  const painted=await snap();
+  await row.evaluate(e=>e.style.setProperty("outline-style","none","important"));
+  const bare=await snap();await row.evaluate(e=>e.style.removeProperty("outline-style"));
+  const after=await geometry();assert.deepEqual(after,before);
+  const {rasterChange}=require("./support/static_raster.cjs"),ink=await rasterChange(p,painted,bare);
+  console.log("INBOX_FOCUS_INK",JSON.stringify({width,height,dir,forcedColors,ink}));
+  assert.ok(ink.sameSize&&!ink.alphaChanged&&ink.changed>3&&ink.maxRGB>2,JSON.stringify(ink));
+  assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+ });
 for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass15 passive Inbox · deliberate nested read scroll survives row refresh at "+width+"x"+height,async t=>{
   const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height});
   const latest=Array.from({length:24},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Reference review "+(i+1),sender:"eng",count:1,kind:"mention"}));
@@ -18097,6 +18122,50 @@ for(const width of [320,1280])test("Shared work · a pause in another tab retire
   await p.click("#hosting-refresh");await p.waitForSelector("#shared-save:enabled");
   assert.doesNotMatch(await p.textContent("#shared-notice"),/Shared work is open/);
   assert.equal(posts.length,1);
+});
+
+for(const width of [320,1180])test("Shared goal overview · keyboard reads long saved direction and retires focus stop at "+width,async t=>{
+ const suffix=" Confirm the final distinct evidence.",goal=("Review each retained result before proceeding. ".repeat(40)).slice(0,1200-suffix.length)+suffix;
+ const access={...accessView,enabled:true,explicit:true,goal};
+ const {p,posts,team,config}=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}});
+ const reader=p.locator("#shared-overview"),edit=p.locator("#jump-goal");
+ await p.setViewportSize({width,height:440});
+ await reader.evaluate(e=>e.style.fontSize="2rem");
+ await reader.waitFor();assert.equal(await reader.textContent(),goal);
+ const overflow=()=>reader.evaluate(e=>e.scrollHeight>e.clientHeight+1);
+ assert.ok(await overflow());
+ assert.equal(await reader.getAttribute("role"),"region");assert.equal(await reader.getAttribute("aria-label"),"Shared work overview");
+ assert.equal(await reader.getAttribute("tabindex"),"0");
+ await edit.focus();await nextAction(p,true);assert.ok(await reader.evaluate(e=>e===document.activeElement));
+ await reader.press("End",{delay:100});await p.waitForFunction(()=>{const e=document.getElementById("shared-overview");return e.scrollHeight-e.clientHeight-e.scrollTop<=2;});
+ assert.deepEqual(posts,[]);
+ // A background update can shorten the text while its reader owns focus.
+ commitAccess(team,{enabled:true,goal:"Review the next result."});config.shared_work=team.access;
+ await p.clock.fastForward(5100);await p.waitForFunction(()=>document.getElementById("shared-overview").textContent==="Review the next result.");
+ assert.equal(await overflow(),false);assert.ok(await reader.evaluate(e=>e===document.activeElement));
+ assert.equal(await reader.getAttribute("tabindex"),"-1");
+ await nextAction(p);assert.ok(await edit.evaluate(e=>e===document.activeElement));
+ assert.equal(await reader.getAttribute("tabindex"),null);assert.equal(await reader.getAttribute("role"),"paragraph");
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Shared goal overview · intrinsic text growth updates the reader without outer resize at "+width,async t=>{
+ const goal=Array.from({length:8},(_,i)=>"Check evidence "+(i+1)).join("\n"),access={...accessView,enabled:true,explicit:true,goal};
+ const {p,posts}=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}});
+ const reader=p.locator("#shared-overview"),edit=p.locator("#jump-goal");
+ await p.setViewportSize({width,height:440});await reader.waitFor();
+ await reader.evaluate(e=>{e.style.width="240px";e.style.maxWidth="none";});
+ const font=async size=>{await reader.evaluate((e,size)=>{e.style.fontSize=size+"px";e.style.lineHeight="1.5";},size);await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));};
+ const geometry=()=>reader.evaluate(e=>({width:e.clientWidth,height:e.clientHeight,scroll:e.scrollHeight,role:e.getAttribute("role"),tab:e.getAttribute("tabindex")}));
+ await font(17.5);const before=await geometry();assert.equal(before.height,before.scroll,JSON.stringify(before));assert.equal(before.tab,null);
+ await font(18);const after=await geometry();console.log("GOAL_INTRINSIC",JSON.stringify({width,before,after}));
+ assert.deepEqual([after.width,after.height],[before.width,before.height]);assert.ok(after.scroll>after.height);
+ assert.equal(after.role,"region");assert.equal(after.tab,"0");
+ await edit.focus();await nextAction(p,true);assert.ok(await reader.evaluate(e=>e===document.activeElement));
+ await font(17.5);const shrunk=await geometry();assert.deepEqual([shrunk.width,shrunk.height,shrunk.scroll],[before.width,before.height,before.scroll]);
+ assert.equal(shrunk.tab,"-1");assert.ok(await reader.evaluate(e=>e===document.activeElement));
+ await nextAction(p);assert.ok(await edit.evaluate(e=>e===document.activeElement));assert.equal(await reader.getAttribute("tabindex"),null);assert.equal(await reader.getAttribute("role"),"paragraph");
+ assert.equal(await reader.textContent(),goal);assert.deepEqual(posts,[]);
 });
 
 // The current shared goal limit is Unicode code points, not UTF-16 units.
@@ -37492,14 +37561,14 @@ for(const width of [320,1180])for(const mode of ["saved goal","founder guidance"
   await p.setViewportSize({width,height:420});await open("/#settings");const overview=p.locator("#shared-overview");
   const beforeText=founder?"Choose a trusted agent to coordinate your team. Shared work stays paused until you open it.":config.shared_work.goal;
   await overview.getByText(beforeText,{exact:true}).waitFor();assert.ok(!await p.locator("#hosting").evaluate(e=>e.open));
-  await overview.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});window.p63Text=el.firstChild;window.p63Writes=0;
+  await overview.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});window.p63Text=el.firstElementChild.firstChild;window.p63Writes=0;
     new MutationObserver(records=>p63Writes+=records.length).observe(el,{childList:true,characterData:true,subtree:true});});
   const target=founder?"trusted":"ExactAlpha",bounds=await overview.evaluate((e,target)=>{const r=document.createRange(),i=e.textContent.indexOf(target);
-    r.setStart(e.firstChild,i);r.setEnd(e.firstChild,i+target.length);return r.getBoundingClientRect().toJSON();},target);
+    r.setStart(e.firstElementChild.firstChild,i);r.setEnd(e.firstElementChild.firstChild,i+target.length);return r.getBoundingClientRect().toJSON();},target);
   assert.ok(bounds.width>0&&bounds.top>=0&&bounds.bottom<=420,JSON.stringify(bounds));await p.mouse.dblclick(bounds.left+bounds.width/2,bounds.top+bounds.height/2);
   const selected=await overview.evaluate(e=>{const s=getSelection();return {text:s.toString(),owns:e.contains(s.anchorNode)&&e.contains(s.focusNode)};});
   assert.ok(selected.owns&&selected.text.includes(target),JSON.stringify(selected));const count=reads.filter(n=>n==="settings").length;
-  const measure=()=>overview.evaluate(e=>({text:e.textContent,node:e.firstChild===window.p63Text,writes:p63Writes,selection:getSelection().toString()}));
+  const measure=()=>overview.evaluate(e=>({text:e.textContent,node:e.firstElementChild.firstChild===window.p63Text,writes:p63Writes,selection:getSelection().toString()}));
   const poll=async()=>{const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="settings");await p.clock.fastForward(5200);await (await response).finished();await p.waitForTimeout(100);};
   if(mode==="unrelated status")config.last_seen=now+2;
   if(mode==="failure recovery"){

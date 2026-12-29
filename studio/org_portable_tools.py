@@ -9,7 +9,7 @@ import json
 import re
 from uuid import uuid4
 
-from . import agent_wasm as wasm, org_peer_methods as audit, org_skills, text_rules
+from . import agent_peer_tools, agent_wasm as wasm, org_peer_methods as audit, org_skills, text_rules
 from .agent_tools import (_plain, _tests, _verified, _checked_version, _version_key,
                           _request, _measure, _passed, _card, _KEY)
 
@@ -427,32 +427,39 @@ def _available(db, actor, row, shared_only, now):
     return None
 
 
-def team_versions(db, now):
-    """Read the shared pointer and live proposals once for the owner, without personal tools."""
+def team_versions(db, now, *, selection=None, shared=False, artifact=False):
+    """Project live Team releases or just the public catalog, optionally by (ID, version)."""
     if not installed(db):
         return
     # Repeated transfers can leave older proposals pending. Only the current
     # personal pointer or newest non-failed proposal can pass _current_proposal.
     # Discard earlier manifests before fetching. _review_status remains authoritative.
+    where = " AND t.id=%s AND v.version=%s" if selection else ""
+    if shared:
+        where += " AND v.state='approved'"
     with db.stream("""SELECT t.*,v.*,coalesce((
             SELECT max(d.created) FROM agent_tool_decisions d
             WHERE d.tool=v.tool AND d.version=v.version AND d.digest=v.digest
         ),v.created) AS updated
         FROM agent_tools t JOIN agent_tool_versions v ON t.id=v.tool
-        WHERE (v.version=t.shared AND v.state='approved') OR
+        WHERE ((v.version=t.shared AND v.state='approved') OR
           (v.state IN ('pending','checked') AND v.fallback=t.shared AND
             ((t.shared=0 AND v.version=t.personal) OR NOT EXISTS (
                 SELECT 1 FROM agent_tool_versions newer WHERE newer.tool=t.id
-                AND newer.version>v.version AND newer.state!='failed')))""") as rows:
+                AND newer.version>v.version AND newer.state!='failed'))))""" + where, selection or ()) as rows:
         # Only a few manifests in memory at once, even with many shared releases.
         while batch := rows.fetchmany(8):
             for candidate in batch:
                 try:
-                    row, _ = _checked_version(candidate)
+                    row, manifest = _checked_version(candidate)
                     remaining = ()
                     if row["state"] == "approved":
                         if not _approved(db, row, now):
                             continue
+                        if shared:
+                            # Match the worker's public projection. Tests stay with the author.
+                            public = {k:manifest[k] for k in agent_peer_tools._PUBLIC}
+                            fingerprint = agent_peer_tools.fingerprint(public)
                     else:
                         _, remaining = _review_status(db, row, now)
                         if not remaining:
@@ -460,10 +467,15 @@ def team_versions(db, now):
                         _actor(db, remaining[0])
                 except (ValueError, KeyError, TypeError):
                     continue
-                yield dict(key=f"wasm:{row['id']}:{row['version']}", kind="tool", title=row["name"],
-                           version=row["version"], author=row["author"], state=row["state"],
-                           updated=row["updated"], reviewer=remaining[0] if remaining else "",
-                           reviews_left=len(remaining), reference="")
+                item = dict(key=f"wasm:{row['id']}:{row['version']}", kind="tool", title=row["name"],
+                            version=row["version"], author=row["author"], state=row["state"],
+                            updated=row["updated"], reviewer=remaining[0] if remaining else "",
+                            reviews_left=len(remaining), reference="")
+                if shared:
+                    item.update(body=manifest["purpose"], fingerprint=fingerprint)
+                    if artifact and selection:
+                        item["artifact"] = public
+                yield item
 
 
 def team_usage(db, items, now):

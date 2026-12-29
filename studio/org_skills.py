@@ -618,16 +618,20 @@ def team_usage(db, items, now):
             continue
 
 
-def team_versions(db, now):
-    """Studio-wide skills on the owner's Team board, under the live review or release."""
+def team_versions(db, now, *, selection=None, shared=False, artifact=False):
+    """Project live Team releases or just the public catalog, optionally by (ID, revision)."""
     if not installed(db) or not db.table_exists("org_tool_reviews"):
         return
+    where = " AND r.id=%s AND r.revision=%s" if selection else ""
+    if shared:
+        where += " AND r.state='approved'"
     with db.stream("""SELECT r.*, greatest(r.created,
             (SELECT max(created) FROM org_skill_decisions WHERE skill=r.id AND revision=r.revision AND digest=r.digest),
             (SELECT max(created) FROM org_skill_trials WHERE skill=r.id AND revision=r.revision
                 AND digest=r.digest AND phase='review')) AS updated
             FROM (""" + _JOIN + """) r WHERE r.studio AND
-            (r.state='approved' AND r.active=r.revision OR r.state IN ('pending','checked') AND r.parent=r.active)""") as rows:
+            (r.state='approved' AND r.active=r.revision OR r.state IN ('pending','checked') AND r.parent=r.active)"""
+            + where, selection or ()) as rows:
         for row in rows:
             if row["updated"]>now:
                 continue
@@ -644,9 +648,14 @@ def team_versions(db, now):
                         continue
             except ValueError:
                 continue
-            yield dict(key=f"skill:{row['id']}:{row['revision']}",kind="skill",title=card["intent"].capitalize(),
-                       version=row["revision"],author=row["author"],state=row["state"],updated=row["updated"],
-                       reviewer=pending[0] if pending else "",reviews_left=len(pending),reference="")
+            item = dict(key=f"skill:{row['id']}:{row['revision']}",kind="skill",title=card["intent"].capitalize(),
+                        version=row["revision"],author=row["author"],state=row["state"],updated=row["updated"],
+                        reviewer=pending[0] if pending else "",reviews_left=len(pending),reference="")
+            if shared:
+                item.update(body=card["intent"], fingerprint=card["digest"])
+                if artifact and selection:
+                    item["artifact"] = dict(field=card["field"], steps=card["steps"])
+            yield item
 
 
 def recent(db, actor, now, *, trial_ids=None):

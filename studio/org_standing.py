@@ -19,7 +19,7 @@ def _work(scope, member):
             WHERE e.goal=%s AND t.actor=%s AND t.step='submit'""", (scope.goal, member)))
     if not roots:
         return
-    board = org_peers.Board(scope, opportunities=sorted(roots))
+    board = org_peers.Board(scope, opportunities=sorted(roots), collect_adopters=True)
     result = dict(approved=0, changes=0, awaiting=0, latest=None,
                   contributions=0, checked=0, used=0, contested=0, adopters=0)
     latest, adopters = 0, set()

@@ -25,7 +25,7 @@ class ConsentFollow(TestCase):
             route = self.enterContext(patch.object(cloud_operator_live, "route", return_value="synthetic-paired"))
             self.enterContext(patch.object(cloud_operator_live, "operator", return_value=agent_arrival.public_key(agent)))
             service.vault = SimpleNamespace(metadata=lambda: dict(configured=True, revision=1),
-                for_sector=Mock(side_effect=AssertionError("No hosted provider")))
+                read=Mock(side_effect=AssertionError("No hosted provider")))
 
             def consent(enabled, **kw):
                 return agent_arrival.voice(agent, w.transport, enabled=enabled, **kw)
@@ -136,7 +136,7 @@ class ConsentFollow(TestCase):
                     route.return_value = "synthetic-paired"
                     self.assertEqual(page(), [before])
                     acknowledge()
-                service.vault.for_sector.assert_not_called()
+                service.vault.read.assert_not_called()
                 service.swarm.org_api_request.assert_not_called()
                 return
             self.assertFalse(consent(False)["enabled"])
@@ -174,7 +174,7 @@ class ConsentFollow(TestCase):
                 org_attendance.sync(db, {actor: invite}, w.now)
             self.assertEqual(page(), [allowed])
             self.assertEqual(changes(), [])
-            service.vault.for_sector.assert_not_called()
+            service.vault.read.assert_not_called()
             service.swarm.org_api_request.assert_not_called()
 
     def test_current_consent_follow(self):

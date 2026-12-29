@@ -150,6 +150,26 @@ class PostgresVaultTest(TestCase):
                     action()
             self.assertEqual(self.row(), before)
 
+    def test_unexpected_slot_is_never_accepted_as_the_root_or_ignored(self):
+        vault = Vault(self.pool, MASTER)
+        vault.write(SAMPLE, 0)
+        original = self.row()
+        for statement in (
+            "UPDATE studio_vault SET slot='unexpected'",
+            "INSERT INTO studio_vault SELECT 'unexpected',revision,updated_at,nonce,ciphertext FROM studio_vault",
+        ):
+            with self.subTest(statement=statement), self.assertRaisesRegex(RuntimeError, "restore fixture"):
+                with self.pool.connection() as db:
+                    db.execute(statement)
+                    for action in (
+                        vault.read, vault.metadata, lambda: vault.write(None, 1),
+                        lambda: Vault(self.pool, MASTER),
+                    ):
+                        with self.assertRaises(VaultError):
+                            action()
+                    raise RuntimeError("restore fixture")
+            self.assertEqual(self.row(), original)
+
     def test_failure_after_update_rolls_back_and_redacts_diagnostics(self):
         vault = Vault(self.pool, MASTER)
         vault.write(SAMPLE, 0)

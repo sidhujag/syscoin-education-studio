@@ -3269,6 +3269,51 @@ for(const field of [true,false])test("Private response · held Enter cannot subm
   assert.deepEqual(writes,[]);
 });
 
+for(const width of [320,1180])test("Chat reader · a newer scroll survives a shrinking message at "+width,async t=>{
+  const {p,dm,card,history,requests,state}=await mount(t,{width});signedPrivateCard(card,history);
+  const reply=Promise.withResolvers();
+  state.hook=body=>body.action==="respond"?reply.promise:undefined;
+  t.after(()=>reply.resolve({event:card.event,submitted:true}));
+  await dm();
+  const row=p.locator('#messages [data-message="39"]');
+  await row.getByRole("button",{name:"Choose build",exact:true}).press("Enter");
+  await row.getByLabel("Build",{exact:true}).selectOption({label:"B"});
+  await row.getByRole("button",{name:"Send privately",exact:true}).press("Enter");
+  const pending=row.getByText("Sending privately…",{exact:true});
+  await pending.waitFor();
+  // Reserve space below the receipt, as a form does before collapsing.
+  // The reader scrolls to an earlier part of the same log in the
+  // same turn as the collapse, before the resize observer can run.
+  const settle=()=>row.evaluate(el=>new Promise(resolve=>{
+    const observer=new ResizeObserver(()=>{observer.disconnect();resolve();});
+    observer.observe(el);
+  }));
+  await pending.evaluate(el=>{
+    const space=document.createElement("div");
+    space.id="reserved-space";space.style.height="220px";el.after(space);
+  });
+  await settle();
+  const pane=p.locator("#messages");
+  await pane.evaluate(el=>el.scrollTop=el.scrollHeight-el.clientHeight-80);
+  await settle();
+  const before=await pending.evaluate(el=>{
+    const box=document.getElementById("messages"),top=box.scrollTop;
+    document.getElementById("reserved-space").remove();
+    const limit=box.scrollHeight-box.clientHeight;
+    box.scrollTop+=el.getBoundingClientRect().top-box.getBoundingClientRect().bottom+5;
+    const r=el.getBoundingClientRect(),edge=box.getBoundingClientRect().bottom;
+    const chosen=box.scrollTop;
+    return {top,limit,chosen,clipped:r.top<edge&&r.bottom>edge,focused:el===document.activeElement};
+  });
+  assert.ok(before.top>before.limit&&before.limit>before.chosen&&before.clipped&&before.focused,JSON.stringify(before));
+  await settle();
+  assert.equal(await pane.evaluate(el=>el.scrollTop),before.chosen);
+  reply.resolve({event:card.event,submitted:true});
+  await row.getByText("Sent privately.",{exact:true}).waitFor();await settle();
+  assert.equal(await pane.evaluate(el=>el.scrollTop),before.chosen);
+  assert.equal(requests.filter(r=>r.action==="respond").length,1);
+});
+
 for(const width of [320,1180])test("Agent-authored private DM form uses the ordinary chat response and exact retry at "+width,async t=>{
   const {p,dm,card,history,requests,writes,state}=await mount(t,{width});signedPrivateCard(card,history);
   const delivered=new Map();let lost=true;
@@ -3315,9 +3360,14 @@ for(const width of [320,1180])test("Agent-authored private DM form uses the ordi
   const messages=p.locator("#messages");
   await messages.hover();
   const bottom=await messages.evaluate(el=>el.scrollTop);
+  await messages.evaluate((el,start)=>{
+    el.addEventListener("scrollend",()=>{
+      if(el.scrollTop<start-300)window.privateReadSettled=true;
+    });
+  },bottom);
   await p.mouse.wheel(0,-500);
   await p.waitForFunction(bottom=>document.querySelector("#messages").scrollTop<bottom-300,bottom);
-  await p.waitForTimeout(150);
+  await p.waitForFunction(()=>window.privateReadSettled);
   const readPosition=await messages.evaluate(el=>el.scrollTop);
   assert.ok(await pending.evaluate(el=>el.getBoundingClientRect().top>=document.querySelector("#messages").getBoundingClientRect().bottom));
   receipt.resolve({error:"lost-receipt"});await retry.waitFor();

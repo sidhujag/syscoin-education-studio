@@ -132,6 +132,12 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     if(active?.matches("[role=status]")&&inView(active))return save();
     const row=anchor&&Array.from(box.children).find(n=>id(n)===anchor);
     const rect=(row||(mediaOnly?article:null))?.getBoundingClientRect(),edge=box.getBoundingClientRect().top;
+    // A focused message can shrink before its resize notification. If the
+    // saved row hasn't moved within the log, a newer scroll away from the
+    // bottom is the reader's position, even when the old offset no longer
+    // fits. A clamp alone would have left the reader at the new bottom.
+    if(row&&!paneResized()&&box.scrollTop!==top&&box.scrollTop<box.scrollHeight-box.clientHeight&&
+       Math.abs(rect.top-edge+box.scrollTop-(offset+top))<=.5)return save();
     // Native anchoring can move the log while keeping the same message
     // in view. Respect a gesture or a direct scroll to another message
     // even if its scroll event hasn't arrived yet.

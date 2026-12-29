@@ -34521,8 +34521,8 @@ for(const width of [320,1180])for(const mode of ["visible","clipped","newer","wh
 });
 
 // Media pagination reads attachment metadata, not the recording or photo bytes.
-async function sharedMediaPage(t,width,scale,mode,nativeClock=false){
- const f=await portal(t,{width,nativeClock}),{p,handlers,open}=f;
+async function sharedMediaPage(t,width,scale,mode,{nativeClock=false,wheel=false}={}){
+ const f=await portal(t,{width,nativeClock,wheel}),{p,handlers,open}=f;
  const epoch=nativeClock?Math.floor(Date.now()/1000):now;
  handlers.messages=member=>({member,items:[{id:91,member_id:member,created_at:epoch-90,body:"The spoken explanation is in Shared Media."}]});
  if(!nativeClock)await pauseBeforeOpen(p,2);
@@ -34556,7 +34556,7 @@ async function mediaPagerFocus(p){
 }
 for(const [width,scale] of [[320,1],[320,2],[1180,1]])for(const mode of ["success","failure","retry","unchanged","newer focus","wheel"])
  test("Shared Media pager · "+mode+" at "+width+" text="+scale,async t=>{
-   const {p,state,current,older,queries,reads,posts}=await sharedMediaPage(t,width,scale,mode);
+   const {p,state,current,older,queries,reads,posts}=await sharedMediaPage(t,width,scale,mode,{wheel:mode==="wheel"});
    const tab=p.locator('.shelf-tab[data-category="media"]'),control=p.locator(mode==="retry"?".shelf-retry":".shelf-older");
    // Native keyboard traversal from the roving Media tab, through only
    // metadata controls. No preview, audio, download or message activation.
@@ -34598,7 +34598,7 @@ for(const [width,scale] of [[320,1],[320,2],[1180,1]])for(const mode of ["succes
 // Preserve the native clamp or the same attachment, including without native scroll anchoring.
 for(const [width,scale] of [[320,2],[1180,1]])for(const change of ["vanished cursor","prepended metadata","prepend without anchoring"])
  test("Shared Media pager · wheel away and return "+change+" at "+width,async t=>{
-   const {p,state,current,queries,reads,posts}=await sharedMediaPage(t,width,scale,"success");
+   const {p,state,current,queries,reads,posts}=await sharedMediaPage(t,width,scale,"success",{wheel:true});
    const tab=p.locator('.shelf-tab[data-category="media"]'),pager=p.locator(".shelf-older"),pane=p.locator("#side-shared");
    if(change==="prepend without anchoring")await pane.evaluate(el=>el.style.overflowAnchor="none");
    const first=pane.locator('[data-event="'+current.items[0].id+'"]');
@@ -34679,14 +34679,15 @@ for(const [width,scale] of [[320,2],[1180,1]])for(const change of ["vanished cur
 
 // A native viewport clamp during a held page read is layout, not reader
 // motion. Genuine gestures, clipped origin and arbitrary scroll still win.
-for(const mode of ["resize only","resize and return","wheel then resize","wheel from interior then resize","resize then wheel","outward boundary wheel","outward boundary wheel blocking","outward boundary wheel reordered","expired reordered outward wheel","stationary outward then raw scroll","stationary outward then raw return","inward boundary wheel","canceled outward then raw scroll","programmatic scroll","programmatic boundary scroll","programmatic then outward boundary","newer focus","clipped origin"])
+for(const mode of ["resize only","resize and return","resize and return then scroll","resize then wheel and return","wheel then resize","wheel from interior then resize","resize then wheel","outward boundary wheel","outward boundary wheel blocking","outward boundary wheel reordered","expired reordered outward wheel","stationary outward then raw scroll","stationary outward then raw return","inward boundary wheel","canceled outward then raw scroll","programmatic scroll","programmatic boundary scroll","programmatic then outward boundary","newer focus","clipped origin"])
  test("Shared Media pager · native resize ownership "+mode,async t=>{
    const outward=mode.startsWith("outward boundary wheel"),canceled=mode==="canceled outward then raw scroll";
    const expired=mode==="expired reordered outward wheel",reordered=mode==="outward boundary wheel reordered"||expired;
    const stationaryReturn=mode==="stationary outward then raw return";
    const stationaryRaw=mode==="stationary outward then raw scroll"||stationaryReturn;
    const nativeClock=outward&&mode!=="outward boundary wheel blocking"||expired||stationaryRaw||mode==="programmatic then outward boundary";
-   const {p,state,current,queries,reads,posts}=await sharedMediaPage(t,320,2,"success",nativeClock);
+   const wheel=mode.includes("wheel")||stationaryRaw||canceled||mode==="programmatic then outward boundary";
+   const {p,state,current,queries,reads,posts}=await sharedMediaPage(t,320,2,"success",{nativeClock,wheel});
    // The default touch header now rounds to a whole pixel. Enlarge the
    // subtitle for the native clamp with a gap below minus half a pixel.
    if(reordered)await p.locator("#sector").evaluate(el=>el.style.fontSize="1.25rem");
@@ -34764,8 +34765,13 @@ for(const mode of ["resize only","resize and return","wheel then resize","wheel 
      });
      assert.ok(reordered?gap<-.5&&gap>=-1:gap>-.5&&gap<=.5,JSON.stringify({rotated,gap}));
    }
-   if(mode==="resize and return")await resize(320,340);
-   if(mode==="resize then wheel")await wheelReturn();
+   if(mode.startsWith("resize then wheel"))await wheelReturn();
+   if(mode.startsWith("resize and return")||mode==="resize then wheel and return")await resize(320,340);
+   if(mode==="resize and return then scroll"){
+     const returned=await geometry();
+     await pane.evaluate(el=>el.scrollTop-=1);
+     assert.equal((await geometry()).y,returned.y-1);
+   }
    let earlierInput;
    if(reordered||mode==="programmatic then outward boundary"){
      await pane.evaluate(el=>el.scrollTop-=1);
@@ -34843,7 +34849,7 @@ for(const mode of ["resize only","resize and return","wheel then resize","wheel 
    console.log("MEDIA_RESIZE_OWNERSHIP",JSON.stringify({mode,before,rotated,chosen,after,trace}));
    assert.deepEqual(queries.slice(count),[{thread:"dm:eng",before:0}]);
    assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
-   if(mode.startsWith("wheel")||mode==="resize then wheel"||outward||expired||stationaryRaw||canceled||mode==="inward boundary wheel"||mode==="programmatic then outward boundary")assert.ok(trace.trusted.includes("wheel"));
+   if(wheel)assert.ok(trace.trusted.includes("wheel"));
    else assert.deepEqual(trace.trusted,[]);
    if(mode==="newer focus")assert.equal(after.id,"side-close");
    else{

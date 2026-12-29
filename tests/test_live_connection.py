@@ -132,8 +132,7 @@ class Frames(TestCase):
 async def finish_opening_context(relay):
     # Keep the synthetic peer open until the optional startup append
     # finishes. Admission need not wait for the final fragment in a call.
-    async with asyncio.timeout(1.8):
-        await asyncio.shield(relay._opening_context)
+    await relay._opening_context
 
 
 class Connection(TestCase):
@@ -273,13 +272,11 @@ class Connection(TestCase):
             return data
         try:
             yield recv,send
-        finally:
             if identity.channel=="Studio call":
-                # Synthetic provider closes its exact local observer before teardown.
-                try:
-                    await asyncio.wait_for(asyncio.shield(runner),2)
-                except TimeoutError:
-                    pass
+                # A successful synthetic call includes the peer's scripted close.
+                # The enclosing private exchange already bounds the whole session.
+                await runner
+        finally:
             if not runner.done():
                 runner.cancel()
             await asyncio.gather(runner,return_exceptions=True)

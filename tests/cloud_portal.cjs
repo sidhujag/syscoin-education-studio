@@ -49912,3 +49912,27 @@ test("Independent Work entry origin · revisit nested Review · "+mode+" at "+wi
  }
  assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const count of [10,30])test("History modal · keyboard local Show more reveals first new conversation at "+width+" rows="+count,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width);
+  handlers.briefing=()=>({items:[],retired:[],more_threads:false,threads:Array.from({length:count},(_,i)=>({thread:'group:'+(i+1),title:'Release notes '+(i+1),preview:'Synthetic read-only update',created_at:now-i}))});
+  await open('/#settings');await enterHistory(p);
+  const rows=p.locator('#conversations [data-thread]'),pager=p.locator('#chat-more');
+  await rows.first().waitFor();await pauseAfterSetup(p);
+  assert.equal(await rows.count(),6);await rows.last().focus();await p.keyboard.press('Tab');
+  assert.ok(await pager.evaluate(e=>e===document.activeElement));assert.equal(await pager.innerText(),'Show more');
+  const before=reads.length;
+  await p.keyboard.press('Enter');assert.equal(await rows.count(),Math.min(18,count));
+  const state=await rows.nth(6).evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest('dialog').getBoundingClientRect();return {focused:e===document.activeElement,active:document.activeElement?.dataset.thread||document.activeElement?.id||document.activeElement?.tagName,inside:r.top>=Math.max(0,d.top)-1&&r.bottom<=Math.min(innerHeight,d.bottom)+1,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  console.log('LOCAL_HISTORY '+JSON.stringify({width,count,...state,pagerHidden:await pager.isHidden(),readDelta:reads.length-before,posts}));
+  assert.ok(state.focused&&state.inside&&state.hit,JSON.stringify(state));
+  await p.keyboard.press('Tab');assert.ok(await rows.nth(7).evaluate(e=>e===document.activeElement));
+  assert.equal(await pager.isHidden(),count<=18);
+  if(count>18){
+    await rows.last().focus();await p.keyboard.press('Tab');assert.ok(await pager.evaluate(e=>e===document.activeElement));
+    await p.keyboard.press('Enter');assert.equal(await rows.count(),count);assert.ok(await pager.isHidden());
+    assert.ok(await rows.nth(18).evaluate(e=>e===document.activeElement));
+    await p.keyboard.press('Tab');assert.ok(await rows.nth(19).evaluate(e=>e===document.activeElement));
+  }
+  assert.equal(reads.length,before);assert.deepEqual(posts,[]);
+});

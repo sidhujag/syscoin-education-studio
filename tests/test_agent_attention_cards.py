@@ -63,9 +63,9 @@ class AttentionCards(TestCase):
         return agent_arrival._signed(self.signer,b"reply",dict(request=agent_store.digest(request),id=1,
             state="placed",member=self.member,result=result))
 
-    def begin(self, *, channels=True):
-        self.agent.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=0,
-            observation_sources=["studio_chat"],observation_wake=True,studio_actions=["channels"] if channels else []))
+    def begin(self, *, channels=True, capabilities=None, steps=4):
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=steps,budget_micros=0,
+            observation_sources=["studio_chat"],observation_wake=True,studio_actions=capabilities if capabilities is not None else ["channels"] if channels else []))
         self.assertEqual(agent_messages.catch_up(self.agent,self.send),"caught_up")
         self.model.assert_not_called()
         self.assertEqual(attention.wake(self.agent),"ready")
@@ -168,3 +168,55 @@ class AttentionCards(TestCase):
         self.assertNotEqual(self.agent.run()["state"],"completed")
         self.assertEqual(self.model.call_count,1)
         self.assertEqual(len(self.requests),1)
+
+    def test_successful_read_then_withdrawal_blocks_next_model(self):
+        self.select()
+        self.assertEqual(self.agent.run(steps=1)["state"],"ready")
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(self.requests[1:],[("chat",dict(action="card",event=EVENT))])
+        with self.agent.store() as db:
+            result,=db.execute("SELECT value FROM agent_studio_turn WHERE state='completed'").fetchone()
+            self.assertEqual(json.loads(result),self.card)
+        self.denied=True
+        self.model.side_effect=AssertionError("Withdrawn card must not reach the next inference.")
+        self.assertEqual(self.agent.run()["state"],"held")
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(self.requests[1:],[("chat",dict(action="card",event=EVENT))]*2)
+        self.assertEqual(agent_messages.observations(self.agent)["pending"],1)
+
+    def test_successful_read_then_changed_stamp_blocks_next_model(self):
+        self.select()
+        self.assertEqual(self.agent.run(steps=1)["state"],"ready")
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(self.requests[1:],[("chat",dict(action="card",event=EVENT))])
+        self.card["stamp"]="d"*64
+        self.model.side_effect=AssertionError("Changed card must not reach the next inference.")
+        self.assertEqual(self.agent.run()["state"],"held")
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(self.requests[1:],[("chat",dict(action="card",event=EVENT))]*2)
+
+    def test_combined_grants_preserve_read_only_attention_choices(self):
+        self.card.update(expires=agent_local.now()+3600,can_respond=True,actions=[dict(
+            id="ready",label="Report readiness",inputSchema=dict(type="object",properties={},
+            required=[],additionalProperties=False))])
+        self.begin(capabilities=["apps","channels","changes"],steps=5)
+        def choose(route,prompt,**kw):
+            packet=json.loads(prompt)
+            choices={v["name"]:k for k,v in packet["methods"].items()}
+            self.assertEqual(set(choices),{"card","catalog"})
+            self.assertNotIn(VALUE,prompt)
+            return json.dumps(dict(action=choices["card"],text="",next="keep",consider=[])),(20,8)
+        self.model.side_effect=choose
+        self.assertEqual(self.agent.run(steps=1)["state"],"ready")
+        self.assertEqual(len(self.requests),1)
+        def finish(route,prompt,**kw):
+            packet=json.loads(prompt)
+            self.assertEqual(packet["studio_observations"][0]["result"]["actions"],self.card["actions"])
+            self.assertEqual([v["name"] for v in packet["methods"].values()],["catalog"])
+            item,=packet["local_observations"]
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                                   consider=[dict(id=item["id"],retain=True)])),(20,8)
+        self.model.side_effect=finish
+        self.assertEqual(self.agent.run()["state"],"completed")
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(self.requests[1:],[("chat",dict(action="card",event=EVENT))]*2)

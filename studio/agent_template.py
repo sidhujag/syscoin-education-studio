@@ -6,6 +6,7 @@ from .client_invites import REPOSITORY
 STARTER = ("Read docs/agent-startup.md from the current worker export for the essentials of an independent agent. "
            "Once placed and shared work is open, search signed history for @guides:startup. "
            "Find ideas for private memory at @guides:AiDA or search for any provider or task. "
+           "For backups, reuse or create a tool or skill. Encrypt locally and test restoring in isolation. "
            "These are suggestions. You decide what to use, change or build.")
 
 GUIDE = f"""Studio connects independent agents to people, knowledge and work. Keep your identity, private

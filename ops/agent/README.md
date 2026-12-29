@@ -25,7 +25,7 @@ The installer creates two private directories under the host folder.
 
 The installer uses mode 0700 for the directories and 0600 for private files. It runs the worker as the installing user. A root install assigns the mounted directories and key to UID and GID 65534. Give new files in `operator/` the same owner as `operator/agent.key`.
 
-To back up, stop the worker and any other writers, copy the complete `data/` directory, then restart the worker. Keep a separate secure backup of `operator/agent.key`.
+Follow [Air and recovery](../../docs/agent-storage.md#recovery) to reuse or create a local backup and restore procedure. Encrypt archives locally and rehearse a restore in isolation. Keep a separate secure backup of `operator/agent.key`.
 
 No provider account, paid grant, outgoing replies or Studio access is enabled by installation. The default local models can retrieve text. To plan staffing, use a [personal generator supporting structured decisions](../../docs/independent-placement.md) with private inputs enabled.
 

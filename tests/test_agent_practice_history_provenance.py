@@ -102,12 +102,15 @@ class PracticeHistoryProvenance(TestCase):
             self.enterContext(patch(target,side_effect=AssertionError("Offline only.")))
         self.a=Agent.create(Path(self.enterContext(TemporaryDirectory()))/"worker","Reader")
 
-    def check(self,keys,expected):
+    def check(self,keys,expected,*,query=""):
         a=Agent(self.a.path)
-        selector=dict(query="",cursor="",open=keys)
+        selector=dict(query=query,cursor="",open=[] if query else keys)
         with a.store() as db:
             page,pin=agent_recall.capture_page(db,a,selector)
-            self.assertEqual([row["id"] for row in page["items"]],keys)
+            if query:
+                self.assertCountEqual([row["id"] for row in page["items"]],keys)
+            else:
+                self.assertEqual([row["id"] for row in page["items"]],keys)
             self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
         goal=selected_goal(a,selector)
         seen=[]
@@ -127,11 +130,17 @@ class PracticeHistoryProvenance(TestCase):
         # The presentation fix must not change source evidence or recover
         # a different model receipt after a cold restart.
         with Agent(a.path).store() as db:
-            self.assertEqual(agent_recall.capture_page(db,a,selector),(page,pin))
+            if not query:
+                self.assertEqual(agent_recall.capture_page(db,a,selector),(page,pin))
+            # The completed answer can itself be a new ranked hit. Recover
+            # the original view, never a newly ranked search.
             self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
         with patch.object(agent_models,"complete",side_effect=AssertionError("No repeated model receipt.")):
             self.assertEqual(Agent(a.path).run(goal=goal),result)
-        self.assertEqual(seen,expected)
+        if query:
+            self.assertCountEqual(seen,expected)
+        else:
+            self.assertEqual(seen,expected)
 
     def test_authored_practice_receipt_is_own_experience(self):
         practice,work=prepare(self.a)
@@ -148,3 +157,13 @@ class PracticeHistoryProvenance(TestCase):
         incoming,outgoing=seed_messages(self.a)
         self.check([incoming,outgoing],
                    [("studio_chat","external","José Reviewer"),("studio_chat","external","self")])
+
+
+    def test_ranked_query_keeps_exact_signed_attribution(self):
+        self.a.memory(enabled=True)
+        with self.a.store(write=True) as db:
+            agent_inference.grant(db,self.a.actor,route=ROUTE,payer="own",calls=12,private=True)
+        incoming,outgoing=seed_messages(self.a)
+        self.check([incoming,outgoing],
+                   [("studio_chat","external","José Reviewer"),("studio_chat","external","self")],
+                   query="Café workshop")

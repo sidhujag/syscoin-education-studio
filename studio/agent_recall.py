@@ -472,19 +472,28 @@ def _record_stamp(record):
     return agent_store.digest({k:v for k,v in record.items() if k not in derived})
 
 
+def record_evidence(db,ident,agent=None,memo=None):
+    """The current exact record and its original source pin, in the same read."""
+    # A malicious/corrupt circular pointer must not keep reopening itself.
+    memo={("local-record",ident):None} if memo is None else memo
+    try:
+        if record:=exact_record(db,ident,agent,memo):
+            return record,_record_stamp(record)
+    except (ValueError,RecursionError):
+        pass
+    return None,None
+
+
 def record_pin(db,ident,agent=None,memo=None):
     memo={} if memo is None else memo
     key=("local-record",ident)
     if key in memo:
         return memo[key]
-    # A malicious/corrupt circular pointer must not keep reopening itself.
     memo[key]=None
-    try:
-        if record:=exact_record(db,ident,agent,memo):
-            memo[key]=_record_stamp(record)
-            memo["local-record-source",ident]=record["source"]
-    except (ValueError,RecursionError):
-        pass
+    record,pin=record_evidence(db,ident,agent,memo)
+    if record is not None:
+        memo[key]=pin
+        memo["local-record-source",ident]=record["source"]
     return memo[key]
 
 

@@ -620,11 +620,13 @@ class Agent:
             unreconciled = [dict(r) for r in db.execute("""SELECT request_id,usage_ref,state,started,
                 cost AS cost_micros FROM agent_model_runs WHERE actor=? AND reconciled IS NULL
                 AND (state='unknown' OR cost IS NULL) ORDER BY started,rowid""", (self.actor,))]
-            # A legacy worker could report a tool rollback before surfacing
-            # the unanswered summary request. Replanning cannot resolve it.
+            # An interrupted step can retain its previous phase even after
+            # its model request was reserved. Report that exact unresolved
+            # receipt without changing active, delayed or completed work.
             uncertain = {r["request_id"] for r in unreconciled if r["state"] == "unknown"}
             for goal in goals:
-                if goal["state"] == "help" and goal["request_id"] in uncertain:
+                if (goal["state"] not in ("completed", "running", "unknown")
+                        and "retry_at" not in goal and goal["request_id"] in uncertain):
                     goal.update(state="unknown", reason="Reconcile the outstanding request before replanning.")
             continuation = (dict(continuation=agent_iterative.standing_settings(db,self.actor))
                             if agent_iterative._standing(db) else {})

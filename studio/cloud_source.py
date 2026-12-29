@@ -50,7 +50,7 @@ def _registrations():
 
 def configured():
     try:
-        return bool(_registrations() or cloud_snapshot.available(os.getenv("VERCEL_DEPLOYMENT_ID")))
+        return bool(_registrations())
     except Refused:
         return False
 

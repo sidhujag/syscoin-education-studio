@@ -151,12 +151,16 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             from . import agent_recall
             for row in page["items"]:
                 ident=row["id"]
-                if not (pin:=agent_recall.record_pin(db,ident)):
+                exact,pin=agent_recall.record_evidence(db,ident)
+                if not pin:
                     continue
                 internal=row["source"] in ("reflection","note","transferred note","practice","work")
+                # A ranked excerpt may only include the byline as prose.
+                # Use its exact current source's structured attribution
+                # without widening the selected excerpt or changing its pin.
                 view=dict(kind="history",source_kind=row["source"],source_id=ident,
                           origin="internal" if internal else "external",
-                          who=row.get("who",row.get("name",row.get("role","self" if internal else "correspondent"))),
+                          who=exact.get("who",exact.get("name",exact.get("role","self" if internal else "correspondent"))),
                           at=row["at"],audience=row.get("audience","agent_private"),record=row,
                           **{k:row[k] for k in ("direction","speech","timing") if k in row})
                 if row.get("direction")=="outgoing":

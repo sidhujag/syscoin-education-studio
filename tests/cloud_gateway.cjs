@@ -40,7 +40,6 @@ test("The root Vercel build publishes only approved static assets and excludes p
   writeFileSync(path.join(cwd,"LICENSE"),license);
   mkdirSync(path.join(cwd,"portal"));
   mkdirSync(path.join(cwd,"studio"));
-  writeFileSync(path.join(cwd,"studio/cloud_snapshot.py"),readFileSync(path.join(__dirname,"../studio/cloud_snapshot.py")));
   mkdirSync(path.join(cwd,"api"));
   mkdirSync(path.join(cwd,"scripts"));
   for(const helper of [stageHelper,mediaCatalog])
@@ -85,7 +84,6 @@ test("Portal build rejects missing or linked sources before private preparation 
   const write=(file,data)=>writeFileSync(path.join(cwd,file),data);
   for(const file of ["scripts/build_portal.py",stageHelper,mediaCatalog])
     write(file,readFileSync(path.join(__dirname,"..",file)));
-  write("studio/cloud_snapshot.py","def package(): raise RuntimeError('unexpected preparation')");
   write("scripts/setup_org_models.py","def main(argv): raise RuntimeError('unexpected model setup')");
   for(const file of assets)write("portal/"+file,file);
   const build=()=>execFileSync("python3",["-B","scripts/build_portal.py"],
@@ -113,7 +111,6 @@ test("Portal build rejects multiply-linked approved paths before copying",t=>{
   const write=(file,data)=>writeFileSync(path.join(cwd,file),data);
   for(const file of ["scripts/build_portal.py",stageHelper,mediaCatalog])
     write(file,readFileSync(path.join(__dirname,"..",file)));
-  write("studio/cloud_snapshot.py","def package(): pass");
   write("scripts/setup_org_models.py","def main(argv): pass");
   for(const file of assets)write("portal/"+file,file);
   write("LICENSE",license);
@@ -135,19 +132,19 @@ test("Portal build rejects multiply-linked approved paths before copying",t=>{
   assert.equal(readFileSync(path.join(cwd,"fixture.txt"),"utf8"),"ordinary synthetic fixture");
   // Recheck after preparation rather than trusting the earlier inventory.
   rmSync(published);
-  write("studio/cloud_snapshot.py","import os\ndef package(): os.link('fixture.txt','public/app.js')");
+  write("scripts/setup_org_models.py","import os\ndef main(argv): os.link('fixture.txt','public/app.js')");
   assert.throws(build,/linked portal asset at copy boundary/);
   assert.equal(readFileSync(path.join(cwd,"fixture.txt"),"utf8"),"ordinary synthetic fixture");
 });
 
-test("The deployment filter preserves a pinned Git commit for private Studio fixes",t=>{
+test("The deployment filter excludes Git objects and builds without a private source pack",t=>{
   const root=mkdtempSync(path.join(tmpdir(),"studio-git-build-"));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const env={PATH:process.env.PATH,HOME:root,GIT_CONFIG_NOSYSTEM:"1"};
   const git=(...args)=>execFileSync("git",args,{cwd:root,env,encoding:"utf8"}).trim();
   git("init","-q","--template=");
   for(const dir of ["studio","scripts","portal"])mkdirSync(path.join(root,dir));
-  for(const file of ["studio/cloud_snapshot.py","scripts/build_portal.py",stageHelper,mediaCatalog]){
+  for(const file of ["scripts/build_portal.py",stageHelper,mediaCatalog]){
     writeFileSync(path.join(root,file),readFileSync(path.join(__dirname,"..",file)));
   }
   writeFileSync(path.join(root,"scripts/setup_org_models.py"),"def main(argv): pass");
@@ -169,17 +166,22 @@ test("The deployment filter preserves a pinned Git commit for private Studio fix
   assert.deepEqual(required.filter(file=>ignored.includes(file)),[],
     "The Vercel filter must include every file needed to build the portal");
   assert.ok(ignored.includes(".git/config")&&ignored.includes(".git/index"));
+  assert.deepEqual(files.filter(file=>!ignored.includes(file)),[], "All Git files, including refs and objects, must be excluded");
   for(const file of ignored)rmSync(path.join(root,file));
   const build=target=>execFileSync("/bin/sh",["-c",config.buildCommand],{cwd:root,env:{...env,...noMedia,
     VERCEL_ENV:target,VERCEL_GIT_REPO_OWNER:"sidhujag",VERCEL_GIT_REPO_SLUG:"syscoin-education-studio",
     VERCEL_GIT_COMMIT_SHA:head}});
   build("production");
-  assert.equal(readFileSync(path.join(root,"studio/deployment.pack")).subarray(0,44).toString(),head+"PACK");
+  assert.ok(!readdirSync(path.join(root,"studio")).includes("deployment.pack"));
   assert.deepEqual(readdirSync(path.join(root,"public")).sort(),publicAssets);
   assert.deepEqual(readFileSync(path.join(root,"public/LICENSE.txt")),license);
-  assert.match(build("preview").toString(), /Verified Studio Git snapshot/);
+  build("preview");
+  assert.deepEqual(readdirSync(path.join(root,"public")).sort(),publicAssets);
+  assert.deepEqual(readFileSync(path.join(root,"public/LICENSE.txt")),license);
   assert.ok(!readdirSync(path.join(root,"studio")).includes("deployment.pack"));
   assert.match(config.functions["api/studio.py"].excludeFiles,/\.git\/\*\*/);
+  assert.match(config.functions["api/studio.py"].excludeFiles,/studio\/deployment\.pack/);
+  assert.doesNotMatch(config.functions["api/studio.py"].includeFiles,/deployment\.pack/);
 });
 
 test("Only the isolated Apps relay permits embedding and only public portraits permit revalidation",()=>{
@@ -248,7 +250,6 @@ test("Public and Meet builds stage only selected silent clips, never retired cam
     mkdirSync(path.join(cwd,dir),{recursive:true});
   for(const file of ["scripts/build_portal.py","scripts/build_meet_stage.py",stageHelper,mediaCatalog])
     write(file,readFileSync(path.join(__dirname,"..",file)));
-  write("studio/cloud_snapshot.py","def package(): pass");
   write("scripts/setup_org_models.py","def main(argv): pass");
   for(const file of assets)write("portal/"+file,readFileSync(path.join(__dirname,"../portal",file)));
   write("LICENSE",license);
@@ -302,7 +303,6 @@ test("A standard build includes exact static portraits and the original walkthro
   for(const file of ["LICENSE","scripts/build_portal.py","scripts/build_meet_stage.py",stageHelper,mediaCatalog,
                     ...assets.concat(media).map(name=>"portal/"+name)])
     writeFileSync(path.join(cwd,file),readFileSync(path.join(__dirname,"..",file)));
-  writeFileSync(path.join(cwd,"studio/cloud_snapshot.py"),"def package(): pass");
   writeFileSync(path.join(cwd,"scripts/setup_org_models.py"),"def main(argv): pass");
   writeFileSync(path.join(cwd,"portal/clips/unused.webm"),"unused");
   writeFileSync(path.join(cwd,"portal/motion/p01-articulation.webm"),"unused");

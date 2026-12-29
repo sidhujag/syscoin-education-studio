@@ -56,7 +56,9 @@ def _example(value, limit):
     """Compare exact JSON, including the distinction between booleans and numbers."""
     try:
         raw = agent_store.encode(value).encode()
-        if len(raw)>limit or json.loads(raw)!=value:
+        # Plain strings retain their original UTF-8 bounds, excluding JSON escapes.
+        size = len(value.encode()) if type(value) is str else len(raw)
+        if size>limit or json.loads(raw)!=value:
             raise ValueError
         agent_store._check(value)
     except (ValueError, TypeError, RecursionError):

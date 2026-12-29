@@ -584,7 +584,8 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       }
     }
   }
-  function leave(){
+  function leave(replacing){
+    if(replacing&&!panel.canDiscard(replacing))return false;
     ++epoch;leaving=true;dismiss();panel.close();leaving=false;
   }
   function check(){

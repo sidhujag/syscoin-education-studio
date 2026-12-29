@@ -769,8 +769,9 @@ export function createApps(host){
     b.replaceChildren(icon(expanded?"restore":"expand"));
   }
   function launch(view,launcher){
-    origin=host.origin(launcher);
-    if(!valid(origin))return;
+    const next=host.origin(launcher);
+    if(!valid(next)||!canDiscard())return;
+    origin=next;
     finishCheck(true);
     stack.forEach(dropResponse);stack.length=0;expanded=false;frame.classList.remove("ap-wide");
     host.show(false,launcher);
@@ -793,6 +794,7 @@ export function createApps(host){
     stack.push(view);paint(Boolean(view.scroll),focus??(stack.length===1||host.root.contains(document.activeElement)||document.activeElement===document.body));
   }
   function back(){
+    if(!canDiscard())return;
     if(stack.length<2)return close();
     const from=stack.pop();dropResponse(from);
     // A provider view checks its own operation. Its prior page can still
@@ -1247,7 +1249,7 @@ export function createApps(host){
     const size=toolButton(expanded?"restore":"expand",expanded?"Return to panel":"Expand app",resize);
     size.classList.add("ap-size");size.dataset.panelControl="size";
     const previous=toolButton("back","Back",back);previous.dataset.panelControl="back";
-    const dismiss=toolButton("close","Close Apps",close);dismiss.dataset.panelControl="close";
+    const dismiss=toolButton("close","Close Apps",()=>{if(canDiscard())close();});dismiss.dataset.panelControl="close";
     top.replaceChildren(previous,title,size,dismiss);
     if(v.checkReturn){
       delete v.checkReturn;
@@ -2208,11 +2210,21 @@ export function createApps(host){
     controls.form.oninput=()=>{draft.edited=true;};
     return controls;
   }
-  // A completed operation keeps its inputs for reuse. Only a new edit or
-  // this form's own unresolved request needs protection on workspace exit.
-  function hasDraft(){
-    return [...drafts.values()].some(({key,id,fields,edited})=>
-      (edited||calls.get(key)?.formId===id)&&[...fields.values()].some(Boolean));
+  const filled=fields=>fields&&[...fields.values()].some(Boolean);
+  // Tool inputs survive navigation within this workspace. A response lives
+  // only in its own reader, even if another copy shows the same question.
+  function hasDraft(scope){
+    if(!scope&&[...drafts.values()].some(({key,id,fields,edited})=>
+      (edited||calls.get(key)?.formId===id)&&filled(fields)))return true;
+    if((!scope||scope.contains(host.root))&&stack.some(v=>filled(v.responseDraft?.draft)))return true;
+    for(const [slot,render] of cards)
+      if(render?.hasDraft?.()&&(!scope||scope.contains(slot)))return true;
+    return false;
+  }
+  // Only explicit navigation can ask. Session and access changes still
+  // retire the editor immediately.
+  function canDiscard(scope){
+    return !hasDraft(host.root)&&(!scope||!hasDraft(scope))||confirm("Discard unsent private responses?");
   }
   const sameReceipt=(r,app,source)=>r.native===true&&r.present===false&&
     r.app===app.id&&r.revision===app.revision&&r.request_id===source;
@@ -3220,6 +3232,7 @@ export function createApps(host){
     if(previous?.question&&previous.question!==projection)votes.delete(c.event);
     render.confirmed=questions.get(c.event);
     render.question=()=>sent&&!c.sent?{...c,sent:true}:c;
+    if(!full)render.hasDraft=()=>editing?.fields.form.isConnected&&filled(editing.draft);
     render.refresh=next=>{
       if(!mounted()||projection!==responseProjection(next))return false;
       // The full reader may outlive its inline launcher. A successful
@@ -3422,7 +3435,7 @@ export function createApps(host){
       if(slot.dataset.appEvent===String(job.body.event))render?.(job,item,error);
     }
   }
-  return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,hasDraft,
+  return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,hasDraft,canDiscard,
     tracksSettings:field=>!!settingsReader&&body.contains(field)&&field===document.activeElement,
     relocateFocus(focus,setup){
       // The dialog briefly blurs on a dock change. Preserve the current

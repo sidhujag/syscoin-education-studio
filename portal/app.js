@@ -110,6 +110,7 @@ function refreshReceipt(){
   else if(label.data!==message)label.data=message;
 }
 let participant,apps,appLoad;
+const privateResponse=()=>apps?.hasDraft($("detail"));
 // Optional, including its code and stylesheet. Neither a slow asset nor an
 // obsolete account's callback should hold up or replace a working chat.
 function syncApps(){
@@ -314,7 +315,7 @@ function openMemberContact(id,profile=true,restore,beforeOpen){
   const reason=switchReason();
   if(reason)return reason;
   if(profileEdits())return "Save or discard your profile changes first.";
-  if(tools.hasDraft()||selected!==id&&chat.hasDraft()&&!parkPlain())
+  if(tools.hasDraft()||selected!==id&&(privateResponse()||chat.hasDraft()&&!parkPlain()))
     return profile?"Finish or clear your draft before opening a profile.":"Finish or clear your draft before opening this chat.";
   const opening=!$("detail").open;
   beforeOpen?.();
@@ -360,7 +361,7 @@ function createReason(){
   const reason=switchReason();
   if(reason)return reason;
   if(profileEdits())return "Save or discard your profile changes first.";
-  if(chat.hasDraft()&&!parkable()||tools.hasDraft())return "Finish or clear your draft before creating a channel.";
+  if(privateResponse()||chat.hasDraft()&&!parkable()||tools.hasDraft())return "Finish or clear your draft before creating a channel.";
 }
 function hasRail(){
   return owner()&&!retired&&session.conversations===true&&state&&!state.founder_pending&&Date.now()<session.expires_at*1000;
@@ -460,7 +461,7 @@ const inbox=inboxPanel({api,name:id=>roster.has(id)?rosterContact(roster.get(id)
     if(retired||!owner()||tools.busy()||tools.hasDraft())return false;
     if(conversation()===key)return !busy;
     if(busy&&key.startsWith("decision:"))return false;
-    if(switchReason()||profileEdits()||document.querySelector("dialog[open]:not(#chat-inbox):not(#detail)")||
+    if(switchReason()||profileEdits()||privateResponse()||document.querySelector("dialog[open]:not(#chat-inbox):not(#detail)")||
        chat.hasDraft()&&(!(key.startsWith("dm:")||key.startsWith("group:"))||!parkPlain())){
       if($("detail").open)text("receipt","New message in your inbox. Finish here to open it.");
       return false;
@@ -2986,12 +2987,17 @@ function inspect(id,cursor=null){
 }
 function canLeaveChat(){
   if(tools.busy())return false;
-  const draft=chat.hasDraft()||tools.hasDraft();
+  const response=privateResponse(),draft=response||chat.hasDraft()||tools.hasDraft();
   const warning=tools.uncertain()?"Delivery of your thread reply is unconfirmed. ":"";
   if(draft&&busy&&pendingPost?.dispatched)return confirm(warning+"Your message may still be delivered. Close this chat and discard any unsaved edits?");
   if(warning||pendingPost?.uncertain)return confirm(warning+(pendingPost?.uncertain?"Message delivery is unconfirmed. ":"")+
-    (chat.hasDraft()||profileEdits()?"Leave without checking and discard unsaved edits?":"Leave without checking delivery?"));
+    (response||chat.hasDraft()||profileEdits()?"Leave without checking and discard unsaved edits?":"Leave without checking delivery?"));
   if(guidance.editing())return confirm("Leave this chat and discard unsaved profile and message drafts?");
+  if(response){
+    if(!confirm("Discard unsent private responses and other unsaved edits in this chat?"))return false;
+    parkPlain();
+    return true;
+  }
   return !draft||parkPlain()||confirm(plainDrafts.has(conversation())?
     "Discard this draft? Your earlier draft will still be here when you reopen this chat.":"Discard the unsent draft?");
 }

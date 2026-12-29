@@ -1039,7 +1039,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   const files=mediaViewer(api,changed,{
     root:log,removed(event,id){remove($("messages"),event,id);removed(event,id);}
   });
-  const hasDraft=()=>!!(input.value||pending);
+  const hasDraft=()=>!!(input.value||pending||apps()?.hasDraft(log));
   // Archiving a native channel does not change the membership revision.
   // Wait for both the channel and the thread to clear the posting restriction.
   const restricted=g=>g?.status?.restore_required===true;

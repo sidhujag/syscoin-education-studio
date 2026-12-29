@@ -481,7 +481,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     return h;
   }
   function choose(next,event){
-    apps()?.leave();
+    if(apps()?.leave(next===main?side:space)===false)return;
     menu=false;stack=[];detail=null;
     main=next;directoryVersion=null;layout();
     // Keyboard activation should skip the rest of a long directory. Pointer
@@ -490,13 +490,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   function inspect(next){
     if(detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread)return;
-    apps()?.leave();
+    if(apps()?.leave(side)===false)return;
     if(detail)stack.push(detail);
     detail=next;menu=false;layout();
     focusNavigation(side.querySelector(".ph-head button"));
   }
   function back(){
-    apps()?.leave();
+    if(apps()?.leave(side)===false)return;
     detail=stack.pop()||null;layout();
     // While membership is being checked, People is absent and the
     // composer's controls are hidden. The channel heading survives the read.

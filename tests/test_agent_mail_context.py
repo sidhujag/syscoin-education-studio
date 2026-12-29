@@ -377,7 +377,7 @@ class Context(TestCase):
         grant=SimpleNamespace(context="private",media=True,_agent=self.actor,
             _cfg=SimpleNamespace(live_route=accounts.MODEL,origin="",voice=True),
             _record={},api_key=accounts.KEYS[0],anam_account=None,_anam=None,
-            observer_current=lambda:True,current=lambda:True,local_recall_allowed=lambda:True)
+            observer_current=lambda:True,current=lambda db=None:True,local_recall_allowed=lambda:True)
         self.enterContext(patch.object(agent_arrival,"https",return_value=self.p.exchange))
         # Synthetic voice approval; actual combined signed voice/receipt
         # exchange is covered by the actor RTC fixture.

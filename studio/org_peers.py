@@ -639,14 +639,23 @@ def _live_receipt(scope, prior):
 def _publish_roots(scope, item, signed):
     if not signed or not isinstance(item,dict):
         return None
-    if item.get("kind")=="opportunity" and "target" not in item:
+    kind = item.get("kind")
+    if kind in ("opportunity", "record") and "target" not in item:
         return []
-    if item.get("kind")!="contribution":
+    target = item.get("target")
+    if kind=="evidence" and type(target) is int and 0<target<2**63:
+        # Evidence depends on the complete contribution branch, including
+        # earlier versions and negative checks. Receipt uniqueness is still
+        # checked against the whole workspace in Board._evidence.
+        parent = scope.db.execute("""SELECT e.target FROM org_peer_entries e
+            JOIN org_peer_entries p ON p.id=e.target AND p.goal=e.goal AND p.kind='opportunity'
+            WHERE e.id=%s AND e.goal=%s AND e.kind='contribution'""", (target,scope.goal)).fetchone()
+        return [parent[0]] if parent else None
+    if kind!="contribution":
         return None
     # A contribution uses its own opportunity and that branch's prior
     # versions. Keep malformed or cross-branch references on the original
     # validation path, including the original conflict/error distinction.
-    target = item.get("target")
     related = [item[k] for k in ("fork","replaces") if k in item]
     if any(type(k) is not int or not 0<k<2**63 for k in (target,*related)):
         return None
@@ -702,7 +711,7 @@ def _write(scope, principal, data, *, signed=False):
         _only(data,("action","grant","operation","target"),("reason",))
         result = (org_field_reports.withdraw(scope,_id(data["target"]),data.get("reason",""))
                   or Board(scope).amend(data,signed=True))
-    elif data.get("action") in ("claim","release"):
+    elif data.get("action") in ("claim","release") or signed and data.get("action")=="close":
         key = _id(data["target"])
         root = scope.db.execute("SELECT 1 FROM org_peer_entries WHERE id=%s AND goal=%s AND kind='opportunity'",
                                 (key,scope.goal)).fetchone()

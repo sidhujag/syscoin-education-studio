@@ -38,13 +38,13 @@ class Recall(TestCase):
         a = self.agent
         core = a.remember("Syscoin Core release checklist.")
         aux = a.remember("Explica la prueba de trabajo auxiliar.")
-        a.remember("Separate the proof from unrelated work.")
+        ordinary=a.remember("Separate the proof from unrelated work.")
         a.remember("Merge mining.")
         for value, expected in (("Syscoin", core), ("release", core), ("TRABAJO", aux)):
             self.assertEqual([i["id"] for i in self.lookup(value)["items"]], [expected])
         self.assertFalse(self.lookup("lanzamiento")["items"])
         self.assertEqual(self.lookup("minin"), {"items": [], "truncated": False})
-        self.assertFalse(self.lookup("the")["items"])
+        self.assertEqual([r["id"] for r in self.lookup("the")["items"]],[ordinary])
 
     def test_explicit_note_recall_keeps_literal_terms_alongside_soft_words(self):
         a=self.agent
@@ -54,11 +54,11 @@ class Recall(TestCase):
         self.assertEqual([row["id"] for row in cold.recall("IT")],[key])
         self.assertEqual([row["id"] for row in cold.recall("IT budget")],[key,*newer[::-1][:5]])
         self.assertEqual([row["id"] for row in cold.recall("it_budget")],[key,*newer[::-1][:5]])
-        self.assertEqual([row["id"] for row in cold.recall("it budget")],newer[::-1])
+        self.assertEqual([row["id"] for row in cold.recall("it budget")],[key,*newer[::-1][:5]])
         self.assertEqual([row["id"] for row in cold.recall("budget")],newer[::-1])
         self.assertEqual(cold.recall("budgetary"),[])
         for query,expected in (("IT",[key]),("IT budget",[key,*newer[::-1][:5]]),
-                ("it_budget",[key,*newer[::-1][:5]]),("it budget",newer[::-1]),
+                ("it_budget",[key,*newer[::-1][:5]]),("it budget",[key,*newer[::-1][:5]]),("it",[key]),
                 ("budget",newer[::-1]),("budgetary",[]),("the",[])):
             self.assertEqual([r["id"] for r in cold.recall(query)],expected)
             self.assertEqual([r["id"] for r in self.lookup(query,agent=cold)["items"]],expected)
@@ -67,12 +67,12 @@ class Recall(TestCase):
             first,pin=agent_recall.capture_page(db,cold,selector)
             self.assertEqual([r["id"] for r in first["items"]],[key,*newer[::-1][:5]])
             self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),first)
-            self.assertTrue(first["cursor"].startswith("mem5_"))
+            self.assertTrue(first["cursor"].startswith("mem6_"))
             selector["cursor"]=first["cursor"]
             second,pin=agent_recall.capture_page(db,cold,selector)
             self.assertEqual([r["id"] for r in second["items"]],[newer[0]])
             self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),second)
-            for prefix in ("mem3_","mem4_"):
+            for prefix in ("mem3_","mem4_","mem5_"):
                 with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
                     agent_recall.page(db,"IT budget",agent=cold,cursor=prefix+first["cursor"][5:])
 
@@ -89,8 +89,7 @@ class Recall(TestCase):
             self.assertNotIn("Budget later line.",item["text"])
             self.assertEqual(agent_recall.restore_page(db,a,selector,pin),found)
             ordinary=agent_recall.page(db,"it budget",agent=a)
-            self.assertIn("Budget later line.",ordinary["items"][0]["text"])
-            self.assertNotIn("IT budget line.",ordinary["items"][0]["text"])
+            self.assertEqual(ordinary,found)
 
     def test_identifiers_beat_equally_relevant_prose_and_preserve_direct_tokens(self):
         a=self.agent
@@ -102,24 +101,31 @@ class Recall(TestCase):
         self.assertEqual(a.recall("it budget")[0]["id"],newer[-1])
         self.assertEqual(a.recall("it")[0]["id"],newer[-1])
         self.assertEqual(a.recall("http")[0]["id"],key)
-        self.assertFalse(self.lookup("it")["items"])
+        self.assertEqual([r["id"] for r in self.lookup("it")["items"]],newer[::-1][:6])
+        self.assertEqual([r["id"] for r in self.lookup("http")["items"]],[key])
 
-    def test_single_page_excerpt_restores_old_choice_and_rechecks_the_whole_source(self):
+    def test_single_page_excerpt_restores_current_choice_and_rechecks_the_whole_source(self):
         a=self.agent
         key=a.remember("IT budget approved. "+"A separate update. "*60+"Budget closed.")
         selector=dict(query="IT budget",cursor="",open=[])
         with a.store() as db:
             fresh,pin=agent_recall.capture_page(db,a,selector)
-            # The prior ranking used only ordinary words, even for an acronym.
-            old,prior=agent_recall.capture_page(db,a,dict(selector,query="it budget"))
+            lower=dict(selector,query="it budget")
+            current,current_pin=agent_recall.capture_page(db,a,lower)
+            self.assertEqual(current,fresh)
+            self.assertEqual(agent_recall.restore_page(db,a,lower,current_pin),current)
+            self.assertIn("IT budget approved.",fresh["items"][0]["text"])
+            self.assertEqual(agent_recall.restore_page(db,a,selector,pin),fresh)
+            # A saved older exact excerpt is not a fresh ranked search.
+            with patch.object(agent_recall.client_terms,"_literal_query",return_value=({"budget"},set(),set())):
+                old,prior=agent_recall.capture_page(db,a,lower)
+            prior.pop("ranking")
             self.assertFalse(prior["cursor"])
             self.assertEqual(prior["rows"],pin["rows"])
             self.assertIn("Budget closed.",old["items"][0]["text"])
-            self.assertIn("IT budget approved.",fresh["items"][0]["text"])
             self.assertNotEqual(pin["view"],prior["view"])
             prior["binding"]=pin["binding"]
             self.assertEqual(agent_recall.restore_page(db,a,selector,prior),old)
-            self.assertEqual(agent_recall.restore_page(db,a,selector,pin),fresh)
             with self.assertRaises(ValueError):
                 agent_recall.restore_page(db,a,selector,dict(prior,view=pin["view"]))
             prior.pop("view")
@@ -129,7 +135,7 @@ class Recall(TestCase):
         with a.store(write=True) as db:
             db.execute("DELETE FROM memories WHERE id=?",(key,))
         with a.store() as db:
-            for receipt in (prior,pin):
+            for receipt in (prior,pin,current_pin):
                 with self.assertRaises(ValueError):
                     agent_recall.restore_page(db,a,selector,receipt,legacy_offer=True)
 
@@ -158,7 +164,7 @@ class Recall(TestCase):
             with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
                 agent_recall.page(db,"Syscoin Core",agent=a,cursor=previous,limit=6)
             self.assertEqual(agent_recall.restore_page(db,a,selector,dict(pin,cursor=previous)),dict(old,cursor=previous))
-            self.assertTrue(old["cursor"].startswith("mem3_"))
+            self.assertTrue(old["cursor"].startswith("mem6_"))
             more=agent_recall.page(db,"Syscoin Core",agent=a,cursor=old["cursor"],limit=6)
             self.assertEqual(len(more["items"]),2)
             self.assertEqual(agent_recall.restore_page(db,a,selector,dict(pin,cursor=legacy)),dict(old,cursor=legacy))
@@ -195,6 +201,9 @@ class Recall(TestCase):
             with self.assertRaises(ValueError):
                 agent_recall.restore_page(db,self.agent,query,dict(pin,view="0"*64))
             pin.pop("view")
+            with self.assertRaisesRegex(ValueError,"Check the original local history selection"):
+                agent_recall.restore_page(db,self.agent,query,pin)
+            pin.pop("ranking")
             pin["binding"]=agent_recall._history_binding(db,old["query"],"")
             with self.assertRaisesRegex(ValueError,"Reopen the selected local excerpt"):
                 agent_recall.restore_page(db,self.agent,old,pin)

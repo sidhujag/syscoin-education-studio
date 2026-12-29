@@ -27,7 +27,7 @@ class Context(TestCase):
         self.grant=SimpleNamespace(context="private",media=True,_agent=self.agent,
             _cfg=SimpleNamespace(live_route=self.route,origin="",voice=True),
             _record=dict(member=self.f.actor),api_key=accounts.KEYS[0],anam_account=None,
-            observer_current=lambda:True,current=lambda:True)
+            observer_current=lambda:True,current=lambda db=None:True)
         self.enterContext(patch.object(agent_arrival,"https",return_value=self.f.team.exchange))
         # These tests have a synthetic voice authority, but actual signed
         # Studio event selection. Actual combined voice/source exchange is
@@ -54,7 +54,7 @@ class Context(TestCase):
         with self.agent.store() as db:
             item=next(i for i in attention.observations(db,self.agent,["studio_chat"]) if i["source_id"]==event)
         changed=False
-        def current():
+        def current(db=None):
             nonlocal changed
             if changed:
                 # A real local source discard between the context read and

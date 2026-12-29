@@ -211,7 +211,7 @@ class SlowShared(TestCase):
                     await relay.terminal(SimpleNamespace(reason="remote_hangup",
                         session=SimpleNamespace(id="fixture"),usage=None))
                 elif stop=="revoked":
-                    self.grant.current=lambda:False
+                    self.grant.current=lambda db=None:False
                 elif stop=="withdrawn":
                     self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
                     self.assertTrue(self.grant.current())
@@ -296,7 +296,7 @@ class SlowShared(TestCase):
                 opening=relay._opening_context
                 self.assertFalse(opening.done())
                 self.assertIsNone(relay.renderer_context)
-                self.assertEqual(await asyncio.to_thread(relay.current_renderer_context,"",set()),("",set()))
+                self.assertEqual((await asyncio.to_thread(relay.current_renderer_context,"",set()))[2](),("",set()))
                 if stop:
                     await relay.terminal(SimpleNamespace(reason="remote_hangup",
                         session=SimpleNamespace(id="fixture"),usage=None))
@@ -309,11 +309,11 @@ class SlowShared(TestCase):
                     # watchdog wake, then every actual request rechecks it.
                     async with asyncio.timeout(3):
                         await asyncio.shield(opening)
-                    context,_=await asyncio.to_thread(relay.current_renderer_context,"",set())
+                    context,_=(await asyncio.to_thread(relay.current_renderer_context,"",set()))[2]()
                     self.assertEqual(context.count(source),1)
                     self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
                     self.assertTrue(self.grant.current())
-                    self.assertEqual(await asyncio.to_thread(relay.current_renderer_context,"",set()),("",set()))
+                    self.assertEqual((await asyncio.to_thread(relay.current_renderer_context,"",set()))[2](),("",set()))
                 self.assertEqual(len(reads),1)
                 self.assertFalse(relay.context_seen)
                 provider.send.assert_not_awaited()

@@ -34679,7 +34679,7 @@ for(const [width,scale] of [[320,2],[1180,1]])for(const change of ["vanished cur
 
 // A native viewport clamp during a held page read is layout, not reader
 // motion. Genuine gestures, clipped origin and arbitrary scroll still win.
-for(const mode of ["resize only","resize and return","wheel then resize","resize then wheel","outward boundary wheel","outward boundary wheel blocking","outward boundary wheel reordered","expired reordered outward wheel","stationary outward then raw scroll","stationary outward then raw return","inward boundary wheel","canceled outward then raw scroll","programmatic scroll","programmatic boundary scroll","programmatic then outward boundary","newer focus","clipped origin"])
+for(const mode of ["resize only","resize and return","wheel then resize","wheel from interior then resize","resize then wheel","outward boundary wheel","outward boundary wheel blocking","outward boundary wheel reordered","expired reordered outward wheel","stationary outward then raw scroll","stationary outward then raw return","inward boundary wheel","canceled outward then raw scroll","programmatic scroll","programmatic boundary scroll","programmatic then outward boundary","newer focus","clipped origin"])
  test("Shared Media pager · native resize ownership "+mode,async t=>{
    const outward=mode.startsWith("outward boundary wheel"),canceled=mode==="canceled outward then raw scroll";
    const expired=mode==="expired reordered outward wheel",reordered=mode==="outward boundary wheel reordered"||expired;
@@ -34738,9 +34738,18 @@ for(const mode of ["resize only","resize and return","wheel then resize","resize
      await p.mouse.wheel(0,3000);
      await p.waitForFunction(()=>{const e=document.querySelector("#side-shared");return Math.abs(e.scrollTop-e.scrollHeight+e.clientHeight)<=1.5;});
      await p.waitForTimeout(200);
-     assert.ok(Math.abs((await geometry()).y-start.y)<=1,JSON.stringify(start));
+     // The two native gestures return to the physical scroll boundary,
+     // not the prior reading offset, which may be inside the pane.
+     const end=await geometry();assert.ok(Math.abs(end.y-end.max)<=1,JSON.stringify({start,end}));
    };
-   if(mode==="wheel then resize")await wheelReturn();
+   if(mode==="wheel from interior then resize"){
+     // Exercise an interior starting offset rather than relying on the
+     // focused pager initially landing at the physical bottom.
+     await pane.evaluate(el=>el.scrollTop=el.scrollHeight-el.clientHeight-20);
+     await p.waitForFunction(()=>{const e=document.querySelector("#side-shared");return Math.abs(e.scrollTop-e.scrollHeight+e.clientHeight+20)<=1;});
+     const start=await geometry();assert.ok(start.y>40&&Math.abs(start.max-start.y-20)<=1,JSON.stringify(start));
+   }
+   if(mode==="wheel then resize"||mode==="wheel from interior then resize")await wheelReturn();
    if(mode==="newer focus")await p.locator("#side-close").focus();
    // Wrapped media dates change the actual content extent. Keep the real
    // responsive clamp, including the one-pixel rounding boundary exercised

@@ -353,7 +353,7 @@ class CallMemory(IsolatedAsyncioTestCase):
         partial=dict(type=agent_call_memory.INPUT_PARTIAL,event_id="identifier",start_ms=0,end_ms=0,
                      delta="HTTP transport received fragment")
         grant.remember_captions(sid,[partial])
-        selector=dict(query="HTTP",cursor="",open=[])
+        selector=dict(query="http",cursor="",open=[])
         with self.agent.store() as db:
             found,pin=agent_recall.capture_page(db,self.agent,selector)
             item,=found["items"]
@@ -363,6 +363,8 @@ class CallMemory(IsolatedAsyncioTestCase):
             self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin),found)
             observed,=attention.observations(db,self.agent,["studio_calls"],"HTTP")
             self.assertEqual(observed["id"],item["id"])
+            self.assertEqual([x["id"] for x in attention.observations(db,self.agent,["studio_calls"],"http")],[item["id"]])
+            self.assertEqual(attention.observations(db,self.agent,["studio_calls"],"http",literal=False),[])
             self.assertEqual(attention.observations(db,self.agent,["studio_calls"],"HTTPS"),[])
         grant.settle({"seconds":1},final=True)
         grant.end_observer(sid,closed=True)
@@ -372,7 +374,7 @@ class CallMemory(IsolatedAsyncioTestCase):
         with self.agent.store() as db:
             with self.assertRaises(ValueError):
                 agent_recall.restore_page(db,self.agent,selector,pin)
-            current,=agent_recall.page(db,"HTTP",agent=self.agent)["items"]
+            current,=agent_recall.page(db,"http",agent=self.agent)["items"]
             self.assertEqual(current["id"],item["id"])
             self.assertEqual(current["source"],"studio_calls")
             self.assertIn(complete["delta"],current["text"])

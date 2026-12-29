@@ -2,7 +2,7 @@ from contextlib import nullcontext,redirect_stdout,redirect_stderr
 import io,json,os
 from unittest import TestCase,skipUnless
 from unittest.mock import patch
-from studio import agent_cli,agent_cloud,agent_recall
+from studio import agent_cli,agent_cloud,agent_local,agent_recall
 from studio.agent import Agent
 from tests.test_agent_cli_person import PersonChecks
 
@@ -78,6 +78,105 @@ class NoteLocale:
                 self.assertLessEqual(len(row["text"].encode()),1000)
         self.assertEqual(a.recall("IT budget")[0]["text"],text)
 
+    def test_ordinary_history_keeps_complete_matching_notes_when_a_later_sentence_cannot_fit(self):
+        a=Agent.create(self.location("ordinary"),"Reader")
+        query="orchid budget"
+        short="Orchid budget approved."
+        long="Orchid budget details "+("review material "*95).strip()+"."
+        partial="Budget approved."
+        self.assertLess(len(short.encode()),1000)
+        self.assertGreater(len(long.encode()),1000)
+        with patch.object(agent_local,"now",return_value=1800000000):
+            omitted=a.remember(short+" "+long)
+            control=a.remember(long+" "+short)
+            weaker=a.remember(partial+" "+long)
+            latest=a.remember("Orchid budget verification complete.")
+        cold=Agent(a.path)
+        # Both the original missing note and its opposite-order control
+        # are ordinary complete notes. The shorter partial match ranks lower.
+        cursor="";seen=[]
+        for key in (latest,control,omitted,weaker):
+            options=("--cursor",cursor) if cursor else ()
+            page=self.command("ordinary","history",query,"--limit","1",*options)["personal"]
+            row,=page["items"]
+            self.assertEqual(row["id"],key)
+            self.assertEqual(row["source"],"note")
+            self.assertEqual(set(row),{"id","source","at","text"}|({"excerpt"} if key!=latest else set()))
+            self.assertEqual(row["text"],"Orchid budget verification complete." if key==latest else partial if key==weaker else short)
+            self.assertLessEqual(len(row["text"].encode()),1000)
+            seen.append(row)
+            cursor=page.get("cursor","")
+            if key!=weaker:self.assertTrue(cursor.startswith("mem6_"))
+        self.assertFalse(cursor)
+        self.assertEqual(cold.history(query.upper())["personal"]["items"],seen)
+        original={row["id"]:row["text"] for row in cold.recall(query)}
+        self.assertEqual(original[omitted],short+" "+long)
+        self.assertEqual(original[control],long+" "+short)
+        self.assertEqual(original[weaker],partial+" "+long)
+        selector=dict(query=query,cursor="",open=[])
+        with cold.store() as db:
+            selected,pin=agent_recall.capture_page(db,cold,selector)
+            self.assertEqual(selected["items"],seen)
+            self.assertEqual(pin["ranking"],6)
+            self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),selected)
+            exact=dict(query="",cursor="",open=[omitted])
+            full,proof=agent_recall.capture_page(db,cold,exact)
+            self.assertEqual(full["items"][0]["text"],original[omitted])
+            self.assertEqual(agent_recall.restore_page(db,cold,exact,proof),full)
+        with cold.store(write=True) as db:
+            db.execute("DELETE FROM memories WHERE id=?",(omitted,))
+        with cold.store() as db:
+            with self.assertRaisesRegex(ValueError,"selected local memory changed"):
+                agent_recall.restore_page(db,cold,selector,pin)
+
+    def test_ordinary_fallback_keeps_existing_readable_excerpt_and_saved_page_order(self):
+        a=Agent.create(self.location("receipts"),"Reader")
+        selector=dict(query="orchid budget",cursor="",open=[])
+        first="Orchid budget initially approved."
+        last="Orchid budget verified."
+        neutral=("Neutral background material "*60).strip()+"."
+        with patch.object(agent_local,"now",return_value=1800000000):
+            earlier=[a.remember(f"Orchid budget check {i}.") for i in range(7)]
+            visible=a.remember(first+" "+neutral+" "+last)
+        with a.store() as db:
+            old,pin=agent_recall.capture_page(db,a,selector)
+            self.assertEqual([r["id"] for r in old["items"]],[visible,*earlier[::-1][:5]])
+            self.assertEqual(old["items"][0]["text"],last)
+            self.assertTrue(old["cursor"].startswith("mem6_"))
+            self.assertEqual(pin["ranking"],6)
+            self.assertEqual(agent_recall.restore_page(db,a,selector,pin),old)
+        with patch.object(agent_local,"now",return_value=1800000001):
+            added=a.remember(first+" Orchid budget details "+neutral)
+        cold=Agent(a.path)
+        with cold.store() as db:
+            fresh,receipt=agent_recall.capture_page(db,cold,selector)
+            self.assertEqual([r["id"] for r in fresh["items"]],[added,visible,*earlier[::-1][:4]])
+            self.assertEqual(fresh["items"][0]["text"],first)
+            self.assertEqual(fresh["items"][1],old["items"][0])
+            self.assertEqual(agent_recall.restore_page(db,cold,selector,receipt),fresh)
+            self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),old)
+            expected=agent_recall.page(db,selector["query"],agent=cold,cursor=old["cursor"],limit=6)
+            self.assertEqual([r["id"] for r in expected["items"]],earlier[1::-1])
+            self.assertFalse(expected.get("cursor"))
+
+    def test_ordinary_fallback_does_not_offer_unrelated_text_or_change_other_sources(self):
+        a=Agent.create(self.location("unrelated"),"Reader")
+        question="cobalt budget"
+        long="Cobalt budget details "+("review material "*95).strip()+"."
+        short="A weather forecast."
+        key=a.remember(short+" "+long)
+        self.assertEqual(a.recall(question)[0]["id"],key)
+        self.assertEqual(a.history(question)["personal"],dict(items=[],truncated=True))
+        self.assertEqual(a.history("")["personal"],dict(items=[],truncated=True))
+        # Non-note observations and empty queries keep their existing
+        # indivisible-sentence behavior. No new excerpt markers or fragments.
+        text="Cobalt budget approved. "+long
+        terms={"cobalt","budget"}
+        self.assertEqual(agent_recall._snippet(text,terms),"")
+        self.assertEqual(agent_recall._snippet(text,set(),direct_note=True),"")
+        self.assertEqual(agent_recall._snippet(text,terms,direct_note=True),"Cobalt budget approved.")
+
+
     def test_stronger_note_excerpt_preserves_the_previous_selected_view(self):
         a=Agent.create(self.location("notes"),"Reader")
         strong="『US cargo 確認済み！？』"
@@ -91,7 +190,8 @@ class NoteLocale:
             self.assertIn(strong,row["text"])
             self.assertEqual(agent_recall.restore_page(db,a,selector,pin),found)
             # The previous identifier rule chose the only short line.
-            old,prior=agent_recall.capture_page(db,a,dict(selector,query="us cargo"))
+            with patch.object(agent_recall.client_terms,"_literal_query",return_value=({"cargo"},set(),set())):
+                old,prior=agent_recall.capture_page(db,a,dict(selector,query="us cargo"))
             self.assertEqual(old["items"][0]["text"],weak)
             prior.update(binding=pin["binding"],ranking=4)
             self.assertEqual(agent_recall.restore_page(db,a,selector,prior),old)

@@ -4,6 +4,7 @@ Account positions, voice usage and the private profile stay on this worker.
 Only a dispatch consumes a call. Losing an acknowledgment never selects another project.
 """
 import asyncio
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 import json
 import os
@@ -408,11 +409,14 @@ class Grant:
         from . import agent_call_memory
         return agent_call_memory.live_context(self,query,seen)
 
-    def context_access(self,sources=(),*,pins=None):
+    def context_access(self,sources=(),*,pins=None,db=None):
         from . import agent_call_memory,agent_observation_turn as attention
-        if self.context!="private":
+        # A Meet model may explicitly recall its own private experience on
+        # the same operator-approved reasoning route. Ambient context is
+        # separately private-call-only; this does not authorize disclosure.
+        if self.context not in ("private","meet"):
             return False
-        with self._agent.store() as db:
+        with (self._agent.store() if db is None else nullcontext(db)) as db:
             authority=agent_call_memory.natural_authority(db,self._agent,self._cfg.live_route)
             if not authority or not set(sources)<=set(authority[1]):
                 return False
@@ -501,18 +505,20 @@ class Grant:
             return None
         try:
             from .agent_studio_turn import read_current
-            visible=read_current(lambda:self.source_snapshot(shared,[]),self.current)[0] if shared else {}
+            # A Meet may have no shared source pins (e.g. a personal note),
+            # but its current signed visit still gates private recall.
+            visible=read_current(lambda:self.source_snapshot(shared,[]),self.current)[0] if shared or self.context=="meet" else {}
         except (OSError,ValueError,TypeError,KeyError):
             return None
         return self.recall_current(value,pins,visible)
 
-    def recall_current(self,value,pins,visible):
-        """Final local proof after the shared-source and voice checks."""
+    def recall_current(self,value,pins,visible,*,db=None):
+        """Final local proof, optionally in the caller's coherent read snapshot."""
         from . import agent_call_memory,agent_observation_turn as attention,agent_recall
-        unavailable={"error":"Local memory authority changed before delivery."}
-        if not self.current():
-            return None
-        with self._agent.store() as db:
+        unavailable={"error":agent_call_memory.RECALL_UNAVAILABLE}
+        with (self._agent.store() if db is None else nullcontext(db)) as db:
+            if not self.current(db):
+                return None
             authority=agent_call_memory.natural_authority(db,self._agent,self._cfg.live_route)
             if not authority:
                 return unavailable

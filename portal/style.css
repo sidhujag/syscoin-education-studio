@@ -190,11 +190,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 #job summary{cursor:pointer;color:var(--mint);padding:12px 0}
 #audience{container:audience / inline-size;position:relative;z-index:1;margin:12px 0;flex:none;min-height:44px;padding-block:0;line-height:normal}
 .time{color:#94b2a6;margin-top:7px;font-size:12px;line-height:18px}
-.avatar{display:grid;place-items:center;width:42px;height:42px;border-radius:50%;font-size:14px;font-weight:600;letter-spacing:-.04em;flex:none;background:color-mix(in srgb,var(--tint,var(--mint)) 12%,#11241b);color:var(--tint,var(--mint));border:1px solid color-mix(in srgb,currentColor 35%,transparent)}
-[data-sector=engineering]{--tint:#9eccff}
-[data-sector=marketing]{--tint:#ffba9e}
-[data-sector=community]{--tint:#f0d58c}
-[data-sector=developers]{--tint:#cbbcff}
+.avatar{display:grid;place-items:center;width:42px;height:42px;border-radius:50%;font-size:14px;font-weight:600;letter-spacing:-.04em;flex:none;background:color-mix(in srgb,var(--mint) 12%,#11241b);color:var(--mint);border:1px solid color-mix(in srgb,currentColor 35%,transparent)}
 .line{margin:42px 0 15px}
 .search{width:min(50%,280px)}
 .search input{border-radius:24px}
@@ -1726,9 +1722,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 .rail-link .count{margin-left:auto;flex:none;padding:1px 6px;font-weight:600}
 .rail-face{display:grid;place-items:center;flex:none;width:24px;height:24px;border-radius:8px;
  font-size:10px;font-weight:650;color:#99f0c8;background:#234539}
-.rail-face[data-hue="1"]{background:#473553;color:#e8c6ff}
-.rail-face[data-hue="2"]{background:#504024;color:#ffdc99}
-.rail-face[data-hue="3"]{background:#233f51;color:#add8ff}
+:is(.rail-face,.avatar)[data-hue="1"]{background:#473553;color:#e8c6ff}
+:is(.rail-face,.avatar)[data-hue="2"]{background:#504024;color:#ffdc99}
+:is(.rail-face,.avatar)[data-hue="3"]{background:#233f51;color:#add8ff}
 .rail-label{margin-top:16px;min-height:34px}
 .rail-label h3{flex:1;font-weight:550;color:#a2b4ac;font-size:12px;letter-spacing:normal}
 .rail-label h3 button{display:flex;align-items:center;gap:10px;width:100%;min-height:34px;

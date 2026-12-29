@@ -1636,8 +1636,8 @@ for(const width of [320,1180])for(const mode of ["role","same role","variation"]
   const second={...first,id:"sam-2",name:secondName,...(sameRole?{}:{role:"Reviewer"})};
   state.members.push(second);rows.push({...hit,id:second.id,title:secondName,evidence:[],description:second.role});
   const prior=calls.length;await p.clock.fastForward(16000);
-  const label1=sameRole?"Sam Ray · sam":"Sam Ray · Engineering · Engineering";
-  const suffix=sameRole?" · sam-2":" · Reviewer · Engineering",label2=secondName+suffix;
+  const label1=sameRole?"Sam Ray · sam":"Sam Ray · Engineering · engineering";
+  const suffix=sameRole?" · sam-2":" · Reviewer · engineering",label2=secondName+suffix;
   const direct1=button("Message "+label1),direct2=button("Message "+label2);
   await direct1.waitFor();assert.ok(await direct1.evaluate((el,original)=>el===original,oldNode));
   assert.equal(calls.length,prior,"Passive roster label change requires no new discovery read");
@@ -1725,7 +1725,7 @@ for(const width of [320,1180])for(const mode of ["id suffix","role suffix","head
  const {p,panel,directory,find,button,state,rows,calls}=await mount(t,width,640,false,true);
  const first=state.members.find(m=>m.id==="sam"),hit=rows.find(r=>r.id==="sam");
  const second={...first,id:"sam-2",name:"Sam Ray\ufe0f",...(["id suffix","full suffix","nested suffix"].includes(mode)?{}:{role:"Reviewer"})};
- const third={...first,id:"sam-3",name:mode==="role suffix"?"Sam Ray · Engineering · Engineering":mode==="full suffix"?"Sam Ray · Engineering · Engineering · sam":"Sam Ray · sam"};
+ const third={...first,id:"sam-3",name:mode==="role suffix"?"Sam Ray · Engineering · engineering":mode==="full suffix"?"Sam Ray · Engineering · engineering · sam":"Sam Ray · sam"};
  state.members.push(second,third);
  rows.push({...hit,id:second.id,title:second.name,description:second.role,evidence:[]},{...hit,id:third.id,title:third.name,description:third.role,evidence:[]});
  const ids=[first.id,second.id,third.id];
@@ -1736,7 +1736,7 @@ for(const width of [320,1180])for(const mode of ["id suffix","role suffix","head
  console.log("COMPOSED_MEMBER_FIND",JSON.stringify({width,mode,values}));
  const key=s=>s.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").toLowerCase();
  assert.equal(values.length,ids.length);assert.equal(new Set(values.map(v=>key(v.title))).size,ids.length,JSON.stringify(values));assert.equal(new Set(values.map(v=>key(v.action))).size,ids.length);
- if(["role suffix","header suffix"].includes(mode))assert.equal(values.find(v=>v.id===first.id).title,"Sam Ray · Engineering · Engineering");
+ if(["role suffix","header suffix"].includes(mode))assert.equal(values.find(v=>v.id===first.id).title,"Sam Ray · Engineering · engineering");
  if(mode==="nested suffix")assert.ok(values.find(v=>v.id==="sam-4").title.endsWith("sam-4"));
  const selected=values.find(v=>v.id===third.id);assert.ok(selected.title.includes(third.name));assert.ok(selected.title.endsWith(third.id),JSON.stringify(values));
  const direct=button(selected.action);await direct.focus();await p.keyboard.press("Enter");await p.waitForSelector("#messages article");

@@ -16,7 +16,7 @@ from studio.org_sessions import (OPEN, ACTIVE, RECEIPT, QUICK_WINDOW, PERSISTENT
                                  current, references, sources_current)
 
 
-TEAMS = ("studio", *org_roster.SECTORS)
+TEAMS = ("studio", "engineering", "marketing", "community", "developers")
 
 
 _ADD_PEAK_TIME = "ALTER TABLE org_sessions ADD COLUMN peak_at BIGINT NOT NULL DEFAULT 0"

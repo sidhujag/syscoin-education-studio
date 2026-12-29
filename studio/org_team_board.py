@@ -331,12 +331,15 @@ def listed_peer_tool(board, row, *, reviewers=None):
     if not (review := row.get("review")):
         return False
     actor = review["awaiting"]
-    if reviewers is not None and actor in reviewers:
-        return reviewers[actor]
-    allowed = bool(org_peer_resources._token(scope.db, scope, "tools", actor=actor))
-    if reviewers is not None:
-        reviewers[actor] = allowed
-    return allowed
+    if reviewers is None:
+        return bool(org_peer_resources._token(scope.db, scope, "tools", actor=actor))
+    if actor not in reviewers:
+        # A handoff can put each draft on a different current reviewer.
+        members = {r["review"]["awaiting"] for r in board.records.values() if r.get("review")}
+        limits = org_peer_resources._limits(scope.db, members) if scope.db.table_exists("org_peer_limits") else {}
+        for member in members:
+            reviewers[member] = bool(org_peer_resources._token(scope.db, scope, "tools", actor=member, current=limits))
+    return reviewers[actor]
 
 
 def _peer_tools(board, keys, *, with_evidence):

@@ -68,6 +68,31 @@ class PeerProjection(TestCase):
         self.assertEqual(len(expanded["expanded"]["tool_reviews"]["items"]), 12)
         self.assertEqual((large, extra), (small, small))
 
+    def test_review_handoff_reads_all_current_reviewer_limits_once(self):
+        p = self.p
+        first, second = p.line[:2]
+        other = p.a.publish(dict(p.item, title="Another review"), grant=p.ga, operation="other")["id"]
+        with self.w.db(write=True) as db:
+            card = p.offer(db, first)
+            report = peer_reviews.report(db, self.w.now, card, test_peer_signoffs.CASES)
+            methods.act(db, first, card, self.w.now, "evaluate", report=report)
+        same, one, _ = self.read()
+        self.assertEqual([r["reviewer"] for r in same["tool_reviews"]["items"]], [first, first])
+        with self.w.db(write=True) as db:
+            methods.act(db, first, p.offer(db, first), self.w.now, "approve", reason="Examples passed.")
+        split, two, _ = self.read()
+        self.assertEqual({r["key"]: r["reviewer"] for r in split["tool_reviews"]["items"]},
+                         {f"peer:{other}:1": first, f"peer:{p.key}:1": second})
+        with self.w.db(write=True) as db:
+            db.execute("INSERT INTO org_peer_limits VALUES(%s,'tools',1,1,0)", (second,))
+        blocked, _, _ = self.read()
+        self.assertEqual([r["key"] for r in blocked["tool_reviews"]["items"]], [f"peer:{other}:1"])
+        with self.w.db(write=True) as db:
+            db.execute("UPDATE org_peer_limits SET blocked=0,revision=revision+1 WHERE actor=%s", (second,))
+        recovered, _, _ = self.read()
+        self.assertEqual(recovered, split)
+        self.assertEqual(two, one)
+
     def test_shared_older_reference_is_projected_once_and_withdrawal_is_current(self):
         p = self.p
         with self.w.db(write=True) as db:

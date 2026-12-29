@@ -13,7 +13,7 @@ import tomllib
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_cloud, agent_worker
+from studio import agent_cloud, agent_store, agent_worker
 from studio.agent import Agent
 from tests.agent_fixture import operator_directory
 
@@ -116,6 +116,36 @@ class OfflineWorker(_Commands):
         self.assertEqual(outcome, {"states": ["check slot", "check slot", "completed"]})
         self.assertFalse(self.fleet.slot("typo").file.exists())
         self.assertEqual(broken.read_text(), "No SQLite here")
+
+    def test_missing_identity_preserves_the_slot_and_allows_siblings_to_work(self):
+        slot = self.fleet.slot("middle")
+        original = Agent.create(slot, "Builder")
+        original.goal("Which step?", text=PRIVATE, local_only=True)
+        snapshot = slot.file.read_bytes()
+        with original.store(write=True) as db:
+            db.execute("DELETE FROM person")
+        damaged = slot.file.read_bytes()
+        with self.assertRaises(agent_store.StoreError):
+            Agent(slot)
+        with self.assertRaises(FileExistsError):
+            Agent.create(slot, "Replacement")
+
+        names = ["first", "middle", "last"]
+        for name in ("first", "last"):
+            sibling = Agent.create(self.fleet.slot(name), name)
+            for step in ("Build", "Package"):
+                sibling.goal("What passed?", text=step + " passed.", local_only=True)
+        self.assertEqual(self.fleet.tick(names, steps=1),
+                         {"first": "completed", "middle": "check slot", "last": "completed"})
+        self.assertEqual(self.process("--steps", "1", *names, offline=True, code=1),
+                         {"states": ["completed", "check slot", "completed"]})
+        self.assertEqual(slot.file.read_bytes(), damaged)
+
+        slot.file.write_bytes(snapshot)
+        self.assertEqual(Agent(slot).identity, original.identity)
+        self.assertEqual(self.fleet.tick(names, steps=1),
+                         {"first": "idle", "middle": "completed", "last": "idle"})
+        self.assertEqual(self.process(*names, offline=True), {"states": ["idle"] * 3})
 
     def test_only_bounded_status_values_reach_output(self):
         calls = []

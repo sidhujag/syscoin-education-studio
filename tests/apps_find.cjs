@@ -992,14 +992,27 @@ test("Find · enlarged reading footer without an author fits at 320x180",async t
   await directory();await find();await pick("Starting a release").press("Enter");
   await panel.getByText("Current text for guide:5:2").waitFor();
   const open=button("Open in Knowledge"),before=calls.length;
-  await button("Close Apps").focus();await p.keyboard.press("Tab");
-  assert.ok(await open.evaluate(e=>e===document.activeElement));
-  const geometry=await open.evaluate(async e=>{
-    const {elementPlacement}=await import("/ui.js"),bar=e.closest(".ap-bar"),pane=e.closest(".ap-scroll");
-    return {full:elementPlacement(e)?.full,flow:!!pane&&bar.parentElement===pane,height:e.getBoundingClientRect().height,footer:bar.clientHeight};
-  });
-  console.log("FIND_READING_FOOTER",JSON.stringify(geometry));
-  assert.ok(geometry.full&&geometry.flow,JSON.stringify(geometry));
+  const reader=panel.getByRole("region",{name:"Starting a release",exact:true}),close=button("Close Apps");
+  await close.focus();assert.ok(await close.evaluate(e=>e===document.activeElement));
+  // The overflowing guide is a keyboard stop from both Close and the footer.
+  for(const key of ["Tab","Shift+Tab"]){
+    await p.keyboard.press(key);
+    const pane=await reader.evaluate(e=>{
+      const r=e.getBoundingClientRect();
+      return {focused:e===document.activeElement,tab:e.getAttribute("tabindex"),height:e.clientHeight,scroll:e.scrollHeight,
+        hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+    });
+    console.log("FIND_READING_READER",JSON.stringify({key,...pane}));
+    assert.ok(pane.focused&&pane.tab==="0"&&pane.height>0&&pane.scroll>pane.height&&pane.hit,JSON.stringify(pane));
+    await p.keyboard.press("Tab");
+    assert.ok(await open.evaluate(e=>e===document.activeElement));
+    const geometry=await open.evaluate(async e=>{
+      const {elementPlacement}=await import("/ui.js"),bar=e.closest(".ap-bar"),pane=e.closest(".ap-scroll");
+      return {full:elementPlacement(e)?.full,flow:!!pane&&bar.parentElement===pane,height:e.getBoundingClientRect().height,footer:bar.clientHeight};
+    });
+    console.log("FIND_READING_FOOTER",JSON.stringify(geometry));
+    assert.ok(geometry.full&&geometry.flow,JSON.stringify(geometry));
+  }
   assert.equal(calls.length,before);
 });
 

@@ -1177,7 +1177,9 @@ export function createApps(host){
         detail.setAttribute("aria-label","Save error");
         value.replaceChildren(detail);
       }
-      detail.tabIndex=0;
+      // A plain status holds the disabled button's place until the
+      // preference settles. A nested explanation is its own reader.
+      detail.tabIndex=detail===note?-1:0;
       // Home and End belong to the focused explanation. Its scroll range
       // can change or disappear during a resize without another focus event.
       detail.onkeydown=e=>{
@@ -2021,6 +2023,9 @@ export function createApps(host){
       updateSettingNotice(info,message(e),{error:true});
     }finally{
       control.disabled=false;
+      // Only the settled explanation belongs in the tab order, including
+      // one carried into the refreshed view. Leave newer focus alone.
+      if(main.contains(info)&&info.classList.contains("ap-setting-detail"))info.tabIndex=0;
       // A short pane may only fit the reply. Keep it as the keyboard
       // anchor until Shift+Tab so focus never jumps to a hidden retry.
       if(live(token)&&onStatus()&&(removeInfo||!main.contains(info)||inView()&&elementPlacement(control)?.full)){

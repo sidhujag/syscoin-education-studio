@@ -238,6 +238,36 @@ class Board(unittest.TestCase):
         self.assertRaises(ValueError,self.manager)
         self.assertTrue(self.approve(self.args())["ready"])
 
+    def test_release_needs_public_evidence_before_owner_approval(self):
+        story=lesson()
+        story["frames"][0].update(stage="released",caption="Version 0.0.1 shipped.")
+        self.save(story,[dict(RELEASE,url="https://localhost/staging")])
+        draft=self.args()
+        self.assertRaises(store.Conflict,self.approve,draft)
+        self.assertRaises(store.Conflict,self.publish,draft)
+        self.save(story,[dict(RELEASE,url="https://research.example.org:443/releases?id=1")])
+        self.assertRaises(store.Conflict,self.approve,draft)
+        self.assertTrue(self.approve(self.args())["ready"])
+
+    def test_private_citation_stays_numbered_but_blocks_manager_review_until_corrected(self):
+        story=lesson()
+        story["frames"][1]["source"]=2
+        links=[SOURCE,dict(SOURCE,url="https://notes.internal/review")]
+        self.save(story,links)
+        self.attach()
+        work=self.details()["work"]
+        self.assertEqual(work["sources"],links)
+        self.assertFalse(work["media"]["routine"])
+        self.assertIn("Source 2 needs a public HTTPS link.",work["media"]["issues"])
+        self.assertRaises(ValueError,self.manager)
+        self.assertRaises(store.Conflict,self.approve,self.args())
+        self.assertRaises(store.Conflict,self.publish,self.args(),True)
+        self.save(story,[SOURCE,dict(SOURCE,url="https://research.example.org/wetlands")])
+        self.attach()
+        self.manager()
+        current=self.args()
+        self.assertEqual(self.publish(current,True)["pin"],current["pin"])
+
     def test_source_stage_and_translation(self):
         data=lesson()
         data["subtitles"]["es"][1]="Se lanzó hoy."

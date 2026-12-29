@@ -105,9 +105,13 @@ def _public_host(host):
             and not host.endswith((".local",".internal",".localhost")))
 
 
+def public_evidence_host(host):
+    return _public_host(host) and not host.endswith((".invalid",".test",".example"))
+
+
 def _evidence(raw):
     u = _parts(raw)
-    if (not _public_host(u.hostname) or u.hostname.endswith((".invalid",".test",".example"))
+    if (not public_evidence_host(u.hostname)
             or u.query or any(part in (".","..") for part in u.path.split("/"))):
         raise ValueError("Cite a public HTTPS reference without query parameters.")
     return u.geturl()

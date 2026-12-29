@@ -9,7 +9,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from . import org_lineage, org_store as store
+from . import org_cases, org_lineage, org_store as store
 
 
 SCENES = ("studio", "workshop", "conversation", "outdoors")
@@ -122,6 +122,10 @@ def _issues(story,sources,title):
         problems.append("Identify the caption language.")
     if not sources:
         problems.append("Attach a public source for review.")
+    # Keep numbered sources visible for correction, including those in older work.
+    for number,source in enumerate(sources,1):
+        if not org_cases.public_evidence_host(urlsplit(source["url"]).hostname):
+            problems.append(f"Source {number} needs a public HTTPS link.")
     stages=set()
     for n,frame in enumerate(story["frames"]):
         stage=frame.get("stage")
@@ -227,7 +231,7 @@ def _load(db,now,project_id,work_id,pin=None):
                         (project_id,work_id,row["member_id"])).fetchone()
     from . import org_projects
     routine=bool(attached and org_projects.confirmed(db,project_id,work_id)
-                 and story.get("rights")=="original" and bool(sources)
+                 and story.get("rights")=="original" and not issues
                  and all(f.get("stage") in ("educational","proposed") for f in story["frames"]))
     info=dict(pin=digest,project_id=project_id,work_id=work_id,version=row["version"],
               supersedes=row["prior"],languages=[story.get("language","und"),*story.get("subtitles",{})],

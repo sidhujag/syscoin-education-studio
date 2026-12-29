@@ -216,8 +216,8 @@ class DailyQueue(TestCase):
                 self.assertEqual(case[field],BRIEF[field])
             self.assertNotIn("sensitive",json.dumps(data))
             self.assertNotIn(EVIDENCE,json.dumps(data))
-            with patch("studio.org_engineering.summary",return_value={"current":False}):
-                self.assertFalse(self.current(data))
+            altered = dict(data, daily_cases=[dict(case, revision=case["revision"] + 1)])
+            self.assertFalse(self.current(altered))
         self.assertEqual(self.context("marketing"),{})
         self.r.update("UPDATE org_members SET active=0,retired_at=%s WHERE id='developers'",self.r.now)
         self.assertFalse(self.current(data))

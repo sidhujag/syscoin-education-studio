@@ -843,10 +843,15 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const remaining=expires()-Date.now();
     if(remaining>0)timer=setTimeout(controls,remaining+1);
     auth.hidden=remaining>0;
+    let retiring;
     if(team&&team!==signature(members())&&!loading&&!stale){
+      const active=document.activeElement;
+      if(access&&body.querySelector("#service-permission fieldset")?.contains(active)&&
+         !active.matches(":disabled")&&elementPlacement(active)?.full)retiring=active;
       stale=true;
       message.textContent="The team changed. Refresh and check the selected member before continuing.";
     }
+    if(!stale)refresh.removeAttribute("aria-describedby");
     // Keep the actual keyboard-owned passive launcher visible while busy.
     // The read's existing loading guard still rejects repeat activation.
     const retain=box.id==="experiments"&&keyboardRead&&loading&&!saving&&document.activeElement===refresh;
@@ -860,6 +865,17 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     forget.disabled=loading||saving;
     for(const item of body.querySelectorAll("form>fieldset,.learn-change"))item.disabled=!available()||!!pending;
     if(access)sharingControls();
+    // A visible field just lost its authority. Keep the existing recovery
+    // action and the actual reason together; never refresh or retarget a draft.
+    if(retiring&&!refresh.disabled&&[retiring,document.body].includes(document.activeElement)){
+      message.id="permission-stale-status";box.insertBefore(message,auth);
+      refresh.setAttribute("aria-describedby",message.id);
+      refresh.focus({preventScroll:true});
+      if(document.activeElement===refresh){
+        if(message.getBoundingClientRect().bottom-refresh.getBoundingClientRect().top<=innerHeight)revealControl(message);
+        if(!elementPlacement(refresh)?.full)revealControl(refresh);
+      }
+    }
   }
   function sharingControls(state=sharingState()){
     if(!here())return;
@@ -1205,7 +1221,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   function reset(){
     serial++;clearTimeout(timer);sharingReader?.close();sharingReader=null;
     loading=stale=dirty=refreshOnReturn=false;team="";board=null;asOf.textContent=message.textContent="";
-    body.replaceChildren();
+    body.replaceChildren();refresh.removeAttribute("aria-describedby");
   }
   body.oninput=event=>{
     const form=event.target.closest("form");

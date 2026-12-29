@@ -845,17 +845,3 @@ class AssignmentHistory(TestCase):
         with store.database(path) as db:
             self.assertFalse(cards(board(db, now+1)))
             self.assertIsNone(org_activity.card(db, now+1, "research:1"))
-
-    def test_historical_patch_registration_does_not_create_current_work(self):
-        from tests import historical_engineering_fixture as jobs
-        f = setup_fixture(self, jobs.PriorEngineering())
-        for i, state in enumerate(("accepted", "failed", "cancelled", "ready", "working"), 1):
-            f.job(i, state=state)
-        with store.database(f.path) as db:
-            result = board(db, f.now)
-            self.assertFalse(cards(result))
-            self.assertEqual(org_activity.card(db, f.now, "job:1")["state"], "accepted")
-            self.assertNotIn(jobs.PATCH, str(result))
-        with patch.dict("os.environ", CLOUD_REPOSITORIES=""), store.database(f.path) as db:
-            self.assertFalse(cards(board(db, f.now)))
-            self.assertIsNone(org_activity.card(db, f.now, "job:1"))

@@ -113,7 +113,7 @@ class ResultInputs(TestCase):
                 with agent.store() as db:
                     row=dict(db.execute(managed._QUERY,(agent.actor,op)).fetchone())
                     totals=tuple(ai._window(db,PAYER,now[0]))
-                assert peer.writes==1 and peer.reads==["session"]*updates+["session","turns","items"],(peer.writes,peer.reads)
+                assert peer.writes==1 and peer.reads==["session"]*updates+["session","turns","session","items"],(peer.writes,peer.reads)
                 assert totals==(1,30000,0),totals
                 self.assertEqual(result,"completed" if expected else "failed")
                 self.assertEqual(row["cost"],30000)

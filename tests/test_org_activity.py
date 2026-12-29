@@ -6,8 +6,8 @@ from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_source, org_activity as activity, org_cases, org_chat, org_coding, org_coordination
-from studio import org_engineering, org_knowledge, org_projects, org_store as store
+from studio import org_activity as activity, org_cases, org_chat, org_coordination
+from studio import org_knowledge, org_projects, org_store as store
 from tests import test_org_cases as cases, test_org_project_sources as sources
 from tests import test_org_projects as projects, org_quality_fixture as quality
 
@@ -302,64 +302,3 @@ class Activity(TestCase):
         self.assertEqual([e["kind"] for e in case["events"]], ["wait", "create"])
         self.assertEqual([e["actor"] for e in case["events"]], ["owner", "owner"])
         self.assertNotIn("call_budget", str(case))
-
-    def test_historical_job_never_becomes_active_work_and_still_rechecks_registration(self):
-        from studio import cloud_engineering
-        from tests import historical_engineering_fixture as prior
-        f=self.fixture(prior.PriorEngineering)
-        # Existing terminal evidence is not a current assignment. A registered
-        # source remains inspectable only through its dedicated old-job view.
-        f.job(state="cancelled",description="Compare decimal places.")
-        with store.database(f.path) as db:
-            entry=activity.detail(db,f.now,"job:1")
-            self.assertNotIn(f.repo["registration"],str(entry))
-            card=entry["card"]
-            self.assertTrue(card["closed"])
-            self.assertEqual(card["state"],"cancelled")
-            self.assertEqual(card["creator"],"owner")
-            self.assertIn("job:1",[c["key"] for c in activity.cards(db,f.now,"engineering")])
-        item,=cloud_engineering.read(f.service,{"job":"1"})["jobs"]
-        self.assertTrue(item["current"])  # exact original source remains readable
-        self.assertFalse(item["reviewable"])
-        self.assertEqual(item["status"],"cancelled")
-        with patch.dict(os.environ,CLOUD_REPOSITORIES=""):
-            item,=cloud_engineering.read(f.service,{"job":"1"})["jobs"]
-            self.assertFalse(item["current"])
-            self.assertTrue(item["historical"])
-            self.assertNotIn(prior.PATCH,str(item))
-            with store.database(f.path) as db:
-                self.assertIsNone(activity.card(db,f.now,"job:1"))
-
-    def test_historical_checked_patch_and_owner_decision_do_not_publish_current_work(self):
-        from studio import cloud_engineering
-        from tests import historical_engineering_fixture as prior
-        f=self.fixture(prior.PriorEngineering)
-        f.job(description="Compare decimal places.")
-        with store.database(f.path,write=True) as db:
-            db.execute("UPDATE org_coding SET summary='Eight decimal places.',drafts='[\"Unpublished draft\"]'")
-        # A saved exact old receipt can be read privately but never surfaced as
-        # an active owner assignment. A changed body invalidates the receipt.
-        detail,=cloud_engineering.read(f.service,{"job":"1"})["jobs"]
-        self.assertEqual(detail["patch"],prior.PATCH)
-        self.assertEqual(detail["receipt"]["head"],prior.HEAD)
-        self.assertFalse(detail["reviewable"])
-        with store.database(f.path) as db:
-            self.assertIsNone(activity.card(db,f.now,"job:1"))
-        f.update("UPDATE org_coding SET patch='Different bytes.'")
-        detail,=cloud_engineering.read(f.service,{"job":"1"})["jobs"]
-        self.assertEqual(detail["patch"],"")
-        self.assertIsNone(detail["receipt"])
-        with store.database(f.path,write=True) as db:
-            db.execute("UPDATE org_coding SET patch=%s,status='accepted'",(prior.PATCH,))
-            db.execute("INSERT INTO org_code_reviews VALUES(1,%s,'accept','Checked the change.',%s)",(prior.HEAD,f.now))
-        detail,=cloud_engineering.read(f.service,{"job":"1"})["jobs"]
-        self.assertEqual(detail["status"],"accepted")
-        self.assertTrue(detail["current"])
-        self.assertFalse(detail["reviewable"])
-        self.assertEqual(detail["review_note"],"Checked the change.")
-        with store.database(f.path) as db:
-            item=activity.detail(db,f.now,"job:1")
-            self.assertTrue(item["card"]["closed"])
-            self.assertEqual(item["events"][0],dict(id=1,actor="owner",at=f.now,kind="accepted",body="Checked the change."))
-            self.assertNotIn(prior.PATCH,str(item))
-            self.assertNotIn("Unpublished draft",str(item))

@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_discovery, agent_inference, agent_local, agent_models, agent_recall, agent_store, agent_tools
@@ -258,9 +258,7 @@ class LocalWork(WorkChecks, TestCase):
             self.assertLess(large, small+100)
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Disposable PostgreSQL")
-class PostgresWork(WorkChecks, TestCase):
+class ManagedWork(WorkChecks, TestCase):
     def setUp(self):
-        from studio.agent_postgres import Postgres
-        from tests.pg_fixture import pg_pool
-        self.setup_worker(Postgres(self.enterContext(pg_pool()), "worker", os.urandom(32)))
+        from tests.agent_fixture import operator_directory
+        self.setup_worker(agent_store.Slot(operator_directory(self), "worker", os.urandom(32)))

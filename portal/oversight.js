@@ -161,7 +161,12 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
     }
     add();add();
     more.onclick=()=>add().focus();
-    less.onclick=()=>{cases.lastChild.remove();adjust();if(less.hidden)more.focus();};
+    less.onclick=()=>{
+      const reveal=document.activeElement===less&&elementPlacement(less)?.full;
+      cases.lastChild.remove();adjust();
+      if(less.hidden)more.focus();
+      else if(reveal&&document.activeElement===less)focusFeedback(less,true);
+    };
     const actions=node("div","buttons");actions.append(more,less);
     fields.append(cases,actions,node("small","","This runs locally. Matching results can restore assignment priority and standing."));
     const action=replace?"Replace check":"Check repair";

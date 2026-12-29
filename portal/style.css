@@ -277,8 +277,14 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #agent-host .row,#collaboration .row{flex-wrap:wrap}
 #shared-overview{white-space:pre-wrap;max-height:14rem;overflow:auto}
 #work-team-actions{flex-wrap:wrap}
+#service-health>.row{flex-wrap:wrap}
 #service-health>.scope{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:20px;padding-top:18px;border-top:1px solid var(--hair)}
 @media(max-width:760px){#service-health>.scope{grid-template-columns:1fr}}
+/* Preserve whole words at enlarged text sizes, but bound individual long tokens to the row. */
+@media(width > 760px){
+ #service-health>.scope{display:flex;flex-wrap:wrap}
+ #service-health>.scope>div{flex:1 1 0;min-width:auto;max-width:100%;overflow-wrap:break-word}
+}
 #shared-work h3{margin-bottom:12px}
 #shared-work{margin:0;padding:0}
 #shared-work label{margin-top:0;font-weight:600}
@@ -472,6 +478,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox{width:min(470px,95vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
 #chat-inbox .row{justify-content:space-between}
 #chat-inbox h2{margin:0}
+@media(any-pointer:coarse){#inbox-close{min-width:44px;min-height:44px}}
 #inbox-items{margin:18px 0;max-height:44dvh;overflow:auto}
 #inbox-hint{flex:1 1 200px}
 #inbox-notify{white-space:nowrap;flex:none}
@@ -1508,7 +1515,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #team-task :is(.task-refresh,.task-contact) svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
 #team-task .task-contact{display:inline-flex;align-items:center;gap:8px;text-decoration:none;text-align:start}
 #team-task .task-context+.task-title{margin-top:4px}
-#team-task .task-report time{white-space:nowrap}
+#team-task .task-report time{white-space:normal;overflow-wrap:anywhere}
 #team-task .task-contact:hover bdi{text-decoration:underline}
 #team-task .task-facts{font-size:14px}
 #team-task .task-responsible{margin:0}
@@ -1679,6 +1686,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #rail-start>.row{border-bottom:1px solid var(--hair);padding:14px 22px}
 #rail-start h3{flex:1;font-size:19px}
 #rail-start #rail-close{min-height:max(44px,1.4em)}
+@media(any-pointer:coarse){#rail-start #rail-back{min-width:44px;min-height:max(44px,1.4em)}}
 #rail-start #rail-board{flex:1;overflow:auto;padding:18px clamp(16px,3vw,40px);scrollbar-width:thin}
 #rail-board .task-card{background:#172d25;border-color:#355346;padding:18px;gap:12px}
 #rail-board .task-card:hover{background:#203b31;border-color:#618e78}
@@ -1736,6 +1744,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #rail-pages button,#rail-retry,#rail-contacts,#rail-expand,.rail-empty{font-size:13px;color:#a2b4ac;padding:6px 12px}
 #rail-notice:empty,#rail-outcome:empty{display:none}
 #rail-notice,#rail-stale,#rail-outcome{font-size:13px;max-height:22%;overflow:auto;padding:8px 10px;color:#ffd6a7}
+/* A short fixed reconnecting notice belongs to the outer rail scroll. */
+#rail-stale{flex:none;max-height:none}
 #rail-outcome{color:var(--fg)}
 #rail-shortcuts{display:grid;grid-template-columns:1.15fr 1fr;flex:none;padding:8px 0 12px;
  border-top:1px solid #293632}
@@ -2354,6 +2364,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 /* With the keyboard up, keep the conversation and return path together.
    The usual tools open on demand without moving the draft. */
 #thread-context,#side-close .thread-back{display:none}
+/* The compact thread Back arrow follows the logical navigation edge. */
+#side-close:dir(rtl) .thread-back{transform:scaleX(-1);transform-origin:center;transform-box:view-box}
 .chat-options,#chat-actions{display:contents}
 #detail .chat-head #chat-tools{display:none}
 /* A second header would crowd out the reader beside a reply and its status. */

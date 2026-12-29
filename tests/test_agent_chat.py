@@ -2070,6 +2070,86 @@ class Scenarios:
         self.owner_group(room,"archive_group")
         self.assertFalse(self.owner_group(room,"restore_group")["archived"])
 
+    def test_native_archive_pin_seeks_only_current_admin_marker(self):
+        from studio import org_groups
+        from tests.native_pg_metrics import index_exists, measure_reads, trace_statements
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        with self.team.db() as db:
+            native=org_groups.native_archive(db,room)
+            self.assertEqual(native,dict(archived=False,archive_serial=0))
+            rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
+            q=org_chat.post(db,self.team.now,dict(group_id=room,revision=rev,body="@Bob Can you check?"))["event_id"]
+        original,=self.bob.inbox()["result"]["messages"]
+        stale=self.ada.chat.get(room)
+        self.owner_group(room,"archive_group")
+        self.assertEqual(self.bob.inbox()["result"]["messages"],[])
+        self.owner_group(room,"restore_group")
+        renewed,=self.bob.inbox()["result"]["messages"]
+        self.assertNotEqual(renewed["source"],original["source"])
+        other=self.ada.chat.create("Other archive pin",operation="archive-pin-other")["group_id"]
+        self.owner_group(other,"archive_group")
+
+        def measured_pin(db):
+            with measure_reads() as work:
+                result=org_groups.native_archive(db,room)
+            return result,work.blocks
+
+        with self.team.db() as db:
+            expected, baseline=measured_pin(db)
+            current=org_groups.groups(db,self.team.now,[room])[room]
+            self.assertEqual(expected,{k:current[k] for k in expected})
+            # Same-room historical checks after the current archive marker:
+            # an index on room alone or the global recent IDs cannot seek it.
+            db.executemany("""INSERT INTO org_group_actions
+                (room,revision,after_event,created_at,actor,action,target,request)
+                VALUES(%s,%s,%s,%s,'owner','checked',%s,%s)""",
+                ((room,rev-1,q-1,self.team.now,self.ids["Bob"],q+i+1) for i in range(12000)))
+            db.execute("ANALYZE org_group_actions")
+            actual,large=measured_pin(db)
+            self.assertEqual(actual,expected)
+            self.assertLessEqual(large,baseline+30)
+        self.restart_workspace()
+        self.assertEqual(self.bob.inbox()["result"]["messages"],[renewed])
+        self.assertRaises(ValueError,self.ada.chat.post,stale,"Old audience.",operation="archive-pin-stale")
+        self.assertRaises(ValueError,self.bob.reply,q,"Old source.",source=original["source"])
+        # The signed SDK still obtains the complete current room checkpoint
+        # and audience once. The underlying post must not replay all history
+        # a second time merely to enforce the native archive fence.
+        post=org_chat.post
+        def bounded_post(*args,**kwargs):
+            with patch.object(org_groups,"groups",side_effect=AssertionError("Repeated full archive projection")):
+                return post(*args,**kwargs)
+        view=self.ada.chat.get(room)
+        with patch.object(org_chat,"post",side_effect=bounded_post):
+            self.ada.chat.post(view,"Fresh native post.",operation="archive-pin-fresh")
+        with self.team.db() as db:
+            db.execute("DROP INDEX org_group_archive_head")
+            before=schema(db)
+            pin,negative=measured_pin(db)
+            self.assertEqual(pin,expected)
+            self.assertGreater(negative,large+30)
+            self.assertEqual(schema(db),before)
+        with trace_statements() as ordinary:
+            self.assertEqual(self.bob.inbox()["result"]["messages"],[renewed])
+        self.assertFalse(any("CREATE INDEX" in q.upper() for q in ordinary))
+        with self.team.db() as db:
+            self.assertFalse(index_exists(db,"org_group_archive_head"))
+        with trace_statements() as repaired:
+            self.restart_workspace()
+        self.assertEqual(sum("CREATE INDEX" in q.upper() and "org_group_archive_head" in q for q in repaired),1)
+        with self.team.db() as db:
+            self.assertTrue(index_exists(db,"org_group_archive_head"))
+            pin,restored=measured_pin(db)
+            self.assertEqual(pin,expected)
+            self.assertLessEqual(restored,baseline+30)
+        with trace_statements() as again:
+            self.restart_workspace()
+        self.assertFalse(any("CREATE INDEX" in q.upper() and "org_group_archive_head" in q for q in again))
+        self.assertEqual(self.bob.inbox()["result"]["messages"],[renewed])
+        self.bob.reply(q,"Checked.",source=renewed["source"])
+        self.assertEqual(self.bob.inbox()["result"]["messages"],[])
+
     def test_native_archived_pending_question_needs_explicit_restore_and_fresh_source(self):
         room=self.create()
         self.join(room,self.ada,self.bob)

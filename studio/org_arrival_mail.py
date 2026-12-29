@@ -574,7 +574,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         room=group["id"]
         if room not in native_rooms:
             from . import org_agent_chat, org_groups
-            native_rooms[room]=(org_groups.groups(db,now,[room]).get(room) or {"archived":True}
+            native_rooms[room]=(org_groups.native_archive(db,room)
                                 if org_agent_chat.native(db,room) else None)
         native=native_rooms[room]
         if native is not None:

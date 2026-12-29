@@ -5,7 +5,6 @@ from unittest.mock import patch
 
 from studio import agent_peer_review, agent_skill, agent_wasm, org_expenses, org_peer_methods
 from studio.agent_peers import Client
-from studio.agent_release import typed_key
 from tests import peer_reviews
 from tests.peer_workspace import peer_workspace
 from tests.test_agent_peer_tools import echo
@@ -18,7 +17,7 @@ WORKED = [dict(c, observed=c["output"]) for c in peer_reviews.COPY]
 def skill(*parts):
     return agent_skill.compose(name="Double check", purpose="Verify a value",
                                instructions="Confirm the selected value against the original.",
-                               references=[typed_key("peer", p["record"]["id"], p["record"]["version"]) for p in parts])
+                               references=[p["record"]["release"] for p in parts])
 
 
 class PeerSkills(TestCase):
@@ -140,7 +139,8 @@ class PeerSkills(TestCase):
         self.approve(key)
         part = self.a.fetch(key,grant=self.ga)
         procedure = skill(part)
-        for i, ref in enumerate([f"peer:{private['id']}:1", f"peer:{key}:2", f"peer:{key}:0"]):
+        for i, ref in enumerate([f"peer:{private['id']}:1", f"peer:{key}:2", f"peer:{key}:0",
+                                 "skill:1:1", "wasm:"+"a"*32+":1"]):
             with self.assertRaises(HTTPStatusError):
                 self.submit(dict(procedure,references=[ref]),f"invalid-{i}")
         conflicting = [f"peer:{key}:1", f"peer:{key}:2"]

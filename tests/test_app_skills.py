@@ -34,7 +34,7 @@ import sys
 from unittest.mock import patch
 from studio import sdk, agent_skill, agent_peer_tools, agent_peer_review, agent_release, agent_wasm
 with patch.object(agent_wasm, "run", side_effect=AssertionError("Reading guidance cannot invoke a guest")):
-    key = agent_release.typed_key("peer", 12, 3)
+    key = agent_release.release_key(12, 3)
     item = agent_skill.compose(name="Check", purpose="Compare labels.", instructions="Repeat the label.", references=[key])
     assert agent_peer_tools.validate(item)["references"] == [key]
     try:
@@ -79,7 +79,7 @@ class SignedSkills(TestCase):
         item = dict(self.recipe, format="tool", artifact=skill())
         args = dict(grant=f.grants[0], item=item)
         app_mcp._validate(detail, args)
-        for artifact in (source_tool(), skill("peer:12:2", "skill:24:1", "wasm:" + "a"*32 + ":3")):
+        for artifact in (source_tool(), skill("peer:12:2", "peer:24:1")):
             app_mcp._validate(detail, dict(args, item=dict(item, artifact=artifact)))
         for kind in agent_wasm.TYPES:
             app_mcp._validate(detail, dict(args, item=dict(item, artifact=echo(kind))))
@@ -90,7 +90,8 @@ class SignedSkills(TestCase):
                      dict(source_tool(), source="x"*(agent_wasm.LIMITS["source_bytes"]+1)),
                      dict(source_tool(), contract=dict(input="label")), dict(source_tool(), grant=f.grants[0])]
         for refs in (["peer:12:1"]*2, ["tool:12"], ["peer:01:1"], ["peer:1:0"], ["skill:1"],
-                     ["wasm:" + "A"*32 + ":1"], [dict(id=1, version=1, fingerprint="a"*64)]):
+                     ["skill:24:1"], ["wasm:" + "a"*32 + ":3"], ["wasm:" + "A"*32 + ":1"],
+                     [dict(id=1, version=1, fingerprint="a"*64)]):
             malformed.append(dict(skill(), references=refs))
         invalid = [dict(item, artifact=a) for a in malformed]
         invalid.extend([dict(self.recipe, format="tool"), dict(self.recipe, artifact=skill())])
@@ -184,7 +185,7 @@ class SignedSkills(TestCase):
             self.assertEqual(work.review_source(card, grant=page["grant"])["artifact"], linked)
             with f.w.db(write=True) as db:
                 peer_reviews.review(db, f.w.now, shared["id"], WORKED)
-            skill_key = agent_release.typed_key("peer", shared["id"], 1)
+            skill_key = agent_release.release_key(shared["id"], 1)
             with patch.object(org_peers.Board, "fetch", autospec=True, side_effect=org_peers.Board.fetch) as fetch:
                 fetched = f.invoke(1, "acquire_tool", grant=gb, target=skill_key, purpose="Read the instructions.")
                 self.assertEqual(fetched["data"]["artifact"], linked)

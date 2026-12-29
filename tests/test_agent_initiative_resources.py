@@ -121,26 +121,47 @@ class Signed(TestCase):
         self.assertEqual(self.model.call_count,2)
 
     def test_lost_host_ack_reconciles_read_only_after_source_withdrawal(self):
+        self._host_ack_recovery(superseded=False)
+
+    def test_superseded_host_ack_reconciles_read_only_after_source_withdrawal(self):
+        self._host_ack_recovery(superseded=True)
+
+    def test_superseded_host_receipt_read_never_resubmits(self):
+        self._host_ack_recovery(superseded=False, superseded_result=True)
+
+    def _host_ack_recovery(self, *, superseded, superseded_result=False):
         self.seat("manager")
         server=agent_resources.Client(self.p.agent,self.p.exchange)
         offer=server.resource(dict(action="host_offer",label="Build desk",version="e"*64,
             audience=[agent_arrival.public_key(self.agent,create=False)],
             methods=[dict(name="check_version",description="Give component and release number.")]))
         entry=next(e for e in agent_shared.menu(self.agent,self.p.exchange) if e["method"]=="check_version")
-        state={"current":True,"lost":False}
+        state={"current":True,"lost":False,"result_superseded":False}
         sent=[]
         def send(packet):
             response=self.p.exchange(packet)
             if packet["action"]=="resource":
                 sent.append(packet["data"]["action"])
+                if packet["data"]["action"]=="host_result" and superseded_result and not state["result_superseded"]:
+                    state["result_superseded"]=True
+                    agent_resources.Client(self.agent,self.p.exchange).catalog()
                 if packet["data"]["action"]=="host_request" and not state["lost"]:
                     state["lost"]=True
-                    raise OSError("synthetic lost acknowledgement after commit")
+                    if superseded:
+                        # A real newer signed read on the original placement
+                        # advances the local serial before this committed reply.
+                        agent_resources.Client(self.agent,self.p.exchange).catalog()
+                    else:
+                        raise OSError("synthetic lost acknowledgement after commit")
             return response
         def use():
             return agent_shared.use(self.agent,send,entry,cpu.PURPOSE,dict(component="parser",release=17),
                 "review-host-receipt",current=lambda db:True,before_submit=lambda db:state["current"])
         self.assertEqual(use(),dict(state="waiting",unconfirmed=True))
+        self.assertTrue(agent_shared.receipt_pending(self.agent,"review-host-receipt"))
+        if superseded_result:
+            self.assertEqual(use(),dict(state="waiting",unconfirmed=True))
+            self.assertEqual(sent.count("host_request"),1)
         state["current"]=False
         recovered=use()
         self.assertEqual(recovered["state"],"waiting")
@@ -151,7 +172,7 @@ class Signed(TestCase):
         server.resource(dict(key,action="host_finish",state="succeeded",response=dict(detail="Private raw result")))
         self.assertEqual(use(),dict(state="held",job=job["id"]))
         self.assertEqual(sent.count("host_request"),1)
-        self.assertEqual(sent.count("host_result"),2)
+        self.assertEqual(sent.count("host_result"),3 if superseded_result else 2)
         with self.agent.store() as db:
             self.assertEqual(db.execute("SELECT job FROM agent_shared_calls WHERE operation='review-host-receipt'").fetchone()[0],job["id"])
         self.model.assert_not_called()

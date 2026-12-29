@@ -1,4 +1,4 @@
-"""Real SDK on an in-memory wire, encrypted personal slots and no provider, DNS or sockets."""
+"""Real SDK on an in-memory wire, managed personal slots and no provider, DNS or sockets."""
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
@@ -500,7 +500,7 @@ class Owner(_Wire,TestCase):
                 org_store.event(db,self.now,"owner","message","Studio question",text,peer=self.member,notify=True)
 
         def wake():
-            fleet=agent_cloud.Fleet(self.f.fleet._pool,self.f.fleet._key)
+            fleet=agent_cloud.Fleet(self.f.fleet.directory,self.f.fleet._key)
             state=fleet.tick(["alpha"],peers={"alpha":self.host.send},mail_tools=True,owner_resources=True)["alpha"]
             self.assertFalse(errors)
             return state

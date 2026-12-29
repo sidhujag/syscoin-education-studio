@@ -10,6 +10,7 @@ except ImportError:
     from httpx import HTTPStatusError
 
 from scripts import peer_build as pilot
+from studio.agent_store import Slot
 from studio import agent_accounts, agent_arrival, agent_inference, agent_models, agent_peer_work as work
 from studio import agent_peers, agent_tools, agent_wasm, org_store, organization
 from tests import peer_reviews
@@ -38,15 +39,15 @@ class Workers(TestCase):
             self.enterContext(patch.object(PeerWorkspace, "names", PeerWorkspace.names + ("Kira Sun",)))
             self.enterContext(patch.object(PeerWorkspace, "actors", PeerWorkspace.actors + ("alternate",)))
         if one_operator:
-            # Two separately encrypted identities hosted by a single deployment.
+            # Two separate agent files hosted by a single deployment.
             def sibling(team, index):
                 return team.fleet(0).slot(team.actors[index])
             self.enterContext(patch.object(PeerWorkspace, "_slot", sibling))
         self.shared = one_operator
         self.team = self.enterContext(peer_workspace(signed_only=True))
         from tests.activity_fixture import track_activity_reporters
-        track_activity_reporters(self, owns=lambda agent: any(
-            getattr(agent.path, "_pool", None) is pool for pool in self.team.pools))
+        track_activity_reporters(self, owns=lambda agent:
+            isinstance(agent.path, Slot) and agent.path.file.parent in self.team.directories)
         self.packets = []
         self.presence = []
         self.hosted = pilot._hosted(self.team)
@@ -644,8 +645,7 @@ class Collaboration(Workers):
             # original raw storage exclusion check for these too.
             self.assertNotIn(marker.encode().hex().encode(),shared)
         with self.team.reopen(1).store() as db:
-            self.assertEqual(db.execute("SELECT state FROM private_accounts WHERE id=?", (ref,)).fetchone()[0],
-                             "stored")
+            self.assertEqual(agent_accounts._account(db, reader, ref)["state"], "stored")
         with self.assertRaises(ValueError):
             work.report(author, "waiting")
         self.assertEqual(self.authority(), self.grants)

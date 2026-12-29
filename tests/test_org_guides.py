@@ -39,9 +39,9 @@ class Guides(TestCase):
         f.request.assert_not_called()
         f.restart()
         with store.database(f.path) as db:
-            for topic in ("word counts","@guides:word counts"):
+            for topic in ("word counts lookup speedup","@guides:word counts lookup speedup"):
                 found=self.search(db,topic)
-                self.assertEqual(found["approved_skills"][0]["name"],"source_gap")
+                self.assertEqual(found["approved_skills"][0]["name"],"speed_gap")
                 card,=found["guides"]
                 self.assertEqual((card["kind"],card["version"],card["checked"]),("member note","unknown","unknown"))
                 self.assertEqual(card["example"],CARD["example"])
@@ -79,7 +79,7 @@ class Guides(TestCase):
         with store.database(self.f.path,write=True) as db:
             test_org_skills.approved(db)
             inputs=org_lineage.Inputs()
-            receipt=org_skills.call(db,"rpc",self.f.now,1,1,test_org_skills.PUBLIC)
+            receipt=org_skills.call(db,"rpc",self.f.now,1,1,test_org_skills.lookup_refs(db,"rpc"))
             inputs.skills.append(("rpc",receipt))
             job=self.assignment(db,inputs)
             current=lambda:org_sessions.sources_current(db,job,self.f.now,org_lineage.Inputs())

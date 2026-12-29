@@ -1,29 +1,24 @@
 """Exact managed session recovery after SDK setup. No live network."""
-import os
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_cloud, agent_inference as ai, agent_managed as managed
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import test_agent_managed as fixture
 from tests.test_agent_model_pool import MODEL
 
 
 class Recovery:
     def setUp(self):
-        pool = self.enterContext(self.pool()) if self.postgres else None
         self.s = s = fixture.Sessions()
         self.addCleanup(s.doCleanups)
         s.setUp()
-        if pool is not None:
-            self.fleet = agent_cloud.Fleet(pool, b"b"*32)
+        if self.hosted:
+            self.fleet = agent_cloud.Fleet(operator_directory(self), b"b"*32)
             s.agent = Agent.create(self.fleet.slot("managed-recovery"), "Recovery")
         self.agent = s.agent
         s.grant()
-
-    def pool(self):
-        from tests.pg_fixture import pg_pool
-        return pg_pool()
 
     def _revoked(self, lost):
         s = self.s
@@ -313,10 +308,10 @@ class Recovery:
 
 
 @skipUnless(fixture.openai, "Requires the installed OpenAI SDK.")
-class SealedFixtureRecovery(Recovery, TestCase):
-    postgres = False
+class ModelPoolRecovery(Recovery, TestCase):
+    hosted = False
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL") and fixture.openai, "Requires isolated loopback PostgreSQL.")
-class PostgresRecovery(Recovery, TestCase):
-    postgres = True
+@skipUnless(fixture.openai, "Requires the installed OpenAI SDK.")
+class HostedRecovery(Recovery, TestCase):
+    hosted = True

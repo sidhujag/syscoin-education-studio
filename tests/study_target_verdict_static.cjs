@@ -20,7 +20,7 @@ for(const width of [320,1180])test("Passive Study distinguishes unassessed targe
   // may still be available before the criterion can be evaluated.
   const now=1800000000,base={id:7,revision:1,title:"Fictional educational comparison",
     lead_id:"fictional",hypothesis:"Compare two local samples",subject:"Reference exercise",
-    metric:"onboarding_completion",unit:"attempts",source:"owner",start:now-86400,end:now+86400,
+    metric:"question_resolution",unit:"questions",source:"owner",start:now-86400,end:now+86400,
     minimum:10,baseline:{numerator:2,denominator:10,missing:0},threshold:20,direction:"up",verified:false,
     simulated:false,spend_micros:null,cost_per_success_micros:null,stop_rule:"Stop on errors"};
   const rows=[

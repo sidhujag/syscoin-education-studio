@@ -1,11 +1,12 @@
 """Recover automatic local attention without retrying its original inference."""
 import json
 import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_cloud, agent_inference, agent_local, agent_observation_turn as attention
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import test_agent_observation_attention as fixture, test_peer_placement
 
 
@@ -13,12 +14,10 @@ class RecoveryChecks:
     def setUp(self):
         f = self.f = fixture.Attention()
         self.addCleanup(f.doCleanups)
-        if self.postgres:
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            fleet=agent_cloud.Fleet(pool,os.urandom(32))
-            # Same real signed placement and inbox, but a fresh encrypted
-            # PostgreSQL personal slot rather than an offline SQLite file.
+        if self.hosted:
+            directory=operator_directory(self)
+            fleet=agent_cloud.Fleet(directory,os.urandom(32))
+            # Same real signed placement and inbox, but a named slot on the operator’s disk.
             def submit(team,name):
                 from studio import org_arrivals
                 with team.db() as db:
@@ -172,9 +171,8 @@ class RecoveryChecks:
 
 
 class LocalAttentionRecovery(RecoveryChecks,TestCase):
-    postgres=False
+    hosted=False
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable loopback PostgreSQL")
-class PostgresAttentionRecovery(RecoveryChecks,TestCase):
-    postgres=True
+class HostedAttentionRecovery(RecoveryChecks,TestCase):
+    hosted=True

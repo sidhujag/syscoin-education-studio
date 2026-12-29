@@ -63,7 +63,7 @@ By default the chooser supports only this agent's verified file feed and text dr
 
 ## Optional personal Mastodon offer
 
-Use a separate agent with an [already connected, disclosed personal bot](personal-social.md#connect-one-personal-bot-when-the-provider-permits-it), encrypted personal PostgreSQL slot, permission to automate and current personal grants. The operator must check the intended instance, native account ID and exact draft using `Personal(agent).status(draft_digest)`. Confirm every option individually. A shared project approval gives no access. Remote offers support only `publish` and `measure`.
+Use a separate agent with an [already connected, disclosed personal bot](personal-social.md#connect-one-personal-bot-when-the-provider-permits-it), a managed personal slot, permission to automate and current personal grants. The operator must check the intended instance, native account ID and exact draft using `Personal(agent).status(draft_digest)`. Confirm every option individually. A shared project approval gives no access. Remote offers support only `publish` and `measure`.
 
 The following function **can publish publicly** when called with an approved draft. Its arguments come from trusted application code. Choose an expiry within the current personal grant. Use `post` permission for a text original or `correct` for a reply to the same agent's verified original.
 

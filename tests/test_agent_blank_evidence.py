@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from tests.agent_fixture import operator_directory
 from studio import agent_cli, agent_cloud, agent_models, source_ref
 from studio.agent import Agent
 
@@ -23,9 +24,8 @@ class Evidence:
     def setUp(self):
         self.root=Path(self.enterContext(TemporaryDirectory()))
         self.fleet=None
-        if self.postgres:
-            from tests.pg_fixture import pg_pool
-            self.fleet=agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32))
+        if self.hosted:
+            self.fleet=agent_cloud.Fleet(operator_directory(self),os.urandom(32))
         self.agent=Agent.create(self.location("source"),"Synthetic Reader")
         self.http=self.enterContext(patch.object(agent_models,"HTTPConnection",side_effect=AssertionError("Offline only")))
         self.addCleanup(self.http.assert_not_called)
@@ -106,9 +106,8 @@ class Evidence:
 
 
 @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
-class LocalBlankEvidence(Evidence,TestCase): postgres=False
+class LocalBlankEvidence(Evidence,TestCase): hosted=False
 
 
 @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable PostgreSQL")
-class PostgresBlankEvidence(Evidence,TestCase): postgres=True
+class HostedBlankEvidence(Evidence,TestCase): hosted=True

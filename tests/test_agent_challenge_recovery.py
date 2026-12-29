@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_models, agent_inference as ai, agent_local, agent_review, agent_relay, agent_wasm
@@ -10,6 +10,7 @@ from studio.agent_cooperation import Challenge, Problem
 from studio.agent_connector import Binding
 from studio.agent_volunteer import Volunteer
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import test_agent_cooperation as fixture, seeded_roster
 
 
@@ -160,16 +161,15 @@ class LocalChallengeCancellation(TestCase):
 
 
 class ChallengeRecovery(TestCase):
-    postgres = False
+    hosted = False
 
     def setUp(self):
         self.home = Path(self.enterContext(TemporaryDirectory()))
         self.workspace = seeded_roster.init(self)
         self.slots = None
-        if self.postgres:
-            from tests.pg_fixture import pg_pool
+        if self.hosted:
             from studio.agent_cloud import Fleet
-            self.slots = Fleet(self.enterContext(pg_pool()), os.urandom(32))
+            self.slots = Fleet(operator_directory(self), os.urandom(32))
         for transport in ("HTTPConnection", "HTTPSConnection"):
             self.enterContext(patch.object(agent_models, transport, side_effect=AssertionError("Offline only.")))
         self.enterContext(patch.object(agent_review, "inspect_candidate", side_effect=AssertionError("No shared review.")))
@@ -319,6 +319,5 @@ class ChallengeRecovery(TestCase):
         self.assertEqual(original.board.inspect()["active"], active)
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL.")
-class PostgresChallengeRecovery(ChallengeRecovery):
-    postgres = True
+class HostedChallengeRecovery(ChallengeRecovery):
+    hosted = True

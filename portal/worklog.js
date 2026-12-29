@@ -4,7 +4,6 @@ import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButt
 import { displayPosts, messageAt, revision } from "./message-edits.js";
 import { mediaViewer } from "./media.js";
 import { sizeChat } from "./chat-size.js";
-import { repairLabel, repairScope, reviewRepair } from "./oversight.js";
 
 const types={peer:"Shared task",project:"Project",session:"Assignment",work:"Submission",job:"Engineering",case:"Support",research:"Research"};
 // The assignment receipt calls acceptance "working". Only a current Work
@@ -980,10 +979,23 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     linking:()=>linking,
     contactFocus(){
       const b=document.activeElement;
-      if(contact&&page?.item&&root.contains(b)&&b.matches(".task-contact"))return {item:page.item,at:anchor(b)};
+      if(!contact||!root.contains(b))return;
+      if(page?.item&&b.matches(".task-contact"))return {item:page.item,at:anchor(b)};
+      if(page?.message&&b.matches(".task-open"))return {discussion:page,at:anchor(b)};
     },
     restoreContact(saved){
-      if(contact&&current()&&page?.item===saved.item)position(root,saved.at,false);
+      if(!contact||!current())return;
+      if(saved.discussion){
+        if(page!==saved.discussion)return;
+        const open=root.querySelector(".task-open");
+        if(open?.dataset.workControl===saved.at.action)position(root,saved.at,false);
+        else{
+          // The exact source was withdrawn while the conversation was open.
+          // Return to the current task's Back action, not another discussion.
+          const back=root.querySelector(".task-back");
+          if(back)focusControl(back,true);
+        }
+      }else if(page?.item===saved.item)position(root,saved.at,false);
     },
     watchContacts,
     refresh(reader,workChanged=false){
@@ -1516,7 +1528,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   };
 }
 
-function standingReport(data,name,assigned,openTask,openRepair,before,page){
+function standingReport(data,name,assigned,openTask){
   const box=document.createDocumentFragment(),{work,assessment,reputation,credits,advances,reassessment}=data;
   const line=(...items)=>{
     const row=node("div"),detail=node("small");
@@ -1550,19 +1562,6 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
   if(reassessment)line(reassessment+" awaiting reassessment");
   if(reputation||credits)line("Prior workflow · "+count(reputation,"verified adopter")+" · "+count(credits,"workflow credit"));
   if(data.withdrawn_uses)line(count(data.withdrawn_uses,"workflow use")+" withdrawn");
-  for(const item of data.calculation_repairs||[]){
-    const review=button(repairLabel(item),()=>openRepair(item),"task-action repair-link");
-    review.dataset.key="repair:"+item.work;
-    review.dataset.scope=repairScope(item,data.version);
-    box.append(review);
-  }
-  function navigate(caption,cursor){
-    const action=button(caption,()=>page(cursor),"task-action repair-link");
-    action.dataset.key="repairs:"+cursor;
-    box.append(action);
-  }
-  if(data.repair_before)navigate("Older calculations",data.repair_before);
-  if(before)navigate("Latest calculations",null);
   if(!box.childElementCount)line("No current reviews or verified reuse.");
   return box;
 }
@@ -1581,27 +1580,16 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const current=()=>!!session()&&!document.hidden&&Date.now()<session().expires_at*1000;
   const inside=()=>current()&&identity===thread()&&modal.open;
   const standing=$("profile-standing");
-  let pendingReview,repair,nextReview=0,saved,repairBefore=null;
-  // Memory only. The profile, account and session teardown paths discard it.
-  function closeReview(temporary){
-    if(!temporary)saved=null;
-    else if(repair)saved=repair.draft();
-    repair?.close();repair=null;
-  }
-  function clearStanding(temporary=false){
+  let pendingReview,nextReview=0;
+  function clearStanding(){
     pendingReview?.abort();pendingReview=null;nextReview=0;
-    closeReview(temporary);
-    if(!temporary)repairBefore=null;
     standing.hidden=true;standing.replaceChildren();
   }
   function showStanding(report){
     const title=node("h3","","Reviews and credit");
     title.tabIndex=-1;
     const next=document.createDocumentFragment();
-    next.append(title);
-    if(saved)next.append(node("small","","Calculation #"+saved.work+
-      (saved.pending?" · Check unconfirmed":" · Draft kept")));
-    next.append(report);
+    next.append(title,report);
     // An unchanged read must not disturb a selection or a focused task.
     if(next.children.length===standing.children.length&&
         [...next.children].every((el,i)=>el.isEqualNode(standing.children[i])))return;
@@ -1615,49 +1603,22 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     }
     targets.profile.scrollTop=top;
   }
-  async function loadStanding(actor,background=false,before=repairBefore){
+  async function loadStanding(actor,background=false){
     const active=()=>actor&&inside()&&session().standing===true&&panel==="profile"&&person===actor;
     if(!active())return clearStanding();
-    repairBefore=before;
     pendingReview?.abort();
     const cycle=pendingReview=new AbortController();
     const valid=()=>pendingReview===cycle&&active();
     if(!background||standing.hidden)showStanding(showProgress(node("small"),"Checking…","Still checking…"));
     standing.hidden=false;
     try{
-      const data=await api("member-standing",null,query({member:actor,before}),false,cycle.signal);
+      const data=await api("member-standing",null,query({member:actor}),false,cycle.signal);
       if(!valid())return;
-      if(data.member!==actor){closeReview(false);throw Error();}
-      // New calculations may have pushed the active review onto an older page.
-      const target=repair?.work||saved?.work;
-      if(target&&target<data.repair_before&&before!==target+1)return loadStanding(actor,true,target+1);
-      if(saved&&!data.calculation_repairs?.some(row=>repairScope(row,data.version)===saved.scope))saved=null;
-      repair?.update(data);
+      if(data.member!==actor)throw Error();
       showStanding(standingReport(data,name,assignment?.(actor)?.key,
-        key=>{if(active())setPanel("work",key);},item=>{
-          if(!active()||repair)return;
-          const resume=saved?.work===item.work?saved:null;
-          if(resume)saved=null;
-          const review=repair=reviewRepair({api,item,version:data.version,active,saved:resume,
-            refresh:()=>loadStanding(actor,true),closed:unconfirmed=>{
-              if(repair!==review)return;
-              if(unconfirmed)saved=unconfirmed;
-              repair=null;
-              // A refreshed result may have replaced the button that opened this dialog.
-              if(active()&&(document.activeElement===document.body||document.activeElement===modal)){
-                const trigger=standing.querySelector('[data-key="repair:'+item.work+'"]');
-                (trigger||standing.querySelector("h3"))?.focus({preventScroll:true});
-              }
-            }});
-        },before,cursor=>{
-          if(!active()||repair)return;
-          saved=null;loadStanding(actor,false,cursor);
-        }));
+        key=>{if(active())setPanel("work",key);}));
     }catch(error){
-      if(valid()){
-        closeReview(!error.status||error.status>=500||error.status===429);
-        showStanding(button("Retry reviews",()=>loadStanding(actor)));
-      }
+      if(valid())showStanding(button("Retry reviews",()=>loadStanding(actor)));
     }finally{
       if(pendingReview===cycle){pendingReview=null;nextReview=Date.now()+12000;}
     }
@@ -1844,7 +1805,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     if(panel==="shared"&&Date.now()-mediaRefresh>12000){mediaRefresh=Date.now();gallery.refresh();}
   }
   function hide(temporary=false){
-    clearStanding(temporary&&session()?.standing===true&&panel==="profile");
+    clearStanding();
     clearTimeout(expires);board.reset();opening=null;
     directory.open=false;directory.hidden=true;all.reset();
     if(panel==="discussion")discussion.suspend(temporary);

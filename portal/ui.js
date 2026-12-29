@@ -142,14 +142,13 @@ export const evidenceLabels = {contested:"Disputed",proven:"Used by another oper
 export const evidenceLabel=({status,published})=>published&&status==="untested"?"Tests passed":evidenceLabels[status];
 // Tie feedback to this particular placeholder. A newer read, a view switch
 // or an error can replace it without an old timer changing the new status.
-export function showProgress(target,initial,slow,{announce=true}={}){
+export function showProgress(target,initial,slow,{announce=true,updateSlow=update=>update()}={}){
   const status=node("span","",initial);
   if(announce)status.setAttribute("role","status");
   target.replaceChildren(status);
   setTimeout(()=>{
     if(!status.isConnected||target.firstChild!==status)return;
-    status.className="still-loading";
-    status.textContent=slow;
+    updateSlow(()=>{status.className="still-loading";status.textContent=slow;});
   },2000);
   return target;
 }

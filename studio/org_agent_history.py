@@ -460,6 +460,10 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
         exact=bool(label and any(words[i:i+len(label)]==label for i in range(len(words))))
         if exact:
             speaker_terms.update(name_topics)
+            if speakers:
+                # An explicitly selected speaker already matches by label.
+                # Repeating that label is not additional subject coverage.
+                body_topics -= name_topics
         speaker=(int(exact),len(topics & name_topics))
         if not topics and literal_query and not match and not exact:
             continue

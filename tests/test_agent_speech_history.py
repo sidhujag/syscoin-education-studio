@@ -221,6 +221,17 @@ class Speech(TestCase):
         row, = self.history("invoice retention", speakers=["Mira"], limit=1)["speech"]
         self.assertEqual(row["text"], cases[0][2])
 
+    def test_selected_speaker_repeating_their_name_gets_no_extra_topic_credit(self):
+        subject = "The meeting agenda is ready."
+        question = "What did Alex say about the workshop agenda?"
+        for text in (subject, question):
+            self.say(("user", text), meeting=True, label="Alex")
+        for query, expected in (("What did Alex say about the meeting agenda?", subject),
+                                ("workshop agenda", question)):
+            with self.subTest(query=query):
+                row, = self.history(query, speakers=["Alex"], limit=1)["speech"]
+                self.assertEqual(row["text"], expected)
+
     def test_explicit_archive_topic_respects_withdrawal_and_source_filters(self):
         query = "mensajes directos"
         public = "El informe incluye los mensajes directos."

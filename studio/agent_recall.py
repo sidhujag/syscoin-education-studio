@@ -429,7 +429,8 @@ SELECTION_SCHEMA=dict(type="object",properties=dict(
 READ_GUIDE=(" For local memory, choose a topic (empty means recent timeline), "
             "a cursor returned for that same topic, or exact source/parent link IDs in open. "
             "Use an empty query when opening links. To continue a long record or batch, keep the same open IDs and its returned cursor. "
-            "A range is a partial source, not a new memory. This reads only your own current private "
+            "A range is a partial source, not a new memory: text characters followed by ordered source links. "
+            "This reads only your own current private "
             "memory; no network, provider mailbox request, or automatic disclosure.")
 
 
@@ -551,11 +552,25 @@ def _open_binding(db,selector):
     return agent_store.digest([_history_binding(db,"",""),selector["open"]])
 
 
+def _source_length(record):
+    return len(record.get("text",""))+len(record.get("links",()))
+
+
 def _source_slice(record,start,end):
-    text=record["text"]
-    if not 0<=start<end<=len(text):
+    # One ordered source range: Unicode text characters, then complete
+    # association records. Labels and source identity stay on every page.
+    text=record.get("text","")
+    size=len(text)
+    links=record.get("links",())
+    total=size+len(links)
+    if not 0<=start<end<=total:
         raise ValueError("Check the original memory source range.")
-    return dict(record,text=text[start:end],excerpt=True,range=[start,end,len(text)])
+    result=dict(record,excerpt=True,range=[start,end,total])
+    if "text" in record:
+        result["text"]=text[start:min(end,size)]
+    if "links" in record:
+        result["links"]=links[max(0,start-size):max(0,end-size)]
+    return result
 
 
 def _open_page(db,agent,selector,read):
@@ -569,7 +584,7 @@ def _open_page(db,agent,selector,read):
             record=read(ident)
         except ValueError:
             record=None
-        if offset and (not record or _record_stamp(record)!=stamp or offset>=len(record.get("text",""))):
+        if offset and (not record or _record_stamp(record)!=stamp or offset>=_source_length(record)):
             raise ValueError("A selected local memory changed.")
         if not record:
             continue
@@ -580,16 +595,19 @@ def _open_page(db,agent,selector,read):
             if cursor:
                 page["cursor"]=cursor
             return page
-        item=_source_slice(record,offset,len(record["text"])) if offset else record
-        full=candidate(item,after)
-        if _page_fits(full):
-            result=full
-            offset=0
-            continue
-        # Fit a Unicode character range, including escaped JSON and
-        # continuation metadata, rather than guessing from raw byte count.
-        text=record.get("text","")
-        lo,hi=offset+1,len(text)-1
+        length=_source_length(record)
+        # A character or complete association occupies at least one byte.
+        # Never allocate an overlong trial slice merely to discover its size.
+        if length-offset<=_BUDGET:
+            item=_source_slice(record,offset,length) if offset else record
+            full=candidate(item,after)
+            if _page_fits(full):
+                result=full
+                offset=0
+                continue
+        # Fit the same ordered range including escaped JSON and continuation
+        # metadata, rather than guessing from raw byte count.
+        lo,hi=offset+1,min(length-1,offset+_BUDGET)
         best=None
         while lo<=hi:
             end=(lo+hi)//2
@@ -694,7 +712,7 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
                 continue
             record=records[key]
             left=offset if index==start else 0
-            right=stop if index==end else len(record.get("text",""))
+            right=stop if index==end else _source_length(record)
             by_id[key]=_source_slice(record,left,right) if left or index==end else record
     else:
         # This is receipt recovery, not a new ranked search. An unchanged

@@ -23,6 +23,7 @@ class LocalPin(NamedTuple):
     stamp: str
     parents: tuple
     studio_reads: tuple = ()
+    retained: tuple = ()
 
 
 def source(ident):
@@ -64,11 +65,25 @@ def private_pin(db,agent,approved,ident,*,authored=False,origins=None):
     if not stamp:
         return None
     evidence=attention.open_ids(db,agent,parents) if parents else ()
-    if len(evidence)!=len(parents) or any(
-            row["source"] not in approved or row["body"].get("withheld") or attention.stale(row["body"])
-            for row in evidence):
+    if len(evidence)!=len(parents):
         return None
-    return LocalPin(stamp,tuple((row["id"],row["body_stamp"]) for row in evidence),tuple(sorted(reads.items())))
+    active=[]
+    retained=[]
+    for row in evidence:
+        if row["body"].get("withheld") or attention.stale(row["body"]):
+            return None
+        proof=(row["id"],row["body_stamp"])
+        # A private conclusion can depend on an exact local receipt which
+        # still opens after its connection ends. Keep checking that receipt
+        # without treating it as an active source or a new permission.
+        if (source(ident) in PRIVATE and not row["pending"] and row["source"] not in SHARED
+                and not attention._active(db,agent,row["scope"],row["source"])):
+            retained.append(proof)
+        elif row["source"] in approved:
+            active.append(proof)
+        else:
+            return None
+    return LocalPin(stamp,tuple(active),tuple(sorted(reads.items())),tuple(retained))
 
 
 def open_ids(db,agent,approved,ids):

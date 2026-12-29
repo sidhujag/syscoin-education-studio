@@ -376,19 +376,12 @@ def _step(agent, job, *, brief=None, current=None):
             if remote.status in ("budget_reached","failed"):
                 receipt["state"] = "failed"
             elif remote.status=="idle":
-                if stop or not matched:
+                helpers=settings["helpers"]
+                if not helpers and (stop or not matched):
                     receipt["state"] = "failed"
                     return
-                # An exact overrun cannot release a result. Settle its known
-                # terminal charge independently of result page availability.
-                overrun = usage["spent"] is not None and usage["spent"]>job["cents"]
-                if overrun:
-                    receipt["state"] = "failed"
-                if cooling:
+                if cooling or not matched:
                     return
-                expected = controls.expected(agent,job)
-                if overrun and not expected:
-                    return  # Only submitted directions may still have a receipt to confirm.
                 interrupted = False
 
                 def result_current():
@@ -404,9 +397,61 @@ def _step(agent, job, *, brief=None, current=None):
                             return False
                         return True
 
+                def read_pages(resource,key,**kw):
+                    return client_agents.pages(resource,key,current=result_current,**kw)
+
+                execution=None
+                if helpers:
+                    # Parent idle can precede helper completion. These are
+                    # exact receipt metadata even after pause/cancellation,
+                    # not permission to retrieve report text or send input.
+                    execution=client_agents.terminal_execution(api,session,helpers,
+                        read_pages=lambda resource,key,**kw: client_agents.pages(resource,key,current=receipt_current,**kw))
+                    if execution is None or not receipt_current():
+                        return
+                    # Work may finish during those reads. Refresh the original
+                    # session meter before deciding whether a report qualifies.
+                    remote=api.retrieve(session)
+                    if client_agents._identity(remote,job)!=session:
+                        return
+                    latest=client_agents._usage(remote)
+                    if latest["spent"] is None or (usage["spent"] is not None and latest["spent"]<usage["spent"]):
+                        return  # Preserve the original observed high-water charge.
+                    usage=latest
+                    receipt.update(spent=usage["spent"],inputs=usage["inputs"],outputs=usage["outputs"])
+                    if remote.status in ("budget_reached","failed"):
+                        receipt["state"]="failed"
+                        return
+                    if remote.status!="idle":
+                        return
+                    if stop or not client_agents._capped(remote,job):
+                        receipt["state"]="failed"
+                        return
+                    if usage["spent"]<=job["cents"] and not result_current():
+                        if interrupted:
+                            receipt["delay"]=0  # A fresh lease can still collect an authorized report.
+                        else:
+                            receipt["state"]="failed"
+                        return
+
+                expected = controls.expected(agent,job)
+                if usage["spent"] is not None and usage["spent"]>job["cents"]:
+                    if execution is None:
+                        execution=client_agents.terminal_execution(api,session,helpers,read_pages=read_pages)
+                    if execution is None:
+                        if interrupted:
+                            receipt["delay"]=0
+                        return
+                    # Known terminal charge is independent of report text.
+                    receipt["state"]="failed"
+                    if expected:
+                        roots={t.id for t in execution[0] if t.subagent_id is None}
+                        receipt["report"]=client_agents.input_receipt(api,session,roots,read_pages=read_pages)
+                    return
+
                 report = client_agents._result(api,remote,directions=len(expected),expected=expected,
-                    brief=settings["brief"],helpers=settings["helpers"],web=settings["kind"]=="research",
-                    read_pages=lambda resource,key,**kw: client_agents.pages(resource,key,current=result_current,**kw))
+                    brief=settings["brief"],helpers=helpers,web=settings["kind"]=="research",
+                    read_pages=read_pages,execution=execution)
                 if interrupted:
                     receipt["delay"] = 0
                     return
@@ -416,7 +461,7 @@ def _step(agent, job, *, brief=None, current=None):
                     receipt["state"] = "failed"
                     private = (*keys,session,job["nonce"],settings.get("memory"),
                                settings.get("history"),settings.get("root"))
-                    if not overrun and report["state"]=="completed" and not any(k and k in answer for k in private):
+                    if report["state"]=="completed" and not any(k and k in answer for k in private):
                         receipt["answer"] = agent_store.text(answer,16000)
                         receipt["state"] = "completed"
                 return

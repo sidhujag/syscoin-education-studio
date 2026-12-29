@@ -110,12 +110,61 @@ def pages(resource, key, *, current=lambda: True, **kwargs):
     return values,False
 
 
-def _result(api, remote, directions=0, helpers=0, *, expected=(), brief="", targets=(), web=False,
-            assessment=None, linked=None, observed=None, read_pages=pages):
-    session = remote.id
-    turns,complete=read_pages(api.turns,session,order="desc")
+def _root_inputs(items, roots):
+    requests=[m for m in items if m.type=="message" and m.role=="user" and m.turn_id in roots]
+    return requests,[(m,c.text) for m in requests for c in m.content if c.type=="input_text"]
+
+
+def _helper_ids(api, session, read_pages):
+    agents,complete=read_pages(api.subagents,session,order="desc")
     if not complete:
-        return {"state":"failed"}
+        return None
+    ids=[]
+    for agent in agents:
+        if agent.session_id!=session or not _ID.fullmatch(agent.id):
+            raise ValueError("Unexpected helper identity.")
+        ids.append(agent.id)
+    return ids
+
+
+def terminal_execution(api, session, helpers, *, read_pages=pages):
+    """Check execution, not report text; reuse these exact turns for a report."""
+    def terminal(turns):
+        return all(t.session_id==session and t.status in ("completed","failed","cancelled") for t in turns)
+    turns,complete=read_pages(api.turns,session,order="desc")
+    if not complete or not terminal(turns) or not any(t.subagent_id is None for t in turns):
+        return None
+    children={}
+    if helpers:
+        ids=_helper_ids(api,session,read_pages)
+        if ids is None:
+            return None
+        for ident in ids:
+            extra,complete=read_pages(api.subagents.turns,ident,session_id=session,order="desc")
+            if not complete or not terminal(extra) or any(t.subagent_id!=ident for t in extra):
+                return None
+            children[ident]=extra
+    return turns,children
+
+
+def input_receipt(api, session, roots, *, read_pages=pages):
+    """Optional exact observed direction evidence, never a result answer."""
+    items,complete=read_pages(api.items,session,order="desc")
+    if complete:
+        _,messages_in=_root_inputs(items,roots)
+        return dict(messages=tuple(text for _,text in messages_in))
+    return {}
+
+
+def _result(api, remote, directions=0, helpers=0, *, expected=(), brief="", targets=(), web=False,
+            assessment=None, linked=None, observed=None, read_pages=pages, execution=None):
+    session = remote.id
+    if execution is None:
+        turns,complete=read_pages(api.turns,session,order="desc")
+        if not complete:
+            return {"state":"failed"}
+    else:
+        turns=list(execution[0])
     mine = [t for t in turns if t.session_id==session and t.subagent_id is None]
     unfinished = ("queued","waiting","in_progress")
     if not mine or any(t.status in unfinished for t in turns):
@@ -139,8 +188,7 @@ def _result(api, remote, directions=0, helpers=0, *, expected=(), brief="", targ
     final=next((m for m in messages if m.turn_id in recent),None)
     if not final:
         return {}
-    requests=[m for m in items if m.type=="message" and m.role=="user" and m.turn_id in roots]
-    messages_in=[(m,c.text) for m in requests for c in m.content if c.type=="input_text"]
+    requests,messages_in=_root_inputs(items,roots)
     received=tuple(text for _,text in messages_in)
     if assessment:
         # Newest-first terminal messages also disambiguate equal turn timestamps.
@@ -167,22 +215,27 @@ def _result(api, remote, directions=0, helpers=0, *, expected=(), brief="", targ
             return dict(state="failed",messages=received)
     children={t.subagent_id for t in turns if t.subagent_id}
     if helpers:
-        agents,complete=read_pages(api.subagents,session,order="desc")
-        if not complete:
+        checked=execution[1] if execution is not None else None
+        ids=checked if checked is not None else _helper_ids(api,session,read_pages)
+        if ids is None:
             return {"state":"failed"}
-        for agent in agents:
-            if agent.session_id!=session or not _ID.fullmatch(agent.id):
-                raise ValueError("Unexpected helper identity.")
-            children.add(agent.id)
-            for collection,dest in ((api.subagents.turns,turns),(api.subagents.items,items)):
-                extra,complete=read_pages(collection,agent.id,session_id=session,order="desc")
+        for ident in ids:
+            children.add(ident)
+            if checked is None:
+                extra,complete=read_pages(api.subagents.turns,ident,session_id=session,order="desc")
                 if not complete:
                     return {"state":"failed"}
                 # A parent can go idle before its helpers. Their newest
                 # turns may only be visible on the helper-specific endpoint.
-                if dest is turns and any(t.status in unfinished for t in extra):
+                if any(t.status in unfinished for t in extra):
                     return {}
-                dest.extend(extra)
+            else:
+                extra=checked[ident]
+            turns.extend(extra)
+            extra,complete=read_pages(api.subagents.items,ident,session_id=session,order="desc")
+            if not complete:
+                return {"state":"failed"}
+            items.extend(extra)
     # A provisioned helper is not evidence of a second opinion. Count a
     # helper only for a completed turn with an actual returned answer.
     answered={m.turn_id for m in items if m.type=="message" and m.role=="assistant"

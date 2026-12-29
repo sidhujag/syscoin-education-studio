@@ -221,6 +221,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     return old;
   }
   function anchor(el){
+    // A focused Retry still belongs to the requested page of this stream.
+    if(el.dataset.workSection)return {section:el.dataset.workSection};
     const action=el.dataset.workControl,at={key:el.dataset.key,source:el.dataset.source,action,y:offset(el)};
     // Carry keyboard tracking only while the reader still owns this control.
     // Replacing the page ends the original focus visit and its resize observer.
@@ -940,7 +942,11 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         const restore=!quiet&&ownsFocus(focus);
         // A keyboard-selected task can be taller than its pane.
         const reveal=owned&&(inView(focus)||readingIds.get(focus)?.());
-        const retry=action("Retry",()=>load(next,false,at),"retry");
+        // A passive failure can replace Retry with different wording. Carry
+        // its destination only while this exact cursor page is still mounted.
+        const section=at?.section||quiet&&previous===page&&root.querySelector("[data-work-section]")?.dataset.workSection;
+        const retry=action("Retry",()=>load(next,false,section?{section}:at),"retry");
+        if(section)retry.dataset.workSection=section;
         const back=team&&next.message?null:next.parent?backButton(next):action("Tasks",()=>{selection=null;load(home());},"tasks");
         const actions=node("div","buttons task-error-actions");actions.append(retry);if(back)actions.append(back);
         render(...(warning?[node("p","task-warning",warning)]:[]),node("p","task-caption",message),actions);

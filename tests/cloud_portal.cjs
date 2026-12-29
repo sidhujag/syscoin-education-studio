@@ -49797,6 +49797,12 @@ for(const [surface,width,field,mode] of [
   ["chat task",320,"outputs","Retry"],
   ["chat task",1180,"outputs","newer focus"],
   ["Team task",320,"events","Retry"],
+  ["Team task",320,"events","poll Retry"],
+  ["Work task",320,"links","poll Retry"],
+  ["Team task",1180,"outputs","poll Retry"],
+  ["chat task",1180,"outputs","auto recovery"],
+  ["Team task",320,"events","auto recovery"],
+  ["chat task",320,"events","poll newer focus"],
   ["Work task",1180,"outputs","empty older"]
 ])test("Agent2 Task stream pager · "+surface+" "+field+" "+mode+" "+width,async t=>{
   const f=surface==="chat task"?await taskChat(t,width):await chatDesk(t,width);
@@ -49808,15 +49814,17 @@ for(const [surface,width,field,mode] of [
   const output=(id,earlier)=>({id,version:1,title:(earlier?"Earlier":"Current")+" submission "+id,
     name:"Sam",body:"Recorded independent evidence. ".repeat(8),checks:1,uses:0});
   const event=(id,earlier)=>({id,kind:"update",actor:"eng",at:now-id,body:(earlier?"Earlier":"Current")+" update "+id});
-  let failed=false;
+  const failures=mode==="poll Retry"?2:["Retry","auto recovery","poll newer focus"].includes(mode)?1:0;
+  let failed=0;
   const started=Promise.withResolvers(),release=Promise.withResolvers();
   t.after(()=>release.resolve());
   handlers.worklog=async(...args)=>{
     const data=original(...args),q=args[3];if(!data.card)return data;
     const selected=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,q.get(v)]));
     queries.push({item:q.get("item"),...selected});
-    if(mode==="Retry"&&selected[field]&&!failed){failed=true;return {status:503,error:"Synthetic history unavailable."};}
-    if(mode==="newer focus"&&selected[field]){started.resolve();await release.promise;}
+    if(selected[field]&&failed<failures)
+      return {status:503,error:++failed===1?"Synthetic history unavailable.":"The requested page is still unavailable."};
+    if(mode.endsWith("newer focus")&&selected[field]){started.resolve();await release.promise;}
     return {...data,summary:"Initial task overview ".repeat(35),
       links:{items:selected.links?[source(33,true),source(32,true)]:[source(45,false),source(44,false)],before:selected.links?null:44},
       outputs:selected.outputs?(mode==="empty older"?[]:[output(50,true),output(49,true)]):[output(61,false),output(60,false)],outputs_before:selected.outputs?null:60,
@@ -49834,12 +49842,26 @@ for(const [surface,width,field,mode] of [
   const earlierLabel={links:"Earlier linked discussion 33",outputs:"Earlier submission 50",events:"Earlier update 12"}[field];
   const headingLabel={links:surface==="Team task"?"Linked discussions":"Discussions",outputs:"Submissions",events:"Updates"}[field];
   const older=scope.locator('[data-work-control^="'+field+':older:"]'),heading=scope.getByRole("heading",{name:headingLabel,exact:true});
-  await older.scrollIntoViewIfNeeded();await older.focus();await p.keyboard.press("Enter");
-  if(mode==="Retry"){
-    const retry=scope.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
-    assert.ok(await retry.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");
+  await older.scrollIntoViewIfNeeded();await older.focus();
+  if(mode.startsWith("poll")||mode==="auto recovery"){
+    await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+    assert.ok(await older.evaluate(el=>el===document.activeElement));
   }
-  if(mode==="newer focus"){
+  await p.keyboard.press("Enter");
+  if(failures){
+    const retry=scope.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+    assert.ok(await retry.evaluate(el=>el===document.activeElement));
+    if(mode!=="Retry")await p.clock.fastForward(15000);
+    if(failures===2){
+      await scope.getByText("The requested page is still unavailable.",{exact:true}).waitFor();
+      assert.ok(await retry.evaluate(el=>{
+        const r=el.getBoundingClientRect();
+        return el===document.activeElement&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      }));
+    }
+    if(mode==="Retry"||mode==="poll Retry")await p.keyboard.press("Enter");
+  }
+  if(mode.endsWith("newer focus")){
     await started.promise;await p.locator("#side-close").focus();release.resolve();
     await scope.getByText(earlierLabel,{exact:true}).waitFor();
     assert.ok(await p.locator("#side-close").evaluate(el=>el===document.activeElement));
@@ -49862,8 +49884,8 @@ for(const [surface,width,field,mode] of [
     assert.ok(returned);
   }
   const next={item:"peer:31",links:null,outputs:null,events:null};next[field]=cursors[field];
-  const expected=mode==="newer focus"?[next]:mode==="Retry"?[next,next,{item:"peer:31",links:null,outputs:null,events:null}]:
-    [next,{item:"peer:31",links:null,outputs:null,events:null}];
+  const expected=Array(failures+1).fill(next);
+  if(!mode.endsWith("newer focus"))expected.push({item:"peer:31",links:null,outputs:null,events:null});
   assert.deepEqual(queries.slice(initial),expected);assert.equal(reads.filter(op=>op==="worklog").length,prior+expected.length);
   assert.deepEqual(posts,[]);if(f.kept)await f.kept();
 });
@@ -49971,7 +49993,8 @@ for(const [surface,width,target,mode] of [
 });
 
 // Independent actual reader of prerequisite invoice references during refresh.
-for(const width of [320,1180]) for(const mode of ["selection","static selection","adjacent selection","newer focus","changed","new price editor","existing price editor"])test("Agent2 objective report reader · "+mode+" at "+width,async t=>{
+for(const width of [320,1180]) for(const mode of ["selection","static selection","adjacent selection","newer focus","changed",
+  "new price editor","existing price editor","nested growth","nested replacement","nested wheel"])test("Agent2 objective report reader · "+mode+" at "+width,async t=>{
   const objective="goal:"+"a".repeat(32);
   const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
     const other={attempts:2,outcomes:1,unknown:0,reported_micros:1000,per_outcome_micros:1000,members:[]};
@@ -49994,6 +50017,35 @@ for(const width of [320,1180]) for(const mode of ["selection","static selection"
   await refresh.press("Enter");await started.promise;
   await outer.press("Enter");await category.press("Enter");
   const label=card.getByText("usage:turn:12",{exact:true});await label.waitFor();
+  if(mode.startsWith("nested")){
+    await category.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+    await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+    const original=await category.elementHandle(),before=await outcomeGeometry(category);
+    assert.ok(before.focus&&before.open&&before.top>=0&&before.bottom<=before.height,JSON.stringify(before));
+    if(mode==="nested wheel"){
+      await p.mouse.move(width/2,210);await p.mouse.wheel(0,-10000);await p.waitForFunction(()=>scrollY===0);
+      assert.ok((await outcomeGeometry(category)).top>=before.height);
+    }
+    const replaced=mode==="nested replacement";
+    const change=replaced?{confirmed_usage:[{...data.confirmed_usage[0],usage_ref:"turn:13",cost_micros:1830}]}:
+      {studies:[...data.studies,...Array.from({length:7},(_,i)=>({...data.studies[0],id:80+i,hypothesis:"Additional study "+i}))]};
+    held.resolve({...data,now:data.now+1,...change});await waitPassiveLearningRefresh(p);await p.clock.runFor(100);
+    const owner=replaced?section.locator(":scope > summary"):category,after=await outcomeGeometry(owner);
+    assert.equal(await original.evaluate(el=>el.isConnected),!replaced);
+    assert.ok(after.focus&&after.open,JSON.stringify({before,after}));
+    if(mode==="nested wheel"){
+      assert.equal(after.y,0);assert.ok(after.top>=after.height);
+    }else{
+      assert.ok(after.top>=0&&after.bottom<=after.height,JSON.stringify({before,after}));
+      assert.ok(await owner.evaluate(el=>{
+        const r=el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      }));
+      await p.keyboard.press("Enter");assert.equal((await outcomeGeometry(owner)).open,false);
+    }
+    assert.equal(reads.filter(op=>op==="learning").length,count+1);assert.deepEqual(posts,[]);
+    return;
+  }
   await label.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
   const b=await label.evaluate(e=>{const r=document.createRange();r.selectNodeContents(e);return r.getBoundingClientRect().toJSON();});
   assert.ok(b.width>0&&b.top>=0&&b.bottom<=420,JSON.stringify(b));

@@ -932,6 +932,14 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const row=control?.tagName==="SUMMARY"?control.closest("details[data-study-id]"):null;
     return row?.parentElement===body?row:null;
   }
+  function reportControl(){
+    const active=document.activeElement;
+    if(active?.tagName!=="SUMMARY"||!body.contains(active))return null;
+    // Only exact read-only reports participate, at any disclosure depth.
+    for(let row=active.parentElement;row!==body;row=row.parentElement)
+      if(reportKeys.has(row))return active;
+    return null;
+  }
   function show(data,saved=null,scrollOwner=null,nestedReveal=false){
     if(!valid(data))throw Error();
     // A file picker cannot be restored from text. Keep the existing editor
@@ -954,8 +962,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const focused=document.activeElement;
     const focusedStudyRow=reading?studyDisclosure(focused):null;
     const focusedStudy=focusedStudyRow?.dataset.studyId;
-    const focusedReport=reading&&focused?.tagName==="SUMMARY"&&focused.parentElement?.parentElement===body&&
-      reportKeys.has(focused.parentElement)?focused.parentElement:null;
+    const focusedReport=reading&&reportControl();
     const previous=focusedStudy!==undefined?focused.getBoundingClientRect():null;
     const reveal=previous&&previous.top>=0&&previous.bottom<=innerHeight&&
       (focused.parentElement===focusedStudyRow||nestedReveal);
@@ -1019,7 +1026,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       }
     }
     if(focusedReport&&(document.activeElement===document.body||document.activeElement===focused)){
-      const target=focusedReport.isConnected?focusedReport.querySelector(":scope > summary"):box.querySelector(":scope > summary");
+      const target=focusedReport.isConnected?focusedReport:box.querySelector(":scope > summary");
       if(document.activeElement!==target)target.focus({preventScroll:true});
       if(revealReport&&document.activeElement===target){
         const prior=target.getBoundingClientRect();
@@ -1078,11 +1085,6 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const seq=++serial;
     let scrollOwner=null,readerMotion=null,touchStart=null,nestedReader=null;
     const scrollGuard=new AbortController(),options={capture:true,passive:true,signal:scrollGuard.signal};
-    const reportControl=()=>{
-      const active=document.activeElement;
-      return active?.tagName==="SUMMARY"&&active.parentElement?.parentElement===body&&
-        reportKeys.has(active.parentElement)?active:null;
-    };
     const rememberMotion=()=>{
       if(readerMotion&&reportControl()===readerMotion.control&&scrollY!==readerMotion.y)
         scrollOwner=readerMotion.control;

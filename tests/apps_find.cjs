@@ -2066,7 +2066,7 @@ for(const route of ["Back","open"])test("Find return · current publication head
  // the historical publications to that person when the author leaves.
  state.members.splice(state.members.indexOf(person),1);await tick();
  assert.equal(await heading.innerText(),"Published references");
- await panel.getByLabel("Filter results").selectOption("methods");await pick("Verify release files").waitFor();
+ await panel.getByLabel("Filter results").selectOption("knowledge");await pick("Verify release files").waitFor();
  const reads=calls.filter(c=>c.author);
  assert.equal(reads.at(-1).author,"sam");assert.ok(reads.every(c=>c.author==="sam"));
  assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));

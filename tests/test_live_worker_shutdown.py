@@ -262,7 +262,7 @@ class Shutdown(IsolatedAsyncioTestCase):
                 class Live:
                     async def __aiter__(inner):
                         yield Event(type="response.event",event=dict(type="response.output_item.done",
-                            item=dict(type="function_call",name="studio_native",call_id="read",arguments='{"choice":"catalog"}')))
+                            item=dict(type="function_call",name="studio_native",call_id="read",arguments='{"choice":"catalog","arguments":""}')))
                         await sending.wait()
                         yield Event(type="response.event",event=dict(type="response.incomplete",
                             response=dict(id="answer",usage=dict(input_tokens=3,output_tokens=2))))
@@ -948,7 +948,7 @@ class Shutdown(IsolatedAsyncioTestCase):
         class Socket:
             async def __aiter__(inner):
                 yield Event(type="response.event",event=dict(type="response.output_item.done",
-                    item=dict(type="function_call",name="studio_native",call_id="read",arguments='{"choice":"catalog"}')))
+                    item=dict(type="function_call",name="studio_native",call_id="read",arguments='{"choice":"catalog","arguments":""}')))
                 await sending.wait()
                 yield Event(type="response.event",event=dict(type="response.incomplete",
                     response=dict(id="answer",usage=dict(input_tokens=3,output_tokens=2))))

@@ -49738,3 +49738,228 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
     }
   }
 });
+
+for(const [width,height,move] of [[320,340,"stationary"],[1180,340,"stationary"],[320,340,"newer focus"],[1180,340,"newer focus"],
+  [320,220,"repeat failure"],[568,220,"repeat failure"],[320,340,"empty"],[1180,340,"invalidated"]])
+test("Independent Knowledge lost detail · explicit Refresh follows current result at "+width+" "+move,async t=>{
+  const {p,open,handlers,user,reads,posts}=await portal(t,{width,nativeClock:true});
+  await p.setViewportSize({width,height});
+  Object.assign(user,{conversations:true,briefing:true});handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const seed={kind:"guide",byline:"Starter library",timestamp:now-120,summary:"Verified public reference",scope:"Public guide",status:"reference",
+    version:"2026-12",body:"Read the current reference.",checks:0,uses:0,evidence:[]};
+  const lost={...seed,key:"starter:"+"1".repeat(24),title:"Withdrawn source"};
+  const current={...seed,key:"starter:"+"2".repeat(24),title:"Current source"};
+  const held=Promise.withResolvers(),started=Promise.withResolvers(),calls=[];let lists=0;
+  t.after(()=>held.resolve({items:[current],before:"",total:1,disputed:0}));
+  handlers.knowledge=(_m,_b,_c,q)=>{
+    const id=q.get("item");calls.push(id||"list");
+    if(id===lost.key)return {status:404,error:"This reference is no longer available."};
+    if(id===current.key)return {item:current};
+    if(++lists===1)return {items:[lost,current],before:"",total:2,disputed:0};
+    if(lists>2)return {items:[current],before:"",total:1,disputed:0};
+    started.resolve();return held.promise;
+  };
+  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),detail=box.locator("#knowledge-detail"),search=box.locator("#knowledge-search"),
+    status=box.locator("#knowledge-status"),row=box.locator('[data-item="'+current.key+'"]');
+  const dead=box.locator('[data-item="'+lost.key+'"]');await dead.waitFor();await dead.focus();await p.keyboard.press("Enter");
+  const refresh=detail.getByRole("button",{name:"Refresh results",exact:true});await refresh.waitFor();
+  assert.equal(await dead.count(),0);
+  assert.ok(await detail.evaluate(el=>el===document.activeElement));
+  for(let i=0;i<12&&!await refresh.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
+  assert.ok(await refresh.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+  const sample=()=>box.evaluate(el=>{const a=document.activeElement,r=a.getBoundingClientRect(),s=el.querySelector("#knowledge-status");return {
+    active:a.id||a.dataset.item||a.tagName,focusText:a.textContent.trim().slice(0,100),r:[r.top,r.bottom],status:s.textContent.trim(),tab:s.getAttribute("tabindex"),scroll:el.querySelector("#knowledge-results").scrollTop,
+    hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  const before=await sample();await p.keyboard.press("Enter");await started.promise;
+  const pending=await sample();if(move==="newer focus")await search.click();
+  held.resolve(move==="repeat failure"?{status:503,error:"Knowledge unavailable."}:
+    move==="invalidated"?{status:409,error:"The library changed."}:
+    {items:move==="empty"?[]:[current],before:"",total:move==="empty"?0:1,disputed:0});
+  if(move==="repeat failure"){
+    const retry=status.getByRole("button",{name:"Try again",exact:true});await retry.waitFor();
+    const error=await sample();
+    assert.equal(error.focusText,"Try again",JSON.stringify(error));assert.ok(error.hit,JSON.stringify(error));
+    assert.deepEqual(calls,["list",lost.key,"list"]);
+    await p.keyboard.press("Enter");await row.waitFor();
+  }else if(move==="invalidated"){
+    const header=box.locator("#knowledge-refresh");await status.filter({hasText:"The library changed."}).waitFor();
+    assert.ok(await header.evaluate(el=>el===document.activeElement));
+    assert.deepEqual(calls,["list",lost.key,"list"]);
+    await p.keyboard.press("Enter");await row.waitFor();
+  }else if(move==="empty")await status.filter({hasText:"Nothing shared here yet."}).waitFor();
+  else await row.waitFor();
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const after=await sample();console.log("AGENT2_KNOWLEDGE_LOST_DETAIL",JSON.stringify({width,height,move,before,pending,after,calls}));
+  assert.equal(pending.active,"knowledge-status","Explicit Refresh should park this current recovery action");
+  if(move==="stationary"||move==="repeat failure"){
+    assert.equal(after.active,current.key,"Exact first current result should own continuation");
+    assert.ok(after.hit,JSON.stringify(after));
+    await p.keyboard.press("Enter");await detail.getByText(current.title,{exact:true}).waitFor();
+    assert.deepEqual(calls,["list",lost.key,"list",...(move==="repeat failure"?["list"]:[]),current.key]);
+  }else if(move==="invalidated"){
+    assert.equal(after.active,"knowledge-refresh");
+    assert.deepEqual(calls,["list",lost.key,"list","list"]);
+  }else{
+    assert.equal(after.active,"knowledge-search","Current empty result or newer actual search focus must not be stolen");
+    assert.deepEqual(calls,["list",lost.key,"list"]);
+  }
+  assert.deepEqual(posts,[]);
+});
+
+
+for(const mode of ["dock to modal","stale search","refocused status","temporary same source","dock newer focus","dock refocused status","dock actual wheel"])
+test("Agent2 independent lost Knowledge detail · "+mode,async t=>{
+  const dock=mode.startsWith("dock "),wheel=mode==="dock actual wheel",wide=dock||mode==="refocused status",width=wide?1180:320,height=wheel?220:340;
+  const setup=dock?await libraryDesk(t,width,false,{nativeClock:true}):await portal(t,{width,nativeClock:true});
+  const {p,handlers,posts}=setup;
+  if(!dock){
+    Object.assign(setup.user,{conversations:true,briefing:true});
+    handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  }
+  await p.setViewportSize({width,height:340});
+  const seed={kind:"guide",byline:"Starter library",timestamp:now-120,summary:"Verified public reference",scope:"Public guide",
+    status:"reference",version:"2026-12",body:"Read the exact current reference.",checks:0,uses:0,evidence:[]};
+  const lost={...seed,key:"starter:"+"1".repeat(24),title:"Withdrawn source"};
+  const current={...seed,key:"starter:"+"2".repeat(24),title:"Current source"};
+  const newResult={...seed,key:"starter:"+"3".repeat(24),title:"Newly searched source"};
+  const hold=Promise.withResolvers(),started=Promise.withResolvers(),queries=[];
+  const page=(...items)=>({items,before:"",total:items.length,disputed:0});
+  t.after(()=>hold.resolve(page(current)));
+  let lostReads=0,lists=0;
+  handlers.knowledge=(_m,_b,_j,q)=>{
+    queries.push({id:q.get("item")||"",term:q.get("search")||"",before:q.get("before")||"",kind:q.get("kind")||""});
+    if(q.get("item")===lost.key){
+      if(mode==="temporary same source"){
+        if(++lostReads===1)return {status:503,error:"Temporary reference read unavailable"};
+        return {item:lost};
+      }
+      return {status:mode==="stale search"?409:404,error:"This reference was withdrawn"};
+    }
+    if(q.get("item")===current.key)return {item:current};
+    if(q.get("search")==="new")return page(newResult);
+    if(++lists===1)return page(lost,current);
+    started.resolve();return hold.promise;
+  };
+  if(dock){await p.fill("#draft","Keep exact unsent draft");await p.click("#top-knowledge");}
+  else{await setup.open("/#activity");await p.locator("#open-knowledge").press("Enter");}
+  const box=p.locator("#knowledge"),search=box.locator("#knowledge-search"),status=box.locator("#knowledge-status"),
+    detail=box.locator("#knowledge-detail"),dead=box.locator('[data-item="'+lost.key+'"]'),
+    row=box.locator('[data-item="'+current.key+'"]'),newRow=box.locator('[data-item="'+newResult.key+'"]');
+  await dead.waitFor();
+  if(dock)assert.ok(await box.evaluate(e=>!e.matches(":modal")&&e.parentElement.id==="side-knowledge"));
+  await dead.focus();await p.keyboard.press("Enter");
+  const retry=detail.getByRole("button",{name:mode==="temporary same source"?"Try again":"Refresh results",exact:true});
+  await retry.waitFor();
+  assert.equal(await dead.count(),mode==="temporary same source"?1:0);
+  assert.ok(await detail.evaluate(e=>e===document.activeElement));
+  for(let i=0;i<12&&!await retry.evaluate(e=>e===document.activeElement);i++)await nextAction(p);
+  assert.ok(await retry.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+  const sample=()=>box.evaluate(el=>{
+    const a=document.activeElement,r=a.getBoundingClientRect(),s=el.querySelector("#knowledge-status");
+    return {active:a.id||a.dataset.item||a.tagName,focusText:a.textContent.trim().slice(0,100),modal:el.matches(":modal"),
+      top:r.top,bottom:r.bottom,viewport:innerHeight,hit:!!r.width&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+      state:s.textContent.trim(),tab:s.getAttribute("tabindex"),search:el.querySelector("#knowledge-search").value,
+      browser:el.querySelector(".kb-browser").scrollTop,results:el.querySelector("#knowledge-results").scrollTop,
+      bmax:el.querySelector(".kb-browser").scrollHeight-el.querySelector(".kb-browser").clientHeight,
+      rmax:el.querySelector("#knowledge-results").scrollHeight-el.querySelector("#knowledge-results").clientHeight};
+  });
+  const before=await sample();
+  await p.keyboard.press("Enter");
+  if(mode==="temporary same source"){
+    await detail.getByText(lost.title,{exact:true}).waitFor();
+    const after=await sample();
+    console.log("AGENT2_LOST_KNOWLEDGE_CONTROL",JSON.stringify({mode,before,after,queries}));
+    assert.equal(after.active,"knowledge-detail");
+    assert.deepEqual(queries.map(q=>[q.id,q.term,q.before,q.kind]),[["","","",""],[lost.key,"","",""],[lost.key,"","",""]]);
+    assert.deepEqual(posts,[]);return;
+  }
+  await started.promise;
+  if(wheel){
+    await resizeViewport(p,width,height);
+    assert.ok(await box.evaluate(e=>!e.matches(":modal")&&e.parentElement.id==="side-knowledge"));
+    await box.evaluate(el=>{
+      const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+      nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+    });
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  }
+  const pending=await sample();
+  assert.equal(pending.active,"knowledge-status",JSON.stringify(pending));
+  if(!wheel)assert.ok(pending.hit,JSON.stringify(pending));
+  let relocated=null,chosen=pending;
+  if(dock){
+    if(mode==="dock newer focus")await search.click();
+    if(mode==="dock refocused status"){
+      await nextAction(p);assert.notEqual((await sample()).active,"knowledge-status");
+      await status.focus();
+    }
+    if(wheel){
+      const port=box.locator(".kb-browser"),bounds=await port.boundingBox();
+      assert.ok(pending.bmax+pending.rmax>0,JSON.stringify(pending));
+      const old=pending.browser+pending.results,amount=old>0?-100:100;
+      await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height*.75);
+      await p.mouse.wheel(0,amount);
+      await p.waitForFunction(({old,amount})=>{
+        const x=document.querySelector(".kb-browser").scrollTop+document.getElementById("knowledge-results").scrollTop;
+        return Math.sign(x-old)===Math.sign(amount);
+      },{old,amount});
+      await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      chosen=await sample();
+      assert.equal(Math.sign(chosen.browser+chosen.results-old),Math.sign(amount),JSON.stringify({pending,chosen}));
+      assert.equal(chosen.active,"knowledge-status");
+    }
+    await resizeViewport(p,320,height);
+    await p.waitForFunction(()=>document.querySelector("#knowledge").matches(":modal"));
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    relocated=await sample();
+    assert.equal(relocated.active,mode==="dock newer focus"?"knowledge-search":"knowledge-status",JSON.stringify(relocated));
+    if(wheel){
+      assert.ok(Math.abs(relocated.browser-Math.min(chosen.browser,relocated.bmax))<=1,JSON.stringify({chosen,relocated}));
+      assert.ok(Math.abs(relocated.results-Math.min(chosen.results,relocated.rmax))<=1,JSON.stringify({chosen,relocated}));
+    }
+  }else if(mode==="stale search"){
+    await search.click();await p.keyboard.type("new");
+    await newRow.waitFor();
+  }else{
+    await nextAction(p);
+    assert.notEqual((await sample()).active,"knowledge-status");
+    await status.focus(); // Simulate an explicit return to the readable status, not renewed retry ownership.
+    assert.equal((await sample()).active,"knowledge-status");
+  }
+  hold.resolve(page(current));
+  if(mode!=="stale search")await row.waitFor();
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const after=await sample();
+  console.log("AGENT2_LOST_KNOWLEDGE_CONTROL",JSON.stringify({mode,before,pending,chosen,relocated,after,queries}));
+  if(mode==="dock to modal"){
+    assert.equal(after.active,current.key,"Internal responsive relocation must preserve the exact owned recovery continuation");
+    assert.ok(after.hit,JSON.stringify(after));
+    await p.keyboard.press("Enter");await detail.getByText(current.title,{exact:true}).waitFor();
+    assert.equal(await p.inputValue("#draft"),"Keep exact unsent draft");
+  }else if(wheel){
+    assert.equal(after.active,current.key);
+    assert.equal(after.browser,Math.min(relocated.browser,after.bmax),JSON.stringify({relocated,after}));
+    assert.equal(after.results,Math.min(relocated.results,after.rmax),JSON.stringify({relocated,after}));
+    assert.equal(await p.inputValue("#draft"),"Keep exact unsent draft");
+  }else if(mode==="dock newer focus"){
+    assert.equal(after.active,"knowledge-search");
+    assert.equal(await p.inputValue("#draft"),"Keep exact unsent draft");
+  }else if(mode==="stale search"){
+    assert.equal(after.active,"knowledge-search");
+    assert.equal(after.search,"new");
+    assert.equal(await row.count(),0);
+    assert.equal(await newRow.count(),1);
+  }else{
+    assert.equal(after.active,"knowledge-status");
+    assert.equal(after.state,"Results loaded.");
+    assert.equal(await row.count(),1);
+  }
+  const expected=[["","","",""],[lost.key,"","",""],["","","",""]];
+  if(mode==="stale search")expected.push(["","new","",""]);
+  if(mode==="dock to modal")expected.push([current.key,"","",""]);
+  assert.deepEqual(queries.map(q=>[q.id,q.term,q.before,q.kind]),expected);
+  if(dock)assert.equal(await p.inputValue("#draft"),"Keep exact unsent draft");
+  assert.deepEqual(posts,[]);
+});

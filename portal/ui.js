@@ -490,6 +490,10 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
   return {
     resize:settle,
     follow(){
+      // Restoring deliberately offscreen focus can trigger a native reveal
+      // after focusin. Carry the reader's position through the first paint,
+      // with the same release on fresh input as a dock transfer.
+      if(revealOrigin===false)readingPosition=position();
       settle();
       follow(origin);
       origin.addEventListener("input",event=>{

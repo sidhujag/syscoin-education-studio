@@ -10,7 +10,11 @@
 .team-overview #logout{white-space:nowrap;flex:none}
 .team-overview #nav{min-width:0;max-width:100%;flex:0 1 auto;flex-wrap:wrap}
 .team-overview #nav:has(.apps-nav){overflow:visible}
-.team-overview #nav .apps-nav:has(.apps-pin){display:flex;overflow-x:auto;scrollbar-width:thin;flex:0 1 auto;max-width:100%;gap:3px}
+.team-overview #nav .apps-nav:has(.apps-pin){
+  display:flex;overflow-x:auto;scrollbar-width:thin;flex:0 1 auto;max-width:100%;gap:3px;
+  /* Leave room to round the last pin's fractional edge out to a whole scroll position. */
+  padding-inline-end:1px;
+}
 .team-overview nav{gap:4px}
 .team-overview #nav button{scroll-margin-block:5px}
 .team-overview :is(nav button,#logout){padding:7px 12px;min-height:36px}

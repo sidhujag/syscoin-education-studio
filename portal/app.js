@@ -130,9 +130,9 @@ function syncApps(){
         if(!hasRail())return "Knowledge isn’t available in this view.";
         apps.leave();rail.reference(key);
       },
-      openPerson(id,profile=true){
+      openPerson(id,profile=true,restore){
         if(!allowed())return "This person is no longer available.";
-        return openMemberContact(id,profile);
+        return openMemberContact(id,profile,restore,restore?()=>apps.leave():undefined);
       },
       changed(card){
         if(channelsOnly())participant?.appChanged(card);
@@ -3016,7 +3016,8 @@ function leaveChat(back=true){
       taskDialog.showModal();teamReader.resume();
     }else closeTeamTask(false);
   }
-  restoreMemberFocus(returnMemberFocus,true);
+  // Explicit Team navigation is a destination, not Back to Find.
+  if(back||!returnMemberFocus?.restore)restoreMemberFocus(returnMemberFocus,true);
   returnMemberFocus=null;
   if(previousHistory&&historyAllowed()){openHistory(previousHistory);return;}
   if(view==="activity"&&!briefing&&owner()&&session.briefing)readView();
@@ -3726,7 +3727,7 @@ $("new-group").onclick=()=>{
 $("work-attention-open").onclick=()=>{if(owner()&&!retired&&view==="activity"&&!$("work-attention").hidden)$("open-inbox").click();};
 $("profile-methods").onclick=()=>{
   const p=roster.get(selected);
-  if(owner()&&!thread&&p)apps?.find($("profile-methods"),p.id,p.name);
+  if(owner()&&!thread&&p)apps?.find($("profile-methods"),p.id);
 };
 window.addEventListener("hashchange",navigate);
 // WebKit may scroll just the caret into view. Reveal the field on a

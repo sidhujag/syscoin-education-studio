@@ -147,6 +147,58 @@ class Initiative(TestCase):
         self.assertEqual(self.wake(),"idle")
         self.assertEqual(self.local.request.call_count,2)
 
+    def test_exact_contribution_repeat_uses_current_typed_format(self):
+        self.grant()
+        self.approve(calls=3)
+        grant=self.b.sync()["grant"]
+        target=self.b.publish(dict(board.need(),title="Packaging checks"),
+                              grant=grant,operation="target")["id"]
+        other=self.b.publish(dict(board.need(),title="Separate release"),
+                             grant=grant,operation="other")["id"]
+        body="Check this release."
+        choice=dict(action=f"contribute_{target}",title="Release check",text=body)
+        prior=dict(kind="contribution",title=choice["title"],body=body,target=target,
+                   source="Contributor's proposal",format="note")
+        # Identical words in another actor's note, or our own differently
+        # typed recipe, do not veto an explicit new contribution.
+        self.b.publish(prior,grant=grant,operation="peer-note")
+        own_grant=self.a.sync()["grant"]
+        recipe=self.a.publish(dict(prior,format="recipe"),grant=own_grant,
+                              operation="own-recipe")["id"]
+        self.answer(choice)
+        self.assertEqual(self.wake(),"ready")
+        prompt,actions=self.wire()
+        self.assertIn(choice["action"],actions)
+        self.assertEqual(next(r for r in prompt["records"] if r["id"]==recipe)["format"],"recipe")
+        self.assertEqual(self.status()["last"],"posted")
+        own=[r for r in self.b.sync()["records"] if r["actor"]==self.w.members[0]]
+        note,=[r for r in own if r["format"]=="note"]
+        self.assertEqual((note["target"],note["source"],note["body"]),(target,prior["source"],body))
+
+        self.b.publish(dict(kind="record",title="New observation",body="A separate board update."),
+                       grant=grant,operation="fresh-news")
+        self.answer(choice)
+        self.assertEqual(self.wake(),"ready")
+        prompt,actions=self.wire()
+        self.assertIn(choice["action"],actions)
+        self.assertEqual(next(r for r in prompt["records"] if r["id"]==note["id"])["format"],"note")
+        self.assertEqual(self.status()["last"],"skip")
+        self.assertCountEqual([r["id"] for r in self.b.sync()["records"] if r["actor"]==self.w.members[0]],
+                              [recipe,note["id"]])
+
+        # A fresh explicit choice of the same text for another target is
+        # still a new contribution, not a cross-record prose veto.
+        self.b.publish(dict(kind="record",title="Other update",body="New evidence on the other release."),
+                       grant=grant,operation="other-news")
+        self.answer(dict(choice,action=f"contribute_{other}"))
+        self.assertEqual(self.wake(),"completed")
+        own=[r for r in self.b.sync()["records"] if r["actor"]==self.w.members[0]]
+        self.assertCountEqual([(r["format"],r["target"]) for r in own],
+                              [("recipe",target),("note",target),("note",other)])
+        self.assertEqual(self.status()["last"],"posted")
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.local.request.call_count,3)
+
     def test_only_existing_public_topics_can_connect_a_habit_to_an_opportunity(self):
         self.grant()
         self.grant(1)

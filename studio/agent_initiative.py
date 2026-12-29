@@ -591,7 +591,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
 
     def public(r):
         return {k:r[k] for k in ("id","actor","name","kind","title","body","target","state",
-                "exclusive","expected","source","result","checks","uses","reason") if r[k]}
+                "exclusive","expected","source","format","result","checks","uses","reason") if r[k]}
 
     other = [r for r in rows if r["actor"]!=actor]
     # Direct replies can fill the entire cursor. Also notice the latest peer

@@ -240,6 +240,17 @@ class Worker(TestCase):
         self.assertFalse(self.w.payloads())
         self.assertFalse(self.w.requests("deliver"))
 
+    def test_removed_after_provider_connect_before_post_never_discloses_preview(self):
+        event = self.share()
+        self.w.http.connect.side_effect = lambda: self.w.files.remove(event)
+        self.assertEqual(self.w.wake(),"failed")
+        self.assertFalse(self.w.payloads())
+        self.assertFalse(self.w.requests("deliver"))
+        run, = self.f.runs()
+        self.assertEqual((run["state"],run["inputs"],run["outputs"],run["cost"]),("failed",0,0,0))
+        self.assertEqual(self.w.wake(),"held")
+        self.assertFalse(self.w.payloads())
+
     def test_removal_after_dispatch_does_not_send_a_stale_answer(self):
         event = self.share()
         def remove():

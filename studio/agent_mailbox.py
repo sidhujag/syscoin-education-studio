@@ -630,7 +630,13 @@ class Tools:
                                (_mailbox(p),source)).fetchone()
                 projected=self._projection(p,item)
                 if old and old["payload"] is not None and old["stamp"]!=store.digest(projected):
-                    if old["pending"] or projected["redacted"]:
+                    # A reused provider ID alone cannot revoke an earlier
+                    # experience. Require the same evidence as a direct open.
+                    prior=json.loads(old["payload"])
+                    restricted=(projected["redacted"] and prior.get("content")
+                                and item.get("_evidence")==org_mail.original_stamp(
+                                    prior["at"],prior["sender"],prior["content"]))
+                    if old["pending"] or restricted:
                         _withdraw(db,self.agent,old["id"])
                     else:
                         _retire_reply(db,self.agent,old["id"])

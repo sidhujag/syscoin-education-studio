@@ -157,6 +157,32 @@ class MailExperience(TestCase):
                 self.assertIn(self.lesson,[r["id"] for r in self.agent.reflections()])
         self.assertEqual(self.agent.mailbox.open(self.ident,purpose=mail.PURPOSE)["text"],mail.BODY)
 
+    def test_a_reused_locator_cannot_withdraw_a_different_retained_source(self):
+        for replacement in ({"from":"different@example.org"},{"text":"A different update"},
+                            {"text":"<b>Different content</b>"},{"timestamp":self.box.native["timestamp"]-1},
+                            {"text":None}):
+            with self.subTest(replacement=replacement), patch.dict(
+                    self.box.native,dict(replacement,extracted_code="held")):
+                item,=self.agent.mailbox.read(purpose=mail.PURPOSE)["items"]
+                self.assertTrue(item["redacted"])
+                self.assertNotIn("_evidence",item)
+                self.assert_remembered()
+        self.assertEqual(self.agent.mailbox.open(self.ident,purpose=mail.PURPOSE)["text"],mail.BODY)
+
+    def test_restriction_in_detail_must_match_the_correspondence_too(self):
+        def provider(host,key,path,**kwargs):
+            result=self.box.provider(host,key,path,**kwargs)
+            if path.endswith("/messages/native"):
+                return dict(result,text=replacement,prompt_injection_suspected=True)
+            return result
+        with patch.object(client_agentmail,"_request",side_effect=provider):
+            replacement="Different body"
+            self.agent.mailbox.read(purpose=mail.PURPOSE)
+            self.assert_remembered()
+            replacement=mail.BODY
+            self.agent.mailbox.read(purpose=mail.PURPOSE)
+            self.assert_withdrawn()
+
     def test_newly_withheld_source_does_not_return_with_a_clean_copy(self):
         with patch.dict(self.box.native,extracted_code="123456"):
             hidden,=self.agent.mailbox.read(purpose=mail.PURPOSE)["items"]

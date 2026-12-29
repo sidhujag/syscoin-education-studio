@@ -78,13 +78,26 @@ class RetainedContext(TestCase):
         self.assertEqual(calls.live_context(self.grant("public")),"")
 
     def test_a_queued_live_source_cannot_become_a_retained_lookup(self):
+        self.check_source_transition(replace=False)
+
+    def test_another_mailbox_cannot_validate_the_original_queued_lookup(self):
+        self.check_source_transition(replace=True)
+
+    def check_source_transition(self,*,replace):
         from studio import agent_recall
         grant=self.grant("meet")
         request=json.dumps(dict(query="",cursor="",open=[self.source]))
         offered=grant.local_recall(request)
         with self.agent.store() as db:
             self.assertEqual(offered["pins"],{self.source:agent_recall.record_pin(db,self.source,self.agent)})
-        self.agent.mailbox.stop()
+        if replace:
+            from studio import agent_mailbox
+            with patch.object(mail,"INBOX","other@agentmail.to"), patch.object(mail,"KEY_ID","key-other"), \
+                 patch.object(mail,"KEY",mail.KEY+"-other"), patch.object(client_agentmail,"_request",side_effect=self.box.provider):
+                agent_mailbox.configure(self.agent,"mail",inbox=mail.INBOX,key_id=mail.KEY_ID,address=mail.INBOX,
+                    value=mail.KEY,purpose=mail.PURPOSE,confirmed=True,included=True,replace=True)
+        else:
+            self.agent.mailbox.stop()
         self.assertFalse(grant.recall_current(offered["result"],offered["pins"],{})["items"])
         fresh=grant.local_recall(request)
         self.assertEqual([i["id"] for i in fresh["result"]["items"]],[self.source])

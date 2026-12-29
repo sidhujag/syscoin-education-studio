@@ -93,9 +93,14 @@ def recall_pin(db,agent,approved,item):
     """
     from . import agent_recall
     kind=item["source"]
-    if kind in PRIVATE or (kind in attention.SOURCES and kind not in approved):
-        return private_pin(db,agent,approved,item["id"])
-    return agent_recall.record_pin(db,item["id"],agent)
+    if kind not in PRIVATE and kind not in attention.SOURCES:
+        return agent_recall.record_pin(db,item["id"],agent)
+    pin=private_pin(db,agent,approved,item["id"])
+    # A current source of the same kind can belong to a different account.
+    # Keep a retained proof whenever this particular receipt is inactive.
+    if pin and kind in attention.SOURCES and not pin.retained:
+        return pin.stamp
+    return pin
 
 
 def open_ids(db,agent,approved,ids):

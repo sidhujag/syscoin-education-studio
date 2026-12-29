@@ -249,6 +249,29 @@ def content_digest(text):
         raise MailError("Invalid mailbox text.") from None
 
 
+def original_stamp(at, sender, content):
+    """Proof of the correspondence behind a provider ID, even after screening."""
+    from .client_mail_send import _hash
+    return _hash(at, sender, content)
+
+
+def _local_reference(item, message):
+    # Keep only a transient comparison stamp on a restricted result. A
+    # partial listing can block a reply but cannot identify an earlier body.
+    if not message:
+        return
+    text = message.get("extracted_text") or message.get("text")
+    try:
+        content = content_digest(text)
+    except MailError:
+        if not item["redacted"] and _plain(text):
+            raise
+        return
+    item["_evidence"] = original_stamp(item["at"], _screened_sender(message.get("from")), content)
+    if not item["redacted"] and _plain(text):
+        item.update(_locator=message["message_id"], _content=content)
+
+
 class MessageWithheld(MailError):
     """The same verified source now requires private handling."""
 
@@ -279,7 +302,8 @@ def read_message(credential, inbox_id, *, expected, locator, content, direction,
         text = message.get("text")
     else:
         text = message.get("extracted_text") or message.get("text")
-    if (not sent and _screened_sender(message.get("from")) != sender) or content_digest(text) != content:
+    author = sender if sent else _screened_sender(message.get("from"))
+    if original_stamp(at, author, content_digest(text)) != original_stamp(at, sender, content):
         raise MailError("The original correspondence changed.")
     item = _item(locator, at, message, sender=message.get("from"), text=text, private=_local_private, full=True)
     if item["redacted"]:
@@ -338,14 +362,15 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
             items.append(_hidden(ident, at))
             continue
         if summary is None or private(summary):
-            items.append(org_outbound.screen(_hidden(ident, at), summary, owner))
-            continue
-        message = _detail(credential, inbox_id, ident, check=check, at=at)
-        if message is None:
-            continue
-        text = message.get("extracted_text") or message.get("text")
-        item = _item(ident, at, message, sender=message.get("from"), text=text, private=private)
-        if actor_local and not item["redacted"] and _plain(text):
-            item.update(_locator=ident, _content=content_digest(text))
+            message = summary
+            item = _hidden(ident, at)
+        else:
+            message = _detail(credential, inbox_id, ident, check=check, at=at)
+            if message is None:
+                continue
+            text = message.get("extracted_text") or message.get("text")
+            item = _item(ident, at, message, sender=message.get("from"), text=text, private=private)
+        if actor_local:
+            _local_reference(item, message)
         items.append(org_outbound.screen(item, message, owner, summary))
     return {**owner, "items": items}

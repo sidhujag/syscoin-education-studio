@@ -53,8 +53,13 @@ def install(db):
             request_id TEXT NOT NULL, evidence TEXT NOT NULL, started BIGINT NOT NULL, max_micros BIGINT NOT NULL,
             outcome TEXT NOT NULL DEFAULT 'pending', spent_micros BIGINT, receipt TEXT NOT NULL DEFAULT '',
             reported BIGINT, UNIQUE(action,target,request_id))""",
+        # Independent approved zero-cost reads do not share an effect.
+        # Keep the original unresolved fence for every paid or other action,
+        # and for repeat reads by the same actor even across grant changes.
         """CREATE UNIQUE INDEX IF NOT EXISTS org_grant_unresolved
-            ON org_grant_claims(action,target,evidence) WHERE outcome IN ('pending','unknown')""",
+            ON org_grant_claims(action,target,evidence,
+                (CASE WHEN action='service_read' AND max_micros=0 THEN actor ELSE '' END))
+            WHERE outcome IN ('pending','unknown')""",
         "CREATE INDEX IF NOT EXISTS org_grant_usage ON org_grant_claims(grant_id,started)",
         "CREATE TABLE IF NOT EXISTS org_managed_grants(grant_id BIGINT PRIMARY KEY REFERENCES org_grants(id))"):
         db.execute(ddl)

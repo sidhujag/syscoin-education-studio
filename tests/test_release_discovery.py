@@ -5,7 +5,7 @@ from unittest.mock import patch
 from studio import agent_apps, agent_peer_tools, agent_wasm, app_search, org_agent_library as library
 from studio import org_economy, org_library_view as view, org_portable_tools, org_skill_ops, org_skills, org_store
 from studio.pg_org import Database
-from tests import seeded_roster, test_app_search, test_peer_signoffs, test_team_board_tools
+from tests import portable_history, seeded_roster, test_app_search, test_peer_signoffs, test_team_board_tools
 from tests.borrowed_fixture import setup_fixture
 from tests.test_org_economy import run
 from tests.test_org_shared_skills import APPROVE, CHECK, SHARE, WITHDRAW, approved
@@ -49,7 +49,7 @@ class Releases(TestCase):
     def portable(self, ident):
         with self.w.db(write=True) as db:
             reviewer = self.peer.line[0]
-            check = org_portable_tools.evaluate(db, reviewer, ident, 1, test_peer_signoffs.CASES,
+            check = portable_history.evaluate(db, reviewer, ident, 1, test_peer_signoffs.CASES,
                 objective=self.w.goal, request_id="review-one", now=self.w.now)
             self.assertTrue(check["ok"])
             sign_release(db, reviewer, ident, 1, now=self.w.now, reason="Checked.", registry=org_portable_tools)

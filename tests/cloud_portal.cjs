@@ -33411,7 +33411,7 @@ test("Team filters · preserve department, focus and working scope across a resi
    return menu.width>=natural-1&&search.width>=88&&Math.abs(search.top-menu.top)<2;
  }));
  // Native selects differ on whether arrow navigation commits a choice.
- await menu.focus();await menu.press("E");
+ await menu.focus();await menu.press("e");
  assert.ok(await menu.evaluate(el=>{
    const r=el.getBoundingClientRect();
    return r.height>=44&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));

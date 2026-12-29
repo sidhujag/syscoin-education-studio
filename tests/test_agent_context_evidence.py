@@ -79,7 +79,12 @@ class ContextEvidence(TestCase):
             other = SimpleNamespace(identity=self.agent.identity, actor="other")
             self.assertEqual(agent_recall.context_evidence(db, note, other), (None, ()))
             self.assertEqual(agent_recall.context_evidence(db, note, self.agent, authored=True), (None, ()))
-            owner = self.save(db, "owner", dict(events={"10":"event"}), agent_memory.owner(db))
+            # New lessons must belong to the actor. Reopen an existing
+            # owner-scoped row as it could have been stored before that rule.
+            with self.assertRaisesRegex(ValueError, "belongs to the local actor"):
+                self.save(db, "owner", dict(events={"10":"event"}), agent_memory.owner(db))
+            owner = self.save(db, "owner", dict(events={"10":"event"}))
+            db.execute("UPDATE agent_insights SET scope=? WHERE id='owner'", (agent_memory.owner(db),))
             app = self.save(db, "app", dict(apps={"workshop":"receipt"}))
             indirect = self.save(db, "indirect", dict(local_records={app:agent_recall.record_pin(db, app)}))
             self.assertTrue(agent_recall.record_pin(db, indirect))
@@ -382,6 +387,38 @@ class ContextEvidence(TestCase):
             self.assertEqual(kept, reminders[:2])
             self.assertEqual(len(used), 2)
             self.assertEqual(agent_context._fit_reminders(db, reminders, set())[0], reminders)
+
+    def test_private_resource_label_counts_but_cannot_become_a_chat_only_live_pin(self):
+        from studio import agent_context
+        from tests.test_agent_personal_reflections import lesson
+        self.agent.consume_observations([self.received])
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=2)
+            item, = attention.open_ids(db, self.agent, [self.received])
+            page = attention.pin(dict(source="mixed", scope=item["scope"], items=[item]))
+            origins = dict(observations={agent_store.digest(page):page}, direct_observations={self.received:True},
+                           resources={agent_store.digest("operation"):agent_store.digest("result")})
+            key = self.save(db, "calibration", origins)
+            card = dict(key="calibration", origins=origins)
+            with patch.object(agent_history, "MAX_REFERENCES", 1):
+                self.assertEqual(agent_context._fit_reminders(db, [card], set())[0], [])
+            with patch.object(agent_history, "MAX_REFERENCES", 2):
+                self.assertEqual(agent_context._fit_reminders(db, [card], set())[0], [card])
+            self.assertIsNone(agent_context.private_pin(db, self.agent, ("reflection", item["source"]), key))
+        goal = self.agent.goal("Inspection of calibration", text="What did I learn?")
+        reply = json.dumps(dict(text="Reviewed.", reflection=lesson("", ""))), (12, 6)
+        with patch.object(agent_models, "complete", return_value=reply) as model:
+            answer = Agent(self.agent.path).run(goal=goal, route=practice.ROUTE)
+            self.assertEqual(answer["state"], "completed")
+            self.assertEqual(Agent(self.agent.path).run(goal=goal, route=practice.ROUTE), answer)
+            model.assert_called_once()
+            packet = json.loads(model.call_args.args[1])["your_memory"]
+            self.assertIn(key, [row["source_id"] for row in packet["reminders"]])
+        with self.agent.store() as db:
+            self.assertEqual(agent_recall.context_evidence(db, goal, self.agent, authored=True), (None, ()))
+        self.agent.consume_observations([self.received], retain=False)
+        with self.agent.store() as db:
+            self.assertIsNone(agent_recall.record_pin(db, key))
 
     def test_context_rejects_an_overfull_selection_before_reopening_it(self):
         with self.agent.store(write=True) as db:

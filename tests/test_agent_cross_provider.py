@@ -141,14 +141,19 @@ class CrossProvider(TestCase):
         self.assertNotIn("/attach",url)
         self.assertIn(self.live_keys[0], ["Bearer "+key for key in pool.VALUES])
         self.assertEqual(self.live_keys, [self.live_keys[0]])
-        # Without a typed startup query there is no authority to select a
-        # source-linked reflection or send a central history query on open.
+        # The worker can include its own currently approved personal lessons
+        # on open. This does not issue a central history query.
         self.assertFalse([p for p in self.call.wire if p["type"]=="recall"])
         context = "".join(cmd["content"].removeprefix("Private context. Do not quote or forward. ")
                           for cmd in self.commands if cmd["type"]=="session.thinking.append")
         for secret in (self.call.secret, PROFILE):
             self.assertIn(secret, context)
-        self.assertNotIn(recall.LESSON,context)
+        thought, = self.f.agent.reflections("compiler")
+        self.assertEqual(thought["events"],[event])
+        self.assertIn("reflection:"+thought["id"],context)
+        self.assertEqual(context.count(recall.LESSON),1)
+        self.assertNotIn(recall.LESSON,str([cmd for cmd in self.commands
+                                            if cmd["type"]!="session.thinking.append"]))
         self.separate()
 
     def separate(self):

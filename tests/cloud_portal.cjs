@@ -40738,8 +40738,8 @@ for(const width of [320,390])test("Team Work · real touch hit area for the Work
   assert.ok(posts.every(post=>post.op==="apps"));
 });
 
-async function pausedBoard(t){
-  const fixture=await boardDesk(t,320),{handlers,shared_work,config}=fixture;
+async function pausedBoard(t,options){
+  const fixture=await boardDesk(t,320,options),{handlers,shared_work,config}=fixture;
   Object.assign(config,independentConfig,{model:"",founder_pending:false,shared_work});
   hostingFixture(handlers);shared_work.enabled=false;
   handlers.assembly=()=>({...pendingCoordinator(),placed:1,founder_pending:false,access:{...accessView,...shared_work}});
@@ -49744,7 +49744,7 @@ for(const [width,start,mode,view] of [
   ...[320,1180].flatMap(width=>[false,true].map(start=>[width,start,"current","Work"])),
   [320,false,"deliberate reader","Team"],[1180,true,"deliberate reader","Team"]
 ])test("Agent2 shared work launcher transition · "+view+" "+(start?"open":"paused")+" "+mode+" at "+width,async t=>{
-  const {p,ready,open,shared_work,handlers,reads,posts}=await pausedBoard(t);
+  const {p,ready,open,shared_work,handlers,reads,posts}=await pausedBoard(t,{wheel:mode==="deliberate reader"});
   shared_work.enabled=start;
   await p.setViewportSize({width,height:480});if(view==="Work")await open("/#activity");else await ready();await pauseAfterSetup(p);
   const paused=p.locator("#work-paused a"),goal=p.locator("#workspace-goal-link"),
@@ -49789,7 +49789,7 @@ for(const [width,start,mode,view] of [
 
 for(const [width,height] of [[320,240],[1180,180]])for(const mode of ["no motion","actual wheel","canceled wheel","newer focus","refocus"])test("Agent2 shared work launcher short reader · "+mode+" at "+width+"x"+height,async t=>{
  const wheel=["actual wheel","newer focus","refocus"].includes(mode);
- const {p,open,shared_work,handlers,posts}=await pausedBoard(t);
+ const {p,open,shared_work,handlers,posts}=await pausedBoard(t,{wheel:mode!=="no motion"});
  shared_work.enabled=false;
  await p.setViewportSize({width,height});await open("/#activity");await pauseAfterSetup(p);
  const source=p.locator("#work-paused a"),target=p.locator("#workspace-goal-link");
@@ -49805,7 +49805,7 @@ for(const [width,height] of [[320,240],[1180,180]])for(const mode of ["no motion
      e.preventDefault();window.sharingWheelCanceled=e.isTrusted&&e.defaultPrevented;
    },{once:true,passive:false}));
    await p.mouse.move(width/2,height-6);await p.mouse.wheel(0,22);await p.clock.runFor(100);
-   if(wheel)await p.waitForFunction(y=>scrollY>y,before.y,{timeout:4000});
+   if(wheel)await p.waitForFunction(y=>scrollY>=y+22,before.y,{timeout:4000});
    else assert.ok(await p.evaluate(()=>window.sharingWheelCanceled));
  }
  const chosen=await state(source);assert.ok(wheel?chosen.y>before.y:chosen.y===before.y,JSON.stringify(chosen));assert.ok(chosen.focused&&chosen.top>=0&&chosen.bottom<=height&&chosen.fragments.every(x=>x.hit),JSON.stringify(chosen));

@@ -296,6 +296,26 @@ class Speech(TestCase):
                     self.assertEqual(row["text"], first if query in queries else second)
             self.assertNotIn("speech", self.history(f"{name} gazebo", speakers=[name]))
 
+    def test_apostrophes_keep_names_intact_without_inventing_search_words(self):
+        name = "O’Neill"
+        lines = ["The invoices are for O'Neill.", "Nia’s invoices arrived.",
+                 "Nia’s workshop begins Tuesday.", "S", "M"]
+        for line in lines:
+            self.say(("user", line), meeting=True, label=name)
+        self.say(("user", "Different speaker."), meeting=True, label="O'Neill")
+        for query in ("O'Neill's invoices", "What about O’Neill’s invoices?", "OʼNeill invoices"):
+            with self.subTest(query=query):
+                row, = self.history(query, speakers=[name], limit=1)["speech"]
+                self.assertEqual((row["display_name"], row["text"]), (name, lines[0]))
+        self.assertNotIn("speech", self.history("O’Neill’s telescope", speakers=[name]))
+        for letter in ("S", "M"):
+            row, = self.history(letter, speakers=[name])["speech"]
+            self.assertEqual(row["text"], letter)
+        for line in ("Our budget in May was approved.", "What’s the budget for June?"):
+            self.say(("user", line), meeting=True, label="May")
+        row, = self.history("What's the budget for May?", speakers=["May"], limit=1)["speech"]
+        self.assertEqual(row["text"], "Our budget in May was approved.")
+
     def test_explicit_subject_can_consist_entirely_of_conversation_words(self):
         expected = "Los mensajes directos llegan mañana."
         rival = "¿Qué dijo Alex sobre las facturas?"

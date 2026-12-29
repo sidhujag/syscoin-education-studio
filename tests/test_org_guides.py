@@ -50,6 +50,24 @@ class Guides(TestCase):
             self.assertFalse(db.table_exists("org_skills"))
             self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
 
+    def test_coordinator_guide_needs_explicit_sharing_for_other_teams(self):
+        with store.database(self.f.path,write=True) as db:
+            root=db.execute("SELECT id,sector FROM org_members WHERE active=1 AND rank='coordinator'").fetchone()
+            leads=[r[0] for r in db.execute("""SELECT id FROM org_members
+                WHERE active=1 AND parent_id=%s AND rank='manager' AND sector!=%s""",(root["id"],root["sector"]))]
+            self.assertGreater(len(leads),1)
+            self.assertIn("Shared",self.action(db,root["id"]))
+            self.assertTrue(self.search(db,"@guides:1",root["id"]).get("guides"))
+            for lead in leads:
+                with self.subTest(lead=lead):
+                    self.assertFalse(self.search(db,"@guides:1",lead).get("guides"))
+                    with self.assertRaises(store.Conflict):
+                        org_guides.trial_pin(db,self.f.now,lead,"guide:1/v:1")
+            self.assertIn("Studio guide",self.action(db,root["id"],action="share_studio",title="Shared example"))
+            for lead in leads:
+                self.assertTrue(self.search(db,"@guides:2",lead).get("guides"))
+                self.assertEqual(org_guides.trial_pin(db,self.f.now,lead,"guide:2/v:1")[1],root["id"])
+
     def assignment(self,db,inputs):
         # Preserve the exact inputs to an archived brief without staging new work.
         job,_=historical_sessions.seed_completed(db,self.f.now,"rpc","Compared both excerpts.",

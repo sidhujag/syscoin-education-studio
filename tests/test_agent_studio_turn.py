@@ -1027,13 +1027,69 @@ class ContactPreference(TestCase):
 
 
 class AssignedStudio(TestCase):
-    def test_only_complete_empty_service_catalog_is_content_free(self):
+    def test_capability_browsing_and_complete_empty_service_catalog_allow_task_reply(self):
         empty=dict(kind="services",value=dict(grant="signed",services=[],after=""))
         self.assertFalse(agent_studio_turn.private_results([empty]))
-        for record in (dict(kind="call",value={}), dict(kind="catalog",value={"items":[]}),
+        for kind in ("catalog","tools","describe"):
+            self.assertFalse(agent_studio_turn.private_results([dict(kind=kind,value={}),empty]))
+        for record in (dict(kind="call",value={}), dict(kind="contacts",value={"items":[]}),
                        dict(kind="services",value=dict(empty["value"],after="more")),
                        dict(kind="services",value=dict(empty["value"],extra="private"))):
             self.assertTrue(agent_studio_turn.private_results([record,empty]))
+
+    def test_accepted_assignment_can_submit_after_signed_capability_browse(self):
+        from tests import test_agent_assignment as assignments, test_agent_initiative as base, test_peer_participation as peers
+        from tests.peer_workspace import PeerWorkspace
+        self.enterContext(patch.object(PeerWorkspace.transport,"studio_origin",ORIGIN,create=True))
+        assigned=assignments.Assigned()
+        setup_fixture(self,assigned)
+        assigned.prepare(calls=15,model_calls=15)
+        worker=assigned.agent
+        worker.continuation(dict(route=base.LOCAL,effort="low",steps=9,budget_micros=0,studio_actions=["apps"]))
+        self.enterContext(patch.object(agent_studio_turn,"transport",return_value=assigned.w.transport))
+        called=[]
+        def measure(ctx,args):
+            called.append(args)
+            return app_native.Reply("Private result.",dict(rows=18))
+        app=app_native.App("studio.measurement","Measurement","Inventory label retained locally.",
+            lambda ctx:[app_native.Tool("measure","Measure","Return a private count.",measure,
+                recheck=lambda _ctx,stamp:stamp==digest({"rows":18}))] if ctx.agent else [])
+        assigned.w.service.apps=assigned.w.service.swarm.org_apps=org_apps.Hub(native=(app,))
+        browsed=[]
+        def choose(route,prompt,**kw):
+            packet=json.loads(prompt)
+            fields=kw["schema"]["properties"]
+            actions=fields["action"]["enum"]
+            if "accept_1" in actions:
+                value=peers.decision("accept","I can inspect the release.")
+            elif "work_1" in actions:
+                value=dict(action="work_1",title="",text="Check current capability signatures.")
+            else:
+                methods=packet["methods"]
+                step=next((n for n in ("catalog","inspect_app","inspect_operation")
+                           if any(v["name"]==n for v in methods.values())),None)
+                if packet.get("studio_observations") and packet["studio_observations"][-1]["kind"]=="describe":
+                    self.assertIn("submit",fields["delivery"]["enum"])
+                    value=dict(action="answer",text="Release checklist assessed.",next="keep",delivery="submit")
+                else:
+                    self.assertIsNotNone(step)
+                    key=next(k for k,v in methods.items() if v["name"]==step)
+                    browsed.append(step)
+                    value=dict(action=key,text="",next="keep",delivery="retain")
+            return json.dumps(value),(30,8)
+        assigned.model.side_effect=choose
+        assigned.start()
+        for _ in range(7):
+            self.assertEqual(assigned.wake(),"ready")
+        self.assertEqual(browsed,["catalog","inspect_app","inspect_operation"])
+        self.assertFalse(called)
+        result=assigned.history()
+        self.assertEqual(result["task"]["state"],"submitted")
+        self.assertIn("Release checklist assessed.",str(result))
+        self.assertNotIn("Inventory label retained locally.",str(result))
+        self.assertNotIn("Private result.",str(result))
+        with assigned.w.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_task_events WHERE step='submit'").fetchone()[0],1)
 
     def test_empty_current_signed_service_catalog_allows_exact_task_completion(self):
         self._service_assignment("empty")

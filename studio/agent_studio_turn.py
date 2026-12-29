@@ -579,9 +579,10 @@ def superseded(records,index):
 
 
 def private_results(records):
-    """Only a verified complete, empty service catalogue carries no private result."""
-    return any(r["kind"]!="services" or set(r["value"])!={"grant","services","after"}
-               or r["value"]["services"]!=[] or r["value"]["after"]!="" for r in records)
+    """Capability signatures alone do not prevent an explicit task-only reply."""
+    return any(r["kind"] not in ("catalog","tools","describe")
+               and (r["kind"]!="services" or set(r["value"])!={"grant","services","after"}
+                    or r["value"]["services"]!=[] or r["value"]["after"]!="") for r in records)
 
 
 def projection(records):

@@ -42,12 +42,13 @@ def _local_goals(db, *, exact=False, within=None):
             # result. Exact ID sets may come from a JSON list rather than a
             # constant, so the planner cannot always push down an outer filter.
             where.append(f"{field}=g.id")
-        elif within is not None and table=="originated":
-            # Restrict the positive set once; exclusions still run as one
-            # set operation, not repeated scans for each selected goal.
-            where.append(f"{field} IN ({within})")
+        elif within is not None:
+            # Seek the same bounded IDs on each ledger, including unrelated
+            # mail reservations and withdrawals that can grow indefinitely.
+            where.append(f"{field} IN (SELECT id FROM local_candidates)")
         return f"SELECT {field} FROM {table}"+(" WHERE "+" AND ".join(where) if where else "")
-    return " EXCEPT ".join(operand(*source) for source in sources)
+    prefix = f"WITH local_candidates(id) AS ({within}) " if within is not None and not exact else ""
+    return prefix + " EXCEPT ".join(operand(*source) for source in sources)
 
 
 def _iteration(db, goal):
@@ -147,13 +148,19 @@ def _iteration_receipt(db, goal, memo):
 def _practice(db, local, args=()):
     # A practice note can repeat an assigned objective. Require the originating
     # personal exercise as well as its still-active private tool version.
+    # An exact work open needs only the tools named by those plans. Avoid
+    # loading the agent's entire toolbox for a single completed exercise.
+    selected = "" if not args else """ AND t.id IN (
+        SELECT json_extract(value,'$.tool.id') FROM checkpoints
+        WHERE goal IN (SELECT value FROM json_each(?)) AND phase IN ('plan','decision')
+        AND json_valid(value))"""
     live = {(key, version, digest) for key, version, digest in db.execute("""
         SELECT t.id,v.version,v.digest FROM agent_tools t JOIN agent_tool_versions v
         ON v.tool=t.id AND v.version=t.personal JOIN person p ON p.actor=t.author
         WHERE t.shared=0 AND v.origin IN ('authored','examples-v1')
         AND v.state IN ('private','pending','checked') AND NOT EXISTS (
             SELECT 1 FROM selected s WHERE s.kind='tool' AND s.ref=t.id AND s.version=v.version
-            AND s.state IN ('withdrawing','withdrawn'))""")}
+            AND s.state IN ('withdrawing','withdrawn'))"""+selected, args)}
     lessons, plans = set(), {}
     if live:
         for goal, phase, action, key, version, digest in db.execute(f"""
@@ -501,6 +508,81 @@ def record_source(db,ident,expected,memo=None):
     memo={} if memo is None else memo
     if expected and record_pin(db,ident,memo=memo)==expected:
         return memo.get(("local-record-source",ident))
+
+
+def _work_candidates(db, agent, *, limit=None, ident=None):
+    """Only this actor's private, unassisted work in the current placement."""
+    from . import agent_memory, agent_outcomes
+    if not agent_memory.settings(db):
+        return set()
+    current = _actor(db)
+    if agent and (agent.identity, agent.actor) != (current.identity, current.actor):
+        return set()
+    scope = agent_memory.owner(db)
+    # Seek the tail *before* testing eligibility. A long run of unrelated
+    # checkpoints can age a result out of automatic recall, never out of an
+    # exact receipt check or the agent's explicit history.
+    if limit is None:
+        where, args = "g.id=?", [ident]
+    else:
+        where = "c.rowid IN (SELECT rowid FROM checkpoints ORDER BY recorded DESC,rowid DESC LIMIT ?)"
+        args = [limit]
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_scope'").fetchone():
+        where += " AND coalesce((SELECT scope FROM agent_goal_scope WHERE goal=g.id),'')=?"
+        args.append(scope)
+    elif scope:
+        return set()
+    if agent_outcomes.installed(db):
+        where += " AND NOT EXISTS (SELECT 1 FROM agent_model_trials WHERE actor=? AND goal=g.id)"
+        args.append(current.actor)
+    # A loop's exact receipt is checked by the history reader. A missing
+    # or replaced terminal step cannot turn it into an ordinary answer.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone():
+        where += " AND (c.phase='iterate' OR NOT EXISTS (SELECT 1 FROM agent_goal_loops WHERE goal=g.id))"
+    return {key for key, in db.execute(f"""SELECT g.id FROM checkpoints c
+        JOIN goals g ON g.id=c.goal AND c.step=g.step-1 WHERE {where}
+        AND g.context='private' AND g.memories='[]' AND g.state='completed' AND g.phase='done'
+        AND typeof(c.recorded)='integer' AND g.result!=''
+        AND CASE WHEN NOT json_valid(c.value) THEN 0
+                 WHEN c.phase IN ('answer','summarize') THEN json_extract(c.value,'$')=g.result
+                 WHEN c.phase='decision' THEN json_extract(c.value,'$.action')='answer'
+                      AND json_extract(c.value,'$.state')='completed' AND json_extract(c.value,'$.goal')=g.id
+                      AND json_extract(c.value,'$.text')=g.result
+                 ELSE c.phase='iterate' END""", args)}
+
+
+def recent_work(db, agent=None, *, limit=4):
+    """Newest private final answers and their exact local history pins."""
+    from . import agent_history
+    if type(limit) is not int or not 1 <= limit <= agent_history.MAX_REFERENCES:
+        raise ValueError("Choose a bounded recent work count.")
+    keys = _work_candidates(db, agent, limit=min(agent_history.MAX_REFERENCES, 2*limit))
+    if not keys:
+        return []
+    found = []
+    # Use the same authorized source and whole-record stamp as record_pin.
+    # Only the answer goes into context. Never split the formatted record
+    # on a label that might also occur in an objective, brief or answer.
+    for key, source, at, order, fields, meta in _sources(db, "", limit, agent,
+            include_observations=False, include_reflections=False, only=keys):
+        if source != "work" or not (answer := _snippet(fields[-1], set())):
+            continue
+        record = _record(key, source, at, fields, meta)
+        pin = _record_stamp(record)
+        record["text"] = answer
+        if answer != fields[-1]:
+            record["excerpt"] = True
+        found.append(((at, order), record, pin))
+    return [(record, pin) for _, record, pin in sorted(found, reverse=True)[:limit]]
+
+
+def work_pin(db, ident, agent=None, memo=None):
+    """Reopen an exact automatic work source even after it leaves the window."""
+    if not isinstance(ident, str) or ident not in _work_candidates(db, agent, ident=ident):
+        return None
+    memo = {} if memo is None else memo
+    pin = record_pin(db, ident, agent, memo)
+    return pin if memo.get(("local-record-source", ident)) == "work" else None
 
 
 def model_page(db,agent,selector):

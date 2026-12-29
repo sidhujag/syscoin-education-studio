@@ -151,6 +151,11 @@ def _queue_predicate(states=None):
 
 
 def install_queue(db):
+    # Exact private history and work receipts check withdrawals by source,
+    # independent of the operation or workspace that selected that source.
+    db.execute("CREATE INDEX IF NOT EXISTS agent_selected_ref ON selected(ref,kind,state)")
+    # SQLite appends the rowid, breaking ties between same-second completions.
+    db.execute("CREATE INDEX IF NOT EXISTS agent_checkpoint_time ON checkpoints(recorded)")
     states = _queue_states()
     db.execute(f"""CREATE INDEX IF NOT EXISTS agent_goal_queue ON goals(state)
         WHERE {_queue_predicate(states)}""")

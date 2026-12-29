@@ -195,6 +195,68 @@ class ContextEvidence(TestCase):
                     attention, "open_ids", side_effect=AssertionError("Nested selection opened.")):
                 self.assertEqual(agent_recall.context_evidence(db, parent, self.agent), (None, ()))
 
+    def recent_lesson(self):
+        from tests.test_agent_personal_reflections import lesson
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=5)
+            key = self.save(db, "riverside", dict(local_records={self.received:agent_recall.record_pin(db, self.received)}))
+
+        def respond(route, prompt, **kwargs):
+            memory = json.loads(prompt)["your_memory"]
+            self.assertNotIn("riverside", str(memory["reminders"]))
+            row, = [r for r in memory["recent_observations"] if r["id"] == key]
+            place = row["text"].splitlines()[-1]
+            result = dict(text="Prepared.", reflection=lesson("Directions", "Gather at " + place))
+            if "action" in kwargs["schema"]["properties"]:
+                result.update(action="answer", next="keep")
+            return json.dumps(result), (20, 8)
+        return respond
+
+    def test_forget_direct_recent_lesson_preserves_paid_answers_and_unrelated_notes(self):
+        with patch.object(agent_models, "complete", side_effect=self.recent_lesson()) as model:
+            goals = [self.agent.goal("Arrange transport."), self.agent.goal("Choose a meeting time.")]
+            results = [self.agent.run(goal=goal, route=practice.ROUTE, decide=bool(i))
+                       for i, goal in enumerate(goals)]
+            self.assertEqual([r["state"] for r in results], ["completed", "completed"])
+            self.assertEqual(model.call_count, 2)
+        with self.agent.store(write=True) as db:
+            self.save(db, "separate", dict(local_records={self.sent:agent_recall.record_pin(db, self.sent)}))
+        cold = Agent(self.agent.path)
+        self.assertEqual(len(cold.reflections("Directions")), 2)
+        self.assertEqual(cold.forget_reflection("riverside"), 3)
+        fresh = Agent(self.agent.path)
+        self.assertEqual([r["id"] for r in fresh.reflections()], ["separate"])
+        with fresh.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_insights").fetchone()[0], 1)
+            for goal in goals:
+                self.assertFalse(agent_recall.work_pin(db, goal, authored=True))
+                self.assertTrue(agent_recall.record_pin(db, goal))
+        with patch.object(agent_models, "complete", side_effect=AssertionError("Repurchase")):
+            self.assertEqual([fresh.run(goal=g, route=practice.ROUTE, decide=bool(i))
+                              for i, g in enumerate(goals)], results)
+
+    def test_forget_recent_source_scrubs_a_paid_but_uncommitted_lesson(self):
+        from studio import agent_decisions, agent_local
+        with patch.object(agent_models, "complete", side_effect=self.recent_lesson()) as model:
+            goals = [self.agent.goal("Prepare a map."), self.agent.goal("Plan the journey.")]
+            for i, owner in enumerate((agent_local.Personal, agent_decisions)):
+                with patch.object(owner, "_save", side_effect=OSError("Interrupted")):
+                    with self.assertRaises(OSError):
+                        self.agent.run(goal=goals[i], route=practice.ROUTE, decide=bool(i))
+            def pending():
+                with self.agent.store() as db:
+                    return [json.loads(row[0])["draft"] for row in db.execute("SELECT data FROM agent_pending_insights")]
+            self.assertEqual([d["insight"] for d in pending()], ["Gather at riverside"] * 2)
+            self.assertEqual(Agent(self.agent.path).forget_reflection("riverside"), 1)
+            self.assertFalse(any("insight" in d for d in pending()))
+            fresh = Agent(self.agent.path)
+            for i, goal in enumerate(goals):
+                result = fresh.run(goal=goal, route=practice.ROUTE, decide=bool(i))
+                self.assertEqual(result["state"], "held")
+                self.assertNotIn("Prepared.", str(result))
+            self.assertFalse(fresh.reflections())
+            self.assertEqual(model.call_count, 2)
+
     def test_recent_work_forwards_leaves_without_chaining_every_previous_answer(self):
         with self.agent.store(write=True) as db:
             agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=8)

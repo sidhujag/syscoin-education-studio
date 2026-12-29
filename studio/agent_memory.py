@@ -278,6 +278,10 @@ def _draft_proof(draft):
     return {k:draft[k] for k in ("parents","origins") if k in draft}
 
 
+def _recent_parents(pins):
+    return {key.removeprefix("reflection:") for key in pins if key.startswith("reflection:")}
+
+
 def _scrub_pending(db,keys,memo):
     # A completed inference can precede its outcome checkpoint. A forgotten
     # or evicted exact source cannot authorize the old draft anymore. Remove
@@ -288,21 +292,45 @@ def _scrub_pending(db,keys,memo):
         data=json.loads(raw)
         draft=data["draft"]
         scope,origins=data.get("scope"),draft.get("origins",{})
+        parents = [*draft.get("parents", []), *_recent_parents(data.get("local_records", {}))]
         if not keys.isdisjoint(_reflection_dependencies(db,dict(
-                scope=scope,parents=encode(draft.get("parents",[])),origins=encode(origins)),memo,
+                scope=scope,parents=encode(parents),origins=encode(origins)),memo,
                 lineage=_pending_iteration_links(db,request,scope,origins))):
             data["draft"]=_draft_proof(draft)
             db.execute("UPDATE agent_pending_insights SET data=? WHERE request=?",(encode(data),request))
+
+
+def _exposed_lessons(db, keys):
+    """Find the exact private turn that supplied a recent thought to a saved lesson."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
+        return set()
+    found = set()
+    # Start from the bounded notebook, never from the full paid work history.
+    for row in db.execute("""SELECT i.id AS lesson, g.id, c.step, r.request_id, r.digest, r.usage_ref, x.sources,
+            json_extract(c.receipt,'$.memory_context') AS memory_context
+        FROM agent_insights i
+        CROSS JOIN goals g ON g.id=json_extract(i.origins,'$.work[0]')
+        CROSS JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
+        CROSS JOIN agent_iteration_context x ON x.goal=g.id AND x.step=c.step
+        CROSS JOIN agent_model_runs r ON r.usage_ref=json_extract(c.receipt,'$.usage_ref')
+        WHERE i.scope='personal' AND c.phase IN ('answer','decision') AND json_valid(c.receipt)
+            AND x.request=r.request_id"""):
+        source = _work_sources(row, row["sources"])
+        if source and (not keys.isdisjoint(source["parents"])
+                       or not keys.isdisjoint(_recent_parents(source.get("recent", {})))):
+            found.add(row["lesson"])
+    return found
 
 
 def forget(db, key):
     identifier(key)
     if not _present(db):
         return 0
-    count = _retire(db, {key})
-    if count:
-        db.execute("UPDATE agent_mind SET revision=revision+1")
-    return count
+    keys = {key}
+    count = _retire(db, keys)
+    # Check direct exposure once, after expanding explicit dependencies.
+    # An unrelated sequence of recent turns is not a chain of citations.
+    return count + _retire(db, _exposed_lessons(db, keys))
 
 
 def forget_observations(db,ids):
@@ -1688,8 +1716,11 @@ def _store_context(db,goal,step,request,source):
 def work_receipt(db, goal, step, task, request, receipt):
     """Bind even an empty private context to a completed answer. Older receipts remain explicit history."""
     data = pending(db, request)
-    if not data or data["scope"] != "personal" or "exposure" not in data or not context_current(db, data):
+    if not data or data["scope"] != "personal" or "exposure" not in data:
         return receipt
+    if not context_current(db, data):
+        from . import agent_local, agent_outcomes
+        raise agent_local._Wait("held", agent_outcomes.CONTEXT_WITHDRAWN)
     recent = data.get("local_records", {})
     leaves = agent_recall.context_origins(db, recent)
     if leaves is None:
@@ -1706,6 +1737,16 @@ def work_receipt(db, goal, step, task, request, receipt):
     return dict(receipt, memory_context=pin)
 
 
+def _work_sources(row, raw):
+    """Only receipt-bound links, even after a referenced item has been forgotten."""
+    try:
+        source = json.loads(raw)
+    except ValueError:
+        return None
+    if _context_stamp(row["id"], row["step"], row["request_id"], row, source) == row["memory_context"]:
+        return source
+
+
 def work_context_current(db, row, memo=None):
     """Reopen only the original paid turn's private inputs, never the current window."""
     if not row["memory_context"] or not db.execute(
@@ -1713,10 +1754,7 @@ def work_context_current(db, row, memo=None):
         return False
     saved = db.execute("SELECT sources FROM agent_iteration_context WHERE goal=? AND step=? AND request=?",
                        (row["id"], row["step"], row["request_id"])).fetchone()
-    if not saved:
-        return False
-    source = json.loads(saved[0])
-    if _context_stamp(row["id"], row["step"], row["request_id"], row, source) != row["memory_context"]:
+    if not saved or not (source := _work_sources(row, saved[0])):
         return False
     if source["notes"] and not source["notes"].keys() <= set(json.loads(settings(db)["core"])):
         return False

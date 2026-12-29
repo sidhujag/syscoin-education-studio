@@ -1,4 +1,5 @@
 """Current local coordinator offers reuse independently checked cohort scores."""
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -47,6 +48,77 @@ class RankChecks:
         if withdraw:
             task.withdraw(job["operation"], "Synthetic finding corrected.")
         return receipt
+
+    def test_objective_lookup_skips_unrelated_missions_after_reopen(self):
+        task = self.mission("current", NEEDS)
+        with self.agent.store(write=True) as db:
+            first_index = db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_missions_objective'").fetchone()
+            template = task._load(db)
+            db.execute("DROP INDEX IF EXISTS agent_missions_objective")
+
+            def cohort(key, objective):
+                jobs = []
+                for i, need in enumerate(NEEDS[:8]):
+                    choice = offer(need, "method-A" if (key+i)%3 else "method-a")
+                    proof = dict(cohort=key, need=need)
+                    jobs.append(dict(**choice.record(), inputs={}, state="verified",
+                                     operation=digest(proof)[:32], prior_score=0, reviewer="reviewer",
+                                     outcome="verified", evidence=digest(proof),
+                                     note="Independent synthetic result.", calls=1, measured_peak=1,
+                                     elapsed_ms=1, interventions=0, cost_micros=None))
+                return dict(template, objective=objective, jobs=jobs)
+
+            matching = [cohort(i, OBJECTIVE) for i in range(8)]
+            # Ordinary completed missions with distinct objectives. They
+            # remain valid local records, but cannot contribute to this rank.
+            db.executemany("INSERT INTO agent_missions VALUES(?,?)",
+                           ((f"archive-{i}", encode(matching[i] if i<8 else cohort(i, f"Other lesson objective {i}")))
+                            for i in range(520)))
+
+        choices = [offer(need, method) for need in NEEDS for method in ("method-A", "method-a")]
+
+        def measure(agent):
+            with agent.store() as db:
+                steps = 0
+                def tick():
+                    nonlocal steps
+                    steps += 1
+                    return 0
+                db.set_progress_handler(tick, 1)
+                try:
+                    scores = missions.Mission._scores(db, OBJECTIVE)
+                finally:
+                    db.set_progress_handler(None, 0)
+            return scores, [missions.Mission._rank(scores, choice) for choice in choices], steps
+
+        before = measure(self.agent)
+        expected = Counter((job["member"], job["need"], job["method"])
+                           for plan in matching for job in plan["jobs"])
+        self.assertEqual(before[0], expected)
+        # The ordinary reopen ensures the same table and its index. No
+        # reservation, goal execution, or change to the retained missions.
+        reopened = Agent(self.agent.path)
+        current = missions.Mission(reopened, "current")
+        self.assertEqual(current.start(OBJECTIVE, goals=NEEDS, participants={"worker": NEEDS},
+                                       reviewers={"reviewer": NEEDS}, limit=100), task.inspect())
+        after = measure(reopened)
+        self.assertEqual(after[:2], before[:2])
+        self.assertGreater(before[2], 1000)
+        self.assertLessEqual(after[2], 100)
+        self.assertTrue(first_index)
+
+        # A subsequent ordinary update to a mission is reflected immediately,
+        # including after another reopen, without scanning unrelated history.
+        with reopened.store(write=True) as db:
+            updated = current._load(db)
+            updated["jobs"] = cohort(520, OBJECTIVE)["jobs"]
+            current._save(db, updated)
+        for job in updated["jobs"]:
+            expected[job["member"], job["need"], job["method"]] += 1
+        latest = measure(Agent(self.agent.path))
+        self.assertEqual(latest[0], expected)
+        self.assertEqual(latest[1], [missions.Mission._rank(expected, choice) for choice in choices])
+        self.assertLessEqual(latest[2], 100)
 
     def test_current_offer_ranking_reads_each_prior_judgment_once(self):
         # Ordinary retained cohorts through the existing Mission lifecycle.

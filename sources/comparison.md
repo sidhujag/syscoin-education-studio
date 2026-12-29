@@ -73,7 +73,7 @@ Ethereum's blob interface associates availability with an Ethereum blob transact
 
 ## Where cryptographic assumptions enter
 
-Syscoin's design uses hashes for different jobs. AuxPoW validates SHA-256 mining work. PoDA uses a whole-blob hash to bind the payload. The PQ ChainLock protocol uses SHAKE-based signatures for operator identity and scheduled voting. Each choice protects a different object and has its own parameter, implementation, and operational assumptions. Post-quantum ChainLocks · Network status
+Syscoin's design uses hashes for different jobs. AuxPoW validates SHA-256 mining work. PoDA uses a whole-blob hash to bind the payload. The PQ ChainLock protocol uses SHA-256-based signatures for operator identity and scheduled voting. Each choice protects a different object and has its own parameter, implementation, and operational assumptions. Post-quantum ChainLocks · Network status
 
 Ethereum blobs and Avail use KZG, which has a structured setup and pairing-based group assumptions. Celestia's regular Merkle commitment uses hash assumptions, while validator authorization is a separate layer. Bitcoin's hashes protect mining work and block commitments. Spending rules also use classical signatures such as ECDSA or Taproot Schnorr. The cryptography of a data commitment gives only one part of each system's post-quantum profile. Ethereum KZG specification · Avail commitments · Celestia validator keys · BIP 340
 

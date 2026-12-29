@@ -1,7 +1,7 @@
 """Personal initiative on an idle worker wake. Other host policies may use Client directly.
 
 The standing approval covers the public board and isolated accepted assignments.
-An optional supervisor uses the same allowance for separate private reviews.
+An optional supervisor uses the same allowance for private reviews and team coordination.
 Only an opted-in public decision may use an already approved shared resource.
 """
 from dataclasses import dataclass
@@ -138,6 +138,9 @@ class _Team(_Offer):
 
     def contract(self):
         guide,schema=super().contract()
+        if any(action.startswith("reply_") for action in self.methods):
+            guide += (" A reply stays with this task's original team. If a colleague asks for help, "
+                      "you can give a useful response in title and text, or skip. Write for that audience.")
         if any(action.startswith("work_") for action in self.methods):
             guide += (" A work option lets you pursue this exact accepted assignment privately within "
                       "the worker's already approved continuation. Choose it only if further work helps; "
@@ -180,6 +183,8 @@ def _actions(prompt):
             if step=="update":
                 options["update_continue_"+str(r["id"])] = r["id"]
         if page.get("team_only"):
+            if r.get("task",{}).get("reply"):
+                options["reply_"+str(r["id"])] = r["id"]
             continue
         if r["state"]=="open" and not r.get("exclusive"):
             options["contribute_"+str(r["id"])] = r["id"]
@@ -249,7 +254,11 @@ def _save(db, operation, spec):
 
 def volunteer(agent, *, operation, objective, focus, calls, transport=None, allow_paid=False, oversee=False,
               revisit=False):
-    """Explicit calls=None removes the decision limit. A provider grant is still required."""
+    """Explicit calls=None removes the decision limit. A provider grant is still required.
+
+    oversee=True also approves replies to explicit help requests within the
+    manager’s current team task audience, under the same decision limit.
+    """
     identifier(operation)
     text(objective,4000)
     text(focus,1000)
@@ -450,10 +459,16 @@ def _review(row, actor, seen, *, oversee):
     allowed = {"useful","duplicate","question","revise","offer","approve","changes"} if oversee else set()
     if row["actor"]==actor:
         allowed.add("answer")
-    task = tasks.card(row,actor,decide=True,pending_help=_pending_help(row,seen,team=True,oversee=oversee),
+    pending_help = _pending_help(row,seen,team=True,oversee=oversee)
+    task = tasks.card(row,actor,decide=True,pending_help=pending_help,
                       pending_review=_pending_reviews(row,seen,team=True) if oversee else ())
     task["offers"] = {k:v for k,v in task["offers"].items() if k in allowed}
-    if not task["offers"]:
+    if (oversee and not row.get("oversight") and not row.get("historical")
+            and any(i["member"]!=actor and i.get("help_id") in pending_help for i in task["commitments"])):
+        # The signed board marks supervisors outside the original audience.
+        # Only a current audience member can publish a record back into it.
+        task["reply"] = True
+    if not task["offers"] and not task.get("reply"):
         return None
     if oversee:
         signals = [("opening",row["id"])] if row["actor"]!=actor else []
@@ -781,11 +796,11 @@ def _item(proposal, prompt, stamps):
         row = next(r for r in page["records"] if r["id"]==target)
         return tasks.select(row,action.split("_")[0],proposal["title"],
                             text(body,1200).strip(),stamps[str(target)],status=status)
-    if page.get("team_only"):
+    if page.get("team_only") and not action.startswith("reply_"):
         raise ValueError("Respond only to this team task.")
     out = dict(title=text(proposal["title"],400).strip(),body=text(proposal["text"],3200).strip())
     if len(out["title"])>100 or len(out["body"])>800:
-        raise ValueError("Use concise public text.")
+        raise ValueError("Use concise shared text.")
     # Quietly abstain when a model merely concatenates existing sentences.
     # Preserve punctuation, code and numbers rather than guessing meaning.
     def sentences(body):
@@ -811,6 +826,8 @@ def _item(proposal, prompt, stamps):
     if action=="new_need":
         return dict(out,kind="opportunity",expected="A checkable result or a reproducible counterexample.")
     target = _actions(prompt)[action]
+    if page.get("team_only") and not stamps.get(str(target)):
+        raise ValueError("Refresh this team task.")
     if action.startswith(("contribute_","recipe_")):
         mode = "recipe" if action.startswith("recipe_") else "note"
         return dict(out,kind="contribution",format=mode,target=target,source="Contributor's proposal")
@@ -1228,8 +1245,11 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
             # A charged but stale isolated choice did not settle the event.
             # If it becomes actionable again, offer a fresh bounded choice.
             # An unknown receipt never reaches this settlement transaction.
-            if decision=="stale" and (assignment:=run.get("stamps",{}).get("assignment")):
-                stamps = [s for s in stamps if s!=assignment]
+            if decision=="stale":
+                if packet.get("team_only") and action.startswith("reply_"):
+                    stamps = []
+                elif assignment:=run.get("stamps",{}).get("assignment"):
+                    stamps = [s for s in stamps if s!=assignment]
             # Only an acknowledged undertaking or explicitly requested
             # continuation under this approval can rearm the exact event.
             if undertaking:

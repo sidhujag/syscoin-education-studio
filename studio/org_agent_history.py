@@ -715,8 +715,13 @@ def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
     who, names = store.member(db,actor), _names(db)
     # Replay annotates the combined history and incoming-only delivery once.
     visible = {item["id"]:item for item in islice(_items(db,now,params,names,(),annotate=False),limit)}
-    for mail in org_arrival_mail._incoming(db,now,who,applicant,org_shared_work.access(db),
-                                         replay_after=after,replay_limit=limit,scope=scope,candidates=ids):
+    # An exact read already covering every requested ID cannot gain an
+    # incoming-only delivery. Cursor pages still need both streams.
+    incoming=()
+    if ids is None or any(key not in visible for key in ids):
+        incoming=org_arrival_mail._incoming(db,now,who,applicant,org_shared_work.access(db),
+                                            replay_after=after,replay_limit=limit,scope=scope,candidates=ids)
+    for mail in incoming:
         if mail["id"] in visible:
             continue
         key,sender,kind = mail["id"],mail["sender"],mail["kind"]

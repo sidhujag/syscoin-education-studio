@@ -5066,3 +5066,54 @@ for(const width of [320,1180])for(const state of ["refused","unknown-conflict","
       assert.equal(result.posts[2].body,message);
     }
   });
+
+// The desktop directory can own keyboard focus when the compact drawer
+// takes over. Keep the exact working filter, choice and reader intent.
+for(const [width,mode] of [[320,"search"],[568,"search"],[320,"result"],[568,"result"],[320,"main"],[320,"same detail"],[320,"reader"]])
+test("Public task directory · compact rotation preserves "+mode+" at "+width,async t=>{
+  const p=await mount(t,1180,undefined,{height:760,passiveDirectory:true,mouse:true});
+  const title="Review accessible wetland maps",key=mode==="reader"?"peer:20":"peer:11";
+  await p.evaluate(({mode,title})=>{
+    fixture.info.tasks=mode==="reader"?Array.from({length:20},(_,i)=>({key:"peer:"+(i+1),title:"Review public map "+(i+1),state:"working",workers:[],links:[]})):
+      [{key:"peer:11",title,state:"working",workers:[],links:[]},{key:"peer:12",title:"Compare seedling survival notes",state:"open",workers:[],links:[]}];
+    return home.refresh();
+  },{mode,title});
+  await p.evaluate(()=>fixture.calls.length=0);
+  const main=p.locator('.ph-main [data-anchor="task:'+key+'"]'),row=p.locator('.ph-list [data-anchor="task:'+key+'"]'),search=p.locator(".ph-search input");
+  if(mode==="same detail"){
+    await main.click();await p.locator(".ph-side .ph-title").waitFor();
+  }
+  if(mode==="main")await main.focus();
+  else{
+    await search.fill("accepted");await row.waitFor();
+    if(mode==="reader"){
+      await row.focus();const list=p.locator(".ph-list"),initial=await list.evaluate(e=>e.scrollTop),r=await list.boundingBox();
+      assert.ok(initial>100);await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-initial-200);
+      await p.waitForFunction(()=>document.querySelector(".ph-list").scrollTop===0);
+    }else if(mode!=="search"){
+      await search.focus();await p.keyboard.press("Tab");
+    }
+  }
+  const target=mode==="main"?main:mode==="search"?search:row,prior=await target.elementHandle();
+  assert.ok(await prior.evaluate(el=>el===document.activeElement));
+  await p.setViewportSize({width,height:300});
+  await p.waitForFunction(w=>innerWidth===w&&matchMedia("(max-width:750px)").matches,width);
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const placement=await prior.evaluate(el=>{
+    const sidebar=document.querySelector(".ph-sidebar"),list=document.querySelector(".ph-list"),r=el.getBoundingClientRect();
+    return {same:el.isConnected&&el===document.activeElement,drawer:!sidebar.hidden&&sidebar.getClientRects().length>0,
+      query:document.querySelector(".ph-search input").value,listScroll:list.scrollTop,top:r.top,height:innerHeight};
+  });
+  assert.ok(placement.same&&placement.drawer===(mode!=="main"),JSON.stringify(placement));
+  if(mode!=="main")assert.equal(placement.query,"accepted");
+  if(mode==="reader")assert.ok(placement.listScroll===0&&placement.top>placement.height,JSON.stringify(placement));
+  else if(mode!=="main"){
+    if(mode==="search")await p.keyboard.press("Tab");
+    assert.ok(await row.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");const detail=p.locator(".ph-side"),back=detail.getByRole("button",{name:"Back",exact:true});
+    await detail.locator(".ph-title").waitFor();assert.equal(await detail.locator(".ph-title").innerText(),title);
+    assert.ok(await back.evaluate(el=>el===document.activeElement));assert.ok(await p.locator(".ph-sidebar").isHidden());
+    await p.keyboard.press("Enter");await detail.waitFor({state:"hidden"}); // exactly one Back, even when reselecting an already open task
+  }
+  assert.deepEqual(await p.evaluate(()=>fixture.calls),[]); // local filter and detail navigation only
+});

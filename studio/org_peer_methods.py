@@ -142,24 +142,28 @@ def _reference_board(scope, ids):
 
 
 def references(scope, keys, board=None):
-    """Check exact approved metadata. Never load or run referenced code."""
+    """Check each exact pin and return its peer projection, without loading code."""
     from . import org_portable_tools, org_skills
-    peers = {}
+    peers = []
     for key in keys:
         family, ident, version = release_parts(key)
         if family == "peer":
-            peers[ident] = version
+            peers.append((ident, version))
             continue
         registry = org_skills if family == "skill" else org_portable_tools
         with closing(registry.team_versions(scope.db, scope.now, selection=(ident, version), shared=True)) as rows:
             if not any(row["key"] == key and row["state"] == "approved" for row in rows):
                 raise store.Conflict("Refresh the referenced release.")
-    if peers and (board is None or not peers.keys() <= board.records.keys()):
-        board = _reference_board(scope, set(peers))
-    for ident, version in peers.items():
+    if not peers:
+        return None
+    ids = {ident for ident, _ in peers}
+    if board is None or not ids <= board.records.keys():
+        board = _reference_board(scope, ids)
+    for ident, version in peers:
         row = board.get(ident,kind="contribution")
         if row["format"] != "tool" or row["audience"] != "studio" or row["version"] != version:
             raise store.Conflict("Refresh the referenced release.")
+    return board
 
 
 def artifact(board, entry):

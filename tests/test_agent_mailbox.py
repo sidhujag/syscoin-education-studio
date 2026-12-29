@@ -1498,13 +1498,25 @@ class Mailbox(TestCase):
         self.assertFalse(self.sent)
 
     def test_exact_blocked_detail_retires_pending_observation_without_new_inference(self):
-        from studio import agent_inference, agent_models, agent_observation_turn
+        from studio import agent_inference, agent_models, agent_observation_turn as attention, agent_recall
         self.configure(recipients=[],daily=0)
         self.f.now+=1
         self.native=dict(inbox_id=INBOX,message_id="native",timestamp=self.f.now,
                          labels=["received"],subject="Build report",text="Original private email.",
                          **{"from":CONTACT})
         self.assertEqual(self.agent.mailbox.poll(),"observed")
+        original,=self.agent.observations()["items"]
+        selector=dict(query="",cursor="",open=[original["id"]])
+        with self.agent.store() as db:
+            stored=db.execute("SELECT payload FROM personal_mail_observations").fetchone()[0]
+            prior,oldpin=agent_recall.capture_page(db,self.agent,selector)
+        route="llama:retired-source"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+                         observation_sources=["personal_mail"],observation_wake=True))
+        self.assertEqual(attention.wake(self.agent),"ready")
         def blocked(host,key,path,**kw):
             result=self.provider(host,key,path,**kw)
             return dict(result,labels=["received","spam"]) if path.endswith("/messages/native") else result
@@ -1512,21 +1524,24 @@ class Mailbox(TestCase):
         with patch.object(org_mail,"_request",side_effect=blocked):
             self.assertEqual(self.agent.mailbox.poll(),"idle")
             self.assertEqual(self.agent.mailbox.read(purpose=PURPOSE,since=self.native["timestamp"])["items"],[])
+        with patch.object(agent_models,"complete",side_effect=AssertionError("Retired source")) as model:
+            self.assertIn(self.agent.run()["state"],("held","help","idle"))
+            self.assertEqual(attention.wake(self.agent),"idle")
+            model.assert_not_called()
         with self.agent.store() as db:
-            self.assertEqual(tuple(db.execute("SELECT pending,payload FROM personal_mail_observations").fetchone()),(0,None))
+            self.assertEqual(tuple(db.execute("SELECT pending,payload,reclassified FROM personal_mail_observations").fetchone()),(0,stored,1))
             self.assertEqual(db.execute("SELECT observed FROM personal_mail_poll").fetchone()[0],self.native["timestamp"])
-        route="llama:retired-source"
-        with self.agent.store(write=True) as db:
-            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
-        self.agent.prefer(route)
-        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
-                         observation_sources=["personal_mail"],observation_wake=True))
-        # Replaying a formerly available copy cannot restore the local source.
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,self.agent,selector,oldpin)
+            page,pin=agent_recall.capture_page(db,self.agent,selector)
+            self.assertEqual(page["items"][0]["source_status"],"reclassified")
+            self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin),page)
+        # A later clear copy is neither a new pending source nor a reply.
         self.f.now+=121
         self.assertEqual(self.agent.mailbox.poll(),"idle")
-        with patch.object(agent_models,"complete",side_effect=AssertionError("Retired source")) as model:
-            self.assertEqual(agent_observation_turn.wake(self.agent),"idle")
-            model.assert_not_called()
+        historical,=self.agent.open_observations([original["id"]])["items"]
+        self.assertEqual((historical["source_status"],historical["text"]),("reclassified",self.native["text"]))
+        self.assertNotIn("reply_allowed",historical)
         self.assertFalse(self.sent)
 
     def test_positive_reclassification_retires_committed_body_not_unknown_receipt(self):
@@ -1534,28 +1549,184 @@ class Mailbox(TestCase):
         self.lost=True
         self.assertEqual(self.agent.mailbox.dispatch_reply(),"unknown")
         with self.agent.store() as db:
-            draft=tuple(db.execute("SELECT * FROM personal_mail_replies").fetchone())
+            draft=dict(db.execute("SELECT * FROM personal_mail_replies").fetchone())
             receipt=tuple(db.execute("SELECT * FROM personal_mail_receipts").fetchone())
+            stored=db.execute("SELECT payload FROM personal_mail_observations").fetchone()[0]
         self.native["agent_armor"]={"status":"complete","verdict":"review"}
         self.f.now+=121
         self.assertEqual(self.agent.mailbox.poll(),"idle")
         with self.agent.store() as db:
-            self.assertEqual(tuple(db.execute("SELECT pending,payload FROM personal_mail_observations").fetchone()),(0,None))
-            self.assertEqual(tuple(db.execute("SELECT * FROM personal_mail_replies").fetchone()),draft)
+            self.assertEqual(tuple(db.execute("SELECT pending,payload,reclassified FROM personal_mail_observations").fetchone()),(0,stored,1))
+            self.assertEqual(dict(db.execute("SELECT * FROM personal_mail_replies").fetchone()),draft)
             self.assertEqual(tuple(db.execute("SELECT * FROM personal_mail_receipts").fetchone()),receipt)
         self.assertEqual(self.agent.mailbox.dispatch_reply(),"idle")
+        # Current source cannot send again, but a reviewed exact native sent
+        # receipt may settle the original unknown dispatch.
+        self.candidate=dict(inbox_id=INBOX,message_id="sent-lost",thread_id="wrong-thread",
+                            labels=["sent"],to=[CONTACT],text=draft["body"],timestamp=self.f.now,
+                            **{"from":INBOX})
+        with self.assertRaises(ValueError):
+            self.agent.mailbox.recover_reply(draft["operation"],candidate="sent-lost",confirmed=True)
+        self.candidate["thread_id"]="thread-1"
+        self.assertEqual(self.agent.mailbox.recover_reply(draft["operation"],candidate="sent-lost",confirmed=True),
+                         dict(state="accepted",remote="sent-lost"))
         self.assertEqual(len(self.sent),1)
 
     def test_positive_reclassification_retires_unstarted_committed_reply(self):
         self._commit_worker_reply()
+        with self.agent.store() as db:
+            stored=db.execute("SELECT payload FROM personal_mail_observations").fetchone()[0]
         self.native["agent_armor"]={"status":"complete","verdict":"review"}
         self.f.now+=121
         self.assertEqual(self.agent.mailbox.poll(),"idle")
         with self.agent.store() as db:
-            self.assertEqual(tuple(db.execute("SELECT pending,payload FROM personal_mail_observations").fetchone()),(0,None))
+            self.assertEqual(tuple(db.execute("SELECT pending,payload,reclassified FROM personal_mail_observations").fetchone()),(0,stored,1))
             self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies").fetchone()),("held",None))
             self.assertFalse(db.execute("SELECT 1 FROM personal_mail_receipts").fetchone())
         self.assertEqual(self.agent.mailbox.dispatch_reply(),"idle")
+        self.assertFalse(self.sent)
+
+    def test_reclassification_retains_learned_pending_experience_as_historical(self):
+        import json
+        from dataclasses import replace
+        from studio import agent_inference, agent_models, agent_observation_turn as attention, agent_recall, agent_memory, agent_reflection
+        self.configure(recipients=[],daily=0)
+        self.f.now+=1
+        self.native=dict(inbox_id=INBOX,message_id="native",timestamp=self.f.now,
+                         labels=["received"],subject="Build excerpt",text="Original private build excerpt.",
+                         **{"from":CONTACT})
+        self.assertEqual(self.agent.mailbox.poll(),"observed")
+        original,=self.agent.observations()["items"]
+        self.agent.memory(enabled=True)
+        route="llama:historical-lesson"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+                         observation_sources=["personal_mail"],observation_wake=True))
+        goal=self.agent.goal("Review the original build excerpt privately.")
+        lesson="Review the build evidence independently."
+        def choose(route,prompt,**kw):
+            self.assertIn(self.native["text"],prompt)
+            return json.dumps(dict(action="answer",text="Reviewed privately.",next="keep",
+                reflection=dict(topic="Build excerpt",insight=lesson,summary="Check independently.",
+                                importance="normal",aspect="lesson",feeling=""))),(40,12)
+        with patch.object(agent_models,"complete",side_effect=choose):
+            self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
+        before,=self.agent.reflections("Build excerpt")
+        self.assertEqual(self.agent.observations()["pending"],1)
+        def only_learned(frame):
+            return replace(frame,cards=tuple(c for c in frame.cards if c.get("key")==before["id"]),
+                           recent_pins={},recent_observations=())
+        with self.agent.store(write=True) as db:
+            saved=dict(db.execute("SELECT * FROM agent_insights WHERE id=?",(before["id"],)).fetchone())
+            origins=json.loads(saved["origins"])
+            oldpin=origins["local_records"][original["id"]]
+            frame=only_learned(agent_memory.conversation(db,dict(subject="Build excerpt"),self.f.now))
+            self.assertEqual(len(frame.cards),1)
+            self.assertTrue(frame.current(db))
+            agent_memory.stage(db,"original-learned-frame",frame,{})
+            self.assertTrue(agent_memory.pending_context_current(db,"original-learned-frame"))
+        # A real next-step checkpoint binds the selected learned parent,
+        # independently of the originally observed mail being in recent pins.
+        cards=agent_memory._personal_cards
+        active=self.agent.goal("Build excerpt continue prior reflection.")
+        with patch.object(agent_reflection,"_recent",return_value=None),patch.object(
+                agent_memory,"_personal_cards",side_effect=lambda *a,**kw:tuple(
+                    c for c in cards(*a,**kw) if c.get("key")==before["id"])),patch.object(
+                agent_models,"complete",return_value=(json.dumps(dict(action="reconsider",
+                    text="Review the prior learned thought.",next="keep")),(40,12))):
+            self.assertEqual(self.agent.run(goal=active,steps=1)["state"],"ready")
+        historical=dict(self.native,labels=["received","trash"],text="Never ingest newly blocked content.")
+        self.native=historical
+        self.f.now+=121
+        self.assertEqual(self.agent.mailbox.poll(),"idle")
+        after,=self.agent.reflections("Build excerpt")
+        self.assertEqual((after["id"],after["insight"],after["source_status"]),(before["id"],lesson,"reclassified"))
+        with self.agent.store() as db:
+            self.assertEqual(dict(db.execute("SELECT * FROM agent_insights WHERE id=?",(before["id"],)).fetchone()),saved)
+            self.assertNotEqual(agent_recall.record_pin(db,original["id"]),oldpin)
+            self.assertTrue(agent_memory._valid(db,origins,historical=True))
+            self.assertFalse(agent_memory._valid(db,origins))
+            self.assertFalse(frame.current(db))
+            self.assertFalse(agent_memory.pending_context_current(db,"original-learned-frame"))
+        with self.agent.store(write=True) as db:
+            fresh=only_learned(agent_memory.conversation(db,dict(subject="Build excerpt"),self.f.now))
+            self.assertEqual(fresh.cards[0]["view"]["source_status"],"reclassified")
+            self.assertTrue(fresh.current(db))
+            agent_memory.stage(db,"historical-learned-frame",fresh,{})
+            self.assertTrue(agent_memory.pending_context_current(db,"historical-learned-frame"))
+        with patch.object(agent_models,"complete",side_effect=AssertionError("Stale learned source")) as model:
+            self.assertEqual(self.agent.run(goal=active,steps=1)["state"],"held")
+            self.assertEqual(attention.wake(self.agent),"idle")
+            model.assert_not_called()
+        opened,=self.agent.open_observations([original["id"]])["items"]
+        self.assertEqual((opened["text"],opened["source_status"]),("Original private build excerpt.","reclassified"))
+        self.agent.consume_observations([original["id"]],retain=False)
+        self.assertFalse(self.agent.reflections("Build excerpt"))
+        self.assertFalse(self.agent.open_observations([original["id"]])["items"])
+        self.assertFalse(self.sent)
+
+    def test_classified_learned_frame_rechecks_each_displayed_origin(self):
+        import json
+        from studio import agent_inference, agent_models, agent_observation_turn as attention, agent_memory
+        self.configure(recipients=[],daily=0)
+        self.f.now+=1
+        rows={ident:dict(inbox_id=INBOX,message_id=ident,timestamp=self.f.now,
+                   labels=["received"],subject="Iris build evidence",text=body,**{"from":CONTACT})
+              for ident,body in (("native","Iris build evidence requires Cedar review."),
+                                 ("other-native","Iris build evidence requires Walnut review."))}
+        def provider(host,key,path,**kw):
+            result=self.provider(host,key,path,**kw)
+            if path.endswith("/messages"):
+                return dict(messages=list(rows.values()))
+            return rows.get(path.rsplit("/",1)[-1],result) if "/messages/" in path else result
+        with patch.object(org_mail,"_request",side_effect=provider):
+            self.assertEqual(self.agent.mailbox.poll(),"observed")
+            first,second=self.agent.observations()["items"]
+            self.agent.memory(enabled=True)
+            route="llama:classified-origins"
+            with self.agent.store(write=True) as db:
+                agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+            self.agent.prefer(route)
+            self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+                observation_sources=["personal_mail"],observation_wake=True))
+            self.assertEqual(attention.wake(self.agent),"ready")
+            def learn(route,prompt,**kw):
+                visible=json.loads(prompt)["local_observations"]
+                return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                    consider=[dict(id=item["id"],retain=True) for item in visible],
+                    reflection=dict(topic="Iris build evidence",insight="Check both build reports independently.",
+                                    summary="Check both.",importance="normal",aspect="lesson",feeling=""))),(40,12)
+            with patch.object(agent_models,"complete",side_effect=learn):
+                self.assertEqual(self.agent.run()["state"],"completed")
+            lesson,=self.agent.reflections("Iris build")
+            query="Iris build evidence Cedar review Walnut review"
+            rows["native"]["labels"]=["received","trash"]
+            self.f.now+=121
+            self.assertEqual(self.agent.mailbox.poll(),"idle")
+            def frame(db):
+                result=agent_memory.conversation(db,dict(subject=query,message=query),self.f.now)
+                card,=[c for c in result.cards if c.get("key")==lesson["id"]]
+                self.assertEqual(card["view"]["source_status"],"reclassified")
+                return result,{i["id"]:i.get("source_status") for i in card["view"]["sources"]}
+            with self.agent.store(write=True) as db:
+                before,statuses=frame(db)
+                self.assertEqual(statuses,{first["id"]:"reclassified",second["id"]:None})
+                self.assertTrue(before.current(db))
+                agent_memory.stage(db,"one-classified",before,{})
+                self.assertTrue(agent_memory.pending_context_current(db,"one-classified"))
+            rows["other-native"]["agent_armor"]={"status":"complete","verdict":"review"}
+            self.f.now+=121
+            self.assertEqual(self.agent.mailbox.poll(),"idle")
+            with self.agent.store(write=True) as db:
+                fresh,statuses=frame(db)
+                self.assertEqual(statuses,{first["id"]:"reclassified",second["id"]:"reclassified"})
+                self.assertFalse(before.current(db))
+                self.assertFalse(agent_memory.pending_context_current(db,"one-classified"))
+                self.assertTrue(fresh.current(db))
+                agent_memory.stage(db,"both-classified",fresh,{})
+                self.assertTrue(agent_memory.pending_context_current(db,"both-classified"))
         self.assertFalse(self.sent)
 
     def test_private_answer_cannot_be_copied_to_portable_model_result(self):

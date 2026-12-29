@@ -41118,13 +41118,22 @@ test("Team Work · one snapshot per page turn supersedes an older poll",async t=
   await p.waitForSelector('#team-board:not([aria-busy="true"])');
   assert.deepEqual(requests,[[null,null],["ready:3",null]]);
   assert.ok(await selected.evaluate(el=>el===document.activeElement));
-  // The board is still idle while the next workspace snapshot is pending.
-  // Wait for the actual board read before checking the polling count.
-  const poll=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="team-board");
+  // A failed poll deliberately leaves the old card visible. Wait for the
+  // same page and verify that its new progress reached the existing task.
+  const progress="The test device is ready.";
+  tail.items[0].update=progress;
+  const poll=p.waitForResponse(r=>{
+    const q=new URL(r.url()).searchParams;
+    return q.get("op")==="team-board"&&q.get("ready")==="ready:3";
+  });
   await p.clock.fastForward(5200);
-  await (await poll).finished();
+  const response=await poll;
+  assert.ok(response.ok());await response.finished();
   await p.waitForSelector('#team-board:not([aria-busy="true"])');
-  assert.equal(requests.length,3);assert.ok(await selected.isVisible());
+  assert.deepEqual(requests,[[null,null],["ready:3",null],["ready:3",null]]);
+  assert.ok(await selected.isVisible());
+  assert.ok(await selected.getByText(progress,{exact:true}).isVisible());
+  assert.ok(await board.locator("#board-status").isHidden());
   assert.ok(posts.every(post=>post.op==="apps"));
 });
 

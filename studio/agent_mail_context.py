@@ -676,8 +676,7 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
         with agent.store(write=True) as db:
             if not current(db) or not substeps_current(db):
                 return result("held")
-            if not silent:
-                agent_mail_outbox.stage(db, turn["reference"], data)
+            agent_mail_outbox.stage(db, turn["reference"], data)
             if not channel:
                 recall.sending(db,initial,data,related=(*substeps,request))
     except agent_mail_outbox.DeliveryConflict:

@@ -941,11 +941,16 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                     or not _installed(db,"org_arrival_mail")):
                 return {"event": 0}
             ack = db.execute("""SELECT e.id,e.kind FROM org_arrival_mail m JOIN org_events e ON e.id=m.event
-                WHERE m.applicant=%s AND m.operation=%s AND m.checksum=%s AND e.member_id=%s AND e.id>%s""",
-                (applicant["id"], "reply:"+str(event), checksum, actor, event)).fetchone()
+                WHERE m.applicant=%s AND m.operation=%s AND m.checksum=%s
+                  AND ((e.member_id=%s AND e.id>%s) OR (e.kind='group' AND e.id=%s))""",
+                (applicant["id"], "reply:"+str(event), checksum, actor, event, event)).fetchone()
             if (not ack or not _current(db, now, event, ack[0])
                     or ack[1]=="group" and not _group(db, now, actor, event, ack[0],committed=True)):
                 return {"event": 0}
+            # A group read closes its exact route with answer=event. The
+            # reader authored no message and receives no new observation.
+            if ack[0] == event:
+                return {"event": event}
             if ack[1] in ("progress","group") and not applicant["sponsor"]:
                 own=_receipt(db,now,applicant,dict(receipt=event,checksum=checksum))
                 if own["event"]==ack[0]:

@@ -15,7 +15,8 @@ def requests(stamp):
 
 def compact(db, reference, event, reply, source, checksum):
     """Run in the transaction which pins a signed answer to its original outbox entry."""
-    if (type(event) is not int or type(reply) is not int or not 0 < event < reply < 2**63
+    if (type(event) is not int or type(reply) is not int or not 0 < event <= reply < 2**63
+            or reply == event and checksum != digest(dict(event=event, source=source, body=""))
             or not reference or not source or not checksum
             or db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'
                 AND name IN ('arrival_reads','arrival_incoming','arrival_outgoing')""").fetchone()[0] != 3):

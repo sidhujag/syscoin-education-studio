@@ -38,6 +38,20 @@ class GuideMatching(TestCase):
         self.assertEqual(self.match("/s"), [])
         self.assertEqual(self.match("UnrelatedZebra"), [])
 
+    def test_explicit_queries_and_fields_share_inflections_without_broadening_symbols(self):
+        for single,plural in (("garden","gardens"),("orchid","orchids"),("map","maps"),
+                              ("comet","comets"),("test","tests"),("note","notes")):
+            for written,query in ((single,plural),(plural,single)):
+                card=dict(kind="official link",title=written+" planning",summary="Reference",example="",url="")
+                for text in (query,"@guides:"+query,"Please show me "+query):
+                    with self.subTest(written=written,text=text):
+                        self.assertEqual(self.match(text,cards=[card]),[card])
+        literal=dict(kind="official link",title="Data export",summary="Run /crops",example="",url="")
+        other=dict(literal,title="Crop reports",summary="Handling crops")
+        for prefix in ("","@guides:"):
+            self.assertEqual(self.match(prefix+"/crops",cards=[other,literal]),[literal])
+            self.assertEqual(self.match(prefix+"/crop",cards=[other,literal]),[])
+
     def test_named_chapter_navigation_is_unchanged(self):
         for topic, prefix in (("startup", "Startup"), ("memory", "AiDA memory")):
             wanted = [f"{prefix} {i}" for i in range(1, 6)]

@@ -250,13 +250,16 @@ class References(TestCase):
         by_title = {card["title"]: card for card in cards}
         public, shared = by_title[FIRST["title"]], by_title["Shared Antigravity"]
         self.assertEqual(self.read("@guides")[-1], shared)
-        self.assertEqual(self.read("Antigravity", shared=False), [public])
+        # Plain Find also matches the public guide mentioning this in its
+        # description. Neither operation may admit a private member card.
+        official=[public,by_title["Provider options and model features"]]
+        self.assertEqual(self.read("Antigravity", shared=False), official)
         reader = agent_resources.Client(self.agent, f.exchange)
         grant = reader.catalog()["resources"]["knowledge"]
         use = reader.knowledge(grant=grant, query="compiler", purpose="Check versions")["use"]
         manager = agent_resources.Client(f.agent, f.exchange)
         manager.restrict(use, operation="hold", reason="Recheck source")
-        self.assertEqual(self.read("Antigravity"), [public])
+        self.assertEqual(self.read("Antigravity"), official)
         self.assertEqual(self.read("@guides:2"), [])
 
     def test_signed_recheck_cannot_revive_a_removed_series_after_a_worker_rollback(self):

@@ -403,8 +403,11 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
     # A Find query is explicit even without @guides. Preserve the existing
     # literal symbol spelling; otherwise use the shared query terms, with
     # ordinary words taking priority over incidental filler.
-    explicit_words=(search_words(topic) if targeted else
-                    client_terms._literal_query(topic)[0] if explicit and not _SYMBOL.fullmatch(topic.casefold()) else set())
+    explicit_words=set()
+    if explicit and not browse and not _SYMBOL.fullmatch(topic.casefold()):
+        # Normalize the selected words exactly as the fields they search.
+        selected=topic if targeted else " ".join(client_terms._literal_query(topic)[0])
+        explicit_words=search_words(selected)
     literal=set(islice(dict.fromkeys(org_knowledge._terms(topic)),org_knowledge.MAX_TERMS))
     wanted = ""
     if not hosted and not browse and not topic.isdecimal():

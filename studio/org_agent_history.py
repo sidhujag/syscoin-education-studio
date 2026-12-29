@@ -417,35 +417,42 @@ def _archive_segments(words):
         yield segment
 
 
-def _archive_evidence(segments, topics):
-    """A name by itself cannot supply a match for the requested subject."""
-    from . import client_terms, org_conversation
-    terms, pairs = set(), set()
+def _archive_evidence(segments, topics, filler):
+    """Compare adjacent words only within phrases containing a subject."""
+    from . import org_conversation
+    terms, adjacent, phrases = set(), set(), set()
     for segment in segments:
         if topics.isdisjoint(segment):
             continue
-        words = [word for word in segment if word not in client_terms._STOP]
         terms.update(segment)
-        pairs.update(pair for pair in pairwise(words) if not topics.isdisjoint(pair))
-    return terms - org_conversation._EXCHANGE, pairs
+        adjacent.update(pairwise(segment))
+        phrases.update(pairwise(word for word in segment if word not in filler))
+    return terms - org_conversation._EXCHANGE, adjacent, phrases
 
 
 def _archive_search(query, speakers):
     """Rank literal matches inside the already selected archive."""
-    from . import client_terms, org_conversation
+    from . import client_terms, org_conversation, org_episodes
     words = _archive_words(query)
     parts = list(_subject_parts(query, speakers))
-    spans = [span for part in parts for span in _archive_segments(_archive_words(part))]
+    # Only a gap between complete labels can join a list of speakers.
+    # The same word alone, before the list or after it is a literal query.
+    spans = []
+    for i, part in enumerate(parts):
+        tokens = _archive_words(part)
+        if (len(speakers) > 1 and 0 < i < len(parts) - 1
+                and len(tokens) == 1 and tokens[0] in client_terms._STOP):
+            continue
+        spans.extend(_archive_segments(tokens))
     terms = set().union(*spans)
     if len(parts) == 1 and not terms:
         terms = set(words)  # A literal-only query still requires a match.
-    if len(parts) > 2 and terms <= org_conversation._EXCHANGE & client_terms._STOP:
-        terms = set()  # Only selected labels with connecting words.
-    topics = terms - client_terms._STOP or terms
-    _, subject_pairs = _archive_evidence(spans, topics)
-    literal, _ = _archive_evidence(_archive_segments(words), topics)
+    # Keep connective words within titles. Ignore shared grammatical
+    # filler only when there is some other evidence to match.
+    filler = (client_terms._STOP & org_conversation._FILLER) - org_episodes._CONNECTIVES
+    topics = terms - client_terms._STOP or terms - filler or terms
+    literal, adjacent, phrases = _archive_evidence(_archive_segments(words), topics, filler)
     identifiers = set(client_terms._identifier_words(query))
-    phrase = " " + " ".join(words) + " "
 
     def rank(text):
         if not topics:
@@ -454,11 +461,13 @@ def _archive_search(query, speakers):
         overlap = topics.intersection(org_conversation._ALIASES.get(w, w) for w in body)
         if not overlap:
             return None
-        exact = phrase in (" " + " ".join(body) + " ")
-        matched, adjacent = _archive_evidence(_archive_segments(body), topics)
-        evidence = literal & matched
-        return (len(overlap), exact, len(subject_pairs & adjacent),
-                len(evidence - client_terms._STOP), len(evidence), client_terms._match_score(text, terms, identifiers))
+        matched, pairs, normalized = _archive_evidence(_archive_segments(body), topics, filler)
+        # Words on opposite sides of a selected label cannot make one
+        # subject. Compare the original wording, including names, on ties.
+        coverage = max((len(overlap.intersection(span)) for span in spans), default=0)
+        return (coverage, len(overlap), len((literal & matched) - client_terms._STOP),
+                len(adjacent & pairs) + len(phrases & normalized),
+                client_terms._match_score(text, topics, identifiers))
 
     return topics, rank
 

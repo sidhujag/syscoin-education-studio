@@ -392,6 +392,64 @@ class Speech(TestCase):
                     row, = self.history(query, speakers=[name], limit=1)["speech"]
                     self.assertEqual(row["text"], rival if query == "invoice maintenance" else expected)
 
+    def test_connectors_browse_only_between_complete_selected_labels(self):
+        for names, connectors, literal in (
+            (["Noël Park", "Noel Park"], ("and", "or"), "Choose apples or pears."),
+            (["Luz", "Sol"], ("y", "o"), "Manzanas o peras."),
+        ):
+            for name in names:
+                self.say(("user", "The ferry arrives at noon."), meeting=True, label=name)
+            target = connectors[-1]
+            for token in (target, target.upper()):
+                self.assertNotIn("speech", self.history(token, speakers=names))
+            self.say(("user", literal), meeting=True, label=names[0])
+            for connector in connectors:
+                joined = f"{names[0]} {connector} {names[1]}"
+                for query in (joined, f"What did {joined} say?"):
+                    rows = self.history(query, speakers=names, limit=2)["speech"]
+                    self.assertEqual({row["display_name"] for row in rows}, set(names))
+                self.assertNotIn("speech", self.history(f"{joined} zeppelin", speakers=names))
+            for query in (target, target.upper(), f"{joined} {target}", f"{target} {joined}"):
+                with self.subTest(query=query):
+                    row, = self.history(query, speakers=names)["speech"]
+                    self.assertEqual((row["display_name"], row["text"]), (names[0], literal))
+
+    def test_quoted_subject_outranks_a_separate_mention_in_the_same_line(self):
+        for name, title, other in (
+            ("May", "budget for May", "budget for June"),
+            ("O’Neill", "O'Neill's invoices", "Ola's invoices"),
+            ("North Point", "North Point crossing", "southern crossing"),
+            ("Río", "Río bridge", "valley bridge"),
+        ):
+            answer = f"{title} was approved."
+            rival = f"The {other} was approved by {name}."
+            for line in (answer, rival):
+                self.say(("user", line), meeting=True, label=name)
+            for query in (title, f"What did {name} say about the {title}?", other, f"What did {name} say?"):
+                with self.subTest(query=query):
+                    row, = self.history(query, speakers=[name], limit=1)["speech"]
+                    self.assertEqual(row["text"], rival if query in (other, f"What did {name} say?") else answer)
+
+    def test_short_words_in_a_subject_survive_question_framing_and_withdrawal(self):
+        for name, token in (("Mia", "it"), ("Ari", "org"), ("Leo", "http"), ("Inés", "https")):
+            answer = f"{token.upper()} maintenance starts Sunday."
+            rival = "The invoice maintenance starts Monday."
+            self.say(("user", rival), meeting=True, label=name)
+            self.say(("user", answer), meeting=True, label="Sam")
+            missing = f"What did {name} say about {token}?"
+            self.assertNotIn("speech", self.history(missing, speakers=[name]))
+            key = self.say(("user", answer), meeting=True, label=name)
+            self.say(("user", rival), meeting=True, label=name)
+            for subject in (token, f"{token} maintenance", f"{token.upper()} maintenance", "invoice maintenance"):
+                with self.subTest(name=name, subject=subject):
+                    query = f"What did {name} say about the {subject}?"
+                    row, = self.history(query, speakers=[name], limit=1)["speech"]
+                    self.assertEqual(row["text"], rival if subject == "invoice maintenance" else answer)
+            with self.p.db() as db:
+                note = db.execute("SELECT note FROM org_spoken WHERE call=%s", (key,)).fetchone()[0]
+                org_knowledge.withdraw(db, note, now=self.p.now)
+            self.assertNotIn("speech", self.history(missing, speakers=[name]))
+
     def test_explicit_archive_topic_respects_withdrawal_and_source_filters(self):
         query = "mensajes directos"
         public = "El informe incluye los mensajes directos."

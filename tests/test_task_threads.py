@@ -4,7 +4,7 @@ from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
 from studio import org_chat as chat, org_chat_cleanup, org_knowledge, org_projects, org_replies
-from studio import org_coding, org_research, org_review_links, org_sessions
+from studio import org_research, org_review_links, org_sessions
 from studio import org_store as store, org_task_threads as threads
 from tests.native_pg_fixture import native_workspace, reopen_workspace
 
@@ -307,25 +307,6 @@ class TaskThreads(TestCase):
         self.db.execute("UPDATE org_research_scopes SET revision=2 WHERE id=%s",(scope,))
         self.assertFalse(self.ids(key=task))
         self.assertEqual(self.keys([event]),{event:[f"session:{job}"]})
-
-    def test_engineering_failure_reply_requires_the_recorded_event(self):
-        # Retained failed engineering job, not a new hosted assignment.
-        case = self.db.execute("""INSERT INTO org_cases(revision,lead_id,title,criteria,next_action,due_at,
-            call_budget,remaining_calls,status,created_at,updated_at)
-            VALUES(1,'engineering','Test a patch','Check','Review',%s,2,0,'unanswered',%s,%s) RETURNING id""",
-            (NOW+100,NOW,NOW)).fetchone()[0]
-        notice = store.event(self.db,NOW,"rpc","case","Build failed","No binary.")
-        job = self.db.execute("""INSERT INTO org_coding(case_id,revision,lead,engineer_id,epoch,repo,
-            registration,base,target,branch,description,submit_pr,request_id,status,detail,updated_at,
-            failure_event_id) VALUES(%s,1,'engineering','rpc',1,'demo','dev','base','target','test',
-            'Test a patch',0,'test','failed','No binary.',%s,%s) RETURNING id""",(case,NOW,notice)).fetchone()[0]
-        task = f"job:{job}"
-        reply = store.event(self.db,NOW,"rpc","handoff","Build failed","I will recheck the logs.",
-                            peer="engineering",reply_to=notice)
-        self.assertEqual(self.ids(key=task),[reply])
-        self.assertEqual(self.keys([reply],thread="pair:engineering:rpc"),{reply:[task]})
-        self.db.execute("UPDATE org_coding SET failure_event_id=NULL")
-        self.assertFalse(self.ids(key=task))
 
     def test_owner_attachment_and_answer_link_survive_explicit_unbind(self):
         work = self.work()

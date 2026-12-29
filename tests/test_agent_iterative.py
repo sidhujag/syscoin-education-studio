@@ -6,11 +6,12 @@ import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_decisions, agent_inference as ai, agent_iterative, agent_models
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests.test_agent_tools import module
 from tests.test_agent_authoring import DOUBLE, CASES
 
@@ -524,25 +525,19 @@ class Loops(TestCase):
 
 
 class IterativeHandoffs(TestCase):
-    postgres=False
+    hosted=False
     grant=Loops.grant
     goal=Loops.goal
     response=Loops.response
 
     def setUp(self):
-        if self.postgres:
-            from tests.pg_fixture import pg_pool
-            from studio.agent_postgres import Postgres
-            from studio.pg_store import Pool
-            pool=self.enterContext(pg_pool())
-            with pool.connection() as db:
-                schema=db.execute("SELECT current_schema()").fetchone()[0]
+        if self.hosted:
+            from studio.agent_store import Slot
+            directory=operator_directory(self)
             key=os.urandom(32)
-            path=Postgres(pool,"loop-handoff",key)
+            path=Slot(directory,"loop-handoff",key)
             def cold():
-                other=Pool(pool.fixture_dsn,schema=schema)
-                self.addCleanup(other.close)
-                return Agent(Postgres(other,"loop-handoff",key))
+                return Agent(Slot(directory,"loop-handoff",key))
             self.cold=cold
         else:
             for name in ("socket.socket.connect","socket.getaddrinfo"):
@@ -773,31 +768,23 @@ class IterativeHandoffs(TestCase):
         self.provider.assert_called_once()
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresIterativeHandoffs(IterativeHandoffs):
-    postgres=True
+class HostedIterativeHandoffs(IterativeHandoffs):
+    hosted=True
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use an isolated loopback PostgreSQL server")
-class EncryptedLoop(TestCase):
-    def test_composite_tool_receipt_survives_new_encrypted_worker(self):
-        from tests.pg_fixture import pg_pool
-        from studio.agent_postgres import Postgres
-        from studio.pg_store import Pool
+class HostedLoop(TestCase):
+    def test_composite_tool_receipt_survives_new_hosted_worker(self):
+        from studio.agent_store import Slot
         from tests.test_agent_tools import copy_tool
 
-        pool = self.enterContext(pg_pool())
-        with pool.connection() as pg:
-            schema = pg.execute("SELECT current_schema()").fetchone()[0]
+        directory = operator_directory(self)
         key = os.urandom(32)
 
         def reopen():
-            # A different pool and worker share only the encrypted slot.
-            other = Pool(pool.fixture_dsn, schema=schema)
-            self.addCleanup(other.close)
-            return Agent(Postgres(other, "loop", key))
+            # Reopen the same slot through a fresh worker.
+            return Agent(Slot(directory, "loop", key))
 
-        a = Agent.create(Postgres(pool, "loop", key), "Builder")
+        a = Agent.create(Slot(directory, "loop", key), "Builder")
         with a.store(write=True) as db:
             for route in (A, B):
                 ai.grant(db, a.actor, route=route, payer="own", calls=8, private=True)
@@ -827,9 +814,8 @@ class EncryptedLoop(TestCase):
                     a.run(goal=goal)
             self.assertEqual(reopen().run(goal=goal)["state"],"ready")
             self.assertEqual(provider.call_count,1)
-            # The compatibility fence lives in the encrypted image, not in
-            # the process that created the policy. An unarmed lease from a
-            # new pool must fail even after the original claim was consumed.
+            # The compatibility fence must survive a cold reopen even
+            # after the original claim was consumed.
             with reopen().store(write=True) as db:
                 self.assertEqual(db.execute("SELECT claim FROM agent_goal_loops WHERE goal=?", (goal,)).fetchone()[0], "")
                 with self.assertRaisesRegex(sqlite3.IntegrityError,"compatible worker"):

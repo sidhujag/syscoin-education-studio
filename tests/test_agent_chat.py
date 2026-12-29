@@ -1124,6 +1124,50 @@ class Scenarios:
         self.assertNotIn(first,{e["id"] for e in self.cam.events(after=0)["events"]})
         self.assertNotIn(second,{e["id"] for e in self.cam.events(after=0)["events"]})
 
+    def test_signed_channel_list_batches_only_current_creator_stays(self):
+        from studio import org_agent_chat, org_peer_access
+        rooms=[self.ada.chat.create(f"Current list room {i}",operation=f"list-admin-{i}")["group_id"]
+               for i in range(22)]
+        foreign=self.lead.chat.create("Other creator",operation="list-admin-other")["group_id"]
+        self.join(foreign,self.lead,self.ada,"list-admin-member")
+        actor=self.ids["Ada"]
+        with self.team.db() as db:
+            classic=org_chat.change(db,self.team.now,dict(action="create_group",title="Owner channel",
+                                        members=[actor]))["group_id"]
+        visible=sorted(rooms+[foreign,classic],reverse=True)
+        def expected(before=0):
+            ids=[r for r in visible if not before or r<before]
+            return dict(items=[{k:v[k] for k in ("group_id","title","revision","owner_visible","admin")}
+                        for v in (self.ada.chat.get(r) for r in ids[:20])],
+                        before=ids[19] if len(ids)>20 else 0)
+        def scoped(before=0):
+            with store.database(self.team.path) as db:
+                applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",
+                                     (actor,)).fetchone()
+                scope=org_peer_access.Scope(db,self.team.now,actor,read_only=True)
+                sql=[]
+                with measured(db,sql=sql):
+                    result=org_agent_chat._read(db,self.team.now,applicant,scope,dict(action="list",before=before))
+                native=[q for q in sql if "FROM org_agent_channels" in q]
+                self.assertEqual(len(native),1)
+                self.assertIn("room=ANY",native[0])
+                markers=[q for q in sql if "FROM org_chat_changes c" in q]
+                self.assertLessEqual(len(markers),1)
+                return result
+        for enabled in (True,False,True):
+            self.team.share(enabled)
+            first=expected()
+            with patch.object(org_agent_chat,"_admin",wraps=org_agent_chat._admin) as scalar:
+                self.assertEqual(self.ada.chat.list(),first)
+                scalar.assert_not_called()
+            self.assertEqual(scoped(),first)
+            last=expected(first["before"])
+            self.assertEqual(self.ada.chat.list(before=first["before"]),last)
+            self.assertEqual(scoped(first["before"]),last)
+            self.assertEqual([i["group_id"] for p in (first,last) for i in p["items"]],visible)
+            self.assertEqual({i["group_id"] for p in (first,last) for i in p["items"] if i["admin"]},
+                             set(rooms) if enabled else set())
+
     def test_current_channel_reads_do_not_load_unrelated_closed_archive(self):
         from studio import org_chat_cleanup
         room=self.create()
@@ -2635,6 +2679,94 @@ class Scenarios:
             self.assertEqual(db.execute("SELECT count(*) FROM org_channel_invites").fetchone()[0],1)
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE kind='group'").fetchone()[0],5)
+
+    def test_signed_coordinator_conversation_marks_current_amendments(self):
+        first=self.ada.post(self.ids["Bob"],"Packaging estimate seven.",
+                            operation="oversight-original")["result"]["event"]
+        amended=self.ada.post(self.ids["Bob"],"Packaging estimate nine.",
+                              operation="oversight-amendment",supersedes=first)["result"]["event"]
+        ordinary={item["id"]:item for item in self.bob.events(after=first-1)["events"]}
+        self.assertEqual(ordinary[first]["superseded_by"],amended)
+        self.assertEqual(ordinary[amended]["supersedes"],first)
+        thread=org_chat.pair(self.ids["Ada"],self.ids["Bob"])
+        # Coordinator is not a participant. The signed oversight scope
+        # already permits this exact pair but grants no new audience.
+        page=self.lead.work.conversations(thread=thread)
+        self.assertEqual([item["id"] for item in page["items"]],[amended,first])
+        self.assertEqual(page["before"],0)
+        self.assertEqual(page["items"][0]["supersedes"],first)
+        self.assertEqual(page["items"][1]["superseded_by"],amended)
+        queried=self.lead.work.conversations(thread=thread,query="seven")["items"]
+        self.assertEqual([item["id"] for item in queried],[first])
+        self.assertEqual(queried[0]["superseded_by"],amended)
+        latest=next(item for item in self.lead.work.conversations()["items"] if item["thread"]==thread)
+        self.assertEqual((latest["id"],latest["supersedes"]),(amended,first))
+        with self.assertRaises(ValueError):
+            self.dan.work.conversations(thread=thread)
+        with self.team.db() as db:
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(amended,self.team.now+60))
+        held=self.lead.work.conversations(thread=thread)["items"]
+        self.assertEqual([item["id"] for item in held],[first])
+        self.assertTrue(held[0]["superseded"])
+        self.assertNotIn("superseded_by",held[0])
+
+    def test_signed_successor_oversight_retains_former_group_amendments(self):
+        from studio import org_agent_chat, org_founder
+        # Make a source before succession. The new coordinator must not
+        # receive its identifier just because a current correction exists.
+        old=self.bob.post(self.ids["Cam"],"Prior coordinator estimate.",
+                          operation="prior-cutover")["result"]["event"]
+        self.team.now+=1
+        with self.team.db() as db:
+            revision=db.execute("SELECT revision FROM org_founder").fetchone()[0]
+            token=org_founder.succession_change(db,self.team.now,dict(batch=self.team.batch),dict(
+                action="succession_invite",batch=self.team.batch,founder_revision=revision))["invitation"]
+        successor=sdk.Client.create(self.team.root/"successor",self.team.exchange)
+        self.assertEqual(successor.join(token,dict(test_peer_placement.PROFILE,
+                         name="Successor"))["state"],"placed")
+        self.team.share(True)
+        cross=self.bob.post(self.ids["Cam"],"New coordinator estimate.",
+                            operation="after-cutover",supersedes=old)["result"]["event"]
+        pair=org_chat.pair(self.ids["Bob"],self.ids["Cam"])
+        later=successor.work.conversations(thread=pair)["items"]
+        self.assertEqual([item["id"] for item in later],[cross])
+        self.assertNotIn("supersedes",later[0])
+        with self.team.db() as db:
+            room=org_chat.change(db,self.team.now,dict(action="create_group",title="Owner review room",
+                         members=[self.ids["Bob"],self.ids["Cam"]]))["group_id"]
+            self.assertFalse(org_agent_chat.native(db,room))
+            cutoff=org_peer_dialogue.oversight_after(db)
+        first=self.bob.chat.post(self.bob.chat.get(room),"Original estimate seven.",
+                                 operation="former-original")["event_id"]
+        amended=self.bob.chat.post(self.bob.chat.get(room),"Corrected estimate nine.",
+                                   operation="former-correction",supersedes=first)["event_id"]
+        self.assertGreater(first,cutoff)
+        thread="group:"+str(room)
+        def read(**data):
+            return successor.work.conversations(thread=thread,**data)["items"]
+        def check():
+            items=read()
+            self.assertEqual([i["id"] for i in items],[amended,first])
+            self.assertEqual(items[0]["supersedes"],first)
+            self.assertEqual(items[1]["superseded_by"],amended)
+            self.assertEqual(read(query="seven")[0]["superseded_by"],amended)
+            self.assertEqual(read(query="nine")[0]["supersedes"],first)
+            overview=next(i for i in successor.work.conversations()["items"] if i["thread"]==thread)
+            self.assertEqual((overview["id"],overview["supersedes"]),(amended,first))
+        check()
+        with self.team.db() as db:
+            store.retire(db,self.team.now,store.member(db,self.ids["Bob"]),"Retired.",False,owner=True)
+            self.assertTrue(db.execute("SELECT 1 FROM org_chat_members WHERE group_id=%s AND member_id=%s",
+                                       (room,self.ids["Bob"])).fetchone())
+        check()
+        with self.assertRaises(ValueError):
+            self.dan.work.conversations(thread=thread)
+        with self.team.db() as db:
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(amended,self.team.now+60))
+        items=read(query="seven")
+        self.assertEqual([i["id"] for i in items],[first])
+        self.assertTrue(items[0]["superseded"])
+        self.assertNotIn("superseded_by",items[0])
 
     def test_oversight_search_filters_text_before_resolving_exact_native_branches(self):
         from studio import org_replies

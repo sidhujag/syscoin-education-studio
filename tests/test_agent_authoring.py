@@ -3,11 +3,12 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_decisions, agent_inference as ai, agent_models, agent_tools
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests.test_agent_tools import module
 from tests.provider_fixtures import reply
 
@@ -306,24 +307,18 @@ class PrivateImplementation(TestCase):
 
 class DeferredAuthoring(TestCase):
     """A completed model choice owns its exact unstarted local validation."""
-    postgres=False
+    hosted=False
     propose=PrivateImplementation.propose
     first=PrivateImplementation.first
 
     def setUp(self):
-        if self.postgres:
-            from tests.pg_fixture import pg_pool
-            from studio.agent_postgres import Postgres
-            from studio.pg_store import Pool
-            pool=self.enterContext(pg_pool())
-            with pool.connection() as db:
-                schema=db.execute("SELECT current_schema()").fetchone()[0]
+        if self.hosted:
+            from studio.agent_store import Slot
+            directory=operator_directory(self)
             key=os.urandom(32)
-            self.path=Postgres(pool,"deferred-author",key)
+            self.path=Slot(directory,"deferred-author",key)
             def cold():
-                fresh=Pool(pool.fixture_dsn,schema=schema)
-                self.addCleanup(fresh.close)
-                return Agent(Postgres(fresh,"deferred-author",key))
+                return Agent(Slot(directory,"deferred-author",key))
             self.cold=cold
         else:
             self.path=Path(self.enterContext(TemporaryDirectory()))/"member"
@@ -452,6 +447,5 @@ class DeferredAuthoring(TestCase):
         self.assertEqual(self.http.request.call_count,2)
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresDeferredAuthoring(DeferredAuthoring):
-    postgres=True
+class HostedDeferredAuthoring(DeferredAuthoring):
+    hosted=True

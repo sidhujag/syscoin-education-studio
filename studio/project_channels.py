@@ -128,7 +128,7 @@ class Folder:
                                                    self.handle,self.revision))
 
     def _account(self):
-        return _compact(dict(project="Syscoin",operator="automated",id=self.uid,handle=self.handle)).encode()
+        return _compact(dict(project="Studio",operator="automated",id=self.uid,handle=self.handle)).encode()
 
     def session(self):
         return self

@@ -38,6 +38,43 @@ class HumanChat(TestCase):
     def poll(self):
         return mail.poll(self.t.a, self.p.exchange)["result"]["messages"]
 
+    def test_exact_room_projection_does_not_load_other_joined_rooms(self):
+        foreign=self.create("Foreign room")
+        with self.p.db() as db:
+            db.execute("""WITH rooms AS (
+                INSERT INTO org_chat_groups(title,creator,created_at)
+                SELECT 'Unrelated room '||i,'owner',%s FROM generate_series(1,1000) i
+                RETURNING id)
+                INSERT INTO org_people_channels(group_id,person,joined_after)
+                SELECT id,%s,0 FROM rooms""",(self.p.now,self.actor))
+            all_rooms=org_people.channels(db,self.actor)
+            self.assertEqual(len(all_rooms),1001)
+            expected=next(r for r in all_rooms if r["id"]==self.room)
+            fetched=[]
+            execute=db.execute
+            def measure(query,params=None):
+                result=execute(query,params)
+                if "FROM org_people_channels c JOIN org_chat_groups g" in query:
+                    rows=result.fetchall()
+                    fetched.append((params,len(rows)))
+                    return rows
+                return result
+            with patch.object(db,"execute",side_effect=measure):
+                self.assertEqual(org_people.channels(db,self.actor,room=self.room),[expected])
+                self.assertEqual(org_people.channels(db,self.actor,room=foreign),[])
+                self.assertEqual(org_people_view._channel(db,self.actor,self.room),expected)
+                self.assertRaises(PermissionError,org_people_view._channel,db,self.actor,foreign)
+                sent=chat.post(db,self.p.now,self.actor,dict(group_id=self.room,revision=2,
+                    body="@Leo Grey Check the report?",request_id="scoped-room"))
+                self.assertEqual(sent["responders"],[self.t.member])
+                self.assertEqual(org_people_view.verify_reply(db,self.p.now,self.actor,self.room,
+                    sent["event_id"]),sent["event_id"])
+            self.assertEqual(fetched,[((self.actor,self.room),1),((self.actor,foreign),0),
+                ((self.actor,self.room),1),((self.actor,foreign),0),
+                ((self.actor,self.room),1),((self.actor,self.room),1)])
+            self.assertEqual(org_people.channels(db,self.actor),all_rooms)
+        self.assertEqual([m["id"] for m in self.poll()],[sent["event_id"]])
+
     def test_signed_answer_to_verified_person_in_thread(self):
         root = self.post("Build log")["event_id"]
         sent = self.post("@Leo Grey Did the release pass?", "check", reply_to=root)
@@ -230,6 +267,76 @@ class HumanChat(TestCase):
         self.assertEqual(self.poll(), [])
         fresh = self.post("@Leo Grey Please check.", "new", revision=4)
         self.assertEqual([row["id"] for row in self.poll()], [fresh["event_id"]])
+
+    def test_pending_human_stays_use_one_exact_batch_across_current_rooms(self):
+        from tests.native_signed_checks import measured
+        other=self.create("Independent second stay")
+        self.assertEqual(self.add(other,1),self.actor)
+        first=[]; second=[]
+        for i in range(16):
+            first.append(self.post(f"@Leo Grey First room {i}?",f"first-{i}")["event_id"])
+            second.append(self.post(f"@Leo Grey Other room {i}?",f"other-{i}",group_id=other)["event_id"])
+        def pending(expected, candidates=None):
+            with store.database(self.p.path) as db:
+                sql=[]
+                with measured(db,sql=sql):
+                    rows=org_replies.pending(db,self.p.now,actor=self.t.member,
+                                             incoming_groups=True,events=candidates,committed=True)
+                self.assertEqual([r["event"] for r in rows],expected)
+                stays=[q for q in sql if "JOIN org_people_channels c ON l.thread='group:'||c.group_id" in q]
+                self.assertEqual(len(stays),1)
+                self.assertIn("jsonb_to_recordset",stays[0])
+                self.assertTrue(all(r["sender"]==self.actor for r in rows))
+        requested=sorted(first+second)
+        pending(requested,requested)
+        pending(requested)
+        self.change(self.room,2,action="remove",id=self.actor)
+        pending(second,requested)
+        self.assertEqual(self.add(self.room,3),self.actor)
+        fresh=self.post("@Leo Grey New current stay?", "fresh-batch",revision=4)["event_id"]
+        # The same person's other room is still available; the previous
+        # stay never becomes current merely by rejoining this room.
+        pending(second+[fresh],requested+[fresh])
+        pending(second+[fresh])
+        self.assertEqual([m["id"] for m in self.poll()],second[:12])
+
+    def test_human_stay_batch_does_not_expand_to_unrelated_current_rooms(self):
+        from tests.native_signed_checks import measured
+        other=self.create("Second current stay")
+        self.assertEqual(self.add(other,1),self.actor)
+        for i in range(30):
+            room=self.create(f"Other current stay {i}")
+            self.assertEqual(self.add(room,1),self.actor)
+        unrelated=self.create("Unrelated retained history")
+        sample=self.post("Selected current history", "sample-current")["event_id"]
+        archived=self.t.owner("group_message", group_id=unrelated, revision=1,
+                              body="Unrelated retained history")["event_id"]
+        # Extend the real current event/room shapes without thousands of
+        # signed writes. The actor has 32 current stays, but only two contain
+        # selected events and the large unrelated archive is never selected.
+        with self.p.db() as db:
+            db.execute("SELECT set_config('studio.watch','off',true)")
+            def history(source,count):
+                return [r[0] for r in db.execute("""INSERT INTO org_events(member_id,kind,title,body,created_at)
+                    SELECT member_id,kind,title,body,created_at FROM org_events,generate_series(1,%s::integer)
+                    WHERE id=%s RETURNING id""",(count,source))]
+            chosen=history(sample,700)
+            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",
+                           ((event,f"group:{self.room if i%2==0 else other}") for i,event in enumerate(chosen)))
+            archive=history(archived,12000)
+            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",
+                           ((event,f"group:{unrelated}") for event in archive))
+            db.execute("ANALYZE org_chat_log,org_people_channels")
+        pairs=[(event,self.actor) for event in chosen+archive[:16]]
+        with store.database(self.p.path) as db:
+            sql,work,relations=[],[],{}
+            with measured(db,sql=sql,work=work,relation_work=relations):
+                actual=chat.current_many(db,pairs+pairs[:16])
+            self.assertEqual(actual,{(event,self.actor) for event in chosen})
+            self.assertEqual(len([q for q in sql if "jsonb_to_recordset" in q]),3)
+            # Native executor event visits cannot grow with all unrelated
+            # stays, even when the planner estimates a small batch.
+            self.assertLessEqual(relations["org_chat_log"],2*len(pairs),relations)
 
     def test_archive_stops_unanswered_human_requests(self):
         self.post("@Leo Grey Please check.")

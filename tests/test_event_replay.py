@@ -55,6 +55,47 @@ class Events(TestCase):
             self.assertTrue(actual[1]["contacts"])
             wide.assert_not_called()
 
+    def test_signed_replay_seeks_unmarked_owner_mail_before_page_budget(self):
+        from unittest.mock import patch
+        from studio import org_arrival_mail, org_arrival_media, org_shared_work
+
+        ids=[self.dm(f"Current plain caption {i}.") for i in range(32)]
+        marked_ids=set(ids[::3])
+        expected=[key for key in ids if key not in marked_ids]
+        safe_page=self.client.events(after=0,limit=20)
+        safe_stamps=self.client.event_stamps(ids)
+        ordinary=self.client.inbox()["result"]["messages"]
+        with self.team.db() as db:
+            for key in marked_ids:
+                # Retained marker without a current attachment: the incoming
+                # text-only guard still holds, but ordinary safe history is
+                # a distinct projection and must not lose its caption.
+                org_arrival_media.mark(db,key)
+        with org_store.database(self.team.path) as db:
+            who=org_store.member(db,self.member)
+            applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",
+                                 (self.member,)).fetchone()
+            ctl=org_shared_work.access(db)
+            def replay(limit, candidates=None):
+                return list(org_arrival_mail._incoming(db,self.team.now,who,applicant,ctl,
+                    replay_after=0,replay_limit=limit,candidates=candidates))
+            with patch.object(org_arrival_media,"_marked",wraps=org_arrival_media._marked) as marks:
+                exact=replay(len(ids),ids)
+            self.assertEqual([m["id"] for m in exact],expected)
+            self.assertEqual([call.args[1] for call in marks.call_args_list if call.args[1]],[expected])
+            with patch.object(org_arrival_media,"_marked",wraps=org_arrival_media._marked) as marks:
+                page=replay(5)
+            self.assertEqual(page,exact[:5])
+            self.assertEqual([call.args[1] for call in marks.call_args_list if call.args[1]],[expected[:5]])
+            self.assertTrue(all("media" not in item and "source" not in item for item in exact))
+            text_only=list(org_arrival_mail._incoming(db,self.team.now,who,applicant,ctl))
+            self.assertEqual(text_only,[m for m in ordinary if m["id"] not in marked_ids])
+        # A preview-aware inbox has no current files for these retained
+        # markers. Its ordinary caption and signed history stay unchanged.
+        self.assertEqual(self.client.inbox()["result"]["messages"],ordinary)
+        self.assertEqual(self.client.events(after=0,limit=20),safe_page)
+        self.assertEqual(self.client.event_stamps(ids),safe_stamps)
+
     def test_pages_lost_reply_restart_contiguous_ack_and_no_semantic_read(self):
         room = self.room(["coordinator",self.member])
         ids = []
@@ -181,6 +222,59 @@ class Events(TestCase):
         self.assertEqual(fresh.events(limit=20)["events"],[])
         self.assertEqual([item["id"] for item in fresh.events(after=0,limit=20)["events"]],
                          [direct,shared,last])
+
+    def test_exact_inbox_stamps_batch_current_direct_directions(self):
+        from unittest.mock import patch
+        from studio import org_arrival_mail, org_replies, org_shared_work
+
+        ids=[self.dm(f"Current owner question {i}.") for i in range(32)]
+        direction=self.dm("Original source for a delegated question.",actor="coordinator")
+        delegated=self.lead.post(self.member,"Check the current source.",operation="direct-replay-source",
+                                 needs_reply=True)["result"]["event"]
+        with self.team.db() as db:
+            # Same private direction link as a delegated question. The
+            # retained origin is not part of the recipient's message page.
+            db.execute("UPDATE org_chat_routes SET question=%s WHERE event=%s AND member=%s",
+                       (direction,delegated,self.member))
+            self.assertEqual(org_replies.authority(db,delegated),{delegated,direction})
+        ids.append(delegated)
+        other=self.dm("Another member's private question.",actor="coordinator")
+        ids.append(other)
+
+        def scalar(db,now,rows):
+            return {r["id"] for r in rows if org_arrival_mail._current(db,now,r["id"],r["reply_to"])}
+        def sample():
+            with org_store.database(self.team.path) as db:
+                who=org_store.member(db,self.member)
+                applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",
+                                     (self.member,)).fetchone()
+                ctl=org_shared_work.access(db)
+                def replay(candidates):
+                    return list(org_arrival_mail._incoming(db,self.team.now,who,applicant,ctl,
+                        replay_after=0,replay_limit=len(ids),candidates=candidates))
+                with patch.object(org_arrival_mail,"_current_direct",side_effect=scalar):
+                    expected=replay(ids)
+                with patch.object(org_replies,"authorities",wraps=org_replies.authorities) as directions:
+                    actual=replay(ids)
+                self.assertEqual(actual,expected)
+                self.assertEqual(len([call for call in directions.call_args_list
+                                     if len(list(call.args[1]))>1]),1)
+                with patch.object(org_arrival_mail,"_current_direct",side_effect=AssertionError(
+                        "Normal cursor replay must keep scalar admission.")):
+                    self.assertEqual(replay(None),actual)
+                return [m["id"] for m in actual]
+
+        self.assertEqual(sample(),ids[:-1])
+        with patch.object(org_arrival_mail,"_current_direct",side_effect=scalar):
+            expected=self.client.event_stamps(ids)
+        self.assertEqual(self.client.event_stamps(ids),expected)
+        with self.team.db() as db:
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(ids[0],self.team.now+60))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(direction,self.team.now+60))
+        self.assertEqual(sample(),ids[1:-2])
+        with patch.object(org_arrival_mail,"_current_direct",side_effect=scalar):
+            expected=self.client.event_stamps(ids)
+        self.assertEqual(self.client.event_stamps(ids),expected)
 
     def test_paused_work_keeps_authorized_replay_and_conversation(self):
         key=self.dm("Original visible question?")

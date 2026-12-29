@@ -27,7 +27,7 @@ class ManagementTests(TestCase):
         self.path=seeded_roster.init(self,NOW-30)
         for target in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen"):
             self.enterContext(patch(target,side_effect=AssertionError("offline test")))
-        self.swarm = SimpleNamespace(db_path=self.path, model_provider="api", catalog={},
+        self.swarm = SimpleNamespace(db_path=self.path, model_provider="api",
                                      models={"worker": "local-a", "analyst": "local-b", "lead": "local-c"})
         with store.database(self.path, write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")

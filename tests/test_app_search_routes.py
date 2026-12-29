@@ -38,9 +38,9 @@ class Routes(TestCase):
         self.sent = []
         self.client = agent_apps.Client(f.agent, self.wire)
         with self.p.db() as db:
-            self.note = org_knowledge.remember(db, sector="engineering", title="Falcon freight",
+            self.note = org_knowledge.remember(db, sector="studio", title="Falcon freight",
                 kind="note", body="Check the booking window.", source="Crew", shared=True, now=self.p.now)
-            org_knowledge.remember(db, sector="engineering", title="Falcon secret",
+            org_knowledge.remember(db, sector="studio", title="Falcon secret",
                 kind="note", body="Unpublished draft.", source="Crew", shared=False, now=self.p.now)
 
     def tearDown(self):

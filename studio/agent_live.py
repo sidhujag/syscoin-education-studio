@@ -415,8 +415,10 @@ class Grant:
             authority=agent_call_memory.natural_authority(db,self._agent,self._cfg.live_route)
             if not authority or not set(sources)<=set(authority[1]):
                 return False
-            # A fresh renderer request has not exposed this cache yet. Reopen
-            # the exact local observations, not just the source category.
+            # A model request may sit queued after signed verification. The
+            # call, memory grant and exact observations must still coexist.
+            if pins is not None and not self.current(db):
+                return False
             if pins and {item["id"]:item["body_stamp"] for item in
                     attention.open_ids(db,self._agent,list(pins))}!=pins:
                 return False

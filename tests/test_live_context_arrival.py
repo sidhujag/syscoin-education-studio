@@ -54,7 +54,7 @@ class ContextArrival(IsolatedAsyncioTestCase):
             if phase=="resume" and arrival=="between":
                 remote[3]=local[3]=replacement
 
-        grant=SimpleNamespace(context="private",worker_media=True,current=lambda:True,observer_current=lambda:True,
+        grant=SimpleNamespace(context="private",worker_media=True,current=lambda db=None:True,observer_current=lambda:True,
             _cfg=SimpleNamespace(live_route="private",origin="fixture"),_record={},api_key="fixture-key",
             _agent=SimpleNamespace(store=lambda:nullcontext(object())),context_fresh=fresh)
         grant.live_context=MethodType(agent_live.Grant.live_context,grant)

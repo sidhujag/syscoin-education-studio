@@ -1668,12 +1668,13 @@ class _Relay:
                             and self._can_deliver()):
                         self._context_tail=raw,pins,sources
                     return
-                # On resume the final check below also compares recent input.
-                if context and not await asyncio.to_thread(self.grant.context_access,sources,pins=pins):
-                    self._context_read=None
-                    return
             part=raw[:client_live.HINT_BYTES].decode(errors="ignore")
-            if not self._can_deliver() or not await asyncio.to_thread(current) or not self._can_deliver():
+            # An executor result can wait behind a withdrawal. Reopen only
+            # local evidence at dispatch, without holding a read over send.
+            if (not self._can_deliver() or not await asyncio.to_thread(current)
+                    or not self._can_deliver() or not self.grant.context_access(
+                        sources,pins=resume if resume is not None else pins)
+                    or not self._can_deliver()):
                 self._context_read=None
                 return
             if not attempted:

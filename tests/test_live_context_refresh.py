@@ -44,7 +44,7 @@ class ContextRefresh(IsolatedAsyncioTestCase):
         async def send(frame):
             frames.append(frame["content"])
 
-        grant=SimpleNamespace(context="private",worker_media=True,current=lambda:True,observer_current=observer,
+        grant=SimpleNamespace(context="private",worker_media=True,current=lambda db=None:True,observer_current=observer,
             _cfg=SimpleNamespace(live_route="private",origin="fixture"),_record={},api_key="fixture-key",
             _agent=SimpleNamespace(store=lambda:nullcontext(object())),
             context_fresh=lambda pins:None if frames and phase=="opening" else True)

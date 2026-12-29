@@ -356,6 +356,47 @@ class RemoteConsent(TestCase):
             self.assertFalse(grant.observer_current())
         self.assertEqual(output,[])
 
+    def test_private_withdrawal_after_final_executor_result_does_not_append(self):
+        self.native_admission("Studio call")
+
+    def test_meet_withdrawal_after_final_executor_result_does_not_append(self):
+        self.native_admission("Meet")
+
+    def native_admission(self,channel):
+        grant,send,_=self.fixture(channel)
+        agent=grant._agent
+        with agent.store() as db:
+            original=next(row for row in attention.observations(db,agent,["studio_chat"])
+                          if row["body"].get("text")=="Group source with remote voice authority.")
+        frames=[]
+        async def append(event):
+            frames.append(event["content"])
+        relay=agent_live_sdk._Relay(grant,SimpleNamespace(send=append),None,{"local_recall"},"fixture")
+        execute=asyncio.to_thread
+        withdrawn=[]
+        async def after_current(fn,*args,**kwargs):
+            result=await execute(fn,*args,**kwargs)
+            # The queued executor result was valid. Withdraw the source
+            # before returning control to the coroutine that sends it.
+            if getattr(fn,"__qualname__","").endswith("refresh_context.<locals>.current") and not withdrawn:
+                self.assertTrue(result)
+                agent.consume_observations([original["id"]],retain=False)
+                withdrawn.append(len(self.requests))
+            return result
+        with patch.object(agent_arrival,"https",return_value=send):
+            with patch.object(asyncio,"to_thread",after_current):
+                asyncio.run(relay.refresh_context())
+            self.assertEqual(withdrawn,[len(self.requests)])
+            self.assertFalse(grant.context_access({"studio_chat"},pins={original["id"]:original["body_stamp"]}))
+            self.assertEqual(frames,[])
+            self.assertEqual(relay.context_seen,{})
+            # The refusal cannot poison a new independent observation.
+            self.action("message",member_id="coordinator",body="The new date is Thursday.")
+            asyncio.run(relay.refresh_context())
+            asyncio.run(relay.refresh_context())
+            self.assertEqual("".join(frames).count("The new date is Thursday."),1)
+            self.assertNotIn(original["body"]["text"],"".join(frames))
+
     def test_meet_receives_a_labelled_burst_from_the_existing_wake_without_lookup(self):
         from studio import agent_context,agent_stream
         from tests.test_meet_local_recall import packet

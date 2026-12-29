@@ -1181,6 +1181,9 @@ export function memberLookup(input,members){
       input.scrollIntoView({block:"nearest",inline:"nearest"});
   }
   input.addEventListener("keydown",e=>{
+    // IME navigation/confirmation belongs to the composing input, never
+    // to the member suggestion list (including legacy keyCode 229).
+    if(e.defaultPrevented||e.isComposing||e.keyCode===229)return;
     if(e.key==="Escape"&&!list.hidden){e.preventDefault();e.stopPropagation();close();revealField();}
     else if(e.key==="ArrowDown"||e.key==="ArrowUp"){
       // Modified arrows belong to native input editing, not member choice.

@@ -2058,6 +2058,21 @@ for(const width of [320,1180])test("Native member references · modified vertica
    await input.press(key);assert.deepEqual(await selection(),native);
    await list.waitFor({state:"hidden"});
  }
+ // A synthetic composing sequence models the browser key contract, not
+ // an actual OS IME. Neither arrow nor Enter belongs to member selection.
+ for(const composing of ["flag","229"])for(const open of [true,false]){
+   await reopen();if(!open)await input.press("Escape");
+   const before=await selection(),expanded=await input.getAttribute("aria-expanded"),active=await input.getAttribute("aria-activedescendant");
+   const result=await input.evaluate((e,mode)=>["ArrowDown","Enter"].map(key=>{
+     const event=new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true,isComposing:mode==="flag"});
+     if(mode==="229")Object.defineProperty(event,"keyCode",{value:229});
+     e.dispatchEvent(event);return event.defaultPrevented;
+   }),composing);
+   assert.deepEqual(result,[false,false]);
+   assert.deepEqual(await selection(),before);
+   assert.equal(await input.getAttribute("aria-expanded"),expanded);
+   assert.equal(await input.getAttribute("aria-activedescendant"),active);
+ }
  await reopen();const before=await selection();
  await input.press("ArrowDown");const first=await input.getAttribute("aria-activedescendant");
  await input.press("ArrowDown");const second=await input.getAttribute("aria-activedescendant");

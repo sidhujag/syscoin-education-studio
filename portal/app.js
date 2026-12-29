@@ -972,6 +972,20 @@ const toolbar=document.querySelector(".roster-toolbar"),mode=toolbar.querySelect
 const finder=toolbar.querySelector(".search"),results=document.querySelector(".directory-results");
 // Keep the existing launchers and their focus/return contracts. People and
 // Hierarchy still share the directory, filters, contacts and reporting tree.
+// Keep the existing history route beside the Team modes on a normal
+// viewport. Short screens retain the compact decision and blocker view.
+const shortTeamHistory=matchMedia("(max-height:460px)");
+function placeTeamHistory(){
+  if(!teamEnabled||view!=="team")return;
+  const work=$("workspace-work"),host=shortTeamHistory.matches?$("team-all"):toolbar;
+  if(work.parentNode===host)return;
+  const focused=document.activeElement===work,retain=board.retainAction();
+  if(host===$("team-all"))host.prepend(work);else host.append(work);
+  if(focused&&document.activeElement===document.body&&work.getClientRects().length)
+    work.focus({preventScroll:true});
+  retain?.();
+}
+shortTeamHistory.addEventListener("change",placeTeamHistory);
 function teamLayout(enabled){
   if(enabled!==teamEnabled){
     teamEnabled=enabled;teamRendered=null;
@@ -980,7 +994,7 @@ function teamLayout(enabled){
     for(const id of ["team-work","team-summary","team-size","team-all"])$(id).hidden=!enabled;
     if(enabled){
       mode.append($("team-hierarchy"));
-      toolbar.append($("team-chat"));$("roster-query").prepend(finder);
+      toolbar.after($("team-chat"));$("roster-query").prepend(finder);
       $("team-all").append($("team-sharing"));
       $("workspace-goal-link").ariaLabel="View shared goal in Settings";
       text("workspace-goal-link","Shared goal");
@@ -1011,11 +1025,13 @@ function teamLayout(enabled){
   }
   if(here){
     if(goal.parentNode!==$("team-summary"))$("team-summary").prepend(goal);
-    if(work.parentNode!==$("team-all"))$("team-all").prepend(work);
-    if(work.firstChild.textContent!=="All work & history")work.firstChild.textContent="All work & history";
+    placeTeamHistory();
+    if(work.firstChild.textContent!=="History")work.firstChild.textContent="History";
+    if(work.getAttribute("aria-label")!=="All work & history")work.setAttribute("aria-label","All work & history");
   }else{
+    if(work.getAttribute("aria-label")==="All work & history")work.removeAttribute("aria-label");
     if(goal.parentNode!==$("workspace"))$("team").before(goal);
-    if(work.parentNode===$("team-all")){
+    if($("directory").contains(work)){
       $("work-back").after(work);
       if(view!=="engineering"||!reviewContext)work.firstChild.textContent="Work";
     }

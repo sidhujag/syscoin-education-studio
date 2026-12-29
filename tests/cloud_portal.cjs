@@ -39379,7 +39379,7 @@ for(const width of [320,1180])test("Team Work · full history and Back to Team k
   await p.locator("#work-back").press("Enter");await p.waitForSelector("#team-board .team-card");
   assert.ok(await visible("#workspace-work"),"Team origin");
   await nextAction(p);
-  assert.ok(await visible("#team-sharing"),"Next Team action");
+  assert.ok(await visible("#ask-aster"),"Next Team action");
   await nextAction(p,true);
   assert.ok(await visible("#workspace-work"),"Back to Team origin");
   assert.ok(!reads.includes("messages"));
@@ -39408,7 +39408,11 @@ test("Team Work · delayed Back keeps the reader's place after "+mode,async t=>{
   const before=await position();
   assert.ok(before.focused&&before.visible,JSON.stringify(before));
   if(mode!=="stay"){
-    await p.mouse.move(650,310);await boardWheel(p,-before.y);await boardWheel(p,before.y);
+    await p.mouse.move(650,310);
+    // The history launcher now starts at the top of a normal viewport.
+    // Visit the same reader position after actual motion, not a no-op wheel.
+    const delta=before.y?-before.y:Math.min(120,await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight));
+    await boardWheel(p,delta);await boardWheel(p,-delta);
     if(mode==="refocus"){await nextAction(p);await nextAction(p,true);}
     assert.ok((await position()).focused);
   }
@@ -50079,4 +50083,89 @@ test("Agent2 current invitation reader does not reclaim · "+mode,async t=>{
  if(mode==="wheel before")assert.ok(after.active&&!after.full);
  else if(mode==="wheel pending")assert.ok(!after.active);
  else {assert.equal(after.focused,"invite-address");assert.equal(await address.inputValue(),"other@example.invalid");}
+});
+
+// History belongs in the same first viewport as Team modes, without
+// taking space from the current decision and blocker. It is not a new tab.
+for(const [width,height] of [[320,640],[1180,820]])test("Team Work · full history is discoverable in the first viewport at "+width,async t=>{
+  const {p,ready,posts,reads,cards,shared_work}=await boardDesk(t,width);
+  await p.setViewportSize({width,height});await ready();await pauseAfterSetup(p);
+  const all=p.locator("#workspace-work");
+  const placement=()=>all.evaluate(el=>{
+    const r=el.getBoundingClientRect(),g=document.querySelector("#workspace-goal-link"),b=g.getBoundingClientRect();
+    const tabs=[...document.querySelectorAll(".roster-mode button")].map(e=>{
+      const t=e.getBoundingClientRect();return {left:t.left,right:t.right,top:t.top,bottom:t.bottom,
+        hit:e.contains(document.elementFromPoint(t.x+t.width/2,t.y+t.height/2))};});
+    const range=document.createRange();range.selectNodeContents(el.firstChild);
+    const fragments=[...range.getClientRects()].map(t=>({left:t.left,right:t.right,top:t.top,bottom:t.bottom,
+      hit:el.contains(document.elementFromPoint(t.x+t.width/2,t.y+t.height/2))}));
+    return {y:scrollY,top:r.top,bottom:r.bottom,left:r.left,x:r.x+r.width/2,center:r.y+r.height/2,
+      hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+      goalHit:g.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),
+      width:r.width,height:r.height,host:el.parentElement.id||"roster-toolbar",focused:document.activeElement===el,tabs,fragments};
+  });
+  const initial=await placement(),original=await all.elementHandle();
+  assert.equal(await p.locator("#team-board .team-card").count(),cards.length);
+  assert.equal(await all.count(),1);assert.equal(await all.innerText(),"History");assert.equal(await all.getAttribute("aria-label"),"All work & history");
+  assert.equal(await all.getAttribute("aria-pressed"),null);
+  assert.ok(initial.y===0&&initial.top>=0&&initial.bottom<=height&&initial.hit&&initial.goalHit,JSON.stringify(initial));
+  assert.ok(initial.width>=44&&initial.height>=(width===320?44:40),JSON.stringify(initial));
+  assert.ok(initial.tabs.every(t=>t.hit&&t.top>=0&&t.bottom<=height&&t.right<=initial.left&&t.bottom-t.top>=(width===320?44:42)),JSON.stringify(initial));
+  assert.ok(initial.tabs.every(t=>Math.abs(t.top-initial.tabs[0].top)<1),JSON.stringify(initial));
+  assert.ok(initial.fragments.length&&initial.fragments.every(t=>t.hit&&t.left>=initial.left&&t.right<=initial.left+initial.width&&t.top>=initial.top&&t.bottom<=initial.bottom),JSON.stringify(initial));
+  const before=reads.filter(op=>op==="worklog").length;
+  if(width===320)await p.touchscreen.tap(initial.x,initial.center);else await p.mouse.click(initial.x,initial.center);
+  await p.waitForSelector("#activity #task-directory[open] .task-card");
+  assert.ok(await p.locator("#directory-work").getByRole("searchbox").isVisible());
+  assert.equal(reads.filter(op=>op==="worklog").length,before+1);
+  await p.locator("#work-back").press("Enter");await p.waitForSelector("#team-board .team-card");
+  const back=await placement();assert.ok(back.focused&&back.hit&&back.top>=0&&back.bottom<=height,JSON.stringify(back));
+  assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+  await resizeViewport(p,width,420);await p.clock.runFor(160);
+  const compact=await placement();assert.equal(compact.host,"team-all");assert.ok(compact.focused&&compact.hit,JSON.stringify(compact));
+  await resizeViewport(p,width,height);await p.clock.runFor(160);
+  const returned=await placement();assert.equal(returned.host,"roster-toolbar");assert.ok(returned.focused&&returned.hit,JSON.stringify(returned));
+  const savedGoal=shared_work.goal;shared_work.goal="";
+  await p.clock.fastForward(5200);await p.waitForSelector("#workspace-goal[hidden]",{state:"attached"});
+  const noGoal=await placement();assert.equal(noGoal.host,"roster-toolbar");assert.ok(noGoal.focused&&noGoal.hit,JSON.stringify(noGoal));
+  shared_work.goal=savedGoal;await p.clock.fastForward(5200);await p.waitForSelector("#workspace-goal:visible");
+  const restored=await placement();assert.ok(restored.focused&&restored.hit,JSON.stringify(restored));
+  await p.locator("#prefs").press("Enter");await p.waitForSelector("#settings:visible");
+  assert.ok(await all.evaluate(el=>el.parentElement.classList.contains("workspace-heading")&&el.getClientRects().length));
+  await p.locator('[data-view="team"]').press("Enter");await p.waitForSelector("#team-board .team-card");
+  assert.ok(await all.evaluate(el=>el.parentElement.classList.contains("roster-toolbar")&&el.getClientRects().length));
+  console.log("TEAM_HISTORY_FIRST_VIEW",JSON.stringify({width,height,initial,back,compact,returned,noGoal,restored}));
+  await all.focus();
+  assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+  assert.equal(reads.filter(op=>op==="worklog").length,before+1);
+  assert.ok(!reads.some(op=>["messages","conversation"].includes(op)));assert.ok(posts.every(post=>post.op==="apps"));
+});
+
+for(const width of [320,1180])test("Team Work · history keeps current open-decision accessible name outside Team at "+width,async t=>{
+  const {p,data,ready,question,posts}=await boardDesk(t,width);
+  await ready();await p.waitForSelector('#work-count:has-text("1")',{state:"attached"});
+  const work=p.locator("#workspace-work"),team=p.locator("#team-work"),count=p.locator("#work-count");
+  const sample=()=>work.evaluate(el=>({label:el.getAttribute("aria-label"),title:el.getAttribute("title"),visible:el.innerText,count:document.querySelector("#work-count").textContent,hidden:document.querySelector("#work-count").hidden}));
+  assert.equal(await work.getAttribute("aria-label"),"All work & history");
+  assert.equal(await team.getAttribute("aria-label"),"Work, 1 open decision");
+  assert.equal(await count.getAttribute("aria-hidden"),"true");
+  await p.locator("#prefs").press("Enter");await p.waitForSelector("#settings:visible");
+  const initial=await sample(),initialNamed=await work.and(p.getByRole("button",{name:"Work, 1 open decision",exact:true})).count();
+  await pauseAfterSetup(p);
+  data.decisions.items.push({...question,id:41,revision:19});data.decisions.count=2;
+  await p.clock.fastForward(5200);await p.waitForSelector('#work-count:has-text("2")');
+  const updated=await sample(),updatedNamed=await work.and(p.getByRole("button",{name:"Work, 2 open decisions",exact:true})).count();
+  data.decisions.items.splice(0);data.decisions.count=0;
+  await p.clock.fastForward(5200);await count.waitFor({state:"hidden"});
+  const cleared=await sample();
+  await p.locator('[data-view="team"]').press("Enter");await p.waitForSelector("#team-board .team-card");
+  assert.equal(await work.getAttribute("aria-label"),"All work & history");
+  await p.locator("#prefs").press("Enter");await p.waitForSelector("#settings:visible");
+  const empty=await sample();
+  console.log("WORK_ARIA_DESK",JSON.stringify({width,initial,initialNamed,updated,updatedNamed,cleared,empty}));
+  assert.equal(initial.label,"Work, 1 open decision");assert.equal(updated.label,"Work, 2 open decisions");
+  assert.equal(initialNamed,1);assert.equal(updatedNamed,1);
+  assert.equal(cleared.label,null);assert.equal(empty.label,null);
+  assert.equal(await work.and(p.getByRole("button",{name:"Work",exact:true})).count(),1);
+  assert.ok(posts.every(post=>post.op==="apps"));
 });

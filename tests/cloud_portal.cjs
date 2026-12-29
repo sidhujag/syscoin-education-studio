@@ -5764,6 +5764,23 @@ async function resourcesPage(t,options={}){
 }
 
 
+for(const width of [320,1180])test("Shared resources · start with configured server labels in supplied order at "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width});
+  const server={revision:0,configured:false},info={revision:0,configured:false};
+  // A supplied identifier may coincide with an old seed; that must not choose
+  // the initial server or leak an unrelated default label into the editor.
+  handlers.resources=()=>({servers:{analysis:{...server,label:"Analysis workspace"},sequencer:{...server,label:"Shared build VM"}},
+    providers:{clore:{...info},runpod:{...info},agentmail:{...info},botsinbox:{...info}}});
+  handlers.resource=()=>{throw Error("Unexpected resource mutation");};
+  await open("/#settings");await p.click("#resources summary");await p.waitForSelector("#resource-body");
+  const selector=p.locator("#server");
+  assert.deepEqual(await selector.locator("option").allTextContents(),["Analysis workspace","Shared build VM","+ Add a server"]);
+  assert.equal(await selector.inputValue(),"analysis");
+  await selector.selectOption("new");await p.waitForSelector("#ssh");
+  assert.equal(await p.locator("#ssh-label").getAttribute("placeholder"),"Shared build server");
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Resources · read without response identifies read-only retry at "+width,async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
   const before=reads.filter(x=>x==="resources").length;

@@ -189,7 +189,7 @@ def _tasks(db, now, rooms, members, before):
     if tasks and rooms and org_peer_access.installed(db,"org_task_threads"):
         # Seek the newest explicit links in (task,event) order. Never resolve
         # their text, an owner DM or the history of an uninvited room.
-        allowed = store.compact(list(rooms))
+        allowed = store.compact([dict(thread=thread,floor=room.after) for thread,room in rooms.items()])
         # No link at or before the earliest current stay can be visible.
         # Rooms with later stays also retain their own exact cutoff.
         floor = min(room.after for room in rooms.values())
@@ -202,7 +202,9 @@ def _tasks(db, now, rooms, members, before):
                 cutoff=" AND event<%s" if before_event is not None else ""
                 args=(task["key"],floor,allowed)+((before_event,) if before_event is not None else ())
                 candidates=list(db.execute("""SELECT thread,event FROM org_task_threads
-                    WHERE task=%s AND event>%s AND thread IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))"""
+                    WHERE task=%s AND event>%s AND EXISTS (
+                        SELECT 1 FROM jsonb_to_recordset(%s::jsonb) AS room(thread text,floor bigint)
+                        WHERE room.thread=org_task_threads.thread AND org_task_threads.event>room.floor)"""
                     +cutoff+" ORDER BY event DESC LIMIT %s",(*args,size)))
                 if not candidates:
                     break

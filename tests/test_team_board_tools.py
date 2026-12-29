@@ -164,19 +164,35 @@ class TeamTools(TestCase):
                          ("skill:1:1", "skill", 1, 0))
         self.assertIsNone(skill["checks"])
 
-    def test_portable_transfer_approval_and_rollback(self):
+    def transfer(self):
         actor = self.w.members[0]
         author = Agent.create(self.w.root/"transfer.db","Author",actor=actor)
         host = Studio(self.w.workspace,actor,clock=lambda:self.w.now)
         host.authorize(author,kinds=["tool"],expires=self.w.now+1800)
         author.connect(host)
-        for version in (1,2):
+        def submit(version):
             example = f"Written example {version}"
             spec = dict(copy_tool(), tests=[dict(input=example,output=example)])
             local = author.author(spec,objective=self.w.goal,request_id=f"create-{version}")
             op = author.share("tool",local["id"],version=local["version"])
             remote, = author.sync(only=op)
-            ident = remote["id"]
+            return remote["id"]
+        return host, author, submit
+
+    def test_superseded_pending_transfers_do_not_load_historical_manifests(self):
+        _, _, submit = self.transfer()
+        for version in range(1,5):
+            ident = submit(version)
+        with patch.object(org_portable_tools, "_checked_version", wraps=org_portable_tools._checked_version) as validate:
+            queue = self.board()["tool_reviews"]["items"]
+        self.assertEqual([r["key"] for r in queue if r["key"].startswith("wasm:")], [f"wasm:{ident}:4"])
+        self.assertEqual([call.args[0]["version"] for call in validate.call_args_list], [4])
+
+    def test_portable_transfer_approval_and_rollback(self):
+        actor = self.w.members[0]
+        host, author, submit = self.transfer()
+        for version in (1,2):
+            ident = submit(version)
             pending = self.board()
             item, = [i for i in pending["tool_reviews"]["items"] if i["key"].startswith("wasm:")]
             self.assertEqual((item["key"],item["reviewer"],item["reference"]),

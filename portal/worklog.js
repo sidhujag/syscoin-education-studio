@@ -245,11 +245,27 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     el.focus({preventScroll:true});
     if(!reveal||document.activeElement!==el)return;
     // Restored recovery actions can move again when the pane reflows.
-    if(el.matches(":focus-visible,.task-title"))followReading(el);
+    if(el.matches(':focus-visible,.task-title,[data-work-control^="detail:section:"]'))followReading(el);
     else revealControl(el);
   }
   function position(box,at,focusPage,reveal=true){
     if(!root.getClientRects().length)return;
+    if(at?.section){
+      // An explicit detail page belongs to one history stream, not to a
+      // new task. Reveal its newly read section rather than the task title.
+      const section=box.querySelector('[data-work-control="detail:section:'+at.section+'"]');
+      if(section){
+        section.focus({preventScroll:true});
+        if(reveal&&document.activeElement===section){
+          section.scrollIntoView({block:"start",behavior:"instant"});
+          followReading(section);
+        }
+      }else{
+        const safe=box.querySelector(".task-refresh");
+        if(safe)focusControl(safe,reveal);
+      }
+      return;
+    }
     if(team&&at?.action==="back"&&!taskList.hidden){
       taskList.focus({preventScroll:true});return;
     }
@@ -346,8 +362,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     if(!previous&&!next)return;
     const bar=node("div","task-nav");
     const key=(dir,target)=>scope+":"+dir+":"+JSON.stringify(target[scope]||[]);
-    if(previous)bar.append(action("Newer",()=>load(previous),key("newer",previous)));
-    if(next)bar.append(action(caption,()=>load(next),key("older",next)));
+    const landing=scope==="path"?null:{section:scope};
+    if(previous)bar.append(action("Newer",()=>load(previous,false,landing),key("newer",previous)));
+    if(next)bar.append(action(caption,()=>load(next,false,landing),key("older",next)));
     parent.append(bar);
   }
   function title(card,now,showKey=false){
@@ -492,6 +509,11 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     controls(box,path.length?{...page,path:path.slice(0,-1)}:null,
       data.before?{...page,path:[...path,data.before]}:null,"Earlier tasks");
     return grid;
+  }
+  function sectionHeading(box,field,caption){
+    const heading=node("h4","",caption);
+    heading.tabIndex=-1;heading.dataset.workControl="detail:section:"+field;
+    box.append(heading);
   }
   function paginator(box,field,cursor){
     const path=page[field]||[];
@@ -673,7 +695,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     if(summary&&(team||workState(card)))box.append(node("strong","task-kicker","Task description"));
     if(summary)box.append(node("p","task-copy",summary));
     if(data.expected)box.append(node("strong","task-kicker","Expected result"),node("p","task-copy",data.expected));
-    box.append(node("h4","",team?"Linked discussions":"Discussions"));
+    sectionHeading(box,"links",team?"Linked discussions":"Discussions");
     if(!links.items.length)box.append(node("p","task-caption",card.historical?"No visible messages linked.":"No linked messages to show. In a chat, open ••• on a message and choose Link to task."));
     for(const m of links.items){
       const row=node("div","task-source"),go=button(null,()=>{
@@ -718,7 +740,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       }
     }
     if(data.outputs?.length||page.outputs?.length){
-      box.append(node("h4","","Submissions"));
+      sectionHeading(box,"outputs","Submissions");
       for(const out of data.outputs){
         const post=node("article","task-update");
         if(Number.isSafeInteger(out.id)&&Number.isSafeInteger(out.version))outputKeys.set(post,JSON.stringify([out.id,out.version]));
@@ -735,7 +757,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       }
       paginator(box,"outputs",data.outputs_before);
     }
-    if(data.events.length||page.events?.length)box.append(node("h4","","Updates"));
+    if(data.events.length||page.events?.length)sectionHeading(box,"events","Updates");
     for(const e of data.events){
       const post=node("article","task-update"),by=node("div","task-byline");
       by.append(node("strong","",display(names,e.actor)),time(e.at,now));

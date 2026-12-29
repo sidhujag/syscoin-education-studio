@@ -429,21 +429,27 @@ function outcomeKey(item){
   return JSON.stringify([String(item.title??""),label(item.status),label(item.source),item.detail?String(item.detail):null]);
 }
 const progressKey=projection=>projection?"progress:"+JSON.stringify(projection):null;
-function costReport(data,people){
-  if(!data.costs||!Object.keys(data.costs).length)return null;
-  const row=costView(data.costs,people);
-  // Cost per outcome is entirely read-only. Compare the complete fresh
-  // rendering, not the reader's open disclosures or selected text.
-  reportKeys.set(row,"cost:"+row.outerHTML);
+function renderedReport(row,kind){
+  // Compare the complete fresh rendering, not the reader's open
+  // disclosures or selected text. Never register interactive editors.
+  reportKeys.set(row,kind+":"+row.outerHTML);
   return row;
+}
+function costReport(data,people){
+  return data.costs&&Object.keys(data.costs).length?renderedReport(costView(data.costs,people),"cost"):null;
+}
+function objectiveReport(data,people){
+  return data.objectives?.length&&!data.unpriced_studies?.length&&!data.unpriced?.length?
+    renderedReport(objectiveView(data,people),"objective"):null;
 }
 function reportPlan(body,data,people){
   const prior=[...body.children].filter(row=>reportKeys.has(row));
-  // The two singleton reports are separate from the Outcome list identity.
+  // Singleton reports are separate from the Outcome list identity.
   // Their updates must not make unchanged duplicate Outcomes ambiguous.
-  const cost=costReport(data,people),first=[];
+  const cost=costReport(data,people),objective=objectiveReport(data,people),first=[];
   let sameReports=true;
-  for(const [prefix,key] of [["progress:",progressKey(progressProjection(data))],["cost:",cost&&reportKeys.get(cost)]]){
+  for(const [prefix,key] of [["progress:",progressKey(progressProjection(data))],
+      ["objective:",objective&&reportKeys.get(objective)],["cost:",cost&&reportKeys.get(cost)]]){
     const previous=prior[0]&&reportKeys.get(prior[0]).startsWith(prefix)?prior.shift():null;
     const kept=previous&&reportKeys.get(previous)===key?previous:null;
     if(key)first.push(kept);
@@ -451,14 +457,14 @@ function reportPlan(body,data,people){
   }
   const keys=(Array.isArray(data.outcomes)?data.outcomes:[]).map(outcomeKey);
   const same=prior.length===keys.length&&prior.every((row,i)=>reportKeys.get(row)===keys[i]);
-  if(same)return {same:sameReports,cost,rows:[...first,...prior]};
+  if(same)return {same:sameReports,cost,objective,rows:[...first,...prior]};
   const unique=new Map(),counts=new Map();
   for(const row of prior){const key=reportKeys.get(row);unique.set(key,unique.has(key)?null:row);}
   for(const key of keys)counts.set(key,(counts.get(key)||0)+1);
-  return {same,cost,rows:[...first,...keys.map(key=>counts.get(key)===1?unique.get(key):null)]};
+  return {same,cost,objective,rows:[...first,...keys.map(key=>counts.get(key)===1?unique.get(key):null)]};
 }
 function staticReport(body,data,plan){
-  return plan?.same&&plan.rows.length&&!data.studies.length&&!data.objectives?.length&&
+  return plan?.same&&plan.rows.length&&!data.studies.length&&(!data.objectives?.length||plan.objective)&&
     body.childElementCount===plan.rows.length+Number(!!data.outcomes?.length)&&
     (!data.outcomes?.length||body.querySelector(":scope > h3")?.textContent==="Outcomes");
 }
@@ -501,7 +507,7 @@ function reconcileReport(body,plan,next){
   }else desired.forEach((row,i)=>{if(body.children[i]!==row)body.insertBefore(row,body.children[i]||null);});
   return true;
 }
-function studies(body,data,people,commit,now,ask,previousRows=[],cost=costReport(data,people)){
+function studies(body,data,people,commit,now,ask,previousRows=[],cost=costReport(data,people),objective=objectiveReport(data,people)){
   const current=[],history=[];
   for(const item of data.studies){
     const open=["proposed","running","review"].includes(item.status);
@@ -515,7 +521,8 @@ function studies(body,data,people,commit,now,ask,previousRows=[],cost=costReport
     body.append(row);
   }
   if(current.length)body.append(node("h3","","Current"),...current);
-  if(data.objectives?.length)body.append(objectiveView(data,people,commit));
+  if(objective)body.append(previousRows[index++]||objective);
+  else if(data.objectives?.length)body.append(objectiveView(data,people,commit));
   if(cost)body.append(previousRows[index++]||cost);
   if(data.outcomes?.length){
     body.append(node("h3","","Outcomes"));
@@ -972,12 +979,12 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     if(!staticReport(body,data,report)){
       if(report?.rows.some(Boolean)){
         const next=node("div");
-        draw(next,data,people,commit,now,ask,[],report.cost);
+        draw(next,data,people,commit,now,ask,[],report.cost,report.objective);
         retained=reconcileReport(body,report,next);
       }
       if(!retained){
         body.replaceChildren();
-        draw(body,data,people,commit,now,ask,report?.rows,report?.cost);
+        draw(body,data,people,commit,now,ask,report?.rows,report?.cost,report?.objective);
       }
     }
     if(openStudies){

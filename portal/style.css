@@ -1272,15 +1272,13 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .learn fieldset label:not(.consent){display:grid;gap:5px}
 .learn fieldset .consent{display:flex;gap:9px;margin:0}
 .learn fieldset button{justify-self:start}
-.review-editor{--inset:clamp(16px,4vw,26px);padding:0;overflow:hidden}
-.review-editor form{display:flex;flex-direction:column;max-height:calc(92dvh - 2px)}
-.review-editor .review-body{padding:var(--inset);overflow:auto;overscroll-behavior:contain;scroll-padding:8px}
-.review-editor form>.buttons{flex:none;margin:0;border-top:1px solid var(--hair);padding:12px var(--inset)}
-.review-editor .learn-message{flex:none;margin:0;padding:8px var(--inset);font-size:14px}
 /* Keep the fixed footer when it fits, but retain a readable body and
    native outer scrolling when enlarged text or a short screen cannot fit it. */
-.repair-review{overflow:auto;overscroll-behavior:contain;scroll-padding:4px}
-.repair-review .review-body{min-height:min(120px,40dvh);overscroll-behavior:auto}
+.review-editor{--inset:clamp(16px,4vw,26px);padding:0;overflow:auto;overscroll-behavior:contain;scroll-padding:4px}
+.review-editor form{display:flex;flex-direction:column;max-height:calc(92dvh - 2px)}
+.review-editor .review-body{padding:var(--inset);min-height:min(120px,40dvh);overflow:auto;overscroll-behavior:auto;scroll-padding:8px}
+.review-editor form>.buttons{flex:none;margin:0;border-top:1px solid var(--hair);padding:12px var(--inset)}
+.review-editor .learn-message{flex:none;margin:0;padding:8px var(--inset);font-size:14px}
 .repair-review .learn-message:focus-visible{outline-offset:-2px}
 .review-editor h2{margin:0 0 8px}
 .review-editor :is(input,select,button){min-height:44px}

@@ -453,10 +453,10 @@ def _related(requested, saved, frequency):
     return matched > max(priority(t) for k in saved.keys() - common for t in saved[k])
 
 
-def _valid(db, origins, memo=None):
+def _valid(db, origins, memo=None, *, historical=False):
     memo={} if memo is None else memo
     for ident,expected in origins.get("local_records",{}).items():
-        if not expected or agent_recall.record_pin(db,ident,memo=memo)!=expected:
+        if not agent_recall.record_matches(db,ident,expected,historical=historical,memo=memo):
             return False
     if reads:=origins.get("studio_reads"):
         from . import agent_studio_turn
@@ -468,8 +468,10 @@ def _valid(db, origins, memo=None):
                 return False
     if pages:=origins.get("observations"):
         from . import agent_observation_turn as attention
-        if not attention.origins_current(db,pages,retained=True):
+        classified=set()
+        if not attention.origins_current(db,pages,retained=True,current_status=not historical,classified=classified):
             return False
+        memo["observation-classified",digest(pages)]=classified
     for key, expected in origins.get("notes", {}).items():
         if digest(_seed(db, key)) != expected:
             return False
@@ -560,7 +562,7 @@ def _refresh_terms(db):
     db.execute("PRAGMA user_version=1")
 
 
-def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
+def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary="", with_memo=False):
     terms = _terms(query)
     if scope != "personal":
         labels=_labels(query)
@@ -581,8 +583,9 @@ def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
     frequency = Counter(t for _, tags in rows for t in tags if t.startswith("#")) if identifiers else {}
     for row, indexed in rows:
         if (entry := views.get(row["id"])) and entry["aspect"] == "identity":
-            if _valid(db, json.loads(row["origins"])):
-                yield row
+            memo={}
+            if _valid(db, json.loads(row["origins"]),memo,historical=True):
+                yield (row,memo) if with_memo else row
             continue
         matches = terms.intersection(indexed)
         # A shared qualifier (version, quarter or time) must not link two
@@ -612,8 +615,9 @@ def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
         score = overlap * 4 + _strength(row, now)
         candidates.append((score, row))
     for _, row in sorted(candidates, key=lambda x: -x[0]):
-        if _valid(db, json.loads(row["origins"])):
-            yield row
+        memo={}
+        if _valid(db, json.loads(row["origins"]),memo,historical=True):
+            yield (row,memo) if with_memo else row
 
 
 def review(db, query="", *, limit=10):
@@ -625,10 +629,10 @@ def review(db, query="", *, limit=10):
         return []
     now = int(time.time())
     rows = [r for scope in ("personal", owner(db)) if scope
-            for r in _ranked(db, scope, query, now, explicit=True)]
+            for r in _ranked(db, scope, query, now, explicit=True,with_memo=True)]
     result = []
     views = {k:v for scope in ("personal", owner(db)) if scope for k,v in _perspectives(db, scope).items()}
-    for row in sorted(rows, key=lambda r: -r["last_used"])[:limit]:
+    for row,memo in sorted(rows, key=lambda pair: -pair[0]["last_used"])[:limit]:
         origins = json.loads(row["origins"])
         result.append(dict(id=row["id"], topic=row["topic"], insight=row["insight"],
                            importance=LEVELS[row["importance"]], uses=row["uses"],
@@ -637,8 +641,8 @@ def review(db, query="", *, limit=10):
                            events=[int(k) for k in origins.get("events", {})]))
         if observed:=origins.get("observations"):
             result[-1].update(tentative=True,observations=_observation_sources(observed))
-        result[-1].update(source="reflection", provenance=_source_labels(origins))
-        if recalled:=_recalled_labels(db,origins):
+        result[-1].update(source="reflection", provenance=_source_labels(origins),**_source_status(db,origins,memo))
+        if recalled:=_recalled_labels(db,origins,memo):
             result[-1]["recalled_provenance"]=recalled
         if entry := views.get(row["id"]):
             result[-1].update(aspect=entry["aspect"], revised=bool(entry["revised"]), replaces=entry["prior"])
@@ -649,14 +653,14 @@ def _reflection_record(db,row,views=None,memo=None):
     """Reopen the current private interpretation, not an unvalidated owner reply."""
     origins=json.loads(row["origins"])
     memo={} if memo is None else memo
-    if row["scope"]!="personal" or not _valid(db,origins,memo):
+    if row["scope"]!="personal" or not _valid(db,origins,memo,historical=True):
         return None
     body="\n".join(filter(None,(row["topic"],row["insight"])))
     if not body or not agent_recall._safe(row["id"],body):
         return None
     record=dict(id="reflection:"+row["id"],source="reflection",at=row["created"],text=body,
                 tentative=True,provenance=_source_labels(origins),
-                importance=LEVELS[row["importance"]],stage=row["stage"])
+                importance=LEVELS[row["importance"]],stage=row["stage"],**_source_status(db,origins,memo))
     if recalled:=_recalled_labels(db,origins,memo):
         record["recalled_provenance"]=recalled
     if views is None:
@@ -717,6 +721,50 @@ def _recalled_labels(db,origins,memo=None):
                    if (source:=agent_recall.record_source(db,ident,stamp,memo))})
 
 
+def _classified_sources(db,origins,memo=None):
+    """Status of each exact underlying experience, independent of its text."""
+    from types import SimpleNamespace
+    from . import agent_observation_turn as attention
+    memo={} if memo is None else memo
+    classified={ident for ident,stamp in origins.get("local_records",{}).items()
+                if agent_recall.record_status(db,ident,stamp,memo)=="reclassified"}
+    pages=origins.get("observations",{})
+    cached=memo.get(("observation-classified",digest(pages))) if pages else None
+    if cached is not None:
+        classified.update(cached)
+    elif any(i["source"]=="personal_mail" for page in pages.values() for i in page["items"]):
+        agent=SimpleNamespace(identity=db.execute("SELECT identity FROM person").fetchone()[0],path=None)
+        for page in pages.values():
+            for item in page["items"]:
+                if item["source"]=="personal_mail":
+                    fresh=attention.open_observation(db,agent,item,retained=True)
+                    if fresh and fresh["body"].get("source_status")=="reclassified":
+                        classified.add(item["id"])
+    return sorted(classified)
+
+
+def _classification(db,origins,memo=None):
+    """Bound the exact classified origin vector to one presentation digest."""
+    sources=_classified_sources(db,origins,memo)
+    return digest(sources) if sources else ""
+
+
+def _source_status(db,origins,memo=None):
+    return {"source_status":"reclassified"} if _classification(db,origins,memo) else {}
+
+
+def _card_current(db,card,scope):
+    """Immutable learned lineage and the exact current presentation differ."""
+    key=card.get("key")
+    memo={}
+    if not _valid(db,card["origins"],memo,historical=bool(key)):
+        return False
+    return not key or (card.get("scope",scope) in (scope,"personal")
+        and db.execute("SELECT 1 FROM agent_insights WHERE id=? AND scope=?",
+                       (key,card.get("scope",scope))).fetchone()
+        and card.get("classified","")==_classification(db,card["origins"],memo))
+
+
 def _origin(card):
     """The direct observation, independent of its accumulated dependencies."""
     if direct:=card.get("direct_origin"):
@@ -768,7 +816,7 @@ def _observation_witnesses(db, card):
     agent=SimpleNamespace(identity=identity,actor=actor,path=None)
     def witness(item):
         body=item["body"]
-        if body.get("withheld") or body.get("superseded"):
+        if body.get("withheld") or body.get("superseded") or body.get("source_status")=="reclassified":
             return None
         if body.get("direction")=="incoming":
             content=_substance(body.get("text"))
@@ -949,11 +997,7 @@ class Context:
             return False
         if self.recent_pins and not _valid(db,dict(local_records=self.recent_pins)):
             return False
-        return all(_valid(db, card["origins"]) and (
-            not card.get("key") or db.execute(
-                "SELECT 1 FROM agent_insights WHERE id=? AND scope=?", (card["key"],card.get("scope",self.scope))).fetchone()
-            and card.get("scope",self.scope) in (self.scope,"personal"))
-            for card in self.cards)
+        return all(_card_current(db,card,self.scope) for card in self.cards)
 
     def projection(self):
         items = [dict(number=i, **c["view"]) for i,c in enumerate(self.cards, 1)]
@@ -1129,8 +1173,8 @@ def profile(db, now, opportunities):
         words = {word for item in opportunities for value in item.values() if isinstance(value, str)
                  for word in client_terms._words(value)}
         public = {digest(word)[:16]:word for word in words if word not in client_terms._STOP}
-        for row in _ranked(db, "personal", " ".join(words), now):
-            entry = _card(db, row)
+        for row,memo in _ranked(db, "personal", " ".join(words), now,with_memo=True):
+            entry = _card(db,row,memo)
             aspect = entry["view"].get("aspect")
             related = sorted(public[t] for t in public.keys() & _terms(row["topic"]))
             if related and aspect:
@@ -1155,7 +1199,7 @@ def _seeds(db, cfg, scope, query):
     return [c for _,c in sorted(notes, key=lambda p:-p[0]) if c["view"]["thought"]][:4]
 
 
-def _card(db, row):
+def _card(db,row,memo=None):
     kind = "core" if row["importance"] == 2 else "reminder"
     view = dict(kind=kind, topic=row["topic"], thought=row["insight"], at=row["created"])
     if entry := _perspectives(db, row["scope"], [row["id"]]).get(row["id"]):
@@ -1163,11 +1207,18 @@ def _card(db, row):
     origins=json.loads(row["origins"])
     if json.loads(row["parents"]) or origins.get("observations"):
         view["tentative"] = True
+    memo={} if memo is None else memo
+    classified=_classification(db,origins,memo)
     view.update(source_kind="reflection", origin="internal", source_id="reflection:"+row["id"],
                 who="self", provenance=_source_labels(origins),audience="agent_private")
-    if recalled:=_recalled_labels(db,origins):
+    if classified:
+        view["source_status"]="reclassified"
+    if recalled:=_recalled_labels(db,origins,memo):
         view["recalled_provenance"]=recalled
-    return dict(view=view, key=row["id"], scope=row["scope"], origins=origins)
+    card=dict(view=view,key=row["id"],scope=row["scope"],origins=origins)
+    if classified:
+        card["classified"]=classified
+    return card
 
 
 def _source_relevance(query, prior, auxiliary=""):
@@ -1290,7 +1341,7 @@ def _observation_detail(db, origins, focus, links, terms):
                                     who=_source_who(opened["body"]),
                                     at=opened["body"].get("at",opened["observed"]),
                                     audience=opened["body"].get("audience","private"),text=excerpt,
-                                    **{k:opened["body"][k] for k in ("direction","speech","timing") if k in opened["body"]}))
+                                    **{k:opened["body"][k] for k in ("direction","speech","timing","source_status") if k in opened["body"]}))
     # Provide the strongest matching passages first and keep the same small
     # per-reminder detail budget. No new copy is persisted.
     return sorted(details,key=lambda d:(len(terms & agent_recall._terms(d["text"])),d["at"]),
@@ -1330,7 +1381,7 @@ def _retained_sources(db, query, focus, links, terms, origins, count):
                   who=_source_who(item["body"]),at=item["body"].get("at",item["observed"]),
                   source_id=item["id"],thought=excerpt,tentative=True,
                   audience=item["body"].get("audience","private"),
-                  **{k:item["body"][k] for k in ("direction","speech","timing") if k in item["body"]})
+                  **{k:item["body"][k] for k in ("direction","speech","timing","source_status") if k in item["body"]})
         cards.append(dict(view=view,origins=dict(observations={digest(page):page})))
         if len(cards)>=min(count,OBSERVATION_PAGES-len(origins.get("observations",{}))):
             break
@@ -1344,10 +1395,10 @@ def _personal_cards(db, cfg, query, subject, now, *, observations=None, include_
     focus = agent_recall._terms(subject)
     links = _labels(subject)
     origins = dict(observations=dict(observations)) if observations else {}
-    for previous in _ranked(db, "personal", query, now, subject=subject,auxiliary=auxiliary):
+    for previous,memo in _ranked(db, "personal", query, now, subject=subject,auxiliary=auxiliary,with_memo=True):
         if len(cards) >= 7:
             break
-        card = _card(db, previous)
+        card = _card(db,previous,memo)
         # The whole supplied context might influence the decision. Keep every
         # underlying exact source within the existing bounded lineage.
         combined = {k:(dict(v) if isinstance(v,dict) else list(v)) for k,v in origins.items()}
@@ -1443,8 +1494,15 @@ def conversation(db, prompt, now, *, opportunities=""):
 
 def _exposure(frame):
     """Every supplied card may affect the paid answer, even without a lesson."""
-    pins=[dict(origins=card["origins"],**(dict(key=card["key"],scope=card.get("scope",frame.scope))
-          if card.get("key") else {})) for card in frame.cards]
+    pins=[]
+    for card in frame.cards:
+        pin=dict(origins=card["origins"])
+        if key:=card.get("key"):
+            pin.update(key=key,scope=card.get("scope",frame.scope))
+            if classified:=card.get("classified"):
+                pin["classified"]=classified
+                pin["source_status"]="reclassified"
+        pins.append(pin)
     if frame.recent_pins:
         pins.append(dict(origins=dict(local_records=frame.recent_pins)))
     return pins
@@ -1457,11 +1515,7 @@ def context_current(db,data):
     if (not cfg or cfg["revision"]!=data["revision"]
             or scope not in ("personal",owner(db))):
         return False
-    return all(_valid(db,card["origins"]) and (not card.get("key") or
-               card.get("scope",scope) in (scope,"personal") and
-               db.execute("SELECT 1 FROM agent_insights WHERE id=? AND scope=?",
-                          (card["key"],card.get("scope",scope))).fetchone())
-               for card in data.get("exposure",data.get("context_only",()))) and perspectives_current(
+    return all(_card_current(db,card,scope) for card in data.get("exposure",data.get("context_only",()))) and perspectives_current(
                    db,scope,data.get("perspectives",()))
 
 
@@ -1484,9 +1538,9 @@ def personal(db, goal, now):
     return Context(cfg["revision"], "personal", _base(db, cfg), tuple(cards), encode(dict(work=[goal])))
 
 
-def _owner_card(db, row):
+def _owner_card(db,row,memo=None):
     """Recover per-event search scope from the retained lineage, including older lessons."""
-    card = _card(db, row)
+    card = _card(db,row,memo)
     if row["parents"] == "[]":
         sources = [row]
     else:
@@ -1529,10 +1583,10 @@ def owner_plan(db, msg, now, *, speech=""):
         # personal notes, switch audiences or become an action input.
         query += "\n" + speech
     ids = [msg["id"]]
-    for row in _ranked(db, scope, query, now):
+    for row,memo in _ranked(db,scope,query,now,with_memo=True):
         if len(choices) >= 7:
             break
-        card = _owner_card(db, row)
+        card = _owner_card(db,row,memo)
         extra = [int(k) for k in card["origins"].get("events", {}) if int(k) not in ids]
         if len(ids) + len(extra) <= agent_history.MAX_REFERENCES and all(k < msg["id"] for k in extra):
             ids.extend(extra)
@@ -1629,9 +1683,12 @@ def _iteration_context_stage(db, goal, request, frame):
     if request != agent_local.decision_key(row["identity"],goal,row["step"]):
         raise ValueError("The private context belongs to another decision.")
     parents, notes, observations, local_records = {}, {}, {}, dict(frame.recent_pins or {})
+    classified={}
     for card in frame.cards:
         if key:=card.get("key"):
             parents[key] = digest(card["origins"])
+            if statuses:=card.get("classified"):
+                classified[key]=statuses
         else:
             notes.update(card["origins"].get("notes",{}))
             observations.update(card["origins"].get("observations",{}))
@@ -1646,6 +1703,8 @@ def _iteration_context_stage(db, goal, request, frame):
         source["local_records"]=local_records
     if sum(map(len,source.values()))>ITERATION_CONTEXT_REFERENCES:
         raise ValueError("Check the bounded private decision context.")
+    if classified:
+        source["classified"]=classified
     pin=_iteration_context_pin(db,goal,row["step"],row["actor"],request,source)
     db.execute("INSERT INTO agent_iteration_context VALUES(?,?,?,?)",
                (goal,row["step"],request,encode(source)))
@@ -1669,16 +1728,26 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
                  for r in db.execute("""SELECT step,receipt FROM checkpoints
                     WHERE goal=? AND phase='iterate' AND step<?""", (goal,end))}
         pins,parents,notes,observations,local_records,cards = {},{},{},{},{},[]
+        classified={}
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
             for n,request,raw in db.execute("""SELECT step,request,sources FROM agent_iteration_context
                          WHERE goal=? AND step<? ORDER BY step""", (goal,end)):
                 if not 0 <= n < end or request != agent_local.decision_key(identity,goal,n):
                     return None
                 source=json.loads(raw)
-                if (not {"parents","notes"}<=set(source)<={"parents","notes","observations","local_records"} or
+                if (not {"parents","notes"}<=set(source)<={"parents","notes","observations","local_records","classified"} or
                         not all(isinstance(v,dict) for v in source.values()) or
-                        sum(map(len,source.values()))>ITERATION_CONTEXT_REFERENCES):
+                        sum(len(v) for k,v in source.items() if k!="classified")>ITERATION_CONTEXT_REFERENCES):
                     return None
+                statuses=source.get("classified",{})
+                if statuses.keys()-source["parents"].keys():
+                    return None
+                for key in source["parents"]:
+                    status=statuses.get(key,"")
+                    if (not isinstance(status,str) or status and not re.fullmatch(r"[0-9a-f]{64}",status)
+                            or classified.get(key,status)!=status):
+                        return None
+                    classified[key]=status
                 pin = _iteration_context_pin(db,goal,n,actor,request,source)
                 if n in saved and saved[n]!=pin or n not in saved and (not active or n!=step):
                     return None
@@ -1711,10 +1780,12 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
             if not row:
                 return None
             origins=json.loads(row[0])
-            if digest(origins)!=expected or not _valid(db,origins,memo):
+            if digest(origins)!=expected or not _valid(db,origins,memo,historical=True):
+                return None
+            if active and classified.get(key,"")!=_classification(db,origins,memo):
                 return None
             cards.append(dict(key=key,origins=origins))
-        if not _valid(db,dict(notes=notes,observations=observations,local_records=local_records),memo):
+        if not _valid(db,dict(notes=notes,observations=observations,local_records=local_records),memo,historical=not active):
             return None
         if notes or observations or local_records:
             source={}
@@ -1760,7 +1831,7 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
         if not attention.origins_current(db,observation_source):
             return
         context=dict(scope="personal",revision=frame.revision,draft=candidate,recall=(),check="",
-                     observation_source=observation_source,perspectives=frame.perspectives())
+                     observation_source=observation_source,perspectives=frame.perspectives(),exposure=_exposure(frame))
         db.execute("INSERT OR IGNORE INTO agent_pending_insights(request,data,event) VALUES(?,?,0)",
                    (request,encode(context)))
         return
@@ -1816,11 +1887,11 @@ def _remember(db, key, scope, draft, now):
     allowed=(scope,"personal") if scope!="personal" and scope==owner(db) else (scope,scope)
     for entry in draft.get("used", ()):
         row = db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope IN (?,?)",(entry,*allowed)).fetchone()
-        if not row or not _valid(db,json.loads(row[0])):
+        if not row or not _valid(db,json.loads(row[0]),historical=True):
             continue
         db.execute("""UPDATE agent_insights SET uses=uses+1,last_used=max(last_used,?)
                       WHERE id=? AND scope IN (?,?)""", (now, entry, *allowed))
-    if "topic" not in draft or not _valid(db, draft["origins"]):
+    if "topic" not in draft or not _valid(db, draft["origins"],historical=True):
         return
     parents = draft["parents"]
     if parents and len(parents) != db.execute("""SELECT count(*) FROM agent_insights WHERE scope IN (?,?)
@@ -1920,7 +1991,7 @@ def commit(db, request, now, *, accepted=True, iteration=None):
             considered={v["id"] for v in (native["consider"] if native else json.loads(item[0]).get("consider",[])) if v["retain"]}
             pages=data["observation_source"]
             accepted=(all(i["id"] in considered for page in pages.values() for i in page["items"])
-                      and attention.origins_current(db,pages,retained=True))
+                      and attention.origins_current(db,pages,retained=True,current_status=True))
             if accepted and native and (origins:=data["draft"].get("origins")) is not None:
                 origins.setdefault("studio_reads",{})[iteration]=native["stamp"]
     elif accepted and iteration:

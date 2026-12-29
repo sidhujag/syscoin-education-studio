@@ -65,6 +65,7 @@ def _install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_observations(
         id INTEGER PRIMARY KEY AUTOINCREMENT, mailbox TEXT NOT NULL, source TEXT NOT NULL,
         generation TEXT NOT NULL, payload TEXT, stamp TEXT NOT NULL, pending INTEGER NOT NULL,
+        reclassified INTEGER NOT NULL DEFAULT 0 CHECK(reclassified IN (0,1)),
         UNIQUE(mailbox,source))""")
     _observation_index(db)
     db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_replies(
@@ -181,7 +182,7 @@ def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=Fa
         order=" ORDER BY "+",".join(_OBSERVATION_ORDER)
     else:
         order=" ORDER BY id"+("" if all_rows else " LIMIT 257")
-    rows=db.execute("SELECT id,payload,pending FROM personal_mail_observations WHERE "+where+order,args)
+    rows=db.execute("SELECT id,payload,pending,reclassified FROM personal_mail_observations WHERE "+where+order,args)
     return rows if all_rows else rows.fetchall()
 
 
@@ -191,7 +192,8 @@ def pending(db,agent):
 
 def observation(db,agent,event):
     for row in _observations(db,agent,event=event):
-        return dict(payload=store.encode(dict(json.loads(row["payload"]),id=row["id"])),pending=row["pending"])
+        return dict(payload=store.encode(dict(json.loads(row["payload"]),id=row["id"])),pending=row["pending"],
+                    reclassified=bool(row["reclassified"]))
 
 
 def consider(db,agent,event,retain,*,discard_retained=False):
@@ -213,7 +215,10 @@ def _reply_current(db,agent,reply,*,state):
     _require("personal_mail" in config.get("observation_sources",[])
              and config["route"] in loop._routes(db,agent.actor,config))
     old=observation(db,agent,reply["observation"])
-    _require(old and store.digest(json.loads(old["payload"]))==reply["stamp"]
+    # A prior uncertain receipt may still be reconciled against its exact
+    # original intent. Only draft/ready/sending states can authorize a send.
+    _require(old and (not old["reclassified"] or state in ("unknown","reserved"))
+             and store.digest(json.loads(old["payload"]))==reply["stamp"]
              and (state=="draft" or not old["pending"]))
     body=json.loads(old["payload"])
     _require(not body["redacted"] and body.get("origin") and (p["reply_inbound"] or body["sender"].lower() in p["recipients"])
@@ -534,15 +539,25 @@ class Tools:
         return body
 
     def _suppress(self,db,p,items,withdrawn=()):
-        def retire(source,at,stamp=None):
-            old=db.execute("SELECT id,stamp,payload,generation FROM personal_mail_observations WHERE mailbox=? AND source=?",
+        def retire(source,at,stamp=None,redacted=False):
+            old=db.execute("SELECT id,stamp,payload,generation,reclassified FROM personal_mail_observations WHERE mailbox=? AND source=?",
                            (_mailbox(p),source)).fetchone()
-            if (old and old["payload"] is not None and
-                    (old["stamp"]!=stamp if stamp is not None else
-                     old["generation"]==p["permission"] and json.loads(old["payload"])["at"]==at)):
+            if not old or old["payload"] is None:
+                return
+            if stamp is None:
+                if old["generation"]!=p["permission"] or json.loads(old["payload"])["at"]!=at:
+                    return
+                # A classifier changes eligibility, not the actor's captured
+                # experience or exact uncertain receipt proof.
+                db.execute("UPDATE personal_mail_observations SET pending=0,reclassified=1 WHERE id=?",(old["id"],))
+            elif old["stamp"]!=stamp and (not old["reclassified"] or redacted):
+                # Preserve the existing hard-redaction/correction behavior.
+                # A later ordinary clear projection cannot replace history.
                 db.execute("UPDATE personal_mail_observations SET pending=0,payload=NULL WHERE id=?",(old["id"],))
-                db.execute("UPDATE personal_mail_replies SET state='held',body=NULL WHERE observation=? AND state IN ('draft','ready')",
-                           (old["id"],))
+            else:
+                return
+            db.execute("UPDATE personal_mail_replies SET state='held',body=NULL WHERE observation=? AND state IN ('draft','ready')",
+                       (old["id"],))
         for item in (*items,*withdrawn):
             _require(type(item["at"]) is int and 0<item["at"]<=agent_local.now())
         for item in items:
@@ -552,7 +567,7 @@ class Tools:
             # from consideration. Existing tombstones always stay final.
             source=item.get("source")
             if isinstance(source,str) and len(source)==64:
-                retire(source,item["at"],store.digest(self._projection(p,item)))
+                retire(source,item["at"],store.digest(self._projection(p,item)),redacted=bool(item["redacted"]))
         for item in withdrawn:
             # Only an already captured exact source may be retired by this
             # bodyless provider classification, never an absent listing row.

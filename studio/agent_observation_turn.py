@@ -190,6 +190,8 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
             return
         for row in rows:
             original=dict(json.loads(row["payload"]),id=row["id"])
+            if row["reclassified"]:
+                original["_reclassified"]=True
             yield row["id"],original,original.get("observed",original["at"]),bool(row["pending"])
     elif source in _CALL_CHANNELS:
         from . import agent_call_memory as calls
@@ -275,6 +277,11 @@ def _direction(original,source,scope):
 
 
 def _item(source,scope,key,original,observed):
+    reclassified=source=="personal_mail" and original.get("_reclassified") is True
+    if reclassified:
+        # Status belongs to the source presentation, not its original
+        # experienced content or a learned lesson's immutable source pin.
+        original={k:v for k,v in original.items() if k!="_reclassified"}
     ident=qualify(source,key,scope,original)
     body=_projection(original,source)
     at=original.get("at",observed)
@@ -301,6 +308,10 @@ def _item(source,scope,key,original,observed):
         # binds it; this is additive presentation metadata like direction.
         sender=original.get("sender")
         body["claimed_sender"]=sender if isinstance(sender,str) and _safe_prose([sender]) else "Unknown sender"
+    if reclassified:
+        item["source_status"]=body["source_status"]="reclassified"
+        body.pop("reply_allowed",None)
+        body.pop("reply_purpose",None)
     return item
 
 
@@ -531,7 +542,7 @@ def _row(db,agent,item):
         (*item["scope"],event)).fetchone() if events._has_observations(db) else None
 
 
-def open_observation(db,agent,item,*,retained=False,pending=False):
+def open_observation(db,agent,item,*,retained=False,pending=False,current_status=False):
     """Reopen exactly one private source pin; neither restore nor lookup fetches the network."""
     if item["source"] not in SOURCES or not _active(db,agent,item["scope"],item["source"]):
         return None
@@ -539,10 +550,19 @@ def open_observation(db,agent,item,*,retained=False,pending=False):
     if not row or row["payload"] is None or pending and not row["pending"] or retained and row["pending"]:
         return None
     original=json.loads(row["payload"])
+    if item["source"]=="personal_mail" and row["reclassified"]:
+        if not retained or pending:
+            return None  # Historical experience is not a current source.
+        original["_reclassified"]=True
     observed=row["observed"] if "observed" in row.keys() else original.get("observed",original.get("at"))
     fresh=_item(item["source"],item["scope"],item["source_id"],original,observed)
-    if pin_item(fresh)!=pin_item(item):
-        return None
+    proof=pin_item(fresh)
+    if proof!=pin_item(item):
+        # Historical learned lineage can retain its original identity.
+        # A current selection still needs the exact status it presented.
+        if (not retained or current_status or proof.get("source_status")!="reclassified"
+                or {k:v for k,v in proof.items() if k!="source_status"}!=pin_item(item)):
+            return None
     return dict(fresh,pending=bool(row["pending"]))
 
 
@@ -959,20 +979,25 @@ def reflection_pin(db,goal,prompt):
     return dict(page,items=[i for i in page["items"] if i["id"] in visible])
 
 
-def origins_current(db,pages,*,retained=False):
+def origins_current(db,pages,*,retained=False,current_status=False,classified=None):
     """Validate source lineage using only the current encrypted local store."""
     from types import SimpleNamespace
     from . import agent_messages as events
     if not isinstance(pages,dict) or not 1<=len(pages)<=4:
         return False
     agent=SimpleNamespace(identity=db.execute("SELECT identity FROM person").fetchone()[0],path=None)
+    status=set()
     try:
         for key,page in pages.items():
             if key!=agent_store.digest(page) or not page["items"] or not current(db,agent,page):
                 return False
             for item in page["items"]:
-                if not (fresh:=open_observation(db,agent,item,retained=retained)) or fresh["body"].get("withheld"):
+                if not (fresh:=open_observation(db,agent,item,retained=retained,current_status=current_status)) or fresh["body"].get("withheld"):
                     return False
+                if classified is not None and fresh["body"].get("source_status")=="reclassified":
+                    status.add(item["id"])
+        if classified is not None:
+            classified.update(status)
         return True
     except (KeyError,TypeError,ValueError):
         return False

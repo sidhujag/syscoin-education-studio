@@ -270,7 +270,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             if type(at) is not int:
                 continue
             meta=dict(pending=item["pending"],audience=body.get("audience","private"))
-            meta.update({k:body[k] for k in ("speech","timing","direction","delivery","claimed_sender") if k in body})
+            meta.update({k:body[k] for k in ("speech","timing","direction","delivery","claimed_sender","source_status") if k in body})
             if body.get("superseded"):
                 meta["superseded"]=True
             yield item["id"],item["source"],at,item["source_id"],(line,),meta
@@ -462,8 +462,13 @@ def _presentation_fields(record):
     return _PRESENTATION_LABELS[:1]
 
 
-def _record_stamp(record):
+def _record_stamp(record,*,lineage=False):
     derived={"pending",*_presentation_fields(record)}
+    # A recalled page binds the actual status shown to the model. An
+    # immutable historical source pin instead identifies the experience
+    # even when its later provider classification changes.
+    if lineage and record.get("source_status")=="reclassified":
+        derived.add("source_status")
     return agent_store.digest({k:v for k,v in record.items() if k not in derived})
 
 
@@ -489,14 +494,33 @@ def record_pin(db,ident,agent=None,memo=None):
     if record is not None:
         memo[key]=pin
         memo["local-record-source",ident]=record["source"]
+        status=record.get("source_status")
+        memo["local-record-status",ident]=status
+        memo["local-record-lineage",ident]=_record_stamp(record,lineage=True) if status=="reclassified" else pin
     return memo[key]
 
 
-def record_source(db,ident,expected,memo=None):
-    """Return only the source kind of the same current exact local pin."""
+def record_matches(db,ident,expected,*,historical=False,memo=None):
+    """An old source status can bind historical lineage, not a current read."""
+    if not expected:
+        return False
     memo={} if memo is None else memo
-    if expected and record_pin(db,ident,memo=memo)==expected:
+    return (record_pin(db,ident,memo=memo)==expected or historical
+            and memo.get(("local-record-lineage",ident))==expected)
+
+
+def record_source(db,ident,expected,memo=None):
+    """Return only the source kind of the same original local experience."""
+    memo={} if memo is None else memo
+    if record_matches(db,ident,expected,historical=True,memo=memo):
         return memo.get(("local-record-source",ident))
+
+
+def record_status(db,ident,expected,memo=None):
+    """Status of the same original local experience, not new authority."""
+    memo={} if memo is None else memo
+    if record_matches(db,ident,expected,historical=True,memo=memo):
+        return memo.get(("local-record-status",ident))
 
 
 def model_page(db,agent,selector):

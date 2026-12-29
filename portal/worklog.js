@@ -1562,7 +1562,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
 }
 
 function standingReport(data,name,assigned,openTask){
-  const box=document.createDocumentFragment(),{work,assessment,reputation,credits,advances,reassessment}=data;
+  const box=document.createDocumentFragment(),{work,assessment,reputation,advances,reassessment}=data;
   const line=(...items)=>{
     const row=node("div"),detail=node("small");
     detail.append(...items);row.append(detail);box.append(row);
@@ -1593,8 +1593,7 @@ function standingReport(data,name,assigned,openTask){
   }
   if(advances)line(count(advances,"verified advancement"));
   if(reassessment)line(reassessment+" awaiting reassessment");
-  if(reputation||credits)line("Prior workflow · "+count(reputation,"verified adopter")+" · "+count(credits,"workflow credit"));
-  if(data.withdrawn_uses)line(count(data.withdrawn_uses,"workflow use")+" withdrawn");
+  if(reputation)line(count(reputation,"guide adopter"));
   if(!box.childElementCount)line("No current reviews or verified reuse.");
   return box;
 }

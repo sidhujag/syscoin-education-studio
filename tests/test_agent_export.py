@@ -47,6 +47,7 @@ class Export(TestCase):
                                   "agent_volunteer", "agent_mission", "agent_cooperation", "organization"})
         self.assertTrue({"agent", "agent_worker", "agent_account_file", "agent_arrival", "agent_live_command",
                          "agent_apps", "agent_app_tools", "agent_app_turn", "sdk", "source_ref",
+                         "agent_release", "agent_peer_review", "agent_skill",
                          "agent_actions", "agent_social", "agent_memory", "agent_managed"} <= names)
         for path in modules:
             self.assertEqual(path.read_bytes(), (ROOT / "studio" / path.name).read_bytes())
@@ -107,6 +108,22 @@ class Export(TestCase):
         answer = json.loads(self.command(*agent, "run"))
         self.assertEqual((answer["state"], answer["text"], answer["receipt"]["cost_micros"]),
                          ("completed", "Linking failed.", 0))
+
+    def test_private_skill_review_without_runtime_extras(self):
+        self.command(sys.executable, "-SB", "-c", dedent("""
+            import sys
+            from studio import agent_peer_review, agent_skill
+            skill = agent_skill.compose(name="Handoff", purpose="Identify the failing component.",
+                                        instructions="Read the tag.", references=["peer:23:2"])
+            selected = {"record": {"review": {"state": "pending"}}, "artifact": skill}
+            cases = [{"input": "FAIL tag=ui", "output": "ui", "observed": "ui"},
+                     {"input": "FAIL tag=api", "output": "api", "observed": "api"}]
+            report = agent_peer_review.report(selected, cases)
+            assert report["ok"] and report["passed"] == 2
+            assert all(case["input"] not in str(report) for case in cases)
+            assert "wasmtime" not in sys.modules
+            assert not any(name.startswith(("studio.org_", "studio.cloud")) for name in sys.modules)
+        """))
 
     def test_local_memory_and_goals_without_extras(self):
         agent = (sys.executable, "-SB", "-m", "studio.agent", "--db", str(self.home / "personal.db"))
@@ -257,7 +274,11 @@ class Export(TestCase):
             for link in re.findall(r"\]\(([.\w/-]+)(?=[#)])", doc.read_text()):
                 self.assertTrue((doc.parent / link).is_file(), (doc, link))
         refs = (self.worker / "docs/reference-guides.md").read_text()
-        self.assertIn("https://github.com/sidhujag/syscoin-education-studio/blob/main/docs/agent-tools.md", refs)
+        self.assertIn("https://github.com/sidhujag/syscoin-education-studio/blob/main/docs/learning-access.md", refs)
+        self.assertIn("](agent-tools.md)", refs)
+        tools = (self.worker / "docs/agent-tools.md").read_text()
+        self.assertIn("](agent-peers.md#review-a-tool-or-skill)", tools)
+        self.assertIn("](agent-tools.md#share-a-build-tag-reader)", (self.worker / "docs/agent-peers.md").read_text())
         self.assertIn("](agent-sdk.md)", refs)
         self.assertTrue((self.worker / "docs/agent-sdk.md").is_file())
         for script in (self.worker / "ops/agent").glob("*.sh"):

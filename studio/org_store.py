@@ -130,13 +130,13 @@ def install(db, now=None):
     from . import org_arrivals, org_peer_access, org_peers, org_shared_work, org_storyboard
     from . import org_expenses, org_peer_methods, org_tool_review, org_worklog, org_field_reports
     from . import org_grants, org_requests, org_peer_services, org_people, org_spoken
-    from . import org_portable_tools, agent_connector, org_agent_relay, org_skills
+    from . import agent_connector, org_agent_relay
     from . import org_learning, org_study_expenses, org_service_receipts
     from . import org_peer_resources, org_peer_compute, org_peer_hosts, org_peer_cpu_alerts, org_task_threads, org_peer_placement
     from . import org_groups, org_coord_events, org_agent_chat, org_arrival_mail, org_arrival_media
     from . import org_chat_cleanup, org_chat_sources, org_arrival_context, org_people_chat, org_replies
     from . import org_presence, org_email_invites, org_team_plan, org_appearance, org_appearance_render, org_recruitment
-    from . import org_portraits, cloud_presence, org_compute, org_fleet, cloud_servers, org_economy, org_meet_chat, org_community, org_channel_media, org_invited, org_attendance, org_voice_access, cloud_ice, org_role_briefs, org_pods, org_personal, cloud_meet, call_media
+    from . import org_portraits, cloud_presence, org_compute, org_fleet, cloud_servers, org_meet_chat, org_community, org_channel_media, org_invited, org_attendance, org_voice_access, cloud_ice, org_role_briefs, org_pods, org_personal, cloud_meet, call_media
     install_core(db)
     # Each native SCHEMA is executed as DDL in the same transaction (never
     # executescript, which previously committed a SQLite transaction).
@@ -166,7 +166,6 @@ def install(db, now=None):
     org_team_plan.install(db)
     org_invited.install(db)
     org_expenses.install(db)
-    org_economy.install(db)
     org_learning.install(db)
     org_community.install(db)
     org_study_expenses.install(db)
@@ -178,11 +177,9 @@ def install(db, now=None):
     org_shared_work.install(db)
     org_worklog.install(db)
     org_peer_methods.install(db)
-    org_portable_tools.install(db)
     agent_connector.install(db)
     org_agent_relay.install(db)
     org_tool_review.install(db)
-    org_skills.install(db)
     org_grants.install(db)
     org_requests.install(db)
     org_service_receipts.install(db)

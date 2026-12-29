@@ -1,7 +1,7 @@
 """Read one current member's review evidence for the owner's profile panel."""
 import re
 
-from . import org_coord_events, org_economy, org_peer_access as access, org_peers, org_reviews, org_store as store
+from . import org_coord_events, org_guides, org_peer_access as access, org_peers, org_reviews, org_store as store
 
 
 def _work(scope, member):
@@ -61,21 +61,10 @@ def view(db, member, now):
     if not person:
         raise store.Conflict("Choose a current member.")
 
-    # Retained workflow accounting is distinct from current signed peer work.
-    # Only winning workflow adoptions earned those credits.
-    tasks, withdrawn = set(), 0
-    if org_economy.installed(db):
-        for task, removed in db.execute("SELECT task,withdrawn FROM org_contributions WHERE author=%s", (member,)):
-            if removed is None:
-                tasks.add(task)
-            else:
-                withdrawn += 1
-    winners = org_economy._winners(db, tasks=tasks)
-    adopters = org_economy._adopters(db, now, winners).get(member, ())
+    adopters = org_guides.adopters(db, now).get(member, ())
     scope = access.Scope(db, now, "owner", owner=True, read_only=True) if access.active(db) else None
     result = dict(member=member, as_of=now, work=_work(scope, member),
-                  reputation=len(adopters), credits=sum(r["author"] == member for r in winners.values()),
-                  withdrawn_uses=withdrawn, assessment=None, advances=0, reassessment=0)
+                  reputation=len(adopters), assessment=None, advances=0, reassessment=0)
     if scope and (placed := org_coord_events.placement(db, member, scope, capture=True)):
         result["joined_at"] = placed["placed"]
     if org_reviews.installed(db):

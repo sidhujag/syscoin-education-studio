@@ -143,9 +143,15 @@ class References(TestCase):
                 self.assertIn(title, card["title"])
         self.assertEqual(len(self.read("@guides")), 4)
         self.assertEqual(len(self.read("@guides:session", limit=2)), 2)
-        for ordinary in ("", "message", "Please delegate a task to two agents.", "Check both results.",
-                         "What did our swarm do today?", "Show me the tool results.", "/s"):
-            self.assertEqual(self.read(ordinary), [])
+        # Implicit context still excludes broad conversational hints. Find
+        # is an intentional lookup, so an ordinary query can match guide text.
+        with store.database(self.f.path) as db:
+            who=store.member(db,"coordinator")
+            for ordinary in ("", "message", "Please delegate a task to two agents.", "Check both results.",
+                             "What did our swarm do today?", "Show me the tool results.", "/s"):
+                self.assertFalse(guides.discover(db,who,ordinary,org_lineage.Inputs(),NOW).get("guides"))
+        self.assertEqual(self.read("UnrelatedZebra"), [])
+        self.assertEqual(self.read("/s"), [])
 
     def test_field_guide_series_keep_chapter_order_without_cross_references(self):
         for topic, prefix, count in (("startup", "Startup", 5), ("AiDA", "AiDA memory", 5),
@@ -210,12 +216,12 @@ class References(TestCase):
 
     def test_explicit_search_finds_literal_evidence_independent_of_heading(self):
         expected="OpenAI GPT Live 1.2 voice and video"
-        for query in ("@guides:webrtc","@guides:OpenAI WebRTC"):
+        for query in ("webrtc","OpenAI WebRTC","@guides:webrtc","@guides:OpenAI WebRTC"):
             self.assertIn(expected,[card["title"] for card in self.read(query,limit=6,shared=False)])
         novel=dict(FIRST,title="Gemini diagnostic",summary="IT handles the current connection.",
                    example="Compare QuetzalMesh with ñandú.")
         with patch.object(guide_sources,"OFFICIAL",(novel,)):
-            for query in ("@guides:IT","@guides:QuetzalMesh","@guides:ñandú"):
+            for query in ("IT","QuetzalMesh","ñandú","@guides:IT","@guides:QuetzalMesh","@guides:ñandú"):
                 card,=self.read(query,shared=False)
                 self.assertEqual(card["title"],novel["title"])
             self.assertEqual(self.read("@guides:unrelated",shared=False),[])
@@ -244,13 +250,16 @@ class References(TestCase):
         by_title = {card["title"]: card for card in cards}
         public, shared = by_title[FIRST["title"]], by_title["Shared Antigravity"]
         self.assertEqual(self.read("@guides")[-1], shared)
-        self.assertEqual(self.read("Antigravity", shared=False), [public])
+        # Plain Find also matches the public guide mentioning this in its
+        # description. Neither operation may admit a private member card.
+        official=[public,by_title["Provider options and model features"]]
+        self.assertEqual(self.read("Antigravity", shared=False), official)
         reader = agent_resources.Client(self.agent, f.exchange)
         grant = reader.catalog()["resources"]["knowledge"]
         use = reader.knowledge(grant=grant, query="compiler", purpose="Check versions")["use"]
         manager = agent_resources.Client(f.agent, f.exchange)
         manager.restrict(use, operation="hold", reason="Recheck source")
-        self.assertEqual(self.read("Antigravity"), [public])
+        self.assertEqual(self.read("Antigravity"), official)
         self.assertEqual(self.read("@guides:2"), [])
 
     def test_signed_recheck_cannot_revive_a_removed_series_after_a_worker_rollback(self):

@@ -139,7 +139,27 @@ const taskLabels={offered:"Invited",offer:"Invited",working:"Accepted",update:"P
 export const taskLabel=state=>Object.hasOwn(taskLabels,state)?taskLabels[state]:state.replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());
 export const evidenceLabels = {contested:"Disputed",proven:"Used by another operator",checked:"Checked by another operator",
   local:"Operator independence unconfirmed",untested:"No reported checks"};
-export const evidenceLabel=({status,published})=>published&&status==="untested"?"Tests passed":evidenceLabels[status];
+// Release review and subsequent reports are different evidence. The latest
+// dispute always remains visible, including on a previously approved release.
+export const inReview=item=>item.kind==="tool"&&!!item.release&&["pending","checked"].includes(item.state);
+export function evidenceLabel(item){
+  if(item.status==="contested")return evidenceLabels.contested;
+  if(inReview(item))return item.state==="pending"?"Awaiting independent check":"Awaiting approval";
+  const approved=item.kind==="tool"&&item.release&&item.state==="approved";
+  if((approved||item.published)&&item.status==="untested")return "Independent check passed";
+  return evidenceLabels[item.status];
+}
+export function reviewProgress(item){
+  if(!inReview(item))return "";
+  const reviewer=item.reviewer_name||item.reviewer;
+  return line(reviewer?"Next review by "+memberDisplayName(reviewer):"Reviewer not assigned",
+    item.reviews_left>0&&countLabel(item.reviews_left,"approval")+" left");
+}
+export function releaseUsage(item){
+  if(item.kind!=="tool"||!item.release||item.state!=="approved")return "";
+  return line(item.status!=="contested"&&"Approved",
+    Number.isInteger(item.checks)&&Number.isInteger(item.uses)&&operatorGroupEvidence(item.checks,item.uses));
+}
 // Tie feedback to this particular placeholder. A newer read, a view switch
 // or an error can replace it without an old timer changing the new status.
 export function showProgress(target,initial,slow,{announce=true,updateSlow=update=>update()}={}){

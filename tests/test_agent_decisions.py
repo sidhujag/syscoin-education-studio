@@ -960,9 +960,6 @@ class AutomaticHandoffs(TestCase):
     def cold(self, agent):
         return Agent(agent.path)
 
-    def shared_workspace(self, fixture):
-        pass
-
     def _summary_hold(self, *, selected):
         f=self.fixture(Decisions)
         agent=f.a
@@ -1410,7 +1407,7 @@ class AutomaticHandoffs(TestCase):
         from studio import agent_wasm
         f=self.fixture(Recovery)
         agent=f.agent
-        goal,question=f.ask(shared=False)
+        goal,question=f.ask()
         f.answer(question)
         agent.synthesize(discovery.NAME,discovery.fixture.CASES,objective=discovery.NAME)
         agent.sync()
@@ -1425,38 +1422,6 @@ class AutomaticHandoffs(TestCase):
                 patch.object(agent_wasm,"run",side_effect=AssertionError("No retired tool")):
             self.assertEqual(self.cold(agent).run(decide=True)["state"],"help")
         f.t.h.llama.request.assert_called_once()
-
-    def test_automatic_decision_chain_preserves_a_disconnected_worker_hold(self):
-        from tests.test_agent_discovery import Methods
-        f=self.fixture(Methods)
-        self.shared_workspace(f)
-        f.native()
-        agent=f.agent
-        agent.prefer(LLAMA)
-        goal=f.goal()
-        f.h.reply("use:1")
-        ordinary=decisions.agent_local.run
-        held=[]
-        def overlap(*args,**kwargs):
-            # The selected shared method is available to the connected
-            # worker, but a separate cold named worker detects its absence.
-            held.append(ordinary(self.cold(agent),goal=goal,route="",effort="",steps=1))
-            self.assertEqual(held[-1]["state"],"help")
-            return ordinary(*args,**kwargs)
-        with patch.object(f.reader,"use_shared",wraps=f.reader.use_shared) as tool:
-            with patch.object(decisions.agent_local,"run",side_effect=overlap):
-                result=agent.run(decide=True,steps=3)
-            self.assertEqual(result["state"],"help")
-            tool.assert_not_called()
-            with agent.store() as db:
-                self.assertEqual(db.execute("SELECT reason FROM goals WHERE id=?",(goal,)).fetchone()[0],held[0]["reason"])
-            self.assertEqual(agent.run(decide=True)["state"],"idle")
-            recovered=agent.run(goal=goal,steps=2)
-            self.assertEqual(recovered["text"],"driver")
-            self.assertEqual(recovered["decision"],result["decision"])
-            tool.assert_called_once()
-            self.assertEqual(agent.run(goal=goal),recovered)
-        f.h.llama.request.assert_called_once()
 
 
 class HostedAutomaticHandoffs(AutomaticHandoffs):
@@ -1478,14 +1443,6 @@ class HostedAutomaticHandoffs(AutomaticHandoffs):
     def cold(self, agent):
         from studio.agent_store import Slot
         return Agent(Slot(self.directory,"handoff",self.secret))
-
-    def shared_workspace(self, fixture):
-        from tests.native_pg_fixture import reopen_workspace
-        previous=fixture.team
-        fixture.team=reopen_workspace(self,previous)
-        previous.pool.close()
-        fixture.reader=Studio(fixture.team,"engineering",clock=lambda:fixture.now)
-        fixture.agent.connect(fixture.reader,reconcile=False)
 
 
 class HostedPreferences(TestCase):

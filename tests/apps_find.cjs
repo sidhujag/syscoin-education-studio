@@ -131,7 +131,64 @@ for(const pending of ["warming","partial"]){
   });
 }
 
-for(const width of [320,1180])test("Find · exact published tool detail distinguishes release tests and later evidence at "+width,async t=>{
+for(const width of [320,1180])test("Find · tools and skills share a filter and older writing stays a note at "+width,async t=>{
+  const {panel,directory,find,pick,button,rows,calls,state}=await mount(t,width);
+  const tool=rows.find(row=>row.id==="tool:1"),legacy=rows.find(row=>row.kind==="method");
+  Object.assign(tool,{skill:true,status:"untested",checks:0,uses:0});
+  state.knowledgeDetails={"tool:1":{published:true,status:"untested",skill:true}};
+  await directory();const filter=panel.getByLabel("Filter results");
+  assert.equal(await filter.locator('option[value="methods"]').count(),0);
+  await filter.selectOption({label:"Tools & skills"});await find();
+  const row=pick(tool.title);await row.waitFor();
+  assert.match(await row.innerText(),/Skill/);
+  assert.equal(await pick(legacy.title).count(),0);
+  await row.click();await panel.getByText("Current text for tool:1").waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Skill.*Independent check passed/);
+  await button("Back").click();await row.waitFor();
+  await filter.selectOption("knowledge");await pick(legacy.title).waitFor();
+  assert.match(await pick(legacy.title).innerText(),/Note/);
+  assert.equal(await row.count(),0);
+  assert.ok(calls.every(d=>["catalog","knowledge","discover"].includes(d.action)));
+});
+
+for(const width of [320,1180])test("Find · current tools and skills retain exact release and usage at "+width,async t=>{
+  const {panel,directory,find,pick,button,rows,calls,state,shot}=await mount(t,width);
+  const peer=rows.find(row=>row.id==="tool:1");
+  Object.assign(peer,{skill:true,status:"untested",state:"approved",release:"peer:1:3",checks:0,uses:0});
+  const cases=[["tool:2","Project formatter",false,"Tool","peer:2:3"],
+    ["tool:4","Monthly totals",true,"Skill","peer:4:3"]];
+  state.knowledgeDetails={"tool:1":{published:true,status:"contested",checks:1}};
+  for(const [id,title,skill,,release] of cases){
+    rows.push({...peer,id,reference:id,release,title,skill,status:"proven",checks:3,uses:2});
+    state.knowledgeDetails[id]={published:true,checks:5,uses:3};
+  }
+  await directory();await panel.getByLabel("Filter results").selectOption({label:"Tools & skills"});await find();
+  const row=pick(peer.title);await row.waitFor();
+  assert.match(await row.innerText(),/Skill.*Independent check passed/);
+  assert.match(await row.innerText(),/Other operator groups: 0 checked · 0 used/);
+  await shot("current-releases");
+  await row.click();await panel.getByText("Current text for tool:1").waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Skill.*Disputed/);
+  assert.match(await panel.innerText(),/peer:1:3 · Other operator groups: 1 checked · 0 used/);
+  for(const [id,title,,kind,release] of cases){
+    await button("Back").click();
+    const current=pick(title);await current.waitFor();
+    const check=async box=>{
+      assert.match(await box.locator(".ap-kind").innerText(),new RegExp(kind+" · Used by another operator"));
+      assert.doesNotMatch(await box.innerText(),/No reported checks|runs|adopters|other users/);
+    };
+    await check(current);
+    assert.match(await current.innerText(),/Revision 3 · Approved · Other operator groups: 3 checked · 2 used/);
+    await current.click();await panel.getByText("Current text for "+id).waitFor();
+    await check(panel);
+    assert.ok((await panel.innerText()).includes(release+" · Approved · Other operator groups: 5 checked · 3 used"));
+    await shot("current-"+kind);
+  }
+  assert.deepEqual(calls.filter(d=>d.action==="knowledge").map(d=>d.key),["tool:1",...cases.map(row=>row[0])]);
+  assert.ok(calls.every(d=>["catalog","knowledge","discover"].includes(d.action)));
+});
+
+for(const width of [320,1180])test("Find · exact published tool detail distinguishes review and later evidence at "+width,async t=>{
   const {panel,directory,find,pick,button,rows,calls,state}=await mount(t,width);
   const tool=rows.find(row=>row.id==="tool:1");
   Object.assign(tool,{status:"untested",checks:0,uses:0});
@@ -143,17 +200,17 @@ for(const width of [320,1180])test("Find · exact published tool detail distingu
   const row=pick(tool.title);
   await row.waitFor();
   assert.match(await row.innerText(),/No reported checks/);
-  assert.doesNotMatch(await row.innerText(),/Tests passed/);
+  assert.doesNotMatch(await row.innerText(),/Independent check passed|Tests passed/);
   await row.click();
   await panel.getByText("Current text for tool:1").waitFor();
-  assert.match(await panel.locator(".ap-kind").innerText(),/Tests passed/);
+  assert.match(await panel.locator(".ap-kind").innerText(),/Independent check passed/);
   assert.doesNotMatch(await panel.locator(".ap-kind").innerText(),/No reported checks/);
   await button("Back").click();await row.waitFor();
   assert.match(await row.innerText(),/No reported checks/);
   state.knowledgeDetails["tool:1"]={published:true,status:"checked",checks:1,uses:0};
   await row.click();await panel.getByText("Current text for tool:1").waitFor();
   assert.match(await panel.locator(".ap-kind").innerText(),/Checked by another operator/);
-  assert.doesNotMatch(await panel.locator(".ap-kind").innerText(),/Tests passed/);
+  assert.doesNotMatch(await panel.locator(".ap-kind").innerText(),/Independent check passed|Tests passed/);
   await button("Back").click();await row.waitFor();
   state.knowledgeDetails["tool:1"]={published:false,status:"untested",checks:0,uses:0};
   await row.click();await panel.getByText("Current text for tool:1").waitFor();
@@ -418,15 +475,16 @@ test("New input wins over a delayed query, an opaque cursor and a ranking reset"
 
 test("Empty categories and overlong input send no universal request",async t=>{
   const {panel,find,pick,directory,calls,search}=await mount(t);
-  await directory();await panel.getByLabel("Filter results").selectOption("methods");
+  await directory();await panel.getByLabel("Filter results").selectOption({label:"Tools & skills"});
   await panel.getByText(/Type a word or name/).waitFor();
   await find("x".repeat(161));
   await panel.getByText(/160 characters/).waitFor();
   assert.equal((await search.inputValue()).length,161);
   assert.equal(calls.filter(d=>d.action==="discover").length,0);
-  await find();await pick("Verify release files").waitFor();
+  await find();await pick("Release helper").waitFor();
+  assert.equal(await pick("Verify release files").count(),0);
   await search.press("ArrowDown");
-  assert.ok(await pick("Verify release files").evaluate(el=>el===document.activeElement));
+  assert.ok(await pick("Release helper").evaluate(el=>el===document.activeElement));
   await panel.getByLabel("Filter results").selectOption("pinned");
   await pick("Release calendar").waitFor();
   assert.deepEqual(calls.at(-1),{action:"catalog",filter:"pinned",query:"release",cursor:0});
@@ -1097,10 +1155,10 @@ for(const width of [320,1180])test("Find passive author references · note-only 
   assert.match(await pick("Release timing").innerText(),/Note/);
   const filter=panel.getByLabel("Filter results");
   await filter.selectOption("knowledge");await pick("Release timing").waitFor();
-  await filter.selectOption("methods");
+  await filter.selectOption("tools");
   await panel.getByText("No published references found.",{exact:true}).waitFor();
   assert.equal(await panel.locator(".ap-row").count(),0);
-  assert.deepEqual(calls.filter(d=>d.author).map(d=>d.kinds),[["method","tool","note"],["tool","note"],["method"]]);
+  assert.deepEqual(calls.filter(d=>d.author).map(d=>d.kinds),[["method","tool","note"],["method","note"],["tool"]]);
   assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
 });
 
@@ -2008,7 +2066,7 @@ for(const route of ["Back","open"])test("Find return · current publication head
  // the historical publications to that person when the author leaves.
  state.members.splice(state.members.indexOf(person),1);await tick();
  assert.equal(await heading.innerText(),"Published references");
- await panel.getByLabel("Filter results").selectOption("methods");await pick("Verify release files").waitFor();
+ await panel.getByLabel("Filter results").selectOption("knowledge");await pick("Verify release files").waitFor();
  const reads=calls.filter(c=>c.author);
  assert.equal(reads.at(-1).author,"sam");assert.ok(reads.every(c=>c.author==="sam"));
  assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));

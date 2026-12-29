@@ -71,11 +71,22 @@ def method_status(row):
             "checked" if row["checks"] else "local" if row["local_checks"] else "untested")
 
 
+def studio_audience(board, row):
+    """The current opportunity and the exact contribution must both be Studio-wide."""
+    parent = board.records.get(row["target"])
+    return (parent and parent["kind"]=="opportunity" and parent["state"] in ("open","claimed","closed")
+            and all(r["audience"]=="studio" and not board.circles[r["id"]] for r in (row, parent)))
+
+
 def _contributions(scope, kind, detail, ref, *, author=None, categories=None):
     # This projection checks the actual author, parent and current objective.
     # It never fetches a tool or materializes unrelated tasks and invitations.
-    formats = library.board_formats(categories if categories is not None else
-                                    (kind,) if kind in library.BOARD_KINDS.values() else None)
+    # Older written recipes are unreviewed references. Keep their original
+    # citation keys while including them with notes in the owner library.
+    selected = ("note", "method") if kind == "writing" else (kind,)
+    if not kind or kind == "contested":
+        selected = categories
+    formats = library.board_formats(selected)
     if not formats:
         return
     if len(formats)==len(library.BOARD_KINDS):
@@ -85,16 +96,14 @@ def _contributions(scope, kind, detail, ref, *, author=None, categories=None):
         if row["kind"]!="contribution" or row["state"]!="active":
             continue
         category = library.BOARD_KINDS.get(row["format"])
-        if not category or kind not in ("", "contested", category):
+        if not category or (selected is not None and category not in selected):
             continue
         if kind=="contested" and not row["contested"]:
             continue
         key = library.reference_key("contributions", row)
         if detail and detail!=key:
             continue
-        parent = board.records.get(row["target"])
-        if (not parent or parent["kind"]!="opportunity" or parent["state"] not in ("open","claimed","closed")
-                or any(r["audience"]!="studio" or board.circles[r["id"]] for r in (row, parent))):
+        if not studio_audience(board, row):
             continue
         search={}
         text = library._item(row, _TEXT, search=search)
@@ -103,6 +112,10 @@ def _contributions(scope, kind, detail, ref, *, author=None, categories=None):
         item = _entry(key, category, text, row["created"], status=method_status(row), task_key=f"peer:{row['target']}",
                       revision=row["version"], version=str(row["version"]), published=row.get("published", False), search=search)
         item.update(author=row["actor"], checks=row["checks"], uses=row["uses"])
+        if category == "tool":
+            item.update(release=library.release_key(row["id"], row["version"]), state="approved")
+        if row.get("skill"):
+            item["skill"] = True
         if detail:
             _evidence(board, row, item)
         yield item
@@ -159,6 +172,14 @@ def _guides(db, now, scope, ref):
 
 def _entries(db, now, scope, kind, detail, *, categories=None):
     family = detail.partition(":")[0]
+    if family == "peer":
+        if not scope or kind not in ("", "tool", "contested") or categories is not None and "tool" not in categories:
+            return
+        ident, _ = library.release_parts(detail)
+        for item in _contributions(scope, kind, f"tool:{ident}", ident, categories=categories):
+            if item.get("release") == detail:
+                yield dict(item, key=detail)
+        return
     ref = None
     if detail and family!="starter":
         ref = int(detail.split(":")[1])
@@ -167,7 +188,7 @@ def _entries(db, now, scope, kind, detail, *, categories=None):
     if scope:
         if kind!="guide" and (not detail or family in library.BOARD_KINDS.values()):
             yield from _contributions(scope, kind, detail, ref, categories=categories)
-        if (kind in ("", "note") and (not detail or family in ("knowledge", "report"))
+        if (kind in ("", "note", "writing") and (not detail or family in ("knowledge", "report"))
                 and (categories is None or categories.intersection(("note", "solution")))):
             notes_family = family
             if not detail and categories is not None:
@@ -220,7 +241,7 @@ def _scope(db, now):
 
 
 def _detail(db, now, scope, key):
-    if library.KEY.fullmatch(key):
+    if library.valid_key(key):
         for row in _entries(db, now, scope, "", key):
             if row["key"] == key:
                 revision = f"Revision {row['revision']}" if row["revision"] else row["version"]
@@ -232,10 +253,35 @@ def _detail(db, now, scope, key):
     raise store.Conflict("This reference is no longer available.")
 
 
+def _release_detail(db, now, scope, key):
+    """Team approval and availability as a shareable Knowledge reference are separate."""
+    from . import org_team_board
+
+    if not library.valid_key(key) or not (team := org_team_board.release_card(scope, key)):
+        raise store.Conflict("This tool version is no longer available.")
+    approved = team["state"] == "approved"
+    if approved and team["reference"]:
+        row = _detail(db, now, scope, key)
+    else:
+        # Keep the current Team record inspectable without exposing screened
+        # text, individual reports or a citation for a missing reference.
+        text = dict(title=team["title"], body="", source="", name=scope._members[team["author"]]["name"])
+        row = _entry(key, "tool", text, team["updated"], version=str(team["version"]), revision=team["version"])
+        row.update(author=team["author"], release=key, state=team["state"], citation="")
+        if approved:
+            row.update(checks=team["checks"], uses=team["uses"], published=True)
+            row["status"] = method_status(dict(row, contested=team["contested"]))
+        if team["kind"] == "skill":
+            row["skill"] = True
+    row.update(reviewer=team["reviewer"], reviewer_name=scope._members.get(team["reviewer"], {}).get("name", ""),
+               reviews_left=team["reviews_left"])
+    return row
+
+
 def valid_citations(rows):
     return (isinstance(rows, list) and 1 <= len(rows) <= 8
             and all(isinstance(c, dict) and set(c)=={"key", "status"}
-                    and isinstance(c["key"], str) and library.KEY.fullmatch(c["key"])
+                    and isinstance(c["key"], str) and library.valid_key(c["key"])
                     and c["status"] in ("reference","untested","contested","local","checked","proven")
                     for c in rows)
             and len({c["key"] for c in rows}) == len(rows))
@@ -261,22 +307,33 @@ def check_citations(db, now, body, rows):
     return "\n".join(line for line in lines if line.strip() not in citations)
 
 
+def _card(row):
+    card = {key: row[key] for key in _CARD}
+    if "release" in row:
+        card.update(release=row["release"], state=row["state"], revision=row["revision"], version=row["version"],
+                    checks=row["checks"], uses=row["uses"])
+    if row.get("skill"):
+        card["skill"] = True
+    return card
+
+
 def page(db, now, *, search="", kind="", before="", item="", limit=_PAGE):
     """A cursor or saved key only selects among references still visible now."""
     limit = store.integer(limit, 1, _PAGE, "library page size")
-    if kind not in ("", "method", "tool", "note", "guide", "contested"):
+    if kind not in ("", "method", "tool", "note", "writing", "guide", "contested"):
         raise ValueError("Choose a library category.")
     query = library.title_key(store.clean(search, 240, "search", optional=True))
     if any(not isinstance(s, str) or len(s)>80 for s in (before, item)):
         raise ValueError("Check the library selection.")
     scope = _scope(db, now)
     if item:
-        return dict(items=[], before="", item=_detail(db, now, scope, item))
+        detail = _release_detail if item.startswith("peer:") else _detail
+        return dict(items=[], before="", item=detail(db, now, scope, item))
     # Accept either the key or the full plain-text citation copied from Studio.
     cited = library.citation(query)
     if cited and not before:
         rows = [r for r in _entries(db, now, scope, kind, cited) if r["key"]==cited]
-        return dict(items=[{k:r[k] for k in _CARD} for r in rows], before="", total=len(rows),
+        return dict(items=[_card(r) for r in rows], before="", total=len(rows),
                     disputed=sum(r["status"]=="contested" for r in rows))
 
     scope_key = [scope.goal, scope.epoch] if scope else None
@@ -286,7 +343,7 @@ def page(db, now, *, search="", kind="", before="", item="", limit=_PAGE):
     start = None
     if before:
         key = before.partition(":")[2]
-        if before==cursor(key) and library.KEY.fullmatch(key):
+        if before==cursor(key) and library.valid_key(key):
             current = _rank(_entries(db, now, scope, kind, key), query)
             start = next((order for order, _ in current if order[-1]==key), None)
         if start is None:
@@ -300,6 +357,6 @@ def page(db, now, *, search="", kind="", before="", item="", limit=_PAGE):
             if not start or order<start:
                 yield order, row
     rows = nlargest(limit+1, eligible(), key=lambda pair: pair[0])
-    items = [{key:row[key] for key in _CARD} for _, row in rows[:limit]]
+    items = [_card(row) for _, row in rows[:limit]]
     return dict(items=items, before=cursor(items[-1]["key"]) if len(rows)>limit else "",
                 total=total, disputed=disputed)

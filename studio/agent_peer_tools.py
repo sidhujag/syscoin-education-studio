@@ -8,34 +8,55 @@ from dataclasses import dataclass
 import json
 import re
 
-from . import agent_practice, agent_synthesis, agent_tools as tools, agent_wasm as wasm, client_expenses
+from . import agent_practice, agent_skill, agent_synthesis, agent_tools as tools, agent_wasm as wasm, client_expenses
 
 
+TOOL_ABI = "studio.tool.v1"
 _CODE = ("source", "contract", "abi", "runtime")
 _PUBLIC = ("name", "purpose", *_CODE)
 
 
 def validate(artifact):
     """Check the wire envelope without loading, compiling or invoking a guest."""
+    if agent_skill.is_skill(artifact):
+        return agent_skill.validate(artifact)
     if type(artifact) is not dict or set(artifact) != set(_PUBLIC):
         raise ValueError("Share only the public method fields.")
     contract = artifact["contract"]
-    if (artifact["abi"] != wasm.ABI or artifact["runtime"] != "wasmtime==" + wasm.ENGINE
-            or type(contract) is not dict or set(contract) != {"input", "output"}
-            or any(kind not in wasm.TYPES for kind in contract.values())):
+    if type(contract) is not dict or set(contract) != {"input", "output"}:
         raise ValueError("Unsupported method contract, ABI or runtime.")
     tools._plain(artifact["name"], 72)
     tools._plain(artifact["purpose"], 240)
     source = tools._plain(artifact["source"], wasm.LIMITS["source_bytes"])
+    if len(source.encode()) > wasm.LIMITS["source_bytes"]:
+        raise ValueError("Choose a smaller public source.")
+    if artifact["abi"] == TOOL_ABI:
+        # A runtime description is public metadata, never a command for Studio.
+        tools._plain(artifact["runtime"], 80)
+        for value in contract.values():
+            tools._plain(value, 240)
+        return dict(artifact, contract=contract.copy())
+    if (artifact["abi"] != wasm.ABI or artifact["runtime"] != "wasmtime==" + wasm.ENGINE
+            or any(kind not in wasm.TYPES for kind in contract.values())):
+        raise ValueError("Unsupported tool contract, ABI or runtime.")
     # This rejects obvious imports at ingress. Only the isolated compiler
     # decides module validity and enforces no imports, memory and export types.
-    if (len(source.encode()) > wasm.LIMITS["source_bytes"] or not re.match(r"\s*\(module\b", source)
+    if (not re.match(r"\s*\(module\b", source)
             or not source.rstrip().endswith(")") or re.search(r"\(\s*import\b", source)):
         raise ValueError("Use a bounded self-contained WebAssembly text module.")
     return dict(artifact, contract=contract.copy())
 
 
+def _local_program(artifact):
+    method = validate(artifact)
+    if method["abi"] != wasm.ABI:
+        raise ValueError("This local runner accepts only WebAssembly tools.")
+    return method
+
+
 def _fingerprint(checked):
+    if agent_skill.is_skill(checked):
+        return agent_skill.fingerprint(checked)
     return wasm.digest({key: checked[key] for key in _CODE})
 
 
@@ -45,8 +66,6 @@ def fingerprint(artifact):
 
 
 def _local(db, actor):
-    if tools._hosted(db):
-        raise ValueError("Use a personal tool store.")
     tools._actor(db, actor)
     if (db.execute("SELECT 1 FROM sqlite_master WHERE name='person'").fetchone()
             and db.execute("SELECT paused FROM person WHERE actor=?", (actor,)).fetchone()[0]):
@@ -250,7 +269,7 @@ def _seen(db, actor, artifact, hashes):
 
 def evaluate(db, actor, artifact, cases, *, objective, request_id, now, pin=False):
     """Compare with the recipient's labels outside the sandbox. No labels enter the guest."""
-    method = validate(artifact)
+    method = _local_program(artifact)
     inputs = tools._tests(cases, method["contract"], minimum=2)
     if type(pin) is not bool:
         raise ValueError("Choose whether to keep this method.")
@@ -267,7 +286,7 @@ def evaluate(db, actor, artifact, cases, *, objective, request_id, now, pin=Fals
 
 def run(db, actor, artifact, value, *, objective, request_id, now):
     """One explicit use. Repeated inputs remain useful locally but are not fresh evidence."""
-    method = validate(artifact)
+    method = _local_program(artifact)
     contract = method["contract"]
     tools._plain(wasm.encode(value, contract["input"]), wasm.LIMITS["input_bytes"], allow_empty=True)
     action, old = _begin(db, actor, objective, request_id, now, "run", [method, value])
@@ -292,7 +311,7 @@ def run(db, actor, artifact, value, *, objective, request_id, now):
 
 def suspend(db, actor, artifact, *, objective, reason, request_id, now):
     """Decline a candidate or stop local use until a new opt-in check passes."""
-    method = validate(artifact)
+    method = _local_program(artifact)
     tools._plain(reason, 400)
     action, old = _begin(db, actor, objective, request_id, now, "suspend", [method, reason])
     return old or _save(db, action, dict(ok=True, suspended=True, reason=reason), artifact=method)
@@ -300,7 +319,7 @@ def suspend(db, actor, artifact, *, objective, reason, request_id, now):
 
 def pin(db, actor, artifact, *, objective, request_id, now):
     """Retain a checked copy on this device only, outside automatic discovery."""
-    method = validate(artifact)
+    method = _local_program(artifact)
     action, old = _begin(db, actor, objective, request_id, now, "pin", method)
     if old:
         return old
@@ -332,7 +351,7 @@ def pinned(db, actor, *, objective):
 
 def fork(db, actor, artifact, cases, *, name, purpose, objective, request_id, now):
     """Explicitly make a new, independently tested personal tool, eligible for export."""
-    method = validate(artifact)
+    method = _local_program(artifact)
     tools._tests(cases, method["contract"])
     tools._plain(name, 72)
     tools._plain(purpose, 240)

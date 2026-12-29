@@ -303,7 +303,7 @@ class Knowledge(TestCase):
         listing = next(t for t in client.tools(profile)["items"] if t["name"] == "publish_method")
         detail = client.describe(profile, listing)
         self.assertEqual(detail["version"], listing["version"])
-        artifact = detail["inputSchema"]["properties"]["item"]["properties"]["artifact"]["properties"]
+        artifact = detail["inputSchema"]["properties"]["item"]["properties"]["artifact"]["oneOf"][0]["properties"]
         for direction in ("input", "output"):
             self.assertEqual(artifact["contract"]["properties"][direction]["enum"], list(agent_wasm.TYPES))
         self.assertEqual(artifact["abi"]["const"], agent_wasm.ABI)
@@ -511,16 +511,24 @@ class Knowledge(TestCase):
         from tests.independent_fixtures import CARD
         with self.w.db(write=True) as db:
             who = store.member(db, self.w.members[0])
-            for i in range(7):
+            # Seven newer excluded results fill the page plus its lookahead.
+            examples = ["Verify both builds."] + ["Keep the report confidential."] * 6 + ["Consult Work #17."]
+            for i, example in enumerate(examples):
                 fields = dict(CARD, title=f"Release packaging {i}", id=0, revision=0, source_note=0,
-                              action="share_studio", example="Keep the report confidential." if i else "Verify both builds.")
+                              action="share_studio", example=example)
                 result = org_guides.apply(db, who, {}, dict(guide=fields), self.w.now)
                 self.assertIn("Shared", result)
+            excluded = db.execute("SELECT id,revision FROM org_guides WHERE author=%s AND title=%s",
+                                  (who["id"], fields["title"])).fetchone()
         page = self.call(1, "search", query="Release packaging")
-        guide, = page["guides"]
-        self.assertEqual(guide["example"], "Verify both builds.")
+        # Public starter guides can also use the word "release" in an example.
+        guide, = [item for item in page["guides"] if item["key"].startswith("guide:")]
+        self.assertEqual((guide["title"], guide["example"]), ("Release packaging 0", "Verify both builds."))
         self.assertEqual(self.call(1, "search", query=guide["key"])["guides"], [guide])
         self.assertNotIn("confidential", json.dumps(page))
+        self.assertNotIn("Consult Work #", json.dumps(page))
+        key = f"guide:{excluded['id']}:{excluded['revision']}"
+        self.assertFalse(self.call(1, "search", query=key).get("guides"))
 
     def test_shared_notes_supersession_starter_guides_and_private_exclusion(self):
         from studio import org_knowledge

@@ -55,9 +55,7 @@ def _menu(study, remaining, budget):
         if (successful and row["kind"]=="opportunity" and not row["exclusive"]
                 and row["state"]=="open"):
             offers.append((f"share_{key}",row))
-        if (pending is not None and budget and row["kind"]=="contribution" and row["format"]=="tool"
-                and row["actor"]!=study.binding["member"] and row["state"]=="active"
-                and not row.get("contested") and key not in p["seen"]
+        if (pending is not None and budget and study.can_try(row)
                 and (key in checked or spec["checks"] and str(key) not in p.get("checked",{}))):
             offers.append((f"try_{key}",row))
     priority={r["id"]:i for i,r in enumerate(([need] if need else [])+ranked)}

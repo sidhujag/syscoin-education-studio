@@ -178,9 +178,9 @@ os._exit(76)
         agent = Agent.create(self.slot, "Robin")
         key = agent.remember("Look at the earlier design")
         with agent.store(write=True) as db:
-            db.executemany("INSERT INTO selected VALUES(?,?,?,0,'','',1,?,'',1)",
+            db.executemany("INSERT INTO selected VALUES(?,?,?,'','',1,?,'',1)",
                            ((f"op-{i}", "memory", f"ref-{i}", "withdrawn") for i in range(3000)))
-            db.execute("INSERT INTO selected VALUES('own','memory',?,0,'','',1,'sent','',1)", (key,))
+            db.execute("INSERT INTO selected VALUES('own','memory',?,'','',1,'sent','',1)", (key,))
             for state in ("sent", "withdrawing", "withdrawn"):
                 db.execute("UPDATE selected SET state=? WHERE operation='own'", (state,))
                 # Bound the real query while allowing full freedom in the query plan.

@@ -91,18 +91,27 @@ def _entry_state(state, present, target, parent):
     return state
 
 
-def _tool_review(db, item, author, details, state, previous, *, review_path=None):
-    if state in ("pending", "checked") and "replaces" in details:
-        if not previous or previous["state"] != "active":
-            state = "held"
+def _replaceable(state, reference_hold, successor):
+    return state == "active" or reference_hold and successor.get("skill")
+
+
+def _tool_review(scope, item, author, details, state, predecessor, *, batch=None, board=None):
+    db = scope.db
+    if state in ("pending", "checked") and "replaces" in details and not predecessor:
+        state = "held"
     review = None
     if state in ("pending", "checked", "active"):
         try:
-            review = (methods.status(db, item, author, details, state, review_path=review_path)
-                      if review_path else methods.status(db, item, author, details, state))
+            review = methods.status(db, item, author, details, state, batch=batch)
         except ValueError:
-            state = "held"
-    return state, review
+            return "held", None, False
+        if details.get("references"):
+            try:
+                methods.references(scope, details["references"], board, batch=batch)
+            except ValueError:
+                # Keep the approved lineage for a repair. The held release cannot be fetched.
+                return "held", None, state == "active" and details.get("skill")
+    return state, review, False
 
 
 def draft_review(db, goal, item, author, seat, target, details, state):
@@ -129,23 +138,25 @@ def draft_review(db, goal, item, author, seat, target, details, state):
     state = _entry_state(state, scope.current(author, seat), target, parent_state)
     if state not in ("pending", "checked"):
         return None
-    prior = None
-    if previous and previous["target"] == target and previous["audience"] == "studio":
+    prior = False
+    if previous and previous["actor"] == author and previous["target"] == target and previous["audience"] == "studio":
         previous_state = _entry_state(previous["state"], scope.current(previous["actor"], previous["seat"]),
                                       target, parent_state)
+        reference_hold = False
         if previous_state == "active":
             previous_details = json.loads(previous["details"])
             if previous_details.get("format") == "tool":
-                previous_state, _ = _tool_review(db, details["replaces"], previous["actor"],
-                                                  previous_details, previous_state, None)
-        prior = dict(state=previous_state)
-    return _tool_review(db, item, author, details, state, prior)[1]
+                previous_state, _, reference_hold = _tool_review(
+                    scope, details["replaces"], previous["actor"], previous_details, previous_state, False)
+        prior = _replaceable(previous_state, reference_hold, details)
+    return _tool_review(scope, item, author, details, state, prior)[1]
 
 
 class Board:
     """Per-transaction scoped index. Tool bodies stay off all list/read paths."""
     def __init__(self, scope, *, opportunities=None, descendants=None, references=False, reference=None,
-                 author=None, formats=None, task_order=False, defer_tasks=False, collect_adopters=False):
+                 author=None, formats=None, task_order=False, defer_tasks=False, collect_adopters=False,
+                 _references_complete=False):
         self.scope = scope
         self._defer_tasks = defer_tasks
         # Owner headlines and Work labels need exact current receipt order.
@@ -155,6 +166,7 @@ class Board:
         self._adopters = {} if collect_adopters else None
         self._stale_authors = set()
         self._drafts = set()
+        self._reference_holds = set()
         if opportunities is not None and descendants is None:
             # Resolve both relations in this workspace with one catalog read.
             # A matching name elsewhere cannot index a branch in this schema.
@@ -205,20 +217,20 @@ class Board:
                 SELECT id FROM org_peer_entries WHERE goal=%(goal)s AND kind='evidence'
                 AND target IN (SELECT id FROM outputs))"""
         hidden = []
-        # A read-only Board owns one exact transaction snapshot. Reused
-        # author routes are facts within this read, never cached authority
-        # for a writer, another Board, or a later transaction.
-        review_paths = {}
-        def read_review_path(db, author):
-            if author not in review_paths:
-                review_paths[author] = org_tool_review.path(db, author)
-            return review_paths[author]
-        review_path = read_review_path if scope.db.repeatable_snapshot else None
         # Only opportunities can be reserved. A null key avoids a claim
         # index lookup for every contribution and evidence row in a branch.
-        for row in scope.db.execute(f"""{prefix}SELECT e.*, c.actor claimant,c."grant" claim_grant,c.lease,c.until
+        rows = scope.db.execute(f"""{prefix}SELECT e.*, c.actor claimant,c."grant" claim_grant,c.lease,c.until
                 FROM {source} e LEFT JOIN org_peer_claims c ON c.entry=CASE WHEN e.kind='opportunity' THEN e.id END
-                WHERE e.goal=%(goal)s {branch} ORDER BY e.id""", params):
+                WHERE e.goal=%(goal)s {branch} ORDER BY e.id""", params)
+        batch, metadata = None, {}
+        if scope.db.repeatable_snapshot:
+            rows = rows.fetchall()
+            metadata = {r["id"]:json.loads(r["details"]) for r in rows
+                        if r["kind"] == "contribution" and r["audience"] == "studio"}
+            tools = {i:d for i,d in metadata.items() if d.get("format") == "tool"}
+            if tools:
+                batch = methods.ReviewBatch(scope, tools, complete=_references_complete)
+        for row in rows:
             item, author = row["id"], row["actor"]
             circle = json.loads(row["circle"])
             kind, target, state = row["kind"], row["target"], row["state"]
@@ -239,17 +251,20 @@ class Board:
                 elif kind=="evidence":
                     hidden.append(item)
             self.circles[item] = circle
-            d = self.details[item] = json.loads(row["details"])
+            d = self.details[item] = metadata.get(item) or json.loads(row["details"])
             if kind=="opportunity" and not present:
                 self._stale_authors.add(item)
             state = _entry_state(state, present, target, parent)
             review = None
             if d.get("format")=="tool" and row["audience"]=="studio":
-                state, review = _tool_review(scope.db, item, author, d, state, self.records.get(d.get("replaces")),
-                                             review_path=review_path)
+                prior = "replaces" in d and self._predecessor(d, author, target)
+                state, review, reference_hold = _tool_review(scope, item, author, d, state, prior,
+                                                             batch=batch, board=self)
+                if reference_hold:
+                    self._reference_holds.add(item)
                 # Publication changes the shared history. A private review
                 # or its cancellation must not change anyone's assignment.
-                if state!="active" and not methods.published(scope.db,item,d):
+                if state!="active" and not methods.published(scope.db,item,d,batch=batch):
                     if not (scope.owner or scope.actor==author or review and review["awaiting"]==scope.actor):
                         continue
                     self._drafts.add(item)
@@ -289,6 +304,10 @@ class Board:
                 self.records[item]["expired_reservation"]=row["until"]
             if d.get("format")=="tool" and row["audience"]=="studio":
                 self.records[item]["published"] = item not in self._drafts
+                if d.get("skill"):
+                    self.records[item]["skill"] = True
+            if d.get("abi"):
+                self.records[item]["abi"] = d["abi"]
             if review:
                 self.records[item]["review"] = review
             if oversight:
@@ -371,11 +390,13 @@ class Board:
         elif checks:
             record["reason"] = "Checked. No fresh use reported yet."
 
-    def page(self, before=0, limit=16, *, _all=False, attention=False):
+    def page(self, before=0, limit=16, *, _all=False, attention=False, omit=None):
         scope = self.scope
         before = store.integer(before,0,2**63-1,"page")
         limit = len(self.records) if _all else store.integer(limit,1,32,"page size")
-        records = list(reversed(self.records.values()))
+        # The owner Work reader omits current catalog entries only after
+        # projecting their feedback, but before counts, filters and paging.
+        records = [r for r in reversed(self.records.values()) if not omit or not omit(self, r)]
         flagged = {r["id"] for r in records if (r["state"]=="held" and r["kind"]!="evidence")
                    or r.get("contested", False) or r.get("expired_reservation")}
         eligible = [r for r in records if (not before or r["id"]<before)
@@ -420,9 +441,28 @@ class Board:
         record = self.get(key,kind="contribution")
         result = dict(record=record)
         if record["format"]=="tool":
+            from .agent_release import release_key
+            result["record"] = dict(record, release=release_key(key, record["version"]))
             result["validation"] = self._validations.get(key,"")
             result["artifact"] = methods.artifact(self,key)
         return result
+
+    def _predecessor(self, data, author, target):
+        key = data["replaces"]
+        old = self.records.get(key)
+        if (old and old["kind"] == "contribution" and old["actor"] == author and old["target"] == target
+                and not old.get("historical") and not old.get("oversight")
+                and _replaceable(old["state"], key in self._reference_holds, data)):
+            return old
+
+    def supersede(self, data, author, target):
+        """Retire only this release's current predecessor in the publication transaction."""
+        old = self._predecessor(data, author, target)
+        if (not old or data["version"] != old["version"] + 1 or not self.scope.db.execute(
+                """UPDATE org_peer_entries SET state='superseded',changed=%s
+                   WHERE id=%s AND state='active' AND actor=%s AND target=%s RETURNING id""",
+                (self.scope.now,old["id"],author,target)).fetchone()):
+            raise store.Conflict("Refresh the version being replaced.")
 
     def _contribution(self, data, target, item):
         _only(item, ("kind","title","body","target","source","format"),
@@ -437,30 +477,57 @@ class Board:
             raise ValueError("This opportunity does not need a reservation.")
         mode = item["format"]
         if mode not in ("note","recipe","tool") or (mode=="tool")!=("artifact" in item):
-            raise ValueError("Post a note, a recipe or an explicitly shared method.")
+            raise ValueError("Share a note, a tool or a skill.")
         data.update(format=mode,source=store.clean(item["source"],200,"source"),
                     cost_micros=_amount(item.get("cost_micros")))
+        linked = None
         if mode=="tool":
+            from . import agent_skill
             from .agent_peer_tools import fingerprint
-            data["fingerprint"] = fingerprint(item["artifact"])
+            artifact = item["artifact"]
+            data["fingerprint"] = fingerprint(artifact)
+            data["artifact_digest"] = digest(artifact)
+            data["abi"] = artifact["abi"]
+            if agent_skill.is_skill(artifact):
+                from . import org_peer_resources
+                if target["audience"] != "studio":
+                    raise ValueError("Submit skills for Studio-wide review.")
+                if self.scope.direction and not org_peer_resources._token(self.scope.db,self.scope,"tools"):
+                    raise store.Conflict("Current tool access is required to share a skill.")
+                data.update(skill=True, references=artifact["references"])
+                if data["references"]:
+                    # A replacement needs the exact referenced ancestry, without unrelated
+                    # siblings from this opportunity or missing links from another one.
+                    linked = methods.references(self.scope, data["references"], None if "replaces" in item else self)
         if "fork" in item and "replaces" in item:
             raise ValueError("Choose a fork or an update.")
         for relation in ("fork","replaces"):
             if relation not in item:
                 continue
-            old = self.get(item[relation],kind="contribution")
-            if old["target"]!=target["id"]:
-                raise ValueError("Keep the same opportunity and audience.")
             if relation=="replaces":
-                if old["actor"]!=self.scope.actor:
-                    raise ValueError("Only the original contributor can replace this version.")
+                data["replaces"] = _id(item["replaces"])
+                old = self._predecessor(data, self.scope.actor, target["id"])
+                if not old:
+                    raise store.Conflict("Refresh your own current version on this opportunity.")
+                if linked is not None and old["id"] in linked.records:
+                    raise ValueError("A skill cannot retire one of its own references.")
                 data["version"] = old["version"]+1
-            data[relation] = old["id"]
-        if data.get("fingerprint") and any(
-                r["target"]==target["id"] and r["fingerprint"]==data["fingerprint"]
-                and r["kind"]=="contribution" and r["state"]=="active"
-                for r in self.records.values()):
-            raise ValueError("The same implementation is already available here.")
+            else:
+                old = self.get(item[relation],kind="contribution")
+                if old["target"]!=target["id"]:
+                    raise ValueError("Keep the same opportunity and audience.")
+                data[relation] = old["id"]
+        if data.get("fingerprint"):
+            for r in self.records.values():
+                if (r["target"]!=target["id"] or r["fingerprint"]!=data["fingerprint"]
+                        or r["kind"]!="contribution" or r["state"]!="active"):
+                    continue
+                # Different procedures can cite the same releases. Neither a new caption
+                # nor reordering the references makes a second copy a different procedure.
+                if (data.get("skill") and r.get("skill")
+                        and methods.artifact(self,r["id"])["instructions"] != artifact["instructions"]):
+                    continue
+                raise ValueError("The same implementation is already available here.")
 
     def _evidence(self, data, target, item):
         _only(item, ("kind","title","body","target","result","receipt","sample"),
@@ -518,7 +585,8 @@ class Board:
             if data["format"]=="tool" and audience=="studio":
                 org_tool_review.path(self.scope.db,actor)
                 data.setdefault("version",1)
-                data.update(artifact_digest=digest(item["artifact"]),contract=item["artifact"]["contract"])
+                if "contract" in item["artifact"]:
+                    data["contract"] = item["artifact"]["contract"]
                 state = "pending"
         elif kind=="evidence" and parent:
             self._evidence(data,parent,item)
@@ -541,8 +609,7 @@ class Board:
         if state=="pending":
             methods.submit(db,entry,actor,data)
         elif "replaces" in data:
-            db.execute("""UPDATE org_peer_entries SET state='superseded', changed=%s WHERE id=%s""",
-                       (self.scope.now,data["replaces"]))
+            self.supersede(data,actor,parent["id"])
         if kind=="contribution" and parent["exclusive"]:
             db.execute("DELETE FROM org_peer_claims WHERE entry=%s",(parent["id"],))
         return dict(id=entry,state=state)
@@ -619,9 +686,9 @@ def summary(db, actor, now, *, limit=12):
         return None
 
 
-def owner(db, now, *, before=0, limit=16, attention=False):
+def owner(db, now, *, before=0, limit=16, attention=False, omit=None):
     if access.active(db):
-        return Board(access.Scope(db,int(now),"owner",owner=True,read_only=True)).page(before,limit,attention=attention)
+        return Board(access.Scope(db,int(now),"owner",owner=True,read_only=True)).page(before,limit,attention=attention,omit=omit)
 
 
 def _receipt(db, principal, operation, checksum):
@@ -711,14 +778,14 @@ def _write(scope, principal, data, *, signed=False):
         item = data["item"]
         if (not signed and isinstance(item,dict)
                 and (item.get("kind")=="evidence" or item.get("format")=="tool")):
-            raise ValueError("Use the method's personal runner for this receipt.")
+            raise ValueError("Submit this contribution from your own signed client.")
         result = Board(scope,opportunities=_publish_roots(scope,item,signed)).add(item)
     elif signed and data.get("action")=="review_tool":
         base = ("action","grant","operation","target","stamp","decision")
         value = data.get("decision")
-        _only(data,(*base,"cases" if value=="evaluate" else "reason"))
+        _only(data,(*base,"report" if value=="evaluate" else "reason"))
         result = methods.decide(_contribution_board(scope,data["target"]),_id(data["target"]),_hash(data["stamp"]),value,
-                                cases=data.get("cases"),reason=data.get("reason"))
+                                report=data.get("report"),reason=data.get("reason"))
     elif data.get("action")=="task":
         _only(data,("action","grant","operation","target","step","stamp","body"),
               ("member","progress") if signed else ("member",))
@@ -816,7 +883,7 @@ def exchange(db, now, row, request, state, *, signed=None):
         if scope.direction and not row["sponsor"]:
             from . import org_peer_resources
             if not org_peer_resources._token(db,scope,"tools"):
-                raise store.Conflict("Current method access is required for review.")
+                raise store.Conflict("You need access to Tools & skills to review this version.")
         if action=="review_source":
             _only(data,("action","grant","target","stamp","purpose"))
             result = methods.inspect(_contribution_board(scope,data["target"]),_id(data["target"]),_hash(data["stamp"]))
@@ -825,24 +892,30 @@ def exchange(db, now, row, request, state, *, signed=None):
             return result
     if action=="fetch":
         _only(data,("action","grant","target"),("purpose","operation"))
+        target = data["target"]
         if "operation" in data:
             identifier(data["operation"])
+        if "operation" in data or isinstance(target, str):
             if not scope.direction or row["sponsor"] or not signed or signed.get("data") != request:
-                raise store.Conflict("Check the current signed method request.")
+                raise store.Conflict("Check the current signed request for this version.")
         if data["grant"]!=scope.grant:
             raise store.Conflict("Check the current seat before reading.")
-        if "operation" in data:
-            # The optional request ID is for an exact public tool acquisition.
-            # Keep unrelated tasks and invitations off this read.
-            result = Board(scope, references=True, reference=data["target"]).fetch(data["target"])
+        if isinstance(target, str):
+            from .agent_release import release_parts
+            ident, _ = release_parts(target)
+            result = Board(scope, references=True, reference=ident).fetch(ident)
+            if result["record"].get("release") != target or result["record"]["audience"] != "studio":
+                raise store.Conflict("Refresh the selected release.")
+        elif "operation" in data:
+            result = Board(scope, references=True, reference=target).fetch(target)
             if "artifact" not in result:
                 raise store.Conflict("Select a current public tool.")
         else:
-            result = _contribution_board(scope,data["target"]).fetch(data["target"])
+            result = _contribution_board(scope,target).fetch(target)
         if scope.direction and not row["sponsor"]:
             from . import org_peer_resources
             if not signed:
-                raise store.Conflict("Sign this method request.")
+                raise store.Conflict("Sign this request to read the contribution.")
             org_peer_resources.tools(db,scope,signed,data.get("purpose"),result)
         return result
     if action not in ("publish","claim","release","close","withdraw","task","review_tool"):

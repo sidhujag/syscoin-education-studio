@@ -176,7 +176,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
       if(op==="team-board"){
         expected.push("start","end");
         if(url.searchParams.has("lane"))expected.push("lane","before");
-        else for(const key of ["ready","working","attention","review","done","decisions"])
+        else for(const key of ["ready","working","attention","review","done","decisions","tool_reviews","approved_tools"])
           if(url.searchParams.has(key))expected.push(key);
       }
       if(op==="worklog")for(const key of ["member","item","before","linked_before","outputs_before","thread","events","search"]){
@@ -10374,19 +10374,21 @@ for(const width of [320,1180]){
   test("Objective costs · shared portable bill has no guessed member amounts "+width,async t=>{
     const {p,inspect,posts}=await learningPage(t,width,"activity",board=>{
       const objective="goal:"+"a".repeat(32);
-      board.objectives=[{objective,current:true,attempts:2,charges:1,inputs:0,outputs:0,unknown:0,
-        reported_micros:1250000,outcomes:0,per_outcome_micros:null,kinds:{tools:2}}];
-      board.confirmed_usage=[{objective,member:null,usage_ref:"wasm:batch",cost_micros:1250000,started:now}];
-      board.costs={tool_runs:{attempts:2,reported_micros:1250000,unallocated_micros:1250000,
-        shared_invoices:1,unknown:0,members:["eng","dev-1"].map(member=>({member,attempts:1,
-          unknown:1,reported_micros:null,unallocated_attempts:1}))}};
+      board.objectives=[{objective,current:true,attempts:2,charges:1,inputs:10,outputs:3,unknown:0,
+        reported_micros:1250000,outcomes:0,per_outcome_micros:null,kinds:{publication:1,helper:1}}];
+      board.confirmed_usage=[];board.unpriced=[];
+      const split=member=>({attempts:1,outcomes:0,reported_micros:1250000,unallocated_micros:1250000,
+        shared_invoices:1,unknown:0,members:[{member,attempts:1,outcomes:0,unknown:1,reported_micros:null,unallocated_attempts:1}]});
+      board.costs={publication:split("eng"),helper:split("dev-1")};
     });
-    await inspect("Cost by objective");await inspect("Recent confirmed charges");
-    await inspect("Cost per outcome");await inspect("Tool executions");
+    await inspect("Cost by objective");await inspect("Current objective");
+    await inspect("Cost per outcome");await inspect("Publications");await inspect("Helper inference");
     await inspect("Member · Sam");await inspect("Member · Alex");
     const text=await p.innerText("#experiments");
-    assert.match(text,/Member\s+Multiple members/);
-    assert.match(text,/Unallocated\s+\$1\.25/);
+    assert.match(text,/Attempts\s+2\s+Charges\s+1\s+Known costs\s+\$1\.25/);
+    assert.doesNotMatch(text,/Recent confirmed charges|Record a missing price/);
+    assert.equal(text.match(/Shared invoices\s+1/g)?.length,2);
+    assert.equal(text.match(/Unallocated\s+\$1\.25/g)?.length,2);
     assert.equal(text.match(/Shared cost split unknown/g)?.length,2);
     assert.equal(text.match(/Attempts with unknown shares\s+1/g)?.length,2);
     assert.doesNotMatch(text,/\$0\.00/);
@@ -10495,7 +10497,7 @@ for(const width of [320,1180]){
         studies:{...row,members:[{...row,member:"eng"}]},
         tasks:{attempts:2,outcomes:1,pending:1,unknown:1,reported_micros:270000,
           held_micros:230000,per_outcome_micros:null,members:[]},
-        tools:{attempts:1,outcomes:1,unknown:1,reported_micros:0,per_outcome_micros:null,members:[]},
+        publication:{attempts:1,outcomes:0,unknown:1,reported_micros:0,per_outcome_micros:null,members:[]},
         service_write:{attempts:3,outcomes:3,unknown:0,reported_micros:1,per_outcome_micros:0,members:[]},
         service_read:{attempts:2,outcomes:2,unknown:0,reported_micros:"9007199254740993",
           per_outcome_micros:4503599627370497,members:[]}
@@ -10509,9 +10511,11 @@ for(const width of [320,1180]){
       assert.ok(progress.includes(word),word);
     await inspect("Cost per outcome");await inspect("Study findings");await inspect("Lead · Sam (eng)");
     await inspect("Managed tasks with criteria");await inspect("Read from a service");
-    await inspect("Write to a service");await inspect("Shared tools");
+    await inspect("Write to a service");await inspect("Publications");
     const text=await p.innerText("#experiments");
-    assert.ok(text.includes("Less than $0.000001")&&text.includes("internal adoptions"));
+    assert.ok(text.includes("Less than $0.000001"));
+    assert.match(text,/Reported\s+Unknown/);
+    assert.doesNotMatch(text,/internal adoptions|priority credits/);
     assert.doesNotMatch(text,/\$0\.00 per outcome/);
     for(const phrase of ["Negative findings","$0.750001","Per adoption","$1.500001","Cost unconfirmed",
         "Additional hold","$0.23","$0.27","$9,007,199,254.740993"])assert.ok(text.includes(phrase),phrase);
@@ -15249,24 +15253,25 @@ async function inspectionChat(t,width=390,wheel=false){
   return f;
 }
 function inspectionReceipt(member,route="lab:local-one"){
+  const review={scope:"review",awaiting:member,reviewer_name:({coordinator:"Aster",eng:"Sam"})[member],
+    reviews_left:member==="coordinator"?1:2};
   return {member,as_of:now,mode:"independent",settings:{voice:"ash",recall:3},
     model:{source:"agent",route:"Agent-managed",reason:"Model selection and credentials stay on the worker.",
       tools:[],choices:[],checks:[],
       recent:[{turn:8,route:"openai:previous",status:"completed",effort:"medium",input_tokens:23,
-        output_tokens:8,cost_micros:null,elapsed_ms:900,at:now-1,step:"child"},
+        output_tokens:8,cost_micros:null,elapsed_ms:900,at:now-1},
         {turn:7,route,status:"completed",effort:"low",input_tokens:10,output_tokens:2,cost_micros:0,at:now-2}]},
     attention:["Turn #6 is unconfirmed. Check the original provider receipt before repeating."],
-    decisions:[{kind:"tool",tool:"12345678",version:2,action:"rollback",at:now-4}],
-    tools:[{id:"12345678",name:"Parser",version:2,state:"rolled_back",tested:3,passed:3,restored:1,
-      independent:{tested:2,passed:2},regression:{tested:5,passed:5}},
-      {id:"12345678",name:"Parser",version:1,state:"approved",shared:true},
-      {id:"abcdefgh",name:"Clip",version:3,state:"checked",awaiting:"manager-9",reviewer_name:"Jess Lane",reviews_left:2},
-      {id:"23456789",name:"Search",version:2,state:"checked",awaiting:"coordinator",reviewer_name:"Aster",reviews_left:1}],
+    decisions:[{kind:"tool",tool:"peer-1234500",version:2,action:"checked",at:now-4}],
+    tools:review.reviewer_name?[{...review,id:"peer-1234501",name:"Parser",version:2,state:"pending"},
+      {...review,id:"peer-1234502",name:"Handoff",version:2,state:"checked",skill:true},
+      {...review,id:"peer-1234503",name:"Clip",version:3,state:"checked",skill:true,independent:{tested:2,passed:2,assessment:"examples"}},
+      {...review,id:"peer-1234504",name:"Search",version:2,state:"checked",independent:{tested:3,passed:3}}]:[],
     permissions:[{id:4,action:"service_read",team:true,status:"active",calls_left:2,
       max_micros:1,remaining_micros:5,expires_at:now+86400}],
-    usage:[{kind:"tasks",attempts:2,unknown:0,outcomes:1,negative:1,reported_micros:1250000,per_outcome_micros:1250000},
+    usage:[{kind:"studies",attempts:2,unknown:0,outcomes:1,negative:1,reported_micros:1250000,per_outcome_micros:1250000},
       {kind:"helper",attempts:1,unknown:1,outcomes:0,reported_micros:null},
-      {kind:"ordinary",attempts:2,unknown:1,unallocated_attempts:1,outcomes:0,reported_micros:50000}]};
+      {kind:"publication",attempts:2,unknown:1,unallocated_attempts:1,outcomes:0,reported_micros:50000}]};
 }
 
 
@@ -15536,25 +15541,28 @@ for(const width of [320,1180])test("Member inspection · owner only, explicit re
   await report.getByText("Agent-managed model",{exact:true}).waitFor();
   assert.equal(await p.textContent("#member-inspection > summary"),"Shared activity & access");
   assert.match(await report.innerText(),/Check the original provider receipt/);
-  for(const label of ["Historical hosted model receipts · 2","Recorded decisions · 1","Studio tool records · 4",
+  for(const label of ["Historical hosted model receipts · 2","Recorded decisions · 1","Assigned tool and skill reviews · 4",
     "Studio operation grants · 1","Recorded usage and outcomes · 3"])
     assert.equal(await report.locator("summary").filter({hasText:label}).count(),1,label);
   for(const summary of await report.locator("summary").all())await summary.click();
   const shown=await report.innerText();
   for(const value of ["Model selection and credentials stay on the worker.","lab:local-one","23 in / 8 out",
-    "Price unknown","$0.00","child","Next review by Jess Lane","2 sign-offs left","Final review by Aster",
-    "Rolled back tool 12345678 v2","Restored v1","Shared now","Independent 2/2","Previous cases 5/5","Read from a service",
+    "Price unknown","$0.00","Next review by Sam","2 approvals left","Awaiting independent check","Awaiting approval",
+    "Checked · peer:1234500:2","peer:1234501:2","Examples checked 2/2","Worker tests 3/3","Read from a service","Publications",
     "$0.000001 per call","$1.25 per outcome","1 negative","1 unpriced",
     "Shared cost split unknown · $0.05 reported"])assert.ok(shown.includes(value),value);
-  assert.doesNotMatch(shown,/Saved voice ash|Next turn override|Independent checks|3 of 8/);
+  const handoff=await report.locator("p").filter({hasText:"Handoff · v2"}).innerText();
+  assert.match(handoff,/Skill · peer:1234502:2 · Awaiting approval · Independent check passed/);
+  assert.doesNotMatch(handoff,/\d+\/\d+|Worker tests|Examples checked/);
+  assert.doesNotMatch(shown,/Saved voice ash|Next turn override|Independent checks|3 of 8|Restored v|Author tests|Shared now|Previous cases/);
   assert.ok(await p.locator("#person-more").evaluate(e=>e.scrollWidth<=e.clientWidth));
   assert.ok(await p.locator("#detail").evaluate(e=>e.scrollWidth<=e.clientWidth));
   await p.clock.fastForward(8000);
   assert.equal(count(),1);
-  handlers["member-inspection"]=member=>({...inspectionReceipt(member,"openai:changed"),permissions:[],attention:[]});
+  handlers["member-inspection"]=member=>({...inspectionReceipt(member,"openai:changed"),permissions:[],attention:[],tools:[]});
   await p.click("#inspection-refresh");
   await report.getByText(/#7 · openai:changed/).waitFor({state:"attached"});
-  assert.doesNotMatch(await report.textContent(),/provider receipt|Read from a service/);
+  assert.doesNotMatch(await report.textContent(),/provider receipt|Read from a service|Assigned tool|Handoff/);
   assert.equal(count(),2);
   assert.equal(await p.inputValue("#draft"),"Check this first");
   assert.ok(await p.isVisible("#quote"));
@@ -15602,7 +15610,7 @@ for(const width of [320,1180])test("Member inspection · empty independent profi
   await report.locator("summary").filter({hasText:"Studio operation grants · 1"}).waitFor();
   assert.equal(await report.locator("summary").count(),4);
   assert.doesNotMatch(await report.textContent(),/Historical hosted model receipts|lab:local-one|openai:previous/);
-  for(const value of ["Recorded decisions · 1","Studio tool records · 4","Recorded usage and outcomes · 3"])
+  for(const value of ["Recorded decisions · 1","Assigned tool and skill reviews · 4","Recorded usage and outcomes · 3"])
     assert.equal(await report.locator("summary").filter({hasText:value}).count(),1,value);
   assert.equal(await p.inputValue("#draft"),"Keep this private draft");
   assert.deepEqual(posts,[]);
@@ -15634,6 +15642,7 @@ for(const width of [320,1180])test("Member inspection · switch, late result and
   await p.clock.fastForward(3800);
   assert.doesNotMatch(await report.textContent(),/wrong-person|stale/);
   assert.match(await report.textContent(),/lab:developer/);
+  assert.doesNotMatch(await report.textContent(),/Assigned tool|Handoff|Next review by Sam/);
   assert.deepEqual(ids,["eng","dev-1","dev-1","dev-1"]);
   assert.deepEqual(posts,[]);
 });
@@ -15721,9 +15730,9 @@ test("Member standing · stale results, a failed read and a withdrawn award stay
   let n=0;
   handlers["member-standing"]=member=>{
     if(++n===1){started.resolve();return pending.promise;}
-    if(n===2)return {member:"wrong",as_of:now,credits:900};
+    if(n===2)return {member:"wrong",as_of:now,reputation:900};
     return {member,as_of:now,assessment:{manager:"coordinator",at:now-125,outcome:"support"},
-      reputation:1,credits:2,withdrawn_uses:1,advances:0,reassessment:1};
+      reputation:1,advances:0,reassessment:1};
   };
   await open();await p.click("#branches button");await p.waitForSelector("#messages article");
   await p.click("#profile-toggle");await started.promise;
@@ -15734,9 +15743,8 @@ test("Member standing · stale results, a failed read and a withdrawn award stay
   pending.resolve({member:"eng",as_of:now,advances:800});
   await p.clock.fastForward(3800);
   assert.match(await panel.innerText(),/Last manager review · Support · Aster · 2m ago/);
-  assert.match(await panel.innerText(),/1 verified adopter · 2 workflow credits/);
-  assert.match(await panel.innerText(),/1 workflow use withdrawn/);
-  assert.doesNotMatch(await panel.innerText(),/800|900|verified advancement/);
+  assert.match(await panel.innerText(),/1 guide adopter/);
+  assert.doesNotMatch(await panel.innerText(),/workflow credit|workflow use|800|900|verified advancement/);
   assert.equal(n,3);
   assert.deepEqual(posts,[]);
 });
@@ -23527,14 +23535,15 @@ for(const width of [320,1180])test("Knowledge · category empty state describes 
     const kind=q.get("kind")||"",term=q.get("search")||"";
     reads.push([kind,term]);
     const items=hasGuide&&!term&&(!kind||kind==="guide")?[guide]:[];
-    if(hasDispute&&!term&&(!kind||kind==="method"||kind==="contested"))items.push({...item,status:"contested"});
+    if(hasDispute&&!term&&(!kind||kind==="writing"||kind==="contested"))items.push({...item,status:"contested"});
     return {items,before:"",total:items.length,disputed:items.filter(row=>row.status==="contested").length};
   };
   const filter=name=>p.locator("#knowledge-filters").getByRole("button",{name,exact:true});
   const status=p.locator("#knowledge-status"),card=p.locator('[data-item="'+guide.key+'"]');
   await p.fill("#draft","Keep this draft.");await p.click("#top-knowledge");
   await card.waitFor();
-  for(const [name,empty] of [["Methods","No methods found."],["Tools","No tools found."],["Notes","No notes found."]]){
+  assert.equal(await filter("Methods").count(),0);
+  for(const [name,empty] of [["Tools & skills","No tools or skills found."],["Notes","No notes found."]]){
     const control=filter(name);await control.press("Enter");
     await status.getByText(empty,{exact:true}).waitFor();
     assert.equal(await control.getAttribute("aria-pressed"),"true");
@@ -23554,8 +23563,8 @@ for(const width of [320,1180])test("Knowledge · category empty state describes 
   await p.locator("#knowledge-issues").waitFor();
   hasDispute=false;
   await p.locator("#knowledge-issues").press("Enter");
-  await status.getByText("No disputed methods or tools.",{exact:true}).waitFor();
-  assert.deepEqual(reads,[["",""],["method",""],["tool",""],["note",""],["guide",""],["",""],["guide",""],["",""],["","absent"],["",""],["contested",""]]);
+  await status.getByText("No disputed entries.",{exact:true}).waitFor();
+  assert.deepEqual(reads,[["",""],["tool",""],["writing",""],["guide",""],["",""],["guide",""],["",""],["","absent"],["",""],["contested",""]]);
   assert.deepEqual(posts,[]);
   await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this draft.");
 });
@@ -23721,7 +23730,7 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["repeat fa
  const retry=box.getByRole("button",{name:"Try again",exact:true});
  await retry.waitFor();
  // Reproduce the actual first-page filtered read, not a stale cursor.
- await box.getByRole("button",{name:"Methods",exact:true}).press("Enter");await retry.waitFor();
+ await box.getByRole("button",{name:"Notes",exact:true}).press("Enter");await retry.waitFor();
  await pauseAfterSetup(p);await search.fill("release");await p.clock.fastForward(200);await retry.waitFor();
  await retry.evaluate(el=>{el.scrollIntoView({block:"nearest",behavior:"instant"});el.focus({preventScroll:true});});
  const geometry=target=>target.evaluate(el=>{const r=el.getBoundingClientRect();return {active:document.activeElement.id||document.activeElement.tagName,focus:el===document.activeElement,top:r.top,bottom:r.bottom,h:innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
@@ -23750,7 +23759,7 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["repeat fa
    const recovered=await geometry(card);console.log("KNOWLEDGE_FIRST_RETRY_RECOVERED",JSON.stringify({width,recovered}));
    assert.ok(recovered.focus&&recovered.hit&&recovered.top>=0&&recovered.bottom<=height,JSON.stringify(recovered));
  }
- assert.deepEqual(queries.map(q=>[q.search||"",q.kind||"",q.before||"",q.item||""]),[["","","",""],["","method","",""],["release","method","",""],["release","method","",""],...(mode==="repeat failure then success"?[["release","method","",""]]:[])]);
+ assert.deepEqual(queries.map(q=>[q.search||"",q.kind||"",q.before||"",q.item||""]),[["","","",""],["","writing","",""],["release","writing","",""],["release","writing","",""],...(mode==="repeat failure then success"?[["release","writing","",""]]:[])]);
  assert.deepEqual(posts,[]);
 });
 for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220,"failure"],[568,220,"failure"],[568,247,"boundary"],[568,231,"small motion"],[568,220,"compact motion"]])test("Pass26 Knowledge first-page Retry keyboard reader wheel "+mode+" at "+width,async t=>{
@@ -24334,6 +24343,64 @@ for(const width of [320,1180])test("Pass19 passive public guide metadata names U
   assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="knowledge").length,4);
 });
 
+for(const width of [320,1180])test("Knowledge · release evidence agrees with badges and typed owner detail at "+width,async t=>{
+  const {p,start,aster,handlers,posts}=await chatDesk(t,width);
+  const base={kind:"tool",skill:true,published:true,byline:"Sam",timestamp:now-40,scope:"Studio",status:"untested",
+    summary:"Read this procedure.",body:"The current instructions.",revision:2,checks:0,uses:0,evidence:[]};
+  const peer={...base,key:"tool:1",title:"Compare dates"};
+  const tool={...base,key:"tool:2",title:"Parse date",skill:false};
+  const approved=(key,title,skill)=>({...base,key,title,release:key,skill,state:"approved",status:"proven",checks:3,uses:1});
+  const reader=approved("peer:5:2","Read a file",false);
+  const procedure=approved("peer:6:2","Weekly totals",true);
+  const pending={...base,key:"peer:8:2",release:"peer:8:2",title:"Reconcile dates",published:false,body:"",summary:"",
+    state:"pending",status:"reference",reviewer:"eng",reviewer_name:"Sam",reviews_left:2,citation:""};
+  const rows=[peer,tool,reader,procedure],source=[reader,procedure,pending];
+  // A pasted identifier can open a permitted owner review, but cannot
+  // make that pending revision available for citation or publication.
+  handlers.messages=member=>({member,items:[{id:78,member_id:member,created_at:now,
+    body:[...source.map(row=>row.key+" · "+row.title+" · Revision 2"),
+      "skill:6:2 · Retired totals · Revision 2","wasm:"+"a".repeat(32)+":2 · Retired format · Revision 2",
+      "peer:6:2 · Older totals · Revision 1","peer:9007199254740992:2 · Too large · Revision 2"].join("\n")}]});
+  handlers.knowledge=(_a,_b,_c,q)=>q.has("item")?{item:[...rows,pending].find(row=>row.key===q.get("item"))}:
+    {items:rows,before:"",total:rows.length,disputed:0};
+  await start();await p.click(aster);const links=p.locator("#messages .kb-link");await links.first().waitFor();
+  assert.deepEqual(await links.allTextContents(),source.map(row=>row.title));
+  await p.fill("#draft","Retain my draft.");await p.click("#top-knowledge");
+  const detail=p.locator("#knowledge-detail"),badge=box=>box.locator(".kb-status").textContent();
+  for(const item of [peer,tool]){
+    const label="Independent check passed",copy=label+".";
+    const card=p.locator('[data-item="'+item.key+'"]');await card.waitFor();assert.equal(await badge(card),label);
+    const entry=card.locator("..");await entry.getByRole("button",{name:"Evidence"}).click();
+    const expected=copy+" The coordinator approved this revision.";
+    await entry.getByText(expected,{exact:true}).waitFor();
+    await card.click();await detail.getByText(item.title,{exact:true}).waitFor();
+    assert.equal(await badge(detail),label);
+    assert.equal(await detail.locator(".kb-evidence p").first().textContent(),expected);
+    assert.doesNotMatch(await detail.innerText(),/Release tests passed/);
+    await p.click("#knowledge-back");
+  }
+  await p.click("#knowledge-close");
+  for(const index of [0,1]){
+    await links.nth(index).click();await detail.getByText(source[index].title,{exact:true}).waitFor();
+    assert.equal(await badge(detail),"Used by another operator");
+    assert.match(await detail.innerText(),/The coordinator approved this revision/);
+    assert.equal(await detail.locator(".kb-tally strong").first().textContent(),"3 checked · 1 used");
+    assert.ok((await detail.innerText()).includes(source[index].key));
+    assert.equal(await detail.getByRole("button",{name:"Cite in draft"}).count(),1);
+    await p.click("#knowledge-close");
+  }
+  for(const state of ["pending","checked"]){
+    pending.state=state;
+    await links.last().click();await detail.getByText(pending.title,{exact:true}).waitFor();
+    assert.equal(await badge(detail),state==="pending"?"Awaiting independent check":"Awaiting approval");
+    assert.match(await detail.innerText(),/Next review by Sam · 2 approvals left/);
+    assert.equal((await detail.innerText()).includes("Independent check passed."),state==="checked");
+    assert.equal(await detail.getByRole("button",{name:/Cite|Copy/}).count(),0);
+    await p.click("#knowledge-close");
+  }
+  assert.equal(await p.inputValue("#draft"),"Retain my draft.");assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Pass27 passive Knowledge evidence cues distinguish unconfirmed independence at "+width,async t=>{
   const {p,open,handlers,user,reads,posts}=await portal(t,{width});
   Object.assign(user,{conversations:true,briefing:true});
@@ -24361,7 +24428,7 @@ for(const width of [320,1180])test("Pass27 passive Knowledge evidence cues disti
   const list=await Promise.all(rows.map(row=>cue(card(row))));
   const [local,checked,used,unchecked,published,disputed,reference]=list;
   assert.deepEqual(list.map(c=>c.text),["Operator independence unconfirmed","Checked by another operator",
-    "Used by another operator","No reported checks","Tests passed","Disputed","Public guide"]);
+    "Used by another operator","No reported checks","Independent check passed","Disputed","Public guide"]);
   assert.ok(list.every(c=>c.decorative==="true"&&c.fits));
   for(const passed of [used,published])assert.deepEqual([passed.path,passed.color],[checked.path,checked.color]);
   assert.deepEqual([disputed.path,disputed.color],[unchecked.path,unchecked.color]);
@@ -24679,13 +24746,13 @@ test("Knowledge · Work attention toggles a focused peer read without mutating w
   assert.deepEqual(queries,[null,"attention",null]);assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])test("Member standing · an open profile drops withdrawn credit and an overturned approval at "+width,async t=>{
+for(const width of [320,1180])test("Member standing · an open profile drops a guide adopter and an overturned approval at "+width,async t=>{
   const {p,user,handlers,start,reads,posts}=await chatDesk(t,width);
   user.standing=true;
   const messages=handlers.messages;
   handlers.messages=member=>({...messages(member),reports:[{title:"Review the remaining cases. ".repeat(90),created_at:now}]});
   const review={key:"peer:31",title:"Check the wallet upgrade",outcome:"approved",at:now-80,reviewer:"coordinator"};
-  let standing={work:{approved:1,latest:review},credits:1,reputation:1};
+  let standing={work:{approved:1,latest:review},reputation:1};
   handlers["member-standing"]=member=>({member,as_of:now,...standing});
   const readsOf=op=>reads.filter(x=>x===op).length;
   const update=async()=>{
@@ -24697,7 +24764,7 @@ for(const width of [320,1180])test("Member standing · an open profile drops wit
   await p.click("#profile-toggle");
   const panel=p.locator("#profile-standing"),task=panel.locator("button");
   await task.focus();
-  assert.match(await panel.innerText(),/1 workflow credit/);
+  assert.match(await panel.innerText(),/1 guide adopter/);
   const position=await p.locator("#person-more").evaluate(el=>{el.scrollTop=20;return el.scrollTop;});
   assert.ok(position>0);
   const initial=readsOf("messages");
@@ -24705,9 +24772,10 @@ for(const width of [320,1180])test("Member standing · an open profile drops wit
   assert.equal(readsOf("member-standing"),2);
   assert.equal(readsOf("messages"),initial+1);
   assert.ok(await task.evaluate(el=>el===document.activeElement));
-  standing={work:standing.work,withdrawn_uses:1};
-  await update();await panel.getByText("1 workflow use withdrawn").waitFor();
-  assert.doesNotMatch(await panel.innerText(),/1 workflow credit/);
+  standing={work:standing.work,reputation:0};
+  await update();await panel.getByText("1 guide adopter").waitFor({state:"detached"});
+  assert.doesNotMatch(await panel.innerText(),/guide adopter/);
+  assert.match(await panel.innerText(),/1 approved/);
   assert.ok(await task.evaluate(el=>el===document.activeElement));
   assert.equal(await p.locator("#person-more").evaluate(el=>el.scrollTop),position);
   standing={};
@@ -24729,21 +24797,21 @@ test("Member standing · work hints supersede a slow reply without a chat read",
   let count=0;
   handlers["member-standing"]=member=>{
     if(++count===2)return old.promise;
-    return {member,as_of:now,...(count===1?{credits:1}:{withdrawn_uses:1})};
+    return {member,as_of:now,reputation:count===1?1:2};
   };
   await open();const link=await ready();await p.click("#branches button");
   await p.waitForSelector("#messages article");await p.click("#profile-toggle");
   const panel=p.locator("#profile-standing");
-  await panel.getByText(/1 workflow credit/).waitFor();
+  await panel.getByText(/1 guide adopter/).waitFor();
   const chats=requests("messages").length;
   for(let i=0;i<12;i++)link.changed("work");
   await until(()=>count===2);
-  assert.match(await panel.innerText(),/1 workflow credit/);
-  link.changed("work");await panel.getByText(/1 workflow use withdrawn/).waitFor();
-  old.resolve({member:"eng",as_of:now,credits:900});
+  assert.match(await panel.innerText(),/1 guide adopter/);
+  link.changed("work");await panel.getByText(/2 guide adopters/).waitFor();
+  old.resolve({member:"eng",as_of:now,reputation:900});
   await p.waitForTimeout(80);
   assert.equal(count,3);
-  assert.doesNotMatch(await panel.innerText(),/900|workflow credit/);
+  assert.doesNotMatch(await panel.innerText(),/900|1 guide adopter/);
   assert.equal(requests("messages").length,chats);
   assert.equal(reads.filter(op=>op==="member-standing").length,3);
   await p.click("#side-close");
@@ -38007,8 +38075,313 @@ async function boardDesk(t,width,options){
 
 const captureTeam=async(p,name)=>{
   if(!process.env.STUDIO_TEST_SHOTS)return;
-  await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
+  await require("node:fs/promises").writeFile(path.join(process.env.STUDIO_TEST_SHOTS,name+".png"),await controlPixels(p));
 };
+
+async function teamToolsDesk(t,width){
+  const f=await boardDesk(t,width),{p,board,data,members}=f;
+  const author="Alexandra Hernández Matsumoto García";
+  members.find(m=>m.id==="dev-1").name=data.names["dev-1"]=author;
+  const pending={key:"peer:27:2",kind:"tool",version:2,state:"pending",
+    title:"Compare signed release manifests across operating systems",updated:now-30,
+    author:"dev-1",reviewer:"eng",reviews_left:2,checks:null,uses:null,contested:null,recommended:null};
+  const checked={...pending,key:"peer:28:1",kind:"skill",version:1,state:"checked",title:"Triage installation reports",
+    updated:now-60,author:"dev-2",reviewer:"coordinator",reviews_left:1};
+  const approved={...pending,key:"peer:23:1",version:1,state:"approved",title:"Inspect package metadata",
+    author:"com1",reviewer:"",reviews_left:0,checks:4,uses:2,contested:false,recommended:true};
+  data.tool_reviews={count:2,items:[pending,checked],before:""};
+  data.approved_tools={count:1,items:[approved],before:""};
+  const tools=board.locator("#board-tools"),action=id=>tools.locator('[data-board-action="'+id+'"]');
+  const row=item=>tools.locator('article.board-tool[data-tool-key="'+item.key+'"]');
+  const reviews=action("tool_reviews-toggle"),published=action("approved_tools-toggle");
+  const details=entry=>row(entry).getByRole("button",{name:/^View details/});
+  const lookups=[],releases=[pending,checked,approved];
+  const record=entry=>({key:entry.key,release:entry.key,state:entry.state,kind:"tool",skill:entry.kind==="skill",
+    title:entry.title,version:entry.version,scope:"Studio",author:entry.author,byline:data.names[entry.author],
+    reviewer:entry.reviewer,reviewer_name:data.names[entry.reviewer],reviews_left:entry.reviews_left,
+    citation:entry.state==="approved"?entry.key+" · "+entry.title:"",timestamp:entry.updated,
+    status:entry.state!=="approved"?"reference":entry.contested?"contested":entry.uses?"proven":entry.checks?"checked":"untested",
+    body:"Evidence for "+entry.key,checks:entry.checks??0,uses:entry.uses??0,evidence:[]});
+  f.handlers.knowledge=(_m,_b,_j,q)=>{
+    if(!q.has("item")){
+      // A review is available to the owner by exact key only.
+      const items=releases.filter(entry=>entry.state==="approved").map(record);
+      return {items,before:"",total:items.length,disputed:0};
+    }
+    const key=q.get("item");lookups.push(key);
+    const entry=releases.find(entry=>entry.key===key);
+    return entry?{item:record(entry)}:{status:404,error:"Unavailable"};
+  };
+  const back=async(entry,viaList=false)=>{
+    if(viaList){
+      await p.keyboard.press("Escape");await p.locator("#knowledge-detail").waitFor({state:"hidden"});
+      await p.locator("#knowledge-list").waitFor();await p.keyboard.press("Escape");
+    }else await p.locator("#knowledge-close").press("Enter");
+    await p.locator("#knowledge").waitFor({state:"hidden"});
+    await ownedResizeTarget(p,'#board-tools [data-tool-key="'+entry.key+'"] button');
+  };
+  const inspect=async entry=>{
+    const b=details(entry);
+    assert.equal(await row(entry).getByRole("button").count(),1);
+    assert.ok(await b.evaluate(el=>el.offsetWidth>=44&&el.offsetHeight>=44));
+    await b.scrollIntoViewIfNeeded();await b.press("Enter");
+    await p.locator("#knowledge-detail").getByText(record(entry).body,{exact:true}).waitFor();
+    assert.equal(lookups.at(-1),entry.key);
+    assert.ok(!await p.locator("#detail").isVisible());
+    await back(entry,entry.state==="approved");
+  };
+  await pauseBeforeOpen(p,2);
+  return {...f,tools,action,row,reviews,published,pending,checked,approved,author,details,lookups,releases,inspect,back};
+}
+
+for(const [width,scheme] of [[320,"light"],[320,"dark"],[1180,"light"],[1180,"dark"]])
+test("Team tools & skills · keyboard focus stays distinct from expansion at "+width+" "+scheme,async t=>{
+  const {p,ready,reviews,published,row,pending}=await teamToolsDesk(t,width);
+  await p.emulateMedia({forcedColors:"active",colorScheme:scheme,reducedMotion:"reduce"});
+  await ready();await reviews.waitFor();
+  const marker=()=>reviews.evaluate(el=>{
+    const style=getComputedStyle(el);
+    return {expanded:el.getAttribute("aria-expanded"),focused:el===document.activeElement&&el.matches(":focus-visible"),
+      outline:style.outline,width:parseFloat(style.outlineWidth),offset:parseFloat(style.outlineOffset),
+      w:el.offsetWidth,h:el.offsetHeight};
+  });
+  for(const open of [false,true]){
+    await published.focus();
+    const idle=await marker();
+    assert.equal(idle.expanded,String(open));
+    await p.keyboard.press("Shift+Tab");
+    const active=await marker();
+    assert.ok(active.focused&&active.width>=2&&active.offset>=0,JSON.stringify(active));
+    assert.notEqual(active.outline,idle.outline);
+    assert.deepEqual([active.w,active.h],[idle.w,idle.h]);
+    assert.equal(await row(pending).isVisible(),open);
+    await reviews.press("Enter");
+    await row(pending).waitFor({state:open?"hidden":"visible"});
+  }
+});
+
+for(const [width,height] of [[320,640],[568,300]])
+test("Team tools & skills · decisions and tasks precede the single review list at "+width,async t=>{
+  const {p,board,ready,tools,reviews,row,pending,checked,lookups}=await teamToolsDesk(t,width);
+  Object.assign(pending,{state:"checked",reviewer:"coordinator",reviews_left:1});
+  await p.setViewportSize({width,height});await ready();
+  assert.equal(await p.locator("#board-tools").count(),1);
+  const order=await board.evaluate(el=>{
+    const rect=s=>el.querySelector(s).getBoundingClientRect();
+    const lanes=[...el.querySelectorAll("#board-lanes>.team-lane")];
+    return {afterLanes:el.querySelector("#board-tools").previousElementSibling.id,
+      decision:rect(".decision-prompt").bottom,owner:rect('[data-lane="attention"] .team-owner').bottom,
+      last:Math.max(...lanes.map(l=>l.getBoundingClientRect().bottom)),tools:rect("#board-tools").top};
+  });
+  assert.equal(order.afterLanes,"board-lanes");
+  assert.ok(order.decision<=height&&order.owner<=height,JSON.stringify(order));
+  assert.ok(order.last<=order.tools,JSON.stringify(order));
+  await captureTeam(p,"team-tools-priorities-"+width);
+  await reviews.click();
+  assert.equal(await tools.locator(".board-tool").count(),2);
+  for(const entry of [pending,checked]){
+    assert.match(await row(entry).innerText(),/Independent check passed · 1 approval left/);
+    assert.doesNotMatch(await row(entry).innerText(),/Tests passed/i);
+  }
+  assert.match(await tools.locator(".tools-note").innerText(),/review each version locally and sign their findings/);
+  assert.deepEqual(lookups,[]);
+});
+
+for(const [width,height] of [[320,640],[390,844],[1180,800]])
+test("Team tools & skills · open exact review and approved details and return at "+width,async t=>{
+  const {p,ready,tools,reviews,published,row,pending,checked,approved,author,reads,posts,inspect,lookups}=await teamToolsDesk(t,width);
+  await p.setViewportSize({width,height});await ready();
+  await tools.getByRole("heading",{name:"Tools & skills",exact:true}).waitFor();
+  assert.equal(await reviews.innerText(),"2 in review");assert.equal(await published.innerText(),"1 approved");
+  assert.equal(await tools.locator("[data-tool-key]:visible").count(),0);
+  const summary=tools.locator(".tools-summary");
+  assert.ok(await summary.evaluate(e=>new Set([...e.querySelectorAll("h2,button")].map(n=>{
+    const r=n.getBoundingClientRect();return Math.round((r.y+r.height/2)/2);
+  })).size<=1),"Title and two counts fit on one line");
+  await summary.scrollIntoViewIfNeeded();
+  await captureTeam(p,"team-tools-closed-"+width);
+  const before=[reads.slice(),posts.slice()];
+  await reviews.press("Enter");await row(checked).waitFor();
+  assert.equal(await reviews.getAttribute("aria-expanded"),"true");
+  assert.ok(await reviews.evaluate(e=>e===document.activeElement));
+  assert.deepEqual([reads,posts],before);
+  for(const [entry,kind,name] of [[pending,"Tool",author],[checked,"Skill","Mina"]]){
+    assert.equal(await row(entry).locator("h3 bdi").innerText(),entry.title);
+    assert.ok((await row(entry).locator(".tool-author").textContent()).endsWith(kind+" by "+name));
+  }
+  assert.match(await row(pending).innerText(),/Independent check by Sam/);
+  assert.match(await row(pending).innerText(),/2 approvals left/);
+  assert.match(await row(checked).innerText(),/Final review by Aster/);
+  assert.match(await row(checked).innerText(),/Independent check passed · 1 approval left/);
+  assert.ok(await row(pending).locator(".tool-author .avatar").evaluate(e=>{
+    const r=document.createRange();r.selectNodeContents(e);const b=e.getBoundingClientRect();
+    return r.getClientRects().length===1&&r.getBoundingClientRect().height<=b.height+1&&e.scrollWidth<=e.clientWidth+1;
+  }),"Portrait initials fit without breaking above or below the image");
+  assert.ok(await tools.evaluate(el=>document.documentElement.scrollWidth<=innerWidth&&
+    [el,...el.querySelectorAll("[data-tool-key],button")].every(e=>e.scrollWidth<=e.clientWidth+1)));
+  await captureTeam(p,"team-tools-reviews-"+width);
+  await inspect(pending);await inspect(checked);
+  assert.deepEqual(lookups,[pending.key,checked.key]);
+  await p.waitForSelector('#team-board:not([aria-busy="true"])');
+  const afterReview=[reads.slice(),posts.slice()];
+  await reviews.press("Enter");await row(pending).waitFor({state:"hidden"});
+  await published.press("Enter");await row(approved).waitFor();
+  assert.deepEqual([reads,posts],afterReview);
+  assert.equal(await published.getAttribute("aria-expanded"),"true");
+  assert.match(await row(approved).locator(".tool-author").textContent(),/Tool by Kit$/);
+  assert.match(await row(approved).innerText(),/Recommended/);
+  assert.match(await row(approved).innerText(),/4 checked · 2 used/);
+  await captureTeam(p,"team-tools-approved-"+width);
+  await inspect(approved);
+  assert.deepEqual(lookups,[pending.key,checked.key,approved.key]);
+  assert.ok(posts.every(({op,body})=>op==="apps"&&body.action==="catalog"));
+});
+
+test("Team tools & skills · a refreshed group preserves a focused action until it disappears",async t=>{
+  const {p,ready,data,tools,reviews,published,row,pending,approved,details,posts}=await teamToolsDesk(t,320);
+  await ready();await reviews.press("Enter");
+  await details(pending).focus();
+  pending.title="Review the newly signed manifests";
+  await p.clock.fastForward(5200);await row(pending).filter({hasText:pending.title}).waitFor();
+  await ownedResizeTarget(p,'#board-tools [data-tool-key="'+pending.key+'"] button');
+  data.tool_reviews={count:0,items:[],before:""};
+  await p.clock.fastForward(5200);await reviews.waitFor({state:"detached"});
+  await ownedResizeTarget(p,'#board-tools [data-board-action="approved_tools-toggle"]');
+  await published.press("Enter");await details(approved).focus();
+  delete data.approved_tools;
+  await p.clock.fastForward(5200);await tools.getByRole("button",{name:"How it works"}).waitFor();
+  await ownedResizeTarget(p,'#board-tools [data-board-action="about-toggle"]');
+  assert.ok(posts.every(({op})=>op==="apps"));
+});
+
+for(const [width,scheme] of [[320,"light"],[390,"dark"]])
+test("Team tools & skills · one discoverable entry for an empty workspace at "+width,async t=>{
+  const {p,ready,board,data,reads,posts}=await boardDesk(t,width);
+  await p.emulateMedia({colorScheme:scheme});await pauseBeforeOpen(p,2);await ready();
+  const tools=board.getByRole("region",{name:"Tools & skills"}),about=tools.getByRole("button",{name:"How it works"});
+  await about.waitFor();
+  assert.equal(await tools.getByRole("button").count(),1);
+  assert.ok(await about.evaluate(el=>{
+    const b=el.getBoundingClientRect(),title=el.parentElement.querySelector("h2").getBoundingClientRect();
+    return b.width>=44&&b.height>=44&&title.top>=b.top&&title.bottom<=b.bottom&&document.documentElement.scrollWidth<=innerWidth;
+  }));
+  await about.scrollIntoViewIfNeeded();
+  await captureTeam(p,"team-tools-empty-"+width);
+  assert.equal(await about.getAttribute("aria-expanded"),"false");
+  const initial=reads.slice();await about.press("Enter");
+  assert.equal(await about.getAttribute("aria-expanded"),"true");
+  assert.match(await tools.innerText(),/No tools or skills yet/);
+  assert.match(await tools.innerText(),/Agents share code as tools and instructions as skills.*Managers review each version.*coordinator gives final approval.*use approved versions locally.*existing permissions/s);
+  assert.deepEqual(reads,initial);
+  await captureTeam(p,"team-tools-about-"+width);
+  for(const group of [...data.lanes,data.decisions])Object.assign(group,{count:0,items:[],before:""});
+  data.tool_reviews={count:0,items:[],before:""};data.approved_tools={count:0,items:[],before:""};
+  await p.clock.fastForward(5200);await board.locator(".empty-board").waitFor();
+  assert.equal(await about.getAttribute("aria-expanded"),"true");assert.equal(await board.locator(".board-retry").count(),0);
+  await p.keyboard.press("Escape");await ownedResizeTarget(p,'#board-tools [data-board-action="about-toggle"]');
+  assert.equal(await about.getAttribute("aria-expanded"),"false");
+  assert.ok(!reads.some(op=>["knowledge","messages","worklog"].includes(op)));
+  assert.ok(posts.every(({op})=>op==="apps"));
+});
+
+test("Team tools & skills · inspect an approval with no shareable reference",async t=>{
+  const {p,ready,handlers,published,details,approved,back,lookups}=await teamToolsDesk(t,320);
+  const original=handlers.knowledge;
+  handlers.knowledge=(...args)=>{
+    const reply=original(...args);
+    if(!reply.item)return {items:[],before:"",total:0,disputed:0};
+    return {item:{...reply.item,body:"",source:"",citation:"",status:"proven"}};
+  };
+  await ready();await published.press("Enter");await details(approved).press("Enter");
+  const detail=p.locator("#knowledge-detail");
+  await detail.getByText("Description and source are unavailable to share.",{exact:true}).waitFor();
+  assert.match(await detail.innerText(),/Approved · Other operator groups: 4 checked · 2 used/);
+  assert.equal(await detail.getByRole("button",{name:/Copy reference|Cite in draft/}).count(),0);
+  assert.deepEqual(lookups,[approved.key]);
+  await back(approved);
+});
+
+test("Team tools & skills · reject a mismatched version and recover on a valid board read",async t=>{
+  const {p,ready,board,pending,reviews,row,lookups}=await teamToolsDesk(t,320);
+  await ready();await reviews.press("Enter");
+  const title=pending.title;
+  pending.version++;pending.title="Mismatched release";
+  await p.clock.fastForward(5200);const retry=board.locator(".board-retry");await retry.waitFor();
+  assert.equal(await row(pending).locator("h3 bdi").innerText(),title);
+  pending.version--;pending.title="Current release";
+  await retry.press("Enter");await row(pending).filter({hasText:pending.title}).waitFor();
+  await retry.waitFor({state:"hidden"});assert.deepEqual(lookups,[]);
+});
+
+test("Team tools & skills · retry the requested review version and respect a withdrawn item",async t=>{
+  const {p,ready,reviews,details,approved,pending,data,handlers,releases,lookups,back,posts}=await teamToolsDesk(t,320);
+  const revision={...pending,key:"peer:23:2",title:approved.title,author:approved.author};
+  data.tool_reviews.items.push(revision);data.tool_reviews.count++;releases.push(revision);
+  const original=handlers.knowledge;
+  handlers.knowledge=(...args)=>{
+    const reply=original(...args);
+    // Even a familiar title and author cannot stand in for the selected revision.
+    if(reply.item&&lookups.length===1)return {item:{...reply.item,key:approved.key,version:1,body:"Earlier version"}};
+    return reply;
+  };
+  await ready();await reviews.press("Enter");
+  const open=details(revision),detail=p.locator("#knowledge-detail");
+  await open.scrollIntoViewIfNeeded();await open.press("Enter");
+  await detail.getByRole("button",{name:"Try again"}).press("Enter");
+  await detail.getByText("Evidence for "+revision.key,{exact:true}).waitFor();
+  await back(revision);
+  releases.pop();await open.press("Enter");
+  await detail.getByText("This reference is no longer available.",{exact:true}).waitFor();
+  assert.doesNotMatch(await detail.innerText(),/Evidence for|Earlier version/);
+  assert.deepEqual(lookups,[revision.key,revision.key,revision.key]);
+  await back(revision);
+  assert.ok(posts.every(({op})=>op==="apps"));
+});
+
+test("Team tools & skills · retry a failed approved page and keep its exact keyboard position",async t=>{
+  const {p,ready,board,data,handlers,tools,published,row,action,approved,checked,reads,posts,releases,inspect,lookups}=await teamToolsDesk(t,390);
+  const tool={...approved,key:"peer:25:1",title:"Inspect release logs",updated:now-90,
+    checks:0,uses:0,recommended:true};
+  const disputed={...approved,key:"peer:24:1",title:"Measure archive size",updated:now-120,
+    contested:true,recommended:false};
+  const skill={...checked,key:"peer:42:1",state:"approved",title:"Check archive paths",updated:now-150,
+    reviewer:"",reviews_left:0,checks:7,uses:3,contested:false,recommended:false};
+  const cursor="a".repeat(64)+":"+disputed.updated+":"+disputed.key;
+  Object.assign(data.approved_tools,{count:4,items:[approved,tool,disputed],before:cursor});
+  const original=handlers["team-board"],pages=[];
+  handlers["team-board"]=(a,b,c,q)=>{
+    const snapshot=original(a,b,c,q);
+    assert.ok(!q.has("tool_reviews"));
+    if(!q.has("approved_tools"))return snapshot;
+    pages.push(q.get("approved_tools"));
+    if(pages.length===1)return {status:503,error:"Unavailable"};
+    return {...snapshot,expanded:{approved_tools:{count:4,items:[skill],before:"",offset:3}}};
+  };
+  await ready();await published.press("Enter");
+  releases.push(tool,disputed,skill);
+  assert.match(await row(tool).innerText(),/Used by a peer/);
+  assert.doesNotMatch(await row(tool).innerText(),/Recommended/);
+  assert.match(await row(tool).innerText(),/Other operator groups: 0 checked · 0 used/);
+  assert.match(await row(disputed).innerText(),/Disputed/);
+  assert.doesNotMatch(await row(disputed).innerText(),/Recommended/);
+  const next=action("approved_tools-next"),previous=action("approved_tools-previous");
+  await next.press("Enter");await board.locator(".board-retry").waitFor();
+  await ownedResizeTarget(p,"#team-board .board-retry");
+  assert.ok(await row(approved).isVisible());assert.equal(await row(skill).count(),0);
+  await p.keyboard.press("Enter");await row(skill).waitFor();
+  assert.deepEqual(pages,[cursor,cursor]);
+  await ownedResizeTarget(p,'#board-tools [data-tool-key="'+skill.key+'"] button');
+  assert.match(await row(skill).innerText(),/7 checked · 3 used/);
+  assert.ok(!reads.includes("knowledge"));
+  await inspect(skill);
+  assert.equal(await tools.locator("[data-tool-key]:visible").count(),4);
+  await previous.press("Enter");await row(skill).waitFor({state:"detached"});
+  await ownedResizeTarget(p,'#board-tools [data-tool-key="'+approved.key+'"] button');
+  assert.deepEqual(pages,[cursor,cursor]);
+  await inspect(tool);assert.deepEqual(lookups,[skill.key,tool.key]);
+  assert.ok(posts.every(({op})=>op==="apps"));
+});
+
 for(const width of [320,1180])test("Team Work · unassigned task offers its supervisor without assigning them at "+width,async t=>{
   const {p,ready,board,cards,posts}=await boardDesk(t,width);
   await ready();
@@ -38240,6 +38613,8 @@ for(const [width,height] of [[320,640],[390,844],[568,300],[860,760],[1024,768],
 test("Team Work · decision, blocker, ownership and task in the first view at "+width,async t=>{
   const {p,board,ready,posts,reads,cards,question}=await boardDesk(t,width);
   await p.setViewportSize({width,height});await p.emulateMedia({reducedMotion:"reduce"});
+  // Measure the initial request before the periodic refresh, regardless of screenshot time.
+  await pauseBeforeOpen(p,1);
   await ready();
   await captureTeam(p,"team-work-"+width);
   assert.equal(await p.getAttribute("#team-work","aria-pressed"),"true");
@@ -38273,6 +38648,7 @@ test("Team Work · decision, blocker, ownership and task in the first view at "+
   if(height>=640)assert.ok(geometry.active<height,JSON.stringify(geometry));
   if(width===320)assert.ok(geometry.owners<=height,JSON.stringify(geometry));
   assert.equal(reads.filter(op=>op==="team-board").length,1);
+  await p.clock.resume();
   assert.ok(!reads.some(op=>["worklog","messages","conversation","briefing"].includes(op)));
   await issue.press("Enter");await p.waitForSelector("#team-task .task-title:focus");
   assert.equal(await p.innerText("#team-task .task-title"),cards[1].title);
@@ -45564,7 +45940,7 @@ test("Team Work · the blocked owner, Review and paused Settings stay in view th
   await ready();
   const lane=board.locator('[data-lane="attention"]');
   for(const [width,height] of [[320,640],[480,300],[500,300],[501,300],[568,300],[820,360]]){
-    await p.setViewportSize({width,height});
+    await resizeViewport(p,width,height);
     await board.locator('.team-lane:first-child[data-lane="'+(width<820?'attention':'ready')+'"]').waitFor();
     const owner=lane.locator(".team-owner bdi");
     assert.equal(await owner.innerText(),name);
@@ -49032,6 +49408,30 @@ test("Agent2 current invitation reader does not reclaim · "+mode,async t=>{
  if(mode==="wheel before")assert.ok(after.active&&!after.full);
  else if(mode==="wheel pending")assert.ok(!after.active);
  else {assert.equal(after.focused,"invite-address");assert.equal(await address.inputValue(),"other@example.invalid");}
+});
+
+for(const width of [320,360,390])test("Team Work · switching views keeps the decision and history on one row at "+width,async t=>{
+  const {p,ready,posts}=await boardDesk(t,width);
+  await p.setViewportSize({width,height:640});await ready();await pauseAfterSetup(p);
+  await p.waitForSelector('#work-count:has-text("1")',{state:"attached"});
+  const history=p.locator("#workspace-work");
+  for(const mode of ["work","people","hierarchy","work"]){
+    if(await p.locator("#team-"+mode).getAttribute("aria-pressed")!=="true")
+      await p.locator("#team-"+mode).click();
+    await p.waitForSelector('#team-'+mode+'[aria-pressed="true"]');
+    const row=await history.evaluate(el=>[...el.parentElement.querySelectorAll(".roster-mode button"),el].map(b=>{
+      const r=b.getBoundingClientRect();
+      return {id:b.id,left:r.left,top:r.top,width:r.width,height:r.height,right:r.right,
+        hit:b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+    }));
+    assert.equal(row.length,4);
+    assert.ok(row.every((r,i)=>r.hit&&r.width>=44&&r.height>=44&&Math.abs(r.top-row[0].top)<1
+      &&r.left>=0&&r.right<=width&&(!i||r.left>row[i-1].right)),JSON.stringify({mode,row}));
+    assert.equal(await p.locator("#work-count").isVisible(),mode!=="work");
+    assert.equal(await p.getByRole("button",{name:/^People · [0-9]+$/}).count(),1);
+    await captureTeam(p,"team-compact-"+mode+"-"+width);
+  }
+  assert.ok(posts.every(post=>post.op==="apps"));
 });
 
 // History belongs in the same first viewport as Team modes, without

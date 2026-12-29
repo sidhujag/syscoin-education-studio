@@ -38,19 +38,15 @@ def _method_use(scope, author, adopters):
 def _evidence(db, now, active):
     """Aggregate current proofs only, without titles, endorsements, private results or raw samples."""
     founder_id = roster.coordinator(db)
-    from . import org_economy, org_growth, org_learning, org_peer_access, org_shared_work
-    winners = org_economy._winners(db)
-    adopters = org_economy._adopters(db, now, winners)
-    facts = {key: dict(reputation=len(adopters.get(key, ())), credits={}, verified={}, studies={})
+    from . import org_growth, org_guides, org_learning, org_peer_access, org_shared_work
+    adopters = org_guides.adopters(db, now)
+    facts = {key: dict(reputation=len(adopters.get(key, ())), verified={}, studies={})
              for key in active}
     if adopters and org_peer_access.active(db) and org_shared_work.access(db)["enabled"]:
         scope = org_peer_access.Scope(db, now, founder_id)
         for actor, users in adopters.items():
             if actor in facts and users and (use := _method_use(scope, actor, users)):
                 facts[actor]["method_use"] = use
-    for row in winners.values():
-        fields = facts[row["author"]]["credits"]
-        fields[row["field"]] = fields.get(row["field"], 0) + 1
     for actor, kind, count in db.execute(f"""SELECT member_id,kind,count(*) FROM org_milestones
             WHERE kind IN ('verified','accepted') AND {org_growth.current(db)}
             GROUP BY member_id,kind"""):
@@ -178,7 +174,7 @@ def _snapshot(db, batch, now, reorganize, *, bounded=False):
     if planned:
         rules["planned_departments"] = planned
     if any("method_use" in item for item in facts.values()):
-        rules["method_use"] = ("Reputation and credits describe use. Operator hints group adopters. "
+        rules["method_use"] = ("Reputation counts distinct users of verified guides. Operator hints group adopters. "
                                "Shared or unknown operators add no cross-operator evidence. Each other "
                                "operator counts once. Use alone cannot establish independent validation "
                                "or justify promotion.")

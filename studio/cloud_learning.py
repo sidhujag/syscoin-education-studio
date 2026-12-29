@@ -88,19 +88,11 @@ def _count(number,label):
     return f"{number} {label}{'' if number==1 else 's'}"
 
 
-def _outcomes(db,now,studies):
-    from . import org_economy
+def _outcomes(studies):
     if studies["verified"]:
         costs=_count(studies["unknown_costs"],"unconfirmed cost")
         yield dict(title="Independently verified studies",source="Studio",status="verified",
                    detail=f"{studies['verified']} verified · {costs} across started studies")
-    if org_economy.installed(db):
-        score=org_economy.overview(db,now)
-        earned=sum(m["earned"] for m in score["members"])
-        if earned:
-            contributions=_count(earned,"verified contribution")
-            allocations=_count(len(score["allocations"]),"active priority allocation")
-            yield dict(title="Shared tools",source="Studio",status="verified",detail=f"{contributions} · {allocations}")
 
 
 def _grant(db,now,data,*,deployment=""):
@@ -187,4 +179,4 @@ def view(db,now,*,deployment="",study_before=""):
                 progress=org_outcome_costs.progress(db,now,studies),
                 mail=dict(inquiries=[],contacts=[],items=[]),service_reviews=org_service_receipts.reviews(db),
                 studies=[_study(s,db) for s in owner_page],older_studies=older_studies,
-                grants=grants,outcomes=list(_outcomes(db,now,studies)))
+                grants=grants,outcomes=list(_outcomes(studies)))

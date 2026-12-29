@@ -63,6 +63,7 @@
 !studio/agent_parallel.py
 !studio/agent_peer_choice.py
 !studio/agent_peer_compute.py
+!studio/agent_peer_review.py
 !studio/agent_peer_tools.py
 !studio/agent_peer_work.py
 !studio/agent_peers.py
@@ -73,6 +74,7 @@
 !studio/agent_recall.py
 !studio/agent_reflection.py
 !studio/agent_relay.py
+!studio/agent_release.py
 !studio/agent_resource_turn.py
 !studio/agent_resources.py
 !studio/agent_session_controls.py
@@ -80,6 +82,7 @@
 !studio/agent_session_skills.py
 !studio/agent_session_tools.py
 !studio/agent_shared.py
+!studio/agent_skill.py
 !studio/agent_social.py
 !studio/agent_social_cli.py
 !studio/agent_store.py

@@ -1,8 +1,9 @@
-import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog } from "./ui.js";
+import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog } from "./ui.js";
 
-const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
-const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
+const kinds=[["","All"],["tool","Tools & skills"],["writing","Notes"],["guide","Guides"]];
+const kindName={method:"Note",tool:"Tool",note:"Note",guide:"Guide"};
 const results={pass:"Check passed",fail:"Check failed",used:"Reused",stopped:"Stopped using",rejected:"Rejected"};
+const canCite=item=>!inReview(item)&&item.citation!=="";
 
 const icons={
   check:"m5 12 4 4 10-10",question:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 4 2.8c-.9.4-1 1-1 2.2m0 3h.01",
@@ -16,17 +17,26 @@ const icon=name=>pathIcon(icons[name]);
 // a shortcut. The caller still opens the exact current, permitted record.
 export function linkReferences(body,open){
   // The title bound counts codepoints, just like the source title.
-  const pattern=/^((?:method|tool|note|report|knowledge):[1-9]\d{0,18}|guide:[1-9]\d{0,18}:[1-9]\d{0,9}|starter:[a-f0-9]{24}) · (.{1,240}?)( · Revision [1-9]\d{0,9})?$/gmu;
+  const pattern=/^((?:method|tool|note|report|knowledge):[1-9]\d{0,18}|guide:[1-9]\d{0,18}:[1-9]\d{0,9}|starter:[a-f0-9]{24}) · (.{1,240}?)( · Revision [1-9]\d{0,9})?$/u;
+  // The revision displayed on an exact release must agree with its key.
+  const release=/^(peer:(?<id>[1-9]\d{0,15}):(?<version>[1-9]\d{0,15})) · (?<title>.{1,240}) · Revision \k<version>$/u;
   for(const segment of [...body.childNodes]){
     if(segment.nodeType!==Node.TEXT_NODE||!segment.data.includes(" · "))continue;
     const content=[],value=segment.data;
     let offset=0;
-    for(const match of value.matchAll(pattern)){
+    for(const match of value.matchAll(/^.+$/gm)){
+      const exact=release.exec(match[0]),reference=exact||pattern.exec(match[0]);
+      if(!reference)continue;
+      if(exact){
+        const {id,version}=exact.groups;
+        if(!Number.isSafeInteger(Number(version))||!Number.isSafeInteger(Number(id)))continue;
+      }
+      const key=reference[1];
       // Published notes and field reports have no revision suffix. Any
       // such ending belongs to their authored title, not citation metadata.
-      const title=match[2]+(/^(?:knowledge|report):/.test(match[1])?(match[3]||""):"");
+      const title=exact?exact.groups.title:reference[2]+(/^(?:knowledge|report):/.test(key)?(reference[3]||""):"");
       if([...title].length>240)continue;
-      const b=button("",()=>open(match[1]),"kb-link");
+      const b=button("",()=>open(key),"kb-link");
       b.title=match[0];b.ariaLabel="Open knowledge · "+match[0];
       b.append(icon("book"),node("span","",title));
       content.push(value.slice(offset,match.index),b);
@@ -38,25 +48,34 @@ export function linkReferences(body,open){
 
 function badge(item){
   const tags=node("span","kb-tags");
-  // Release tests and subsequent reports are separate kinds of evidence.
-  const release=item.published&&item.status==="untested";
-  const state=release?"checked":item.status;
+  const passed=item.status==="untested"&&(item.published||item.release&&item.state==="approved");
+  const state=inReview(item)?"untested":passed?"checked":item.status;
   const status=node("span","kb-status "+state,evidenceLabel(item)||item.scope);
   status.prepend(icon(["contested","untested","local"].includes(state)?"question":state==="reference"?"book":"check"));
-  tags.append(status,node("span","kb-kind",kindName[item.kind]));
+  tags.append(status,node("span","kb-kind",item.skill?"Skill":kindName[item.kind]));
   return tags;
 }
-function facts(item){
+function facts(item,extra=""){
   const official=item.scope==="Public guide";
   const date=calendarDate(item.timestamp,official);
-  const box=node("span","kb-meta",line(item.byline&&memberDisplayName(item.byline),official?(date?"Checked "+date:"Check date unknown"):date));
+  const box=node("span","kb-meta",line(item.byline&&memberDisplayName(item.byline),official?(date?"Checked "+date:"Check date unknown"):date,extra));
   if(item.timestamp&&!official)box.title=new Date(item.timestamp*1000).toLocaleString();
   return box;
 }
 function evidence(item){
   const panel=node("section","kb-evidence");
   panel.append(node("h4","","Evidence"));
-  if(item.published)panel.append(node("p","kb-meta","Release tests passed. The coordinator approved this revision."));
+  const check="Independent check passed.";
+  if(inReview(item)){
+    if(item.state==="checked")panel.append(node("p","kb-meta",check));
+    panel.append(node("p","kb-meta",reviewProgress(item)));
+    return panel;
+  }
+  if(item.citation===""){
+    panel.append(node("p","kb-meta",releaseUsage(item)),node("p","kb-meta","Description and source are unavailable to share."));
+    return panel;
+  }
+  if(item.published||item.release&&item.state==="approved")panel.append(node("p","kb-meta",check+" The coordinator approved this revision."));
   const tally=(name,summary)=>{
     const row=node("div","kb-tally");
     row.append(node("span","",name),node("strong","",summary));
@@ -86,7 +105,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const search=$("knowledge-search"),filters=$("knowledge-filters"),list=$("knowledge-list");
   const detail=$("knowledge-detail"),back=$("knowledge-back"),more=$("knowledge-more"),status=$("knowledge-status");
   const scroll=$("knowledge-results"),open=$("open-knowledge"),launch=$("rail-knowledge");
-  let kind="",key="",before="",session,read,pick,timer,target,returnFocus;
+  let kind="",key="",before="",session,read,pick,timer,target,returnFocus,restoreFocus;
   const first=button("First results",()=>load(),"quiet");
   first.hidden=true;scroll.prepend(first);
   let cursors=[];
@@ -156,7 +175,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }
     if(!item){b.closest(".kb-entry")?.remove();return;}
     b.dataset.status=item.status;
-    const content=[badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item)];
+    const content=[badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item,item.release&&line(revision(item),releaseUsage(item)))];
     // A fresh detail read can leave the displayed card exactly unchanged.
     // Keep those text nodes attached so a reader's selection survives.
     if(content.length!==b.childNodes.length||content.some((el,i)=>!el.isEqualNode(b.childNodes[i])))
@@ -175,7 +194,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     resetInline();
     if(key)resetDetail();
     present(b,null);target=null;
-    status.textContent=total?"This entry is no longer disputed.":"No disputed methods or tools.";
+    status.textContent=total?"This entry is no longer disputed.":"No disputed entries.";
     if(!b){
       // Returning from a task may re-read the reference after it has left
       // the filtered list. Reload hides the dispute control, so use the
@@ -217,7 +236,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     top.setAttribute("aria-expanded","false");
     launch.classList.remove("current");
     if(focus&&returnFocus?.isConnected&&returnFocus.getClientRects().length)returnFocus.focus({preventScroll:true});
-    session=returnFocus=null;
+    else if(focus)restoreFocus?.();
+    session=returnFocus=restoreFocus=null;
   }
   function undock(){
     if(!isDocked())return;
@@ -248,7 +268,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     return {kind,term:search.value,key,offset:start?0:scroll.scrollTop,anchor:offsetOf(from)??anchor,
       path:cursors.slice(start,i+1)};
   }
-  const revision=item=>item.revision?"Revision "+item.revision:item.version;
+  const revision=item=>item.revision?"Revision "+item.revision:
+    item.release&&item.version?"Revision "+item.version:item.version;
   const reference=item=>item.citation||line(item.key,item.title,revision(item)).replaceAll("@","＠");
   function source(item,showChecked=true){
     const box=node("div","kb-source");
@@ -281,7 +302,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   function draw(item,sourceVersion){
     const title=node("h3","",item.title),intro=node("div","kb-intro");
     const version=item.scope==="Public guide"?"Version "+(item.version||"unknown"):revision(item);
-    intro.append(badge(item),title,facts(item),node("small","kb-meta",line(item.scope,version,item.key)));
+    intro.append(badge(item),title,facts(item),node("small","kb-meta",line(item.scope,version,item.release||item.key)));
     const actions=node("div","kb-actions"),feedback=node("small","kb-feedback");
     feedback.setAttribute("role","status");
     const act=(label,run)=>actions.append(button(label,()=>{
@@ -361,14 +382,16 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       };
       actions.append(message);
     }
-    if(session)act("Cite in draft",cite);
-    act("Copy reference",copy);
+    if(canCite(item)){
+      if(session)act("Cite in draft",cite);
+      act("Copy reference",copy);
+    }
     detail.replaceChildren(intro,actions,feedback,node("p","kb-text",item.body||item.summary));
     if(item.example)detail.append(node("pre","kb-example",item.example));
     // For a public guide the introductory UTC date is the source check date.
     const showSourceDate=item.scope!=="Public guide";
     if(item.source||(showSourceDate&&item.checked))detail.append(source(item,showSourceDate));
-    if(item.status!=="reference")detail.append(evidence(item));
+    if(item.release||item.status!=="reference")detail.append(evidence(item));
   }
   const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);
   async function inspect(id,from,top){
@@ -419,7 +442,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           if(resolved(b,current))return;
           const changed=b.dataset.status!==current.status;
           inline.replaceChildren();present(b,current);
-          if(mode==="cite"&&changed)inline.textContent="The evidence changed. Review it before citing.";
+          if((mode==="cite"||mode==="copy")&&!canCite(current))inline.textContent=inReview(current)?
+            "This revision is awaiting approval.":"This version has no shareable reference.";
+          else if(mode==="cite"&&changed)inline.textContent="The evidence changed. Review it before citing.";
           else if(mode==="cite")cite(current,inline);
           else if(mode==="copy")copy(current,inline);
           else if(mode==="evidence")inline.append(evidence(current));
@@ -448,10 +473,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       },symbol==="cite"?"kb-cite":"");
       control.prepend(icon(symbol));row.append(control);
     }
-    if(item.status!=="reference")action("Evidence","down","evidence");
+    if(item.release||item.status!=="reference")action("Evidence","down","evidence");
     action(item.scope==="Field report"?(item.source?"Topic":"Details"):
       item.task_key||item.source?"Source":"Details","source","source");
-    action(session?"Cite":"Copy","cite",session?"cite":"copy");
+    if(canCite(item))action(session?"Cite":"Copy","cite",session?"cite":"copy");
     return entry;
   }
   async function load(append=false,saved=null,retryFrom=null){
@@ -602,8 +627,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       summary(data.total??list.childElementCount,data.disputed??list.querySelectorAll(".contested").length);
       const handoff=ownsFocus();
       const readingStatus=(append||retryFrom)&&!handoff&&document.activeElement===status;
-      const empty=({method:"No methods found.",tool:"No tools found.",note:"No notes found.",
-        guide:"No guides found.",contested:"No disputed methods or tools."})[kind]||"Nothing shared here yet.";
+      const empty=({tool:"No tools or skills found.",writing:"No notes found.",
+        guide:"No guides found.",contested:"No disputed entries."})[kind]||"Nothing shared here yet.";
       status.textContent=list.childElementCount?(readingStatus?(append?
         (rows.length?"More results loaded.":"No additional results on this page."):"Results loaded."):""):
         data.total>0&&(initial||before)?"No results on this page.":term?"No matches. Try a shorter search.":empty;
@@ -653,9 +678,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     kind=value;
     for(const b of filters.children)b.setAttribute("aria-pressed",String(b.dataset.kind===kind));
   }
-  function show({kind:type="",term="",key:id="",offset=0,path=[],anchor}={}){
+  function show({kind:type="",term="",key:id="",offset=0,path=[],anchor,restore}={}){
     if(!allowed())return;
-    session=thread();if(!box.open)returnFocus=document.activeElement;
+    session=thread();
+    if(!box.open){returnFocus=document.activeElement;restoreFocus=restore;}
     filter(type);search.value=term;
     if(!box.open){
       if(dock(()=>{if(isDocked())close(false,true);})){
@@ -729,7 +755,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     e.preventDefault();find();
   });
   return {
-    find,reference:key=>show({key,term:key}),
+    find,reference:(key,restore)=>show({key,term:key,restore}),
     watchContacts:()=>authorContact?.watch(),updateContact:reader=>authorContact?.refresh(reader),
     clear(){close(false);open.hidden=top.hidden=true;},
     chatChanged(){

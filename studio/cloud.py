@@ -1,5 +1,6 @@
 """Same-origin Studio API. Background work runs only on the authorized daemon."""
 from contextlib import nullcontext
+from functools import partial
 from decimal import Decimal, InvalidOperation
 from dataclasses import asdict, dataclass, field
 from types import SimpleNamespace
@@ -201,14 +202,15 @@ class Service:
             with org_store.database(self.swarm.db_path) as db:
                 return response(org_library_view.page(db,int(time.time()),**data))
         if op=="peers":
-            from . import org_peers
+            from . import org_peers, org_team_board
             with org_store.database(self.swarm.db_path) as db:
                 before=organization._cursor(data,"before") or 0
                 now=int(time.time())
                 if data.get("resource")=="uses":
                     from . import app_resources
                     return response(app_resources.owner_uses(db,now,before=before))
-                page=org_peers.owner(db,now,before=before,attention=data.get("resource")=="attention")
+                page=org_peers.owner(db,now,before=before,attention=data.get("resource")=="attention",
+                                     omit=partial(org_team_board.listed_peer_tool,reviewers={}))
                 return response(dict(available=True,**page) if page else dict(available=False,records=[]))
         if op=="public":
             from . import cloud_public
@@ -750,7 +752,8 @@ def routes(service=None):
         if op not in (WRITES if write else READS):
             return error(404, "Unknown operation.")
         allowed = ({"op","member","before","category"} if op=="thread_files" else
-                   {"op","start","end","lane","before","ready","working","attention","review","done","decisions"} if op=="team-board" else
+                   {"op","start","end","lane","before","ready","working","attention","review","done","decisions",
+                    "tool_reviews","approved_tools"} if op=="team-board" else
                    {"op","member","before","item","thread","events","linked_before","outputs_before","search"} if op=="worklog" else
                    {"op","member","before","root"} if op in ("conversation","channel-read") else
                    {"op","member","before"} if op=="messages" else

@@ -58,6 +58,11 @@ def install(db):
         ON org_peer_rulings(event,id DESC)""")
 
 
+def _limits(db, members):
+    return {(r["actor"],r["resource"]):r for r in db.execute("""SELECT * FROM org_peer_limits
+        WHERE actor = ANY(%s::text[])""",(list(members),))}
+
+
 def _limit(db, actor, resource, *, current=None):
     if current is not None:
         row = current.get((actor,resource))
@@ -86,10 +91,10 @@ def _binding(scope, actor, resource, limit):
         return digest([seat.grant, resource, limit["revision"]])
 
 
-def _token(db, scope, resource, *, actor=None):
+def _token(db, scope, resource, *, actor=None, current=None):
     if scope and resource in _RESOURCES:
         member = scope.actor if actor is None else actor
-        return _binding(scope, member, resource, _limit(db, member, resource))
+        return _binding(scope, member, resource, _limit(db, member, resource, current=current))
 
 
 def token(db, now, actor, resource):
@@ -177,8 +182,11 @@ def tools(db, scope, signed, purpose, result):
     row = result["record"]
     # Only the intended audience can read a team artifact. The use ledger
     # records the identifier and version, never its source or test data.
+    release = row.get("release")
+    reference = row["id"] if not release or release.startswith("peer:") else 0
+    summary = f"Fetched {release}" if release else f"Fetched contribution #{reference}"
     return _record(db,scope,"tools",signed,_purpose(purpose),
-                   f"Fetched method #{row['id']} · {row['fingerprint'][:16]}",result,row["id"],operation=operation)
+                   f"{summary} · {row['fingerprint'][:16]}",result,reference,operation=operation)
 
 
 def _knowledge(db, scope, signed, data, *, vector=None):
@@ -281,8 +289,7 @@ def _current_overview(db, view, members, *, maximum=None):
                and any(p["id"]==view.actor for p in org_roster._lineage(db,member,members=view._members)[1:])]
     if not members:
         return dict(events=[], before=0)
-    limits = {(r["actor"],r["resource"]):r for r in db.execute("""SELECT * FROM org_peer_limits
-        WHERE actor = ANY(%s::text[])""",(members,))}
+    limits = _limits(db, members)
     # The same current actor/category pairs share one snapshot. Preserve the
     # bounded newest-ID fast path and exact time/clock fallback.
     current = """at>%(after)s AND at<=%(now)s

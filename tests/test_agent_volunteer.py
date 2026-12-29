@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_models
-from studio.agent_cooperation import Challenge, Problem
+from tests.portable_challenge import Challenge, Problem
 from studio.agent_volunteer import Volunteer
 from tests.agent_fixture import operator_directory
 from tests import seeded_roster
@@ -26,8 +26,8 @@ class VolunteerAllowance(TestCase):
     def reopen(self):
         original = charter(self.root, **self.terms)
         return Challenge(original.board.coordinator, "unused-reservation", objective=OBJECTIVE,
-                         problems={"retired": Problem("oldcheck", "oldcheck", []),
-                                   "remaining": Problem("freshcheck", "freshcheck", [])},
+                         problems={"retired": Problem("oldcheck", "oldcheck"),
+                                   "remaining": Problem("freshcheck", "freshcheck")},
                          volunteers=[Volunteer(original.people["auxpow"].agent, 1)], limit=2)
 
     def reserve(self, challenge):

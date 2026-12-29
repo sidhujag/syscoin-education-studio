@@ -135,7 +135,7 @@ class _Chart(Choices):
             "current contributions, those checked or used by a different known operator, and those "
             "contested. They can overlap. adopters counts distinct independent operator groups with confirmed, "
             "uncontested use, not individual people. joined_at is the current signed placement time. "
-            "Reputation and credits are retained workflow accounting, separate from peer_work. "
+            "Reputation counts distinct current adopters of verified guides. "
             "task_work counts current manager approvals and requests "
             "for changes separately. Pending includes work awaiting review or revision. "
             "A manager's judgment does not establish independent validation. "
@@ -145,7 +145,7 @@ class _Chart(Choices):
             "Weigh interest in a role and volunteered work alongside outcomes when choosing duties "
             "and reporting lines. Volunteering offers help and implies no request for a promotion. "
             "Missing evidence is neutral. Never infer rank, reasoning ability, cost or permissions "
-            "from credit. Choose a chart, never grant access."), schema
+            "from adoption counts. Choose a chart, never grant access."), schema
 
     def unpack(self, value):
         if self._navigation():

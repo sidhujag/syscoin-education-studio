@@ -450,6 +450,33 @@ class SignedRecords(TestCase):
         self.a.claim(root, grant=fresh["grant"], operation="renew")
         self.assertEqual(len(self.a.sync()["records"]), 1)
 
+    def test_team_tool_fetch_requires_the_exact_submission(self):
+        from studio.agent_peer_tools import TOOL_ABI
+        self.start()
+        root = self.offer(audience="team")
+        tool = dict(name="Copy line", purpose="Preserve one line.", abi=TOOL_ABI,
+                    source="def copy(line): return line", runtime="Python 3",
+                    contract=dict(input="One line", output="The original line"))
+        submitted = self.a.publish_tool(root, tool, source="Build instructions", grant=self.grant_a,
+                                        operation="team-tool")
+        entry = submitted["id"]
+        self.assertEqual(submitted["state"], "active")
+        shared = self.b.fetch(entry, grant=self.grant_b)
+        self.assertEqual(shared["artifact"], tool)
+        self.assertEqual(shared["record"]["audience"], "team")
+        self.assertFalse(shared["validation"])
+        self.reject(self.b.fetch, shared["record"]["release"], grant=self.grant_b)
+
+        # The implementation fingerprint alone ignores a changed caption.
+        def store_artifact(value):
+            with self.w.db(write=True) as db:
+                db.execute("UPDATE org_peer_artifacts SET artifact=%s WHERE entry=%s",
+                           (json.dumps(value), entry))
+        store_artifact(dict(tool, purpose="Changed description."))
+        self.reject(self.b.fetch, entry, grant=self.grant_b)
+        store_artifact(tool)
+        self.assertEqual(self.b.fetch(entry, grant=self.grant_b), shared)
+
     def test_branch_change_during_handoff_keeps_open_collaboration(self):
         self.start()
         private = self.offer(audience="team", exclusive=True)

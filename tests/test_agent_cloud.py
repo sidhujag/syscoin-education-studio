@@ -182,18 +182,20 @@ with deployment() as fleet:
 
         with pg_pool(shared=True) as team:
             app = Workspace(team)
-            charter(None, workspace=app, slots=self.fleet, create=True)
+            charter(None, workspace=app, slots=self.fleet, create=True, independent=True)
             def reopen():
-                return charter(None, workspace=app, slots=cloud.Fleet(self.directory, self.key))
+                return charter(None, workspace=app, slots=cloud.Fleet(self.directory, self.key), independent=True)
             result = advance(reopen)
             self.assertEqual(len([j for j in result["jobs"] if j["state"] == "verified"]), 4)
-            self.assertEqual([r["trace"]["review"]["passed"] for r in result["jobs"]
-                              if "review" in r["trace"]], [True, False])
+            authors = {r["member"] for r in result["jobs"] if r["trace"].get("tool")}
+            self.assertEqual(authors, {"auxpow", "protocol"})
+            for participant in reopen().people.values():
+                self.assertFalse(participant.agent.inspect()["selected"])
             self.assertEqual(reopen().tick()["state"], "completed")
 
     @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
     @seeded_roster.workspace()
-    def test_slot_adapter_discovers_shared_tools_without_draining_the_outbox(self):
+    def test_slot_adapter_discovers_local_tools_without_draining_the_outbox(self):
         from studio.agent_connector import Studio
         from tests.pg_fixture import pg_pool
         from studio.pg_workspace import Workspace
@@ -201,7 +203,7 @@ with deployment() as fleet:
 
         with pg_pool(shared=True) as team:
             app = Workspace(team)
-            terms = dict(workspace=app, slots=self.fleet, include_update=False)
+            terms = dict(workspace=app, slots=self.fleet, include_update=False, independent=True)
             charter(None, create=True, **terms)
             advance(lambda: charter(None, **terms))
             person = Agent(self.fleet.slot("protocol"))
@@ -210,7 +212,7 @@ with deployment() as fleet:
             op = person.message("auxpow", "Independent pending question.")
             record = example("proof", "z")["input"]
             task = person.goal(OBJECTIVE, text=record, selection=source_ref.records(record, by_format=True),
-                               tool="auto", shared=True, exact=True)
+                               tool="auto", exact=True)
             def wake():
                 return cloud.Fleet(self.directory, self.key).tick(
                     ["protocol"], studios={"protocol": adapter}, steps=3)

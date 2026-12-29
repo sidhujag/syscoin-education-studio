@@ -340,10 +340,10 @@ function costView(costs,people){
     studies:["Study findings","Verified findings","Lead"],
     tasks:["Managed tasks with criteria","Verified tasks","Member"],
     unscored:["Other managed tasks",null,"Member"],
-    tools:["Shared tools","Current adoptions","Author"],
+    publication:["Publications",null,"Member"],
     ordinary:["Ordinary model calls",null,"Member"],helper:["Helper inference",null,"Member"],
     voice:["Voice calls",null,"Member"],compute:["Compute executions",null,"Member"],
-    rentals:["Compute leases",null,"Member"],tool_runs:["Tool executions",null,"Member"]
+    rentals:["Compute leases",null,"Member"]
   };
   for(const [key,c] of Object.entries(costs)){
     const [title,outcome,role]=kinds[key]||[operations[key]||label(key),"Confirmed operations","Member"];
@@ -353,7 +353,6 @@ function costView(costs,people){
       ["Pending",r.pending||null],[outcome,outcome?r.outcomes:null],
       [key==="studies"?"Negative findings":"With negative findings",r.negative||null],
       ["Decisions to adopt",r.adopted||null],["Verified repeats",r.repeats||null],
-      ["Measured improvements",r.improved||null],
       [["tasks","unscored"].includes(key)?"Peak reports":"Reported",price(r)],
       ["Charges",r.charges||null],["Shared invoices",r.shared_invoices||null],
       ["Includes existing charges",r.linked_charges||null],
@@ -370,7 +369,6 @@ function costView(costs,people){
       unitCost(c.per_outcome_micros,c.reported_micros)+" per outcome":
       outcome?"No confirmed outcome":"Unscored");
     section.append(line(c));
-    if(key==="tools")section.append(note("These are internal adoptions. Timing and priority credits have no dollar price."));
     if(["tasks","unscored"].includes(key))section.append(note("Each task uses its highest provider report. A missing or lower final amount remains unconfirmed."));
     for(const m of c.members){
       const member=detail(role+" · "+identity(people,m.member),m.unallocated_attempts?"Shared cost split unknown":price(m));

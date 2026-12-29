@@ -255,19 +255,12 @@ class Studies(Fixture):
                 self.assertEqual(report.call_count,count)
             self.assertEqual(self.path.revision(),revision)
 
-    def test_outcome_labels_follow_each_count_independently(self):
-        from studio import org_economy
-        for earned,allocated,unknown,tools,costs in (
-                (1,0,1,"1 verified contribution · 0 active priority allocations","1 unconfirmed cost"),
-                (2,1,0,"2 verified contributions · 1 active priority allocation","0 unconfirmed costs"),
-                (2,2,2,"2 verified contributions · 2 active priority allocations","2 unconfirmed costs")):
-            scores=dict(members=[dict(earned=earned)],allocations=[{}]*allocated)
-            with self.subTest(tools=tools),patch.object(org_economy,"installed",return_value=True),\
-                    patch.object(org_economy,"overview",return_value=scores),\
-                    patch.object(org_learning,"summary",return_value=dict(verified=1,unknown_costs=unknown,counts={})):
-                studies,shared=self.read()["outcomes"]
+    def test_outcome_labels_follow_unconfirmed_study_costs(self):
+        for unknown,costs in ((1,"1 unconfirmed cost"),(0,"0 unconfirmed costs"),(2,"2 unconfirmed costs")):
+            with self.subTest(costs=costs),patch.object(org_learning,"summary",
+                    return_value=dict(verified=1,unknown_costs=unknown,counts={})):
+                studies,=self.read()["outcomes"]
                 self.assertEqual(studies["detail"],f"1 verified · {costs} across started studies")
-                self.assertEqual(shared["detail"],tools)
 
     def test_only_distinct_owner_aggregate_reports_are_recorded(self):
         request=self.study()

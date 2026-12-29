@@ -41,7 +41,7 @@ def interrupt_write():
 
 
 def native_pool(testcase):
-    """Real disposable PG connection pool for an independent encrypted slot."""
+    """Temporary PostgreSQL connection pool for Studio fixtures."""
     return testcase.enterContext(pg_pool())
 
 

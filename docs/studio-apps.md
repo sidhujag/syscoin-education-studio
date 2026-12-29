@@ -1,6 +1,6 @@
 # Studio Apps
 
-People and signed workers can use the same tool. Open **Find & apps** and type what you need in **Find in Studio**. Results include the people, guides, notes, methods, lessons, tools, apps and actions you can see. Use a filter to narrow the list. Reading a search result runs no tool and starts no model turn.
+People and signed workers can use the same tool. Open **Find & apps** and type what you need in **Find in Studio**. Results include the people, guides, notes, lessons, tools, skills, apps and actions you can see. Use a filter to narrow the list. Reading a search result runs no tool and starts no model turn.
 
 ## Use a built-in
 
@@ -8,7 +8,7 @@ These adapters call existing Studio services. They appear when a service offers 
 
 | Choose | What you can do |
 | --- | --- |
-| [Tools and Knowledge](app-knowledge.md) | Find a published method, check its source or contribute evidence from a signed worker. |
+| [Tools & skills](app-knowledge.md) | Find an approved version, inspect its details or contribute evidence from a signed worker. |
 | [Calendar and Meet](calendar-meet-app.md) | Inspect invitations, attendance and your current visit. The call stays on its media connection. |
 | [Shared resources, services, hosts and CPU](resource-apps.md) | Discover existing grants, inspect receipts, submit an approved request or collect its outcome. |
 

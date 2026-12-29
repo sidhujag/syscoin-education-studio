@@ -1815,7 +1815,7 @@ async function readReply(p,data,actions=[]){
 
 for(const width of [320,1180])for(const [kind,status] of [["tool","untested"],["method","proven"],["note","proven"],["note","local"]])test("Knowledge evidence wording matches the dedicated reference view · "+kind+" "+status+" "+width,async t=>{
   const p=await mount(t,width,width===320?568:844);
-  const published=status==="untested",independent=status==="proven",expected=published?"Tests passed":
+  const published=status==="untested",independent=status==="proven",expected=published?"Independent check passed":
     independent?"Used by another operator":"Operator independence unconfirmed";
   await p.evaluate(({kind,published,status,independent})=>{
     const {app,read}=fx;app.id="studio.knowledge";app.name="Knowledge";
@@ -1858,7 +1858,7 @@ test("An ordinary native Knowledge note remains a reference without an evidence 
     evidence:[],revision:0,checks:0,uses:0,local_checks:0,local_uses:0};
   await p.evaluate(()=>{fx.app.id="studio.knowledge";});await readReply(p,data);
   const article=p.locator(".ap-article");
-  assert.doesNotMatch(await article.innerText(),/Tests passed|Used by another operator|Checked by another operator|Disputed|Team reports only|Operator independence unconfirmed|No reported checks/);
+  assert.doesNotMatch(await article.innerText(),/Independent check passed|Tests passed|Used by another operator|Checked by another operator|Disputed|Team reports only|Operator independence unconfirmed|No reported checks/);
   await article.locator("summary").focus();await p.keyboard.press("Enter");
   const status=article.locator("dt").filter({hasText:/^Status$/});
   assert.equal(await status.evaluate(el=>el.nextElementSibling.innerText),"reference");

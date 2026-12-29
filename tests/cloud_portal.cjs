@@ -4927,6 +4927,46 @@ for(const width of [320,1180])test("Shared resources · start with configured se
   assert.deepEqual(posts,[]);
 });
 
+for(const [width,scale] of [[320,1],[320,2],[1180,2]])test("Shared resources · full current team label remains readable at "+width+" "+scale+"x",async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width});
+  const north="Shared build server – documentation north",south="Shared build server – documentation south",updated="Shared build server – documentation west";
+  const server={revision:1,configured:true,mode:"ssh",hostname:"shared-host",online:false,jobs:false};
+  const info={revision:0,configured:false};
+  const inventory={servers:{north:{...server,label:north},south:{...server,label:south},same:{...server,label:"shared-host"},fallback:{...server}},providers:{clore:{...info},runpod:{...info},agentmail:{...info},botsinbox:{...info}}};
+  handlers.resources=()=>inventory;
+  handlers.resource=()=>{throw Error("Unexpected resource mutation");};
+  await open("/#settings");await p.click("#resources summary");await p.waitForSelector("#resource-body");
+  const selector=p.locator("#server"),status=p.locator("#server-state");
+  if(scale===2)await p.locator("#resource-body").evaluate(root=>{
+    const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*2+"px","important"));
+  });
+  const compare=async label=>{
+    const value=await status.textContent();
+    assert.ok(value.startsWith(label+" · shared-host · "),value);
+    assert.match(value,/Waiting for first report.*Monitor only/);
+    const layout=await status.evaluate((el,label)=>{
+      const r=el.getBoundingClientRect(),text=el.firstChild,range=document.createRange();
+      const rects=[];
+      for(let i=0;i<label.length;i++){if(label[i].trim()){range.setStart(text,i);range.setEnd(text,i+1);rects.push(range.getBoundingClientRect());}}
+      return {count:rects.length,clear:rects.every(x=>x.width>0&&x.height>0&&x.left>=r.left-1&&x.right<=r.right+1&&x.left>=0&&x.right<=innerWidth+1),overflow:document.documentElement.scrollWidth>innerWidth+1};
+    },label);
+    assert.ok(layout.count===[...label].filter(c=>c.trim()).length&&layout.clear&&!layout.overflow,JSON.stringify(layout));
+  };
+  assert.equal(await selector.inputValue(),"north");await compare(north);
+  await selector.selectOption("south");await compare(south);
+  inventory.servers.south={...inventory.servers.south,label:updated};
+  await p.click("#resource-refresh");await status.filter({hasText:updated}).waitFor();
+  assert.equal(await selector.inputValue(),"south");await compare(updated);
+  await selector.selectOption("same");
+  assert.equal(await status.textContent(),"shared-host · Waiting for first report · Monitor only");
+  await selector.selectOption("fallback");
+  assert.equal(await status.textContent(),"Fallback · shared-host · Waiting for first report · Monitor only");
+  await selector.selectOption("new");await p.waitForSelector("#ssh");
+  assert.equal(await status.textContent(),"Add a labeled machine for monitoring or shared compute.");
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Resources · read without response identifies read-only retry at "+width,async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
   const before=reads.filter(x=>x==="resources").length;

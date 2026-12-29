@@ -904,6 +904,37 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(str(self.requests[1]).count(updated),1)
         self.assertIn("corrected or withdrawn",self.requests[1]["instructions"])
 
+    async def test_routed_input_can_precede_history_without_enabling_personal_memory(self):
+        from tests.test_live_context_private import Context, accounts
+        from studio import agent_live, cloud_live_chat
+        from unittest.mock import AsyncMock
+        f=setup_fixture(self,Context())
+        text="The Orchard presentation starts now."
+        key=f.f.dm(text)
+        f.agent.memory(enabled=False)
+        with f.agent.store() as db:
+            record=agent_live._seat(db,f.agent)
+        grant=agent_live.Grant(accounts.KEYS[0],"model","","private","ticket",f.agent,f.agent,
+                               f.grant._cfg,record,_media_json=json.dumps(MEDIA))
+        self.enterContext(patch.object(agent_live.Grant,"current",return_value=True))
+        self.enterContext(patch.object(agent_live.Grant,"settle"))
+        proof=self.enterContext(patch.object(agent_live.Grant,"source_snapshot"))
+        await self.start()
+        self.replies.append([])
+        relay=agent_live_sdk._Relay(grant,self.live,AsyncMock(),set(),self.session.session_id)
+        self.live.private_input_context=relay.current_renderer_context
+        frame=dict(type="session.thinking.append",delegation_id=None,event_id=f"chat-{key}-end-"+"a"*32,
+                   content=cloud_live_chat._parts(text,"",owner=True)[0])
+        with self.assertRaises(StopAsyncIteration):
+            await relay.incoming(AsyncMock(side_effect=[frame,StopAsyncIteration()]))
+        self.assertFalse(self.requests)
+        await self.hear("Is there an update?")
+        await until(lambda:self.live.reply and self.live.reply.done())
+        self.assertEqual(len(self.requests),1)
+        self.assertEqual(str(self.requests[0]).count(text),1)
+        self.assertNotIn("_chat_event",str(self.requests[0]))
+        proof.assert_not_called()
+
     async def test_direct_discard_before_first_prompt(self):
         await self._direct_after_cache(denial="discard")
 

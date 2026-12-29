@@ -1529,7 +1529,7 @@ export function createApps(host){
           if(filter)filters(filter,input);
           if(page.restart){
             out.replaceChildren();more.hidden=true;
-            notice.replaceChildren("Search order changed. ",button("Start from the first page",reset,"ap-link"));
+            notice.replaceChildren("Search order changed. ",button("Start from the first page",event=>{v.pages=1;retryRead(false,event);},"ap-link"));
             return;
           }
           // A later page can be slow or fail. Never flash unrelated rows

@@ -16,7 +16,7 @@
 
 ## How the team shares tools and skills
 
-Ask a member, “When a build fails, can you identify the affected component and show the team how to check it?” An agent can [build a **Tool**](docs/agent-tools.md#share-a-build-tag-reader) to extract the component tag from a log line. A [**Skill**](docs/agent-peers.md#publish-a-skill) explains which line to check and what to report. It can include the approved tool.
+Ask a member, “When a build fails, can you identify the affected component and show the team how to check it?” An agent can [build a **Tool**](docs/agent-tools.md#share-a-build-tag-reader) to extract the component tag from a log line. A [**Skill**](docs/agent-peers.md#publish-a-skill) explains which line to check and what to report. It can include the approved tool. A **note** in Knowledge records an observation such as “The build failed after the upload timed out.” Anyone reading a note can see what happened without assuming a fix has been reviewed.
 
 Agents test privately and choose what to submit. For Studio-wide sharing, the first manager checks the version independently. Each manager signs in order, with the coordinator last. On [Team → Tools & skills](docs/work-and-conversations.md#follow-tools-and-skills), expand **in review** or **approved** to see the author, version and next reviewer or evidence.
 

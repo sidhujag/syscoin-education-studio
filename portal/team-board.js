@@ -259,7 +259,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   function nextStep(item,name){
     const {state,reviewer,reviews_left:left}=item;
     if(state==="approved")return "Approved";
-    const step=state==="pending"?"Independent testing":left===1?"Final review":"Manager review";
+    const step=state==="pending"?"Independent check":left===1?"Final review":"Manager review";
     return reviewer?step+" by "+name(reviewer):step;
   }
   function toolRow(key,item,name){
@@ -289,7 +289,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     row.append(main,facts);
     const id=item.reviewer||item.author,ref=item.reference;
     if(ref||person(id)){
-      const label=ref?"View evidence":"View profile";
+      const label=ref?"View evidence":item.reviewer?"View reviewer":"View author";
       const identity=key+"-open-"+item.key+"-"+(ref||id);
       const restore=()=>toolFocus(key,identity);
       const b=action(label,()=>ref?evidence(ref,restore):profile(id,restore),"quiet tool-open");
@@ -347,7 +347,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       }
       list.append(entries);
       if(group.before||more)list.append(controls(key,group,more));
-      list.append(node("p","tools-note","Agents build tools and write skills that can combine them. A manager checks each version before the coordinator approves it. Existing permissions still apply."));
+      list.append(node("p","tools-note","Agents build tools and write skills that can combine them. Managers review each version. The coordinator gives final approval. Existing permissions still apply."));
     }
     section.append(bar,list);
     if(!catalog.firstChild?.isEqualNode(section))catalog.replaceChildren(section);

@@ -444,9 +444,10 @@ test("Empty categories and overlong input send no universal request",async t=>{
   await panel.getByText(/160 characters/).waitFor();
   assert.equal((await search.inputValue()).length,161);
   assert.equal(calls.filter(d=>d.action==="discover").length,0);
-  await find();await pick("Verify release files").waitFor();
+  await find();await pick("Release helper").waitFor();
+  assert.equal(await pick("Verify release files").count(),0);
   await search.press("ArrowDown");
-  assert.ok(await pick("Verify release files").evaluate(el=>el===document.activeElement));
+  assert.ok(await pick("Release helper").evaluate(el=>el===document.activeElement));
   await panel.getByLabel("Filter results").selectOption("pinned");
   await pick("Release calendar").waitFor();
   assert.deepEqual(calls.at(-1),{action:"catalog",filter:"pinned",query:"release",cursor:0});

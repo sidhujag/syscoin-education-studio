@@ -39109,7 +39109,7 @@ test("Team tools & skills · read reviews, visit a profile and return from evide
     assert.equal(await row(entry).locator("h3 bdi").innerText(),entry.title);
     assert.ok((await row(entry).locator(".tool-author").textContent()).endsWith(kind+" by "+name));
   }
-  assert.match(await row(pending).innerText(),/Independent testing by Sam/);
+  assert.match(await row(pending).innerText(),/Independent check by Sam/);
   assert.match(await row(pending).innerText(),/2 approvals left/);
   assert.match(await row(checked).innerText(),/Final review by Aster/);
   assert.match(await row(checked).innerText(),/Independent check passed · 1 approval left/);
@@ -39122,7 +39122,7 @@ test("Team tools & skills · read reviews, visit a profile and return from evide
   assert.ok(await tools.evaluate(el=>document.documentElement.scrollWidth<=innerWidth&&
     [el,...el.querySelectorAll("[data-tool-key],button")].every(e=>e.scrollWidth<=e.clientWidth+1)));
   await captureTeam(p,"team-tools-reviews-"+width);
-  const profile=row(pending).getByRole("button",{name:/View profile.*Sam/i});
+  const profile=row(pending).getByRole("button",{name:/View reviewer.*Sam/i});
   await profile.press("Enter");await p.locator('#detail[data-side="profile"] #person-more').waitFor();
   assert.equal(await p.innerText("#person"),"Sam");
   assert.deepEqual(lookups,[]);
@@ -39199,7 +39199,7 @@ test("Team tools & skills · retry a failed approved page and keep its exact key
     return {...snapshot,expanded:{approved_tools:{count:4,items:[skill],before:"",offset:3}}};
   };
   await ready();await published.press("Enter");
-  assert.ok(await row(portable).getByRole("button",{name:/View profile.*Kit/i}).isVisible());
+  assert.ok(await row(portable).getByRole("button",{name:/View author.*Kit/i}).isVisible());
   assert.match(await row(disputed).innerText(),/Disputed/);
   assert.doesNotMatch(await row(disputed).innerText(),/Recommended/);
   const next=action("approved_tools-next"),previous=action("approved_tools-previous");
@@ -39210,7 +39210,7 @@ test("Team tools & skills · retry a failed approved page and keep its exact key
   assert.deepEqual(pages,[cursor,cursor]);
   await ownedResizeTarget(p,'#board-tools [data-tool-key="'+skill.key+'"] button');
   assert.match(await row(skill).innerText(),/7 runs · 3 adopters/);
-  assert.ok(await row(skill).getByRole("button",{name:/View profile.*Mina/i}).isVisible());
+  assert.ok(await row(skill).getByRole("button",{name:/View author.*Mina/i}).isVisible());
   assert.equal(await row(skill).getByRole("button",{name:/evidence/i}).count(),0);
   assert.equal(await tools.locator("[data-tool-key]:visible").count(),4);
   await previous.press("Enter");await row(skill).waitFor({state:"detached"});

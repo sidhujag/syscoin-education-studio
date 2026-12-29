@@ -3283,7 +3283,7 @@ test("Private response · cleared default · "+(full?"Apps":"inline")+" at "+wid
   assert.equal(warnings.length,1);assert.deepEqual(writes,[]);
 });
 
-async function ownerPrivateThread(t,width,preset){
+async function ownerPrivateThread(t,width,preset,{beforeChat,channelDraft="Channel draft"}={}){
   const data=await mount(t,{width,height:760}),{p,dm,history,channel,human,card}=data;
   signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
   if(preset!==undefined)card.actions[0].inputSchema.properties.build.default=preset;
@@ -3303,10 +3303,11 @@ async function ownerPrivateThread(t,width,preset){
   await p.route("**/api/studio?op=group-message",route=>{
     posts.push(route.request().postDataJSON());return route.fulfill({json:{event_id:42}});
   });
+  await beforeChat?.(data);
   await dm();
   const room=p.locator('#chat-rail [data-thread="group:8"]');
   if(!await room.isVisible())await p.locator("#rail-toggle").click();
-  await room.click();await p.fill("#draft","Channel draft");
+  await room.click();if(channelDraft)await p.fill("#draft",channelDraft);
   const source=p.locator('#messages [data-message="39"]');
   await chooseMessageAction(source,"Reply in thread");
   const log=p.locator(".discussion-list"),row=log.locator('[data-message="39"]');
@@ -3521,6 +3522,49 @@ for(const [width,fail] of [[1180,false],[390,true]])test("Private response · th
   await choice.click();assert.equal(await field.inputValue(),"");
   assert.deepEqual(warnings,Array(4).fill("Discard unsent private responses?"));
   assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
+async function visitWorkAndReturn({p,history}){
+  await p.route("**/api/studio?op=worklog**",route=>{
+    assert.equal(route.request().method(),"GET");
+    return route.fulfill({json:{now:history.at(-1).created_at,member:"",items:[],before:0,names:{}}});
+  });
+  await p.locator("#workspace-work").click();
+  await p.locator("#work-back").click();
+  await p.locator("#workspace-work").waitFor();
+  assert.equal(new URL(p.url()).hash,"#team");
+}
+
+for(const scope of ["thread","channel","reply","replaced","retry"])
+test("Private response · browser Back beneath chat · "+scope,async t=>{
+  const {p,source,field,reply,choice,log,reads,state,card,warnings,posts,requests,writes}=await ownerPrivateThread(
+    t,1180,undefined,{beforeChat:visitWorkAndReturn,channelDraft:""});
+  const target=scope==="reply"?reply:scope==="channel"?source.getByLabel("Build",{exact:true}):field;
+  if(scope==="channel")await button(source,"Choose build").click();
+  else if(scope!=="reply")await choice.click();
+  const draft="Unsent "+scope;
+  await target.fill(draft);
+  const count=reads.length;
+  if(scope==="replaced")card.stamp="new projection";
+  if(scope==="retry")state.fail=true;
+  await p.goBack();
+  await p.waitForFunction(()=>!document.getElementById("work-back").hidden);
+  if(scope==="retry"){
+    const reload=button(log,"Reload thread");await reload.waitFor();
+    assert.equal(await field.count(),0);
+    await reload.press("Enter");
+  }
+  await log.locator('[data-message="41"]').waitFor();await choice.waitFor();
+  assert.equal(new URL(p.url()).hash,"#activity");
+  assert.ok(await p.locator("#detail").evaluate(el=>el.open));
+  assert.ok(reads.length>count);
+  if(scope==="replaced"){
+    assert.equal(await field.count(),0);await choice.click();
+    assert.equal(await field.inputValue(),"");
+  }else assert.equal(await target.inputValue(),draft);
+  assert.equal(await p.inputValue("#draft"),"");
+  assert.deepEqual(warnings,[]);assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
 });
 
 for(const change of ["unchanged","replaced","membership"])

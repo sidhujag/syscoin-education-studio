@@ -3727,7 +3727,12 @@ function navigate(verified){
   const returningFromWork=workReturning;
   workReturning=false;
   if(target!==view)closeHistory(false);
-  if(target!==view){learning.leave();peers.clear();tools.hide();}
+  if(target!==view){
+    learning.leave();peers.clear();
+    // History can change the section beneath an open conversation. Suspend
+    // its rows only until the same thread and audience have been rechecked.
+    tools.hide($("detail").open);
+  }
   view=target;
   if(view!=="activity")community.clear();
   const heading={team:"The team",activity:"Work",channels:"Channels",settings:"Settings"}[view];

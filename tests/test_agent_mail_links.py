@@ -14,6 +14,25 @@ class MailLinks(TestCase):
         self.agent=self.box.agent
         self.ident=self.agent.observations()["items"][0]["id"]
 
+    def test_reclassified_detail_retires_pending_preview_without_waking_or_reimporting(self):
+        def provider(host,key,path,**kwargs):
+            message=self.box.provider(host,key,path,**kwargs)
+            return dict(message,labels=["received","spam"]) if path.endswith("/messages/native") else message
+        mail.agent_local.now.return_value+=121
+        with patch.object(client_agentmail,"_request",side_effect=provider):
+            self.assertEqual(self.agent.mailbox.poll(),"idle")
+        cold=Agent(self.agent.path)
+        self.assertEqual(cold.observations()["pending"],0)
+        with patch.object(mail.agent_models,"complete",side_effect=AssertionError("No new decision")) as model:
+            self.assertIn(cold.run()["state"],("held","help","idle"))
+            model.assert_not_called()
+        with cold.store() as db:
+            self.assertNotIn(mail.BODY,"\n".join(db.iterdump()))
+        mail.agent_local.now.return_value+=121
+        self.assertEqual(cold.mailbox.poll(),"idle")
+        self.assertFalse(cold.observations()["items"])
+        self.assertFalse(self.box.sent)
+
     def test_the_link_survives_consideration_without_a_body_archive(self):
         selector=dict(query="",cursor="",open=[self.ident])
         with self.agent.store() as db:

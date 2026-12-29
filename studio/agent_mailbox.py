@@ -264,6 +264,12 @@ def consider(db,agent,event,retain,*,discard_retained=False):
                   payload=json_remove(payload,'$.preview') WHERE id=?""",(event,))
 
 
+def _reclassify(db,agent,event):
+    """Retire attention and unsubmitted replies, keeping only the original reference."""
+    _retire_reply(db,agent,event)
+    consider(db,agent,event,retain=True)
+
+
 def _reply_current(db,agent,reply,*,state):
     from . import agent_iterative as loop
     p,_,_=_current(db,agent)
@@ -596,7 +602,7 @@ class Tools:
     def _read(self,p,key,epoch,since):
         response=org_mail.read(key,p["inbox"],since=since,expected=p["address"],check=lambda:self._check(p,key,epoch),actor_local=True)
         _require(response["account_id"]==p["inbox"] and response["handle"].lower()==p["address"])
-        return response["items"]
+        return response["items"],response.get("_withdrawn",())
 
     @staticmethod
     def _projection(p,item):
@@ -616,7 +622,21 @@ class Tools:
             body["reply_purpose"]=p["purpose"]
         return body
 
-    def _suppress(self,db,p,items):
+    def _suppress(self,db,p,items,withdrawn=()):
+        for marker in withdrawn:
+            _require(_digest_field(marker["source"]) and type(marker["at"]) is int and 0<marker["at"]<=agent_local.now())
+            old=db.execute("""SELECT id,payload FROM personal_mail_observations
+                              WHERE mailbox=? AND source=? AND payload IS NOT NULL""",
+                           (_mailbox(p),marker["source"])).fetchone()
+            if not old:
+                continue
+            prior=json.loads(old["payload"])
+            if prior["at"]!=marker["at"] or prior.get("seat")!=p.get("seat"):
+                continue
+            if prior.get("content") in marker.get("_evidence",()):
+                _withdraw(db,self.agent,old["id"])
+            elif prior.get("permission")==p["permission"]:
+                _reclassify(db,self.agent,old["id"])
         for item in items:
             _require(type(item["at"]) is int and 0<item["at"]<=agent_local.now())
             if hint:=item.get("_optout"):
@@ -640,10 +660,10 @@ class Tools:
                         _retire_reply(db,self.agent,old["id"])
 
     def _screened_read(self,p,key,epoch,since):
-        items=self._read(p,key,epoch,since)
+        items,withdrawn=self._read(p,key,epoch,since)
         with self.agent.store(write=True) as db:
             self._guard(db,p,key,epoch)
-            self._suppress(db,p,items)
+            self._suppress(db,p,items,withdrawn)
         return items
 
     def read(self,*,purpose,since=None):
@@ -684,11 +704,12 @@ class Tools:
             text=org_mail.read_message(key,p["inbox"],expected=p["address"],locator=card["locator"],
                 content=card["content"],direction=direction,sender=card["sender"],at=card["at"],
                 recipient=card.get("recipient"),check=current)
-        except org_mail.MessageWithheld:
+        except (org_mail.MessageWithheld,org_mail.MessageReclassified) as exc:
             with self.agent.store(write=True) as db:
                 self._guard(db,p,key,epoch)
                 _require(reference(db)==card)
-                _withdraw(db,self.agent,card["id"])
+                retire=_withdraw if isinstance(exc,org_mail.MessageWithheld) else _reclassify
+                retire(db,self.agent,card["id"])
             raise
         current()
         _require(offset<len(text) and key not in text and agent_recall._safe("mail",text))
@@ -719,13 +740,13 @@ class Tools:
         except ValueError:
             return "idle"
         _verify(p,key,check=lambda:self._check(p,key,epoch))
-        items=self._read(p,key,epoch,prior["observed"])
+        items,withdrawn=self._read(p,key,epoch,prior["observed"])
         with self.agent.store(write=True) as db:
             self._guard(db,p,key,epoch)
             _require(db.execute("SELECT 1 FROM personal_mail_poll WHERE mailbox=? AND observed=? AND next_at=?",
                                 (mailbox,prior["observed"],now+120)).fetchone())
             _observation_index(db)
-            self._suppress(db,p,items)
+            self._suppress(db,p,items,withdrawn)
             fresh=[]
             for item in items:
                 source=item["source"]

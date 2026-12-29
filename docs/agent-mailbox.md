@@ -131,7 +131,10 @@ references searchable by contact and subject. Pending previews and unsent
 replies keep their original permission. Disconnecting ends mailbox search.
 The agent can still find its own notes and follow their local citations.
 Opening the message text requires current access to the same mailbox and
-placement. An ordinary edit leaves the historical note intact. Explicit
+placement. When the provider confirms a message is blocked, the worker
+clears its pending preview and any unsubmitted reply. A later clear listing
+does not resubmit that reply. The same historical reference and learned
+notes survive ordinary edits and classification changes. Explicit
 discard or a confirmed restriction on the original message withdraws the
 source and any dependent lesson.
 

@@ -18,6 +18,8 @@ from .client_mail import HOST, MailCapacity, MailError, Refused, _EMAIL, _MAX_SI
 
 _LIMIT = 25
 _MAX_BATCH = 50
+_LIST_LIMIT = 50
+_LIST_PAGES = 5
 _LOCAL_TEXT_LIMIT = 32768
 _PRIVATE = re.compile(
     r"\b(?:account|pass(?:word|code|phrase|key)s?|pin|otp|totp|mfa|2fa|reset|recovery|recover|"
@@ -224,7 +226,8 @@ def provision(credential, member_id, name, client_id, *, check=None):
     return owner
 
 
-def _admitted(row, inbox_id, *, sent=False):
+def _classification(row, inbox_id, *, sent=False):
+    """Distinguish a positive block from missing or inconclusive evidence."""
     if not isinstance(row, dict) or row.get("inbox_id") != inbox_id:
         raise MailError("A message did not match the requested inbox.")
     labels = row.get("labels")
@@ -232,28 +235,34 @@ def _admitted(row, inbox_id, *, sent=False):
         raise MailError("Could not verify the message direction.")
     blocked = {"draft", "spam", "blocked", "unauthenticated", "trash", "agent-armor-held"}
     blocked.update({"received"} if sent else {"sent", "outbound"})
-    if ("sent" if sent else "received") not in labels or blocked.intersection(labels):
-        return False
+    if blocked.intersection(labels):
+        return "blocked"
     armor = row.get("agent_armor")
-    if armor is None:
-        return True
-    if isinstance(armor, dict) and armor.get("status") == "pending":
-        raise MailError("AgentMail is still checking this inbox. Try again later.")
-    return isinstance(armor, dict) and armor.get("status") == "complete" and armor.get("verdict") == "clear"
+    if armor is not None:
+        if not isinstance(armor, dict):
+            return None
+        if armor.get("status") == "pending":
+            raise MailError("AgentMail is still checking this inbox. Try again later.")
+        if armor.get("status") != "complete":
+            return None
+        if armor.get("verdict") in ("review","block","blocked"):
+            return "blocked"
+        if armor.get("verdict") != "clear":
+            return None
+    return "clear" if ("sent" if sent else "received") in labels else None
 
 
 def _received(row, inbox_id):
-    return _admitted(row, inbox_id)
+    return _classification(row, inbox_id) == "clear"
 
 
 def _detail(credential, inbox_id, ident, *, check, at, sent=False):
     path = "/v0/inboxes/" + quote(_id(inbox_id), safe="") + "/messages/" + quote(_id(ident), safe="")
     message = _request(HOST, credential, path, **({"before_read":check} if check else {}))
-    if not _admitted(message, inbox_id, sent=sent):
-        return None
-    if message.get("message_id") != ident or (not sent and _at(message.get("timestamp")) != at):
+    status = _classification(message, inbox_id, sent=sent)
+    if status and (message.get("message_id") != ident or (not sent and _at(message.get("timestamp")) != at)):
         raise MailError("The requested AgentMail message could not be confirmed.")
-    return message
+    return message, status
 
 
 def original_stamp(at, sender, text):
@@ -267,19 +276,19 @@ def original_stamp(at, sender, text):
         raise MailError("Invalid mailbox text.") from None
 
 
-def _record_evidence(evidence, ident, at, message):
-    # Keep exact matches separately from the display candidate. Two pages
-    # can disagree on a label or snippet and still identify the same original.
+def _message_stamp(at, message):
     try:
-        stamp = original_stamp(at, message.get("from"), message.get("extracted_text") or message.get("text"))
+        return original_stamp(at, message.get("from"), message.get("extracted_text") or message.get("text"))
     except MailError:
         return None  # A partial listing cannot identify an earlier body.
-    evidence.setdefault(ident, set()).add(stamp)
-    return stamp
 
 
 class MessageWithheld(MailError):
     """The same verified source now requires private handling."""
+
+
+class MessageReclassified(MailError):
+    """The provider no longer admits this exact message for action."""
 
 
 def read_message(credential, inbox_id, *, expected, locator, content, direction, sender, at,
@@ -295,8 +304,12 @@ def read_message(credential, inbox_id, *, expected, locator, content, direction,
     if owner["handle"].lower() != address:
         raise MailError("The inbox address changed.")
     sent = direction == "outgoing"
-    message = _detail(credential, inbox_id, locator, check=check, at=at, sent=sent)
-    if not message:
+    message, status = _detail(credential, inbox_id, locator, check=check, at=at, sent=sent)
+    if status == "blocked":
+        if not sent and _local_private(message) and _message_stamp(at, message) == content:
+            raise MessageWithheld("The original correspondence is now restricted.")
+        raise MessageReclassified("The requested AgentMail message is no longer available.")
+    if not status:
         raise MailError("The requested AgentMail message is unavailable.")
     if sent:
         # An accepted send has a local receipt time. Only the exact authored
@@ -327,24 +340,55 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
     if expected and owner["handle"].casefold()!=expected.casefold():
         raise MailError("The inbox address changed.")
     path = "/v0/inboxes/" + quote(inbox_id, safe="") + "/messages"
-    params = {"labels": "received", "ascending": "true", "limit": 50}
+    params = {"labels": "received", "ascending": "true", "limit": _LIST_LIMIT}
     if since:
         params["after"] = _after(since)
     candidates = {}
     evidence = {}
+    withdrawn = {}
+
+    def record(ident, at, message):
+        # Overlapping pages can disagree on a label while identifying the same original.
+        stamp = _message_stamp(at, message)
+        if stamp:
+            evidence.setdefault(ident, set()).add(stamp)
+        return stamp
+
+    def retire(ident, at):
+        if ident in withdrawn and withdrawn[ident] != at or ident in candidates and candidates[ident][0] != at:
+            raise MailError("Conflicting message times. Try checking this inbox again.")
+        candidates.pop(ident, None)
+        withdrawn[ident] = at
+        if len(withdrawn) > _LIST_LIMIT * _LIST_PAGES:
+            raise MailError("AgentMail has more mail than can be safely checked at once.")
+
     ascending,last = True,None
-    for _ in range(5):
+    for _ in range(_LIST_PAGES):
         data = _request(HOST, credential, path, params=params, **({"before_read":check} if check else {}))
         if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
             raise MailError("Could not verify the AgentMail message list.")
         for row in data["messages"]:
-            if _received(row, inbox_id) and (at := _at(row.get("timestamp"))) >= since:
-                if last is not None and at<last:
-                    ascending=False
-                last=at
-                _candidate(candidates, row.get("message_id"), at, row,private=private)
-                if actor_local and not notification_only and private(row):
-                    _record_evidence(evidence, row["message_id"], at, row)
+            status = _classification(row, inbox_id)
+            if not status or status == "blocked" and not actor_local:
+                continue
+            try:
+                at = _at(row.get("timestamp"))
+                if at < since:
+                    continue
+                ident = _id(row.get("message_id"))
+            except MailError:
+                if status == "blocked":
+                    continue  # No exact source to retire.
+                raise
+            if last is not None and at<last:
+                ascending=False
+            last=at
+            if actor_local and not notification_only and private(row):
+                record(ident, at, row)
+            if status == "blocked" or ident in withdrawn:
+                retire(ident, at)  # A later clear copy cannot undo a block.
+            else:
+                _candidate(candidates, ident, at, row,private=private)
         token = data.get("next_page_token")
         if token in (None, ""):
             break
@@ -373,13 +417,17 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
             message = summary
             item = _hidden(ident, at)
         else:
-            message = _detail(credential, inbox_id, ident, check=check, at=at)
-            if message is None:
+            message, status = _detail(credential, inbox_id, ident, check=check, at=at)
+            if status != "clear":
+                if actor_local and status == "blocked":
+                    retire(ident, at)
+                    if private(message):
+                        record(ident, at, message)
                 continue
             text = message.get("extracted_text") or message.get("text")
             item = _item(ident, at, message, sender=message.get("from"), text=text, private=private)
             if actor_local:
-                content = _record_evidence(evidence, ident, at, message)
+                content = record(ident, at, message)
                 if not item["redacted"] and _plain(text):
                     if not content:
                         raise MailError("The original plain text is unavailable.")
@@ -387,4 +435,12 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
         if ident in evidence:
             item["_evidence"] = tuple(sorted(evidence[ident]))
         items.append(org_outbound.screen(item, message, owner, summary))
-    return {**owner, "items": items}
+    result = {**owner, "items": items}
+    if withdrawn:
+        markers = result["_withdrawn"] = []
+        for ident, at in withdrawn.items():
+            marker = dict(source=sha256(ident.encode()).hexdigest(), at=at)
+            if ident in evidence:
+                marker["_evidence"] = tuple(sorted(evidence[ident]))
+            markers.append(marker)
+    return result

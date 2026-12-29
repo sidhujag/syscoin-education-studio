@@ -114,6 +114,26 @@ class MailExperience(TestCase):
         agent=self.assert_remembered()
         self.assertEqual(agent.mailbox.open(self.ident,purpose=mail.PURPOSE)["text"],mail.BODY)
 
+    def test_confirmed_classification_holds_reply_without_rewriting_the_lesson(self):
+        for change in (dict(labels=[]),dict(labels=["trash"],timestamp=mail.NOW-1)):
+            with patch.dict(self.box.native,change):
+                self.assertFalse(self.agent.mailbox.read(purpose=mail.PURPOSE)["items"])
+            with self.agent.store() as db:
+                self.assertEqual(db.execute("SELECT state FROM personal_mail_replies").fetchone()[0],"ready")
+        with patch.dict(self.box.native,agent_armor=dict(status="complete",verdict="review")):
+            self.assertFalse(self.agent.mailbox.read(purpose=mail.PURPOSE)["items"])
+        self.agent.mailbox.read(purpose=mail.PURPOSE)
+        self.assert_remembered()
+
+    def test_blocked_exact_open_holds_reply_and_an_exact_restriction_still_withdraws(self):
+        with patch.dict(self.box.native,labels=["received","spam"]):
+            with self.assertRaises(client_agentmail.MailError):
+                self.agent.mailbox.open(self.ident,purpose=mail.PURPOSE)
+            self.assert_remembered()
+            with patch.dict(self.box.native,extracted_code="held"):
+                self.assertFalse(self.agent.mailbox.read(purpose=mail.PURPOSE)["items"])
+            self.assert_withdrawn()
+
     def test_label_change_at_dispatch_retires_only_the_unsent_choice(self):
         def provider(host,key,path,**kwargs):
             if path.endswith("/reply"):

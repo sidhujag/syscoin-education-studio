@@ -449,7 +449,20 @@ function field(schema,required,native,textBytes=0){
     const index=choices.length===1&&required?0:choices.findIndex(v=>v===schema.default||
       exact(v)&&exact(schema.default)&&v.rawJSON===schema.default.rawJSON);
     if(index>=0)input.value=String(index);
-    return {input,value:()=>input.value===""?undefined:choices[Number(input.value)]};
+    const value=()=>input.value===""?undefined:choices[Number(input.value)];
+    // A closed native select can clip the distinguishing final digits of
+    // a lossless numeric choice. Render its exact selected value as text.
+    const exactChoice=choices.some(exact)?node("small","ap-detail ap-exact-choice"):null;
+    if(exactChoice){
+      exactChoice.setAttribute("aria-hidden","true"); // already the select's accessible value
+      const sync=()=>{
+        const current=value(),raw=exact(current);
+        exactChoice.hidden=!raw;
+        exactChoice.textContent=raw?"Selected exact value: "+current.rawJSON:"";
+      };
+      input.addEventListener("input",sync);input.addEventListener("change",sync);sync();
+    }
+    return {input,value,exactChoice};
   }
   if(!["string","integer","number"].includes(kind))return;
   const input=node("input");
@@ -560,6 +573,7 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
       memberLookup(input,members):null;
     if(picker){entry.validate=picker.validate;picker.validate();}
     wrap.append(input);
+    if(entry.exactChoice)wrap.append(entry.exactChoice);
     if(s.description)wrap.append(node("small","ap-detail",s.description));
     form.append(wrap);if(picker)form.append(picker.selected,picker.list);controls.push([key,entry]);
   }

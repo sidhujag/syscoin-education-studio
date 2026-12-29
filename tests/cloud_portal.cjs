@@ -49738,3 +49738,107 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
     }
   }
 });
+
+for(const [width,height,scale] of [[320,240,2],[568,220,2],[1180,340,1]])
+test("Agent2 Calculation examples exact keyboard ownership "+width,async t=>{
+ const {p,posts,review,fill,submit,panel}=await repairDesk(t,width);
+ await resizeViewport(p,width,height);await fill();
+ // Enlarge existing text as in the original native enlarged-calculation fixture.
+ if(scale===2)await enlargeCalculation(review);
+ const add=review.getByRole("button",{name:"Add a case",exact:true});
+ const remove=review.getByRole("button",{name:"Remove last",exact:true});
+ const sample=async locator=>locator.evaluate(async el=>{
+  const {elementPlacement}=await import("/ui.js"),placement=elementPlacement(el),r=el.getBoundingClientRect();
+  return {text:el.tagName==="INPUT"?el.labels?.[0]?.textContent:el.textContent,active:el===document.activeElement,keyboard:el.matches(":focus-visible"),
+   full:r.top>=placement.clip.top-1&&r.bottom<=placement.clip.bottom+1&&r.left>=placement.clip.left-1&&r.right<=placement.clip.right+1,
+   hit:el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),top:r.top,bottom:r.bottom,clip:placement.clip,
+   outer:el.closest("dialog").scrollTop,inner:el.closest(".review-body")?.scrollTop};
+ });
+ const visibleFocused=async locator=>{
+  const s=await sample(locator);assert.ok(s.active&&s.keyboard&&s.hit&&s.full,JSON.stringify(s));return s;
+ };
+ const firstTwo=()=>review.locator("input").evaluateAll(nodes=>nodes.slice(0,5).map(el=>el.value));
+ const expected=await firstTwo();const samples=[];
+ const c2=review.getByLabel("Case 2 expected");await c2.focus();await p.keyboard.press("Tab");samples.push(await visibleFocused(add));
+ await p.keyboard.press("Enter");
+ const c3=review.getByLabel("Case 3 input");await c3.waitFor();samples.push(await visibleFocused(c3));
+ await p.keyboard.type("[3,6,9]");await p.keyboard.press("Tab");
+ const e3=review.getByLabel("Case 3 expected");samples.push(await visibleFocused(e3));await p.keyboard.type("6");
+ await p.keyboard.press("Tab");samples.push(await visibleFocused(add));await p.keyboard.press("Enter");
+ const c4=review.getByLabel("Case 4 input");await c4.waitFor();samples.push(await visibleFocused(c4));assert.ok(await add.isHidden());
+ await p.keyboard.type("[4,8,12]");await p.keyboard.press("Tab");const e4=review.getByLabel("Case 4 expected");samples.push(await visibleFocused(e4));await p.keyboard.type("8");
+ await p.keyboard.press("Tab");samples.push(await visibleFocused(remove));await p.keyboard.press("Enter");
+ assert.equal(await review.locator("input").count(),7);assert.equal(await c3.inputValue(),"[3,6,9]");assert.equal(await e3.inputValue(),"6");
+ assert.deepEqual(await firstTwo(),expected);assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+ await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))));
+ const settled=await sample(remove);
+ console.log("CALCULATION_REMOVE_SETTLED",JSON.stringify({width,height,scale,before:samples.at(-1),settled,remaining:await firstTwo(),posts:posts.length}));
+ samples.push(await visibleFocused(remove));
+ await p.keyboard.press("Enter");assert.equal(await review.locator("input").count(),5);assert.ok(await remove.isHidden());samples.push(await visibleFocused(add));assert.deepEqual(await firstTwo(),expected);
+ await p.keyboard.press("Tab");samples.push(await visibleFocused(submit));
+ console.log("CALCULATION_DYNAMIC_EXAMPLES",JSON.stringify({width,height,scale,samples,expected}));
+ assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+ await p.keyboard.press("Escape");await review.waitFor({state:"hidden"});await panel.locator(".repair-link:focus").waitFor();
+ assert.deepEqual(posts,[]);
+});
+
+for(const mode of ["scrolled keyboard","pointer"])
+test("Agent2 Calculation examples current Remove reader · "+mode,async t=>{
+ const width=568,height=220;
+ const {p,posts,review,fill,panel}=await repairDesk(t,width);
+ await resizeViewport(p,width,height);await fill();await enlargeCalculation(review);
+ const add=review.getByRole("button",{name:"Add a case",exact:true}),remove=review.getByRole("button",{name:"Remove last",exact:true}),body=review.locator(".review-body");
+ await add.click();await review.getByLabel("Case 3 input").fill("[3,6,9]");await review.getByLabel("Case 3 expected").fill("6");
+ await add.click();await review.getByLabel("Case 4 input").fill("[4,8,12]");await review.getByLabel("Case 4 expected").fill("8");
+ let before;
+ if(mode==="scrolled keyboard"){
+   // Deliberately activate the exact Remove by Tab, then choose another
+   // reading offset while retaining its native keyboard focus.
+   await review.getByLabel("Case 4 expected").focus();await p.keyboard.press("Tab");
+   before=await remove.evaluate(el=>({active:el===document.activeElement,scroll:el.closest(".review-body").scrollTop}));
+   assert.ok(before.active);
+   const r=await body.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-500);
+   await p.waitForFunction(old=>document.querySelector(".repair-review .review-body").scrollTop===old-500,before.scroll);
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ }else{
+   // The browser, not the test, decides whether pointer use moves focus.
+   // Leave the fourth expected field focused before deliberate pointer click.
+   await review.getByLabel("Case 4 expected").focus();
+ }
+ await remove.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js");
+   window.agent2RemoveMotion={reveals:[],activation:null};
+   const fn=Element.prototype.scrollIntoView;
+   Element.prototype.scrollIntoView=function(...args){
+     window.agent2RemoveMotion.reveals.push({text:this.textContent,active:this===document.activeElement});
+     return fn.apply(this,args);
+   };
+   el.addEventListener("click",()=>{window.agent2RemoveMotion.activation={
+     active:el===document.activeElement,full:elementPlacement(el)?.full,
+     scroll:el.closest(".review-body").scrollTop};},{capture:true,once:true});
+ });
+ if(mode==="scrolled keyboard")await p.keyboard.press("Enter");
+ else await remove.click();
+ assert.equal(await review.locator("input").count(),7);
+ await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const after=await remove.evaluate(async el=>{const {elementPlacement}=await import("/ui.js");return {active:el===document.activeElement,full:elementPlacement(el)?.full,
+   scroll:el.closest(".review-body").scrollTop,...window.agent2RemoveMotion};});
+ console.log("CALCULATION_REMOVE_OWNERSHIP",JSON.stringify({mode,before,after}));
+ if(mode==="scrolled keyboard"){
+   assert.ok(after.activation.active&&!after.activation.full&&after.active,JSON.stringify(after));
+   assert.equal(after.scroll,after.activation.scroll,"Actual newer reader position must survive the same-control edit.");
+   assert.deepEqual(after.reveals,[]);
+ }else if(!after.activation.active||!after.activation.full){
+   assert.deepEqual(after.reveals,[],"An unowned pointer action must not claim the reader.");
+   if(!after.activation.active)assert.ok(!after.active);
+ }else{
+   assert.ok(after.active&&after.full,JSON.stringify(after));
+   assert.ok(after.reveals.length<=1,JSON.stringify(after));
+ }
+ assert.equal(await review.getByLabel("Case 3 input").inputValue(),"[3,6,9]");
+ assert.equal(await review.getByLabel("Case 3 expected").inputValue(),"6");
+ assert.equal(await review.getByLabel("Case 2 expected").inputValue(),"4");
+ assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+ await p.keyboard.press("Escape");await review.waitFor({state:"hidden"});await panel.locator(".repair-link:focus").waitFor();
+ assert.deepEqual(posts,[]);
+});

@@ -1860,7 +1860,11 @@ class _Relay:
                             and await asyncio.to_thread(self._current)
                             and await asyncio.to_thread(self.grant.context_access,sources,pins=pins)
                             and self._can_deliver()):
-                        self._context_tail=parts[index:],window,families
+                        remaining=parts[index:]
+                        if keys is not None:
+                            # Completed records have no bytes left to qualify.
+                            window={k:window[k] for _,_,ids in remaining for k in ids if k in window}
+                        self._context_tail=remaining,window,families
                     return
             # An executor result can wait behind a withdrawal. Reopen only
             # local evidence at dispatch, without holding a read over send.
@@ -1883,6 +1887,11 @@ class _Relay:
                     self.context_seen.pop(key,None)
                 self.context_seen.update(previous)
                 return
+        # A withdrawal notice takes its own wake. It cannot consume another
+        # record's one chance to finish under fresh authority.
+        if (context and tail and seen.bodies and not window
+                and all(seen.get(k)!="withdrawn" for k in tail[1])):
+            self._context_tail=tail
 
     async def pump(self,receive):
         # The room transports audio. Only the worker's own reasoning

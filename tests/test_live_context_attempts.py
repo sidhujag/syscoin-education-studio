@@ -193,3 +193,60 @@ class NativeAttempts(IsolatedAsyncioTestCase):
         text=await self.refresh()
         self.assertEqual(text.count(self.second["id"]),1)
         self.assertEqual(set(self.relay.context_seen.values()),{"withdrawn"})
+
+    async def test_unrelated_withdrawal_during_paused_suffix_keeps_current_record(self):
+        for idx, words in enumerate(("A complete short.",
+                "B body begins "+("文🙂"*130)+" B valid suffix."),1):
+            original=dict(id=idx,kind="message",name="Owner",sender="owner",thread="dm:member",
+                          title="Delivery",text=words,at=idx)
+            self.items[idx-1]=attention._item("studio_chat",("work","ref","member"),idx,original,idx)
+        self.first,self.second=self.items
+        self.visible={item["id"] for item in self.items}
+        self.obstacle="outage"
+        self.stop_after=4
+        await self.relay.refresh_context()
+        initial="".join(frame["content"] for frame in self.frames)
+        self.assertIn("A complete short.",initial)
+        self.assertIn("B body begins",initial)
+        self.assertNotIn("B valid suffix.",initial)
+        self.assertEqual(set(self.relay.context_seen),self.visible)
+        self.assertIsNotNone(self.relay._context_tail)
+        self.visible.remove(self.first["id"])
+        self.obstacle=None
+        self.assertIs(self.relay.grant.context_fresh(
+            {self.second["id"]:self.second["body_stamp"]}),True)
+        final=await self.refresh()
+        self.assertEqual(self.relay.context_seen[self.first["id"]],"withdrawn")
+        self.assertEqual(self.relay.context_seen[self.second["id"]],self.second["body_stamp"])
+        self.assertEqual(final.count(self.second["id"]),1)
+        self.assertEqual(final.count("B body begins"),1)
+        self.assertEqual(final.count("B valid suffix."),1)
+
+    async def pause_against_prior(self):
+        self.relay.context_seen[self.second["id"]]=self.second["body_stamp"]
+        self.obstacle="outage"
+        self.stop_after=3
+        await self.relay.refresh_context()
+        self.assertIsNotNone(self.relay._context_tail)
+        self.assertIn("First record","".join(frame["content"] for frame in self.frames))
+        self.visible.remove(self.second["id"])
+
+    async def test_withdrawal_including_the_paused_record_retires_its_suffix(self):
+        await self.pause_against_prior()
+        self.visible.remove(self.first["id"])
+        text=await self.refresh()
+        self.assertNotIn("end of first.",text)
+        self.assertEqual(set(self.relay.context_seen.values()),{"withdrawn"})
+        self.assertIsNone(self.relay._context_tail)
+
+    async def test_new_input_alongside_withdrawal_still_displaces_a_paused_suffix(self):
+        await self.pause_against_prior()
+        original=dict(id=3,kind="message",name="Owner",sender="owner",thread="dm:member",
+                      title="Delivery",text="Newer observation.",at=3)
+        item=attention._item("studio_chat",("work","ref","member"),3,original,3)
+        self.items.append(item)
+        self.visible.add(item["id"])
+        text=await self.refresh()
+        self.assertEqual(text.count("Newer observation."),1)
+        self.assertNotIn("end of first.",text)
+        self.assertEqual(self.relay.context_seen[self.second["id"]],"withdrawn")

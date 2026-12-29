@@ -143,6 +143,40 @@ class TeamBoardAPI(TestCase):
         self.assertEqual(refreshed["count"], 4)
         self.assertNotIn(item["id"], [row["id"] for row in refreshed["items"]])
 
+    def test_owner_tool_pages_share_one_read_and_do_not_grant_access_to_other_sessions(self):
+        from tests.test_agent_peer_tools import echo
+        from tests.test_peer_records import need, recipe, records
+        from tests.test_peer_signoffs import CASES
+
+        author = self.web.fixture.agents["engineering"].work
+        reviewer = self.web.fixture.agents["coordinator"].work
+        grant = author.sync()["grant"]
+        for index in range(8):
+            key = author.publish(need(), grant=grant, operation=f"need-{index}")["id"]
+            tool = dict(recipe(key), title=f"Check {index}", format="tool", artifact=echo())
+            entry = author.publish(tool, grant=grant, operation=f"tool-{index}")["id"]
+            if index < 4:
+                for step, args in (("evaluate",dict(cases=CASES)), ("approve",dict(reason="Tests passed."))):
+                    view = reviewer.sync()
+                    reviewer.review_tool(records(view)[entry], grant=view["grant"], decision=step,
+                                         operation=f"{step}-{index}", **args)
+        first = self.board()
+        cursors = {name:first[name]["before"] for name in ("tool_reviews","approved_tools")}
+        cold = self.web.cold(self.owner)
+        viewer = self.web.open()
+        self.web.login("reader", viewer)
+        revision = self.path.revision()
+        combined = self.board(cold, **cursors)
+        for name, cursor in cursors.items():
+            self.assertEqual(first[name]["count"],4)
+            self.assertEqual(len(first[name]["items"]),3)
+            page = self.board(lane=name,before=cursor)[name]
+            self.assertEqual(page,combined["expanded"][name])
+            self.assertEqual((page["offset"],len(page["items"])),(3,1))
+            self.assertEqual(viewer.get(self.url+"&"+name+"="+cursor).status_code,403)
+            self.assertEqual(self.owner.get(self.url+"&review="+cursor).status_code,400)
+        self.assertEqual(self.path.revision(),revision)
+
     def test_snapshot_and_exact_session_recheck_after_mid_read_logout(self):
         from studio import org_team_board
         original = org_team_board.read

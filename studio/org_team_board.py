@@ -15,6 +15,9 @@ from .peer_participation import reported_help
 
 
 _LANES = ("ready", "working", "attention", "review", "done")
+_TOOLS = ("tool_reviews", "approved_tools")
+_GROUPS = (*_LANES, "decisions", *_TOOLS)
+_REPUTATION = ("checks", "uses", "contested", "recommended")
 _PROJECT_LANE = {
     "proposed": "ready", "plan": "ready",
     "active": "working", "engineering": "working", "marketing": "working",
@@ -36,7 +39,9 @@ class _Page:
         self.limit = 12 if before else 3
         self.boundary = None
         if before:
-            match = re.fullmatch(r"([0-9a-f]{64}):([0-9]{1,19}):([a-z]+:[0-9]{1,19})", before)
+            key = (r"(?:(?:peer|skill):[1-9][0-9]{0,18}|wasm:[0-9a-f]{32}):[1-9][0-9]{0,18}"
+                   if name in _TOOLS else r"[a-z]+:[0-9]{1,19}")
+            match = re.fullmatch(r"([0-9a-f]{64}):([0-9]{1,19}):(" + key + ")", before)
             if not match or self.cursor(int(match[2]), match[3]) != before:
                 raise ValueError(_REFRESH)
             self.boundary = int(match[2]), match[3]
@@ -64,7 +69,7 @@ class _Page:
         shown = ordered[:self.limit]
         before = self.cursor(*shown[-1][:2]) if len(ordered) > len(shown) else ""
         items = [row[2] for row in shown]
-        if self.name != "decisions":
+        if self.name in _LANES:
             items = [dict(item, **{key: _short(item[key]) for key in _PREVIEW}) for item in items]
         page = dict(count=self.count, items=items, before=before)
         if self.boundary:
@@ -307,6 +312,85 @@ def current(view, card, board):
     return report or None
 
 
+def listed_peer_tool(board, row):
+    """Whether this owner-visible contribution has a current place in Tools & skills."""
+    if row["kind"] != "contribution" or row["format"] != "tool":
+        return False
+    from . import org_library_view, org_peer_resources
+
+    scope = board.scope
+    if not scope.owner or not scope.enabled or not scope.direction or not org_library_view.studio_audience(board, row):
+        return False
+    if row["state"] == "active":
+        return bool(row.get("published"))
+    review = row.get("review")
+    return bool(review and org_peer_resources._token(scope.db, scope, "tools", actor=review["awaiting"]))
+
+
+def _tools(scope):
+    """Shared releases outlive today's tasks. Review receipts, never the task log, select them."""
+    from . import org_agent_library, org_library_view, org_portable_tools, org_skills
+
+    if not scope or not scope.enabled or not scope.direction or not scope.db.table_exists("org_tool_reviews"):
+        return
+    db = scope.db
+    yield from org_portable_tools.team_versions(db, scope.now)
+    yield from org_skills.team_versions(db, scope.now)
+    # Each submitted peer version has a distinct entry. Resolve just its parent
+    # and any predecessor needed to check a pending replacement in this snapshot.
+    with db.stream("""SELECT id,target,CASE WHEN state IN ('pending','checked')
+                     THEN (details::jsonb->>'replaces')::bigint END AS prior
+            FROM org_peer_entries WHERE goal=%s AND kind='contribution' AND audience='studio'
+            AND state IN ('pending','checked','active')
+            AND id IN (SELECT tool::bigint FROM org_tool_reviews WHERE kind='peer')""", (scope.goal,)) as rows:
+        while batch := rows.fetchmany(_BATCH):
+            roots = {r["target"] for r in batch}
+            versions = {r["id"] for r in batch} | {r["prior"] for r in batch if r["prior"]}
+            board = org_peers.Board(scope, opportunities=roots, descendants=versions, defer_tasks=True)
+            for candidate in batch:
+                row = board.records.get(candidate["id"])
+                if not row or not listed_peer_tool(board, row):
+                    continue
+                review = row.get("review", {})
+                reference, evidence = "", {}
+                if not review:
+                    evidence = {key: row[key] for key in _REPUTATION}
+                    if org_agent_library._item(row, org_library_view._TEXT):
+                        reference = org_agent_library.reference_key("tools", row)
+                yield dict(key=f"peer:{row['id']}:{row['version']}", kind="tool", title=row["title"],
+                           version=row["version"], author=row["actor"], state=review.get("state","approved"),
+                           updated=max(row["changed"], row["created"]), reviewer=review.get("awaiting", ""),
+                           reviews_left=review.get("reviews_left", 0), reference=reference, **evidence)
+
+
+def _tool_usage(scope, items):
+    """Only load usage for displayed releases. Keep private trials and reports out of cards."""
+    from . import org_portable_tools, org_skills
+
+    for item in items:
+        for field in (*_REPUTATION, "runs", "reusers"):
+            item.setdefault(field, None)
+    if not items:
+        return
+    db = scope.db
+    org_portable_tools.team_usage(db, items, scope.now)
+    org_skills.team_usage(db, items, scope.now)
+    shown = {int(item["key"].split(":")[1]): item for item in items
+             if item["state"] == "approved" and item["key"].startswith("peer:")}
+    if shown:
+        roots, versions = set(), set()
+        # Board counts distinct independent operators and preserves withdrawn objections.
+        for root, release, report in db.execute("""SELECT c.target,c.id,e.id FROM org_peer_entries c
+                JOIN org_peer_entries e ON e.target=c.id AND e.kind='evidence' AND e.goal=c.goal
+                WHERE c.goal=%s AND c.id=ANY(%s::bigint[])""", (scope.goal, list(shown))):
+            roots.add(root)
+            versions.update((release, report))
+        if versions:
+            board = org_peers.Board(scope, opportunities=roots, descendants=versions, defer_tasks=True)
+            for ident in shown.keys() & versions:
+                shown[ident].update((key,board.records[ident][key]) for key in _REPUTATION)
+
+
 def read(db, now, *, day_start, day_end, lane="", before="", expanded=None):
     """Refresh the overview and its visible pages, or continue a single lane."""
     from . import org_worklog
@@ -314,9 +398,9 @@ def read(db, now, *, day_start, day_end, lane="", before="", expanded=None):
     if expanded is None:
         expanded = {}
     if (type(day_start) is not int or type(day_end) is not int or not 0 <= day_start < day_end <= 2**63 - 1
-            or lane not in ("", *_LANES, "decisions") or not isinstance(before, str) or bool(lane) != bool(before)
+            or lane not in ("", *_GROUPS) or not isinstance(before, str) or bool(lane) != bool(before)
             or not isinstance(expanded, dict) or (lane and expanded)
-            or any(name not in (*_LANES, "decisions") or not isinstance(value, str) or not value
+            or any(name not in _GROUPS or not isinstance(value, str) or not value
                    for name, value in expanded.items())):
         raise ValueError(_REFRESH)
     view = org_worklog.View(db, now, "owner")
@@ -347,13 +431,31 @@ def read(db, now, *, day_start, day_end, lane="", before="", expanded=None):
         authors = [dict(actor=item["lead_id"]) for item in result["decisions"]["items"]]
     result["lanes"] = [dict(id=name, **page.result()) for name, page in pages.items()]
     cards = [item for group in result["lanes"] for item in group["items"]]
+    tools = {name: _Page(name, context, before) for name in _TOOLS if not lane or name == lane}
+    if tools:
+        for item in _tools(scope):
+            name = "approved_tools" if item["state"] == "approved" else "tool_reviews"
+            if name in tools:
+                tools[name].add(item)
+                if name in extra:
+                    extra[name].add(item)
+        if lane or any(page.count for page in tools.values()):
+            for name, page in tools.items():
+                result[name] = page.result()
+                authors.extend(dict(actor=r["author"], member=r["reviewer"]) for r in result[name]["items"])
     if extra:
         result["expanded"] = {name: page.result() for name, page in extra.items()}
         for name, page in result["expanded"].items():
             if name == "decisions":
                 authors.extend(dict(actor=item["lead_id"]) for item in page["items"])
+            elif name in _TOOLS:
+                authors.extend(dict(actor=r["author"], member=r["reviewer"]) for r in page["items"])
             else:
                 cards.extend(page["items"])
+    if tools:
+        visible = [item for group in (result, result.get("expanded", {})) for name in tools
+                   if name in group for item in group[name]["items"]]
+        _tool_usage(scope, visible)
     authors.extend(dict(actor=actor) for item in cards
                    for actor in (item["reviewer"], item.get("reporter")) if actor)
     result["names"] = view._names(cards, events=authors)

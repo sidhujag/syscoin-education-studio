@@ -71,6 +71,13 @@ def method_status(row):
             "checked" if row["checks"] else "local" if row["local_checks"] else "untested")
 
 
+def studio_audience(board, row):
+    """The current opportunity and the exact contribution must both be Studio-wide."""
+    parent = board.records.get(row["target"])
+    return (parent and parent["kind"]=="opportunity" and parent["state"] in ("open","claimed","closed")
+            and all(r["audience"]=="studio" and not board.circles[r["id"]] for r in (row, parent)))
+
+
 def _contributions(scope, kind, detail, ref, *, author=None, categories=None):
     # This projection checks the actual author, parent and current objective.
     # It never fetches a tool or materializes unrelated tasks and invitations.
@@ -92,9 +99,7 @@ def _contributions(scope, kind, detail, ref, *, author=None, categories=None):
         key = library.reference_key("contributions", row)
         if detail and detail!=key:
             continue
-        parent = board.records.get(row["target"])
-        if (not parent or parent["kind"]!="opportunity" or parent["state"] not in ("open","claimed","closed")
-                or any(r["audience"]!="studio" or board.circles[r["id"]] for r in (row, parent))):
+        if not studio_audience(board, row):
             continue
         search={}
         text = library._item(row, _TEXT, search=search)

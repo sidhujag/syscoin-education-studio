@@ -758,7 +758,8 @@ def routes(service=None):
         if op not in (WRITES if write else READS):
             return error(404, "Unknown operation.")
         allowed = ({"op","member","before","category"} if op=="thread_files" else
-                   {"op","start","end","lane","before","ready","working","attention","review","done","decisions"} if op=="team-board" else
+                   {"op","start","end","lane","before","ready","working","attention","review","done","decisions",
+                    "tool_reviews","approved_tools"} if op=="team-board" else
                    {"op","member","before","item","thread","events","linked_before","outputs_before","search"} if op=="worklog" else
                    {"op","member","before","root"} if op in ("conversation","channel-read") else
                    {"op","member","before"} if op in ("messages","member-standing") else

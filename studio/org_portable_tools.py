@@ -427,6 +427,55 @@ def _available(db, actor, row, shared_only, now):
     return None
 
 
+def team_versions(db, now):
+    """Read the shared pointer and live proposals once for the owner, without personal tools."""
+    if not installed(db):
+        return
+    with db.stream("""SELECT t.*,v.*,coalesce((
+            SELECT max(d.created) FROM agent_tool_decisions d
+            WHERE d.tool=v.tool AND d.version=v.version AND d.digest=v.digest
+        ),v.created) AS updated
+        FROM agent_tools t JOIN agent_tool_versions v ON t.id=v.tool
+        WHERE (v.version=t.shared AND v.state='approved') OR v.state IN ('pending','checked')""") as rows:
+        # Only a few manifests in memory at once, even with many shared releases.
+        while batch := rows.fetchmany(8):
+            for candidate in batch:
+                try:
+                    row, _ = _checked_version(candidate)
+                    remaining = ()
+                    if row["state"] == "approved":
+                        if not _approved(db, row, now):
+                            continue
+                    else:
+                        _, remaining = _review_status(db, row, now)
+                        if not remaining:
+                            continue
+                        _actor(db, remaining[0])
+                except (ValueError, KeyError, TypeError):
+                    continue
+                yield dict(key=f"wasm:{row['id']}:{row['version']}", kind="tool", title=row["name"],
+                           version=row["version"], author=row["author"], state=row["state"],
+                           updated=row["updated"], reviewer=remaining[0] if remaining else "",
+                           reviews_left=len(remaining), reference="")
+
+
+def team_usage(db, items, now):
+    """Count successful runs and distinct other users. Raw outputs stay in the registry."""
+    shown = {item["key"].split(":")[1]:item for item in items
+             if item["state"] == "approved" and item["key"].startswith("wasm:")}
+    if shown:
+        for ident, version, runs, people in db.execute("""SELECT t.id,v.version,count(r.ref),
+            count(DISTINCT r.actor) FILTER (WHERE r.actor!=t.author)
+            FROM agent_tools t JOIN agent_tool_versions v ON v.tool=t.id AND v.version=t.shared
+            LEFT JOIN agent_tool_runs r ON r.tool=t.id AND r.version=v.version AND r.created<=%s
+            AND r.phase='run' AND CASE WHEN r.proof=encode(sha256(convert_to(r.result,'UTF8')),'hex')
+                THEN r.result::jsonb @> jsonb_build_object('ok',true,'id',t.id,'version',v.version,
+                    'digest',v.digest,'usage_ref',r.ref) END
+            WHERE t.id=ANY(%s::text[]) GROUP BY t.id,v.version""", (now,list(shown))):
+            if shown[ident]["version"] == version:
+                shown[ident].update(runs=runs, reusers=people)
+
+
 def discover(db, actor, query="", *, shared_only=False, now=None, reader_metadata=True):
     """Only approved active versions leave an author's private inventory."""
     _actor(db, actor)

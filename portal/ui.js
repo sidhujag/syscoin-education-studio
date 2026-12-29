@@ -1183,6 +1183,8 @@ export function memberLookup(input,members){
   input.addEventListener("keydown",e=>{
     if(e.key==="Escape"&&!list.hidden){e.preventDefault();e.stopPropagation();close();revealField();}
     else if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+      // Modified arrows belong to native input editing, not member choice.
+      if(e.shiftKey||e.ctrlKey||e.altKey||e.metaKey){if(!list.hidden)close();return;}
       e.preventDefault();if(list.hidden)show();
       if(options.length)highlight(index<0?(e.key==="ArrowDown"?0:options.length-1):
         (index+(e.key==="ArrowDown"?1:-1)+options.length)%options.length);

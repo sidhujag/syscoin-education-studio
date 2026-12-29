@@ -27860,6 +27860,16 @@ test("Private video · short landscape portrait does not cover call controls "+w
  }
  if(width>540){
    await p.locator("#call-more").press("Enter");
+   await p.locator("#profile-toggle").press("Enter");
+   await p.waitForSelector('#detail[data-side="profile"]');
+   await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+   const profile=await check();console.log("CALL_LANDSCAPE_PROFILE",JSON.stringify({width,height,dir,profile}));
+   assert.ok(profile.controls.includes("hangup")&&profile.controls.includes("mute"));
+   assert.deepEqual(profile.bad,[],JSON.stringify(profile));
+   await p.locator("#side-close").press("Enter");
+   await p.waitForSelector('#detail[data-side=""]');
+   await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+   const closed=await check();assert.deepEqual(closed.bad,[],JSON.stringify(closed));
    await callUpdate(p,{presentation_id:"example",presentation:{title:"Fictional work",steps:[{title:"Review",text:"Inspect the sample result."}]}});
    await p.locator("#call-presentation .stage-player").waitFor();
    const paired=await check();console.log("CALL_LANDSCAPE_STAGE",JSON.stringify({width,height,dir,paired}));

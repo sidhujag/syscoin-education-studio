@@ -49836,7 +49836,9 @@ for(const [width,height] of [[320,240],[1180,180]])for(const mode of ["no motion
    assert.deepEqual(reveals,[], "Real newer viewport intent must not trigger explicit reveal even while prior launcher remains entirely visible");
    if(mode==="actual wheel")assert.equal(after.y,chosen.y);
  }
- else assert.ok(after.top>=0&&after.bottom<=height&&after.fragments.every(x=>x.hit));
+ // Allow native subpixel scroll/geometry rounding at the viewport edge;
+ // every actual fragment must still be hit-testable.
+ else assert.ok(after.top>=-1&&after.bottom<=height+1&&after.fragments.every(x=>x.hit),JSON.stringify({width,height,mode,before,chosen,later,after,otherAfter,reveals,posts:posts.slice(writes),url:p.url()}));
 });
 
 for(const width of [320,1180])for(const mode of ["success","denied","lost","newer focus"])

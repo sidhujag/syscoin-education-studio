@@ -9,9 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from tests.tool_signatures import sign_release
-from studio import agent_synthesis, agent_tools as tools, agent_wasm as wasm, org_store as store, org_portable_tools as registry
-from tests import seeded_roster
+from studio import agent_synthesis, agent_tools as tools, agent_wasm as wasm
 
 
 TRAIN = [{"input": "one|first{alpha} x", "output": "alpha"},
@@ -170,13 +168,45 @@ class Registry(TestCase):
         with self.assertRaises(ValueError):
             tools.implementation(self.db, "maker", ids[4], 1)
 
+    def test_private_tool_belongs_to_the_active_worker(self):
+        from studio import agent_session_skills as skills
+        from studio.agent import Agent
+
+        agent = Agent.create(Path(self.enterContext(TemporaryDirectory())) / "worker", "Lee", actor="maker")
+        proposal = dict(copy_tool(), tests=[dict(input="tag", output="tag")])
+        tool = agent.author(proposal, objective="Practice")
+        key, version = tool["id"], tool["version"]
+        with patch.object(wasm, "run", side_effect=AssertionError("Implicit tool execution")):
+            with agent.store(write=True) as db:
+                item, = skills.snapshot(db, "maker")
+                self.assertEqual((item["id"], item["version"]), (key, version))
+                self.assertEqual(skills.snapshot(db, "peer"), [])
+                _, checked = tools.author_batches(db, "maker", "echo", CONTRACT, NOW)
+                self.assertEqual(checked, (key, version, CONTRACT, proposal["tests"]))
+                self.assertEqual(tools.export_state(db, "maker")["author"], "maker")
+                with self.assertRaisesRegex(ValueError, "current local identity"):
+                    tools.execute(db, "peer", key, version, "tag", **self.request("use"))
+                with self.assertRaisesRegex(ValueError, "current local identity"):
+                    tools.export_state(db, "peer")
+                with self.assertRaisesRegex(ValueError, "current local identity"):
+                    tools.author_batches(db, "peer", "echo", CONTRACT, NOW)
+            agent.pause()
+            with agent.store() as db:
+                self.assertEqual(skills.snapshot(db, "maker"), [])
+            agent.resume()
+        with agent.store(write=True) as db:
+            self.assertTrue(skills.current(db, "maker", [item]))
+            result = tools.execute(db, "maker", key, version, "fresh", **self.request("use"))
+            self.assertEqual(result["value"], "fresh")
+
     def test_complete_contract_author_tests_and_different_runtime_output(self):
         key, version = self.candidate()
         artifact = tools.publish(self.db, "maker", key, version)
         program = artifact["manifest"]
         self.assertEqual(artifact["digest"], wasm.digest(program))
-        self.assertEqual(program["tests"][:2], TRAIN)
-        self.assertIn("probe", program["tests"][2]["input"])
+        marker = "probe" + wasm.digest(TRAIN)[:8]
+        variation = dict(input=TRAIN[0]["input"].replace(TRAIN[0]["output"], marker, 1), output=marker)
+        self.assertEqual(program["tests"], [*TRAIN, variation])
         self.assertEqual(program["limits"], wasm.LIMITS)
         self.assertEqual(program["capabilities"], [])
         self.assertEqual(program["dependencies"], [])
@@ -360,54 +390,6 @@ class Registry(TestCase):
         with self.assertRaises(ValueError):
             tools.submit(self.db, "maker", record["id"], 1, reviewer="checker", now=NOW)
 
-    def test_public_tool_pins_require_live_members_and_private_backups_do_not_copy_studio(self):
-        from studio.agent import Agent
-        from studio.agent_connector import Studio
-        root=Path(self.enterContext(TemporaryDirectory()))
-        path=seeded_roster.init(self,NOW)
-        author=Agent.create(root/"author","Author",actor="auxpow")
-        host=Studio(path,"auxpow",clock=lambda:NOW)
-        host.authorize(author,kinds=["tool"],expires=NOW+60)
-        author.connect(host)
-        local=author.synthesize("fixture",TRAIN,objective="study:first-build",request_id="build")
-        self.assertTrue(local["ok"])
-        operation=author.share("tool",local["id"],version=local["version"])
-        # Exercise the genuine native import/submit transaction, including a
-        # deliberately wrong reviewer against the still-private candidate.
-        submit=registry.submit
-        def checked(db,actor,key,version,*,now):
-            with self.assertRaises(ValueError):
-                submit(db,actor,key,version,reviewer="marketing",now=now)
-            return submit(db,actor,key,version,now=now)
-        with patch.object(registry,"submit",side_effect=checked) as request:
-            record,=author.sync(only=operation)
-        request.assert_called_once()
-        self.assertEqual((record["state"],record["reviewer"]),("shared","protocol"))
-        key=record["id"]
-        with store.database(path,write=True) as db:
-            self.assertTrue(registry.evaluate(db,"protocol",key,1,BLIND,**self.request("review"))["ok"])
-            sign_release(db,"protocol",key,1,now=NOW,reason="Checked.",registry=registry)
-        reader=Agent.create(root/"reader","Reader",actor="marketing")
-        connection=Studio(path,"marketing",clock=lambda:NOW)
-        connection.authorize(reader,kinds=["read"],expires=NOW+60)
-        reader.connect(connection)
-        visible,=reader.search("fixture")
-        self.assertEqual(visible["id"],key)
-        archive=root/"reader-backup"
-        reader.export(archive)
-        for secret in (key,record["digest"]):
-            self.assertNotIn(secret,archive.read_text())
-        restored=Agent.restore(root/"restored",archive)
-        self.assertFalse(restored.inspect()["tools"])
-        self.assertFalse(restored.inspect()["connected"])
-        with store.database(path,write=True) as db:
-            self.assertTrue(registry.discover(db,"marketing",shared_only=True,now=NOW))
-            store.retire(db,NOW+2,store.member(db,"protocol"),"New team lead.",True,owner=True)
-            self.assertFalse(registry.discover(db,"marketing",now=NOW+2))
-            with self.assertRaises(ValueError):
-                registry.execute(db,"protocol",key,1,"first{ok}",**self.request("inactive"))
-
-
     def test_restore_replays_only_own_private_attempts_without_running_again(self):
         key, v = self.candidate()
         run = tools.execute(self.db, "maker", key, v, "first{left}", **self.request("execute"))
@@ -420,38 +402,3 @@ class Registry(TestCase):
             self.assertEqual((result["id"], result["version"]), (key, v))
             self.assertEqual(run, tools.execute(backup, "maker", key, v, "first{left}", **self.request("execute")))
         self.assertEqual(len(tools.versions(backup, "maker")), 1)
-
-    def test_ordinary_discovery_cannot_bypass_connector_revocation_or_expiry(self):
-        from types import SimpleNamespace
-        from studio import agent_connector as connector, agent_store
-        key, v = self.candidate()
-        data = dict(tool=tools.publish(self.db, "maker", key, v))
-        path=seeded_roster.init(self,NOW)
-        studio = connector.Studio(path, "auxpow", clock=lambda: NOW)
-        person = SimpleNamespace(identity="local-agent")
-        binding = studio.authorize(person, kinds=["tool"], expires=NOW+10)
-        operation = connector.operation_key(binding, "tool", key, v)
-        item = dict(kind="tool", operation=operation, workspace=binding.workspace,
-                    ref=key, version=v, revision=binding.revision, digest=agent_store.digest(data))
-        transfer = studio.send(binding, item, data)
-        remote = transfer["id"]
-        with store.database(path, write=True) as db:
-            self.assertTrue(registry.versions(db, "protocol", review=True, now=NOW))
-            registry.evaluate(db, "protocol", remote, 1, BLIND, **self.request("check"))
-            sign_release(db, "protocol", remote, 1, now=NOW, reason="Verified.",registry=registry)
-            self.assertTrue(registry.discover(db, "marketing", now=NOW))
-            self.assertFalse(registry.discover(db, "marketing", now=NOW+10))
-            with self.assertRaises(ValueError):
-                registry.execute(db, "marketing", remote, 1, "first{hello}", now=NOW+10,
-                              objective="example", request_id="expired")
-        self.assertTrue(studio.revoke(person))
-        with store.database(path) as db:
-            self.assertFalse(registry.discover(db, "marketing", now=NOW))
-        fresh = studio.authorize(person, kinds=["tool"], expires=NOW+20)
-        with store.database(path) as db:
-            self.assertFalse(registry.discover(db, "marketing", now=NOW))
-        studio.send(fresh, dict(item, revision=fresh.revision), data)
-        with store.database(path) as db:
-            recovered, = registry.discover(db, "marketing", now=NOW)
-            self.assertEqual(recovered["digest"], transfer["digest"])
-            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_versions").fetchone()[0], 1)

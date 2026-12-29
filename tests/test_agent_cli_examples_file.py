@@ -2,8 +2,7 @@
 from contextlib import nullcontext,redirect_stderr,redirect_stdout
 from io import StringIO
 import json
-import os
-from unittest import TestCase,skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_cli,agent_cloud,agent_models
@@ -74,8 +73,7 @@ class Cases:
         self.assertEqual([r[:3] for r in self.goals()],[(first,'answer','ready'),(second,'answer','ready')])
 
 
-class Native(Cases,TestCase): postgres=False
+class Native(Cases,TestCase): hosted=False
 
 
-@skipUnless(os.getenv('STUDIO_TEST_PG_URL'),'Requires disposable PostgreSQL')
-class Postgres(Cases,TestCase): postgres=True
+class Hosted(Cases,TestCase): hosted=True

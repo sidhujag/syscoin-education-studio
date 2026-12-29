@@ -16,13 +16,10 @@ def receipts(db, events):
 def _valid(db, now, events):
     if not events or not db.table_exists("org_steer_sources"):
         return True
-    from . import org_guides, org_skills
-    for guides,skills in db.execute("""SELECT guides,skills FROM org_steer_sources
-            WHERE event=ANY(%s::bigint[])""",(list(events),)):
-        if not org_guides.current(db,json.loads(guides),now) or not all(
-                org_skills.current(db,actor,out) for actor,out in json.loads(skills)):
-            return False
-    return True
+    from . import org_guides
+    rows = db.execute("""SELECT guides FROM org_steer_sources
+        WHERE event=ANY(%s::bigint[])""", (list(events),))
+    return all(org_guides.current(db, json.loads(guides), now) for guides, in rows)
 
 
 def sources(db, now, job, inputs):

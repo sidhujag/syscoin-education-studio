@@ -18,7 +18,7 @@ _HELD = "Check this session's original skill and input."
 
 
 def _inventory(db, actor, *, ids=None):
-    if (not registry.installed(db) or registry._hosted(db)
+    if (not registry.installed(db)
             or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='person'").fetchone()
             or not db.execute("SELECT 1 FROM person WHERE actor=? AND NOT paused", (actor,)).fetchone()):
         return

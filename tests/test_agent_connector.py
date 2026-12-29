@@ -8,13 +8,13 @@ from threading import Event
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from tests.tool_signatures import sign_release
-from studio import agent_tools, org_portable_tools, org_expenses, org_store
+from tests.agent_fixture import operator_directory
+from studio import agent_tools, org_expenses, org_store
 from studio.agent import Agent
 from studio.agent_connector import Studio, Unavailable
 from studio.agent_store import digest
 from tests import seeded_roster
-from tests.native_pg_fixture import reopen_workspace, native_pool
+from tests.native_pg_fixture import reopen_workspace
 
 
 NOW = 1_800_000_000
@@ -71,8 +71,8 @@ class Connector(TestCase):
         self.host = Studio(self.workspace, "auxpow", transport=self.operator,
                            verify_outcome=self.operator.verify_outcome, clock=lambda: self.now)
         self.reader = Studio(self.workspace, "engineering", clock=lambda: self.now)
-        self.host.authorize(self.a, kinds=["memory", "result", "publication", "tool"], expires=NOW + 3600)
-        self.reader.authorize(self.b, kinds=["read", "use"], expires=NOW + 7200)
+        self.host.authorize(self.a, kinds=["memory", "result", "publication"], expires=NOW + 3600)
+        self.reader.authorize(self.b, kinds=["read"], expires=NOW + 7200)
         self.a.connect(self.host)
         self.b.connect(self.reader)
 
@@ -112,6 +112,26 @@ class Connector(TestCase):
         self.b.export(self.root / "snapshot")
         self.assertNotIn("Local crate clue", (self.root / "snapshot").read_text())
         self.assertNotIn(DRAFT, (self.root / "snapshot").read_text())
+
+    def test_lost_share_ack_reuses_one_receipt_and_preserves_withdrawal(self):
+        operation = self.a.share("memory", self.a.remember("Worked example"))
+        send = self.host.send
+
+        def lose(*args):
+            self.assertEqual(send(*args)["state"], "shared")
+            raise OSError("Lost reply after commit")
+
+        with patch.object(self.host, "send", side_effect=lose):
+            self.assertEqual(self.a.sync()[0]["state"], "unknown")
+        entry, = self.b.search("Worked example")
+        cold = Agent(self.a.path)
+        receipt, = cold.connect(self.host)
+        self.assertEqual((receipt["operation"], receipt["state"]), (operation, "shared"))
+        self.assertEqual(self.b.search("Worked example"), [entry])
+        self.assertFalse(cold.sync())
+        self.assertTrue(cold.withdraw(operation))
+        with self.assertRaises(Unavailable):
+            self.b.retrieve(entry)
 
     def test_current_revision_and_explicit_reselection(self):
         key = self.a.remember("Build guidance")
@@ -333,168 +353,26 @@ class Connector(TestCase):
         self.assertEqual(Agent(self.a.path).connect(self.host)[0]["state"], "accepted")
         self.assertEqual(self.operator.posts, [DRAFT])
 
+    def test_exchange_permissions_exclude_tool_publication_and_review(self):
+        for kind in ("tool", "tool_signoff", "review", "use"):
+            with self.subTest(kind), self.assertRaises(ValueError):
+                self.host.authorize(self.a, kinds=["memory", kind], expires=NOW + 3600)
+        self.assertEqual(self.a._binding, self.host.session(self.a.identity))
+
     @skipUnless(find_spec("wasmtime"), "Optional tools runtime")
-    def test_offline_withdrawal_prevents_late_or_restored_tool_delivery(self):
+    def test_a_private_tool_cannot_be_sent_or_replayed_as_a_transfer(self):
         tool = self.a.synthesize("crate", EXAMPLES, objective=QUESTION)
-        key = self.a.share("tool", tool["id"], version=1)
-        with patch.object(self.host, "send", side_effect=TimeoutError) as delayed:
-            self.assertEqual(self.a.sync()[0]["state"], "unknown")
-        old, _ = self.copies()
-        reopened = Agent(self.a.path)
-        self.assertFalse(reopened.withdraw(key))  # No remote confirmation offline.
-        self.assertEqual(reopened.inspect()["selected"][0]["state"], "withdrawing")
-        reopened.export(self.root / "cancelled")
-        restored = Agent.restore(self.root / "moved", self.root / "cancelled")
-
-        other = seeded_roster.init(self,self.now)
-        alternate = Studio(other, "auxpow", clock=lambda: self.now)
-        alternate.authorize(restored, kinds=["tool"], expires=NOW + 500)
-        self.assertEqual(restored.connect(alternate)[0]["state"], "withdrawing")
-        with org_store.database(other) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_portable_operations").fetchone())
-
-        with patch.object(self.host, "send", side_effect=AssertionError("Cancelled transfer")):
-            self.assertEqual(restored.connect(self.host), [dict(operation=key, state="withdrawn")])
-            self.assertEqual(restored.share("tool", tool["id"], version=1), key)
-            self.assertEqual(restored.sync()[0]["state"], "withdrawn")
-            self.assertEqual(old.connect(self.host)[0]["state"], "withdrawn")
-        self.assertTrue(restored.inspect()["tools"][0]["personal"])
-        with patch.object(org_portable_tools, "import_candidate", side_effect=AssertionError("Late delivery")):
-            self.assertEqual(self.host.send(*delayed.call_args.args)["state"], "withdrawn")
-        with org_store.database(self.workspace) as db:
-            record, = db.execute("SELECT state,material,receipt FROM org_portable_operations")
-            self.assertEqual(tuple(record), ("withdrawn", "", "{}"))
-
-    @skipUnless(find_spec("wasmtime"), "Optional tools runtime")
-    def test_lost_tool_withdrawal_receipt_reconciles_once_for_its_author(self):
-        tool = self.a.synthesize("crate", EXAMPLES, objective=QUESTION)
-        key = self.a.share("tool", tool["id"], version=1)
-        self.assertEqual(self.a.sync()[0]["review"], "pending")
-        withdraw = self.host.withdraw
-
-        def lose(*args):
-            self.assertTrue(withdraw(*args))
-            raise TimeoutError
-
-        with patch.object(self.host, "withdraw", side_effect=lose):
-            with self.assertRaises(TimeoutError):
-                self.a.withdraw(key)
-        self.assertFalse(self.b.withdraw(key))
-        reopened = Agent(self.a.path)
-        self.assertEqual(reopened.connect(self.host), [dict(operation=key, state="withdrawn")])
-        self.assertTrue(reopened.withdraw(key))
-        self.assertFalse(reopened.sync())
-        with org_store.database(self.workspace) as db:
-            self.assertEqual(db.execute("SELECT state FROM agent_tool_versions").fetchone()[0], "withdrawn")
-            self.assertEqual(db.execute(
-                "SELECT count(*) FROM agent_tool_decisions WHERE decision='withdraw'").fetchone()[0], 1)
-
-    @skipUnless(find_spec("wasmtime"), "Optional tools runtime")
-    def test_transferred_program_needs_an_explicit_check_before_signing(self):
-        created = self.a.synthesize("crate", EXAMPLES, objective=QUESTION)
-        self.a.share("tool", created["id"], version=created["version"])
-        lead = Agent.create(self.root / "lead", "Mika")
-        manager = Studio(self.workspace, "protocol", clock=lambda: self.now)
-        manager.authorize(lead, kinds=["tool_signoff"], expires=NOW+500)
-        session = manager.session(lead.identity)
-        cases = [dict(input="b crate[ivy] -", output="ivy"), dict(input="b crate[birch].", output="birch")]
-        request = dict(cases=cases, operation="transfer-test", objective=QUESTION)
-        with patch.object(agent_tools.wasm, "run", side_effect=AssertionError("No execution authorized")):
-            self.a.sync()
-            offered, = manager.tool_reviews(session)
-            self.assertEqual(offered["state"], "pending")
-            self.assertIsNone(offered["tested"])
-            self.assertNotIn("tests", manager.review_source(session, offered)["manifest"])
-            with self.assertRaises(Unavailable):
-                manager.evaluate_tool(session, offered, **request)
+        self.assertTrue(tool["ok"])
+        with patch.object(agent_tools.wasm, "run", side_effect=AssertionError("Studio ran a program")):
             with self.assertRaises(ValueError):
-                manager.decide_tool(session, offered, decision="approve", reason="No independent testing")
-        manager.authorize(lead, kinds=["review", "tool_signoff"], expires=NOW+500)
-        session = manager.session(lead.identity)
-        checked = manager.evaluate_tool(session, offered, **request)
-        self.assertTrue(checked["ok"])
-        self.assertEqual(manager.tool_decision(session, offered["id"], offered["version"])["decision"], "checked")
-        with self.assertRaises(Unavailable):
-            manager.evaluate_tool(session, offered, **request)
-        with org_store.database(self.workspace) as db:
-            runs = db.execute("SELECT actor,phase FROM agent_tool_runs").fetchall()
-            self.assertCountEqual([tuple(r) for r in runs], [("protocol","transfer"), ("protocol","review")])
-        current, = manager.tool_reviews(session)
-        with self.a.store() as private:
-            sent = agent_tools.publish(private, self.a.actor, created["id"], created["version"])
-        self.assertEqual(current["passed"], len(sent["manifest"]["tests"]))
-        self.assertEqual(manager.decide_tool(session,current,decision="reject",reason="Clarify supported input."),
-                         "rejected")
-        self.assertFalse(manager.tool_reviews(session))
-        self.assertFalse(self.b.search("crate"))
-
-    @skipUnless(find_spec("wasmtime"), "Optional tools runtime")
-    def test_failed_transfer_stops_before_the_fresh_cases(self):
-        created = self.a.synthesize("crate", EXAMPLES, objective=QUESTION)
-        self.a.share("tool", created["id"], version=created["version"])
-        self.a.sync()
-        lead = Agent.create(self.root / "lead", "Mika")
-        manager = Studio(self.workspace, "protocol", clock=lambda: self.now)
-        manager.authorize(lead, kinds=["review", "tool_signoff"], expires=NOW+500)
-        session = manager.session(lead.identity)
-        offered, = manager.tool_reviews(session)
-        cases = [dict(input="c crate[loam].", output="loam"), dict(input="d crate[sand].", output="sand")]
-        real = agent_tools.wasm.run
-
-        def failed_retest(source, contract, values, *, defer_unavailable=False):
-            self.assertFalse(defer_unavailable)  # A submitted calibration is an exact attempted review.
-            response = real(source, contract, values, defer_unavailable=defer_unavailable)
-            response["cases"][0] = {"error": "Submitted example failed."}
-            return response
-
-        with patch.object(agent_tools.wasm, "run", side_effect=failed_retest) as ran:
-            result = manager.evaluate_tool(session, offered, cases=cases,
-                                           operation="failed-retest", objective=QUESTION)
-        ran.assert_called_once()
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["phase"], "transfer")
-        self.assertFalse(manager.tool_reviews(session))
-        self.assertEqual(manager.tool_decision(session, offered["id"], offered["version"])["decision"], "rejected")
-        with org_store.database(self.workspace) as db:
-            self.assertEqual([r[0] for r in db.execute("SELECT phase FROM agent_tool_runs")], ["transfer"])
-            self.assertIsNone(db.execute("SELECT 1 FROM agent_tool_holdouts").fetchone())
-        self.assertFalse(self.b.search("crate"))
-
-    @skipUnless(find_spec("wasmtime"), "Optional tools runtime")
-    def test_scoped_tool_review_discovery_and_withdrawal(self):
-        tool = self.a.synthesize("crate", EXAMPLES, objective=QUESTION)
-        op = self.a.share("tool", tool["id"], version=tool["version"])
-        first, second = self.copies()
-        with patch.object(agent_tools.wasm, "run", side_effect=AssertionError("Receipt ran the transfer")):
-            receipt, = first.connect(self.host)
-            self.assertEqual(second.connect(self.host), [receipt])
-        self.assertEqual(receipt["reviewer"], "protocol")
-        self.assertEqual(self.b.search("crate"), [])
-        tid, version = receipt["id"], receipt["version"]
-        with org_store.database(self.workspace, write=True) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_versions").fetchone()[0], 1)
-            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs").fetchone()[0], 0)
-            self.assertEqual(org_portable_tools.discover(db, "auxpow", "crate", now=NOW), [])
-            reviewed = org_portable_tools.evaluate(db, "protocol", tid, version,
-                     [dict(input="c crate[log].rs", output="log"), dict(input="d crate[min] zz", output="min")],
-                     objective=QUESTION, request_id="check", now=NOW)
-            self.assertTrue(reviewed["ok"])
-            sign_release(db, "protocol", tid, version, now=NOW, reason="Verified separately.",registry=org_portable_tools)
-        reopened = Agent(self.b.path)
-        reopened.connect(self.reader)
-        item, = reopened.search("crate")
-        observed = reopened.use_shared(item, DRAFT, objective=QUESTION, operation="use:1")
-        self.assertEqual(observed["value"], "stdio")
-        self.assertEqual(reopened.use_shared(item, DRAFT, objective=QUESTION, operation="use:1"), observed)
-        with self.assertRaises(ValueError):
-            reopened.use_shared(item, "another input", objective=QUESTION, operation="use:1")
-        self.assertTrue(first.withdraw(op))
-        self.assertFalse(reopened.search("crate"))
-        with self.assertRaises(Unavailable):
-            reopened.use_shared(item, DRAFT, objective=QUESTION, operation="use:2")
-        reopened.export(self.root / "consumer-archive")
-        self.assertNotIn("stdio", (self.root / "consumer-archive").read_text())
-
+                self.a.share("tool", tool["id"])
+            self.assertFalse(self.a.inspect()["selected"])
+            with self.assertRaises(Unavailable):
+                self.host.send(self.a._binding, dict(operation="replay", kind="tool"), tool)
+            self.assertFalse(self.b.search("crate"))
+            with self.host._db() as db:
+                self.assertFalse(db.table_exists("agent_tool_versions"))
+                self.assertEqual(db.execute("SELECT count(*) FROM org_portable_operations").fetchone()[0], 0)
 
     def test_native_provider_receipt_does_not_duplicate_original_grant_cost(self):
         self.operator.accounted_by_grant = True
@@ -577,24 +455,19 @@ class Connector(TestCase):
 
 class OfflineWithdrawal(TestCase):
     """The other store can disappear while the independent personal worker stays open."""
-    def journey(self, *, postgres):
+    def journey(self, *, hosted):
         root=Path(self.enterContext(TemporaryDirectory()))
         workspace=seeded_roster.init(self,NOW)
         replacement=reopen_workspace(self,workspace)
         self.assertEqual(replacement.record_namespace,workspace.record_namespace)
-        if postgres:
-            from studio.agent_postgres import Postgres
-            from studio.pg_store import Pool
-            personal=native_pool(self)
+        if hosted:
+            from studio.agent_store import Slot
+            directory=operator_directory(self)
             key=os.urandom(32)
-            with personal.connection() as db:
-                local_schema=db.execute("SELECT current_schema()").fetchone()[0]
-            a=Agent.create(Postgres(personal,"author",key),"Author")
-            b=Agent.create(Postgres(personal,"reader",key),"Reader")
+            a=Agent.create(Slot(directory,"author",key),"Author")
+            b=Agent.create(Slot(directory,"reader",key),"Reader")
             def reopen(agent,slot):
-                pool=Pool(personal.fixture_dsn,schema=local_schema)
-                self.addCleanup(pool.close)
-                return Agent(Postgres(pool,slot,key))
+                return Agent(Slot(directory,slot,key))
         else:
             a=Agent.create(root/"author","Author")
             b=Agent.create(root/"reader","Reader")
@@ -647,8 +520,7 @@ class OfflineWithdrawal(TestCase):
         self.assertEqual({r["operation"]:r["state"] for r in cold.inspect()["selected"]}[denied],"withdrawing")
 
     def test_closed_workspace_pool_leaves_sqlite_actor_withdrawal_pending(self):
-        self.journey(postgres=False)
+        self.journey(hosted=False)
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_closed_workspace_pool_leaves_encrypted_actor_withdrawal_pending(self):
-        self.journey(postgres=True)
+    def test_closed_workspace_pool_leaves_hosted_actor_withdrawal_pending(self):
+        self.journey(hosted=True)

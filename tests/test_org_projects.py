@@ -63,9 +63,9 @@ class OrganizationProjects(TestCase):
 
     def work(self, author, *, previous=0, ok=None):
         self.now += 1
-        spec = dict(kind="design" if ok is None else "program",title="Validation example",
+        spec = dict(kind="design",title="Validation example",
                     body="Private implementation detail.",source_code="Private source text.",
-                    input_data="{}",output="Recorded output",ok=ok,chart=None,revision_of=previous)
+                    ok=ok,revision_of=previous)
         return org_work.save(self.db,self.now,self.person(author),spec,[])
 
     def test_subtree_board_assignments_and_context_are_scoped(self):

@@ -181,7 +181,7 @@ class Scheduling(TestCase):
 
     def poll(self, *, resources=False, owner_resources=True):
         f = self.f
-        fleet = agent_cloud.Fleet(f.fleet._pool,f.fleet._key)
+        fleet = agent_cloud.Fleet(f.fleet.directory,f.fleet._key)
         return fleet.tick(["agent"],peers={"agent":self.c.p.exchange},mail_tools=True,
                           owner_resources=owner_resources,resources=resources)["agent"]
 

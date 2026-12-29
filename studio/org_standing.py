@@ -1,7 +1,7 @@
 """Read one current member's review evidence for the owner's profile panel."""
 import re
 
-from . import org_coord_events, org_economy, org_peer_access as access, org_peers, org_reviews, org_store as store
+from . import org_coord_events, org_guides, org_peer_access as access, org_peers, org_reviews, org_store as store
 
 
 def _work(scope, member):
@@ -53,7 +53,7 @@ def _work(scope, member):
     return result
 
 
-def view(db, member, now, *, before=None):
+def view(db, member, now):
     if not isinstance(member, str) or not re.fullmatch(r"[a-z0-9_-]{1,100}", member):
         raise ValueError("Choose one member.")
     person = db.execute("""SELECT parent_id FROM org_members WHERE id=%s AND active=1
@@ -61,28 +61,12 @@ def view(db, member, now, *, before=None):
     if not person:
         raise store.Conflict("Choose a current member.")
 
-    # Retained workflow accounting is distinct from current signed peer work.
-    # Only winning workflow adoptions earned those credits.
-    tasks, withdrawn = set(), 0
-    if org_economy.installed(db):
-        for task, removed in db.execute("SELECT task,withdrawn FROM org_contributions WHERE author=%s", (member,)):
-            if removed is None:
-                tasks.add(task)
-            else:
-                withdrawn += 1
-    winners = org_economy._winners(db, tasks=tasks)
-    adopters = org_economy._adopters(db, now, winners).get(member, ())
+    adopters = org_guides.adopters(db, now).get(member, ())
     scope = access.Scope(db, now, "owner", owner=True, read_only=True) if access.active(db) else None
     result = dict(member=member, as_of=now, work=_work(scope, member),
-                  reputation=len(adopters), credits=sum(r["author"] == member for r in winners.values()),
-                  withdrawn_uses=withdrawn, assessment=None, advances=0, reassessment=0)
+                  reputation=len(adopters), assessment=None, advances=0, reassessment=0)
     if scope and (placed := org_coord_events.placement(db, member, scope, capture=True)):
         result["joined_at"] = placed["placed"]
-    from . import org_repairs
-    if repairs := org_repairs.cards(db, member, limit=7, before=before):
-        result.update(calculation_repairs=repairs[:6], version=store.settings(db)["version"])
-        if len(repairs)>6:
-            result["repair_before"] = repairs[5]["work"]
     if org_reviews.installed(db):
         review = db.execute("""SELECT manager,outcome,at FROM org_assessments
             WHERE actor=%s AND manager=%s ORDER BY id DESC LIMIT 1""", (member, person["parent_id"])).fetchone()

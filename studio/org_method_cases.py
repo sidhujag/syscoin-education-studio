@@ -5,7 +5,7 @@ select the case or certify its result. No grants or adoption are automatic.
 """
 from hashlib import sha256
 
-from . import org_evidence, org_guides as guides, org_lineage, org_skills, org_store as store
+from . import org_evidence, org_guides as guides, org_lineage, org_store as store
 
 
 def _case(db, job):
@@ -133,8 +133,8 @@ def choose(db, who, now, context, task, targets, followup):
                    WHERE artifact IN (?,?) AND fingerprint=?""",(method,item["prior"],fingerprint)).fetchone())):
             raise store.Conflict("Keep replay tests intact and sample only fresh, comparable cases.")
     else:
-        topic=org_skills._tokens(task["title"]+" "+task["brief"]+" "+task["verify"])
-        if not topic & org_skills._tokens(item["title"]):
+        topic=guides._tokens(task["title"]+" "+task["brief"]+" "+task["verify"])
+        if not topic & guides._tokens(item["title"]):
             raise store.Conflict("Choose a related method.")
     refs=[previous,*item["controls"]] if "controls" in item else []
     return (method,pin,author,item["phase"],item.get("prior",method),previous,family,fingerprint),refs

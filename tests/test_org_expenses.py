@@ -10,10 +10,11 @@ from unittest.mock import patch
 
 from studio import cloud_learning, cloud_usage, cloud_voice, client_expenses, org_expenses as costs
 from studio import org_grants, org_knowledge, org_learning, org_outcome_costs as board
-from studio import org_sessions, org_skills, org_store as store
+from studio import org_sessions, org_store as store
 from tests import test_cloud_learning as desk
 from tests import test_org_grants as grants, test_org_learning as studies
 from tests.native_pg_fixture import reopen_workspace
+from tests.test_expense_migration import voice_usage
 
 NOW=studies.NOW
 
@@ -258,17 +259,18 @@ class HistoricalExpenses(TestCase):
                 self.assertEqual(list(map(tuple,db.execute("SELECT * FROM org_cost_usage ORDER BY usage_ref"))),pins)
 
 
-    def test_generated_tool_chain_missing_price_owner_http_replay_and_receipt_reuse(self):
+    def test_voice_missing_price_owner_http_replay_and_receipt_reuse(self):
         f=self.fixture(desk.OwnerRoute)
-        ref="wasm:"+"d"*64
         with f.write() as db:
-            for i in range(2):
-                costs.record(db,f.now,objective=costs.current(db),kind="tools",actor="rpc",usage_ref=ref)
+            ref=voice_usage(db,f.now)
+            costs.bind(db,f.now,ref,"voice","rpc")
         observation=f.study()
         offered=f.http()
         self.assertEqual(offered["unpriced"][0]["usage_ref"],ref)
-        self.assertEqual(offered["costs"]["tool_runs"]["unknown"],1)
-        price=dict(action="cost_receipt",usage_ref=ref,cost_micros=1_200_000,request_id="confirm-wasm")
+        self.assertEqual(offered["costs"]["voice"]["unknown"],1)
+        self.assertNotIn("tool_runs",offered["costs"])
+        self.assertNotIn("tools",offered["costs"])
+        price=dict(action="cost_receipt",usage_ref=ref,cost_micros=1_200_000,request_id="confirm-voice")
         f.http(price,session="viewer",status=403)
         f.http(price,session="old",status=428)
         f.http(dict(price,usage_ref="wasm:absent"),status=409)
@@ -287,14 +289,11 @@ class HistoricalExpenses(TestCase):
 
     def test_overflow_window_keeps_old_receipt_addressable_and_never_leaks_references_to_aster(self):
         f=self.fixture(studies.Learning)
-        ref="wasm:"+"a"*64
-        for i in range(54):
-            costs.record(f.db,NOW+i,objective=costs.current(f.db),kind="tools",actor="rpc",
-                         usage_ref=ref+str(i))
+        refs=[voice_usage(f.db,NOW+i) for i in range(54)]
         self.assertEqual(len(cloud_learning.view(f.db,NOW+60)["unpriced"]),50)
-        self.assertNotIn(ref,json.dumps(board.oversight(f.db,NOW+60)))
+        self.assertNotIn("voice:",json.dumps(board.oversight(f.db,NOW+60)))
         for i in range(24):
-            cloud_learning.decide(f.db,NOW+60,dict(action="cost_receipt",usage_ref=ref+str(i),
+            cloud_learning.decide(f.db,NOW+60,dict(action="cost_receipt",usage_ref=refs[i],
                                    request_id="price-"+str(i),cost_micros=i))
         saved=cloud_learning.view(f.db,NOW+60)
         self.assertEqual((len(saved["confirmed_usage"]),len(saved["unpriced"])),(20,30))

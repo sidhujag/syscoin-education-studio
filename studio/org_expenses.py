@@ -163,7 +163,7 @@ def identities(db):
     return {ref: (objective, kind, price, started) for ref, objective, kind, price, started in db.execute("""
         SELECT usage_ref,objective,kind,cost_micros,started FROM org_cost_usage
         LEFT JOIN org_cost_receipts USING(charge_ref)
-        WHERE state='native' OR (kind='tools' AND usage_ref LIKE 'wasm:%')""")}
+        WHERE state='native'""")}
 
 
 def totals(db, now):

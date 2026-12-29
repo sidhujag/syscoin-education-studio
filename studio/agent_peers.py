@@ -116,6 +116,9 @@ class Client(arrival.Connection):
         self.before_retry = before_retry
 
     def _send(self, request, *, channel="board"):
+        if channel=="board" and request.get("action")=="review_tool":
+            from . import agent_peer_review
+            agent_peer_review.outgoing(request)
         # Only these decision receipts can settle after a pause or departure.
         settle = channel in ("board", "placement", "resource") and request.get("action") == "receipt"
         payload = dict(request, operator=self._tag) if channel == "board" else request
@@ -248,20 +251,48 @@ class Client(arrival.Connection):
                 raise ValueError("Invalid board page.")
             before = after
 
-    def fetch(self, target, *, grant, purpose="Check this contribution against my task."):
-        """A fresh, current-version check. Never execute on receipt."""
+    def fetch(self, target, *, grant, purpose="Check this contribution against my task.", version=None):
+        """Read a peer contribution or its exact release without running it."""
+        from .agent_release import release_key, release_parts
+        if version is not None:
+            target = release_key(target, version)
+        elif isinstance(target, str):
+            release_parts(target)
         return self._send(dict(action="fetch",grant=grant,target=target,purpose=purpose))
 
     def review_source(self, card, *, grant, purpose="Inspect a submission awaiting my decision."):
-        """Read the exact pending public program without loading or running it."""
+        """Read the exact pending tool or skill without running it."""
         return self._send(dict(action="review_source", grant=grant, target=card["id"],
                                stamp=digest(card["review"]), purpose=purpose))
 
-    def review_tool(self, card, *, grant, operation, decision, cases=None, reason=""):
-        """One manager action. Only evaluate runs the candidate on supplied public examples."""
-        fields = dict(cases=cases) if decision=="evaluate" else dict(reason=reason)
-        return self.write(dict(action="review_tool", grant=grant, operation=operation,
-                               target=card["id"], stamp=digest(card["review"]), decision=decision, **fields))
+    def review_tool(self, card, *, grant, operation, decision, cases=None, report=None, reason=""):
+        """Sign a private review summary or an explicit decision on the current version."""
+        from . import agent_peer_review, agent_wasm
+        request = dict(action="review_tool", grant=grant, operation=operation,
+                       target=card["id"], stamp=digest(card["review"]), decision=decision)
+        if decision!="evaluate":
+            if report is not None or cases is not None:
+                raise ValueError("Provide review evidence only for evaluation.")
+            return self.write(dict(request,reason=reason))
+        if cases is not None:
+            if report is not None:
+                raise ValueError("Choose local examples or an existing review report.")
+            # A lost acknowledgement can follow an already committed check.
+            # Recover its exact outbox entry without running the worker twice.
+            with self.agent.store(write=True) as db:
+                self._guard(db)
+                _outbox(db)
+                saved = self._saved(db,operation)
+            if saved:
+                report = json.loads(saved["payload"]).get("report")
+                if not report or report.get("suite_sha256")!=agent_wasm.digest(cases):
+                    raise ValueError("An existing peer operation has different contents.")
+            else:
+                selected = self.review_source(card,grant=grant)
+                if selected["record"]["id"]!=card["id"] or selected["record"]["review"]!=card["review"]:
+                    raise ValueError("The assigned version changed.")
+                report = agent_peer_review.report(selected,cases)
+        return self.write(dict(request,report=report))
 
     def task_history(self, target, *, grant, before=0):
         page=self._send(dict(action="task_history",target=target,grant=grant,before=before))
@@ -353,6 +384,27 @@ class Client(arrival.Connection):
         return self.write(dict(action="publish",grant=grant,operation=operation,item=item,
                                **({"knowledge":knowledge} if knowledge is not None else {}),
                                **({"reference":reference} if reference is not None else {})))
+
+    def publish_skill(self, target, artifact, *, source, grant, operation, lease=None, fork=None, replaces=None):
+        """Submit a public skill for review on an existing Studio request."""
+        from . import agent_skill
+        return self._submit(target, agent_skill.validate(artifact), source, grant, operation, lease, fork, replaces)
+
+    def publish_tool(self, target, artifact, *, source, grant, operation, lease=None, fork=None, replaces=None):
+        """Submit public source and its runtime description without executing it."""
+        from . import agent_peer_tools, agent_skill
+        tool = agent_peer_tools.validate(artifact)
+        if agent_skill.is_skill(tool):
+            raise ValueError("Use publish_skill for a procedure.")
+        return self._submit(target, tool, source, grant, operation, lease, fork, replaces)
+
+    def _submit(self, target, artifact, source, grant, operation, lease, fork, replaces):
+        item = dict(kind="contribution", format="tool", target=target, title=artifact["name"],
+                    body=artifact["purpose"], source=source, artifact=artifact)
+        for key, value in (("lease", lease), ("fork", fork), ("replaces", replaces)):
+            if value is not None:
+                item[key] = value
+        return self.publish(item, grant=grant, operation=operation)
 
     def task(self, target, step, *, grant, operation, stamp, body, member="", reference=None,
              progress: CommitmentProgress | None = None):

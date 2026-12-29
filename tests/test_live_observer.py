@@ -188,7 +188,7 @@ class EndedObserver(IsolatedAsyncioTestCase):
         await self.finish(lose,[10,10],closed=True)
 
     async def test_failed_local_read_does_not_authorize_a_retry(self):
-        from studio.agent_postgres import StoreError
+        from studio.agent_store import StoreError
         with patch.object(agent_live.Grant,"_check",side_effect=StoreError("Unavailable local snapshot")) as check:
             await self.finish(lambda reply:None,[],closed=False)
         check.assert_called_once()

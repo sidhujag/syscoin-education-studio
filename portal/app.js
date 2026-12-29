@@ -415,11 +415,8 @@ const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>ros
     if(thread==="group:"+room.id&&audience?.id===room.id&&audience.title===room.title)
       chat.channelIdentity(room.title,identity);
   },
-  choose(row,keyboard){
-    if(!canLeaveChat())return;
-    showConversation(row);
-    if(keyboard)chat.focusComposer();
-  },
+  choose(row){if(canLeaveChat())showConversation(row);},
+  focusComposer:chat.focusComposer,
   createReason,
   create:()=>picker.open(null),
   close:leaveChat,
@@ -970,6 +967,7 @@ const plannedDepartments=()=>owner()?state.departments||[]:[];
 let rosterMode="hierarchy",teamEnabled=false,onlyWorking=false;
 const board=teamBoard({api,now:()=>state.now,person:id=>roster.get(id),contact:rosterContact,avatar,elapsed,
   visible:()=>operatingRoster()&&view==="team"&&rosterMode==="work"&&!$("team-board").hidden&&!$("detail").open&&!historyOpen(),
+  evidence:(key,restore)=>rail.reference(key,restore),
   task:openTeamTask,decision:(item,returnFocus)=>{
     if(operatingRoster()&&view==="team")decisions.open(item,state.inbox,null,returnFocus);
   }
@@ -2495,7 +2493,11 @@ $("chat-history").oncancel=e=>{e.preventDefault();closeHistory();};
 function workReturnTarget(){
   return owner()&&["settings","engineering"].includes(workOrigin)?workOrigin:"team";
 }
-function workEntry(){return {workDocument,workOrigin:workReturnTarget()};}
+function workEntry(reviewFromWork){
+  const entry={workDocument,workOrigin:workReturnTarget()};
+  if(reviewFromWork)entry.reviewFromWork=reviewFromWork;
+  return entry;
+}
 $("work-back").onclick=()=>{
   workReturning=true;moveToView(workReturnTarget(),$("work-back"));
 };
@@ -2608,7 +2610,7 @@ function drawBriefing(next){
         decide:openDecision,
         storyboard:body=>api("storyboard",body),
         details:item=>api("briefing",null,"&item="+item.category.toLowerCase()+":"+item.id),
-        review:id=>{focusJob=id;issues.select(id);location.hash="engineering";},
+        review:id=>{focusJob=id;issues.select(id);moveToView("engineering");},
         ask(actor,ref,title,prompt){
           if(!roster.has(actor))return;
           openDraftContact(actor,prompt||"Catch me up on "+ref+" — "+title+".");
@@ -3694,20 +3696,23 @@ function navigate(verified){
      !confirm("Discard unsaved edits and drafts to leave this section?")){
     workIntent=false;workReturning=false;
     history.replaceState(view==="activity"?workEntry():
-      view==="engineering"&&reviewContext?{workDocument,reviewFromWork:true}:null,"","#"+view);
+      view==="engineering"&&reviewContext?workEntry(reviewContext):null,"","#"+view);
     if(document.activeElement===document.body&&trigger?.getClientRects().length)trigger.focus({preventScroll:true});
     return;
   }
   const prior=trigger||document.activeElement;
+  const entry=history.state?.workDocument===workDocument?history.state:null;
   const returningReview=target==="activity"&&view==="engineering"?reviewContext:null;
   if(target==="engineering"&&view!=="engineering"){
-    // The direct Review source and a nested Review reached from Work are
-    // different history entries, even though both display the same route.
-    const nested=view==="activity"&&!workReturning&&(route||workOrigin!=="engineering"||
-      history.state?.workDocument===workDocument&&history.state.reviewFromWork);
-    reviewContext=nested?{tasks:$("task-directory").open,archive:$("work-archive").open,
-      launcher:route?.launcher===$("engineering-tab"),reveal:route?.full}:null;
-    if(reviewContext)history.replaceState({workDocument,reviewFromWork:true},"");
+    // Back can revisit this Review through a different section or Work visit.
+    // Bind only its route and disclosure/focus flags to the original entry.
+    if(entry?.reviewFromWork){
+      workOrigin=entry.workOrigin;reviewContext=entry.reviewFromWork;
+    }else if(view==="activity"&&!workReturning&&route){
+      reviewContext={tasks:$("task-directory").open,archive:$("work-archive").open,
+        launcher:route.launcher===$("engineering-tab"),reveal:!!route.full};
+      history.replaceState(workEntry(reviewContext),"");
+    }else reviewContext=null;
   }else if(view==="engineering"&&target!==view)reviewContext=null;
   const outgoingFocus=target!==view&&$(view).contains(prior);
   if(target!=="activity")workIntent=false;
@@ -3721,8 +3726,8 @@ function navigate(verified){
   }
   const enteringWork=target==="activity"&&target!==view;
   if(enteringWork){
-    if(history.state?.workDocument===workDocument&&history.state.workOrigin)
-      workOrigin=history.state.workOrigin;
+    if(entry?.workOrigin&&!entry.reviewFromWork)
+      workOrigin=entry.workOrigin;
     else if(!returningReview)
       workOrigin=route?.launcher===$("workspace-work")?view:"team";
     history.replaceState(workEntry(),"");

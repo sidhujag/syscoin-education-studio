@@ -105,18 +105,24 @@ class PortableExpenses(desk.Fixture):
 
     def test_one_charge_crossing_categories_has_no_single_member_in_either(self):
         with self.write() as db:
-            self.record(db, "rpc", "wasm:batch", charge="wasm:batch", kind="tools")
-            self.record(db, "operations", "other", charge="wasm:batch", kind="helper", price=37)
+            self.record(db, "rpc", "publication:batch", charge="publication:batch", kind="publication")
+        with self.assertRaises(store.Conflict):
+            self.post(dict(action="cost_receipt", request_id="portable", usage_ref="publication:batch",
+                           cost_micros=37))
+        with self.write() as db:
+            self.record(db, "operations", "other", charge="publication:batch", kind="helper", price=37)
         desk_view = self.reopen()
         objective, = desk_view["objectives"]
         self.assertEqual((objective["reported_micros"], objective["charges"]), (37, 1))
-        for kind in ("helper", "tool_runs"):
+        for kind in ("helper", "publication"):
             row = desk_view["costs"][kind]
             self.assertEqual((row["reported_micros"], row["unknown"]), (37, 0))
             member, = row["members"]
             self.assertEqual((member["reported_micros"], member["unknown"]), (None, 1))
-        receipt, = desk_view["confirmed_usage"]
-        self.assertEqual((receipt["cost_micros"], receipt["member"]), (37, None))
+        # Portable invoices have their own settlement path. Only native
+        # execution receipts belong in the owner's manual pricing window.
+        self.assertEqual(desk_view["confirmed_usage"], [])
+        self.assertEqual(desk_view["unpriced"], [])
 
     def test_native_verified_operation_keeps_its_rate_only_at_category_level(self):
         with self.write() as db:

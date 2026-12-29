@@ -12,11 +12,6 @@ def _has(db, table):
     return db.table_exists(table)
 
 
-def identities(db):
-    """Only an original, transactionally pinned usage has an accounting identity."""
-    return org_expenses.identities(db)
-
-
 def measured(db, now, identities):
     """Only dispatches count. A queued job, cached alias or unused reservation does not."""
     def item(ref, default, actor, state, **measurements):
@@ -72,9 +67,6 @@ def measured(db, now, identities):
                 yield item(f"rental:{lease}","rentals",actor,status)
         for key,actor,state in db.execute("SELECT id,actor,state FROM org_compute WHERE worker!=''"):
             yield item(f"compute:{key}","compute",actor,state)
-    if _has(db,"org_skill_trials"):
-        for key,actor,success in db.execute("SELECT id,actor,ok FROM org_skill_trials"):
-            yield item(f"tool:{key}","tool_runs",actor,"completed" if success else "failed")
 
 
 def session_price(row):
@@ -170,14 +162,6 @@ def _manual(ref):
     return not ref.startswith(("operation:","session:"))
 
 
-def _generated(db, ref):
-    return (isinstance(ref,str) and ref.startswith("wasm:") and org_expenses.installed(db)
-            and db.execute("""SELECT 1 FROM org_cost_usage u
-                LEFT JOIN org_cost_receipts r USING(charge_ref)
-                WHERE u.usage_ref=%s AND charge_ref=u.usage_ref AND kind='tools'
-                  AND r.charge_ref IS NULL AND state IN ('completed','failed')""", (ref,)).fetchone())
-
-
 class ReceiptWindow:
     """Small owner-only selection. Never expose provider IDs or sample references."""
 
@@ -212,9 +196,9 @@ def confirm(db, now, data):
     if set(data)!={"action","usage_ref","cost_micros"}:
         raise ValueError("Choose one usage receipt.")
     ref=data["usage_ref"]
-    refs=identities(db)
-    if not (_generated(db,ref) or (isinstance(ref,str) and ref in refs and _manual(ref) and
-            any(r==ref and not v["pending"] and v["unknown"] for r,_,_,v in measured(db,now,refs)))):
+    refs=org_expenses.identities(db)
+    if not (isinstance(ref,str) and ref in refs and _manual(ref) and
+            any(r==ref and not v["pending"] and v["unknown"] for r,_,_,v in measured(db,now,refs))):
         raise store.Conflict("Refresh the list of unpriced usage.")
     amount=store.integer(data["cost_micros"],0,org_expenses.MAX,"cost in USD micros")
     org_expenses.settle(db,now,ref,amount)

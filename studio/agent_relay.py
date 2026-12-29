@@ -184,7 +184,7 @@ def _queue(db, agent, peer, body, *, kind, subject="", parent="", operation="", 
     if goal:
         if body or kind != "reply":
             raise ValueError("Choose one completed result or an explicit answer.")
-        body = agent._selected(db, "result", identifier(goal), 0)["text"]
+        body = agent._selected(db, "result", identifier(goal))["text"]
     subject = text(subject, 125, empty=True).strip() or kind.capitalize()
     body = text(body, 1200).strip()
     nonce = digest(identifier(operation)) if operation else uuid4().hex
@@ -443,7 +443,7 @@ def bind_question(db, agent, row, operation, route):
 def _local_recovery_plan(db, goal):
     from . import agent_store
     return (agent_store.local_only(db, goal) and _present(db, "goal_collaboration")
-            and db.execute("SELECT 1 FROM goal_collaboration WHERE goal=? AND shared=0", (goal,)).fetchone())
+            and db.execute("SELECT 1 FROM goal_collaboration WHERE goal=?", (goal,)).fetchone())
 
 
 def _current_tool_receipt(db, agent, row):
@@ -464,8 +464,7 @@ def _current_tool_receipt(db, agent, row):
 def _cancelable_hold(db, agent, row):
     if row["phase"] == "plan":
         return True
-    # Only a local continuation can be retired offline, never a possibly
-    # dispatched Studio tool.
+    # A local continuation can be cancelled only before its receipt commits.
     from . import agent_inference, agent_local
     if not _local_recovery_plan(db,row["id"]):
         return False

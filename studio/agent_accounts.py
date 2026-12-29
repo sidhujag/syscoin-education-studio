@@ -1,6 +1,6 @@
 """An independent agent's account capabilities. No Studio route or secret reader.
 
-The deployment selects the encrypted slot. An operator at its terminal creates
+The deployment selects the operator slot. An operator at its terminal creates
 or revokes grants. The host can list them and request a specific, fixed action.
 """
 import argparse
@@ -18,7 +18,6 @@ import warnings
 
 from . import agent_cloud, agent_store
 from .agent import Agent
-from .agent_postgres import Postgres
 
 
 _HELD = "Account operation held. Check the personal deployment and account status."
@@ -43,14 +42,14 @@ def _owner():
     slot = agent_store.identifier(os.environ["AGENT_ACCOUNT_SLOT"])
     with agent_cloud.deployment() as fleet:
         location = fleet.slot(slot)
-        _require(type(location) is Postgres)
+        _require(type(location) is agent_store.Slot)
         yield Agent(location)
 
 
 @contextmanager
 def _store(agent, *, write=False):
-    """Refuse local SQLite files, hosted slots and attached Studio clients."""
-    _require(type(agent) is Agent and type(agent.path) is Postgres and agent._studio is None)
+    """Require a private, operator-keyed slot without a managed seat or attached Studio client."""
+    _require(type(agent) is Agent and type(agent.path) is agent_store.Slot and agent._studio is None)
     with agent.store(write=write) as db:
         _require(not db.execute("SELECT migration FROM device").fetchone()[0]
                  and not db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_operator'").fetchone())
@@ -60,16 +59,23 @@ def _store(agent, *, write=False):
 
 
 def _install(db):
-    # This table lives only inside the existing encrypted agent image. It is
-    # deliberately absent from the personal transfer format and model grants.
+    # Keep account references and credentials out of the transfer format and model grants.
     db.execute("""CREATE TABLE IF NOT EXISTS private_accounts(
         id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES person(identity),
-        label TEXT NOT NULL COLLATE NOCASE, provider TEXT NOT NULL,
+        details BLOB NOT NULL, provider TEXT NOT NULL,
         state TEXT NOT NULL, epoch INTEGER NOT NULL, expires INTEGER NOT NULL,
         request TEXT NOT NULL, deadline INTEGER NOT NULL,
         subject INTEGER, material BLOB)""")
-    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS private_account_label
-                  ON private_accounts(label) WHERE state!='revoked'""")
+
+
+def _details(db, row):
+    """Listing names never opens the credential itself."""
+    purpose = agent_store.encode(["account.details", row["id"], row["provider"]])
+    return json.loads(agent_store.unseal(db, purpose, row["details"]))
+
+
+def _material(key, provider, subject=None):
+    return agent_store.encode(["account.material", key, provider, subject])
 
 
 def _state(row, person):
@@ -94,11 +100,12 @@ def inventory():
                 return []
             person = _person(db)
             items = []
-            for row in db.execute("""SELECT id,label,provider,state,epoch,expires,request,deadline
+            for row in db.execute("""SELECT id,details,provider,state,epoch,expires,request,deadline
                     FROM private_accounts WHERE owner=? ORDER BY rowid""", (agent.identity,)):
                 state = _state(row, person)
                 actions = [_VERIFY] if state == "connected" and row["provider"] == "github" else []
-                items.append(dict(id=row["id"], label=row["label"], provider=row["provider"],
+                ref, label = _details(db, row)
+                items.append(dict(id=ref, label=label, provider=row["provider"],
                                   status=state, actions=actions, expires=row["expires"] or None,
                                   request_id=row["request"]))
             return items
@@ -121,27 +128,34 @@ def _add(agent, label, provider, *, hours=0, value=None):
         person = _person(db)
         _require(not person["paused"])
         now = int(time())
-        db.execute("""INSERT INTO private_accounts(id,owner,label,provider,state,epoch,expires,
+        # Check aliases under the same write lock without a plaintext index.
+        active = db.execute("SELECT id,provider,details FROM private_accounts WHERE state!='revoked'")
+        _require(all(_details(db, row)[1].casefold() != label.casefold() for row in active))
+        key = agent_store.digest(ref)
+        details = agent_store.seal(db, agent_store.encode(["account.details", key, provider]),
+                                   agent_store.encode([ref, label]).encode())
+        material = agent_store.seal(db, _material(key, provider), value.encode()) if value else None
+        db.execute("""INSERT INTO private_accounts(id,owner,details,provider,state,epoch,expires,
                       request,deadline,material) VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                   (ref, agent.identity, label, provider, "authorizing" if hours else "stored",
+                   (key, agent.identity, details, provider, "authorizing" if hours else "stored",
                     person["epoch"], now+hours*3600 if hours else 0, request,
-                    now+900 if hours else 0, value.encode() if value else None))
+                    now+900 if hours else 0, material))
     return ref, request
 
 
 def _account(db, agent, ref):
     _require(type(ref) is str and re.fullmatch("[0-9a-f]{32}", ref))
     row = db.execute("SELECT * FROM private_accounts WHERE id=? AND owner=?",
-                     (ref, agent.identity)).fetchone()
+                     (agent_store.digest(ref), agent.identity)).fetchone()
     _require(row is not None)
     return row
 
 
 def _revoke(agent, ref):
     with _store(agent, write=True) as db:
-        _account(db, agent, ref)
+        row = _account(db, agent, ref)
         db.execute("""UPDATE private_accounts SET state='revoked',material=NULL,subject=NULL,
-                      deadline=0,expires=0 WHERE id=?""", (ref,))
+                      deadline=0,expires=0 WHERE id=?""", (row["id"],))
     return {"id":ref, "status":"revoked"}
 
 
@@ -224,7 +238,8 @@ def _verify(agent, ref, request, *, terminal=None, login=None, token=None):
             row = _active(db, agent, ref, request)
             expires = row["expires"]
             if row["state"] == "checking":
-                token = row["material"].decode("ascii")
+                purpose = _material(row["id"], row["provider"], row["subject"])
+                token = agent_store.unseal(db, purpose, row["material"]).decode("ascii")
             elif token is not None:
                 _require(re.fullmatch("github_pat_[a-zA-Z0-9_]{16,480}", token))
             else:
@@ -240,14 +255,16 @@ def _verify(agent, ref, request, *, terminal=None, login=None, token=None):
             current = _active(db, agent, ref, request)
             _require(time() < expires and (result["login"].casefold() == login.casefold()
                      if current["state"] == "authorizing" else current["subject"] == subject))
+            purpose = _material(current["id"], current["provider"], subject)
+            material = agent_store.seal(db, purpose, token.encode("ascii"))
             db.execute("""UPDATE private_accounts SET state='connected',material=?,subject=?,
-                          deadline=0,expires=? WHERE id=?""", (token.encode("ascii"), subject, expires, ref))
+                          deadline=0,expires=? WHERE id=?""", (material, subject, expires, current["id"]))
     except Exception:
         # Revocation wins over both a late success and a late failure. Do not
         # persist errors, provider profile fields or an unverified credential.
         with _store(agent, write=True) as db:
             db.execute("""UPDATE private_accounts SET state='held',deadline=0,material=NULL
-                        WHERE id=? AND request=? AND state IN ('checking','authorizing')""",(ref,request))
+                        WHERE id=? AND request=? AND state IN ('checking','authorizing')""",(agent_store.digest(ref),request))
         return dict(request_id=request, outcome="held")
     return dict(request_id=request, outcome="verified")
 
@@ -262,7 +279,7 @@ def invoke(account_id, action):
                 row = _account(db, agent, account_id)
                 _require(row["provider"] == "github" and _state(row, _person(db)) == "connected")
                 db.execute("""UPDATE private_accounts SET request=?,state='checking',deadline=?
-                              WHERE id=?""",(request,int(time())+45,account_id))
+                              WHERE id=?""",(request,int(time())+45,row["id"]))
             return _verify(agent, account_id, request)
     except Exception:
         pass

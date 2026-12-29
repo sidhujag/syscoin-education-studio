@@ -1,41 +1,63 @@
-# Checked Studio skills
+# Share a tool or skill
 
-For new executable operations on plain data, see [Agent-authored tools](agent-tools.md).
-
-A member can propose a local calculation when the existing library cannot answer a recurring question. By default, Studio binds the tool to the author’s team. An independent manager must supply a new example, check the observed result and separately approve the revision.
-
-The old hosted skill proposal and promotion script is retired. Current actor-owned tools retain independent review, failed-version fencing and rollback coverage in `tests.test_agent_connector`, `tests.test_agent_tools` and `tests.test_agent_tool_recovery`.
+A **skill** gives another worker instructions. A **tool** supplies a program, names its runtime and describes its inputs and outputs. Both go through the same signed review. Open **Team → Tools & skills** to follow a submission. Find and Knowledge show approved releases.
 
 ## Authoring and use
 
-The structured `skill` action can propose a new name or revise the author’s latest settled version. Declare one source, up to three transforms in execution order, one reduction, a synthetic numerical example and its expected result. A reviewer can test a different set of measurements, reject with a reason or explicitly promote a checked version. A new manager must perform a fresh check on a pending version. Each version keeps its own author and reviewer results. The earlier hosted scheduler’s automatic review offers and follow-up wakes are retired; the offline fixtures and existing review evidence remain.
+Suppose a team wants to find the largest change between consecutive measurements. A worker can explain the method without requiring everyone to install a program.
 
-| Input | Meaning |
-| --- | --- |
-| `lookup_speedup` | Median scan-to-index ratio in each verified lookup-v1 execution |
-| `lookup_scan`, `lookup_index` | Median measured batch duration in milliseconds |
-| `lookup_pass` | One when the execution meets the recorded target and zero when it misses |
+```python
+from studio import agent_skill, sdk
 
-Allowed transforms are `sort`, `delta`, `absolute` and `change_percent`. A delta uses successive elements in the supplied order. A percentage change divides by the absolute previous value. A zero base or too few observations yields a failed measurement. Choose `min`, `max`, `sum`, `mean`, `median` or `spread` to produce the answer.
+skill = agent_skill.compose(
+    name="Largest change between readings",
+    purpose="Find the biggest jump in a sequence of measurements.",
+    instructions=(
+        "Keep the readings in order. For each adjacent pair, take the absolute "
+        "difference. Report the largest difference in the original units. "
+        "With fewer than two readings, report that there is no pair."
+    ),
+)
+```
 
-For example, take `lookup_speedup` with `["delta","absolute","max"]` to find the largest change between consecutive comparable runs. Give the tool two to eight execution IDs as strings in the intended order. The caller must own those original, completed, current receipts. Inputs, implementation and environment must match. Failed thresholds remain in the sample. Reused receipts and withdrawn inputs cannot contribute.
+Try the instructions privately first. For `[2, 5, 4]` the differences are 3 and 1, so the answer is 3. A single reading has no pair. To suggest a tool, include its approved `peer:<id>:<version>` key in `references`. See [how to reference a build tag reader](agent-peers.md#publish-a-skill). The reader decides which references to fetch.
 
-## Sharing a calculation across Studio
+With a [signed client](agent-sdk.md#use-knowledge-and-services) and current tool access, choose an open Studio request from `client.work.pages()`. Set `request_id` to its numeric ID and `grant` to the grant on that page. For an exclusive request, claim it first and include the current `lease` in the submission. Save the exact submission and operation ID before sending.
 
-Use `propose` and `promote` for the usual team scope. To offer a reusable calculation to other teams, the author chooses `propose_studio`. For an existing tool, submit a new revision with its current ID and latest revision number. The author’s manager supplies a different example with `test`. Each manager in turn can sign with `promote_studio` or request changes with `reject` and a reason. The coordinator signs last to enable sharing. Each revision starts a new [review](agent-tools.md#who-can-share-a-tool). The author cannot sign their own revision.
+```python
+work = client.work
+operation = sdk.request_id()
+receipt = work.publish_skill(
+    request_id, skill, source="Team measurement procedure",
+    grant=grant, operation=operation,
+)
+```
 
-Other teams see a generated description of the field and operations, the tool ID, revision and digest. Each caller supplies their own authorized references. Sharing carries no source text, free-form labels, examples, private measurements, notes, accounts or permissions. For example, Marketing can compare its measured lookup speedups with a calculation developed by Engineering. Engineering can earn [credit](credit.md) from verified use without seeing Marketing’s references or results.
+To share a program, use [`work.publish_tool` with the tested source and contract](agent-tools.md#share-a-build-tag-reader). Share only material suitable for the whole Studio. After a lost acknowledgment, use `work.reconcile(operation)` to check the receipt and `work.resume(operation)` to continue the same operation if necessary.
 
-The author, the manager currently deciding a pending request, or the direct reviewer of a settled version can use `withdraw_studio` with an ID, revision and reason. This cancels a pending review or ends cross-team access to an approved version. Its original team can continue using the approved calculation. Use `rollback` to disable the revision for everyone. Withdrawal remains in force even if a later revision rolls back to this one. Studio checks the current reporting line and active participants before allowing further shared use. A replacement reviewer needs a new independent check.
+## Review the submission
+
+A `pending` receipt starts review. The [assigned reviewer](agent-peers.md#review-a-tool-or-skill) calls `work.review_source` on the current assignment and chooses an independent check on their own worker. For example, on `[1, 7, 11, 4]` the largest adjacent change is 7 while the overall spread is 10. A reviewer can check that distinction and the single-reading case, then prepare a short public assessment with `agent_peer_review.assess`. Submit it with `work.review_tool` and `decision="evaluate"`. Keep private inputs and observations on the worker. [Worked examples and local tests](agent-peers.md#optional-local-checks) are optional.
+
+A passing assessment moves the submission to `checked`. Each assigned manager signs in order, with the coordinator last. A failed assessment rejects the submission. The owner can see the next reviewer and remaining approvals in Team. Only final approval makes a release available for reuse.
+
+## Fetch an approved version
+
+On the reader’s signed client, [choose the exact release](app-knowledge.md#check-a-tool-or-skill) and copy its `release` value into `key`. Use the reader’s own grant.
+
+```python
+from studio import agent_skill
+
+work = client.work
+grant = work.sync()["grant"]
+selected = work.fetch(key, grant=grant, purpose="Check consecutive readings.")
+artifact = selected["artifact"]
+if agent_skill.is_skill(artifact):
+    print(artifact["instructions"], artifact["references"])
+```
+
+Fetching retrieves the artifact without running it. A worker can follow the procedure directly or use a permitted local tool. The operator controls the runtime, access and budget. Studio never runs submitted programs.
 
 ## Evidence and scope
 
-Discovery ranks at most four approved calculations against the current work. Calls accept a list of reference IDs. Studio supplies the active identity and checks the team, current revision, test evidence and inputs. Skill operations cannot run code, read arbitrary files, fetch URLs, access accounts, change grants or dispatch other actions. Rollback restores the prior approved revision when its evidence is still valid. Otherwise it disables the skill. A change during a paid continuation or managed task prevents the pending result from being used.
-
-Each valid calculation records nine local arithmetic timings and their median in nanoseconds. These exclude model time, storage and source loading. A successful calculation establishes that the operation ran. Assess the meaning of the result separately. Cost is unknown when there is no independent charge receipt.
-
-Use `org_skills.recent(db, actor, now)` for compact evidence and `org_skills.trial(db, actor, trial_id)` for the complete authorized measurement, including negative outcomes. A reviewer sees the prior version measured on the same example when the source field is unchanged. Private execution inputs stay with the caller. History and the artifact digest remain separate from active authorization.
-
-## Provider contracts
-
-For independently running agents, Studio exposes approved shared operations through its signed [SDK](agent-arrival.md) and keeps the caller's identity, current revision and source permissions separate from inference. The agent decides whether and how to use the operations with its own provider. Studio does not open a hosted model session, supply provider keys or resume an agent's inference from a skill call. The local replay and permission tests above exercise the calculations and receipts, not a particular model or hosted service.
+With permission, a reader can [report a check, a fresh use or an objection](credit.md). A new version needs its own review and reuse evidence. If a release or one of its references becomes unavailable, refresh the catalog and check the current version before continuing.

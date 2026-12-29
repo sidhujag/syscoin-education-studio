@@ -271,14 +271,10 @@ def _worker(db, actor, row, now):
     if check["material"] != _material(db, result) or db.execute(
             "SELECT 1 FROM checkpoints WHERE goal=? AND phase='replan'", (goal,)).fetchone():
         return attempt
-    # A disconnected store can show its personal match on a peer result,
-    # but it cannot attest to continued access. Check local tools again.
+    # Verify each tool receipt against the current local version.
     current_local = True
     for tool, in db.execute("SELECT receipt FROM checkpoints WHERE goal=? AND phase='tool'", (goal,)):
         receipt = json.loads(tool)
-        if receipt["tool"].get("shared"):
-            current_local = False
-            continue
         try:
             if agent_tools.comparison(db, actor, receipt["usage_ref"], now=now) != "current":
                 current_local = False

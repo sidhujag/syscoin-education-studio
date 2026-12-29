@@ -7,10 +7,9 @@ from types import SimpleNamespace as Action
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_session_skills as skills, agent_tools, agent_wasm, org_store
+from studio import agent_session_skills as skills, agent_tools, agent_wasm
 from studio.agent import Agent
-from tests.test_agent_tools import NOW, TRAIN, BLIND, copy_tool, module
-from tests import seeded_roster
+from tests.test_agent_tools import NOW, TRAIN, copy_tool, module
 
 
 def echo(kind="string", sample="private demonstration", **updates):
@@ -142,53 +141,6 @@ class Personal(TestCase):
             self.assertTrue(receipt["ok"])
             self.assertTrue(agent_tools.discover(db,other.actor))
             self.assertEqual(skills.snapshot(db,other.actor),[])
-
-    def test_studio_registry_never_enters_the_private_inventory(self):
-        from studio import org_portable_tools as registry
-        from studio.agent_connector import Studio
-        from tests.tool_signatures import sign_release
-        workspace=seeded_roster.init(self,NOW)
-        author=Agent.create(self.root/"author","Author",actor="auxpow")
-        host=Studio(workspace,"auxpow",clock=lambda:NOW)
-        host.authorize(author,kinds=["tool"],expires=NOW+60)
-        author.connect(host)
-        local=author.synthesize("fixture",TRAIN,objective="example",request_id="learn")
-        self.assertTrue(local["ok"])
-        operation=author.share("tool",local["id"],version=local["version"])
-        original=registry.submit
-        def checked(db,actor,key,version,*,now):
-            # The sending author cannot establish review authority itself.
-            with self.assertRaises(ValueError):
-                original(db,actor,key,version,now=now,reviewer=actor)
-            return original(db,actor,key,version,now=now)
-        with patch.object(registry,"submit",side_effect=checked) as submit:
-            receipt,=author.sync(only=operation)
-        submit.assert_called_once()
-        self.assertEqual((receipt["state"],receipt["review"]),("shared","pending"))
-        key,version,reviewer=(receipt[field] for field in ("id","version","reviewer"))
-        self.assertNotEqual(reviewer,author.actor)
-        with org_store.database(workspace,write=True) as db:
-            self.assertTrue(registry.evaluate(db,reviewer,key,version,BLIND,objective="review",
-                                              request_id="independent",now=NOW)["ok"])
-            sign_release(db,reviewer,key,version,now=NOW,reason="Independent checks passed.",registry=registry)
-        # Both current coordinator and an ordinary colleague may discover the
-        # approved Studio artifact via their trusted read access. Neither
-        # gains a privately callable managed skill from the shared registry.
-        for actor in ("coordinator","protocol"):
-            reader=Agent.create(self.root/actor,actor,actor=actor)
-            connection=Studio(workspace,actor,clock=lambda:NOW)
-            connection.authorize(reader,kinds=["read"],expires=NOW+60)
-            reader.connect(connection)
-            visible,=reader.search("fixture")
-            self.assertEqual((visible["id"],visible["version"]),(key,version))
-            with reader.store() as db:
-                self.assertEqual(skills.snapshot(db,reader.actor),[])
-            item=reader.author(echo(),objective="Own private practice")
-            self.assertTrue(item["ok"])
-            with reader.store() as db:
-                private,=skills.snapshot(db,reader.actor)
-                self.assertEqual(private["id"],item["id"])
-                self.assertNotEqual(private["id"],key)
 
     def test_relevant_tool_survives_catalog_limit_and_withdrawal(self):
         original = self.add()

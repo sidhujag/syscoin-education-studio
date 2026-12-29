@@ -6,9 +6,10 @@ from pathlib import Path
 import random
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
+from tests.agent_fixture import operator_directory
 from studio import agent_local, agent_models
 from studio.agent import Agent
 
@@ -40,12 +41,11 @@ class BM25Weights(TestCase):
                 self.assertEqual(agent_models.complete("bm25:passages", prompt, effort=effort),
                     (selected, (len(agent_models._words(prompt)), len(agent_models._words(selected)))))
 
-    def _dense(self, postgres=False):
+    def _dense(self, hosted=False):
         root = Path(self.enterContext(TemporaryDirectory()))
-        if postgres:
-            from studio.agent_postgres import Postgres
-            from tests.pg_fixture import pg_pool
-            path = Postgres(self.enterContext(pg_pool()), "worker", os.urandom(32))
+        if hosted:
+            from studio.agent_store import Slot
+            path = Slot(operator_directory(self), "worker", os.urandom(32))
         else:
             path = root / "worker"
         a = Agent.create(path, "Local evidence worker")
@@ -86,6 +86,5 @@ class BM25Weights(TestCase):
     def test_dense_offline_bm25(self):
         self._dense()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
-    def test_dense_offline_bm25_postgres(self):
-        self._dense(postgres=True)
+    def test_dense_offline_bm25_hosted(self):
+        self._dense(hosted=True)

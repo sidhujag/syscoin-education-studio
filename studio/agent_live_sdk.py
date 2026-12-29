@@ -1889,7 +1889,7 @@ class _Relay:
                 return
         # A withdrawal notice takes its own wake. It cannot consume another
         # record's one chance to finish under fresh authority.
-        if (context and tail and seen.bodies and not window
+        if (context and tail and seen.bodies and not window and self._can_deliver()
                 and all(seen.get(k)!="withdrawn" for k in tail[1])):
             self._context_tail=tail
 

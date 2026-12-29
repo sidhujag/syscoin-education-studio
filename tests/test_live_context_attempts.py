@@ -250,3 +250,17 @@ class NativeAttempts(IsolatedAsyncioTestCase):
         self.assertEqual(text.count("Newer observation."),1)
         self.assertNotIn("end of first.",text)
         self.assertEqual(self.relay.context_seen[self.second["id"]],"withdrawn")
+
+    async def test_close_after_last_withdrawal_frame_releases_the_paused_record(self):
+        await self.pause_against_prior()
+        self.obstacle=None
+        sent=self.relay.live.send
+        start=len(self.frames)
+        async def close(frame):
+            await sent(frame)
+            if "".join(f["content"] for f in self.frames[start:])==self.reads[-1]:
+                self.relay._lose_authority()
+        self.relay.live.send=close
+        await self.relay.refresh_context()
+        self.assertFalse(self.relay._can_deliver())
+        self.assertIsNone(self.relay._context_tail)

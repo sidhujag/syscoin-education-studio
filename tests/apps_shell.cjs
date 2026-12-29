@@ -4586,9 +4586,12 @@ test("App permission refusal stays readable through a refresh · "+mode,async t=
   assert.deepEqual(writes,[]);assert.ok(!requests.some(b=>["call","share","vote"].includes(b.action)));
 });
 
-for(const [when,denial] of [["before"],["after"],
-  ["before","Enable refused. Ask the app owner to restore access."],["after","Enable refused."]])
-test("App permission refusal · disabled app · Tab to Save error "+when+" rotation"+(denial?" · retry Enable":""),async t=>{
+const accessRefusal="Check your membership and app access.";
+for(const [when,denial,height=118] of [["before"],["after"],
+  ["before","Enable refused. Ask the app owner to restore access."],["after","Enable refused."],
+  ...[118,132].flatMap(h=>[["before",accessRefusal,h],["after",accessRefusal,h]])])
+test("App permission refusal · disabled app · Tab to Save error "+when+" rotation"+(denial?" · retry Enable":"")+
+  (denial===accessRefusal?" · enlarged refusal at "+height:""),async t=>{
   const {p,app,requests,writes}=await mount(t,{width:320,height:240});
   app.preference_stamp="old";
   const panel=p.locator(".apps-host"),summary=panel.locator(".ap-settings summary"),enable=button(panel,"Enable app");
@@ -4620,13 +4623,13 @@ test("App permission refusal · disabled app · Tab to Save error "+when+" rotat
     assert.ok(await region.evaluate(el=>el===document.activeElement));
   }
   if(when==="before")await reach();
-  await resizeViewport(p,320,118);
+  await resizeViewport(p,320,height);
   if(when==="after")await reach();
   assert.equal(await region.innerText(),text);
   // Wait for both scrollports to settle, including a repeated boundary key
   // that can scroll the outer pane without moving the inner text.
-  async function edge(end){
-    const state=await region.evaluate(async(el,end)=>{
+  async function edge(reader,end){
+    const state=await reader.evaluate(async(el,end)=>{
       const pane=el.closest(".ap-scroll");
       let inner=el.scrollTop,outer=pane.scrollTop,stable=0;
       for(let i=0;i<120&&stable<6;i++){
@@ -4646,11 +4649,14 @@ test("App permission refusal · disabled app · Tab to Save error "+when+" rotat
     assert.ok(state.stable===6&&state.focus&&state.overflow&&state.hit&&state.full,JSON.stringify({end,state}));
     return state.outer;
   }
-  await edge(false);
-  for(const key of ["End","Home"]){
-    await p.keyboard.press(key);const outer=await edge(key==="End");
-    await p.keyboard.press(key);assert.equal(await edge(key==="End"),outer);
+  async function checkReader(reader){
+    await edge(reader,false);
+    for(const key of ["End","Home"]){
+      await p.keyboard.press(key);const outer=await edge(reader,key==="End");
+      await p.keyboard.press(key);assert.equal(await edge(reader,key==="End"),outer);
+    }
   }
+  await checkReader(region);
   const base={action:"preferences",app:app.id,revision:app.revision};
   const first={...base,preference_stamp:"old",subscribed:true};
   await nextAction(p,true);assert.ok(await enable.evaluate(el=>el===document.activeElement));
@@ -4666,7 +4672,13 @@ test("App permission refusal · disabled app · Tab to Save error "+when+" rotat
         r.top>=b.top-.5&&r.bottom<=b.bottom+.5&&r.left>=b.left-.5&&r.right<=b.right+.5&&
         el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
     };
-    await error.waitFor();await paint();
+    await error.waitFor();
+    if(denial===accessRefusal){
+      await enlargeComposerText(p,2,".apps-host .ap-setting-status");
+      assert.equal(await error.innerText(),denial);
+      await checkReader(error);
+    }
+    await paint();
     if(!await enable.evaluate(el=>el===document.activeElement)){
       assert.ok(await error.evaluate(inView),"Keep the focused refusal in view");
       await nextAction(p,true);await paint();

@@ -671,7 +671,11 @@ export function createApps(host){
   // Reparenting a button during a key press would discard its focus.
   bar.addEventListener("focusout",scheduleFormLayout);
   let settingsReader,movingFocus=null,restoredOffscreen=null;
+  // A focused save notice can grow without resizing the panel. Reuse the
+  // same reader so a deliberate scroll away still takes precedence.
+  const noticeSize=new ResizeObserver(()=>settingsReader?.resize());
   function stopSettingsReader(){
+    noticeSize.disconnect();
     settingsReader?.close();settingsReader=null;
   }
   // A failed access check can replace an open form without navigating.
@@ -696,6 +700,7 @@ export function createApps(host){
     const revealOrigin=target===restoredOffscreen?false:returning?undefined:true;
     settingsReader=ownedReader(target,{port:body,revealOrigin,current:()=>body.contains(target)});
     settingsReader?.follow();
+    if(target.matches(".ap-setting-status"))noticeSize.observe(target);
   });
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
   const cards=new Map(),contactChecks=new WeakMap(),questions=new Map();
@@ -1161,12 +1166,17 @@ export function createApps(host){
       note.tabIndex=-1;
       note.focus({preventScroll:true});
     }
-    // An error may arrive while Settings is closed. Keep the complete
-    // reason in the same reserved row without measuring a hidden element.
-    if(error&&value!==note){
-      const detail=node("span","ap-setting-detail",text);
-      detail.setAttribute("role","region");
-      detail.setAttribute("aria-label","Save error");
+    // Follow reserves a row even when Settings is closed. For controls
+    // without that row, the status itself is the focused reader.
+    if(error&&main.contains(note)){
+      const detail=value===note?note:node("span","");
+      detail.classList.add("ap-setting-detail");
+      detail.textContent=text;
+      if(detail!==note){
+        detail.setAttribute("role","region");
+        detail.setAttribute("aria-label","Save error");
+        value.replaceChildren(detail);
+      }
       detail.tabIndex=0;
       // Home and End belong to the focused explanation. Its scroll range
       // can change or disappear during a resize without another focus event.
@@ -1174,9 +1184,9 @@ export function createApps(host){
         if(e.defaultPrevented||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
         if(e.key!=="Home"&&e.key!=="End")return;
         e.preventDefault();
+        if(!elementPlacement(detail)?.full)detail.scrollIntoView({block:"center",behavior:"instant"});
         detail.scrollTop=e.key==="Home"?0:detail.scrollHeight;
       };
-      value.replaceChildren(detail);
     }else value.textContent=text;
     if(visible)note.scrollIntoView({block:"nearest",behavior:"instant"});
   }

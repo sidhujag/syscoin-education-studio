@@ -146,8 +146,9 @@
 .ap-follow .ap-setting-copy{pointer-events:none}
 /* The same notice can move above Settings after access is refreshed. */
 [role=status]>.ap-setting-copy{position:relative;min-height:2lh}
+.ap-setting-value>.ap-setting-detail{position:absolute;inset:0}
 .ap-setting-detail{
-  position:absolute;inset:0;overflow:auto;overflow-wrap:anywhere;
+  overflow:auto;overflow-wrap:anywhere;
   max-height:calc(100cqh - 1px);
   scrollbar-width:thin;scrollbar-color:var(--ap-note) transparent;
 }

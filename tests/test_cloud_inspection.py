@@ -84,6 +84,43 @@ class ReadOnlyProfile(TestCase):
             self.assertEqual((decision["action"], decision["tool"]), ("reject", card["id"]))
             self.assertNotIn("private concern", str(decisions))
 
+    def test_sdk_example_report_reaches_the_next_reviewer(self):
+        self.sdk_review(use_examples=True)
+
+    def test_sdk_independent_inspection_does_not_invent_example_counts(self):
+        self.sdk_review(use_examples=False)
+
+    def sdk_review(self, *, use_examples):
+        from studio import agent_peer_review
+        from tests import test_peer_signoffs as signoffs
+        case = self.fixture(signoffs.PeerReview)
+        case.start()
+        reviewers = {c.work.sync()["actor"]: c.work for c in [case.w.founder, *case.w.leads.values()]}
+        first, second = case.line[:2]
+        work = reviewers[first]
+        board = work.sync()
+        card = signoffs.records(board)[case.key]
+        selected = work.review_source(card, grant=board["grant"])
+        if use_examples:
+            report = agent_peer_review.report(selected, signoffs.CASES)
+        else:
+            report = agent_peer_review.assess(selected, summary="Compared input and output types.", ok=True)
+        with patch.object(agent_wasm, "run", side_effect=AssertionError("A report triggered a new run")):
+            work.review_tool(card, grant=board["grant"], decision="evaluate", operation="check", report=report)
+            board = work.sync()
+            work.review_tool(signoffs.records(board)[case.key], grant=board["grant"],
+                             decision="approve", operation="sign", reason="The proposed contract matches.")
+            next_card = signoffs.records(reviewers[second].sync())[case.key]["review"]
+            with case.w.db() as db:
+                view, = cloud_inspection._tools(db, second, case.w.now)
+        self.assertEqual(next_card["awaiting"], second)
+        if use_examples:
+            self.assertEqual(view["independent"], {"passed": 2, "tested": 2})
+        else:
+            self.assertEqual(next_card["evaluation"], {"summary": report["summary"], "ok": True})
+            self.assertNotIn("independent", view)
+            self.assertNotIn(report["summary"], str(view))
+
     def test_path_operator_budget_and_unknown_receipt_survive_only_where_applicable(self):
         f = self.fixture(web.PortalRequests)
         swarm = f.service.swarm

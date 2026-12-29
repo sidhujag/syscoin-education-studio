@@ -139,19 +139,6 @@ def delegate_local(db, now):
     return sum(_record_local(db,now,row) for row in rows.fetchall())
 
 
-def _local(db, now, row, issue=None):
-    if (not row or row["phase"]!="owner" or row["status"]!="done" or not db.execute("SELECT 1 FROM org_members WHERE rank='coordinator' AND id=%s", (row["last_author"],)).fetchone()
-            or row["work_id"]!=(row["marketing_work"] or row["engineering_work"]) or issue):
-        return None
-    receipt = db.execute("""SELECT revision,engineering_work,marketing_work,accepted_at
-            FROM org_brief_local_reviews WHERE project_id=%s AND revision=%s AND engineering_work IS NOT DISTINCT FROM %s
-              AND marketing_work IS NOT DISTINCT FROM %s AND source_id IS NOT DISTINCT FROM %s AND source_version IS NOT DISTINCT FROM %s AND accepted_at<=%s""",
-            (row["project_id"],row["revision"],row["engineering_work"],row["marketing_work"],
-             row["source_id"],row["source_version"],now)).fetchone()
-    if receipt and (issue is not None or not evidence_issue(db,now,row)):
-        return dict(receipt)
-
-
 def _notify(db, now, key, author, recipient, text, work_id=None):
     row = brief(db, key)
     if row["assignment_id"]:

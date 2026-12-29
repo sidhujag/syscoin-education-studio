@@ -53,16 +53,21 @@ def install(db):
             request_id TEXT NOT NULL, evidence TEXT NOT NULL, started BIGINT NOT NULL, max_micros BIGINT NOT NULL,
             outcome TEXT NOT NULL DEFAULT 'pending', spent_micros BIGINT, receipt TEXT NOT NULL DEFAULT '',
             reported BIGINT, UNIQUE(action,target,request_id))""",
+        # Independent approved zero-cost reads do not share an effect.
+        # Keep the original unresolved fence for every paid or other action,
+        # and for repeat reads by the same actor even across grant changes.
         """CREATE UNIQUE INDEX IF NOT EXISTS org_grant_unresolved
-            ON org_grant_claims(action,target,evidence) WHERE outcome IN ('pending','unknown')""",
+            ON org_grant_claims(action,target,evidence,
+                (CASE WHEN action='service_read' AND max_micros=0 THEN actor ELSE '' END))
+            WHERE outcome IN ('pending','unknown')""",
         "CREATE INDEX IF NOT EXISTS org_grant_usage ON org_grant_claims(grant_id,started)",
         "CREATE TABLE IF NOT EXISTS org_managed_grants(grant_id BIGINT PRIMARY KEY REFERENCES org_grants(id))"):
         db.execute(ddl)
     install_current_index(db)
 
 
-def _path(db, actor):
-    return store.compact([r["id"] for r in org_roster._lineage(db, actor)])
+def _path(db, actor, *, members=None):
+    return store.compact([r["id"] for r in org_roster._lineage(db, actor, members=members)])
 
 
 def _scope(db, actor, team):
@@ -169,7 +174,6 @@ def _usage(db, now, key):
 def view(db, now):
     if not installed(db):
         return []
-    result = []
     opted=managed(db)
     # The owner lists every permission. Read its lifetime amounts once, using
     # the same accounting as the per-grant limit check (no daily count here).
@@ -179,9 +183,16 @@ def view(db, now):
     # within this transaction; direct claim/authorization lookups stay fresh.
     paths = {}
     snapshot = db.in_transaction
-    for row in db.execute("SELECT * FROM org_grants ORDER BY id DESC"):
-        item = dict(row)
-        if row["id"] in opted:
+    result = [dict(row) for row in db.execute("SELECT * FROM org_grants ORDER BY id DESC")]
+    actors, members = set(), None
+    if db.repeatable_snapshot and type(now) is int:
+        actors = {g["actor"] for g in result if g["status"]=="active" and g["expires_at"]>now
+                  and g["action"] in ACTIONS and g["action"] not in EMAIL_ACTIONS
+                  and isinstance(g["target"],str)}
+        if len(actors)>1:
+            members = org_roster.active_lineages(db, actors)
+    for item in result:
+        if item["id"] in opted:
             item["managed"]=True
         item["team"] = bool(item["team"])
         if item["action"] in EMAIL_ACTIONS:
@@ -198,7 +209,8 @@ def view(db, now):
             if snapshot and type(now) is int and action in ACTIONS and isinstance(target, str):
                 if operator not in paths:
                     try:
-                        paths[operator] = _path(db, operator)
+                        paths[operator] = (_path(db,operator,members=members)
+                                           if members is not None and operator in actors else _path(db,operator))
                     except ValueError:
                         paths[operator] = None
                 path = paths[operator]
@@ -208,7 +220,6 @@ def view(db, now):
             if not valid or valid["id"] != item["id"]:
                 item["status"] = "paused"
         item["spent_micros"], item["held_micros"] = amounts.get(item["id"],(0,0))
-        result.append(item)
     return result
 
 

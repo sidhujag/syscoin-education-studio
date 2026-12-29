@@ -287,6 +287,43 @@ class NativeApps(TestCase):
             self.assertEqual(len(self.client.catalog()["items"]), 11)
         self.assertEqual(sum(c.kwargs.get("local", False) for c in lookup.call_args_list), 1)
 
+    def test_direct_native_operations_skip_unrelated_external_installations(self):
+        from contextlib import contextmanager
+        from tests.native_signed_checks import measured
+        self.f.install(*(dict(self.f.entry, id=f"other-{i}") for i in range(199)))
+        self.install(path=self.f.config)
+        key = agent_apps.request_id()
+        original = store.database
+        statements = []
+
+        @contextmanager
+        def counted(path, **kwargs):
+            with original(path, **kwargs) as db:
+                with measured(db, sql=statements):
+                    yield db
+
+        with patch.object(store, "database", counted):
+            self.assertEqual(self.client.tools(self.profile)["items"], [self.tool])
+            self.assertTrue(self.change(pinned=True)["pinned"])
+            self.assertTrue(self.owner("preferences", pinned=True)["item"]["pinned"])
+            call = self.client.call(self.profile, self.tool, {}, request_id=key)
+            self.assertEqual(call["state"], "succeeded")
+            self.assertEqual(self.client.receipt(self.profile, key)["state"], "succeeded")
+            self.assertEqual(self.owner("receipt", request_id=key)["item"]["state"], "not_recorded")
+            self.assertEqual(self.client.call(self.profile, self.tool, {}, request_id=key)["state"], "succeeded")
+            self.assertFalse(self.change(enabled=False)["enabled"])
+            self.assertEqual(self.client.receipt(self.profile, key)["state"], "withheld")
+        self.assertEqual(self.effects, [(self.client.member, key)])
+        self.assertTrue(any("SELECT * FROM org_app_preferences WHERE actor=" in q for q in statements))
+        self.assertEqual(sum("FROM org_app_installations" in q for q in statements), 0)
+
+        # External catalog access still consults the exact current journal.
+        statements.clear()
+        with patch.object(store, "database", counted):
+            external = self.client.catalog("resources")["items"]
+        self.assertTrue(any(row["id"] == "resources" for row in external))
+        self.assertTrue(any("FROM org_app_installations" in q for q in statements))
+
     def test_external_and_native_catalog_share_only_this_requests_placement(self):
         self.install(*app_native.registry(), path=self.f.config)
         with patch.object(org_apps, "placement", wraps=org_apps.placement) as lookup:

@@ -270,7 +270,8 @@ def price(db, actor, msg, seat, options, frame, *, mail_tools, resources, privat
 
 
 def _memory_request(key,check):
-    return "mail-memory:"+digest([key,check])
+    from . import agent_outcomes
+    return agent_outcomes.mail_request(key,digest([key,check]))
 
 
 def _memory_marker(request,pin):
@@ -484,7 +485,8 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
                                request_id=request,now=agent_local.now(),route=choice["route"],
                                effort=choice["effort"],context="private",personal=offer,
                                before_send=selected,memory=frame,
-                               owner_control="resources" in methods or "apps" in methods,**attachments)
+                               owner_control="resources" in methods or "apps" in methods,
+                               mail_turn=key if local_check else None,**attachments)
         if receipt["state"]!="completed":
             return result(receipt["state"],block=receipt["state"]=="failed")
     # A read can inform *whether* to act. The service proposal is generated

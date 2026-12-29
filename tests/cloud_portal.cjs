@@ -192,6 +192,9 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
       if(op==="conversation"&&url.searchParams.has("root")){
         expected.push("root");assert.match(url.searchParams.get("root"),/^[1-9][0-9]{0,17}$/);
       }
+      if(op==="learning"&&url.searchParams.has("study_before")){
+        expected.push("study_before");assert.match(url.searchParams.get("study_before"),/^[01]:[0-9]{1,16}:[1-9][0-9]{0,15}$/);
+      }
       if(op==="cleanup"&&url.searchParams.has("page"))expected.push("page");
       if(op==="briefing"){
         if(url.searchParams.has("item"))expected.push("item");
@@ -10256,8 +10259,8 @@ for(const [width,height] of [[320,340],[1180,280]])test("Peer work keyboard · d
  const after=await refresh.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:el===document.activeElement}));
  assert.ok(after.focus&&Math.abs(after.y-before.y)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
 });
-async function learningPage(t,width,view,configure=()=>{},{wheel=false}={}){
-  const page=await portal(t,{width,wheel}),{p,user,posts,handlers,open,reads,config}=page;
+async function learningPage(t,width,view,configure=()=>{},options={}){
+  const page=await portal(t,{width,...options}),{p,user,posts,handlers,open,reads,config}=page;
   await pauseBeforeOpen(p,2);
   const shared_work={enabled:true,explicit:true};
   Object.assign(config,{independent:true,founder_pending:false,shared_work});
@@ -18855,6 +18858,28 @@ async function passiveHandoutIndex(t,width,mode,{height=440,long=false}={}){
   assert.deepEqual(f.posts,[]);assert.equal(f.reads.filter(op=>op==="media"||op==="briefing").length,0);
   return {...f,item,page,state,tab};
 }
+for(const width of [320,1180])test("Shared attachments · RTL arrow follows the visible category at "+width,async t=>{
+  const {p,handlers,posts}=await passiveHandoutIndex(t,width,"empty");
+  const read=handlers.thread_files,categories=[];
+  handlers.thread_files=(...args)=>{categories.push(args[3].get("category"));return read(...args);};
+  await p.evaluate(()=>{document.documentElement.dir="rtl";});
+  const files=p.locator('.shelf-tab[data-category="files"]');
+  const links=p.locator('.shelf-tab[data-category="links"]');
+  const media=p.locator('.shelf-tab[data-category="media"]');
+  const x=tab=>tab.evaluate(e=>e.getBoundingClientRect().x);
+  assert.ok(await x(links)<await x(files)&&await x(media)>await x(files));
+  await files.focus();await p.keyboard.press("ArrowLeft");
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.equal(await links.getAttribute("aria-selected"),"true");
+  assert.ok(await links.evaluate(e=>e===document.activeElement));
+  await p.keyboard.press("ArrowRight");await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.equal(await files.getAttribute("aria-selected"),"true");
+  await p.keyboard.press("ArrowRight");await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.equal(await media.getAttribute("aria-selected"),"true");
+  assert.ok(await media.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(categories,["links","files","media"]);
+  assert.deepEqual(posts,[]);
+});
 async function handoutFocus(p){return p.evaluate(()=>{
   const active=document.activeElement,r=active.getBoundingClientRect(),pane=document.querySelector("#side-shared"),b=pane.getBoundingClientRect();
   return {tag:active.tagName,cls:active.className,category:active.dataset.category||"",top:r.top,bottom:r.bottom,
@@ -49930,11 +49955,11 @@ for(const width of [320,1180])test("Research current keyboard action outranks an
   assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const mode of ["revision","wheel","pointer held","different job"])
+for(const width of [320,1180])for(const mode of ["revision","wheel","pointer held","different job","different author"])
 test("Research replacement action · "+mode+" at "+width,async t=>{
   const {p,user,open,handlers,reads,posts}=await portal(t,{width,wheel:mode==="wheel"});user.briefing=true;
   await p.setViewportSize({width,height:420});
-  const review=mode==="different job";
+  const review=mode.startsWith("different");
   const scope=id=>({scope_id:id,scope_revision:2,author:"eng",reviewer:"owner",title:"Comparison "+id,
     brief:"Compare the published results.",criterion:"Report the original dates.",subjects:["Public reports"],
     trial_rule:null,...(review?{decision:"verify",job:id}:{decision:"assign"})});
@@ -49960,7 +49985,7 @@ test("Research replacement action · "+mode+" at "+width,async t=>{
     await action.hover();await p.mouse.down();assert.ok(await action.evaluate(e=>e.matches(":active")));
   }
   const before=await measure(),count=reads.filter(op=>op==="briefing").length;
-  research=[{...current,scope_revision:3,criterion:"Use the revised dates.",...(review?{job:14}:{})},other,last];
+  research=[{...current,scope_revision:3,criterion:"Use the revised dates.",...(mode==="different job"?{job:14}:mode==="different author"?{author:"dev-1"}:{})},other,last];
   await p.clock.fastForward(16000);await row.getByText(/#8 v3/).waitFor();
   assert.ok(!await old.evaluate(e=>e.isConnected));
   const after=await measure();
@@ -49972,7 +49997,10 @@ test("Research replacement action · "+mode+" at "+width,async t=>{
     const editor=p.locator(".research-editor[open]");
     assert.equal(await editor.locator('[name="criterion"]').inputValue(),"Use the revised dates.");
     await editor.getByRole("button",{name:"Cancel"}).click();
-  }else assert.equal(after.scroll,before.scroll,JSON.stringify({before,after}));
+  }else{
+    assert.equal(after.scroll,before.scroll,JSON.stringify({before,after}));
+    if(review){assert.equal(after.focused,false,JSON.stringify(after));assert.ok(await board.locator(":scope > summary").evaluate(e=>e===document.activeElement));}
+  }
   assert.equal(reads.filter(op=>op==="briefing").length,count+1);
   assert.deepEqual(posts,[]);
 });
@@ -51486,4 +51514,179 @@ test("Agent2 settled server receipt during passive report "+width+" "+mode,async
    assert.equal(after.text,"Synthetic report unavailable");
    assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1,JSON.stringify({chosen,after}));
  }else assert.equal(after.text,before.text);
+});
+
+for(const width of [320,1180])for(const mode of ["different job","different author","duplicate job","same job","passive duplicate job"])
+test("Research modal return · passive "+mode+" at "+width,async t=>{
+  const {p,user,open,handlers,posts,reads}=await portal(t,{width});user.briefing=true;
+  const scope=(job,author="eng")=>({scope_id:8,scope_revision:2,author,reviewer:"owner",title:"Comparison "+job,
+    brief:"Compare published results.",criterion:"Report original dates.",subjects:["Public reports"],trial_rule:null,decision:"verify",job});
+  let research=mode.includes("duplicate job")?[scope(7),scope(8)]:[scope(8)];
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research,research_readers:["eng","dev-1"]});
+  await open("/#activity");const board=p.locator("#research-scopes");await board.locator(":scope > summary").press("Enter");
+  const old=board.locator("article").filter({hasText:"Past work #8"}).getByRole("button",{name:"Review earlier evidence",exact:true});
+  const passive=mode==="passive duplicate job",editor=p.locator(".research-editor[open]");
+  if(passive)await old.focus();else{await old.press("Enter");await editor.waitFor();assert.match(await editor.textContent(),/work #8/);}
+  const prior=await old.elementHandle(),count=reads.filter(op=>op==="briefing").length;
+  research=mode==="different job"?[{...scope(14),scope_revision:3}]:mode==="different author"?[{...scope(8,"dev-1"),scope_revision:3}]:mode.includes("duplicate job")?[{...scope(7),scope_revision:3},{...scope(8),scope_revision:3}]:[{...scope(8),scope_revision:3}];
+  await p.clock.fastForward(16000);await board.getByText(/#8 v3/).first().waitFor();assert.ok(!await prior.evaluate(e=>e.isConnected));
+  if(!passive){assert.match(await editor.textContent(),/work #8/);await editor.getByRole("button",{name:"Cancel"}).press("Enter");await p.locator(".research-editor").waitFor({state:"detached"});}
+  const state=await board.evaluate(el=>({summary:document.activeElement===el.querySelector(":scope > summary"),active:document.activeElement?.tagName,action:document.activeElement?.dataset?.action,article:document.activeElement?.closest("article")?.textContent}));
+  console.log("RESEARCH_MODAL_RETURN",JSON.stringify({width,mode,state}));
+  if(mode.startsWith("different"))assert.ok(state.summary,JSON.stringify(state));
+  else{assert.equal(state.action,"verify-8");assert.match(state.article,/Past work #8 ·/);assert.doesNotMatch(state.article,/Past work #7 ·/);}
+  assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const failure of [false,true])test("Learning · older experiment page keeps exact withdrawal and totals "+width+" failure="+failure,async t=>{
+  const cursor="1:1800000000:11";let old,failRead=failure;
+  const {p,handlers,posts,data}=await learningPage(t,width,"activity",board=>{
+    old={...board.studies[3],decision:"adopt",verified:true};
+    board.studies=Array.from({length:100},(_,i)=>({...board.studies[0],id:110-i,status:"proposed",title:"Comparison "+(110-i)}));
+    board.older_studies=cursor;
+  });
+  const box=p.locator("#experiments"),latest=box.getByRole("button",{name:"Back to latest experiments",exact:true}),
+    older=box.getByRole("button",{name:"Older experiments",exact:true}),card=box.locator('details[data-study-id="10"]');
+  const requests=[];handlers.learning=(_m,_b,_j,q)=>{
+    const before=q.get("study_before")||"";requests.push(before);
+    assert.ok(!before||before===cursor);
+    if(before&&failRead){failRead=false;return {status:503,error:"Unavailable"};}
+    return before?{...data,studies:[old],older_studies:""}:data;
+  };
+  const targetSize=async button=>button.evaluate(el=>{const r=el.getBoundingClientRect();return {width:r.width,height:r.height,coarse:matchMedia("(any-pointer:coarse)").matches};});
+  const assertTarget=async button=>{
+    const size=await targetSize(button);console.log("LEARNING_PAGE_TARGET",JSON.stringify({width,size,text:await button.textContent()}));
+    if(width===320)assert.ok(size.coarse&&size.width>=44&&size.height>=44,JSON.stringify(size));
+  };
+  assert.equal(await box.locator("details[data-study-id]").count(),100);
+  await assertTarget(older);await older.press("Enter");
+  if(failure){
+    await box.getByText("Could not refresh. Check your connection and try again.",{exact:true}).waitFor();
+    assert.equal(await box.locator("details[data-study-id]").count(),100);
+    assert.ok(await older.evaluate(el=>el===document.activeElement&&!el.disabled));
+    await older.press("Enter");
+  }
+  await card.waitFor();await ownedResizeTarget(p,'#experiments details[data-study-id="10"] > summary');
+  assert.equal(await older.isVisible(),false);assert.equal(await box.locator("details[data-study-id]").count(),1);
+  assert.ok(await box.getByText("First cohort",{exact:true}).isVisible());
+  await assertTarget(latest);await latest.press("Enter");await box.locator('details[data-study-id="110"]').waitFor();
+  assert.equal(await box.locator("details[data-study-id]").count(),100);
+  await older.press("Enter");await card.waitFor();await card.locator(":scope > summary").press("Enter");
+  await card.locator("summary").filter({hasText:"Withdraw result"}).click();
+  const reason="The source counted one person twice.",field=card.getByLabel("Reason for withdrawal");await field.fill(reason);
+  p.once("dialog",d=>d.dismiss());await latest.press("Enter");assert.equal(await field.inputValue(),reason);assert.deepEqual(posts,[]);
+  handlers.learning_action=b=>{
+    old={...old,status:"withdrawn",decision:"withdrawn",revision:b.revision+1,reason:b.reason,lesson:"",reviewers:[],verified:false};
+    data.outcomes=[];failRead=failure;return {...data,request_id:b.request_id,result:{id:old.id,revision:old.revision}};
+  };
+  p.once("dialog",d=>d.accept());await card.getByRole("button",{name:"Withdraw result"}).press("Enter");
+  if(failure){
+    await box.getByText("Receipt #10 · revision 3. This experiment is outside the current list. Latest experiments shown.",{exact:true}).waitFor();
+    assert.equal(await box.locator("details[data-study-id]").count(),100);
+    await older.press("Enter");await card.waitFor();
+    assert.match(await card.locator(":scope > summary").innerText(),/withdrawn/);
+  }else await box.getByText("Result withdrawn · #10 · revision 3.",{exact:true}).waitFor();
+  assert.equal(posts.length,1);assert.deepEqual(posts[0].body,{action:"stop_study",id:10,revision:2,reason,request_id:posts[0].body.request_id});
+  assert.equal(requests.at(-1),cursor);assert.equal(await card.count(),1);assert.equal(await latest.isVisible(),true);
+  assert.deepEqual(requests,failure?[cursor,cursor,"",cursor,cursor,cursor]:[cursor,"",cursor,cursor]);
+});
+
+for(const width of [320,1180])for(const mode of ["trusted wheel","newer focus"])test("Agent0 pressure · Learning failed older-page read respects "+mode+" "+width,async t=>{
+  const cursor="1:1800000000:11";
+  const {p,handlers,posts,data}=await learningPage(t,width,"activity",board=>{
+    board.studies=Array.from({length:100},(_,i)=>({...board.studies[0],id:110-i,status:"proposed",title:"Comparison "+(110-i)}));board.older_studies=cursor;
+  },{wheel:mode==="trusted wheel"});
+  const box=p.locator("#experiments"),older=box.getByRole("button",{name:"Older experiments",exact:true});
+  const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve({status:503,error:"Unavailable"}));
+  let requests=0;
+  handlers.learning=(_m,_b,_j,q)=>{if(q.get("study_before")===cursor){requests++;started.resolve();return held.promise;}return data;};
+  await older.focus();const before=await older.evaluate(el=>({y:scrollY,focus:el===document.activeElement}));
+  await p.keyboard.press("Enter");await started.promise;assert.ok(await older.isDisabled());
+  await p.evaluate(()=>{window.actualLearningWheel=false;document.addEventListener("wheel",e=>window.actualLearningWheel=e.isTrusted,{once:true,capture:true,passive:true});});
+  if(mode==="trusted wheel"){await p.mouse.move(width/2,170);await boardWheel(p,-500);}
+  else {
+    await p.locator("#work-back").focus();
+    // WebKit can report focus before native scrolling reaches the control.
+    await p.waitForFunction(()=>{
+      const back=document.querySelector("#work-back"),r=back.getBoundingClientRect();
+      return document.activeElement===back&&r.top>=0&&r.bottom<=innerHeight;
+    });
+  }
+  const chosen=await p.evaluate(()=>({y:scrollY,trusted:actualLearningWheel,active:document.activeElement.id||document.activeElement.tagName}));
+  if(mode==="trusted wheel")assert.ok(chosen.trusted&&chosen.y<=before.y-400);
+  else assert.equal(chosen.active,"work-back");
+  held.resolve({status:503,error:"Unavailable"});
+  await box.getByText("Could not refresh. Check your connection and try again.",{exact:true}).waitFor();await older.waitFor();
+  const after=await older.evaluate(el=>({y:scrollY,focus:el===document.activeElement,active:document.activeElement.id||document.activeElement.tagName,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom}));
+  console.log("LEARNING_PAGER_READER",JSON.stringify({width,mode,before,chosen,after,requests}));
+  assert.equal(await box.locator("details[data-study-id]").count(),100);assert.equal(requests,1);assert.deepEqual(posts,[]);
+  if(mode==="trusted wheel")assert.ok(after.focus);
+  else assert.equal(after.active,"work-back");
+  assert.ok(Math.abs(after.y-chosen.y)<=1,JSON.stringify({chosen,after}));
+});
+
+for(const width of [320,1180])for(const direction of ["Older experiments","Back to latest experiments"])for(const mixed of [false,true])
+test("Learning pagination · "+direction+" retains a later reader choice at "+width+(mixed?" mixed status":""),async t=>{
+  const cursor="1:1789191000:101",requests=[];let historical;
+  const page=(sample,start,status="proposed")=>Array.from({length:100},(_,i)=>({...sample,id:start-i,status,title:"Comparison "+(start-i)}));
+  const {p,data,handlers,posts}=await learningPage(t,width,"activity",board=>{
+    historical=board.studies.find(study=>study.status==="kept");board.studies=page(board.studies[0],200);board.older_studies=cursor;
+  });
+  await p.setViewportSize({width,height:width===320?350:670});
+  const box=p.locator("#experiments"),older=box.getByRole("button",{name:"Older experiments",exact:true});
+  const latest=direction==="Back to latest experiments",held=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  handlers.learning=async(_m,_b,_j,q)=>{
+    const before=q.get("study_before")||"";requests.push(before);
+    if(Boolean(before)!==latest){started.resolve();await held.promise;}
+    return before?{...data,studies:page(mixed?historical:data.studies[0],100,mixed?"kept":"proposed"),older_studies:""}:data;
+  };
+  if(latest){await older.press("Enter");await box.locator('[data-study-id="100"]').waitFor();}
+  const action=box.getByRole("button",{name:direction,exact:true});
+  await action.press("Enter");await started.promise;
+  const outcomes=box.getByRole("heading",{name:"Outcomes",exact:true});
+  if(width<500)await outcomes.tap();else await outcomes.click();
+  const position=()=>outcomes.evaluate(e=>{
+    const r=e.getBoundingClientRect();return {top:r.top,y:scrollY,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),focus:document.activeElement.tagName};
+  });
+  const before=await position();assert.ok(before.hit);
+  held.resolve();await box.locator('[data-study-id="'+(latest?200:100)+'"]').waitFor();
+  const after=await position();console.log("MOUNTED_NEWER",JSON.stringify({width,direction,before,after,requests}));
+  assert.ok(after.hit&&after.focus===before.focus&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+  assert.deepEqual(requests,latest?[cursor,""]:[cursor]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const direction of ["Older experiments","Back to latest experiments"])for(const mode of ["removed","changed"])
+test("Learning pagination · later visible report anchor survives first report "+mode+" "+direction+" "+width,async t=>{
+  const cursor="1:1789191000:101",requests=[],latest=direction==="Back to latest experiments";let historical;
+  const row={attempts:2,outcomes:1,failed:0,unknown:0,reported_micros:750000,per_outcome_micros:750000};
+  const costs={studies:{...row,members:[{...row,member:"eng"}]}},changedRow={...row,reported_micros:1250000,per_outcome_micros:1250000},changed=mode==="changed"?{studies:{...changedRow,members:[{...changedRow,member:"eng"}]}}:undefined;
+  const page=(sample,start,status)=>Array.from({length:100},(_,i)=>({...sample,id:start-i,status,title:"Comparison "+(start-i)}));
+  const {p,data,handlers,posts}=await learningPage(t,width,"activity",board=>{
+    historical=board.studies.find(study=>study.status==="kept");board.studies=page(board.studies[0],200,"proposed");board.older_studies=cursor;board.costs=latest?changed:costs;
+  });
+  const height=width===320?350:670;await p.setViewportSize({width,height});
+  const box=p.locator("#experiments"),older=box.getByRole("button",{name:"Older experiments",exact:true});
+  const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+  handlers.learning=async(_m,_b,_j,q)=>{
+    const before=q.get("study_before")||"";requests.push(before);
+    if(Boolean(before)!==latest){started.resolve();await held.promise;}
+    return before?{...data,studies:page(historical,100,"kept"),older_studies:"",costs:latest?costs:changed}:data;
+  };
+  if(latest){await older.press("Enter");await box.locator('[data-study-id="100"]').waitFor();}
+  await box.getByRole("button",{name:direction,exact:true}).press("Enter");await started.promise;
+  const outcomes=box.getByRole("heading",{name:"Outcomes",exact:true});
+  const cost=box.locator("summary").filter({hasText:"Cost per outcome"}).first();
+  await outcomes.evaluate(e=>scrollBy({top:e.getBoundingClientRect().top-180,behavior:"instant"}));
+  if(width<500)await outcomes.tap();else await outcomes.click();
+  await cost.evaluate(e=>{window.agent2PriorPagerCost=e;});
+  const position=()=>outcomes.evaluate(e=>{
+    const r=e.getBoundingClientRect(),prior=window.agent2PriorPagerCost,c=prior.getBoundingClientRect();
+    return {top:r.top,y:scrollY,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),focus:document.activeElement.tagName,priorConnected:prior.isConnected,costTop:c.top,costBottom:c.bottom,costHit:prior.contains(document.elementFromPoint(c.left+c.width/2,c.top+c.height/2))};
+  });
+  const before=await position();assert.ok(before.hit&&before.costHit&&before.costTop>=0&&before.costBottom<height&&before.costBottom<before.top,JSON.stringify(before));
+  held.resolve();await box.locator('[data-study-id="'+(latest?200:100)+'"]').waitFor();
+  const after=await position();console.log("AGENT2_REPORT_SURVIVOR",JSON.stringify({width,direction,mode,before,after,requests}));
+  assert.equal(after.priorConnected,false);assert.ok(after.hit&&after.focus===before.focus&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+  assert.deepEqual(requests,latest?[cursor,""]:[cursor]);assert.deepEqual(posts,[]);
 });

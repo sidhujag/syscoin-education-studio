@@ -57,7 +57,7 @@ class Inbox(TestCase):
                 self.assertIn("To apply, run the Studio agent invitation client", body)
                 self.assertEqual("@guides:startup" in body, starter)
                 self.assertEqual(smtp.GUIDE in body, bool(note))
-                self.assertEqual(self.client.read(imap.Server({7:raw})), [expected])
+                self.assertEqual(self.client.read(imap.Server({7:raw})), [dict(expected, uidvalidity=1)])
                 self.assertIsNone(imap.parse(raw, now=expected["expires"]))
                 self.assertIsNone(imap.parse(raw.replace(b"To apply", b"To join")))
 
@@ -82,7 +82,7 @@ class Inbox(TestCase):
                                           expires=imap.NOW+720, sequence=7))
         for raw in (old, current, current.replace(help_line, b""), *(invitation(note) for note in NOTES)):
             rows = self.client.read(imap.Server({7: raw, 9: imap.message("proof")}))
-            self.assertEqual(rows, expected)
+            self.assertEqual(rows, [dict(row, uidvalidity=1) for row in expected])
         for note in NOTES:
             raw = invitation(note)
             self.assertNotIn(imap.FIRST.encode(), raw)

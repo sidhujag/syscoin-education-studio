@@ -327,13 +327,17 @@ export function researchPanel({api,refresh,ready,version,memberName}){
   };
   function closeBoardReader(){boardReader?.close();boardReader=boardMotion=null;}
   const boardMoved=control=>boardMotion===control||boardReader?.snapshot()===control;
-  function boardIdentity(control){
+  const actionIdentity=(key,item)=>item&&JSON.stringify([key,item.author,item.job]);
+  function controlIdentity(control){
     const key=control&&rowKeys.get(control.closest("article"));
-    if(!key||[...panel.querySelectorAll("button[data-action]")].filter(b=>b.dataset.action===control.dataset.action).length!==1)return;
-    const [item]=JSON.parse(key);
-    // The scope's revision and display label may change. A different
-    // selected historical job, author or action is not the same control.
-    return JSON.stringify([control.dataset.action,item.author,item.job]);
+    return key?actionIdentity(control.dataset.action,JSON.parse(key)[0]):undefined;
+  }
+  function boardIdentity(control){
+    const identity=controlIdentity(control);
+    // Revisions and labels can change; an exact different job or author
+    // cannot inherit the old action, including rows sharing a scope ID.
+    if(identity&&[...panel.querySelectorAll("button[data-action]")].filter(b=>
+      b.dataset.action===control.dataset.action&&controlIdentity(b)===identity).length===1)return identity;
   }
   panel.addEventListener("focusin",()=>{
     closeBoardReader();
@@ -417,7 +421,10 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       if(receiptDialog===modal)receiptDialog=null;
       if(dialog!==modal)return;
       dialog=null;
-      if(document.activeElement===document.body)restore(decision+"-"+(item?.scope_id||0));
+      if(document.activeElement===document.body){
+        const key=decision+"-"+(item?.scope_id||0);
+        restore(key,actionIdentity(key,item));
+      }
     };
     modal.oncancel=e=>{if(waiting)e.preventDefault();};
     const at=version();
@@ -552,8 +559,10 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     };
     document.body.append(modal);modal.showModal();
   }
-  function restore(key){
-    const action=Array.from(panel.querySelectorAll("button")).find(b=>b.dataset.action===key);
+  function restore(key,identity){
+    const matches=[...panel.querySelectorAll("button[data-action]")].filter(b=>
+      b.dataset.action===key&&(identity===undefined||controlIdentity(b)===identity));
+    const action=identity===undefined||matches.length===1?matches[0]:null;
     (action||panel.querySelector("summary"))?.focus({preventScroll:true});
   }
   function draw(items,names=benchmarks,measurements=registry){
@@ -605,7 +614,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     const active=document.activeElement,focused=panel.contains(active)?active.dataset.action||"":"";
     // A fresh card can still offer the same action. Remember its reader
     // independently of whether the old evidence can stay on screen.
-    const owner=boardIdentity(focusedBoardAction()),readerMoved=owner&&boardMoved(active);
+    const previous=focusedBoardAction(),owner=boardIdentity(previous),readerMoved=owner&&boardMoved(active);
     const focusAt=owner&&!readerMoved&&document.hasFocus()&&active.matches(":focus-visible:not(:active)")?
       elementPlacement(active):null;
     const prior=[...panel.children].filter(row=>rowKeys.has(row)),selection=document.getSelection();
@@ -694,7 +703,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       }
     }
     const retired=focused&&!active.isConnected&&document.activeElement===document.body;
-    if(retired)restore(focused);
+    if(retired)restore(focused,previous?owner??null:undefined);
     const current=focusedBoardAction();
     if(owner&&(retired||current===active)&&boardIdentity(current)===owner){
       // Only our own restoration inherits motion. Layout may already

@@ -34,7 +34,7 @@ class MediaCutoff(IsolatedAsyncioTestCase):
             paused.set()
             self.assertTrue(release.wait(4))
 
-        def choose(choice, call):
+        def choose(choice, call, selection):
             if during_read:
                 pause()
             return {"state":"read"}
@@ -57,7 +57,7 @@ class MediaCutoff(IsolatedAsyncioTestCase):
                                       worker=self.peer, native=native)
         relay.pending["lookup"] = "studio_native"
         relay._native_call = "lookup"
-        task = asyncio.create_task(relay._native_read(dict(call_id="lookup", arguments='{"choice":"catalog"}')))
+        task = asyncio.create_task(relay._native_read(dict(call_id="lookup", arguments='{"choice":"catalog","arguments":""}')))
         try:
             self.assertTrue(await asyncio.to_thread(paused.wait, 2))
             self.assertEqual(consumed.is_set(), not during_read)
@@ -66,7 +66,7 @@ class MediaCutoff(IsolatedAsyncioTestCase):
         finally:
             release.set()
             await asyncio.wait_for(task, 2)
-        native.choose.assert_called_once_with("catalog", "lookup")
+        native.choose.assert_called_once_with("catalog", "lookup", None)
         self.assertFalse(relay.pending)
         return sent
 

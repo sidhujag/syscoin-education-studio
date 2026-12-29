@@ -71,14 +71,14 @@ class EndedObserver(IsolatedAsyncioTestCase):
             self.interleave(reply)
         return reply
 
-    async def finish(self,interleave,serials,*,closed):
+    async def finish(self,interleave,serials,*,closed,revoked=False):
         self.interleave=interleave
         relay=agent_live_sdk._Relay(self.grant,None,None,set(),"s1",worker=object())
         await relay.terminal(terminal(7))
         await relay.finish_observer()
-        self.assert_finished(serials,closed=closed)
+        self.assert_finished(serials,closed=closed,revoked=revoked)
 
-    def assert_finished(self,serials,*,closed):
+    def assert_finished(self,serials,*,closed,revoked=False):
         # Assert outside the optional read, whose failures are deliberately suppressed.
         self.assertEqual([p["serial"] for p in self.requests],serials)
         self.assertEqual(len({p["nonce"] for p in self.requests}),len(serials))
@@ -93,8 +93,9 @@ class EndedObserver(IsolatedAsyncioTestCase):
             state="closed" if closed else "unknown"
             self.assertEqual(tuple(db.execute("SELECT ticket,session,state FROM agent_direct_observers").fetchone()),
                              (self.grant.ticket,digest("s1"),state))
+            self.assertEqual(agent_live._revoked(db,db.execute("SELECT * FROM agent_live_calls").fetchone()),revoked)
             rows=db.execute("SELECT role,body FROM agent_private_captions ORDER BY rowid")
-            self.assertEqual(list(map(tuple,rows)),[("user","Question")]+([("draft","Answer")] if closed else []))
+            self.assertEqual(list(map(tuple,rows)),[("user","Question"),("draft","Answer")])
 
     async def test_ordinary(self):
         await self.finish(lambda reply:None,[10],closed=True)
@@ -155,7 +156,7 @@ class EndedObserver(IsolatedAsyncioTestCase):
         def renew(reply):
             wire.voice(self.agent,self.send,enabled=False)
             wire.voice(self.agent,self.send,enabled=True)
-        await self.finish(renew,[10,10,11,11,12],closed=False)
+        await self.finish(renew,[10,10,11,11,12],closed=False,revoked=True)
         self.assertTrue(self.enabled)
         self.assertEqual(self.revision,3)
 

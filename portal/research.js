@@ -595,7 +595,8 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     if(rendered===projection&&!panel.hidden&&panel.childElementCount)return;
     rendered=null;
     const active=document.activeElement,focused=panel.contains(active)?active.dataset.action||"":"";
-    const moved=focusedBoardAction()===active&&boardMoved(active)?boardIdentity(active):null;
+    const boardAction=focusedBoardAction()===active,readerMoved=boardAction&&boardMoved(active);
+    const moved=readerMoved?boardIdentity(active):null;
     const prior=[...panel.children].filter(row=>rowKeys.has(row)),selection=document.getSelection();
     // An unrelated assignment can change while a reader selects this exact
     // card. Leave only that owned, unambiguous card physically connected.
@@ -603,8 +604,10 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       row.contains(selection.anchorNode)&&row.contains(selection.focusNode)))||prior.find(row=>row.contains(active));
     const key=rowKeys.get(reading),anchor=renderedContext===context&&key&&
       prior.filter(row=>rowKeys.get(row)===key).length===1&&entries.filter(entry=>entry.key===key).length===1?reading:null;
-    // Keep an exact visible selection at its reader-chosen position when the
-    // retained card is reordered. Layout may already have anchored it.
+    // Keep the exact visible keyboard action or selection at its reader-
+    // chosen position. Layout may already have anchored the retained card.
+    const focusAt=anchor?.contains(active)&&document.hasFocus()&&boardAction&&!readerMoved&&
+      active.matches(":focus-visible")&&!active.matches(":active")?elementPlacement(active):null;
     const range=anchor&&document.hasFocus()&&active===document.body&&selection?.rangeCount===1&&
       !selection.isCollapsed&&anchor.contains(selection.anchorNode)&&anchor.contains(selection.focusNode)?
       selection.getRangeAt(0):null;
@@ -674,6 +677,9 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         const delta=next[fragment].top-selected.top;
         if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
       }
+    }else if(focusAt?.full&&document.hasFocus()&&document.activeElement===active&&anchor.isConnected){
+      const delta=active.getBoundingClientRect().top-focusAt.rect.top;
+      if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
     }
     if(focused&&document.activeElement!==active){
       const retired=document.activeElement===document.body;

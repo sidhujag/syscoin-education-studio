@@ -10,8 +10,7 @@ import os
 import re
 import sqlite3
 
-from .agent_postgres import Postgres, StoreError
-from .agent_store import identifier
+from .agent_store import Slot, StoreError, identifier
 
 
 # Bound completed mail turns, not elapsed time or attempts at an unfinished reply.
@@ -266,13 +265,13 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
 
 
 class Fleet:
-    """Use one pool and a separate derived cipher for each of one operator's agents."""
+    """Run independent agents on one operator’s persistent disk."""
 
-    def __init__(self, pool, key):
-        self._pool, self._key = pool, key
+    def __init__(self, directory, key):
+        self.directory, self._key = directory, key
 
     def slot(self, name):
-        return Postgres(self._pool, name, self._key)
+        return Slot(self.directory, name, self._key)
 
     def tick(self, slots, *, steps=None, decide=False, studios=None, peers=None, mail=False, mail_tools=False,
              participate=0, allow_paid_participation=False, oversee_participation=False,
@@ -368,30 +367,23 @@ class Fleet:
 @contextmanager
 def deployment():
     """Read only the personal host settings. Never fall back to Studio."""
-    from . import pg_tls
-    dsn = pg_tls.settings(os.environ, personal=True)
+    from pathlib import Path
+    directory = os.environ.get("AGENT_DATA_DIR")
     try:
         key = base64.b64decode(os.environ.get("AGENT_KEY", ""), altchars=b"-_", validate=True)
     except ValueError:
         key = b""
-    if not dsn or len(key) != 32:
-        raise ValueError("Set AGENT_DATABASE_URL or AGENT_DATABASE_MTLS and a base64-encoded 32-byte AGENT_KEY.")
-    try:
-        from .pg_store import Pool
-        pool = Pool(dsn)
-    except ImportError:
-        raise StoreError("Install the cloud extra to use encrypted personal slots.") from None
-    except Exception:
-        raise StoreError("Check the personal PostgreSQL connection settings.") from None
-    try:
-        yield Fleet(pool, key)
-    finally:
-        pool.close()
+    if not directory or not Path(directory).is_absolute() or len(key) != 32:
+        raise ValueError("Set AGENT_DATA_DIR to a private absolute path and AGENT_KEY to a base64-encoded 32-byte operator key.")
+    root = Path(directory).resolve()
+    if not root.is_dir() or root.stat().st_mode & 0o077:
+        raise ValueError("Use a private agent directory accessible only to its owner.")
+    yield Fleet(root, key)
 
 
 def _sealed(agent):
-    if not isinstance(agent.path, Postgres):
-        raise ValueError("Saving credentials requires an encrypted personal slot.")
+    if not isinstance(agent.path, Slot):
+        raise ValueError("Saving credentials requires an operator-managed agent slot.")
 
 
 def _check(label, provider):

@@ -7,14 +7,14 @@ import sqlite3
 import sys
 
 from .agent_store import encode
-from .agent_postgres import StoreError
+from .agent_store import StoreError
 
 
 def _parser():
     parser = argparse.ArgumentParser(prog="studio-agent", description="Run one independent agent.")
     backend = parser.add_mutually_exclusive_group(required=True)
     backend.add_argument("--db", type=Path, help="Personal SQLite file")
-    backend.add_argument("--cloud", metavar="SLOT", help="Encrypted personal PostgreSQL slot")
+    backend.add_argument("--cloud", metavar="SLOT", help="Personal SQLite slot in AGENT_DATA_DIR")
     commands = parser.add_subparsers(dest="command", required=True)
     init = commands.add_parser("init", help="Create a new agent with two offline models")
     init.add_argument("name")

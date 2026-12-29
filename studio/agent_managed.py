@@ -17,7 +17,7 @@ import json
 import os
 from secrets import token_hex
 
-from . import agent_inference as ai, agent_local, agent_model_pool as pools, agent_postgres
+from . import agent_inference as ai, agent_local, agent_model_pool as pools
 from . import agent_session_plan as plan, agent_store, client_agents, client_expenses
 from .agent_store import digest, encode, identifier
 
@@ -178,7 +178,7 @@ def _reserve(agent, entry, purpose, args, operation, current, *, owner=False,bef
             return
         settings = plan.choose(db,row,entry["public"],args,keys,owner=scope)
         accounts = pools.separate(pin)
-        if row["key_env"].startswith("~") and not isinstance(agent.path,agent_postgres.Postgres):
+        if row["key_env"].startswith("~") and not isinstance(agent.path,agent_store.Slot):
             return
         if accounts and pools.cooling(db,agent.actor,row["key_env"],now):
             return

@@ -209,53 +209,145 @@ def capacity(db):
                 available_bytes=max(0,limit-allocated+reusable))
 
 
+class StoreError(RuntimeError):
+    """A local slot or credential could not be verified."""
+
+
+class Slot:
+    """One worker file in the operator's private directory.
+
+    SQLite reads memory directly. Only managed credentials need the operator
+    secret. Its separate workspace tag lets peers recognize one operator
+    without exposing a host name or linking the operator across workspaces.
+    """
+
+    def __init__(self, directory, name, key):
+        import hmac
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from cryptography.hazmat.primitives.hashes import SHA256
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+        self.name = identifier(name)
+        if type(key) is not bytes or len(key) != 32:
+            raise ValueError("Choose a 32-byte operator key.")
+        domain = b"syscoin-studio/personal-state/v1"
+        slot = sha256(domain + b"/slot/" + name.encode("ascii")).digest()
+        # Avoid case folding and punctuation collisions on the host filesystem.
+        self.file = Path(directory).resolve() / (slot.hex() + ".sqlite3")
+        self._binding = hmac.digest(key, domain + b"/binding/" + slot, "sha256")
+        self._cipher = AESGCM(HKDF(algorithm=SHA256(), length=32, salt=slot,
+                                  info=domain + b"/credentials").derive(key))
+        self._peer_secret = HKDF(algorithm=SHA256(), length=32, salt=None,
+                                 info=domain + b"/peer-group").derive(key)
+
+    def peer_operator(self, workspace):
+        import hmac
+        return hmac.digest(self._peer_secret, workspace.encode("ascii"), "sha256").hex()
+
+    def transaction(self, write=False, create=False, *, nowait=False):
+        if create:
+            if not write:
+                raise ValueError("Creating an agent requires a write transaction.")
+            return _create_store(self)
+        return database(self, write=write, nowait=nowait)
+
+
+class _Connection(sqlite3.Connection):
+    slot = None
+
+
+def seal(db, purpose, value):
+    """Protect a managed credential. A standalone file has no operator key."""
+    slot = getattr(db, "slot", None)
+    if slot is None:
+        return value
+    nonce = os.urandom(12)
+    return nonce + slot._cipher.encrypt(nonce, value, purpose.encode())
+
+
+def unseal(db, purpose, value):
+    slot = getattr(db, "slot", None)
+    if slot is None:
+        return value
+    from cryptography.exceptions import InvalidTag
+    try:
+        return slot._cipher.decrypt(value[:12], value[12:], purpose.encode())
+    except (InvalidTag, ValueError, TypeError):
+        raise StoreError("Check the operator key and the selected credential.") from None
+
+
 def location(path):
-    if isinstance(path, (str, os.PathLike)):
-        return Path(path).resolve()
-    from .agent_postgres import Postgres
-    if not isinstance(path, Postgres):
-        raise ValueError("Choose an agent file or a personal PostgreSQL store.")
-    return path
+    if isinstance(path, Slot):
+        return path
+    if not isinstance(path, (str, os.PathLike)):
+        raise ValueError("Choose an agent file or a personal slot.")
+    return Path(path).resolve()
 
 
 @contextmanager
-def database(path, *, write=False, detached=False):
-    path = location(path)
-    if not isinstance(path, Path):
-        if detached:
-            # The adapter enters a fresh transaction before and after its
-            # request. Never hold an agent lock across network I/O.
-            yield path
-        else:
-            with path.transaction(write=write) as db:
-                yield db
-        return
-    # mode=rw prevents a typo in an existing path creating a new identity.
-    uri = Path(path).resolve().as_uri() + "?mode=rw"
-    with closing(sqlite3.connect(uri, uri=True, timeout=15)) as db, db:
+def _open(file, slot, *, write, create=False, detached=False, nowait=False):
+    import hmac
+    # mode=rw prevents a typo from silently creating an empty identity.
+    uri = file.as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, timeout=0 if nowait else 15,
+                                 factory=_Connection)) as db, db:
         db.row_factory = sqlite3.Row
+        db.slot = slot
         db.execute("PRAGMA foreign_keys=ON")
-        # A released draft can occupy overflow pages before its delivery receipt.
         db.execute("PRAGMA secure_delete=ON")
+        if slot:
+            db.execute("PRAGMA temp_store=MEMORY")
+            db.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+            if not write:
+                db.execute("PRAGMA query_only=ON")
         if not detached:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        if slot and create:
+            db.execute("CREATE TABLE slot_binding(singleton INTEGER PRIMARY KEY CHECK(singleton=1), tag BLOB NOT NULL)")
+            db.execute("INSERT INTO slot_binding VALUES(1,?)", (slot._binding,))
+        elif slot:
+            row = db.execute("SELECT tag FROM slot_binding WHERE singleton=1").fetchone()
+            if not row or not isinstance(row[0], bytes) or not hmac.compare_digest(row[0], slot._binding):
+                raise StoreError("Check the selected agent and operator key.")
+        yield db
+
+
+@contextmanager
+def database(path, *, write=False, detached=False, nowait=False):
+    path = location(path)
+    slot = path if isinstance(path, Slot) else None
+    if slot and detached:
+        # Inference opens short transactions either side of the network call.
+        yield slot
+        return
+    file = slot.file if slot else path
+    if slot:
+        if file.is_symlink():
+            raise StoreError("Choose the original agent file.")
+        if not file.exists():
+            raise FileNotFoundError("The personal agent has not been created.")
+    with _open(file, slot, write=write, detached=detached, nowait=nowait) as db:
         yield db
 
 
 @contextmanager
 def _create_store(path):
+    """Publish a complete first transaction once, including on concurrent enrollment."""
+    import tempfile
     path = location(path)
-    if not isinstance(path, Path):
-        with path.transaction(write=True, create=True) as db:
-            yield db
-        return
-    os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    slot = path if isinstance(path, Slot) else None
+    file = slot.file if slot else path
+    if file.exists():
+        raise FileExistsError("This agent already exists.")
+    fd, name = tempfile.mkstemp(dir=file.parent, prefix=".agent-", suffix=".new")
+    os.close(fd)
+    temporary = Path(name)
     try:
-        with database(path, write=True) as db:
+        with _open(temporary, slot, write=True, create=True) as db:
             yield db
-    except BaseException:
-        path.unlink(missing_ok=True)
-        raise
+        os.link(temporary, file)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 @contextmanager

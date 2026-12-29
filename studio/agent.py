@@ -298,8 +298,7 @@ class Agent:
                     if prior["signature"] != signature:
                         raise ValueError("This operation belongs to a different assignment.")
                     return prior["goal"]
-            if any(not db.execute("SELECT 1 FROM memories WHERE id=?", (identifier(k),)).fetchone() for k in selected):
-                raise ValueError("Choose a memory from this agent.")
+            selected_text = agent_local.memory_texts(db, selected, creating=True)
             db.execute("""INSERT INTO goals(id,objective,brief,memories,context,tool,arguments,step,phase,state,reason,result,created)
                 VALUES(?,?,?,?,?,?,?,?,?,'ready','','',?)""",
                 (key, plain(objective, 4000), plain(text, 59000, empty=True), encode(selected), context,
@@ -335,7 +334,7 @@ class Agent:
             if recover_reply:
                 from . import agent_relay
                 agent_relay.reply_policy(db, self, key, recover=True)
-            agent_local._prompt(db, db.execute("SELECT * FROM goals WHERE id=?", (key,)).fetchone())
+            agent_local._prompt(db, db.execute("SELECT * FROM goals WHERE id=?", (key,)).fetchone(), selected=selected_text)
         return key
 
     def reply_policy(self, goal, *, recover):

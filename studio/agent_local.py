@@ -7,7 +7,7 @@ from uuid import uuid4
 from . import agent_discovery, agent_inference, agent_models, agent_tools, agent_wasm, client_expenses, source_ref
 from .client_connector import WorkspaceOffline
 from .agent_core import Step, Turn
-from .agent_store import database, digest, encode, local_only, next_goal, text, task_title
+from .agent_store import database, digest, encode, identifier, local_only, next_goal, text, task_title
 
 
 def now():
@@ -128,7 +128,33 @@ def require_route(db, goal, key):
     return dict(state="held", goal=goal, request_id=key, reason=reason)
 
 
-def _prompt(db, row):
+def memory_texts(db, keys, *, creating=False):
+    """Read only the selected memories, in the original prompt order."""
+    if not keys:
+        return []
+    invalid = None
+    valid = keys
+    if creating:
+        valid = []
+        for key in keys:
+            try:
+                valid.append(identifier(key))
+            except ValueError as exc:
+                invalid = exc
+                break
+    found = dict(db.execute("""SELECT id,text FROM memories WHERE id IN
+        (SELECT value FROM json_each(?))""", (encode(valid),))) if valid else {}
+    result = []
+    for key in valid:
+        if key not in found:
+            raise ValueError("Choose a memory from this agent." if creating else "A selected memory is missing.")
+        result.append(found[key])
+    if invalid:
+        raise invalid
+    return result
+
+
+def _prompt(db, row, *, selected=None):
     lines = [task_title(row["objective"])]
     if row["phase"] == "summarize":
         # A separately metered route sees only the requested operation's
@@ -139,11 +165,7 @@ def _prompt(db, row):
         lines.append(result if isinstance(result, str) else encode(result))
     else:
         lines.append(row["brief"])
-        for key in json.loads(row["memories"]):
-            found = db.execute("SELECT text FROM memories WHERE id=?", (key,)).fetchone()
-            if not found:
-                raise ValueError("A selected memory is missing.")
-            lines.append(found[0])
+        lines.extend(memory_texts(db, json.loads(row["memories"])) if selected is None else selected)
     return text("\n".join(lines), 64000)
 
 

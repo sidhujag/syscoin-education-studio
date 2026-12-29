@@ -77,10 +77,10 @@ const receiptRef=r=>r.request_id?"#"+r.request_id.slice(-8):"";
 const logo=name=>node("span","ap-mark",displayMark(name.trim()||"A"));
 const stateName={succeeded:"Saved",unconfirmed:"Unconfirmed",withheld:"Withheld",failed:"Failed"};
 const findKind={person:"Person",method:"Note",tool:"Tool",guide:"Guide",note:"Note",
-  solution:"Lesson",app:"App",operation:"Operation"};
+  solution:"Field report",app:"App",operation:"Operation"};
 const findKinds={people:["person"],tools:["tool"],knowledge:["note","guide","method"],
-  lessons:["solution"],apps:["app"],operations:["operation"]};
-const findLabel=key=>key==="tools"?"Tools & skills":label(key);
+  reports:["solution"],apps:["app"],operations:["operation"]};
+const findLabel=key=>key==="tools"?"Tools & skills":key==="reports"?"Field reports":label(key);
 const sourceKind=item=>item.kind==="tool"&&item.skill?"Skill":findKind[item.kind];
 function sourceLabel(item,{exactKnowledge=false,opening=false}={}){
   const evidence=exactKnowledge||item.kind==="tool"?evidenceLabel(item):evidenceLabels[item.status];
@@ -93,7 +93,7 @@ function status(text=""){
 }
 // These persistent regions also announce subsequent errors or confirmations.
 // The temporary spinner should not create a second announcement inside them.
-const progressInStatus=(el,text,slow)=>showProgress(el,text,slow,{announce:false});
+const progressInStatus=(el,text,slow,updateSlow)=>showProgress(el,text,slow,{announce:false,updateSlow});
 const declined="Studio declined this change.";
 const unavailable="This operation is no longer available to you.";
 function row(title,subtitle,run,name){
@@ -1456,7 +1456,7 @@ export function createApps(host){
       timer=setTimeout(reset,250);
     };
     input.onkeydown=e=>{
-      if(e.key==="ArrowDown"&&!e.isComposing){
+      if(e.key==="ArrowDown"&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey){
         const first=out.querySelector(":scope > :not([hidden])");
         if(first){e.preventDefault();(first.querySelector("button")||first).focus();}
       }
@@ -1492,10 +1492,17 @@ export function createApps(host){
       if(!local&&Array.from(v.query||"").length>160){
         notice.textContent="Use up to 160 characters.";releasePark(park);return;
       }
-      more.disabled=true;progressInStatus(notice,"Loading…","Still loading results…");
+      more.disabled=true;
       const paneLayout=()=>[innerWidth,innerHeight,body.clientWidth,body.clientHeight].join(":");
       const paneLimit=()=>Math.max(0,body.scrollHeight-body.clientHeight);
-      if(park){park.pending=body.scrollTop;park.layout=paneLayout();park.limit=paneLimit();park.reader.reset();}
+      const placeProgress=()=>{
+        if(!park)return;
+        // Replacing the action can leave the loading line clipped. Record
+        // our own scroll adjustment before watching for the reader's moves.
+        if(park.reveal&&!park.moved&&document.activeElement===notice&&live(token)&&number===seq)
+          revealInPane(notice,body);
+        park.pending=body.scrollTop;park.layout=paneLayout();park.limit=paneLimit();park.reader.reset();
+      };
       const rememberScroll=()=>{
         if(!park)return;
         // A boundary gesture is not a reading move, but an actual trip
@@ -1509,6 +1516,10 @@ export function createApps(host){
         if(!park.reveal&&(moved||scroll!==park.pending))park.scroll=scroll;
         park.pending=scroll;park.layout=layout;park.limit=limit;
       };
+      progressInStatus(notice,"Loading…","Still loading results…",update=>{
+        rememberScroll();update();placeProgress();
+      });
+      placeProgress();
       if(park){
         const options={passive:true,signal:park.guard.signal};
         window.addEventListener("resize",()=>{
@@ -1546,7 +1557,8 @@ export function createApps(host){
           // A focused retry rebuilding several pages must retain its visible
           // loading status until the terminal page or a newer focus choice.
           const rebuilding=park&&!park.moved&&document.activeElement===notice&&!append&&next!=null&&loaded<(v.pages||1);
-          if(!rebuilding){
+          if(rebuilding)placeProgress();
+          else{
             if(!local)notice.textContent=page.truncated&&page.next==null?"Try a more specific search for other matches.":page.prompt||"";
             if(page.warming||page.partial){
               const retry=button("Search again",()=>{input.focus();reset();},"ap-link");

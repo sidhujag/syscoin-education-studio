@@ -49738,3 +49738,110 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
     }
   }
 });
+
+for(const width of [320,1180])for(const mode of ["choice","newer draft","reader motion","pending save"])test("Agent2 Meet retirement reader focus "+width+" "+mode,async t=>{
+ const {p,handlers,posts,settings}=await meetProfile(t,{width,independent:true,wheel:mode==="reader motion"});
+ await p.setViewportSize({width,height:width===320||mode==="reader motion"?340:800});
+ const panel=p.locator("#meet-video"),summary=panel.locator("summary"),choice=p.locator("#meet-present"),draft=p.locator("#draft");
+ await draft.fill("Keep my exact former member draft.");
+ await summary.press("Enter");await choice.waitFor();await choice.press("Space");
+ assert.ok(await choice.isChecked());
+ await choice.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const sample=()=>p.evaluate(async()=>{
+   const {elementPlacement}=await import("/ui.js");
+   const focus=document.activeElement,position=elementPlacement(focus),rect=focus.getBoundingClientRect();
+   const pane=document.querySelector("#person-more");
+   return {id:focus.id,tag:focus.tagName,focusVisible:focus.matches(":focus-visible"),
+     hit:focus.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)),full:position?.full??false,visible:position?.visible??false,detail:document.querySelector("#detail").contains(focus),
+     top:focus.getBoundingClientRect().top,bottom:focus.getBoundingClientRect().bottom,scroll:pane.scrollTop};
+ });
+ let before=await sample();assert.ok(before.id==="meet-present"&&before.full&&before.hit,JSON.stringify(before));
+ const expected=[{action:"visuals",member:"eng"}];
+ let held;
+ if(mode==="pending save"){
+   const started=Promise.withResolvers();held=Promise.withResolvers();
+   t.after(()=>held.resolve({...settings,revision:1,present:true}));
+   handlers.voice=body=>{assert.ok("revision" in body);started.resolve(body);return held.promise;};
+   await p.locator("#meet-video-save").press("Enter");
+   const submitted=await started.promise;expected.push({action:"visuals",member:"eng",revision:0,binding:settings.binding,camera:false,present:true});
+   assert.deepEqual(submitted,expected[1]);before=await sample();
+   assert.ok(before.id==="meet-video-status"&&before.visible&&before.hit,JSON.stringify(before));
+ }
+ if(mode==="newer draft")await draft.focus();
+ if(mode==="reader motion"){
+   assert.ok(before.scroll>0,JSON.stringify(before));
+   const r=await p.locator("#person-more").boundingBox();
+   await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-5000);
+   await p.waitForFunction(()=>document.querySelector("#person-more").scrollTop===0);
+   assert.equal((await sample()).id,"meet-present");
+ }
+ const snapshot=handlers.snapshot();
+ handlers.snapshot=()=>({...snapshot,members:snapshot.members.map(m=>m.id==="eng"?{...m,id:"replacement-eng"}:m)});
+ handlers.messages=member=>({member,items:[]});
+ await p.clock.fastForward(5100);await p.waitForSelector("#former-note");
+ await panel.waitFor({state:"hidden"});
+ const after=await sample();
+ console.log("MEET_RETIREMENT_FOCUS",JSON.stringify({width,mode,before,after,posts:posts.map(x=>x.body)}));
+ assert.equal(await draft.inputValue(),"Keep my exact former member draft.");
+ assert.ok(!await draft.isEditable()&&await p.isDisabled("#post")&&!await choice.isChecked());
+ if(held){
+   const receipt=p.waitForResponse(r=>r.url().endsWith("op=voice"));
+   held.resolve({...settings,revision:1,present:true});await receipt;await p.clock.fastForward(100);
+   assert.ok(await panel.isHidden()&&!await choice.isChecked());
+   assert.deepEqual(await sample(),after,"A late receipt must not move the historical reader.");
+ }
+ assert.deepEqual(posts.map(x=>x.body),expected);
+ if(mode==="newer draft")assert.equal(after.id,"draft");
+ else{
+   assert.ok(after.id==="side-close"&&after.detail&&after.full&&after.hit,"Retiring a focused Meet choice must leave a reachable current Profile exit.");
+   if(mode==="reader motion")assert.equal(after.scroll,0,"Do not reveal an old offscreen choice.");
+   await p.keyboard.press("Tab");
+   const next=await sample();console.log("MEET_RETIREMENT_NEXT",JSON.stringify({width,mode,next}));
+   assert.equal(next.id,"person-more");
+ }
+ assert.deepEqual(posts.map(x=>x.body),expected);
+});
+
+for(const width of [320,1180])for(const mode of ["owned stale field","newer refresh","offscreen stale field"])
+test("Agent2 Permission draft stale reader · "+width+" "+mode,async t=>{
+ const {p,inspect,data,posts,reads}=await learningPage(t,width,"settings");await p.setViewportSize({width,height:340});
+ await inspect("New permission");await selectGrantMember(p,"eng");
+ const evidence=p.locator(grantForm+"[name=evidence]"),actor=p.locator(grantForm+"[name=actor]");
+ const refresh=p.locator('#permissions button:text-is("Refresh")'),message=p.locator("#permissions .learn-message");
+ await evidence.fill("Keep this unsaved exact evidence.");await evidence.scrollIntoViewIfNeeded();await evidence.focus();
+ const sample=()=>p.evaluate(async()=>{const {elementPlacement}=await import("/ui.js"),active=document.activeElement,msg=document.querySelector("#permissions .learn-message"),r=active.getBoundingClientRect(),m=msg.getBoundingClientRect();return {active:active.tagName,name:active.name||active.textContent.trim().slice(0,80),full:elementPlacement(active)?.full,disabled:active.matches(":disabled"),top:r.top,bottom:r.bottom,msg:msg.textContent,msgTop:m.top,msgBottom:m.bottom,bodyScroll:scrollY};});
+ const before=await sample();assert.ok(before.active!=="BODY"&&before.name==="evidence"&&before.full&&!before.disabled,JSON.stringify(before));
+ if(mode==="newer refresh"){await refresh.focus();assert.ok(await refresh.evaluate(el=>el===document.activeElement));}
+ if(mode==="offscreen stale field"){
+   if(width===1180){
+     await p.mouse.move(width/2,170);await p.mouse.wheel(0,-420);
+     await p.waitForFunction(y=>scrollY<y-350,before.bodyScroll);await p.waitForTimeout(160);
+   }else await p.evaluate(()=>scrollBy({top:-420,behavior:"instant"}));
+   const offscreen=await sample();assert.ok(offscreen.name==="evidence"&&!offscreen.full&&offscreen.top>=340,JSON.stringify(offscreen));
+ }
+ const parked=await sample();
+ const count=reads.filter(r=>r==="learning").length;
+ data.roster.push({id:"new-hire",name:"River",role:"Tester",rank:"staff",manager_id:"eng",simulated:false});data.scope="roster updated";
+ await p.clock.fastForward(5200);await message.filter({hasText:"team changed"}).waitFor();
+ const after=await sample();
+ assert.equal(await evidence.inputValue(),"Keep this unsaved exact evidence.");assert.equal(await actor.inputValue(),"eng");
+ assert.ok(await evidence.isDisabled()&&await actor.isDisabled());assert.deepEqual(posts,[]);assert.equal(reads.filter(r=>r==="learning").length,count);
+ console.log("PERMISSION_STALE_FOCUS",JSON.stringify({width,mode,before,parked,after,posts,learningReads:reads.filter(r=>r==="learning").length-count}));
+ if(mode==="newer refresh")assert.deepEqual([after.active,after.name,after.disabled],["BUTTON","Refresh",false]);
+ else if(mode==="offscreen stale field"){
+   assert.notEqual(after.name,"Refresh");assert.equal(after.bodyScroll,parked.bodyScroll);
+ }else{
+   assert.deepEqual([after.active,after.name,after.disabled],["BUTTON","Refresh",false]);
+   const recovery=await refresh.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),status=document.getElementById(el.getAttribute("aria-describedby")),r=el.getBoundingClientRect(),s=status.getBoundingClientRect();const hit=n=>{const r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));};return {control:elementPlacement(el)?.full,status:elementPlacement(status)?.full,controlHit:hit(el),statusHit:hit(status),message:status.textContent,top:r.top,bottom:r.bottom,reasonTop:s.top,reasonBottom:s.bottom};});
+   console.log("PERMISSION_VISIBLE_RECOVERY",JSON.stringify({width,recovery}));
+   assert.ok(recovery.control&&recovery.status&&recovery.controlHit&&recovery.statusHit&&recovery.message.includes("team changed"),JSON.stringify(recovery));
+   // This is a deliberate recovery, not an automatic reread or submission.
+   p.once("dialog",d=>d.dismiss());await p.keyboard.press("Enter");
+   assert.equal(reads.filter(r=>r==="learning").length,count);assert.equal(await evidence.inputValue(),"Keep this unsaved exact evidence.");
+   assert.ok(await refresh.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+   p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");
+   await message.filter({hasText:"team changed"}).waitFor({state:"hidden"});await refresh.waitFor();
+   assert.equal(reads.filter(r=>r==="learning").length,count+1);assert.deepEqual(posts,[]);
+   assert.equal(await refresh.getAttribute("aria-describedby"),null);
+ }
+});

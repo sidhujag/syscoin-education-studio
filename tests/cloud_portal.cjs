@@ -23037,6 +23037,52 @@ async function libraryDesk(t,width,previews=false,options){
   return {...desk,row,item,terms,config};
 }
 
+for(const [height,scale,dir] of [[180,3,"ltr"],[180,3,"rtl"],[180,2,"ltr"],[220,3,"ltr"],[221,3,"ltr"],[240,3,"ltr"]])
+test("Knowledge · selected short landscape retains readable evidence "+height+" "+scale+"x "+dir,async t=>{
+  const {p,item,posts}=await libraryDesk(t,568);
+  item.title="Reference notes";
+  item.body="Compare the original report before reviewing. A long reference ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz remains available.";
+  item.evidence=[{title:"Recorded result",body:"Read the final evidence and follow the available reference.",result:"pass",byline:"Sam",timestamp:now-10,independent:false}];
+  await p.click("#top-knowledge");await p.locator('#knowledge [data-item="method:2"]').click();
+  const dialog=p.getByRole("dialog",{name:"Knowledge",exact:true}),reader=p.locator("#knowledge-detail");
+  await reader.getByRole("heading",{name:item.title,exact:true}).waitFor();
+  assert.ok(await dialog.isVisible());
+  await p.setViewportSize({width:568,height});
+  await p.evaluate(({scale,dir})=>{
+    document.documentElement.dir=dir;
+    const d=document.querySelector("#knowledge");
+    const nodes=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+  },{scale,dir});
+  const observed=await reader.evaluate(el=>{
+    const header=document.querySelector("#knowledge .kb-top"),bounds=()=>el.getBoundingClientRect();
+    const nodes=[...el.querySelectorAll("h3,.kb-text,.kb-reason")].flatMap(e=>{
+      const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),list=[];
+      for(let n;n=walker.nextNode();)list.push(n);return list;
+    });
+    let count=0,reachable=0;
+    for(const n of nodes)for(let i=0;i<n.length;i++){
+      if(!n.data[i].trim())continue;
+      const range=new Range();range.setStart(n,i);range.setEnd(n,i+1);let r=range.getBoundingClientRect(),clip=bounds();
+      el.scrollTop+=r.y+r.height/2-(clip.y+clip.height/2);
+      r=range.getBoundingClientRect();clip=bounds();count++;
+      const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+      if(r.width>0&&r.height>0&&r.left>=clip.left-.6&&r.right<=clip.right+.6&&r.top>=clip.top-.6&&r.bottom<=clip.bottom+.6&&
+          r.top>=-.6&&r.bottom<=innerHeight+.6&&el.contains(hit))reachable++;
+    }
+    return {count,reachable,header:header.getBoundingClientRect().height,reader:el.clientHeight,root:document.documentElement.scrollWidth};
+  });
+  console.log("KNOWLEDGE_SHORT_READER",JSON.stringify({height,scale,dir,observed}));
+  assert.ok(observed.count>100&&observed.reachable===observed.count&&observed.root<=568,JSON.stringify(observed));
+  assert.ok(await dialog.isVisible());assert.equal(await dialog.getAttribute("aria-labelledby"),"knowledge-title");
+  for(const id of ["knowledge-back","knowledge-refresh","knowledge-close"]){
+    const control=dialog.locator("#"+id);assert.ok(await control.isVisible());
+    const hit=await control.evaluate(e=>{const r=e.getBoundingClientRect();return r.width>=38&&r.height>=40&&r.y>=0&&r.bottom<=innerHeight&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+    assert.ok(hit,id);
+  }
+  assert.deepEqual(posts,[]);
+});
+
 for(const [width,height,scale,forced,scheme] of [
   [320,340,1,"none","dark"],[568,320,1,"none","dark"],[1180,340,1,"none","dark"],
   [320,220,2,"none","dark"],[568,220,2,"none","dark"],[1180,340,2,"none","dark"],

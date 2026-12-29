@@ -610,17 +610,43 @@ def get(db, now: int, ident: int, actor: str="owner") -> dict:
     return report
 
 
-def view(db, now: int, actor: str="owner", *, limit: int=100) -> list[dict]:
-    """Aggregate evidence only, with unfinished studies first."""
+def _view(db,now,actor,limit,before=None):
     visible=_access(db,actor)
+    where,params="",()
+    if before:
+        match=re.fullmatch(r"([01]):([0-9]{1,16}):([1-9][0-9]{0,15})",before)
+        if not match:
+            raise ValueError("Choose a valid study page.")
+        active,updated,ident=map(int,match.groups())
+        if updated>MAX or ident>MAX:
+            raise ValueError("Choose a valid study page.")
+        where="WHERE (status IN ('proposed','running','review'),updated,id)<(%s,%s,%s)"
+        params=(bool(active),updated,ident)
     if not installed(db):
-        return []
+        return [],""
+    limit=store.integer(limit,1,500,"study count")
     evidence=_evidence(db,now)
     lineage={} if db.repeatable_snapshot else None
-    reports=[report for row in db.execute("""SELECT * FROM org_studies
+    rows=list(db.execute(f"""SELECT * FROM org_studies {where}
         ORDER BY status IN ('proposed','running','review') DESC,updated DESC,id DESC LIMIT %s""",
-        (store.integer(limit,1,500,"study count"),)) if visible(report:=_report(db,now,row,evidence,actor,lineage=lineage))]
-    return reports
+        (*params,limit+int(before is not None))))
+    reports=[report for row in rows[:limit] if visible(report:=_report(db,now,row,evidence,actor,lineage=lineage))]
+    older=""
+    if len(rows)>limit:
+        # The order is persisted, not the measured report's derived status.
+        last=rows[limit-1]
+        older=f"{int(last['status'] in OPEN)}:{last['updated']}:{last['id']}"
+    return reports,older
+
+
+def view(db, now: int, actor: str="owner", *, limit: int=100) -> list[dict]:
+    """Aggregate evidence only, with unfinished studies first."""
+    return _view(db,now,actor,limit)[0]
+
+
+def owner_page(db,now,*,before=""):
+    """A bounded owner desk page with a persisted-order continuation."""
+    return _view(db,now,"owner",100,before)
 
 
 def lessons(db, now: int, *, limit: int=8, actor=None) -> list[dict]:

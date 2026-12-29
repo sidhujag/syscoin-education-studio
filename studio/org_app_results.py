@@ -342,6 +342,10 @@ class Remote:
             payload = app_mcp.invoke(access.install.server, data["tool"], data["version"],
                                      data["arguments"], before_call=reserve, **options)
             state = "succeeded"
+        except app_mcp.ResultUnavailable:
+            # A returned non-error completion is not a refused operation.
+            # Persist status only, just as for a result no longer visible.
+            state = "withheld"
         except app_mcp.Rejected:
             state = "failed"
         except (PermissionError, store.Conflict):

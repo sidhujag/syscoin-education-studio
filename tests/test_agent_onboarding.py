@@ -337,6 +337,7 @@ class Enrollment(TestCase):
                 db.execute("UPDATE org_arrivals SET state='left'")
             self.assertEqual(self.invoke(read=AssertionError("No inbox after claim"),code=1)["onboarding"],["left"])
             return earlier
+        retiring.studio_origin = wire.https(ORIGIN).studio_origin
         with self.assertRaises(wire.Superseded):
             wire.call(self.open(),"status",{},retiring)
         self.assertEqual(wire.receipt(self.open())["state"],"left")
@@ -354,6 +355,7 @@ class Enrollment(TestCase):
             self.place()
             self.assertEqual(self.poll(),"placed")
             return earlier
+        placing.studio_origin = wire.https(ORIGIN).studio_origin
         with self.assertRaises(wire.Superseded):
             wire.call(self.open(),"status",{},placing)
         self.assertEqual(wire.receipt(self.open())["state"],"placed")
@@ -380,8 +382,13 @@ class Enrollment(TestCase):
         def delayed(packet):
             requests.append(packet)
             response = self.send(packet)
-            self.assertEqual(self.poll(send=lambda p:requests.append(p) or self.send(p)),"submitted")
+            def fresh(packet):
+                requests.append(packet)
+                return self.send(packet)
+            fresh.studio_origin = wire.https(ORIGIN).studio_origin
+            self.assertEqual(self.poll(send=fresh),"submitted")
             return response
+        delayed.studio_origin = wire.https(ORIGIN).studio_origin
         self.assertEqual(wire.call(self.open(),"status",{},delayed)["state"],"submitted")
         self.assertEqual(len(requests),2)
         self.assertEqual(requests[0]["serial"],requests[1]["serial"])

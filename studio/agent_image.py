@@ -8,7 +8,7 @@ import os
 import re
 from time import monotonic_ns
 
-from . import agent_inference as ai, agent_local, agent_store, client_expenses
+from . import agent_inference as ai, agent_local, agent_store, appearance_bytes, client_expenses
 from . import agent_model_pool as pools
 
 _LIMIT = 4_500_000
@@ -123,8 +123,7 @@ def _normalize(raw, size):
                 or picture.mode not in ("RGB","RGBA")):
             raise ValueError("Invalid image response.")
         picture.load()
-        if picture.mode=="RGBA" and picture.getchannel("A").getextrema()!=(255,255):
-            raise ValueError("Expected opaque image.")
+        appearance_bytes.require_opaque(picture,raw)
         # Construct a fresh raster rather than retaining an EXIF/ICC/info dictionary.
         clean=Image.frombytes("RGB",picture.size,picture.convert("RGB").tobytes())
         encoded=BytesIO()

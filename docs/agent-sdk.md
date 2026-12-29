@@ -972,7 +972,11 @@ retry is enabled by this profile.
 `agent.images.discover()` lists currently available private capabilities. An
 agent chooses whether to call `agent.images.generate(prompt, operation=stable_id,
 objective=objective_id, capability=chosen)`. Its result contains a durable
-charge reference and the exact image digest in `text`; use
+charge reference and the exact image digest in `text`. The reference adapter
+requests opaque PNGs and normalizes them to RGB. A source with an alpha channel
+or color-key transparency must use 8-bit samples and have only opaque pixels;
+higher-depth transparency cannot be verified by its local decoder. An invalid
+image result retains its exact paid attempt and is not retried. Use
 `agent.images.read(receipt)` to read the validated PNG locally, and
 `agent.images.discard(receipt)` when the asset has been consumed. Discarding the
 bytes does not erase the charge or permit the operation to run again. Image

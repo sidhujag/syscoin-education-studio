@@ -1595,6 +1595,27 @@ test("Agent2 Apps pin · Team keeps a partial reader scroll when a duplicate nam
   assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
 });
 
+for(const dir of ["ltr","rtl"])
+test("Agent2 Apps pin · Team keeps the last keyboard shortcut visible after narrowing · "+dir,async t=>{
+  const {p,app,state,requests,writes}=await mount(t,{width:480,height:640,team:true});
+  await p.locator(".team-overview").waitFor();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const items=Array.from({length:8},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const pins=p.locator("#nav .apps-nav .apps-pin"),last=await pins.last().elementHandle();
+  await pins.nth(6).focus();await nextAction(p);
+  const sample=()=>last.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js"),{full,rect,clip}=elementPlacement(el);
+    return {focused:document.activeElement===el&&el.matches(":focus-visible"),full,
+      rect:[rect.left,rect.right],clip:[clip.left,clip.right],raw:el.parentElement.scrollLeft};
+  });
+  const before=await sample();assert.ok(before.focused&&before.full,JSON.stringify(before));
+  await resizeViewport(p,320,640);
+  const after=await sample();assert.ok(after.focused&&after.full,JSON.stringify(after));
+  assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+});
+
 test("An app picker stays inside a short panned visual viewport",async t=>{
   const {p,dm}=await mount(t,{width:390,height:844});
   await dm();await p.locator("#send .apps-add").click();

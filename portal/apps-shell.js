@@ -77,8 +77,10 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   const pinFocused=()=>readingPin&&alive()&&mast.contains(readingPin.pin)&&document.activeElement===readingPin.pin&&readingPin.pin.matches(":focus-visible")?readingPin.pin:null;
   const pinMotion=mast?watchReaderScroll({events:mast,focused:pinFocused,horizontal:true,
     position:pinPosition,limit:pinLimit,
-    sampled:(scroll,motion)=>{
-      if(readingPin&&(motion||scroll&&readingPin.layout===pinLayout()))readingPin=null;
+    sampled:(_,motion)=>{
+      // The reader may already have moved when a catalog refresh samples
+      // the position, before the browser delivers the scroll event.
+      if(readingPin&&(motion||readingPin.layout===pinLayout()))readingPin=null;
     }}):null;
   function revealPin(pin){
     pin.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});

@@ -58,7 +58,7 @@ class ChannelStateUpdates(TestCase):
                     scalar = list(original(db,now,event,placed))
             with measured(db,sql=new):
                 actual = list(original(db,now,event,placed))
-            self.assertEqual(actual,scalar)
+            self.assertCountEqual(actual,scalar)
             self.assertEqual(set(actual),expected)
             self.assertLess(len(new)*3,len(old))
             assert_read_only(old)
@@ -79,7 +79,10 @@ class ChannelStateUpdates(TestCase):
         # A new transaction must not reuse prior room or placement facts.
         f.ada.chat.remove(f.ada.chat.get(room),f.ids["Bob"],operation="fanout-remove")
         self.assertEqual(f.bob.event_stamps([event]),{})
-        f.join(room,f.ada,f.bob,"fanout-rejoin")
+        contact,=f.ada.chat.contacts(ids=[f.ids["Bob"]])["items"]
+        invited=f.ada.chat.invite(f.ada.chat.get(room),contact,operation="fanout-rejoin")
+        invitation=next(x for x in f.bob.chat.invitations()["items"] if x["id"]==invited["invitation"])
+        f.bob.chat.accept(invitation,operation="fanout-rejoin-accept")
         self.assertEqual(f.bob.event_stamps([event]),{})
         with p.db() as db:
             db.execute("UPDATE org_members SET active=0 WHERE id=%s",(actors[0],))

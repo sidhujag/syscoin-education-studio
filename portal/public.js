@@ -26,9 +26,9 @@ export function projectAccounts({members,visible}){
     const active=document.activeElement;
     // A summary may remain active until the browser processes its hidden
     // ancestor. Permit only that exact hidden prior element, not newer focus.
-    if(active!==document.body&&(!from||active!==from||active.getClientRects().length))return;
+    if(active!==target&&active!==document.body&&(!from||active!==from||active.getClientRects().length))return;
     if(!target?.getClientRects().length)return;
-    target.focus({preventScroll:true});
+    if(active!==target)target.focus({preventScroll:true});
     if(!placement?.full)return;
     // Preserve a visible receipt's reading position, not an intentionally
     // clipped or offscreen focus. A retired identity uses the safe heading.
@@ -93,7 +93,42 @@ export function projectAccounts({members,visible}){
     const rows=[...channelRows.children],previous=[...list.children];
     readOnlyMark=mark;
     if(previous.length===rows.length&&rows.every((row,i)=>previous[i].isEqualNode(row)))return;
-    list.replaceChildren(channelRows);
+    const byKey=items=>{
+      const unique=new Map();
+      for(const row of items){
+        const key=row.dataset.channelReceipt;
+        unique.set(key,unique.has(key)?null:row);
+      }
+      return unique;
+    };
+    const old=byKey(previous),incoming=byKey(rows);
+    const wanted=rows.map(row=>{
+      const key=row.dataset.channelReceipt,prior=old.get(key);
+      return incoming.get(key)===row&&prior?.isEqualNode(row)?prior:row;
+    });
+    // Keep a reader's exact unchanged selected/focused receipt in the DOM,
+    // even if another receipt changes or the surrounding order changes.
+    const selection=getSelection(),active=document.activeElement;
+    const retained=wanted.filter(row=>row.parentElement===list);
+    const pinned=retained.find(row=>selection&&!selection.isCollapsed&&
+      row.contains(selection.anchorNode)&&row.contains(selection.focusNode))||
+      retained.find(row=>row.contains(active));
+    const keep=new Set(wanted);
+    for(const row of previous)if(!keep.has(row))row.remove();
+    const pivot=wanted.indexOf(pinned);
+    if(pinned){
+      let next=pinned;
+      for(let i=pivot-1;i>=0;i--){
+        const row=wanted[i];
+        if(row.nextElementSibling!==next||row.parentElement!==list)list.insertBefore(row,next);
+        next=row;
+      }
+    }
+    let next=pinned?pinned.nextElementSibling:list.firstElementChild;
+    for(const row of wanted.slice(pivot+1)){
+      if(row===next)next=next.nextElementSibling;
+      else list.insertBefore(row,next);
+    }
     if(focused&&visible()&&section.open){
       const matches=[...list.children].filter(row=>row.dataset.channelReceipt===focused.key);
       const same=matches.length===1&&matches[0].querySelector(":scope > summary");

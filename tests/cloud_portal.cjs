@@ -835,8 +835,17 @@ for(const width of [320,1180])test("Pass166 passive public receipts · same-labe
   assert.ok(await old.evaluate(el=>el.isConnected));assert.ok(await other.evaluate(el=>el.isConnected));
   assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
   second.destination="Updated second educational folder";await read();
+  assert.ok(await old.evaluate(el=>el.isConnected),"unchanged exact receipt stays connected");
+  assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
   assert.ok(!await other.evaluate(el=>el.isConnected));
   assert.ok(await one.evaluate(el=>el.open));assert.ok(!await two.evaluate(el=>el.open));
+  inventory.public.channels=[second,first];await read();
+  assert.ok(await old.evaluate(el=>el.isConnected&&el.open));
+  assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
+  assert.ok(await rows.nth(1).evaluate(el=>el.open));
+  inventory.public.channels=[first,second];await read();
+  assert.ok(await old.evaluate(el=>el.isConnected&&el.open));
+  assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
   await two.locator("summary").click();assert.match(await two.innerText(),/Updated second educational folder/);
   await two.locator("summary").click();
   inventory.public.channels=[second];await read();

@@ -65,11 +65,15 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   // pressed target still and respect the reader's scroll on catalog refresh.
   let restoringPin=false,readingPin;
   const mast=owner?$("nav"):null;
-  const pinLayout=()=>[innerWidth,innerHeight,mast.clientWidth,mast.scrollWidth].join();
-  const pinLimit=()=>Math.max(0,mast.scrollWidth-mast.clientWidth);
+  // Team scrolls the nested row; other mast views scroll the outer nav.
+  // Sample the current port while the mast captures either reader's input.
+  const pinPort=()=>nav.parentNode===mast&&getComputedStyle(nav).overflowX==="auto"?nav:mast;
+  const pinLayout=()=>{const port=pinPort();return [innerWidth,innerHeight,port===nav,port.clientWidth,port.scrollWidth].join();};
+  const pinLimit=(port=pinPort())=>Math.max(0,port.scrollWidth-port.clientWidth);
+  const pinPosition=()=>{const port=pinPort();return port.scrollLeft+(getComputedStyle(port).direction==="rtl"?pinLimit(port):0);};
   const pinFocused=()=>readingPin&&alive()&&mast.contains(readingPin.pin)&&document.activeElement===readingPin.pin&&readingPin.pin.matches(":focus-visible")?readingPin.pin:null;
   const pinMotion=mast?watchReaderScroll({events:mast,focused:pinFocused,horizontal:true,
-    position:()=>mast.scrollLeft+(getComputedStyle(mast).direction==="rtl"?pinLimit():0),limit:pinLimit,
+    position:pinPosition,limit:pinLimit,
     sampled:(scroll,motion)=>{
       if(readingPin&&(motion||scroll&&readingPin.layout===pinLayout()))readingPin=null;
     }}):null;
@@ -79,7 +83,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const place=elementPlacement(pin);
     if(place&&place.rect.width<=place.clip.right-place.clip.left){
       const {rect,clip}=place,delta=rect.left<clip.left?Math.floor(rect.left-clip.left):rect.right>clip.right?Math.ceil(rect.right-clip.right):0;
-      if(delta)mast.scrollLeft+=delta;
+      if(delta)pinPort().scrollLeft+=delta;
     }
   }
   function rememberPin(pin){

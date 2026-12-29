@@ -323,9 +323,6 @@ def _project(board,entry,*,actions=True):
         elif step=="interest":
             interests[actor] = order, row
         elif step in ("offer","transfer"):
-            if step=="transfer" and entry["audience"]!="team":
-                work.get(actor,{}).pop("start_id",None)
-                work.get(actor,{}).pop("progress_id",None)
             put(member,"offered",row,offer_id=row["id"],
                 **({"from_member":actor} if step=="transfer" else {}))
         elif step in ("approve","changes"):
@@ -378,6 +375,13 @@ def _project(board,entry,*,actions=True):
         state = "held"
     offers = {} if not actions or closed or entry.get("historical") else _choices(board,entry,work,status)
     recipients = {m:scope.seat(m).key for ids in offers.values() for m in ids if m}
+    # An offered handoff suspends the sender's existing wake, not the
+    # accepted commitment. A refusal restores the same unconsumed marker.
+    transferring = any(item.get("from_member")==scope.actor and item["state"]=="offered"
+                       for item in work.values())
+    if transferring:
+        work.get(scope.actor,{}).pop("start_id",None)
+        work.get(scope.actor,{}).pop("progress_id",None)
     version = [entry["id"],entry["state"],lease,log[-1]["id"] if log else 0,
                [(r["id"],r["state"],r["contested"],r["checks"],r["uses"]) for r in outputs]]
     stamp = digest([scope.grant,version,work,offers,recipients,curation]) if offers else ""
@@ -387,8 +391,6 @@ def _project(board,entry,*,actions=True):
     # commitments. Bind that narrower action to the same current authority
     # for either audience. An unrelated peer update need not invalidate it.
     own = {k:v for k,v in offers.items() if k in _ASSIGNMENT_STEPS and v==[""]}
-    transferring = any(item.get("from_member")==scope.actor and item["state"]=="offered"
-                       for item in work.values())
     if own and not transferring and (mine:=work.get(scope.actor)):
         source = {k:entry[k] for k in ("id","actor","audience","state","title","body","expected",
                                       "exclusive","claimant")}

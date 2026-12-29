@@ -375,16 +375,20 @@ class RemoteConsent(TestCase):
         execute=asyncio.to_thread
         withdrawn=[]
         async def after_current(fn,*args,**kwargs):
+            proven=fresh.called
+            before=current.call_count
             result=await execute(fn,*args,**kwargs)
-            # The queued executor result was valid. Withdraw the source
-            # before returning control to the coroutine that sends it.
-            if getattr(fn,"__qualname__","").endswith("refresh_context.<locals>.current") and not withdrawn:
+            # Withdraw after the queued call check following the signed
+            # source proof, before the result reaches the sending coroutine.
+            if proven and current.call_count>before and not withdrawn:
                 self.assertTrue(result)
                 agent.consume_observations([original["id"]],retain=False)
                 withdrawn.append(len(self.requests))
             return result
         with patch.object(agent_arrival,"https",return_value=send):
-            with patch.object(asyncio,"to_thread",after_current):
+            with (patch.object(type(grant),"context_fresh",wraps=grant.context_fresh) as fresh,
+                  patch.object(relay,"_current",wraps=relay._current) as current,
+                  patch.object(asyncio,"to_thread",after_current)):
                 asyncio.run(relay.refresh_context())
             self.assertEqual(withdrawn,[len(self.requests)])
             self.assertFalse(grant.context_access({"studio_chat"},pins={original["id"]:original["body_stamp"]}))

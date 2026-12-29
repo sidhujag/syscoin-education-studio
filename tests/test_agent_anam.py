@@ -103,8 +103,10 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
             self.live.history.append([dict(role="user",content=f"Earlier {i}. "+result)])
         await self.hear(question)
         await self.live.reply
+        answers=[]
         for i,cid in enumerate(("one","two")):
             answer=dict(type="function_call_output",call_id=cid,output=result)
+            answers.append(answer)
             await self.live.send_current_tool(dict(type="response.item.create",item=answer))
             for n in range(1 if not i else 98):
                 await self.live.send(dict(type="session.thinking.append",
@@ -115,13 +117,14 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(len(json.dumps(items,ensure_ascii=False,separators=(",",":")).encode()),64000)
             self.assertEqual(items.count(dict(role="user",content=question)),1)
             self.assertEqual(items[0],self.live.config["input"][0])
-            self.assertEqual(items[items.index(answer)-1]["call_id"],cid)
+            for expected in answers:
+                self.assertEqual(items[items.index(expected)-1]["call_id"],expected["call_id"])
             self.assertLess(items.index(dict(role="user",content=question)),items.index(answer))
             self.assertIn("Room ",items[-1]["content"])
         await self.hear("Start a different task.",key="second")
         await self.live.reply
         self.assertNotIn(question,str(self.requests[-1]["input"]))
-        self.assertNotIn(answer,self.requests[-1]["input"])
+        self.assertEqual(self.requests[-1]["input"][-1]["content"],"Start a different task.")
 
 
     async def test_terminal_drains_full_admitted_queue_without_dropping_input(self):

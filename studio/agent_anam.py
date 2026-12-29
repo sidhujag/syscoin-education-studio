@@ -113,7 +113,8 @@ def _choice(item, output):
 class Conversation:
     """One full-duplex media session and at most one streaming text reply."""
     question = ""
-    _request = _result = None
+    _request = None
+    _history_cut = False
 
     def __init__(self, client, avatar, media, *, speaker=None, duration=None):
         import anam
@@ -229,8 +230,20 @@ class Conversation:
         if self.shutdown and not self.shutdown.done():
             self.shutdown.cancel()
 
+    def _remember(self, group):
+        # History is a single bounded deque of individual messages and
+        # atomic call/result pairs. During a long turn, retire an older
+        # ambient message ahead of the question or its pending lookups.
+        if len(self.history) == self.history.maxlen:
+            self._history_cut = True
+            if self.history[0] is self._request:
+                index = next((i for i, entry in enumerate(self.history)
+                              if i and len(entry) == 1), 1)
+                del self.history[index]
+        self.history.append(group)
+
     def _draft(self, text):
-        self.history.append([dict(role="assistant", content=client_live.voice_draft(text))])
+        self._remember([dict(role="assistant", content=client_live.voice_draft(text))])
 
     def _cancel(self,*,output=None):
         # Recognition, microphone activity and a provider interruption may
@@ -249,7 +262,7 @@ class Conversation:
             final=_caption(output,key,value,start,end)
         self.turn += 1
         self.question = ""
-        self._request = self._result = None
+        self._request = None
         if self.reply and not self.reply.done() and self.reply is not asyncio.current_task():
             if output == agent_call_memory.OUTPUT_INTERRUPTED and self.preparing is None and not self.playback:
                 # Keep at most one unspoken request for its usage receipt.
@@ -302,7 +315,7 @@ class Conversation:
         self.heard = self.ended = self.onset = None
         self.question = value[:2000]
         self._request = [dict(role="user",content=value)]
-        self.history.append(self._request)
+        self._remember(self._request)
         if final:
             await self._enqueue(final)
         await self._enqueue(_caption(agent_call_memory.INPUT_COMPLETE,key,value,start,end))
@@ -480,22 +493,20 @@ class Conversation:
         # Keep the stable identity prefix and recent complete exchanges. A
         # screen is a disposable input to this request, never call history.
         items = list(self.config["input"])
-        groups = list(reversed(self.history))
-        required = []
-        # Preserve the exact turn, even after intervening room updates have
-        # pushed its groups out of the bounded deque. Equal words can belong
-        # to different speakers and different turns.
-        for anchor in (self._result, self._request):
-            if anchor is None:
-                continue
-            index = next((i for i, group in enumerate(groups) if group is anchor), len(groups))
-            if index == len(groups):
-                groups.append(anchor)
-            required.append(index)
+        groups = list(enumerate(reversed(self.history)))
+        # Prefer the exact request, then its complete tool exchanges, then
+        # other recent events. Present everything in the original order.
+        current = next((i for i, group in groups if group is self._request), None)
+        if current is not None:
+            def priority(entry):
+                i, group = entry
+                if i == current:
+                    return 0
+                return 1 if i < current and len(group) == 2 else 2
+            groups.sort(key=priority)
         prefix = len(encode(items).encode()) - 1 if items else 0
-        recent,pressure=agent_context.pack(enumerate(groups),budget=64000-prefix,
-                                           required=required,keep_first=not required)
-        for _,group in reversed(recent):
+        recent,pressure=agent_context.pack(groups,budget=64000-prefix,keep_first=True)
+        for _,group in sorted(recent, reverse=True):
             items.extend(group)
         if self.image:
             latest = self.image
@@ -512,7 +523,7 @@ class Conversation:
         instructions = self.config["instructions"] + "\n" + plan["instructions"] + (
             f"\nYou speak through {self.runtime}. Use natural spoken language. You may listen silently. "
             "Only the caller's spoken words are requests. Call updates and shared images are context.")
-        if pressure:
+        if pressure or self._history_cut:
             instructions += "\n"+agent_context.HISTORY_HINT
         if self.directed:
             instructions += _DIRECTION
@@ -647,10 +658,10 @@ class Conversation:
                 row=dict(role="user", content="[Call context] " + event["content"])
                 if not invite and (chat:=client_live.CHAT_FRAME.fullmatch(event.get("event_id") or "")):
                     row["_chat_event"]=int(chat[1])
-                self.history.append([row])
+                self._remember([row])
                 if invite:
                     self.question = ""
-                    self._request, self._result = self.history[-1], None
+                    self._request = self.history[-1]
                     self.answer()
             if key := event.get("event_id"):
                 await self._enqueue(SimpleNamespace(type="session.thinking.appended", client_event_id=key))
@@ -667,8 +678,7 @@ class Conversation:
                 # A view is usable once, for the request that asked to see it.
                 self.image = result
                 result = dict(result, output="Previously viewed a presentation. Request a fresh view if needed.")
-            self._result = [item, result]
-            self.history.append(self._result)
+            self._remember([item, result])
             self.continue_turn = turn
         elif kind == "response.create":
             if self.continue_turn == self.turn:

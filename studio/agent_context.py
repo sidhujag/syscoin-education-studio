@@ -156,24 +156,21 @@ def _cost(value):
     return size+1
 
 
-def pack(entries,*,budget=3600,limit=None,required=(),keep_first=False):
-    """Keep required positions intact, then fill available slots in priority order."""
+def pack(entries,*,budget=3600,limit=None,keep_first=False):
+    """Pack model views in priority order, keeping original handles for replay."""
     entries=list(entries)
     sizes=[_cost(value) for _,value in entries]
     # The first byte and the per-entry separators cover both array brackets.
     if sum(sizes)+1<=budget and (limit is None or len(entries)<=limit):
         return entries,False
-    # Reserve the current request and its continuation before considering
-    # older history, even when other events arrived between them.
-    reserved=set(required)
-    if entries and keep_first:
-        reserved.add(0)
-    available=budget-1-sum(sizes[i] for i in reserved)
-    selected={i:entries[i][1] for i in reserved}
+    available=budget-1
+    selected={}
     for index,(_,value) in enumerate(entries):
         if limit is not None and len(selected)>=limit:
             break
-        if index in reserved:
+        if index==0 and keep_first:
+            selected[index]=value
+            available-=sizes[index]
             continue
         short=_short(value)
         size=_cost(short) if short else sizes[index]
@@ -183,9 +180,8 @@ def pack(entries,*,budget=3600,limit=None,required=(),keep_first=False):
     # Restore full passages where they fit. Skipped records do not take a
     # slot and excerpts never replace the originals in the agent's history.
     result=[]
-    for index in sorted(selected):
+    for index,value in selected.items():
         handle,original=entries[index]
-        value=selected[index]
         if value is not original:
             extra=sizes[index]-_cost(value)
             if extra<=available:

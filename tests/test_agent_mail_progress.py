@@ -4,7 +4,7 @@ import os
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, agent_arrival_mail as mail, agent_inference, agent_models, cloud_usage, sdk
+from studio import agent_arrival, agent_arrival_mail as mail, agent_inference, agent_models, cloud_usage, org_store, sdk
 from studio.agent import Agent
 from studio.client_dialogue import MAIL_PAGE
 from tests.borrowed_fixture import setup_fixture
@@ -40,32 +40,41 @@ class MailProgress(TestCase):
         self.f.p.sent.clear()
         return mail.run_one(Agent(self.f.a.path), self.send, automatic=True, **options)
 
-    def test_full_destination_defers_only_that_pair_and_retains_required_reply(self):
+    def test_full_destination_defers_optional_reply_but_honors_current_request(self):
         f = self.f
         other = f.p.submit("Eli West")
         f.p.call(f.p.decision("second-placement"))
+        with f.p.db() as db:
+            manual = org_store.event(db, f.p.now, "coordinator", "handoff", "Design", "Which draft?",
+                                     peer=f.member, notify=True)
+        optional, = self.inbox(f.a)
+        self.assertTrue(optional["manual_only"])
         first = self.post(f.p.agent, f.member, "first", True)
-        offer, = self.inbox(f.a)
+        offer = next(m for m in self.inbox(f.a) if m["id"] == first)
         for key in ("one", "two"):
             self.post(f.a, "coordinator", key)
         second = self.post(other, f.member, "second", True)
-        eligible, deferred = self.inbox(f.a)
+        requested, eligible, deferred = self.inbox(f.a)
+        self.assertEqual(requested, offer)
         self.assertEqual(eligible["id"], second)
-        self.assertEqual(deferred, dict(offer, reply_deferred=True))
-        for body in ("", "Not yet."):
-            with self.assertRaises(ValueError):
-                mail.deliver(f.a, first, body, self.send)
-        self.assertEqual(self.wake()["event"], second)
+        self.assertEqual(deferred, dict(optional, reply_deferred=True))
+        with self.assertRaises(ValueError):
+            mail.deliver(f.a, first, "", self.send)
+        with self.assertRaises(ValueError):
+            mail.deliver(f.a, manual, "Not yet.", self.send)
+        for event in (first, second):
+            result = self.wake()
+            self.assertEqual((result["state"], result["event"]), ("delivered", event))
         self.assertEqual(self.wake()["state"], "idle")
-        self.model.assert_called_once()
-        self.assertEqual(self.inbox(f.a), [deferred])
-        mail.deliver(f.p.agent, self.inbox(f.p.agent)[0]["id"], "", self.send)
-        self.assertEqual(self.inbox(f.a), [offer])
-        result = self.wake()
-        self.assertEqual((result["state"], result["event"]), ("delivered", first))
         self.assertEqual(self.model.call_count, 2)
+        self.assertEqual(self.inbox(f.a), [deferred])
+        for message in self.inbox(f.p.agent):
+            if not message["reply_to"]:
+                mail.deliver(f.p.agent, message["id"], "", self.send)
+        self.assertEqual(self.inbox(f.a), [optional])
+        self.assertEqual(mail.deliver(f.a, manual, "Ready.", self.send)["result"]["state"], "delivered")
 
-    def test_destination_fills_during_inference_then_recovers_one_completed_answer(self):
+    def test_destination_fills_during_inference_and_requested_answer_delivers_once(self):
         f = self.f
         self.post(f.a, "coordinator", "one")
         event = self.post(f.p.agent, f.member, "request", True)
@@ -75,11 +84,9 @@ class MailProgress(TestCase):
             return "Ready.", (4, 2)
 
         self.model.side_effect = fill
-        self.assertEqual(self.wake()["state"], "held")
-        self.assertEqual(self.wake()["state"], "idle")
-        mail.deliver(f.p.agent, self.inbox(f.p.agent)[0]["id"], "", self.send)
         result = self.wake()
         self.assertEqual((result["event"], result["state"]), (event, "delivered"))
+        self.assertEqual(self.wake()["state"], "idle")
         self.assertEqual([m["body"] for m in self.inbox(f.p.agent) if m["reply_to"] == event], ["Ready."])
         self.model.assert_called_once()
 
@@ -166,15 +173,9 @@ class MailProgress(TestCase):
             return json.dumps(dict(action="answer", text="Amber.")), self.usage
 
         self.model.side_effect = fill
-        self.assertEqual(self.wake(decide=True)["state"], "held")
-        self.assertEqual([m["id"] for m in self.inbox(f.a)], arrivals)
-        with f.a.store() as db:
-            self.assertEqual(db.execute("SELECT blocked FROM arrival_reads WHERE event=?", (event,)).fetchone()[0], 0)
-        for key in arrivals:
-            mail.deliver(f.a, key, "Reviewed manually.", self.send)
-        mail.deliver(f.p.agent, self.inbox(f.p.agent)[0]["id"], "", self.send)
         result = self.wake(decide=True)
-        self.assertEqual((result["event"],result["state"]), (event,"delivered"))
+        self.assertEqual((result["event"], result["state"]), (event, "delivered"))
+        self.assertEqual([m["id"] for m in self.inbox(f.a)], arrivals)
         self.assertEqual([m["body"] for m in self.inbox(f.p.agent) if m["reply_to"]==event], ["Amber."])
         self.model.assert_called_once()
 

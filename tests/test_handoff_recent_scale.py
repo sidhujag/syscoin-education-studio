@@ -163,6 +163,7 @@ class HandoffHistory(TestCase):
         question=agent_messages.post(b,actor,"Which release note?",w.transport,
             operation="question",needs_reply=True)["result"]["event"]
         msg=inbox(a,question)
+        self.assertNotIn("reply_deferred",msg)
         body="Retained release note 3999."
         reply=agent_messages.deliver(a,question,body,w.transport,source=msg["source"])["result"]
         self.assertEqual(reply["state"],"delivered")

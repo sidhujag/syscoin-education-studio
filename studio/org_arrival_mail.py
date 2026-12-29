@@ -425,6 +425,12 @@ def _quote(db, now, applicant, group, event, participants):
         return
 
 
+def _requested_reply(event, member):
+    """A pending direct route permits one reply even when unsolicited posts must wait."""
+    return f"""EXISTS(SELECT 1 FROM org_chat_routes r WHERE r.event={event}
+        AND r.member={member} AND r.room IS NULL AND r.answer IS NULL)"""
+
+
 def _full_pair(sender, recipient):
     """Both the signed offer and the final transaction count the same unread direction."""
     return f"""EXISTS(SELECT 1 FROM org_events waiting
@@ -484,8 +490,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     if org_replies._installed(db):
         extra += """ AND NOT EXISTS(SELECT 1 FROM org_chat_routes r
             WHERE r.event=e.id AND r.member=e.peer_id AND r.answer IS NOT NULL)"""
-        requested = """EXISTS(SELECT 1 FROM org_chat_routes r WHERE r.event=e.id
-            AND r.member=e.peer_id AND r.room IS NULL AND r.answer IS NULL)"""
+        requested = _requested_reply("e.id", "e.peer_id")
     # Signed replay orders committed events by ID. The timestamp is a
     # descriptive source label, not a reason to permanently skip an event.
     # Normal inbox reads retain their existing current-time bound.
@@ -521,7 +526,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             extra += " AND FALSE"
     full = "FALSE"
     if replay_after is None:
-        full = f"""e.kind='handoff' AND e.reply_to IS NULL AND ({requested} OR NOT({posted}))
+        full = f"""e.kind='handoff' AND e.reply_to IS NULL AND NOT ({requested} OR {posted})
                    AND {_full_pair("e.peer_id","e.member_id")}"""
     quiet=blocked="FALSE"
     if _installed(db,"org_contact_preferences"):
@@ -891,8 +896,7 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None, *, return_adm
     # lifecycle and operation receipt. Keep unsolicited backlog backpressure,
     # but never let it prevent answering the recipient's pending question.
     requested = (reply is not None and org_replies._installed(db) and db.execute(
-        """SELECT 1 FROM org_chat_routes WHERE event=%s AND member=%s
-           AND room IS NULL AND answer IS NULL""", (reply, actor)).fetchone())
+        "SELECT " + _requested_reply("%s", "%s"), (reply, actor)).fetchone()[0])
     if not requested and db.execute("SELECT " + _full_pair("%s", "%s"), (actor, recipient)).fetchone()[0]:
         raise store.Conflict("Two messages are already waiting with this person.")
     # The signed operation and exact checksum, not message wording, identify

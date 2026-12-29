@@ -1116,7 +1116,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       position:()=>scrollY,limit:()=>Math.max(0,document.documentElement.scrollHeight-innerHeight)}):null;
     let revealReader=false;
     loading=true;
-    const progress=access&&action?actionProgress(action,true,"Loading…","Still loading access…"):null;
+    const progress=action&&(access||movingPage)?actionProgress(action,access,"Loading…",access?"Still loading access…":"Still loading experiments…"):null;
     controls();if(!progress)showProgress(message,"Loading…","Still loading experiments…");
     let clearMessage=false;
     try{
@@ -1146,11 +1146,11 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       scrollGuard.abort();readerScroll?.close();nestedReader?.close();
       if(seq===serial){
         const reveal=!!revealReader&&keyboardRead===reader&&document.activeElement===refresh;
-        loading=false;leaveReader();controls();progress?.finish(refresh);
-        if(movingPage&&here()&&[action,document.body].includes(document.activeElement)){
-          const target=stale?action:body.querySelector(":scope > details[data-study-id] > summary")||(!latest.hidden?latest:refresh);
-          target.focus({preventScroll:true});revealControl(target);
-        }
+        loading=false;leaveReader();controls();
+        // Page reads use the same owned status/reader handoff as access
+        // reads. A deliberate scroll or newer focus cannot reclaim it.
+        const target=movingPage?(stale?action:body.querySelector(":scope > details[data-study-id] > summary")||(!latest.hidden?latest:refresh)):refresh;
+        progress?.finish(target);
         if(reveal&&here()&&document.activeElement===refresh){
           const place=elementPlacement(refresh),r=place?.rect;
           if(r&&(!place.full||r.top<0||r.bottom>innerHeight||r.left<0||r.right>innerWidth)){

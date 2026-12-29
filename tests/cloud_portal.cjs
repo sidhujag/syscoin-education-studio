@@ -51036,3 +51036,30 @@ for(const width of [320,1180])for(const failure of [false,true])test("Learning Â
   assert.equal(requests.at(-1),cursor);assert.equal(await card.count(),1);assert.equal(await latest.isVisible(),true);
   assert.deepEqual(requests,failure?[cursor,cursor,"",cursor,cursor,cursor]:[cursor,"",cursor,cursor]);
 });
+
+for(const width of [320,1180])for(const mode of ["trusted wheel","newer focus"])test("Agent0 pressure Â· Learning failed older-page read respects "+mode+" "+width,async t=>{
+  const cursor="1:1800000000:11";
+  const {p,handlers,posts,data}=await learningPage(t,width,"activity",board=>{
+    board.studies=Array.from({length:100},(_,i)=>({...board.studies[0],id:110-i,status:"proposed",title:"Comparison "+(110-i)}));board.older_studies=cursor;
+  });
+  const box=p.locator("#experiments"),older=box.getByRole("button",{name:"Older experiments",exact:true});
+  const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve({status:503,error:"Unavailable"}));
+  let requests=0;
+  handlers.learning=(_m,_b,_j,q)=>{if(q.get("study_before")===cursor){requests++;started.resolve();return held.promise;}return data;};
+  await older.focus();const before=await older.evaluate(el=>({y:scrollY,focus:el===document.activeElement}));
+  await p.keyboard.press("Enter");await started.promise;assert.ok(await older.isDisabled());
+  await p.evaluate(()=>{window.actualLearningWheel=false;document.addEventListener("wheel",e=>window.actualLearningWheel=e.isTrusted,{once:true,capture:true,passive:true});});
+  if(mode==="trusted wheel"){await p.mouse.move(width/2,170);await boardWheel(p,-500);}
+  else await p.locator("#work-back").focus();
+  const chosen=await p.evaluate(()=>({y:scrollY,trusted:actualLearningWheel,active:document.activeElement.id||document.activeElement.tagName}));
+  if(mode==="trusted wheel")assert.ok(chosen.trusted&&chosen.y<=before.y-400);
+  else assert.equal(chosen.active,"work-back");
+  held.resolve({status:503,error:"Unavailable"});
+  await box.getByText("Could not refresh. Check your connection and try again.",{exact:true}).waitFor();await older.waitFor();
+  const after=await older.evaluate(el=>({y:scrollY,focus:el===document.activeElement,active:document.activeElement.id||document.activeElement.tagName,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom}));
+  console.log("LEARNING_PAGER_READER",JSON.stringify({width,mode,before,chosen,after,requests}));
+  assert.equal(await box.locator("details[data-study-id]").count(),100);assert.equal(requests,1);assert.deepEqual(posts,[]);
+  if(mode==="trusted wheel")assert.ok(after.focus);
+  else assert.equal(after.active,"work-back");
+  assert.ok(Math.abs(after.y-chosen.y)<=1,JSON.stringify({chosen,after}));
+});

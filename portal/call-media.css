@@ -140,6 +140,14 @@
   }
 }
 
+/* The absolute portrait/screen occupies the landscape side of the whole bar,
+   not the first grid track used for controls on a very short viewport. */
+@container chat (min-width:541px) and (max-height:280px){
+  #detail #chat-main #call-bar:has(#hangup:not([hidden])) > #call-media:has(#call-presentation[hidden]){
+    grid-column:auto
+  }
+}
+
 #meet-video{margin-top:6px;font-size:14px}
 #meet-video summary{padding:11px 0;min-height:44px;color:var(--mint);cursor:pointer}
 #meet-video summary:focus-visible{outline-offset:-2px;border-radius:6px}

@@ -73,22 +73,28 @@ def _menu(study, remaining, budget):
             cards[action]["checked_here"]=row["id"] in checked
     if index+12<len(offers):
         actions["more"]=None
-    if pending is not None and len(rejected)<2:
+    if pending is not None:
         actions["answer"]=None
     if not actions and not study.client:
         return
     if study.client:
         actions["wait"]=None
     actions["finish"]=None
-    prompt=encode(dict(objective=spec["objective"],topic=spec["topic"],unresolved=len(remaining),
+    packet=dict(objective=spec["objective"],topic=spec["topic"],unresolved=len(remaining),
         cases_verified=len(p["answers"]),decisions_left=spec["calls"]-sum(a["kind"]=="model" for a in p["attempts"]),
         tested_personal_method=bool(own),published=bool(p["posted"]),open_need=need and need["title"],
         input=spec["cases"][pending]["input"] if remaining else "",candidates=cards,
         rejected_answers=rejected, batches_left=budget,own_method_worked=successful,
         authorized_examples=len(spec["examples"]),independent_checks=len(spec["checks"]),
         recent=[dict(action=a["choice"] if a["kind"]=="model" else a["kind"],ok=a["ok"])
-                for a in p["attempts"][-5:]]))
+                for a in p["attempts"][-5:]])
+    # Keep the decision pinned to the full evidence across restarts.
+    # Only the prompt drops older feedback to fit the unchanged case.
+    prompt=encode(packet)
     stamp=digest([actions,prompt])
+    while packet["rejected_answers"] and len(prompt.encode())>ai.PROMPT_BYTES:
+        packet["rejected_answers"]=packet["rejected_answers"][1:]
+        prompt=encode(packet)
     # A sibling can make an offered tool usable without adding independent
     # credit. Wake for that transition even when the public counts stay zero.
     changes=digest([remaining,[(a,row["fingerprint"],row["checks"],row["uses"],row["id"] in checked)
@@ -136,15 +142,17 @@ def step(study):
             return "unknown"
         if learning:
             study.revision_budget(db,budget)
-    if p.get("revision_hold"):
-        # Give untouched cases a turn before spending a decision on a retry.
-        rejected=p.get("rejected",{})
-        remaining.sort(key=lambda i:len(rejected.get(str(i),[])))
+    # Give untouched cases a turn before spending a decision on a retry.
+    rejected=p.get("rejected",{})
+    remaining.sort(key=lambda i:len(rejected.get(str(i),[])))
     index=remaining[0] if remaining else None
     menu=_menu(study,remaining,budget)
     if not menu or run and (menu[2]!=run["stamp"] or run["epoch"]!=study.epoch):
         return _hold(study,run,"Review the changed decision.") if run else study.exhausted()
     actions,prompt,stamp,changes=menu
+    if len(prompt.encode())>ai.PROMPT_BYTES:
+        reason="Use a smaller case for this decision."
+        return _hold(study,run,reason) if run else study.finish("held",reason)
     if not run and p.get("waiting_for")==changes:
         with agent.store(write=True) as db:
             study.current(db)

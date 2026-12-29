@@ -1,8 +1,12 @@
 """Model decisions over normal independent worker wakes, including lost receipts."""
 import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from studio import agent_cloud, agent_inference, agent_models, agent_peer_work as work
+from studio.agent import Agent
 from studio.cloud_usage import Usage
 from tests import test_agent_peer_work as workers
 
@@ -136,6 +140,112 @@ class Decisions(workers.Workers):
         result = self.finish(0, "package")
         self.assertNotIn("learn", self.prompts[0][1])
         self.assertEqual((result["model_calls"], result["passed"], result["tool_calls"]), (1, 0, 0))
+
+    def test_rejected_answers_leave_untouched_cases_and_approved_retries_available(self):
+        cases=[workers.diagnostic("first"),workers.diagnostic("second")]
+        self.study(public=False,calls=6,batches=0,cases=cases)
+        self.choose("answer:bad1","answer:second","answer:bad2","answer:first")
+        result=self.finish(0,"package")
+        self.assertEqual(result["answers"],{"0":"first","1":"second"})
+        self.assertEqual((result["model_calls"],result["passed"],result["tool_calls"]),(4,2,0))
+        self.assertEqual([p["input"] for p,_ in self.prompts],
+                         [cases[0]["input"],cases[1]["input"],cases[0]["input"],cases[0]["input"]])
+        self.assertEqual([p["rejected_answers"] for p,_ in self.prompts],
+                         [[],[],["bad1"],["bad1","bad2"]])
+        self.assertEqual([a["ok"] for a in result["attempts"]],[False,True,False,True])
+        self.assertTrue(all(set(actions)=={"answer","finish"} for _,actions in self.prompts))
+        self.assertFalse(self.packets)
+
+    def test_unsolved_case_can_use_full_allowance_without_exceeding_it(self):
+        self.study(public=False,calls=3,batches=0)
+        self.choose("answer:bad1","answer:bad2","answer:bad3")
+        result=self.finish(0,"package")
+        self.assertEqual((result["model_calls"],result["passed"],result["tool_calls"]),(3,0,0))
+        self.assertEqual(self.models.call_count,3)
+        self.assertEqual([p["rejected_answers"] for p,_ in self.prompts],[[],["bad1"],["bad1","bad2"]])
+        self.assertEqual(self.tick(0),"idle")
+        self.assertFalse(self.packets)
+
+    def test_rejected_history_does_not_block_a_later_approved_choice(self):
+        raw='"'*31000
+        self.study(public=False,calls=10,batches=0,cases=[dict(input=raw,output="yes")])
+        misses=[str(i)+"x"*239 for i in range(9)]
+        self.choose(*["answer:"+answer for answer in misses],"answer:yes")
+        result=self.finish(0,"package")
+        self.assertEqual((result["model_calls"],result["passed"],result["tool_calls"]),(10,1,0))
+        packet,_=self.prompts[-1]
+        self.assertEqual(packet["input"],raw)
+        history=packet["rejected_answers"]
+        self.assertTrue(0<len(history)<len(misses))
+        self.assertEqual(history,misses[-len(history):])
+        self.assertFalse(self.packets)
+
+    def test_private_study_keeps_last_decision_after_reopening_full_feedback(self):
+        self.enterContext(patch.dict(os.environ, TEST_PEER_ROUTE="synthetic-receipt-only"))
+        for wrong in ("wrong","x"*240,"🍎"*240):
+            with self.subTest(answer_bytes=len(wrong.encode())), TemporaryDirectory() as root:
+                path=Path(root)/"personal"
+                agent=Agent.create(path,"Analyst")
+                route="openai:test-chat"
+                with agent.store(write=True) as db:
+                    agent_inference.grant(db,agent.actor,route=route,private=True,calls=64,
+                        key_env="TEST_PEER_ROUTE",input_rate=10,output_rate=5,budget_micros=50000)
+                agent.prefer(route)
+                work.approve(agent,operation="final",objective="G"*3750,topic="Package",
+                             cases=[workers.diagnostic("yes")],calls=64,batches=0,choose=True,allow_paid=True)
+                self.prompts.clear()
+                self.models.reset_mock()
+                self.choose(*(["answer:"+wrong]*63+["answer:yes"]))
+                def wake():
+                    return work.advance(Agent(path))
+                for _ in range(63):
+                    self.assertEqual(wake(),"ready")
+                # An older worker could pin the full decision, then exit
+                # before any provider reservation for its oversized prompt.
+                with patch.object(agent_inference,"PROMPT_BYTES",128000), \
+                     patch.object(agent_inference,"infer",side_effect=workers.Interrupted), \
+                     self.assertRaises(workers.Interrupted):
+                    wake()
+                with patch.object(work.Study,"finish",side_effect=workers.Interrupted), \
+                     self.assertRaises(workers.Interrupted):
+                    wake()
+                pending=work.report(Agent(path),"final")
+                self.assertEqual((pending["model_calls"],pending["passed"]),(64,0))
+                self.assertEqual([wake(),wake(),wake()],["ready","completed","idle"])
+                result=work.report(Agent(path),"final")
+                self.assertEqual((result["model_calls"],result["tool_calls"],result["passed"]),(64,0,1))
+                self.assertEqual((result["cost_micros"],pending["cost_micros"]),(64*3,64*3))
+                self.assertEqual(len({a["receipt"] for a in result["attempts"]}),64)
+                self.assertEqual(self.models.call_count,64)
+                self.assertEqual([p["decisions_left"] for p,_ in self.prompts],list(range(64,0,-1)))
+                sent=self.prompts[-1][0]["rejected_answers"]
+                self.assertGreater(len(sent),0)
+                self.assertEqual(len(sent)<63,len(wrong.encode())>240)
+                with agent.store() as db:
+                    progress=json.loads(work._row(db,"final")["progress"])
+                self.assertEqual(progress["rejected"]["0"],[wrong]*63)
+
+    def test_case_that_cannot_fit_alone_holds_before_reserving(self):
+        self.study(public=False,calls=2,batches=0,cases=[dict(input='"'*32300,output="yes")])
+        result=self.finish(0,"package",state="held")
+        self.assertEqual(result["model_calls"],0)
+        self.assertEqual(self.tick(0),"idle")
+        self.models.assert_not_called()
+        self.assertFalse(self.packets)
+
+    def test_zero_allowance_and_explicit_finish_do_not_retry(self):
+        self.study(public=False,calls=0,batches=0)
+        result=self.finish(0,"package")
+        self.assertEqual((result["model_calls"],result["passed"],result["tool_calls"]),(0,0,0))
+        self.models.assert_not_called()
+        self.study(key="stop",public=False,calls=6,batches=0)
+        self.choose("answer:bad1","answer:bad2","finish")
+        result=self.finish(0,"stop")
+        self.assertEqual((result["model_calls"],result["passed"],result["tool_calls"]),(3,0,0))
+        self.assertEqual(self.models.call_count,3)
+        self.assertIn("answer",self.prompts[-1][1])
+        self.assertEqual(self.prompts[-1][0]["rejected_answers"],["bad1","bad2"])
+        self.assertFalse(self.packets)
 
     def test_unaffordable_revision_leaves_choices_for_independent_cases(self):
         self.study(public=False, examples=workers.TRAIN)

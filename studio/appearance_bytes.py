@@ -44,3 +44,16 @@ def check(raw):
             break
         pos, chunks = end, chunks + 1
     raise ValueError("Use a static opaque RGB PNG without metadata, exactly 1152×1152.")
+
+def require_opaque(picture,raw):
+    """Check opacity of a bounded, loaded RGB/RGBA PNG or WebP raster."""
+    # RGB PNGs can also encode transparent pixels via a tRNS chunk.
+    if picture.mode=="RGBA" or "transparency" in picture.info:
+        # Pillow reduces 16-bit PNG samples to 8 bits. Neither a color-key
+        # comparison nor alpha extrema prove opacity after that reduction.
+        # WebP has only 8-bit samples; PNG needs its exact IHDR depth.
+        if picture.format!="WEBP" and (raw[8:16]!=b"\0\0\0\rIHDR" or raw[24]!=8):
+            raise ValueError("Expected verifiably opaque image.")
+        rgba=picture if picture.mode=="RGBA" else picture.convert("RGBA")
+        if rgba.getchannel("A").getextrema()!=(255,255):
+            raise ValueError("Expected opaque image.")

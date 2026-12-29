@@ -126,7 +126,7 @@ function mountView(slot,{resource,tool,title,request,active,ready,failed}){
       }
       if(item?.state==="failed")
         return answer({isError:true,content:[{type:"text",text:"The operation failed."}]});
-      if(item?.state==="withheld")return deny(-32002,"This result is unavailable with your current access.");
+      if(item?.state==="withheld")return deny(-32002,"This result is unavailable. Check the private receipt in Studio.");
       deny(-32001,"The outcome is unconfirmed. Check the private receipt in Studio.");
     }catch{
       if(live())deny(-32001,"Check the private result in Studio before trying again.");
@@ -327,7 +327,7 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     if(tool)context.textContent="Private request · "+(tool.title||tool.name);
     const title=blocked?banner:caption(answer?"Result ready":"Private form");
     const text=answer||(!blocked?"Return to the app to continue without losing your place.":
-      state==="withheld"?"Studio can’t show this result with your current access.":
+      state==="withheld"?"Studio can’t show this result. Checking the receipt won’t send another request.":
       state==="failed"?"You can open the receipt to review the outcome.":
       "The request may have finished. Checking its receipt won’t send it again.");
     summary.replaceChildren(title,node("p","",text));

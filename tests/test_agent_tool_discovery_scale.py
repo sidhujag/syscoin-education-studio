@@ -141,6 +141,48 @@ class DiscoveryChecks:
                                         (current,)).fetchone()
                 self.assertEqual(json.loads(checkpoint["receipt"])["tool"], agent_discovery.pin(ranked[0][1]))
 
+    def test_local_topic_discovery_only_checks_availability_for_matching_versions(self):
+        ids = []
+        for i in range(24):
+            topic = "quartzneedle Café" if i == 0 else "pinebranch prioritytag" if i == 1 else "pinebranch"
+            proposal = dict(copy_tool(), name=f"{topic} {i}", purpose=f"Echo {topic} list item",
+                            tests=[dict(input="sample", output="sample")])
+            receipt = self.agent.author(proposal, objective=f"Check {topic} {i}", request_id=f"topic-{i}")
+            self.assertTrue(receipt["ok"], receipt)
+            ids.append(receipt["id"])
+
+        cold = Agent(self.agent.path)
+        with cold.store() as db, patch.object(agent_wasm, "run", side_effect=AssertionError("No tool execution")):
+            db.execute("PRAGMA query_only=ON")
+
+            def read(query, reader_metadata=True, shared_only=False):
+                statements = []
+                db.set_trace_callback(statements.append)
+                try:
+                    with patch.object(tools, "_available", wraps=tools._available) as available:
+                        cards = tools.discover(db, cold.actor, query, now=NOW,
+                                               reader_metadata=reader_metadata, shared_only=shared_only)
+                    return cards, [call.args[2]["id"] for call in available.call_args_list], len(statements)
+                finally:
+                    db.set_trace_callback(None)
+
+            for reader_metadata in (True, False):
+                all_cards, checked, full_sql = read("", reader_metadata)
+                self.assertEqual(len(all_cards), 26)
+                self.assertEqual(checked, [card["id"] for card in all_cards])
+                one = [card for card in all_cards if card["id"] == ids[0]]
+                dense = [card for card in all_cards if card["id"] in ids[1:]]
+                ranked = sorted(dense, key=lambda card: card["id"] != ids[1])
+                for query, expected in (("quartzneedle", one), ("CAFE\u0301", one), (ids[0], one),
+                                        ("missingtopiczz", []), ("pinebranch", dense),
+                                        ("pinebranch prioritytag", ranked)):
+                    with self.subTest(query=query, reader_metadata=reader_metadata):
+                        cards, checked, sql = read(query, reader_metadata)
+                        self.assertEqual(cards, expected)
+                        self.assertEqual(checked, [c["id"] for c in all_cards if c in expected])
+                        self.assertLessEqual(sql + len(all_cards) - len(expected), full_sql)
+                self.assertEqual(read("quartzneedle", reader_metadata, shared_only=True)[:2], ([], []))
+
     def test_current_discovery_and_goal_menu_do_not_scan_failed_revisions(self):
         small = self.read()
         self.assertEqual({c["id"] for c in small[0][0]}, {self.first["id"], self.other["id"]})

@@ -25145,7 +25145,8 @@ for(const width of [320,1180])test("Knowledge · release evidence agrees with ba
   // A pasted identifier can open a permitted owner review, but cannot
   // make that pending revision available for citation or publication.
   handlers.messages=member=>({member,items:[{id:78,member_id:member,created_at:now,
-    body:source.map(row=>row.key+" · "+row.title+" · Revision 2").join("\n")}]});
+    body:[...source.map(row=>row.key+" · "+row.title+" · Revision 2"),
+      "skill:6:2 · Older totals · Revision 1","peer:9007199254740992:2 · Too large · Revision 2"].join("\n")}]});
   handlers.knowledge=(_a,_b,_c,q)=>q.has("item")?{item:[...rows,pending].find(row=>row.key===q.get("item"))}:
     {items:rows.map(({runs,reusers,...card})=>card),before:"",total:rows.length,disputed:0};
   await start();await p.click(aster);const links=p.locator("#messages .kb-link");await links.first().waitFor();

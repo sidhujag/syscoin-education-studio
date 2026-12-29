@@ -16,17 +16,26 @@ const icon=name=>pathIcon(icons[name]);
 // a shortcut. The caller still opens the exact current, permitted record.
 export function linkReferences(body,open){
   // The title bound counts codepoints, just like the source title.
-  const pattern=/^((?:method|tool|note|report|knowledge):[1-9]\d{0,18}|(?:(?:guide|peer|skill):[1-9]\d{0,18}|wasm:[a-f0-9]{32}):[1-9]\d{0,9}|starter:[a-f0-9]{24}) · (.{1,240}?)( · Revision [1-9]\d{0,9})?$/gmu;
+  const pattern=/^((?:method|tool|note|report|knowledge):[1-9]\d{0,18}|guide:[1-9]\d{0,18}:[1-9]\d{0,9}|starter:[a-f0-9]{24}) · (.{1,240}?)( · Revision [1-9]\d{0,9})?$/u;
+  // The revision displayed on an exact release must agree with its key.
+  const release=/^((?:(?:peer|skill):(?<id>[1-9]\d{0,15})|wasm:[a-f0-9]{32}):(?<version>[1-9]\d{0,15})) · (?<title>.{1,240}) · Revision \k<version>$/u;
   for(const segment of [...body.childNodes]){
     if(segment.nodeType!==Node.TEXT_NODE||!segment.data.includes(" · "))continue;
     const content=[],value=segment.data;
     let offset=0;
-    for(const match of value.matchAll(pattern)){
+    for(const match of value.matchAll(/^.+$/gm)){
+      const exact=release.exec(match[0]),reference=exact||pattern.exec(match[0]);
+      if(!reference)continue;
+      if(exact){
+        const {id,version}=exact.groups;
+        if(!Number.isSafeInteger(Number(version))||id&&!Number.isSafeInteger(Number(id)))continue;
+      }
+      const key=reference[1];
       // Published notes and field reports have no revision suffix. Any
       // such ending belongs to their authored title, not citation metadata.
-      const title=match[2]+(/^(?:knowledge|report):/.test(match[1])?(match[3]||""):"");
+      const title=exact?exact.groups.title:reference[2]+(/^(?:knowledge|report):/.test(key)?(reference[3]||""):"");
       if([...title].length>240)continue;
-      const b=button("",()=>open(match[1]),"kb-link");
+      const b=button("",()=>open(key),"kb-link");
       b.title=match[0];b.ariaLabel="Open knowledge · "+match[0];
       b.append(icon("book"),node("span","",title));
       content.push(value.slice(offset,match.index),b);

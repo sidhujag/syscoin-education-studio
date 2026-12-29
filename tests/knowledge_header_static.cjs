@@ -41,7 +41,7 @@ function inside(a, b, tolerance = 0.5) {
     a.top >= b.top - tolerance && a.bottom <= b.bottom + tolerance;
 }
 
-async function measure(browser, width, height, scale) {
+async function measure(browser, width, height, scale, hideTitleText = false) {
   const page = await browser.newPage({
     viewport: { width: 480, height }, offline: true, serviceWorkers: "block",
     reducedMotion: "reduce"
@@ -50,7 +50,7 @@ async function measure(browser, width, height, scale) {
   await page.route("**/*", route => { requests.push(route.request().url()); return route.abort(); });
   try {
     await page.setContent(fixture);
-    await page.evaluate(({ width, height, scale }) => {
+    await page.evaluate(({ width, height, scale, hideTitleText }) => {
       const dialog = document.querySelector("#knowledge");
       // Supply a selected dialog at a fractional content width. The mobile
       // modal rule makes it borderless, and inline width sets the exact probe.
@@ -66,7 +66,8 @@ async function measure(browser, width, height, scale) {
         const sizes = nodes.map(n => parseFloat(getComputedStyle(n).fontSize));
         nodes.forEach((n, i) => n.style.setProperty("font-size", sizes[i] * scale + "px", "important"));
       }
-    }, { width, height, scale });
+      if (hideTitleText) dialog.querySelector("#knowledge-title").style.setProperty("font-size", "0px", "important");
+    }, { width, height, scale, hideTitleText });
     const geometry = await page.evaluate(() => {
       const dialog = document.querySelector("#knowledge");
       const top = dialog.querySelector(".kb-top");
@@ -139,6 +140,8 @@ async function measure(browser, width, height, scale) {
         violations.push(geometry.controls[i].id+" overlaps "+geometry.controls[j].id);
     }
     if (!geometry.title.hidden) {
+      if (!geometry.title.textRects.length)
+        violations.push("Visible Knowledge heading has no text geometry");
       for (const glyph of [...geometry.title.textRects, geometry.title.icon]) {
         if (!inside(glyph,geometry.header) || !inside(glyph,geometry.viewport))
           violations.push("Visible Knowledge heading glyph clipped");
@@ -174,3 +177,8 @@ for(const height of heights)for(const width of widths)for(const scale of scales)
     const result=await measure(browser,width,height,scale);
     assert.deepEqual(result.violations,[],JSON.stringify(result));
   });
+
+test("Passive Knowledge header detects missing visible title glyphs", async()=>{
+  const result=await measure(browser,450,760,1,true);
+  assert.deepEqual(result.violations,["Visible Knowledge heading has no text geometry"],JSON.stringify(result));
+});

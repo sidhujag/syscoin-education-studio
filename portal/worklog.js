@@ -304,7 +304,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   }
   function offline(){
     if(linking||!current()||root.querySelector("[data-work-control=resume]"))return;
-    const owned=root.contains(document.activeElement);
+    const owned=root.contains(document.activeElement)||document.activeElement===taskList;
     suspend();
     const retry=action("Retry",()=>{if(current()&&root.contains(retry))changed();},"resume");
     if(suspended)suspended.retry=retry;

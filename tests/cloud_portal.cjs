@@ -2736,12 +2736,15 @@ test("Owner decision reading · unresolved answers after a refused edit · "+mod
   assert.equal(posts.length,multiple?4:3);assert.deepEqual(posts.at(-1),posts[pick]);
 });
 
-for(const [phase,width,height,large=false] of [
+for(const [phase,width,height,large=false,rtl=false] of [
   ["during submission",320,236],["on retry",320,236],
   ["during submission",320,118],["on retry",320,180],["on retry",280,118],
   ["on retry",320,180,true],
+  ["during submission",320,176,true],["during submission",320,176,true,true],
+  ["on retry",320,176,true],["on retry",320,176,true,true],
 ])
-test("Owner decision reading · rate limit after withdrawal · "+phase+(height===236?"":" at "+width+"×"+height)+(large?" at 2× text":""),async t=>{
+test("Owner decision reading · rate limit after withdrawal · "+phase+(height===236?"":" at "+width+"×"+height)+
+  (large?" at 2× text":"")+(rtl?" RTL":""),async t=>{
   const {p,open,handlers,dialog,items,posts,receipt}=await decisionFixture(t,320);
   const pending=Promise.withResolvers(),limited={status:429,error:"Too many requests."};
   t.after(()=>pending.resolve(limited));
@@ -2750,11 +2753,13 @@ test("Owner decision reading · rate limit after withdrawal · "+phase+(height==
     pending.promise:{...receipt,request_id:body.request_id};
   await p.setViewportSize({width,height});await p.emulateMedia({reducedMotion:"reduce"});
   await open("/#activity");
+  if(rtl)await p.evaluate(()=>document.documentElement.dir="rtl");
   await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
   const field=dialog.getByRole("textbox"),status=dialog.getByRole("status"),send=dialog.locator("button.primary");
   if(large){await field.waitFor();await enlargeDecisionText(dialog);}
   await field.fill("Hold this version.");await submitDecisionFromField(p,send);
   await status.filter({hasText:attempt===2?/No confirmation/:/Sending/}).waitFor();
+  if(attempt===2)await decisionKeyTarget(p,send);
   items.pop();await p.clock.fastForward(16000);await field.waitFor({state:"detached"});
   if(attempt===2){
     await decisionKeyTarget(p,send);await p.keyboard.press("Enter");
@@ -38686,7 +38691,9 @@ test("Team contact convergence · roster catches up to unchanged task names · "
   assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });
 
-for(const width of [320,1180])for(const mode of ["Back before outage","Shift+Tab","Back during read","unmoved","explicit Retry"])
+for(const width of [320,1180])for(const mode of [
+  "Back before outage","Shift+Tab","Back during read","unmoved","explicit Retry","All tasks","All tasks then Back"
+])
 test("Team roster recovery · Enter follows "+mode+" at "+width,async t=>{
   const {p,ready,board,handlers,reads,posts}=await boardDesk(t,width);
   const snapshot=handlers.snapshot,read=handlers.worklog,messages=handlers.messages,targets=[];
@@ -38694,11 +38701,15 @@ test("Team roster recovery · Enter follows "+mode+" at "+width,async t=>{
   await pauseBeforeOpen(p,2);await ready();
   const tile=board.locator('[data-task-key="peer:35"]'),dialog=p.locator("#team-task");
   const back=dialog.locator("#team-task-close"),retry=dialog.locator("[data-work-control=resume]");
+  const list=dialog.locator("#team-task-list");
   const ask=dialog.locator(".task-responsible").getByRole("button",{name:"Message Aster",exact:true});
   const focused=async el=>el===document.activeElement&&(await import("/ui.js")).elementPlacement(el)?.full;
   await tile.press("Enter");await ask.focus();await ask.scrollIntoViewIfNeeded();
   assert.ok(await ask.evaluate(focused));
   if(mode==="Back before outage")await back.focus();
+  if(mode==="All tasks"||mode==="All tasks then Back"){
+    await list.focus();assert.ok(await list.evaluate(focused));
+  }
   handlers.snapshot=()=>({status:503,error:"Connection lost"});
   await p.clock.fastForward(5200);await retry.waitFor();
   assert.equal(await ask.count(),0);
@@ -38716,12 +38727,12 @@ test("Team roster recovery · Enter follows "+mode+" at "+width,async t=>{
   if(mode==="explicit Retry")await p.keyboard.press("Enter");
   else await p.clock.fastForward(5200);
   await dialog.locator('#team-task-work[aria-busy="true"]').waitFor();
-  if(mode==="Back during read")await back.focus();
+  if(mode==="Back during read"||mode==="All tasks then Back")await back.focus();
   held.resolve();await ask.waitFor();
   await dialog.locator("#team-task-work:not([aria-busy])").waitFor();
   assert.deepEqual(targets,[]);assert.ok(!reads.includes("conversation"));
   const restore=mode==="unmoved"||mode==="explicit Retry";
-  const retained=await (restore?ask:back).evaluate(focused);
+  const retained=await (restore?ask:mode==="All tasks"?list:back).evaluate(focused);
   // Use the actual keyboard target. A locator press would refocus the
   // expected action and hide a jump from Back to a private conversation.
   await p.keyboard.press("Enter");
@@ -38730,7 +38741,8 @@ test("Team roster recovery · Enter follows "+mode+" at "+width,async t=>{
     await p.waitForSelector("#messages:has-text('Hello from coordinator')");
     assert.deepEqual(targets,["coordinator"]);assert.equal(await p.inputValue("#draft"),"");
   }else{
-    await dialog.waitFor({state:"hidden"});
+    if(mode==="All tasks")await dialog.locator('.task-card[data-key="peer:35"]').waitFor();
+    else await dialog.waitFor({state:"hidden"});
     assert.ok(await p.isHidden("#detail"));assert.deepEqual(targets,[]);
     assert.ok(!reads.some(op=>["messages","conversation"].includes(op)));
   }

@@ -361,9 +361,13 @@ dialog.site-request{width:min(560px,100vw - 24px);max-width:calc(100vw - 24px);m
  /* When the keyboard leaves a short window, spend the space on text and
     focus rings. Keep full-sized type and the same minimum touch targets. */
  dialog.site-request{width:min(560px,100vw - 8px);max-width:calc(100vw - 8px);
-  max-height:calc(100dvh - 8px);padding:10px;border-radius:14px}
+  /* As labels grow, spend the bottom inset on the instruction above
+     the actions. Leave room for the entire keyboard focus ring. */
+  --action-inset:clamp(6px,20px - .5em,12px);
+  max-height:calc(100dvh - 8px);padding:10px;border-radius:14px;
+  padding-block-end:min(10px,var(--action-inset));scroll-padding-block-end:var(--action-inset)}
  .site-request [role=status]{line-height:1.25}
- .site-request .buttons button{padding-inline:clamp(4px,16px - .45em,10px);line-height:1.18}
+ .site-request .buttons button{padding:2px clamp(4px,16px - .45em,10px);line-height:1.18}
  .site-request h2{font-size:24px}
 }
 .sub{margin:8px 6px 0 0;padding:6px 10px}

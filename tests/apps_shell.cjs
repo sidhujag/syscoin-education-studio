@@ -3982,6 +3982,66 @@ test("App preference · reading above a pending save survives "+result,async t=>
   assert.deepEqual(writes,[]);assert.ok(!requests.some(b=>["call","share","vote"].includes(b.action)));
 });
 
+for(const [role,width] of [["owner",320],["owner",1180],["participant",320],["participant",1180]])
+for(const result of ["saved","lost reply"])
+test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+result,async t=>{
+  const {p,dm,pick,app,channel,requests,writes}=await mount(t,{role,width,height:240});
+  app.preference_stamp="reviewed";
+  if(role==="owner")await dm();
+  await pick(role==="owner"?"#send":".ph-main");
+  const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll"),follow=button(panel,"Follow updates");
+  assert.equal(await panel.evaluate(el=>el.matches(":modal")),width===320);
+  await panel.locator(".ap-settings summary").press("Enter");
+  if(role==="participant")await enlargeComposerText(p,1.5,".apps-host .ap-settings");
+  const saves=[],held=Promise.withResolvers(),before=requests.length;
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    saves.push(body);await held.promise;
+    app.subscribed=body.subscribed;
+    return result==="lost reply"?route.abort("failed"):route.fulfill({json:{item:app}});
+  });
+  await follow.press("Enter");
+  const notice=panel.locator(".ap-follow + [role=status]:focus");
+  await notice.filter({hasText:/Saving/}).waitFor();
+  const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await paint();
+  assert.ok(await pane.evaluate(el=>el.scrollTop>0));
+  const box=await pane.boundingBox();
+  await p.mouse.move(box.x+20,box.y+box.height/2);await p.mouse.wheel(0,-1800);
+  await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").scrollTop===0);
+  await paint();
+  assert.ok(await notice.evaluate(el=>el.getBoundingClientRect().top>=el.closest(".ap-scroll").getBoundingClientRect().bottom));
+  held.resolve();
+  await notice.filter({hasText:"Following shared updates."}).waitFor();
+  await button(panel,"Unfollow updates").waitFor();await paint();
+  assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+  const lookups=()=>requests.slice(before).filter(d=>d.action==="catalog"&&d.query===app.id).length;
+  if(result==="lost reply")assert.ok(lookups()>0,"The lost reply required a matching read");
+
+  // Another session reverses the choice under the same grant. The reader
+  // still needs a truthful status and the next native Tab in Settings.
+  const prior=lookups();
+  app.subscribed=false;channel.app_revision++;await p.clock.fastForward(6500);
+  await follow.waitFor();await paint();
+  assert.ok(lookups()>prior);
+  const reading=await pane.evaluate(el=>[el.scrollTop,el.querySelector(".ap-follow + [role=status]:focus")?.textContent]);
+  if(result==="lost reply"){
+    await resizeViewport(p,width===320?1180:320,240);
+    await paint();
+    assert.equal(await panel.evaluate(el=>el.matches(":modal")),width!==320);
+    assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+    assert.equal(await notice.count(),1);
+  }
+  await nextAction(p);await paint();
+  assert.deepEqual(reading,[0,"No longer following."]);
+  assert.equal(await panel.locator(".ap-follow + [role=status]").count(),0);
+  assert.ok(await button(panel,"Disable app").evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+  assert.deepEqual(saves,[{action:"preferences",app:app.id,revision:app.revision,preference_stamp:"reviewed",subscribed:true}]);
+  assert.deepEqual(writes,[]);assert.ok(requests.slice(before).every(d=>["catalog","shared"].includes(d.action)));
+});
+
 for(const mode of ["touch","follow","scroll away","failed read","failed read after Tab"])
 test("App permission refusal stays readable through a refresh · "+mode,async t=>{
   const {p,app,requests,writes}=await mount(t,{width:320,height:240});

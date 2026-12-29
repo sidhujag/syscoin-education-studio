@@ -1124,18 +1124,31 @@ export function createApps(host){
     const label=app.subscribed?"Unfollow updates":"Follow updates";
     if(follow.textContent!==label)follow.textContent=label;
   }
+  function followStatus(app){
+    return !app.subscribed?"No longer following.":app.native?
+      "Following new changes privately.":"Following shared updates.";
+  }
   function syncPreferences(app){
     const pin=top.querySelector(".ap-pin"),follow=main.querySelector(".ap-follow");
-    function clearNotice(control){
+    function refreshNotice(control,text){
       const note=control.nextElementSibling;
-      if(!control.disabled&&note?.getAttribute("role")==="status")note.remove();
+      if(control.disabled||note?.getAttribute("role")!=="status")return;
+      if(note!==document.activeElement)return note.remove();
+      // A reader who scrolled away still uses this notice as the Tab
+      // anchor. Update it in place without revealing the setting again.
+      const visible=main.contains(note)&&elementPlacement(note)?.full;
+      delete note.dataset.returnKey;
+      note.textContent=text;
+      if(visible)note.scrollIntoView({block:"nearest",behavior:"instant"});
+      // Switching between the dock and a dialog briefly blurs the notice.
+      note.onblur=()=>queueMicrotask(()=>{if(note!==document.activeElement)note.remove();});
     }
     if(pin){
-      if(pin.ariaPressed!==String(app.pinned))clearNotice(pin);
+      if(pin.ariaPressed!==String(app.pinned))refreshNotice(pin,app.pinned?"Pinned.":"Unpinned.");
       showPin(pin,app);
     }
     if(follow){
-      if(follow.dataset.returnKey!==(app.subscribed?"unfollow":"follow"))clearNotice(follow);
+      if(follow.dataset.returnKey!==(app.subscribed?"unfollow":"follow"))refreshNotice(follow,followStatus(app));
       showFollow(follow,app);
     }
   }
@@ -1866,10 +1879,8 @@ export function createApps(host){
     // A matching read after a lost response confirms exactly the same
     // choice. Keep the same feedback and keyboard position in both cases.
     function confirmed(){
-      if("subscribed" in values){
-        feedback(!app.subscribed?"No longer following.":app.native?
-          "Following new changes privately.":"Following shared updates.");
-      }else removeInfo=true;
+      if("subscribed" in values)feedback(followStatus(app));
+      else removeInfo=true;
     }
     // Activation moves focus to the status before the browser necessarily
     // reveals the button. Show it now. Later updates respect scrolling away.

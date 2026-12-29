@@ -104,7 +104,7 @@ after(async()=>{
   await within(closing,"Isolated browser cleanup did not finish");
 });
 
-async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativeClock=false,wheel=false,portraitRaster=false}={}){
+async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativeClock=false,wheel=false,rasterScreenshot=false}={}){
   // WebKit accepts a real wheel only in desktop mode. Keep touch and the narrow viewport.
   const mobile=width<500&&!(wheel&&engine.browserType().name()==="webkit");
   const p=await engine.newPage({viewport:{width,height:760},isMobile:mobile,hasTouch:width<500,
@@ -151,7 +151,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
         assert.match(url.pathname,/^\/(index\.html|signin\.html|apps-shell\.js|apps-shell\.css|apps\.js|apps\.css|app-view\.js|app\.js|worklog\.js|team-board\.js|team-board\.css|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|message-edits\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|turn\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
         const responseHeaders=Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])));
-        if(portraitRaster&&engine.browserType().name()==="webkit"&&(url.pathname==="/"||url.pathname==="/index.html")){
+        if(rasterScreenshot&&engine.browserType().name()==="webkit"&&(url.pathname==="/"||url.pathname==="/index.html")){
           // WebKit Playwright screenshots synchronize painting by injecting
           // the literal no-op stylesheet "body {}". Permit only its hash in
           // these synthetic raster cases; retain every console CSP assertion.
@@ -23755,8 +23755,8 @@ for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]
 
 // Exercise the mounted editor through its real owner Settings launcher.
 for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]])for(const scale of [1,2])for(const forcedColors of ["none","active"])test(`Portrait picker · mounted focused option ${width}x${height} text=${scale} ${forcedColors}`,async t=>{
- const portraitRaster=width===1180&&height===760&&scale===1;
- const {p,open,handlers,posts}=await portal(t,{width,portraitRaster});
+ const rasterScreenshot=width===1180&&height===760&&scale===1;
+ const {p,open,handlers,posts}=await portal(t,{width,rasterScreenshot});
  const snapshot=handlers.snapshot;handlers.snapshot=()=>({...snapshot(),owner_portrait:"p01"});
  await p.emulateMedia({forcedColors,reducedMotion:"reduce"});
  await open("/#settings");await p.waitForSelector("#portraits > summary");
@@ -23779,7 +23779,7 @@ for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]
  });
  await p.keyboard.press("ArrowRight");await p.keyboard.press("ArrowLeft");
  const first=await measure();
- if(portraitRaster)await portraitPaintedRing(p,p.locator(".portrait-option input:checked + span"));
+ if(rasterScreenshot)await portraitPaintedRing(p,p.locator(".portrait-option input:checked + span"));
  for(let i=0;i<15;i++)await p.keyboard.press("ArrowRight");const last=await measure();
  for(const [m,value] of [[first,"p01"],[last,"p16"]]){
    assert.equal(m.value,value);assert.ok(m.active&&m.checked&&m.outline==="solid"&&m.width===2&&m.marker.includes("✓")&&m.visible&&m.hit,JSON.stringify(m));
@@ -41114,7 +41114,11 @@ test("Team Work · one snapshot per page turn supersedes an older poll",async t=
   await p.waitForSelector('#team-board:not([aria-busy="true"])');
   assert.deepEqual(requests,[[null,null],["ready:3",null]]);
   assert.ok(await selected.evaluate(el=>el===document.activeElement));
+  // The board is still idle while the next workspace snapshot is pending.
+  // Wait for the actual board read before checking the polling count.
+  const poll=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="team-board");
   await p.clock.fastForward(5200);
+  await (await poll).finished();
   await p.waitForSelector('#team-board:not([aria-busy="true"])');
   assert.equal(requests.length,3);assert.ok(await selected.isVisible());
   assert.ok(posts.every(post=>post.op==="apps"));
@@ -41551,9 +41555,66 @@ test("Team masthead · the Apps label stays readable on focus and return at "+wi
   assert.ok(posts.every(row=>row.op==="apps"&&row.body.action==="catalog"));
 });
 
+// A DOM Range includes font ascent/descent beyond the painted glyphs.
+// Compare normal ink against the same geometry with ancestor clips removed
+// and the entire label stacking chain above ordinary overlapping siblings.
+async function visibleTextInk(p,label,{surface=null}={}){
+  const snap=()=>p.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+  const painted=await snap();
+  const frame=surface?await surface.elementHandle():null;
+  const geometry=await label.evaluate((el,frame)=>{
+    const box=()=>el.getBoundingClientRect().toJSON(),range=new Range();range.selectNodeContents(el);
+    const lines=()=>[...range.getClientRects()].filter(r=>r.width&&r.height).map(r=>r.toJSON());
+    const originalBox=box(),originalLines=lines(),originals=[],originalSurface=frame?.getBoundingClientRect().toJSON();
+    const hit=originalLines.every(r=>r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+    for(let node=el;node&&node!==document.documentElement;node=node.parentElement){
+      originals.push(node.style.cssText);
+      Object.assign(node.style,{overflow:"visible",clipPath:"none",clip:"auto",maskImage:"none"});
+      if(getComputedStyle(node).position==="static")node.style.position="relative";
+      node.style.zIndex="2147483647";
+    }
+    return {box:originalBox,lines:originalLines,hit,originals,originalSurface,referenceBox:box(),referenceLines:lines(),referenceSurface:frame?.getBoundingClientRect().toJSON()};
+  },frame);
+  let reference,bare;
+  try{
+    reference=await snap();
+    await label.evaluate(el=>el.style.visibility="hidden");bare=await snap();
+  }finally{
+    await label.evaluate((el,originals)=>{
+      for(let node=el;node&&node!==document.documentElement;node=node.parentElement)node.style.cssText=originals.shift();
+    },geometry.originals);
+  }
+  assert.deepEqual([geometry.referenceBox,geometry.referenceLines,geometry.referenceSurface],[geometry.box,geometry.lines,geometry.originalSurface]);
+  assert.ok(geometry.hit&&geometry.lines.length>0,JSON.stringify(geometry));
+  const {rasterChange}=require("./support/static_raster.cjs");
+  const delta=await rasterChange(p,painted,reference);
+  assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.maxRGB<=2,
+    "Visible glyph raster changed: "+JSON.stringify(delta));
+  const {left,top,right,bottom}=geometry.box;
+  const ink=await rasterChange(p,bare,reference,{left:Math.floor(left),top:Math.floor(top),right:Math.ceil(right),bottom:Math.ceil(bottom)});
+  assert.ok(ink.sameSize&&ink.changed>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB<=2,JSON.stringify(ink));
+}
+
+
+test("Team text ink · ancestor clipping and pointer-transparent obstruction fail the same oracle",async t=>{
+  const p=await browser.newPage({viewport:{width:400,height:180}});
+  t.after(()=>p.close());
+  await p.setContent('<style>body{margin:0;background:white;color:black}#outer{position:relative;width:300px;height:70px;margin:24px}#label{display:block;font:34px/40px sans-serif;box-sizing:border-box;width:270px;height:60px;padding:10px}#cover{position:absolute;left:0;top:35px;width:250px;height:20px;background:white;pointer-events:none;z-index:2;display:none}</style><div id="outer"><span id="label">Visible glyphs</span><div id="cover"></div></div>');
+  const label=p.locator("#label");
+  await visibleTextInk(p,label);
+  await p.locator("#outer").evaluate(el=>Object.assign(el.style,{height:"36px",overflow:"hidden"}));
+  await assert.rejects(()=>visibleTextInk(p,label),/Visible glyph raster changed/);
+  await p.locator("#outer").evaluate(el=>Object.assign(el.style,{height:"70px",overflow:"visible"}));
+  await p.locator("#cover").evaluate(el=>el.style.display="block");
+  await assert.rejects(()=>visibleTextInk(p,label),/Visible glyph raster changed/);
+  await p.locator("#cover").evaluate(el=>el.style.display="none");
+  await visibleTextInk(p,label);
+});
+
 for(const [width,height] of [[320,340],[501,300],[568,300],[761,410],[820,360]])
 test("Team masthead · enlarged identity, navigation and activity at "+width+"×"+height,async t=>{
-  const {p,user,members,ready}=await boardDesk(t,width);
+  const {p,user,members,ready}=await boardDesk(t,width,{rasterScreenshot:true});
   user.email="testing-a-very-long-name-to-cover-the-account-layout@example.invalid";
   members[2].name="李明";members[2].portrait="";
   await p.setViewportSize({width,height});
@@ -41565,14 +41626,46 @@ test("Team masthead · enlarged identity, navigation and activity at "+width+"×
     for(const [el,size] of sizes)el.style.fontSize=2*size+"px";
   });
   assert.equal(await p.textContent("#account"),user.email+" · "+user.role);
+  // A DOM Range includes font ascent/descent beyond the painted glyphs.
+  // Compare the actual account ink with the same text at the same geometry
+  // without ancestor clipping or overlapping controls, not with its font box.
+  const account=p.locator("#account"),snap=()=>p.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+  const painted=await snap();
+  const geometry=await account.evaluate(el=>{
+    const box=()=>el.getBoundingClientRect().toJSON(),range=new Range();range.selectNodeContents(el);
+    const lines=()=>[...range.getClientRects()].filter(r=>r.width&&r.height).map(r=>r.toJSON());
+    const originalBox=box(),originalLines=lines(),originals=[];
+    const hit=originalLines.every(r=>r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+    for(let node=el;node&&node!==document.body;node=node.parentElement){
+      originals.push(node.style.cssText);
+      Object.assign(node.style,{overflow:"visible",clipPath:"none",clip:"auto",maskImage:"none"});
+    }
+    Object.assign(el.style,{position:"relative",zIndex:"2147483647"});
+    return {box:originalBox,lines:originalLines,hit,originals,referenceBox:box(),referenceLines:lines()};
+  });
+  const reference=await snap();
+  await account.evaluate(el=>el.style.visibility="hidden");
+  const bare=await snap();
+  await account.evaluate((el,originals)=>{
+    for(let node=el;node&&node!==document.body;node=node.parentElement)node.style.cssText=originals.shift();
+  },geometry.originals);
+  assert.deepEqual([geometry.referenceBox,geometry.referenceLines],[geometry.box,geometry.lines]);
+  assert.ok(geometry.hit&&geometry.lines.length>0);
+  const {rasterChange,restoredRaster}=require("./support/static_raster.cjs");
+  restoredRaster(await rasterChange(p,painted,reference));
+  const {left,top,right,bottom}=geometry.box;
+  const ink=await rasterChange(p,bare,reference,{left:Math.floor(left),top:Math.floor(top),right:Math.ceil(right),bottom:Math.ceil(bottom)});
+  assert.ok(ink.sameSize&&ink.changed>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB===0,JSON.stringify(ink));
   const m=await p.evaluate(()=>{
     const one=s=>document.querySelector(s),box=e=>e.getBoundingClientRect();
     const lines=e=>{const r=new Range();r.selectNodeContents(e);return [...r.getClientRects()];};
     const inside=(a,b)=>a.left>=b.left-1&&a.right<=b.right+1&&a.top>=b.top-1&&a.bottom<=b.bottom+1;
     const words=[...one(".brand").childNodes].filter(n=>n.textContent.trim());
     const account=one("#account"),activity=box(one("#team-working .team-activity"));
-    return {overflow:document.documentElement.scrollWidth-innerWidth,wordLines:words.map(n=>lines(n).length),
-      full:lines(account).every(r=>inside(r,box(account))),context:box(one("#workspace-goal")).top<innerHeight,
+    return {overflow:document.documentElement.scrollWidth-innerWidth,
+      full:lines(account).every(r=>r.left>=box(account).left-1&&r.right<=box(account).right+1),wordLines:words.map(n=>lines(n).length),
+      context:box(one("#workspace-goal")).top<innerHeight,
       portraits:[...document.querySelectorAll("#team-working .avatar")].every(e=>{
         const rects=lines(e);
         return rects.length===1&&inside(rects[0],box(e))&&(rects[0].right<=activity.left||rects[0].bottom<=activity.top);
@@ -41651,13 +41744,13 @@ for(const mode of ["wheel","wheel return","refocus"])test("Team Work · delayed 
 
 for(const [width,height] of [[320,568],[390,620],[501,300],[568,320],[819,410],[820,360]])
 test("Team Work · adjacent clocks keep title, contributors and department count readable at "+width+"×"+height,async t=>{
-  const {p,board,members,data,cards,ready}=await boardDesk(t,width);
+  const {p,board,members,data,cards,ready}=await boardDesk(t,width,{rasterScreenshot:true});
   members[3].name="Alex Chen";members[5].name="Jamie Reed";
   const lane=data.lanes.find(g=>g.id==="attention"),issue=cards[1];
   Object.assign(issue,{title:"Check build evidence",assignees:["dev-2","com1"],assignee_count:2,
     updated:now-3,reported_at:now-7200});
   lane.items.push({...issue,key:"peer:99",reported_at:null});lane.count++;
-  await p.setViewportSize({width,height});await ready();
+  await p.setViewportSize({width,height});await pauseBeforeOpen(p,2);await ready();
   const tasks=board.locator('[data-lane="attention"] .team-card');
   assert.deepEqual(await tasks.locator(".team-place").allTextContents(),["2 departments","2 departments"]);
   assert.deepEqual(await tasks.locator(".team-owner b").allTextContents(),["Alex Chen & Jamie Reed","Alex Chen & Jamie Reed"]);
@@ -41669,11 +41762,23 @@ test("Team Work · adjacent clocks keep title, contributors and department count
     });
     for(const dir of ["ltr","rtl"]){
       await board.evaluate((root,value)=>root.dir=value,dir);
-      const clipped=await tasks.evaluateAll(cards=>cards.flatMap(card=>
-        [...card.querySelectorAll(".team-objective,.team-owner b,.team-place,time,.avatar")]
-          .filter(el=>!el.clientWidth||!el.clientHeight||el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1)
-          .map(el=>el.textContent)));
+      const labels=".team-objective,.team-owner b,.team-place,time,.avatar";
+      const clipped=await tasks.evaluateAll((cards,labels)=>cards.flatMap(card=>
+        [...card.querySelectorAll(labels)]
+          .filter(el=>!el.clientWidth||!el.clientHeight||el.scrollWidth>el.clientWidth+1)
+          .map(el=>el.textContent)),labels);
       assert.deepEqual(clipped,[],JSON.stringify({scale,dir,clipped}));
+      // Logical font descent may extend past the painted glyphs. Preserve
+      // strict nonzero/horizontal checks above and qualify vertical overflow
+      // with the same ancestor-unclipped, unobscured raster oracle.
+      for(const card of await tasks.all())for(const label of await card.locator(labels).all()){
+        if(!await label.evaluate(el=>el.scrollHeight>el.clientHeight+1))continue;
+        await label.scrollIntoViewIfNeeded();
+        // Sample the readable label away from the viewport edge, including
+        // the font ascent/descent that may lie just outside its CSS box.
+        await label.evaluate(el=>el.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"}));
+        await visibleTextInk(p,label,{surface:card});
+      }
     }
   }
 });

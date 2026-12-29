@@ -575,6 +575,10 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
  .still-loading::before{animation:reading .9s linear infinite}
  @keyframes reading{to{transform:rotate(1turn)}}
 }
+/* System colors otherwise make every spinning border segment identical. */
+@media (forced-colors:active) and (prefers-reduced-motion:no-preference){
+ .still-loading::before{forced-color-adjust:none;border-color:transparent;border-top-color:CanvasText;border-right-color:CanvasText}
+}
 :is(#messages,.discussion-list) .read-retry{display:grid;justify-items:center;gap:8px}
 #messages:focus-visible{outline-offset:-2px}
 /* Only a retired thread shares the same retry as the main history.
@@ -1250,6 +1254,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .learn-facts{display:grid;grid-template-columns:minmax(7rem,20%) minmax(0,1fr);gap:7px 14px;margin:14px 0}
 .learn-facts dt{color:var(--muted)}
 .learn-facts dd{margin:0;white-space:pre-wrap;max-width:68ch}
+/* Read each supplied fact or message in its own paragraph direction. */
+.learn-facts dd,.learn-message{unicode-bidi:plaintext}
 /* Saved Studies and decision progress need reading space at enlarged text
    sizes, not a fixed narrow label column. Keep other fact groups unchanged. */
 #experiments :is([data-study-id],.learn-progress){container:learning-facts/inline-size}

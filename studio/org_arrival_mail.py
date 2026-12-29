@@ -213,6 +213,35 @@ def _current(db, now, event, *related):
     return True
 
 
+def _current_direct(db, now, rows):
+    """Exact signed replay directions in one bounded read, not a new authority."""
+    directions=org_replies.authorities(db,[r["id"] for r in rows])
+    amended=org_chat_sources.replaced(db,{i for ids in directions.values() for i in ids})
+    valid={r["id"]:directions[r["id"]]|({r["reply_to"]} if r["reply_to"] else set())
+           for r in rows if not directions[r["id"]]&amended}
+    ids={i for sources in valid.values() for i in sources}
+    if not ids:
+        return set()
+    held=org_chat._held(db,now,ids)
+    held.update(r[0] for r in db.execute("""SELECT event_id FROM org_held_events
+        WHERE event_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(sorted(ids)),)))
+    valid={event:sources for event,sources in valid.items() if not sources&held}
+    ids={i for sources in valid.values() for i in sources}
+    if not ids:
+        return set()
+    authors=list(db.execute("""SELECT e.id,e.member_id FROM org_events e
+        WHERE e.id=ANY(%s::bigint[])""",(sorted(ids),)))
+    members=sorted({sender for _,sender in authors if sender!="owner" and not sender.startswith("human-")})
+    active={r[0] for r in db.execute("""SELECT id FROM org_members
+        WHERE id=ANY(%s::text[]) AND active=1""",(members,))} if members else set()
+    unsupported={key for key,sender in authors if sender!="owner"
+                 and not sender.startswith("human-") and sender not in active}
+    from . import org_people_chat
+    unsupported.update(key for key,sender in authors if sender.startswith("human-")
+                       and not org_people_chat.current(db,sender,key))
+    return {event for event,sources in valid.items() if not sources&unsupported}
+
+
 def _group(db, now, actor, event, answer=None, *, committed=False):
     """Access starts at this stay in the room, even on receipt replay."""
     group = db.execute("""SELECT g.id,g.revision,c.joined_after,e.reply_to FROM org_chat_routes r
@@ -470,6 +499,14 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
           AND NOT EXISTS(SELECT 1 FROM org_events a WHERE a.reply_to=e.id
               AND a.kind='handoff' AND a.member_id=e.peer_id AND a.peer_id=e.member_id)
           {extra} ORDER BY {"e.id" if replay_after is not None else "e.member_id!='owner',quiet,blocked,requested DESC,e.id"}""", args)
+    # Exact signed stamp requests bound the selected rows. Normal inbox and
+    # cursor replay keep their original streaming checks.
+    current=None
+    if replay_after is not None and candidates is not None and not media:
+        rows=list(rows)
+        current=_current_direct(db,now,[r for r in rows
+            if r["thread"]==("dm:"+actor if r["sender"]=="owner" else org_chat.pair(actor,r["sender"]))
+            and r["sender"]!=actor])
     direct = []
     private = False
     for row in rows:
@@ -479,7 +516,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             continue
         if row["sender"] == actor:
             continue
-        if not _current(db, now, row["id"], row["reply_to"]):
+        if not (_current(db, now, row["id"], row["reply_to"]) if current is None else row["id"] in current):
             continue
         try:
             _text(item["body"], 1200)

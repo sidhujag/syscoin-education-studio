@@ -1,20 +1,12 @@
-"""Team uses the current registry decisions without running, acquiring or posting tools."""
+"""Team reports the current peer reviews without running, acquiring or posting tools."""
 from unittest import TestCase
 from unittest.mock import patch
 
-from tests import portable_history
-from studio import agent_wasm, org_library_view, org_peer_methods, org_portable_tools
-from studio import org_skills, org_store, org_team_board
-from studio.agent import Agent
-from tests.portable_history import Studio
+from studio import agent_skill, agent_wasm, org_library_view, org_peer_methods, org_store, org_team_board
 from tests import peer_reviews, test_peer_signoffs as peers
 from tests.borrowed_fixture import borrow_fixture
-from tests.test_agent_tools import copy_tool, module
-from tests.test_org_shared_skills import APPROVE, CHECK, SHARE
-from tests.test_org_economy import run
-from tests.test_org_skills import apply
+from tests.test_agent_tools import module
 from tests.test_peer_records import evidence, need, recipe
-from tests.tool_signatures import sign_release
 
 
 class TeamTools(TestCase):
@@ -48,7 +40,7 @@ class TeamTools(TestCase):
         self.assertEqual(card, dict(key=f"peer:{p.key}:1", version=1, state="pending",
             author=self.w.members[0], title=p.item["title"], reference="", updated=self.w.now,
             reviewer=p.line[0], reviews_left=len(p.line), kind="tool", checks=None,
-            uses=None, contested=None, recommended=None, runs=None, reusers=None))
+            uses=None, contested=None, recommended=None))
         self.assertEqual(first["approved_tools"]["count"], 0)
         self.assertTrue(first["names"][card["reviewer"]])
         self.decide(p.line[0], "evaluate", cases=peers.CASES)
@@ -149,83 +141,23 @@ class TeamTools(TestCase):
         self.w.share(False)
         self.assertRaises(ValueError,self.board,lane="tool_reviews",before=cursor)
 
-    def test_studio_skill_uses_the_same_review_queue_and_catalog_as_a_peer_tool(self):
-        with self.w.db(write=True) as db:
-            self.assertIn("awaits", apply(db, self.w.members[0], self.w.now, **SHARE))
+    def test_signed_guidance_and_tool_have_distinct_exact_release_cards(self):
+        p = self.peer
+        guide = agent_skill.compose(name="Review", purpose="Compare results",
+                                    instructions="Read both figures and explain any difference.")
+        key = p.a.publish(dict(p.item, artifact=guide), grant=p.ga, operation="guide")["id"]
         pending = self.board()["tool_reviews"]
-        self.assertEqual({item["kind"] for item in pending["items"]}, {"skill", "tool"})
-        self.assertNotIn(SHARE["name"], str(pending))
+        self.assertEqual({item["key"]: item["kind"] for item in pending["items"]},
+                         {f"peer:{key}:1": "skill", f"peer:{p.key}:1": "tool"})
         with self.w.db(write=True) as db:
-            self.assertIn("passed", apply(db, self.peer.line[0], self.w.now, **CHECK))
-            for member in self.peer.line:
-                apply(db, member, self.w.now, **APPROVE)
-            trial = run(db, 1, self.w.members[1], now=self.w.now)
-            self.assertTrue(org_skills.trial(db, self.w.members[1], trial)["ok"])
+            peer_reviews.review(db, self.w.now, key,
+                                [dict(case, observed=case["output"]) for case in peer_reviews.COPY])
         result = self.board()
-        self.assertEqual(result["tool_reviews"]["count"], 1)
+        self.assertEqual(result["tool_reviews"]["items"][0]["key"], f"peer:{p.key}:1")
         skill, = result["approved_tools"]["items"]
-        self.assertEqual((skill["key"], skill["kind"], skill["runs"], skill["reusers"]),
-                         ("skill:1:1", "skill", 1, 0))
-        self.assertIsNone(skill["checks"])
-
-    def transfer(self):
-        actor = self.w.members[0]
-        author = Agent.create(self.w.root/"transfer.db","Author",actor=actor)
-        host = Studio(self.w.workspace,actor,clock=lambda:self.w.now)
-        host.authorize(author,kinds=["tool"],expires=self.w.now+1800)
-        author.connect(host)
-        def submit(version):
-            example = f"Written example {version}"
-            spec = dict(copy_tool(), tests=[dict(input=example,output=example)])
-            local = author.author(spec,objective=self.w.goal,request_id=f"create-{version}")
-            op = portable_history.select(author, local["id"],version=local["version"])
-            remote, = author.sync(only=op)
-            return remote["id"]
-        return host, author, submit
-
-    def test_superseded_pending_transfers_do_not_load_historical_manifests(self):
-        _, _, submit = self.transfer()
-        for version in range(1,5):
-            ident = submit(version)
-        with patch.object(org_portable_tools, "_checked_version", wraps=org_portable_tools._checked_version) as validate:
-            queue = self.board()["tool_reviews"]["items"]
-        self.assertEqual([r["key"] for r in queue if r["key"].startswith("wasm:")], [f"wasm:{ident}:4"])
-        self.assertEqual([call.args[0]["version"] for call in validate.call_args_list], [4])
-
-    def test_portable_transfer_approval_and_rollback(self):
-        actor = self.w.members[0]
-        host, author, submit = self.transfer()
-        for version in (1,2):
-            ident = submit(version)
-            pending = self.board()
-            item, = [i for i in pending["tool_reviews"]["items"] if i["key"].startswith("wasm:")]
-            self.assertEqual((item["key"],item["reviewer"],item["reference"]),
-                             (f"wasm:{ident}:{version}",self.peer.line[0],""))
-            with self.w.db(write=True) as db:
-                reviewer = self.peer.line[0]
-                cases = [dict(input=text,output=text) for text in (f"Trade {version}",f"Build {version}")]
-                check = portable_history.evaluate(db,reviewer,ident,version,cases,
-                    objective=self.w.goal,request_id=f"check-{version}",now=self.w.now)
-                self.assertTrue(check["ok"],check)
-                sign_release(db,reviewer,ident,version,now=self.w.now,reason="Independent cases passed.",
-                             registry=org_portable_tools)
-            approved, = self.board()["approved_tools"]["items"]
-            self.assertEqual((approved["version"],approved["reference"],approved["state"]),(version,"","approved"))
-            self.assertEqual((approved["runs"],approved["reusers"]), (0,0))
-            if version == 1:
-                with self.w.db(write=True) as db:
-                    for caller, request in ((actor,"self"),(self.w.members[1],"first"),
-                                            (self.w.members[1],"first"),(self.w.members[1],"second")):
-                        receipt = portable_history.execute(db, caller, ident, version, "Private output",
-                            objective=self.w.goal, request_id=request, now=self.w.now, shared_only=True)
-                        self.assertTrue(receipt["ok"])
-                used, = self.board()["approved_tools"]["items"]
-                self.assertEqual((used["runs"],used["reusers"]), (3,1))
-                self.assertNotIn("Private output", str(used))
-        with self.w.db(write=True) as db:
-            org_portable_tools.withdraw(db,actor,ident,2,now=self.w.now,reason="Restore first version.")
-        restored, = self.board()["approved_tools"]["items"]
-        self.assertEqual(restored["key"],f"wasm:{ident}:1")
-        self.assertEqual((restored["runs"],restored["reusers"]), (3,1))
-        host.revoke(author)
-        self.assertEqual(self.board()["approved_tools"]["count"],0)
+        self.assertEqual((skill["key"], skill["kind"], skill["checks"]), (f"peer:{key}:1", "skill", 0))
+        with self.w.db() as db:
+            from studio import org_worklog
+            scope = org_worklog.View(db, self.w.now, "owner")._scope
+            self.assertEqual(org_team_board.release_card(scope, skill["key"]), skill)
+            self.assertIsNone(org_team_board.release_card(scope, f"peer:{key}:2"))

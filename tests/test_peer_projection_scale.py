@@ -1,33 +1,12 @@
 """One approval snapshot for a Team overview, including expanded release pages."""
 from unittest import TestCase
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
-from studio import agent_skill, org_peer_access, org_peer_methods as methods, org_portable_tools, org_skills
+from studio import agent_skill, org_peer_access, org_peer_methods as methods
 from studio import org_store, org_team_board
 from tests import peer_reviews, test_peer_signoffs
 from tests.borrowed_fixture import borrow_fixture
 from tests.test_peer_records import need, recipe
-
-
-class RegistryReferences(TestCase):
-    def test_each_exact_registry_pin_is_checked_once_per_board(self):
-        scope = MagicMock()
-        for registry, pin in ((org_skills, "skill:1:2"), (org_portable_tools, "wasm:" + "a"*32 + ":2")):
-            def releases(*args, **kwargs):
-                yield dict(key=pin, state=state)
-            with patch.object(registry, "team_versions", side_effect=releases) as read:
-                for state in ("approved", "pending", "approved"):
-                    batch = methods.ReviewBatch(scope, {})
-                    read.reset_mock()
-                    for _ in range(2):
-                        if state == "approved":
-                            methods.references(scope, [pin], batch=batch)
-                        else:
-                            with self.assertRaises(org_store.Conflict):
-                                methods.references(scope, [pin], batch=batch)
-                        with self.assertRaises(org_store.Conflict):
-                            methods.references(scope, [pin[:-1] + "1"], batch=batch)
-                    self.assertEqual(read.call_count, 2)
 
 
 class PeerProjection(TestCase):
@@ -67,6 +46,29 @@ class PeerProjection(TestCase):
         self.assertEqual(expanded["tool_reviews"], page)
         self.assertEqual(len(expanded["expanded"]["tool_reviews"]["items"]), 12)
         self.assertEqual((large, extra), (small, small))
+
+    def test_approved_versions_share_one_read_after_their_tasks_close(self):
+        p = self.p
+        with self.w.db(write=True) as db:
+            peer_reviews.review(db, self.w.now, p.key)
+        p.a.close(p.root, grant=p.ga, operation="close")
+        single, small, _ = self.read()
+        self.assertEqual(single["approved_tools"]["count"], 1)
+        keys = {f"peer:{p.key}:1"}
+        for i in range(15):
+            root = p.a.publish(need(), grant=p.ga, operation=f"root-{i}")["id"]
+            key = p.a.publish(dict(p.item, target=root), grant=p.ga, operation=f"release-{i}")["id"]
+            with self.w.db(write=True) as db:
+                peer_reviews.review(db, self.w.now, key)
+            p.a.close(root, grant=p.ga, operation=f"close-{i}")
+            keys.add(f"peer:{key}:1")
+        overview, large, _ = self.read()
+        first = overview["approved_tools"]
+        expanded, extra, _ = self.read(expanded={"approved_tools": first["before"]})
+        second = expanded["expanded"]["approved_tools"]
+        last, _, _ = self.read(lane="approved_tools", before=second["before"])
+        self.assertEqual((first["count"], large, extra), (len(keys), small, small))
+        self.assertEqual({r["key"] for page in (first, second, last["approved_tools"]) for r in page["items"]}, keys)
 
     def test_review_handoff_reads_all_current_reviewer_limits_once(self):
         p = self.p

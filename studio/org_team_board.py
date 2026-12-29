@@ -10,7 +10,7 @@ import re
 
 from . import org_activity, org_coordination, org_decisions, org_lineage, org_peers
 from . import org_project_sources, org_work_state
-from .agent_release import release_parts, typed_key
+from .agent_release import release_key, release_parts
 from .agent_store import digest
 from .client_dialogue import task_key
 from .peer_participation import reported_help
@@ -41,10 +41,12 @@ class _Page:
         self.limit = 12 if before else 3
         self.boundary = None
         if before:
-            key = (r"(?:(?:peer|skill):[1-9][0-9]{0,18}|wasm:[0-9a-f]{32}):[1-9][0-9]{0,18}"
-                   if name in _TOOLS else r"[a-z]+:[0-9]{1,19}")
-            match = re.fullmatch(r"([0-9a-f]{64}):([0-9]{1,19}):(" + key + ")", before)
+            match = re.fullmatch(r"([0-9a-f]{64}):([0-9]{1,19}):(.+)", before)
             if not match or self.cursor(int(match[2]), match[3]) != before:
+                raise ValueError(_REFRESH)
+            if name in _TOOLS:
+                release_parts(match[3])
+            elif not re.fullmatch(r"[a-z]+:[0-9]{1,19}", match[3]):
                 raise ValueError(_REFRESH)
             self.boundary = int(match[2]), match[3]
 
@@ -357,41 +359,31 @@ def _peer_tools(board, keys, *, with_evidence):
                 evidence = {key: row[key] for key in _REPUTATION}
             if org_agent_library._item(row, org_library_view._TEXT):
                 reference = org_agent_library.reference_key("tools", row)
-        yield dict(key=typed_key("peer", row["id"], row["version"]), kind="skill" if row.get("skill") else "tool",
+        yield dict(key=release_key(row["id"], row["version"]), kind="skill" if row.get("skill") else "tool",
                    title=row["title"],
                    version=row["version"], author=row["actor"], state=review.get("state","approved"),
                    updated=max(row["changed"], row["created"]), reviewer=review.get("awaiting", ""),
                    reviews_left=review.get("reviews_left", 0), reference=reference, **evidence)
 
 
-def _tools(scope, covered, *, key=""):
+def _tools(scope, covered, *, ident=None):
     """Shared releases outlive today's tasks. Review receipts, never the task log, select them."""
-    from . import org_portable_tools, org_skills
-
     if not scope or not scope.enabled or not scope.direction or not scope.db.table_exists("org_tool_reviews"):
         return
     db = scope.db
-    family, ident, version = release_parts(key) if key else ("", None, None)
-    selection = (ident, version) if key else None
-    if family in ("", "wasm"):
-        yield from org_portable_tools.team_versions(db, scope.now, selection=selection)
-    if family in ("", "skill"):
-        yield from org_skills.team_versions(db, scope.now, selection=selection)
-    if family not in ("", "peer"):
-        return
     if not db.execute("SELECT 1 FROM org_tool_reviews WHERE kind='peer' LIMIT 1").fetchone():
         return
     # On overview the current branches have already supplied their tools. Only
     # older closed parents can have additional releases. Never load their task logs.
     older = """AND EXISTS (SELECT 1 FROM org_peer_entries p WHERE p.id=c.target
                  AND p.state='closed' AND (p.changed<%s OR p.changed>=%s))""" if covered else ""
-    selected = "AND c.id=%s" if key else ""
+    selected = "AND c.id=%s" if ident else ""
     with db.stream(f"""SELECT c.id,c.target,CASE WHEN c.state IN ('pending','checked')
                      THEN (c.details::jsonb->>'replaces')::bigint END AS prior
             FROM org_peer_entries c WHERE c.goal=%s AND c.kind='contribution' AND c.audience='studio'
             AND c.state IN ('pending','checked','active')
             AND c.id IN (SELECT tool::bigint FROM org_tool_reviews WHERE kind='peer') {older} {selected}""",
-            (scope.goal, *covered, *((ident,) if key else ()))) as rows:
+            (scope.goal, *covered, *((ident,) if ident else ()))) as rows:
         while batch := rows.fetchmany(_BATCH):
             roots = {r["target"] for r in batch}
             versions = {r["id"] for r in batch} | {r["prior"] for r in batch if r["prior"]}
@@ -402,7 +394,8 @@ def _tools(scope, covered, *, key=""):
 def release_card(scope, key):
     """An owner's exact detail is available only while Team can show that release."""
     if scope and scope.owner:
-        with closing(_tools(scope, (), key=key)) as rows:
+        ident, _ = release_parts(key)
+        with closing(_tools(scope, (), ident=ident)) as rows:
             item = next((item for item in rows if item["key"] == key), None)
         if item:
             _tool_usage(scope, [item])
@@ -411,19 +404,13 @@ def release_card(scope, key):
 
 def _tool_usage(scope, items):
     """Only load usage for displayed releases. Keep private trials and reports out of cards."""
-    from . import org_portable_tools, org_skills
-
     for item in items:
-        for field in (*_REPUTATION, "runs", "reusers"):
+        for field in _REPUTATION:
             item.setdefault(field, None)
-    if not items:
-        return
-    db = scope.db
-    org_portable_tools.team_usage(db, items, scope.now)
-    org_skills.team_usage(db, items, scope.now)
-    shown = {int(item["key"].split(":")[1]): item for item in items
-             if item["state"] == "approved" and item["key"].startswith("peer:") and item["checks"] is None}
+    shown = {release_parts(item["key"])[0]: item for item in items
+             if item["state"] == "approved" and item["checks"] is None}
     if shown:
+        db = scope.db
         roots, versions = set(), set()
         # Board counts distinct independent operators and preserves withdrawn objections.
         for root, release, report in db.execute("""SELECT c.target,c.id,e.id FROM org_peer_entries c

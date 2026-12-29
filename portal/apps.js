@@ -662,7 +662,9 @@ export function createApps(host){
       ":scope>button");
     // A fractional field origin can span one more row than its CSS height.
     // At an exact fit an integral scroll offset can clip either edge.
-    const pane=box?.open||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
+    const footerClips=reading&&Array.from(bar.querySelectorAll("button")).some(el=>
+      Math.ceil(el.getBoundingClientRect().height)>bar.clientHeight);
+    const pane=box?.open||footerClips||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
     if(bar.parentElement!==pane){
       pane.append(bar);
       settingsReader?.resize();
@@ -698,12 +700,14 @@ export function createApps(host){
   body.addEventListener("focusin",({target,relatedTarget})=>{
     // A form footer can shorten the entire pane, including controls
     // reached above the form while its operations were still loading.
+    const reading=main.querySelector(":scope>.ap-reading")&&target.matches("button");
     if(movingFocus||target===body||!target.matches(":focus-visible")||
-       !main.querySelector(".ap-settings,.ap-setting-status"))return;
+       !reading&&!main.querySelector(".ap-settings,.ap-setting-status"))return;
     // A notice taking focus back from its detail is still the same
     // reading position. Only fresh navigation should reveal it offscreen.
     const returning=relatedTarget instanceof Node&&target.contains(relatedTarget);
-    const revealOrigin=target===restoredOffscreen?false:returning?undefined:true;
+    const revealOrigin=target===restoredOffscreen?false:reading?
+      (bar.contains(relatedTarget)?true:undefined):returning?undefined:true;
     settingsReader=ownedReader(target,{port:body,revealOrigin,current:()=>body.contains(target)});
     settingsReader?.follow();
     if(target.matches(".ap-setting-status"))noticeSize.observe(target);

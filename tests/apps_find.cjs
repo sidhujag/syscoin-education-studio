@@ -986,6 +986,59 @@ for(const [width,height] of [[320,240],[568,300],[1180,340]])test("Find · enlar
   assert.ok(!await p.isVisible("#detail"));
 });
 
+test("Find · enlarged reading footer without an author fits at 320x180",async t=>{
+  const {p,panel,directory,find,pick,button,calls}=await mount(t,320,180);
+  await p.addStyleTag({content:".ap-panel .ap-reading{font-size:30px!important}.ap-panel .ap-btn{font-size:28px!important;font-family:monospace!important;letter-spacing:.12em!important}"});
+  await directory();await find();await pick("Starting a release").press("Enter");
+  await panel.getByText("Current text for guide:5:2").waitFor();
+  const open=button("Open in Knowledge"),before=calls.length;
+  await button("Close Apps").focus();await p.keyboard.press("Tab");
+  assert.ok(await open.evaluate(e=>e===document.activeElement));
+  const geometry=await open.evaluate(async e=>{
+    const {elementPlacement}=await import("/ui.js"),bar=e.closest(".ap-bar"),pane=e.closest(".ap-scroll");
+    return {full:elementPlacement(e)?.full,flow:!!pane&&bar.parentElement===pane,height:e.getBoundingClientRect().height,footer:bar.clientHeight};
+  });
+  console.log("FIND_READING_FOOTER",JSON.stringify(geometry));
+  assert.ok(geometry.full&&geometry.flow,JSON.stringify(geometry));
+  assert.equal(calls.length,before);
+});
+
+for(const mode of ["contact","footer","scroll","newer","latched"])test("Find · enlarged reading actions preserve reader on rotation "+mode,async t=>{
+  const latched=mode==="latched";
+  const {p,panel,directory,find,pick,button,calls}=await mount(t,latched?320:1180,latched?240:340);
+  await p.addStyleTag({content:".ap-panel .ap-reading{font-size:30px!important;"+(mode==="scroll"?"min-height:400px":"")+"}.ap-panel .ap-btn{font-size:28px!important;font-family:monospace!important;letter-spacing:.12em!important}"});
+  await directory();await find();await pick("Release helper").press("Enter");
+  await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray"),open=button("Open in Knowledge"),pane=panel.locator(".ap-scroll");
+  const sample=()=>panel.evaluate(async p=>{
+    const {elementPlacement}=await import("/ui.js"),b=p.querySelector(".ap-scroll"),bar=p.querySelector(".ap-bar"),focus=document.activeElement;
+    return {active:focus.textContent.trim()||focus.getAttribute("aria-label"),full:elementPlacement(focus)?.full,flow:bar.parentElement===b,scroll:b.scrollTop,
+      height:focus.getBoundingClientRect().height,top:focus.getBoundingClientRect().top,bottom:focus.getBoundingClientRect().bottom};
+  });
+  await contact.focus();await contact.evaluate(e=>e.scrollIntoView({block:"nearest",behavior:"instant"}));
+  const first=await sample();assert.ok(first.full,JSON.stringify(first));
+  if(mode==="footer")await p.keyboard.press("Tab");
+  if(mode==="newer")await button("Back").focus();
+  if(mode==="scroll"){
+    assert.ok(first.scroll>0);
+    const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-10000);
+    await p.waitForFunction(()=>document.querySelector(".ap-scroll").scrollTop===0);
+    await p.waitForTimeout(100);
+  }
+  const before=await sample(),requests=calls.length;
+  await p.setViewportSize(latched?{width:1180,height:340}:{width:320,height:240});
+  await p.waitForTimeout(160);const rotated=await sample();
+  if(mode==="footer")await p.keyboard.press("Shift+Tab");
+  else if(mode==="contact"||latched)await p.keyboard.press("Tab");
+  await p.waitForTimeout(160);const next=await sample();
+  console.log("FIND_READING_ROTATE",JSON.stringify({mode,first,before,rotated,next}));
+  if(mode==="footer")assert.ok(rotated.full&&next.active==="Message Sam Ray"&&next.full&&next.flow,JSON.stringify(next));
+  else if(mode==="newer")assert.ok(await button("Back").evaluate(e=>e===document.activeElement));
+  else if(mode==="scroll")assert.ok(next.active==="Message Sam Ray"&&!next.full&&next.scroll===0,JSON.stringify(next));
+  else assert.ok(rotated.full&&next.active==="Open in Knowledge"&&next.full&&next.flow,JSON.stringify({rotated,next}));
+  assert.equal(calls.length,requests);assert.ok(!await p.isVisible("#detail"));
+});
+
 for(const width of [320,1180])for(const move of ["scroll","focus"])test("Find · late author contact error honors deliberate "+move+" at "+width,async t=>{
   const {p,panel,directory,find,pick,button,state,calls}=await mount(t,width,340);
   await p.addStyleTag({content:".ap-panel .ap-reading{font-size:30px!important;min-height:400px}"});

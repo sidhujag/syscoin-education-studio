@@ -388,37 +388,65 @@ def _tokens(text):
         "help","the","and","our","this","use","how","has","for","should","with","please","can","from"}
 
 
+def _topic_matches(tokens):
+    """Match each requested noun once, including ambiguous plural forms."""
+    from functools import lru_cache
+    from lemminflect import getInflection, getLemma
+    from pluralizer import Pluralizer
+    from . import client_terms
+    nouns = Pluralizer()
+
+    @lru_cache(maxsize=2048)
+    def roots(word):
+        if (len(word) <= 3 or not word.isascii() or not word.isalpha()
+                or not any(client_terms._kept_terms((word,)))):
+            return frozenset([word])
+        # Use the noun dictionary before guessing from the spelling. One
+        # plural can have several genuine readings, such as axe and axis.
+        known = getLemma(word, upos="NOUN", lemmatize_oov=False)
+        if not known:
+            return frozenset([nouns.singular(word)])
+        if known == (word,):
+            forms = getInflection(word, tag="NNS", inflect_oov=False)
+            # Some collective nouns are also plurals of another noun.
+            if word in forms and len(forms) > 1:
+                return frozenset([word, nouns.singular(word)])
+        return frozenset(known)
+
+    # Treat overlapping readings of the same requested word as a single
+    # topic. A field cannot score extra points for repeating that word.
+    topics = set()
+    for word in tokens:
+        group = roots(word)
+        overlap = {topic for topic in topics if not group.isdisjoint(topic)}
+        topics.difference_update(overlap)
+        topics.add(group.union(*overlap))
+
+    def matches(field):
+        available = {root for word in client_terms._words(field) for root in roots(word)}
+        return {topic for topic in topics if not topic.isdisjoint(available)}
+    return matches
+
+
 def _matches(cards,query,actor,limit,*,hosted=False,project=None):
     browse=query in ("@guides","@guides:mine")
     targeted=query.startswith("@guides:")
     topic=query.removeprefix("@guides:").strip()
     from . import org_agent_library as library, org_knowledge, guide_sources, client_terms
-    from functools import lru_cache
-    from pluralizer import Pluralizer
     terms=_tokens(" ".join(client_terms._terms(topic)))
     series=next((name for name,aliases in guide_sources.SERIES if topic.casefold() in aliases),None)
     symbols=[re.compile(r"(?<!\w)"+re.escape(key)+r"\b",re.I)
              for key in set(_SYMBOL.findall(topic.casefold()))]
-    singular=lru_cache(maxsize=2048)(Pluralizer().singular)
-
-    def search_words(tokens):
-        # Retain the spelling of identifiers, short words and stop words.
-        # Count a noun once even when both forms occur in a single field.
-        words=set(tokens)
-        ordinary={w for w in client_terms._kept_terms(words) if w.isascii() and w.isalpha() and len(w)>3}
-        return (words-ordinary) | {singular(w) for w in ordinary}
-
     explicit=targeted or not hosted
     # Consume whole symbols before tokenizing prose. Punctuation or an
     # adjacent topic must not turn command or identifier fragments into hits.
     plain=_SYMBOL.sub(" ",topic.casefold()) if explicit and symbols else topic
-    explicit_words=set()
     if explicit and not browse:
         if symbols:
             selected=client_terms._terms(plain)
         else:
             selected=client_terms._words(plain) if targeted else client_terms._literal_query(plain)[0]
-        explicit_words=search_words(selected)
+        matching=_topic_matches(selected)
     literal=set(islice(dict.fromkeys(org_knowledge._terms(plain)),org_knowledge.MAX_TERMS))
     wanted = ""
     if not hosted and not browse and not topic.isdecimal():
@@ -448,9 +476,9 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
                     library._search_field(card["summary"]+"\0"+card["example"]),
                     library._search_field(card["url"])]
             if explicit and not browse:
-                title=explicit_words & search_words(client_terms._words(fields[0]))
-                details=explicit_words & search_words(client_terms._words(fields[1]))
-                source=explicit_words & search_words(client_terms._words(fields[2].split("://",1)[-1]))
+                title=matching(fields[0])
+                details=matching(fields[1])
+                source=matching(fields[2].split("://",1)[-1])
                 exact=any(key.search(" ".join(fields)) for key in symbols)
                 score=12*len(title)+4*len(details-title)+2*len(source-title-details)+24*exact
             else:

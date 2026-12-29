@@ -1,5 +1,6 @@
 fastapi==0.168.1
 pluralizer==2.0.0
+lemminflect==0.2.4
 uvicorn==0.57.0
 google-auth[requests]==2.63.7
 cryptography==51.0.1

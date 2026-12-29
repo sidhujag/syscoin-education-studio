@@ -471,7 +471,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const initial=append?before:saved?.path?.[0];
     if(initial)params.before=initial;
     const oldKey=key;
-    more.hidden=true;showProgress(status,"Searching…","Still searching…");
+    more.hidden=true;showProgress(status,"Searching…","Still searching…",{updateSlow:update=>{
+      // Record pending reader motion before the delayed label changes.
+      // WebKit may synchronously move its anchor when the label reflows.
+      observe();update();
+      if(paging&&ownsFocus()&&request===read&&valid())prior=sample();
+    }});
     // Paging or an explicit Retry removes its launcher while loading. Park
     // only that focus so a deliberate move elsewhere supersedes the handoff.
     if(pagingFocus){

@@ -363,11 +363,17 @@ def read(db, actor, now, data, *, scope=None):
     before = store.integer(data.get("before",0),0,2**63-1,"before")
     query = _key(store.clean(data.get("query",""),200,"search",optional=True))
     items = []
+    next_before = 0
     for item in _messages(db,now,thread,before,query):
         if len(items)==PAGE:
-            return dict(thread=thread,items=items,before=items[-1]["id"])
+            next_before = items[-1]["id"]
+            break
         items.append(item)
-    return dict(thread=thread,items=items,before=0)
+    # Same current oversight boundary as linked discussions: expose no
+    # amendment endpoint the coordinator cannot independently read.
+    from . import org_chat_sources
+    org_chat_sources.annotate(db,now,actor,items,task=True)
+    return dict(thread=thread,items=items,before=next_before)
 
 
 def _scope(db, who, context, now, *, applicant=None):

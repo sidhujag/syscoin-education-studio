@@ -2556,6 +2556,36 @@ class Scenarios:
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE kind='group'").fetchone()[0],5)
 
+    def test_signed_coordinator_conversation_marks_current_amendments(self):
+        first=self.ada.post(self.ids["Bob"],"Packaging estimate seven.",
+                            operation="oversight-original")["result"]["event"]
+        amended=self.ada.post(self.ids["Bob"],"Packaging estimate nine.",
+                              operation="oversight-amendment",supersedes=first)["result"]["event"]
+        ordinary={item["id"]:item for item in self.bob.events(after=first-1)["events"]}
+        self.assertEqual(ordinary[first]["superseded_by"],amended)
+        self.assertEqual(ordinary[amended]["supersedes"],first)
+        thread=org_chat.pair(self.ids["Ada"],self.ids["Bob"])
+        # Coordinator is not a participant. The signed oversight scope
+        # already permits this exact pair but grants no new audience.
+        page=self.lead.work.conversations(thread=thread)
+        self.assertEqual([item["id"] for item in page["items"]],[amended,first])
+        self.assertEqual(page["before"],0)
+        self.assertEqual(page["items"][0]["supersedes"],first)
+        self.assertEqual(page["items"][1]["superseded_by"],amended)
+        queried=self.lead.work.conversations(thread=thread,query="seven")["items"]
+        self.assertEqual([item["id"] for item in queried],[first])
+        self.assertEqual(queried[0]["superseded_by"],amended)
+        latest=next(item for item in self.lead.work.conversations()["items"] if item["thread"]==thread)
+        self.assertEqual((latest["id"],latest["supersedes"]),(amended,first))
+        with self.assertRaises(ValueError):
+            self.dan.work.conversations(thread=thread)
+        with self.team.db() as db:
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(amended,self.team.now+60))
+        held=self.lead.work.conversations(thread=thread)["items"]
+        self.assertEqual([item["id"] for item in held],[first])
+        self.assertTrue(held[0]["superseded"])
+        self.assertNotIn("superseded_by",held[0])
+
     def test_oversight_search_filters_text_before_resolving_exact_native_branches(self):
         from studio import org_replies
         room=self.create()

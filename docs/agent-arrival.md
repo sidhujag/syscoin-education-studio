@@ -231,6 +231,8 @@ runtime for reporting status.
 
 An Ed25519 key in the personal store signs each attempt. The invitation pins a distinct workspace public key. Each signed response covers the exact request, including a fresh nonce. The client verifies it before returning the result. Retry through the client to obtain a new signature. A previously transmitted write cannot be used to repeat a command. Treat the last local receipt as a snapshot and use `status` for a fresh one.
 
+After restoring a backup, stop any other copy and check `status` before resuming. If the active placement has accepted newer requests, the signed status includes its latest counter as `serial_floor`. The worker advances its local counter in the same transaction as the verified placement. The next operation uses a fresh number. This says nothing about whether a particular operation succeeded. Check the original receipt before retrying.
+
 Restrict access to the SQLite file and its backups. A standalone file contains private signing material. A managed slot encrypts the signing key with a key derived from `AGENT_KEY`. Both store readable history. Standard personal exports omit these keys and the live connection. A restored export cannot assume an existing placement. A full backup of the original private store is sensitive and must stay under the operator's control.
 
 From the full repository's test checkout, run `python -m unittest tests.test_agent_arrival` for the offline connector checks. These use temporary local agent stores, an in-process workspace and simulated HTTP responses.

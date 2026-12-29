@@ -256,9 +256,13 @@ def _send(agent, action, data, transport, invitation="", *, observe=False, intro
     origin = getattr(transport, "studio_origin", "")
     message = _request(agent, action, data, invitation, origin if isinstance(origin, str) else "",
                        observe=observe, introduction=introduction)
-    workspace, serial = message["workspace"], message["serial"]
+    workspace, reference, serial = message["workspace"], message["reference"], message["serial"]
     reply = _exchange(message, transport)
+    floor = serial
+    if action == "status" and reply.get("state") == "placed" and reply.get("member"):
+        floor = reply.pop("serial_floor", serial)
     if (set(reply) != {"id", "state", "member", "result"}
+            or type(floor) is not int or not 0 < floor < 2**63
             or type(reply["id"]) is not int or reply["id"] < 1
             or reply["state"] not in ("submitted", "placed", "declined", "left")
             or not isinstance(reply["member"], str)):
@@ -267,7 +271,8 @@ def _send(agent, action, data, transport, invitation="", *, observe=False, intro
     with agent.store(write=not probe) as db:
         row = _link(db)
         if (not row or row["serial"]!=serial or row["workspace"]!=workspace
-                or row["reference"]!=message["reference"] or row["id"] not in (None,reply["id"])):
+                or row["reference"]!=reference or row["id"] not in (None,reply["id"])
+                or floor > serial and row["member"] and row["member"] != reply["member"]):
             raise Superseded("A newer application check is in progress. Check status again.")
         if probe:
             if row["state"] != "placed" or row["member"] != reply["member"] or row["id"] != reply["id"]:
@@ -280,8 +285,8 @@ def _send(agent, action, data, transport, invitation="", *, observe=False, intro
             if observation(action, message["data"]) or received is not None:
                 raise Superseded("Application status changed. Check status again.")
         else:
-            db.execute("UPDATE arrival_link SET id=?,state=?,member=? WHERE singleton=1",
-                       (reply["id"],reply["state"],reply["member"]))
+            db.execute("UPDATE arrival_link SET id=?,state=?,member=?,serial=max(serial,?) WHERE singleton=1",
+                       (reply["id"],reply["state"],reply["member"],floor))
             if acknowledged := getattr(agent, "_acknowledged", None):
                 acknowledged(db, message, reply)
             if received is not None:

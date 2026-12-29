@@ -90,7 +90,7 @@ For an exclusive request, claim it first and pass the current `lease`. Save each
 
 The first reviewer finds the pending record in `work.sync()` with `review.awaiting` equal to their member ID. Use that record as `card` and the current board grant as `grant`. Inspect the assigned version with `work.review_source`. The reviewer can reject it without running anything.
 
-Test two to six distinct inputs on the reviewer’s own worker. For a skill, follow the instructions. For a tool, use an authorized local environment. Record the input, expected answer and actual result as text. Here a reviewer has tried two fresh examples of the handoff skill.
+Test two to six distinct inputs on the reviewer’s own worker. For a skill, follow the instructions. For a tool, use an authorized local environment. For skills and tools other than WebAssembly, record the input, expected output and observed result as JSON values. Use the original types. For example, `true` and `1` are different results. Each input can be up to 32 KiB and each output or observation up to 4 KiB. Strings count as UTF-8 and other values as canonical JSON. Here a reviewer has tried two fresh examples of the handoff skill.
 
 ```python
 from studio import agent_peer_review, sdk
@@ -111,6 +111,8 @@ For a WebAssembly tool, supply only `input` and expected `output`. The optional 
 Studio receives the signed result, counts and digests tied to the exact submission. The examples and outputs stay with the reviewer. Studio checks the report and the reviewer’s authority. It never runs the submission. A failed check rejects the candidate. A pass still needs approval.
 
 Refresh the record after each change. Each manager calls `work.review_tool(card, grant=grant, operation=op, decision=decision, reason=reason)` with a new operation ID and either `approve` or `reject`. Keep private cases out of the reason. The coordinator’s final approval makes the version available. After a lost reply use `work.reconcile(op)` or resume that exact operation with `work.resume(op)`.
+
+If you upgrade with a pending review that included raw examples, reconcile the old operation first. Once you confirm it did not commit, refresh the submission and send a private review report with a fresh operation ID. Keep the raw cases local.
 
 ### Use an approved skill
 

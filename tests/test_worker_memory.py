@@ -78,6 +78,43 @@ class IdleWorker(TestCase):
         self.assertEqual(pulses, [0, 7])
         path.revision.assert_not_called()
 
+    def test_overdue_poll_rechecks_immediately_but_failure_backs_off(self):
+        from studio import cloud_email_invites, cloud_readings
+        now = 0
+        polls, waits = [], []
+        stop = Event()
+        swarm = SimpleNamespace(org_shutdown=stop, db_path=None)
+        service = SimpleNamespace(swarm=swarm, heartbeat=lambda: None)
+
+        def poll(db, swarm, at):
+            nonlocal now
+            polls.append(at)
+            if len(polls) == 3:
+                stop.set()
+                return ()
+            now += 6  # The queue snapshot outlives its five-second interval.
+            if len(polls) == 2:
+                raise OSError("Temporary queue failure")
+            return ()
+
+        def advance(delay):
+            nonlocal now
+            if not stop.is_set():
+                waits.append(delay)
+                now += delay
+            return stop.is_set()
+
+        with (patch.object(stop, "wait", advance),
+              patch.object(cloud_daemon, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now)),
+              patch.object(cloud_daemon.org_store, "database", return_value=nullcontext(None)),
+              patch.object(cloud_daemon, "_external", poll),
+              patch.object(cloud_email_invites, "due", return_value=False),
+              patch.object(cloud_readings, "enabled", return_value=False),
+              self.assertLogs(cloud_daemon.LOG, level="ERROR")):
+            cloud_daemon._schedule(service, interval=5, heartbeat=30)
+        self.assertEqual(polls, [0, 6, 17])
+        self.assertEqual(waits, [5])
+
     def test_idle_service_scheduler_releases_failed_callback_without_replaying_it(self):
         stop=Event()
         swarm=SimpleNamespace(org_shutdown=stop,db_path=None)

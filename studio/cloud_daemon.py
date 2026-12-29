@@ -107,13 +107,15 @@ def run(service, *, interval=5, heartbeat=30):
                 swarm.org_index = None
 
 
-def _wait(stop, interval, maintenance, heartbeat):
-    """Wait for the next service deadline, with a bounded retry after a failure."""
+def _wait(stop, interval, maintenance, heartbeat, retry):
+    """Catch up overdue work immediately. Only a failed pass needs a retry delay."""
     now = time.monotonic()
     delay = interval
     for deadline in (maintenance, heartbeat):
         if deadline > now:
             delay = min(delay, deadline - now)
+        elif not retry:
+            return
     stop.wait(delay)
 
 
@@ -149,6 +151,7 @@ def _schedule(service, interval, heartbeat):
     with (ThreadPoolExecutor(max_workers=8,thread_name_prefix="server-batch") as batches,
           ThreadPoolExecutor(max_workers=8,thread_name_prefix="studio-services") as workers):
         while not stop.is_set():
+            retry = False
             try:
                 pulse=time.monotonic()>=due
                 if pulse:
@@ -185,8 +188,9 @@ def _schedule(service, interval, heartbeat):
                         dispatchers[task]=(workers.submit(task,service,batches)
                             if task is cloud_servers.tick else workers.submit(task,service))
             except Exception:
+                retry = True
                 LOG.error("Studio could not advance pending services. Rechecking saved state.")
-            _wait(stop, interval, maintenance, due)
+            _wait(stop, interval, maintenance, due, retry)
 
 
 def main():

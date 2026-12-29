@@ -436,9 +436,9 @@ class Study:
         self.progress.setdefault("awaiting",{})[str(target)] = max(self.public,default=0)
 
     def can_try(self, row):
-        # This text study has approval for one primitive batch at a time.
-        # It cannot resolve additional tools or attest to a worked example.
+        # This particular local study only knows how to test WebAssembly tools.
         return (row["kind"]=="contribution" and row["format"]=="tool" and not row.get("skill")
+                and row.get("abi", methods.wasm.ABI)==methods.wasm.ABI
                 and row["state"]=="active" and not row.get("contested")
                 and row["actor"]!=self.binding["member"] and row["id"] not in self.progress["seen"])
 

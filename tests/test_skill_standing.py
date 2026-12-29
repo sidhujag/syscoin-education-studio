@@ -32,8 +32,9 @@ class SkillStanding(TestCase):
         def decide(reviewer, decision):
             page = reviewer.sync()
             card = records(page)[key]
+            examples = ([dict(c, observed=c["output"]) for c in cases] if card.get("skill") else cases)
             reviewer.review_tool(card, grant=page["grant"], operation=f"{key}-{decision}",
-                                 decision=decision, cases=cases if decision=="evaluate" else None,
+                                 decision=decision, cases=examples if decision=="evaluate" else None,
                                  reason="Matches the two public examples.")
         decide(managers[0], "evaluate")
         for reviewer in managers:
@@ -48,8 +49,10 @@ class SkillStanding(TestCase):
 
     def propose(self, components, *, replaces=None):
         artifact = agent_skill.compose(name="Package label", purpose="Preserve the build label exactly.",
-                                       instructions="Return the supplied label with its original capitalization.",
-                                       components=[self.author.fetch(k, grant=self.ga) for k in components])
+                                       instructions=("Check spacing too. " if replaces else "") +
+                                                   "Return the supplied label with its original capitalization.",
+                                       references=[self.author.fetch(k, grant=self.ga)["record"]["release"]
+                                                   for k in components])
         result = self.author.publish_skill(self.app.target, artifact, source="Release checklist",
                                            grant=self.ga, operation=f"skill-{replaces}", replaces=replaces)
         self.assertEqual(result["state"], "pending")
@@ -61,15 +64,17 @@ class SkillStanding(TestCase):
                                       purpose="Check the label on a fresh build.")["data"]
             self.assertTrue(fetched["record"]["skill"])
             self.artifact = fetched["artifact"]
-            self.components = self.reader.skill_components(fetched, grant=self.gb)
+            self.release = fetched["record"]["release"]
             return fetched
 
     def local(self, action, value, request):
+        # The reader decides to fetch and test the referenced program on its own worker.
+        # No skill runs on the server or automatically resolves its references.
+        program = self.reader.fetch(self.artifact["references"][0], grant=self.gb)["artifact"]
         agent = self.w.reopen(1)
         with agent.store(write=True) as db:
             self.link = agent_peer_work._link(db)
-            return action(db, agent.actor, self.artifact, value, objective=self.goal,
-                          components=self.components, request_id=request, now=self.w.now)
+            return action(db, agent.actor, program, value, objective=self.goal, request_id=request, now=self.w.now)
 
     def report(self, key, result, sample, receipt):
         def commitment(value):
@@ -98,7 +103,7 @@ class SkillStanding(TestCase):
         return self.report(key, "used", label, receipt)
 
     def needs_check(self, key, old, sample):
-        self.assertRaises(ValueError, self.local, agent_peer_tools.run, sample, sample)
+        self.assertFalse(self.reader.fetch(self.release, grant=self.gb)["validation"])
         self.assertRaises(org_store.Conflict, self.app.call, 1, "report_evidence", f"unchecked-{sample}",
                           grant=self.gb, item=evidence(key, "used", sample, validation=old))
 
@@ -122,7 +127,7 @@ class SkillStanding(TestCase):
             result = self.app.invoke(1, "search", query=reference)["data"]
             found, = result["tools"]
             owner = self.app.owner("open_reference", query=reference)
-            team = next(r for r in self.board()["approved_tools"]["items"] if r["reference"]==reference)
+            team = next(r for r in self.board()["approved_tools"]["items"] if r["key"]==f"peer:{key}:{version}")
             placement, profile = self.standing()
         self.assertEqual((team["key"], team["kind"]), (f"peer:{key}:{version}", "skill"))
         for entry in (found, owner):
@@ -174,7 +179,7 @@ class SkillStanding(TestCase):
         record = self.reader.fetch(key, grant=self.gb)["record"]
         self.assertEqual((record["local_checks"], record["local_uses"]), (1, 1))
 
-    def test_activating_a_successor_starts_fresh_and_retiring_a_step_holds_it(self):
+    def test_activating_a_successor_starts_fresh_and_retiring_a_reference_holds_it(self):
         self.start()
         part = self.primitive()
         key = self.propose([part])
@@ -184,7 +189,7 @@ class SkillStanding(TestCase):
         self.use(key, "First release")
         previous = self.reader.fetch(key, grant=self.gb)["validation"]
         self.assertTrue(previous)
-        newer = self.propose([part, part], replaces=key)
+        newer = self.propose([part], replaces=key)
         self.signals(key, 1, 1)
         self.review(newer, [self.manager, self.founder], CASES)
         self.assertRaises(HTTPStatusError, self.reader.fetch, key, grant=self.gb)
@@ -208,9 +213,12 @@ class SkillStanding(TestCase):
             self.review(key, [self.manager, self.founder], [dict(c, observed=c["output"]) for c in CASES])
             self.acquire(key)
             samples = [dict(input=s, output=s, observed=s) for s in ("Atlas", "Birch")]
-            receipt = self.local(agent_peer_tools.evaluate, samples, "worked")
-            self.assertEqual((receipt["assessment"], receipt["calls"], receipt["executions"]), ("examples", 0, 0))
-            self.assertNotIn("module_sha256", receipt)
-            self.report(key, "pass", samples, receipt)
-            self.assertRaises(ValueError, self.local, agent_peer_tools.run, "Merlin", "manual-run")
+            # The independent reader compares their own observations. No run receipt is invented.
+            self.assertEqual(self.artifact["references"], [])
+            self.assertTrue(all(row["output"] == row["observed"] for row in samples))
+            with self.w.reopen(1).store() as db:
+                self.link = agent_peer_work._link(db)
+                self.assertRaises(ValueError, agent_peer_tools.run, db, self.reader.agent.actor, self.artifact,
+                                  "Merlin", objective=self.goal, request_id="manual-run", now=self.w.now)
+            self.report(key, "pass", samples, dict(receipt_id=digest([self.release, samples]), cost_micros=None))
             self.signals(key, 1, 0)

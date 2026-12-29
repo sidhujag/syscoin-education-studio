@@ -301,6 +301,8 @@ class Board:
                 self.records[item]["published"] = item not in self._drafts
                 if d.get("skill"):
                     self.records[item]["skill"] = True
+            if d.get("abi"):
+                self.records[item]["abi"] = d["abi"]
             if review:
                 self.records[item]["review"] = review
             if oversight:
@@ -468,6 +470,7 @@ class Board:
             from .agent_peer_tools import fingerprint
             artifact = item["artifact"]
             data["fingerprint"] = fingerprint(artifact)
+            data["abi"] = artifact["abi"]
             if agent_skill.is_skill(artifact):
                 from . import org_peer_resources
                 from .agent_release import typed_key

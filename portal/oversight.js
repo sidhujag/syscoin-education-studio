@@ -1,15 +1,13 @@
-import { $, node, statusText, button, elementPlacement, ownedReader, localTimestamp as stamp } from "./ui.js";
+import { $, node, statusText, button, elementPlacement, evidenceLabel, reviewProgress, ownedReader, localTimestamp as stamp } from "./ui.js";
 import { dollars, hasReportedCost, operations } from "./learning.js";
 
-const names={...operations,private_patch:"Prepare a private patch",ordinary:"Historical hosted model calls",helper:"Historical hosted child calls",
-  tasks:"Reviewed tasks",unscored:"Other tasks",tools:"Tool adoptions",tool_runs:"Tool runs",
+const names={...operations,private_patch:"Prepare a private patch",ordinary:"Ordinary model calls",helper:"Helper inference",
+  tasks:"Reviewed tasks",unscored:"Other tasks",publication:"Publications",
   voice:"Voice",studies:"Studies",compute:"Compute",rentals:"Rentals"};
 const state={active:"Granted",paused:"Needs new approval",daily_limit:"Daily limit reached",budget_limit:"Budget limited",
-  unavailable:"Target unavailable",private:"Private",pending:"Awaiting review",checked:"Awaiting approval",
-  rejected:"Rejected",approved:"Approved",rolled_back:"Rolled back",withdrawn:"Withdrawn",failed:"Tests failed"};
-const decision={next:"Next turn",objective:"Objective",measured:"Based on checks",submit:"Submitted",
-  checked:"Checked",rejected:"Tests failed",reject:"Requested changes",endorse:"Signed off",
-  approve:"Approved for Studio",rollback:"Rolled back",withdraw:"Withdrew"};
+  unavailable:"Target unavailable"};
+const decision={next:"Next turn",objective:"Objective",measured:"Based on checks",
+  checked:"Checked",rejected:"Check failed",reject:"Rejected",endorse:"Signed off",approve:"Approved for Studio"};
 const money=n=>n==null?"Price unknown":dollars(n);
 
 function line(heading,...fields){
@@ -23,25 +21,19 @@ function group(label,rows){
   area.append(...rows);
   return area;
 }
-function version(t){
-  const scope=t.scope==="review"?"For review":t.shared?"Shared now":t.personal?"Personal use":"Inactive";
-  const approval=t.review_changed||t.review_closed?"Review closed":
-    t.state==="approved"&&!t.shared?"Previously approved":state[t.state];
-  return line(t.name+" · v"+t.version,t.skill&&"Skill",approval,scope,
-    t.review_changed&&"Reporting line changed. Submit a new revision",
-    t.review_closed&&"Check the latest version",
-    t.awaiting&&(t.reviews_left===1?"Final review by ":"Next review by ")+(t.reviewer_name||t.awaiting),
-    t.reviews_left>1&&t.reviews_left+" sign-offs left",
-    t.tested!=null&&"Author tests "+t.passed+"/"+t.tested,
-    t.independent&&(t.independent.assessment==="examples"?"Examples checked ":"Independent ")+t.independent.passed+"/"+t.independent.tested,
-    t.regression&&(t.regression.tested?"Previous cases "+t.regression.passed+"/"+t.regression.tested:
-      "Previous cases unavailable"),
-    t.restored!=null&&(t.restored?"Restored v"+t.restored:"Disabled on rollback"),"ID "+t.id.slice(0,8));
+const release=(id,version)=>id.replace(/^peer-/,"peer:")+":"+version;
+function review(t){
+  const item={...t,kind:"tool",release:release(t.id,t.version),reviewer:t.awaiting};
+  const check=t.independent;
+  return line(t.name+" · v"+t.version,t.skill?"Skill":"Tool",item.release,evidenceLabel(item),
+    check?(check.assessment==="examples"?"Examples checked ":"Worker tests ")+check.passed+"/"+check.tested:
+      t.state==="checked"&&"Independent check passed",
+    reviewProgress(item));
 }
 function choice(item){
   const label=decision[item.action]||item.action;
   const title=item.kind==="model"?label+" · "+item.route:
-    item.kind==="tool"?label+" tool "+item.tool+" v"+item.version:"Team assessment · "+label;
+    item.kind==="tool"?label+" · "+release(item.tool,item.version):"Team assessment · "+label;
   return line(title,stamp(item.at));
 }
 function permission(p){
@@ -278,13 +270,13 @@ function report(data){
       "Under $0.000001 per outcome":dollars(r.per_outcome_micros)+" per outcome")));
   const costs=usage.length?group("Recorded usage and outcomes",usage):null;
   if(costs)costs.querySelector("summary").after(node("p","","Studio-recorded attempts only. Categories can overlap."));
-  const calls=m.recent.map(r=>line("#"+r.turn+" · "+r.route,r.at&&stamp(r.at),r.step,r.status,r.effort+" effort",
+  const calls=m.recent.map(r=>line("#"+r.turn+" · "+r.route,r.at&&stamp(r.at),r.status,r.effort+" effort",
     r.input_tokens==null||r.output_tokens==null?"Token count unknown":r.input_tokens+" in / "+r.output_tokens+" out",
     r.elapsed_ms!=null&&r.elapsed_ms+" ms",money(r.cost_micros)));
   const sections=[head,...data.attention.map(note=>node("p","inspection-note",note))];
   if(calls.length)sections.push(group("Historical hosted model receipts",calls));
   if(data.decisions.length)sections.push(group("Recorded decisions",data.decisions.map(choice)));
-  if(data.tools.length)sections.push(group("Studio tool records",data.tools.map(version)));
+  if(data.tools.length)sections.push(group("Assigned tool and skill reviews",data.tools.map(review)));
   sections.push(permissions.length?group("Studio operation grants",permissions):
     line("Studio operation grants","No current operation grants."));
   if(costs)sections.push(costs);

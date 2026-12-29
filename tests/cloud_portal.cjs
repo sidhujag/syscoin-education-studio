@@ -11159,19 +11159,21 @@ for(const width of [320,1180]){
   test("Objective costs · shared portable bill has no guessed member amounts "+width,async t=>{
     const {p,inspect,posts}=await learningPage(t,width,"activity",board=>{
       const objective="goal:"+"a".repeat(32);
-      board.objectives=[{objective,current:true,attempts:2,charges:1,inputs:0,outputs:0,unknown:0,
-        reported_micros:1250000,outcomes:0,per_outcome_micros:null,kinds:{tools:2}}];
-      board.confirmed_usage=[{objective,member:null,usage_ref:"wasm:batch",cost_micros:1250000,started:now}];
-      board.costs={tool_runs:{attempts:2,reported_micros:1250000,unallocated_micros:1250000,
-        shared_invoices:1,unknown:0,members:["eng","dev-1"].map(member=>({member,attempts:1,
-          unknown:1,reported_micros:null,unallocated_attempts:1}))}};
+      board.objectives=[{objective,current:true,attempts:2,charges:1,inputs:10,outputs:3,unknown:0,
+        reported_micros:1250000,outcomes:0,per_outcome_micros:null,kinds:{publication:1,helper:1}}];
+      board.confirmed_usage=[];board.unpriced=[];
+      const split=member=>({attempts:1,outcomes:0,reported_micros:1250000,unallocated_micros:1250000,
+        shared_invoices:1,unknown:0,members:[{member,attempts:1,outcomes:0,unknown:1,reported_micros:null,unallocated_attempts:1}]});
+      board.costs={publication:split("eng"),helper:split("dev-1")};
     });
-    await inspect("Cost by objective");await inspect("Recent confirmed charges");
-    await inspect("Cost per outcome");await inspect("Tool executions");
+    await inspect("Cost by objective");await inspect("Current objective");
+    await inspect("Cost per outcome");await inspect("Publications");await inspect("Helper inference");
     await inspect("Member · Sam");await inspect("Member · Alex");
     const text=await p.innerText("#experiments");
-    assert.match(text,/Member\s+Multiple members/);
-    assert.match(text,/Unallocated\s+\$1\.25/);
+    assert.match(text,/Attempts\s+2\s+Charges\s+1\s+Known costs\s+\$1\.25/);
+    assert.doesNotMatch(text,/Recent confirmed charges|Record a missing price/);
+    assert.equal(text.match(/Shared invoices\s+1/g)?.length,2);
+    assert.equal(text.match(/Unallocated\s+\$1\.25/g)?.length,2);
     assert.equal(text.match(/Shared cost split unknown/g)?.length,2);
     assert.equal(text.match(/Attempts with unknown shares\s+1/g)?.length,2);
     assert.doesNotMatch(text,/\$0\.00/);
@@ -11280,7 +11282,7 @@ for(const width of [320,1180]){
         studies:{...row,members:[{...row,member:"eng"}]},
         tasks:{attempts:2,outcomes:1,pending:1,unknown:1,reported_micros:270000,
           held_micros:230000,per_outcome_micros:null,members:[]},
-        tools:{attempts:1,outcomes:1,unknown:1,reported_micros:0,per_outcome_micros:null,members:[]},
+        publication:{attempts:1,outcomes:0,unknown:1,reported_micros:0,per_outcome_micros:null,members:[]},
         service_write:{attempts:3,outcomes:3,unknown:0,reported_micros:1,per_outcome_micros:0,members:[]},
         service_read:{attempts:2,outcomes:2,unknown:0,reported_micros:"9007199254740993",
           per_outcome_micros:4503599627370497,members:[]}
@@ -11294,9 +11296,11 @@ for(const width of [320,1180]){
       assert.ok(progress.includes(word),word);
     await inspect("Cost per outcome");await inspect("Study findings");await inspect("Lead · Sam (eng)");
     await inspect("Managed tasks with criteria");await inspect("Read from a service");
-    await inspect("Write to a service");await inspect("Shared tools");
+    await inspect("Write to a service");await inspect("Publications");
     const text=await p.innerText("#experiments");
-    assert.ok(text.includes("Less than $0.000001")&&text.includes("internal adoptions"));
+    assert.ok(text.includes("Less than $0.000001"));
+    assert.match(text,/Reported\s+Unknown/);
+    assert.doesNotMatch(text,/internal adoptions|priority credits/);
     assert.doesNotMatch(text,/\$0\.00 per outcome/);
     for(const phrase of ["Negative findings","$0.750001","Per adoption","$1.500001","Cost unconfirmed",
         "Additional hold","$0.23","$0.27","$9,007,199,254.740993"])assert.ok(text.includes(phrase),phrase);
@@ -16034,24 +16038,25 @@ async function inspectionChat(t,width=390,wheel=false){
   return f;
 }
 function inspectionReceipt(member,route="lab:local-one"){
+  const review={scope:"review",awaiting:member,reviewer_name:({coordinator:"Aster",eng:"Sam"})[member],
+    reviews_left:member==="coordinator"?1:2};
   return {member,as_of:now,mode:"independent",settings:{voice:"ash",recall:3},
     model:{source:"agent",route:"Agent-managed",reason:"Model selection and credentials stay on the worker.",
       tools:[],choices:[],checks:[],
       recent:[{turn:8,route:"openai:previous",status:"completed",effort:"medium",input_tokens:23,
-        output_tokens:8,cost_micros:null,elapsed_ms:900,at:now-1,step:"child"},
+        output_tokens:8,cost_micros:null,elapsed_ms:900,at:now-1},
         {turn:7,route,status:"completed",effort:"low",input_tokens:10,output_tokens:2,cost_micros:0,at:now-2}]},
     attention:["Turn #6 is unconfirmed. Check the original provider receipt before repeating."],
-    decisions:[{kind:"tool",tool:"12345678",version:2,action:"rollback",at:now-4}],
-    tools:[{id:"12345678",name:"Parser",version:2,state:"rolled_back",tested:3,passed:3,restored:1,
-      independent:{tested:2,passed:2},regression:{tested:5,passed:5}},
-      {id:"12345678",name:"Parser",version:1,state:"approved",shared:true},
-      {id:"abcdefgh",name:"Clip",version:3,state:"checked",awaiting:"manager-9",reviewer_name:"Jess Lane",reviews_left:2},
-      {id:"23456789",name:"Search",version:2,state:"checked",awaiting:"coordinator",reviewer_name:"Aster",reviews_left:1}],
+    decisions:[{kind:"tool",tool:"peer-1234500",version:2,action:"checked",at:now-4}],
+    tools:review.reviewer_name?[{...review,id:"peer-1234501",name:"Parser",version:2,state:"pending"},
+      {...review,id:"peer-1234502",name:"Handoff",version:2,state:"checked",skill:true},
+      {...review,id:"peer-1234503",name:"Clip",version:3,state:"checked",skill:true,independent:{tested:2,passed:2,assessment:"examples"}},
+      {...review,id:"peer-1234504",name:"Search",version:2,state:"checked",independent:{tested:3,passed:3}}]:[],
     permissions:[{id:4,action:"service_read",team:true,status:"active",calls_left:2,
       max_micros:1,remaining_micros:5,expires_at:now+86400}],
-    usage:[{kind:"tasks",attempts:2,unknown:0,outcomes:1,negative:1,reported_micros:1250000,per_outcome_micros:1250000},
+    usage:[{kind:"studies",attempts:2,unknown:0,outcomes:1,negative:1,reported_micros:1250000,per_outcome_micros:1250000},
       {kind:"helper",attempts:1,unknown:1,outcomes:0,reported_micros:null},
-      {kind:"ordinary",attempts:2,unknown:1,unallocated_attempts:1,outcomes:0,reported_micros:50000}]};
+      {kind:"publication",attempts:2,unknown:1,unallocated_attempts:1,outcomes:0,reported_micros:50000}]};
 }
 
 
@@ -16321,25 +16326,28 @@ for(const width of [320,1180])test("Member inspection · owner only, explicit re
   await report.getByText("Agent-managed model",{exact:true}).waitFor();
   assert.equal(await p.textContent("#member-inspection > summary"),"Shared activity & access");
   assert.match(await report.innerText(),/Check the original provider receipt/);
-  for(const label of ["Historical hosted model receipts · 2","Recorded decisions · 1","Studio tool records · 4",
+  for(const label of ["Historical hosted model receipts · 2","Recorded decisions · 1","Assigned tool and skill reviews · 4",
     "Studio operation grants · 1","Recorded usage and outcomes · 3"])
     assert.equal(await report.locator("summary").filter({hasText:label}).count(),1,label);
   for(const summary of await report.locator("summary").all())await summary.click();
   const shown=await report.innerText();
   for(const value of ["Model selection and credentials stay on the worker.","lab:local-one","23 in / 8 out",
-    "Price unknown","$0.00","child","Next review by Jess Lane","2 sign-offs left","Final review by Aster",
-    "Rolled back tool 12345678 v2","Restored v1","Shared now","Independent 2/2","Previous cases 5/5","Read from a service",
+    "Price unknown","$0.00","Next review by Sam","2 approvals left","Awaiting independent check","Awaiting approval",
+    "Checked · peer:1234500:2","peer:1234501:2","Examples checked 2/2","Worker tests 3/3","Read from a service","Publications",
     "$0.000001 per call","$1.25 per outcome","1 negative","1 unpriced",
     "Shared cost split unknown · $0.05 reported"])assert.ok(shown.includes(value),value);
-  assert.doesNotMatch(shown,/Saved voice ash|Next turn override|Independent checks|3 of 8/);
+  const handoff=await report.locator("p").filter({hasText:"Handoff · v2"}).innerText();
+  assert.match(handoff,/Skill · peer:1234502:2 · Awaiting approval · Independent check passed/);
+  assert.doesNotMatch(handoff,/\d+\/\d+|Worker tests|Examples checked/);
+  assert.doesNotMatch(shown,/Saved voice ash|Next turn override|Independent checks|3 of 8|Restored v|Author tests|Shared now|Previous cases/);
   assert.ok(await p.locator("#person-more").evaluate(e=>e.scrollWidth<=e.clientWidth));
   assert.ok(await p.locator("#detail").evaluate(e=>e.scrollWidth<=e.clientWidth));
   await p.clock.fastForward(8000);
   assert.equal(count(),1);
-  handlers["member-inspection"]=member=>({...inspectionReceipt(member,"openai:changed"),permissions:[],attention:[]});
+  handlers["member-inspection"]=member=>({...inspectionReceipt(member,"openai:changed"),permissions:[],attention:[],tools:[]});
   await p.click("#inspection-refresh");
   await report.getByText(/#7 · openai:changed/).waitFor({state:"attached"});
-  assert.doesNotMatch(await report.textContent(),/provider receipt|Read from a service/);
+  assert.doesNotMatch(await report.textContent(),/provider receipt|Read from a service|Assigned tool|Handoff/);
   assert.equal(count(),2);
   assert.equal(await p.inputValue("#draft"),"Check this first");
   assert.ok(await p.isVisible("#quote"));
@@ -16387,7 +16395,7 @@ for(const width of [320,1180])test("Member inspection · empty independent profi
   await report.locator("summary").filter({hasText:"Studio operation grants · 1"}).waitFor();
   assert.equal(await report.locator("summary").count(),4);
   assert.doesNotMatch(await report.textContent(),/Historical hosted model receipts|lab:local-one|openai:previous/);
-  for(const value of ["Recorded decisions · 1","Studio tool records · 4","Recorded usage and outcomes · 3"])
+  for(const value of ["Recorded decisions · 1","Assigned tool and skill reviews · 4","Recorded usage and outcomes · 3"])
     assert.equal(await report.locator("summary").filter({hasText:value}).count(),1,value);
   assert.equal(await p.inputValue("#draft"),"Keep this private draft");
   assert.deepEqual(posts,[]);
@@ -16419,6 +16427,7 @@ for(const width of [320,1180])test("Member inspection · switch, late result and
   await p.clock.fastForward(3800);
   assert.doesNotMatch(await report.textContent(),/wrong-person|stale/);
   assert.match(await report.textContent(),/lab:developer/);
+  assert.doesNotMatch(await report.textContent(),/Assigned tool|Handoff|Next review by Sam/);
   assert.deepEqual(ids,["eng","dev-1","dev-1","dev-1"]);
   assert.deepEqual(posts,[]);
 });
@@ -16614,9 +16623,9 @@ test("Member standing · stale results, a failed read and a withdrawn award stay
   let n=0;
   handlers["member-standing"]=member=>{
     if(++n===1){started.resolve();return pending.promise;}
-    if(n===2)return {member:"wrong",as_of:now,credits:900};
+    if(n===2)return {member:"wrong",as_of:now,reputation:900};
     return {member,as_of:now,assessment:{manager:"coordinator",at:now-125,outcome:"support"},
-      reputation:1,credits:2,withdrawn_uses:1,advances:0,reassessment:1};
+      reputation:1,advances:0,reassessment:1};
   };
   await open();await p.click("#branches button");await p.waitForSelector("#messages article");
   await p.click("#profile-toggle");await started.promise;
@@ -16627,9 +16636,8 @@ test("Member standing · stale results, a failed read and a withdrawn award stay
   pending.resolve({member:"eng",as_of:now,advances:800});
   await p.clock.fastForward(3800);
   assert.match(await panel.innerText(),/Last manager review · Support · Aster · 2m ago/);
-  assert.match(await panel.innerText(),/1 verified adopter · 2 workflow credits/);
-  assert.match(await panel.innerText(),/1 workflow use withdrawn/);
-  assert.doesNotMatch(await panel.innerText(),/800|900|verified advancement/);
+  assert.match(await panel.innerText(),/1 guide adopter/);
+  assert.doesNotMatch(await panel.innerText(),/workflow credit|workflow use|800|900|verified advancement/);
   assert.equal(n,3);
   assert.deepEqual(posts,[]);
 });
@@ -25225,13 +25233,13 @@ test("Knowledge · Work attention toggles a focused peer read without mutating w
   assert.deepEqual(queries,[null,"attention",null]);assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])test("Member standing · an open profile drops withdrawn credit and an overturned approval at "+width,async t=>{
+for(const width of [320,1180])test("Member standing · an open profile drops a guide adopter and an overturned approval at "+width,async t=>{
   const {p,user,handlers,start,reads,posts}=await chatDesk(t,width);
   user.standing=true;
   const messages=handlers.messages;
   handlers.messages=member=>({...messages(member),reports:[{title:"Review the remaining cases. ".repeat(90),created_at:now}]});
   const review={key:"peer:31",title:"Check the wallet upgrade",outcome:"approved",at:now-80,reviewer:"coordinator"};
-  let standing={work:{approved:1,latest:review},credits:1,reputation:1};
+  let standing={work:{approved:1,latest:review},reputation:1};
   handlers["member-standing"]=member=>({member,as_of:now,...standing});
   const readsOf=op=>reads.filter(x=>x===op).length;
   const update=async()=>{
@@ -25243,7 +25251,7 @@ for(const width of [320,1180])test("Member standing · an open profile drops wit
   await p.click("#profile-toggle");
   const panel=p.locator("#profile-standing"),task=panel.locator("button");
   await task.focus();
-  assert.match(await panel.innerText(),/1 workflow credit/);
+  assert.match(await panel.innerText(),/1 guide adopter/);
   const position=await p.locator("#person-more").evaluate(el=>{el.scrollTop=20;return el.scrollTop;});
   assert.ok(position>0);
   const initial=readsOf("messages");
@@ -25251,9 +25259,10 @@ for(const width of [320,1180])test("Member standing · an open profile drops wit
   assert.equal(readsOf("member-standing"),2);
   assert.equal(readsOf("messages"),initial+1);
   assert.ok(await task.evaluate(el=>el===document.activeElement));
-  standing={work:standing.work,withdrawn_uses:1};
-  await update();await panel.getByText("1 workflow use withdrawn").waitFor();
-  assert.doesNotMatch(await panel.innerText(),/1 workflow credit/);
+  standing={work:standing.work,reputation:0};
+  await update();await panel.getByText("1 guide adopter").waitFor({state:"detached"});
+  assert.doesNotMatch(await panel.innerText(),/guide adopter/);
+  assert.match(await panel.innerText(),/1 approved/);
   assert.ok(await task.evaluate(el=>el===document.activeElement));
   assert.equal(await p.locator("#person-more").evaluate(el=>el.scrollTop),position);
   standing={};
@@ -25275,21 +25284,21 @@ test("Member standing · work hints supersede a slow reply without a chat read",
   let count=0;
   handlers["member-standing"]=member=>{
     if(++count===2)return old.promise;
-    return {member,as_of:now,...(count===1?{credits:1}:{withdrawn_uses:1})};
+    return {member,as_of:now,reputation:count===1?1:2};
   };
   await open();const link=await ready();await p.click("#branches button");
   await p.waitForSelector("#messages article");await p.click("#profile-toggle");
   const panel=p.locator("#profile-standing");
-  await panel.getByText(/1 workflow credit/).waitFor();
+  await panel.getByText(/1 guide adopter/).waitFor();
   const chats=requests("messages").length;
   for(let i=0;i<12;i++)link.changed("work");
   await until(()=>count===2);
-  assert.match(await panel.innerText(),/1 workflow credit/);
-  link.changed("work");await panel.getByText(/1 workflow use withdrawn/).waitFor();
-  old.resolve({member:"eng",as_of:now,credits:900});
+  assert.match(await panel.innerText(),/1 guide adopter/);
+  link.changed("work");await panel.getByText(/2 guide adopters/).waitFor();
+  old.resolve({member:"eng",as_of:now,reputation:900});
   await p.waitForTimeout(80);
   assert.equal(count,3);
-  assert.doesNotMatch(await panel.innerText(),/900|workflow credit/);
+  assert.doesNotMatch(await panel.innerText(),/900|1 guide adopter/);
   assert.equal(requests("messages").length,chats);
   assert.equal(reads.filter(op=>op==="member-standing").length,3);
   await p.click("#side-close");

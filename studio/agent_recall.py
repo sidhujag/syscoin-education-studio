@@ -494,6 +494,13 @@ def record_evidence(db,ident,agent=None,memo=None):
     return None,None
 
 
+class _ContextMemo(dict):
+    """Collect observations during exact validation without using receipt memo slots."""
+    def __init__(self):
+        super().__init__()
+        self.observations = set()
+
+
 def record_pin(db,ident,agent=None,memo=None):
     memo={} if memo is None else memo
     key=("local-record",ident)
@@ -504,6 +511,10 @@ def record_pin(db,ident,agent=None,memo=None):
     if record is not None:
         memo[key]=pin
         memo["local-record-source",ident]=record["source"]
+        if isinstance(memo, _ContextMemo):
+            from . import agent_observation_turn as attention
+            if record["source"] in attention.SOURCES:
+                memo.observations.add(ident)
     return memo[key]
 
 
@@ -615,6 +626,20 @@ def work_pin(db, ident, agent=None, memo=None, *, authored=False):
     memo = {} if memo is None else memo
     pin = record_pin(db, ident, agent, memo)
     return pin if memo.get(("local-record-source", ident)) == "work" else None
+
+
+def context_evidence(db, ident, agent, *, authored=False):
+    """One exact local pin and all qualified observations the caller must reauthorize."""
+    from . import agent_history
+    current = _actor(db)
+    if not isinstance(ident, str) or (agent.identity, agent.actor) != (current.identity, current.actor):
+        return None, ()
+    memo = _ContextMemo()
+    pin = (work_pin(db, ident, agent, memo, authored=True) if authored
+           else record_pin(db, ident, agent, memo))
+    if not pin or len(memo.observations) > agent_history.MAX_REFERENCES:
+        return None, ()
+    return pin, tuple(sorted(memo.observations))
 
 
 def model_page(db,agent,selector):

@@ -455,6 +455,10 @@ def _related(requested, saved, frequency):
 
 def _valid(db, origins, memo=None):
     memo={} if memo is None else memo
+    # Owner replies and Studio app reads need their own signed proof. A
+    # qualified observation list alone cannot represent those permissions.
+    if isinstance(memo, agent_recall._ContextMemo) and any(origins.get(k) for k in ("events", "apps", "studio_reads")):
+        return False
     for ident,expected in origins.get("local_records",{}).items():
         if not expected or agent_recall.record_pin(db,ident,memo=memo)!=expected:
             return False
@@ -470,6 +474,8 @@ def _valid(db, origins, memo=None):
         from . import agent_observation_turn as attention
         if not attention.origins_current(db,pages,retained=True):
             return False
+        if isinstance(memo, agent_recall._ContextMemo):
+            memo.observations.update(item["id"] for page in pages.values() for item in page["items"])
     for key, expected in origins.get("notes", {}).items():
         if digest(_seed(db, key)) != expected:
             return False

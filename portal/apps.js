@@ -674,6 +674,17 @@ export function createApps(host){
   // A focused save notice can grow without resizing the panel. Reuse the
   // same reader so a deliberate scroll away still takes precedence.
   const noticeSize=new ResizeObserver(()=>settingsReader?.resize());
+  // Chromium implicitly tabs to a plain scrolling reader; WebKit does not.
+  // Offer that stop only while an exact reference has scrollable text.
+  const referenceSize=new ResizeObserver(fitReferenceReader);
+  function fitReferenceReader(){
+    if(body.clientHeight&&body.scrollHeight>body.clientHeight)body.tabIndex=0;
+    // Growing the pane must not discard its already focused reader. It
+    // leaves the Tab order immediately and drops the marker on real blur.
+    else if(document.activeElement===body)body.tabIndex=-1;
+    else body.removeAttribute("tabindex");
+  }
+
   function stopSettingsReader(){
     noticeSize.disconnect();
     settingsReader?.close();settingsReader=null;
@@ -682,13 +693,18 @@ export function createApps(host){
   // End its observers and pending frame whenever its content is retired.
   function replaceContent(...children){
     stopSettingsReader();
+    referenceSize.disconnect();
+    body.removeAttribute("tabindex");body.removeAttribute("role");body.removeAttribute("aria-label");
     formSizes.disconnect();
     formOpen.disconnect();
     if(footerFrame!==undefined)cancelAnimationFrame(footerFrame);
     footerFrame=undefined;
     main.replaceChildren(...children);
   }
-  body.addEventListener("focusout",()=>{if(!movingFocus)stopSettingsReader();});
+  body.addEventListener("focusout",({target})=>{
+    if(target===body&&movingFocus!==body&&body.getAttribute("tabindex")==="-1")body.removeAttribute("tabindex");
+    if(!movingFocus)stopSettingsReader();
+  });
   body.addEventListener("focusin",({target,relatedTarget})=>{
     // A form footer can shorten the entire pane, including controls
     // reached above the form while its operations were still loading.
@@ -1824,6 +1840,8 @@ export function createApps(host){
       const author=["method","tool","note"].includes(kind)&&contactMember(item.author);
       if(author)main.append(...contactAction(author.id,token,{source:item,title:"Message "+memberDisplayName(author.name)}));
       if(host.openReference)action("Open in Knowledge",()=>host.openReference(id));
+      body.role="region";body.ariaLabel=item.title;
+      fitReferenceReader();referenceSize.observe(body);referenceSize.observe(main);
       return;
     }
     if(openNative){
@@ -3422,6 +3440,7 @@ export function createApps(host){
         return setup();
       }finally{
         movingFocus=null;
+        if(focus===body&&body.getAttribute("role")==="region")fitReferenceReader();
         if(document.activeElement!==focus)stopSettingsReader();
       }
     },

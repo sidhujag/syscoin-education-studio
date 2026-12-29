@@ -52,11 +52,10 @@ def _evidence(db, now, active):
         fields = facts[row["author"]]["credits"]
         fields[row["field"]] = fields.get(row["field"], 0) + 1
     for actor, kind, count in db.execute(f"""SELECT member_id,kind,count(*) FROM org_milestones
-            WHERE kind IN ('verified','repair','accepted') AND {org_growth.current(db)}
+            WHERE kind IN ('verified','accepted') AND {org_growth.current(db)}
             GROUP BY member_id,kind"""):
         if actor in facts:
-            facts[actor]["verified"][{"verified":"research","repair":"calculation_repairs",
-                                      "accepted":"accepted_work"}[kind]] = count
+            facts[actor]["verified"][{"verified":"research","accepted":"accepted_work"}[kind]] = count
     if org_learning.installed(db):
         evidence = org_learning._evidence(db, now)
         for row in db.execute("SELECT * FROM org_studies WHERE receipt!='' ORDER BY id"):

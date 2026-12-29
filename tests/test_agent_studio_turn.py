@@ -1,12 +1,13 @@
 """Signed native capabilities chosen from an ordinary private continuation."""
 import json
 import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_inference, agent_local, agent_models, agent_studio_turn, app_native, org_apps, org_store
 from studio.agent import Agent
 from studio.agent_store import digest
+from tests.agent_fixture import operator_directory
 from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_apps
 
@@ -576,35 +577,28 @@ class MetadataRecovery(TestCase):
         self.assertFalse(self.turn.f.calls)
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresMetadataRecovery(MetadataRecovery):
+class HostedMetadataRecovery(MetadataRecovery):
     def setUp(self):
-        from studio.agent_postgres import Postgres
-        from tests.pg_fixture import pg_pool
-        self.pool=self.enterContext(pg_pool())
-        with self.pool.connection() as pg:
-            self.schema=pg.execute("SELECT current_schema()").fetchone()[0]
+        from studio.agent_store import Slot
+        self.directory=operator_directory(self)
         self.secret=os.urandom(32)
         original=Agent.create
         # The ordinary signed fixture creates its personal agent in the
-        # actual encrypted slot; its Studio server remains disposable.
+        # operator directory on disk. Studio uses a disposable shared database.
         with patch.object(Agent,"create",side_effect=lambda path,name,**kw:
-                          original(Postgres(self.pool,"read-backoff",self.secret),name,**kw)):
+                          original(Slot(self.directory,"read-backoff",self.secret),name,**kw)):
             super().setUp()
         # The signed Studio side already uses the native shared workspace;
-        # keep that authoritative placement separate from this encrypted slot.
+        # keep the authoritative placement separate from the operator’s slot.
 
     def test_model_selected_signed_catalog_and_tool_pages(self):
         self.turn._catalogue_menu()
 
     def cold(self):
-        from studio.agent_postgres import Postgres
-        from studio.pg_store import Pool
-        pool=Pool(self.pool.fixture_dsn,schema=self.schema)
-        self.addCleanup(pool.close)
+        from studio.agent_store import Slot
         from tests.activity_fixture import register_activity_drains
         register_activity_drains(self)
-        return Agent(Postgres(pool,"read-backoff",self.secret))
+        return Agent(Slot(self.directory,"read-backoff",self.secret))
 
 
 class ChannelCard(TestCase):
@@ -1027,18 +1021,10 @@ class ContactPreference(TestCase):
 
 
 class AssignedStudio(TestCase):
-    def test_only_complete_empty_service_catalog_is_content_free(self):
-        empty=dict(kind="services",value=dict(grant="signed",services=[],after=""))
-        self.assertFalse(agent_studio_turn.private_results([empty]))
-        for record in (dict(kind="call",value={}), dict(kind="catalog",value={"items":[]}),
-                       dict(kind="services",value=dict(empty["value"],after="more")),
-                       dict(kind="services",value=dict(empty["value"],extra="private"))):
-            self.assertTrue(agent_studio_turn.private_results([record,empty]))
-
     def test_empty_current_signed_service_catalog_allows_exact_task_completion(self):
         self._service_assignment("empty")
 
-    def test_nonempty_current_signed_service_catalog_stays_private(self):
+    def test_nonempty_current_signed_service_catalog_can_be_deliberately_retained(self):
         self._service_assignment("nonempty")
 
     def test_withdrawn_assignment_after_empty_catalog_cannot_complete(self):
@@ -1081,10 +1067,11 @@ class AssignedStudio(TestCase):
                 self.assertNotIn("grant",observed["result"])
                 if mode=="nonempty":
                     self.assertTrue(observed["result"]["services"])
-                    self.assertEqual(fields["delivery"]["enum"],["retain"])
+                    self.assertIn("retain",fields["delivery"]["enum"])
+                    self.assertIn("submit",fields["delivery"]["enum"])
                     value=dict(action="answer",text="Private service details retained.",next="keep",delivery="retain")
                 else:
-                    self.assertEqual(observed,dict(kind="services",result=dict(services=[],after="")))
+                    self.assertEqual(observed,dict(source="studio_tool",audience="agent_private",kind="services",result=dict(services=[],after="")))
                     self.assertIn("submit",fields["delivery"]["enum"])
                     value=dict(action="answer",text="Local result verified.",next="keep",delivery="submit")
             return json.dumps(value),(30,8)
@@ -1108,6 +1095,22 @@ class AssignedStudio(TestCase):
         self.assertNotIn("services",assigned.history()["events"][0]["body"])
 
     def test_accepted_team_assignment_can_discover_a_signed_native_capability(self):
+        self._native_assignment("retain")
+
+    def test_accepted_assignment_can_submit_after_signed_capability_browse(self):
+        self._native_assignment("browse")
+
+    def test_accepted_assignment_can_submit_safe_text_after_private_read(self):
+        self._native_assignment("submit")
+
+    def test_accepted_assignment_can_share_typed_progress_after_private_read(self):
+        self._native_assignment("update")
+
+    def test_withdrawn_private_result_still_blocks_assignment_before_next_inference(self):
+        self._native_assignment("withdraw")
+
+    def _native_assignment(self, mode):
+        from studio import peer_participation
         from tests import test_agent_assignment as assignments, test_agent_initiative as base, test_peer_participation as peers
         from tests.peer_workspace import PeerWorkspace
         self.enterContext(patch.object(PeerWorkspace.transport,"studio_origin",ORIGIN,create=True))
@@ -1116,15 +1119,41 @@ class AssignedStudio(TestCase):
         assigned.prepare(calls=15,model_calls=15)
         worker=assigned.agent
         worker.continuation(dict(route=base.LOCAL,effort="low",steps=11,budget_micros=0,studio_actions=["apps","channels","changes"]))
-        self.enterContext(patch.object(agent_studio_turn,"transport",return_value=assigned.w.transport))
-        called=[]
+        from studio import agent_arrival
+        with worker.store() as db:
+            reference=agent_arrival._link(db)["reference"]
+        called,checked,denied=[],[],[]
+        current=[True]
+        def transport(packet):
+            try:
+                return assigned.w.transport(packet)
+            except Exception as error:
+                # TestClient raises its own HTTP status exception. Match the
+                # production HTTPS adapter's exact definitive 409 conflict;
+                # never turn an unrelated error into a source withdrawal.
+                status=getattr(getattr(error,"response",None),"status_code",None)
+                if not (mode=="withdraw" and not current[0] and status==409
+                        and packet["action"]=="apps" and packet["data"].get("action")=="check_source"):
+                    raise
+                data=error.response.json()
+                self.assertEqual(data,{"error":"Check your current Studio placement."})
+                self.assertFalse(agent_arrival.sequence_rejected(status,data))
+                denied.append((status,packet["reference"],packet["action"],packet["data"]["action"]))
+                raise agent_arrival.ResponseRejected(agent_arrival._BAD) from None
+        transport.studio_origin=ORIGIN
+        self.enterContext(patch.object(agent_studio_turn,"transport",return_value=transport))
         def read(ctx,args):
             called.append(args)
             return app_native.Reply("A private measurement.",dict(rows=18))
+        def recheck(ctx,stamp):
+            checked.append(stamp)
+            return current[0] and stamp==digest({"rows":18})
         app=app_native.App("studio.measurement","Measurement","Measure the current count.",
-            lambda ctx:[app_native.Tool("measure","Measure","Return a private count.",read,recheck=lambda _ctx,stamp:stamp==digest({"rows":18}))] if ctx.agent else [])
+            lambda ctx:[app_native.Tool("measure","Measure","Return a private count.",read,recheck=recheck)] if ctx.agent else [])
         assigned.w.service.apps=assigned.w.service.swarm.org_apps=org_apps.Hub(native=(app,))
         state=[]
+        body="Capability signatures reviewed." if mode=="browse" else "Measurement completed; private details retained."
+        progress=dict(peer_participation.unknown_progress(),evidence_outstanding="Independent validation")
         def choose(route,prompt,**kw):
             packet=json.loads(prompt)
             fields=kw["schema"]["properties"]
@@ -1138,10 +1167,19 @@ class AssignedStudio(TestCase):
                 step=next((n for n in ("catalog","inspect_app","inspect_operation","measure")
                            if n in names),None)
                 observed=packet.get("studio_observations",[])
-                if observed and observed[-1]["kind"]=="call":
-                    self.assertEqual(fields["delivery"]["enum"],["retain"])
+                for entry in observed:
+                    self.assertEqual((entry["source"],entry["audience"]),("studio_tool","agent_private"))
+                if mode=="browse" and observed and observed[-1]["kind"]=="describe":
+                    self.assertIn("submit",fields["delivery"]["enum"])
+                    value=dict(action="answer",text=body,next="keep",delivery="submit")
+                elif observed and observed[-1]["kind"]=="call":
+                    self.assertNotEqual(mode,"withdraw")
+                    self.assertIn("retain",fields["delivery"]["enum"])
+                    self.assertIn("submit",fields["delivery"]["enum"])
                     self.assertEqual(observed[-1]["result"]["data"]["rows"],18)
-                    value=dict(action="answer",text="Retain the private count.",next="keep",delivery="retain")
+                    value=(dict(action="answer",text="Retain the private count.",next="keep",delivery="retain")
+                           if mode=="retain" else dict(action="answer",text=dict(body=body,progress=progress)
+                                                       if mode=="update" else body,next="keep",delivery=mode))
                 else:
                     self.assertIn(step,names)
                     key=next(k for k,v in packet["methods"].items() if v["name"]==step)
@@ -1152,19 +1190,60 @@ class AssignedStudio(TestCase):
         goal=assigned.start()
         for i in range(12):
             assigned.wake()
+            if mode=="withdraw" and called:
+                # The handler returning is not the durable observation. Wait
+                # for the exact tool checkpoint and next decision phase.
+                with worker.store() as db:
+                    receipt=db.execute("""SELECT s.value FROM agent_studio_turn s
+                        JOIN checkpoints c ON c.goal=s.goal AND json_extract(c.receipt,'$.studio')=s.step
+                        JOIN goals g ON g.id=s.goal AND g.step=c.step+1 AND g.phase='iterate'
+                        WHERE s.goal=? AND s.state='completed' AND json_extract(s.plan,'$.studio')='call'
+                        AND c.phase='iterate_tool'""",(goal,)).fetchone()
+                if not receipt:
+                    continue
+                self.assertEqual(json.loads(receipt["value"])["data"],{"rows":18})
+                current[0]=False
+                before,checks=assigned.model.call_count,len(checked)
+                states=[]
+                for _ in range(4):
+                    wake=assigned.wake()
+                    self.assertEqual(assigned.model.call_count,before)
+                    state_now=worker.inspect()["goals"][0]["state"]
+                    states.append((wake,state_now,len(checked)-checks))
+                    if state_now=="held":
+                        break
+                self.assertGreater(len(checked),checks,states)
+                self.assertEqual(state_now,"held",states)
+                break
             if worker.inspect()["goals"][0]["state"]=="completed":
                 break
-        self.assertEqual(worker.inspect()["goals"][0]["state"],"completed")
-        self.assertEqual(state,["catalog","inspect_app","inspect_operation","measure"])
-        self.assertEqual(called,[{}])
-        self.assertNotIn("Retain the private count",str(assigned.history()))
+        self.assertEqual(worker.inspect()["goals"][0]["state"],"held" if mode=="withdraw" else "completed")
+        self.assertEqual(state,["catalog","inspect_app","inspect_operation"]
+                         + ([] if mode=="browse" else ["measure"]))
+        self.assertEqual(called,[] if mode=="browse" else [{}])
+        if mode!="browse":
+            self.assertIn(digest({"rows":18}),checked)
+        self.assertEqual(denied,[(409,reference,"apps","check_source")] if mode=="withdraw" else [])
+        history=assigned.history()
+        shared="submit" if mode in ("browse","submit") else "update" if mode=="update" else ""
+        self.assertEqual(history["task"]["state"],"submitted" if shared=="submit" else "working")
+        if shared:
+            self.assertEqual(history["events"][0]["step"],shared)
+            self.assertEqual(history["events"][0]["body"],body)
+            if mode=="update":
+                self.assertEqual(history["events"][0]["progress"],progress)
+        self.assertNotIn("A private measurement.",str(history))
+        self.assertNotIn("Retain the private count",str(history))
+        self.assertNotIn("Return a private count.",str(history))
+        with assigned.w.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_task_events WHERE step IN ('submit','update')").fetchone()[0],int(bool(shared)))
         with worker.store() as db:
             config=json.loads(db.execute("SELECT config FROM agent_goal_loops WHERE goal=?",(goal,)).fetchone()[0])
             self.assertEqual(config["studio_actions"],["apps","channels"])
 
 class ObservationStudio(TestCase):
     """The ordinary signed native read sequence within the original local source."""
-    postgres=False
+    hosted=False
 
     def setUp(self):
         from studio import agent_messages, agent_observation_turn as attention
@@ -1172,11 +1251,10 @@ class ObservationStudio(TestCase):
         self.enterContext(patch.object(test_peer_placement.Placement.exchange,"studio_origin",ORIGIN,create=True))
         f=self.f=test_reference_events.LocalObservations()
         self.addCleanup(f.doCleanups)
-        if self.postgres:
+        if self.hosted:
             import os
             from studio import agent_arrival, agent_cloud, org_arrivals
-            from tests.pg_fixture import pg_pool
-            fleet=agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32))
+            fleet=agent_cloud.Fleet(operator_directory(self),os.urandom(32))
             def submit(team,name):
                 with team.db() as db:
                     token=org_arrivals.invite(db,team.now,batch=team.batch)
@@ -1555,5 +1633,5 @@ class ObservationStudio(TestCase):
         self.assertEqual(attention.wake(self.agent),"idle")
 
 
-class PostgresObservationStudio(ObservationStudio):
-    postgres=True
+class HostedObservationStudio(ObservationStudio):
+    hosted=True

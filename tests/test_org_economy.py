@@ -6,14 +6,14 @@ from unittest.mock import patch
 
 from studio import (org_economy as eco, org_skill_comparison as checks, org_skill_ops as ops,
                     org_skills as skills, org_store as store)
-from tests.test_org_skills import apply, NOW, PUBLIC
+from tests.test_org_skills import apply, NOW, lookup_refs
 from tests import seeded_roster
 
 
-def tool(db,author,name,steps,field="source_words"):
+def tool(db,author,name,steps,field="lookup_speedup"):
     reviewer = store.member(db,author)["parent_id"] or "engineering"
     data = [3,7,14]
-    proposal = apply(db,author,action="propose",name=name,intent="Measured source word comparison",
+    proposal = apply(db,author,action="propose",name=name,intent="Measured lookup speedup comparison",
                      field=field,steps=steps,example=data,expected=ops.run(steps,data))
     if "awaits" not in proposal:
         raise AssertionError(proposal)
@@ -26,8 +26,8 @@ def tool(db,author,name,steps,field="source_words"):
     return ident
 
 
-def run(db,ident,actor="rpc",*,refs=PUBLIC,turn=0,call_id="",now=NOW):
-    skills.call(db,actor,now,ident,1,refs,turn=turn,call_id=call_id)
+def run(db,ident,actor="rpc",*,refs=None,turn=0,call_id="",now=NOW):
+    skills.call(db,actor,now,ident,1,lookup_refs(db,actor) if refs is None else refs,turn=turn,call_id=call_id)
     return db.execute("""SELECT max(id) FROM org_skill_trials WHERE phase='run' AND actor=%s AND skill=%s""",
                       (actor,ident)).fetchone()[0]
 
@@ -38,7 +38,7 @@ def clock(steps,values):
     return checks.BATCH*{4:100,3:80,2:60,1:50}[len(steps)]
 
 
-def adopt(db,ident,actor="rpc",*,objective="max",now=NOW,refs=PUBLIC):
+def adopt(db,ident,actor="rpc",*,objective="max",now=NOW,refs=None):
     ident = run(db,ident,actor,now=now,refs=refs)
     return eco.adopt(db,actor,now,ident,objective,"Used this comparison in the report.")
 

@@ -4,6 +4,9 @@ The exchange owns authentication and the write transaction. Mail is never a
 decision, a task result or a request for the workspace to pay for inference.
 """
 
+from contextlib import nullcontext
+from itertools import chain
+
 from . import org_roster
 from . import org_chat, org_chat_sources, org_delivery, org_replies, org_review_links
 from . import org_store as store
@@ -213,6 +216,35 @@ def _current(db, now, event, *related):
     return True
 
 
+def _current_direct(db, now, rows):
+    """Exact signed replay directions in one bounded read, not a new authority."""
+    directions=org_replies.authorities(db,[r["id"] for r in rows])
+    amended=org_chat_sources.replaced(db,{i for ids in directions.values() for i in ids})
+    valid={r["id"]:directions[r["id"]]|({r["reply_to"]} if r["reply_to"] else set())
+           for r in rows if not directions[r["id"]]&amended}
+    ids={i for sources in valid.values() for i in sources}
+    if not ids:
+        return set()
+    held=org_chat._held(db,now,ids)
+    held.update(r[0] for r in db.execute("""SELECT event_id FROM org_held_events
+        WHERE event_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(sorted(ids)),)))
+    valid={event:sources for event,sources in valid.items() if not sources&held}
+    ids={i for sources in valid.values() for i in sources}
+    if not ids:
+        return set()
+    authors=list(db.execute("""SELECT e.id,e.member_id FROM org_events e
+        WHERE e.id=ANY(%s::bigint[])""",(sorted(ids),)))
+    members=sorted({sender for _,sender in authors if sender!="owner" and not sender.startswith("human-")})
+    active={r[0] for r in db.execute("""SELECT id FROM org_members
+        WHERE id=ANY(%s::text[]) AND active=1""",(members,))} if members else set()
+    unsupported={key for key,sender in authors if sender!="owner"
+                 and not sender.startswith("human-") and sender not in active}
+    from . import org_people_chat
+    unsupported.update(key for key,sender in authors if sender.startswith("human-")
+                       and not org_people_chat.current(db,sender,key))
+    return {event for event,sources in valid.items() if not sources&unsupported}
+
+
 def _group(db, now, actor, event, answer=None, *, committed=False):
     """Access starts at this stay in the room, even on receipt replay."""
     group = db.execute("""SELECT g.id,g.revision,c.joined_after,e.reply_to FROM org_chat_routes r
@@ -405,6 +437,12 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     extra = org_chat.replay_filter(db)
     if _installed(db, "org_portable_relay"):
         extra += " AND e.id NOT IN (SELECT event FROM org_portable_relay)"
+    # A text-only signed replay already excludes marked owner mail before
+    # counting its direct page. Apply the same exact marker predicate in
+    # the event query, not another catalog/key lookup for each candidate.
+    if replay_after is not None and not media and _installed(db,"org_private_media"):
+        extra += """ AND (e.member_id!='owner' OR NOT EXISTS(
+            SELECT 1 FROM org_private_media p WHERE p.event=e.id))"""
     posted = "FALSE"
     if _installed(db, "org_arrival_mail"):
         posted = "EXISTS(SELECT 1 FROM org_arrival_mail m WHERE m.event=e.id AND starts_with(m.operation,'post:'))"
@@ -455,7 +493,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
                 ({wants} OR NOT({explicit})) AND {_mode_sql(peer_identity,'%s')}='blocked'"""
             preference_args+=(applicant["identity"],)
         args=(*preference_args,*args)
-    rows = db.execute(f"""SELECT e.id, e.member_id AS sender, e.title AS subject, e.body,
+    statement = f"""SELECT e.id, e.member_id AS sender, e.title AS subject, e.body,
                e.kind, e.reply_to, l.thread, {requested} AS requested, {posted} AS posted,
                {quiet} AS quiet, {blocked} AS blocked
           FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
@@ -469,38 +507,48 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
           AND NOT EXISTS(SELECT 1 FROM org_chat_answers a WHERE a.message=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_events a WHERE a.reply_to=e.id
               AND a.kind='handoff' AND a.member_id=e.peer_id AND a.peer_id=e.member_id)
-          {extra} ORDER BY {"e.id" if replay_after is not None else "e.member_id!='owner',quiet,blocked,requested DESC,e.id"}""", args)
+          {extra} ORDER BY {"e.id" if replay_after is not None else "e.member_id!='owner',quiet,blocked,requested DESC,e.id"}"""
     direct = []
     private = False
-    for row in rows:
-        item = dict(row)
-        owner = row["sender"] == "owner"
-        if item.pop("thread") != ("dm:"+actor if owner else org_chat.pair(actor, row["sender"])):
-            continue
-        if row["sender"] == actor:
-            continue
-        if not _current(db, now, row["id"], row["reply_to"]):
-            continue
-        try:
-            _text(item["body"], 1200)
-            _text(item["subject"], 125, optional=True)
-        except ValueError:
-            continue
-        if replay_after is not None and owner and not media:
-            from . import org_arrival_media
-            if org_arrival_media._marked(db,[item["id"]]):
+    exact = event is not None or candidates is not None
+    # Exact replies already have a bounded candidate set. Broad polling and
+    # replay use the same ordered query, but fetch only the next visible-page
+    # batch instead of buffering the whole unread backlog's message bodies.
+    with (nullcontext(db.execute(statement, args)) if exact else db.stream(statement, args)) as cursor:
+        rows = cursor if exact else chain.from_iterable(iter(lambda: cursor.fetchmany(limit or _PAGE), []))
+        # Exact signed stamp requests bound the selected rows. Normal inbox and
+        # cursor replay keep their original streaming checks.
+        current=None
+        if replay_after is not None and candidates is not None and not media:
+            rows=list(rows)
+            current=_current_direct(db,now,[r for r in rows
+                if r["thread"]==("dm:"+actor if r["sender"]=="owner" else org_chat.pair(actor,r["sender"]))
+                and r["sender"]!=actor])
+        for row in rows:
+            item = dict(row)
+            owner = row["sender"] == "owner"
+            if item.pop("thread") != ("dm:"+actor if owner else org_chat.pair(actor, row["sender"])):
                 continue
-        private |= owner
-        # A signed FYI explicitly declines a reply. A hosted handoff without
-        # a request route (e.g. onboarding) can still be answered by hand.
-        needs_reply, signed,quiet = item.pop("requested"), item.pop("posted"),item.pop("quiet")
-        blocked = item.pop("blocked")
-        item["can_reply"] = owner or bool(not blocked and not row["reply_to"] and (needs_reply or not signed))
-        if not owner and item["can_reply"] and (not needs_reply or quiet):
-            item["manual_only"] = True
-        direct.append(item)
-        if len(direct) == limit:
-            break
+            if row["sender"] == actor:
+                continue
+            if not (_current(db, now, row["id"], row["reply_to"]) if current is None else row["id"] in current):
+                continue
+            try:
+                _text(item["body"], 1200)
+                _text(item["subject"], 125, optional=True)
+            except ValueError:
+                continue
+            private |= owner
+            # A signed FYI explicitly declines a reply. A hosted handoff without
+            # a request route (e.g. onboarding) can still be answered by hand.
+            needs_reply, signed,quiet = item.pop("requested"), item.pop("posted"),item.pop("quiet")
+            blocked = item.pop("blocked")
+            item["can_reply"] = owner or bool(not blocked and not row["reply_to"] and (needs_reply or not signed))
+            if not owner and item["can_reply"] and (not needs_reply or quiet):
+                item["manual_only"] = True
+            direct.append(item)
+            if len(direct) == limit:
+                break
     if private:
         if media:
             media.bind(db, applicant, direct)

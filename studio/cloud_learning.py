@@ -35,9 +35,6 @@ def _study(report,db=None):
         from . import org_study_evidence
         item["evidence_verified"]=report["artifact_verified"]
         item.update(org_study_evidence.owner_details(db,report))
-    for field in ("exposure","comparison","developer","completion_regressed"):
-        if field in report:
-            item[field]=report[field]
     return item
 
 

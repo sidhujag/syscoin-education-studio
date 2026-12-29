@@ -271,10 +271,6 @@ def _next(track, phase):
     return None
 
 
-class CalculationFailure(ValueError):
-    """The assigned engineer ran a calculation but has no result to submit."""
-
-
 def advance(db, who, now, decision, work_id, row, context):
     """Apply a valid one-step handoff inside the existing project savepoint."""
     key, phase = row["project_id"], row["phase"]
@@ -318,12 +314,10 @@ def advance(db, who, now, decision, work_id, row, context):
                 or row["status"] != "active"):
             raise ValueError("Wait for the coordinator to assign this stage to you.")
         if work_id:
-            work = db.execute("SELECT ok,kind,output FROM org_work WHERE id=%s AND member_id=%s", (work_id,actor)).fetchone()
-            if phase=="engineering" and work and work["ok"]==0 and work["kind"] in ("program","chart"):
-                raise CalculationFailure("Calculation failed. "+work["output"])
+            work = db.execute("SELECT ok,kind FROM org_work WHERE id=%s AND member_id=%s", (work_id,actor)).fetchone()
             if work and work["kind"]=="funding":
                 raise ValueError("Keep funding plans separate from a commissioned draft or technical result.")
-            if not work or work["ok"] == 0 or (phase=="marketing" and work["kind"] in ("program","chart")):
+            if not work or work["ok"] == 0:
                 raise ValueError("Submit a usable draft or a successful result for review.")
             next_phase = "check_"+phase
 

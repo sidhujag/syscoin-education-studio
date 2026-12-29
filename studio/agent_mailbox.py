@@ -421,7 +421,9 @@ def socket_settings(agent):
 
 def socket_snapshot(handle):
     """Optional push admission must never wait on a personal slot's writer."""
-    with handle.transaction(nowait=True) as db:
+    # A normal SQLite reader can see the old permission during a change.
+    # Reserve the writer briefly so a busy slot defers to the next sweep.
+    with handle.transaction(write=True, nowait=True) as db:
         identity,=db.execute("SELECT identity FROM person").fetchone()
         return _socket_settings(db,identity)
 

@@ -1,4 +1,4 @@
-import { $, node, text, setMemberName, memberDisplayName, watchReaderScroll } from "./ui.js";
+import { $, node, text, setMemberName, memberDisplayName, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
 
 function decisionLabel(title){
   if(!title)return "Decision needed";
@@ -11,7 +11,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   const dialog=$("chat-inbox"),alerts=new Map(),reads=new Map(),sent=new Map();
   const opt="studio.chat.alerts",mark="studio.chat.last",list=$("inbox-items"),readingMarks=new WeakMap();
   let current=[],ready=false,hiddenTimer,serial=0,rendered="",cleanupSeq=0;
-  let unavailable=false,watching=null,releaseLock,offpage=0,permissionRequest=null;
+  let unavailable=false,watching=null,releaseLock,offpage=0,permissionRequest=null,railReturn=null;
   const rowMotion=new WeakSet(),listReader=watchReaderScroll({
     events:list,focused:()=>list.contains(document.activeElement)&&document.activeElement.dataset.thread?document.activeElement:null,
     position:()=>list.scrollTop,limit:()=>Math.max(0,list.scrollHeight-list.clientHeight)
@@ -77,6 +77,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       text("inbox-hint","Finish the current conversation before opening this message.");
       return;
     }
+    railReturn=null;
     if(dialog.open)dialog.close();
     open(row);
   }
@@ -333,11 +334,28 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     permissions();visibility();
   });
   $("open-inbox").onclick=()=>{
-    if(!owner())return;
+    if(!owner()||dialog.open)return;
+    const active=document.activeElement;
+    railReturn=$("rail-priority").contains(active)?active:null;
     permissions();
     dialog.showModal();
   };
-  $("inbox-close").onclick=()=>dialog.close();
+  function closeInbox(){
+    const opener=railReturn;railReturn=null;
+    dialog.close();
+    // Native return works while the launching decision shortcut survives.
+    // If a refresh removed it during this dialog, return to Inbox itself.
+    const fallback=$("rail-inbox");
+    if(opener&&(!opener.isConnected||!opener.getClientRects().length)&&
+        (document.activeElement===document.body||dialog.contains(document.activeElement))&&owner()&&$("detail").open&&
+        !fallback.disabled&&fallback.getClientRects().length){
+      fallback.focus({preventScroll:true});
+      if(document.activeElement===fallback&&!elementPlacement(fallback)?.full)
+        fallback.scrollIntoView({block:"nearest",inline:"nearest"});
+    }
+  }
+  $("inbox-close").onclick=closeInbox;
+  dialog.oncancel=event=>{event.preventDefault();closeInbox();};
   dialog.onclose=()=>{
     $("organize").open=false;
     $("cleanup-results").replaceChildren();cleanupSeq++;
@@ -354,7 +372,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   function quietGroups(rows,execute){
     const panel=node("details"),list=node("div"),all=node("input"),label=node("label","trash-row");
     const submit=node("button","","Archive channels");
-    list.id="quiet-list";
+    list.id="quiet-list";panel.dataset.cleanupKind="quiet";
     all.type="checkbox";
     label.append(all,node("strong","","Select all quiet channels"));
     const checks=groupChecks(rows,list,count);
@@ -369,14 +387,14 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     count();
     panel.append(node("summary","","Quiet channels ("+rows.length+")"),
       node("p","","One agent post at least an hour ago, with no assigned reply pending. Restore a channel anytime under Archived."),label,list,submit);
-    submit.onclick=()=>execute({action:"archive_quiet",selected:selected(),version:version(),request_id:crypto.randomUUID()},"group");
+    submit.onclick=event=>execute({action:"archive_quiet",selected:selected(),version:version(),request_id:crypto.randomUUID()},"group",event.isTrusted?submit:null);
     return panel;
   }
   function emptyArchives({total,rows,digest,stopped,page=1,pages=1},execute){
     const locked=stopped!==true;
     const panel=node("details"),list=node("div"),remove=node("button","danger");
     const all=node("button","danger","Delete all empty archives ("+total+")");
-    panel.id="empty-archives";
+    panel.id="empty-archives";panel.dataset.cleanupKind="archives";
     panel.append(node("summary","","Empty archives ("+total+")"),
       node("p","","Archived channels with at most one agent post. Your messages, replies, linked work and pending requests are excluded."));
     const navigation=[];
@@ -402,17 +420,17 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       remove.disabled=locked||!n;
       remove.textContent="Delete selected ("+n+")";
     }
-    function move(every){
+    function move(every,trigger){
       const keys=selected();
       if(locked||(!every&&!keys.length))return;
       const scope=every?(total===1?"1 empty archive (all pages)":"all "+total+" empty archives across every page"):
         keys.length+" selected empty archive"+(keys.length===1?"":"s");
       if(confirm("Move "+scope+" to Trash? Other conversations and reminders stay put. You can restore this batch.")){
-        execute(every?{archives:digest,all:true}:{archives:digest,selected:keys});
+        execute(every?{archives:digest,all:true}:{archives:digest,selected:keys},"cleanup",trigger);
       }
     }
     count();all.disabled=locked;
-    remove.onclick=()=>move(false);all.onclick=()=>move(true);
+    remove.onclick=event=>move(false,event.isTrusted?remove:null);all.onclick=event=>move(true,event.isTrusted?all:null);
     panel.append(list,remove,all,node("small","","Restore deleted channels from Trash."));
     return panel;
   }
@@ -425,7 +443,11 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const status=node("p","",notice),loading=node("p","","Checking recent chats…");
     status.setAttribute("role","status");
     loading.setAttribute("role","status");
-    section.replaceChildren(status,loading);
+    // Keep a pending operation’s disabled list in place until its already
+    // requested fresh read returns. The temporary loading row cannot clamp
+    // a deliberate reader position by removing the entire list.
+    if(read?.outcome&&read.from?.parentNode===section)read.from.replaceWith(status,loading);
+    else section.replaceChildren(status,loading);
     // Only an owned page read follows its disappearing launcher. A reader
     // who uses another control or scrolls during the read takes precedence.
     if(owned){
@@ -437,12 +459,29 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     else if(notice&&!read)status.scrollIntoView({block:"nearest"});
     const parked=dialog.scrollTop;
     const live=()=>owner()&&seq===cleanupSeq&&dialog.open&&$("organize").open;
-    const handoff=()=>owned&&document.activeElement===loading?{from:loading,statusOnly:!follow,
-      reveal:follow&&visible&&dialog.scrollTop===parked,
-      scroll:follow&&dialog.scrollTop===parked?originalScroll:dialog.scrollTop}:null;
+    const summaryFocus=()=>{
+      const active=document.activeElement;
+      if(read?.outcome&&active.matches("summary")&&active.parentElement?.parentElement===section&&
+         active.parentElement.dataset.cleanupKind)return active;
+    };
+    const motion=read?.outcome?watchReaderScroll({events:dialog,
+      focused:()=>live()?(summaryFocus()||(document.activeElement===loading?loading:null)):null,
+      position:()=>dialog.scrollTop,limit:()=>Math.max(0,dialog.scrollHeight-dialog.clientHeight)}):null;
+    const handoff=()=>{
+      const summary=summaryFocus();
+      // A newer disclosure focus during the held read supersedes the
+      // operation handoff. Carry only its current kind and reader position.
+      if(summary)return {kind:summary.parentElement.dataset.cleanupKind,open:summary.parentElement.open,
+        reveal:fullyVisible(summary)&&!motion?.snapshot(),scroll:dialog.scrollTop};
+      return owned&&document.activeElement===loading?{from:loading,statusOnly:!follow,
+        reveal:follow&&visible&&dialog.scrollTop===parked&&!motion?.snapshot(),
+        scroll:follow&&dialog.scrollTop===parked?originalScroll:dialog.scrollTop}:null;
+    };
     const finish=(target,position,current=status)=>{
       if(!position||!live()||document.activeElement!==document.body)return;
-      if(position.statusOnly){
+      const summary=position.kind&&section.querySelector(`:scope > details[data-cleanup-kind="${position.kind}"] > summary`);
+      if(summary){target=summary;summary.parentElement.open=position.open;}
+      else if(position.kind||position.statusOnly||read?.outcome&&target!==retry){
         target=current;target.tabIndex=-1;target.setAttribute("role","status");
         if(!target.textContent)target.textContent="Archive list refreshed.";
       }
@@ -460,10 +499,17 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
         return review("The archive list changed. Review it again from the first page.",1,"",position||{});
       section.replaceChildren(status);
       let pending=false;
-      const execute=async (data,op="cleanup")=>{
+      const execute=async (data,op="cleanup",trigger)=>{
         if(!live()||pending)return;
         pending=true;
-        section.querySelectorAll("button,input").forEach(b=>b.disabled=true);
+        // WebKit does not focus a pressed button. A deliberate accepted
+        // operation owns its feedback just like an explicit pager action.
+        trigger?.focus({preventScroll:true});
+        const reader=ownedReader(trigger,{port:dialog,current:live});
+        status.textContent=data.restore?"Restoring this batch…":data.archives?"Moving archives to Trash…":"Archiving channels…";
+        const disable=()=>section.querySelectorAll("button,input").forEach(b=>b.disabled=true);
+        if(reader)reader.park(status,disable);else disable();
+        const resultRead=()=>({outcome:true,from:status,reveal:reader?.beforeApply()===true,scroll:dialog.scrollTop});
         try{
           const result=await api(op,data);
           let receipt="";
@@ -472,18 +518,21 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
             if(!result?.deleted||result.count!==n)throw Error("Missing deletion receipt.");
             receipt="Moved "+n+" empty archive"+(n===1?"":"s")+" to Trash.";
           }else if(op==="group")receipt="Archived "+result.archived+(result.archived===1?" channel.":" channels.");
+          else if(data.restore&&result?.restored===true)receipt="Restored this batch.";
           refresh();
-          if(live())await review(receipt);
+          if(live())await review(receipt,1,"",resultRead());
         }catch(e){
           if(!live())return;
           if(data.archives){
             refresh();
             return review(e.status>=400&&e.status<500?e.message:
-              "Deletion unconfirmed. Check Trash and the refreshed list before trying again.");
+              "Deletion unconfirmed. Check Trash and the refreshed list before trying again.",1,"",resultRead());
           }
+          const position=resultRead();
           status.textContent=e.message;
-          section.prepend(status,retry);
-        }
+          status.after(retry);
+          reader?.handoff(status,()=>{dialog.scrollTop=position.scroll;});
+        }finally{reader?.close();}
       };
       if(empty_archives?.total>0){
         const archives=emptyArchives(empty_archives,execute);
@@ -499,7 +548,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
           entry.posts+" message"+(entry.posts===1?"":"s")].filter(Boolean);
         const pair=entry.recipient&&entry.posts===1?memberDisplayName(name(entry.sender))+" → "+memberDisplayName(name(entry.recipient))+" · ":"";
         const b=node("button","quiet","Restore "+counts.join(" · ")+" · "+pair+"#"+entry.first_message);
-        b.onclick=()=>execute({restore:entry.id});
+        b.onclick=event=>execute({restore:entry.id},"cleanup",event.isTrusted?b:null);
         section.append(b);
       }
       // A missing direction is not permission to switch to another action.
@@ -510,12 +559,12 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
         const position=handoff(),error=node("p","",e.message);
         section.replaceChildren(status,error,retry);finish(retry,position,error);
       }
-    }
+    }finally{motion?.close();}
   }
   $("organize").ontoggle=()=>review();
   function clear(){
     release();
-    serial++;permissionRequest=null;clearTimeout(hiddenTimer);current=[];ready=false;offpage=0;rendered="";reads.clear();sent.clear();closeAlerts();
+    serial++;permissionRequest=null;railReturn=null;clearTimeout(hiddenTimer);current=[];ready=false;offpage=0;rendered="";reads.clear();sent.clear();closeAlerts();
     $("inbox-window").hidden=true;text("inbox-window","");
     dialog.close();list.replaceChildren();$("open-inbox").hidden=true;
     stale(false);updateCounts(null);

@@ -477,13 +477,12 @@ class EmailInvitations(TestCase):
         self.assertEqual(wire.call(self.agent, "status", {}, self.send), result)
 
 
-    def test_both_prompts_after_restarting_encrypted_operator_and_private_provider(self):
-        # Production slot encryption against a disposable PostgreSQL block store.
+    def test_both_prompts_after_restarting_managed_operator_and_private_provider(self):
         from contextlib import nullcontext
         from studio import agent_cloud
-        from tests.native_pg_fixture import native_pool
+        from tests.agent_fixture import operator_directory
 
-        personal = native_pool(self)
+        personal = operator_directory(self)
         root = token_bytes(32)
         secret = "synthetic-" + token_bytes(20).hex()
         fleet = agent_cloud.Fleet(personal, root)
@@ -521,14 +520,12 @@ class EmailInvitations(TestCase):
         with self.assertRaises(ValueError):
             agent_cloud.use_secret(Agent(fresh.slot("neighbor")), "account", "synthetic", lambda _: None)
         with recovered.store() as db:
-            signer = wire._link(db)["signer"]
+            signer = wire._signer(db,wire._link(db)).private_bytes_raw()
         recovered.export(self.root / "transfer")
         with store.database(self.path) as db:
             remote=stored_text(db).encode()
-        with personal.connection() as pg:
-            encrypted=b"".join(bytes(row[0]) for row in pg.execute("SELECT payload FROM agent_snapshot_blocks"))
-        self.assertTrue(encrypted)
-        for blob in (remote, encrypted, (self.root / "transfer").read_bytes(),
+        for blob in (remote, recovered.path.file.read_bytes(), fresh.slot("neighbor").file.read_bytes(),
+                     (self.root / "transfer").read_bytes(),
                      "\n".join(sent).encode(), json.dumps(recovered.inspect()).encode()):
             for private in (signer, root, secret.encode()):
                 self.assertFalse(private in blob or private.hex().encode() in blob)

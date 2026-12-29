@@ -8,9 +8,23 @@ from studio import org_compute, org_lineage, org_skill_ops as ops, org_skills as
 from tests import seeded_roster
 
 NOW = 1_800_000_000
-PUBLIC = ["aida-memory","architecture"]
-PROPOSE = dict(action="propose",name="source_gap",field="source_words",steps=["delta","absolute","max"],
-               intent="largest difference in source word counts",example=[10,7,8],expected=3)
+def lookup_refs(db, actor, count=2):
+    """Actual retained receipts for fictional numeric measurements, never bundled content."""
+    from studio import org_benchmark
+    purpose = "Fixture: comparable lookup observations"
+    ids = [str(row[0]) for row in db.execute(
+        "SELECT id FROM org_compute WHERE actor=%s AND purpose=%s ORDER BY id", (actor,purpose))]
+    for n in range(len(ids),count):
+        data = [42,4096,256,7660639,7660639,3,12,0,1]+[4+6*n,2]*5
+        job = db.execute("""INSERT INTO org_compute(actor,epoch,policy,created,device,purpose,
+            program,fingerprint,state,worker,started,finished,output,fresh,seed,inputs,benchmark)
+            VALUES(%s,1,0,%s,'cpu',%s,%s,'fixture','completed','fixture-worker',%s,%s,%s,1,42,'[3]','lookup-v1')
+            RETURNING id""",(actor,NOW,purpose,org_benchmark.source(42),NOW,NOW+1,store.compact(data))).fetchone()[0]
+        ids.append(str(job))
+    return ids[:count]
+
+PROPOSE = dict(action="propose",name="speed_gap",field="lookup_speedup",steps=["delta","absolute","max"],
+               intent="largest difference in lookup speedups",example=[10,7,8],expected=3)
 
 
 def action(**changes):
@@ -18,7 +32,7 @@ def action(**changes):
                      expected=0,refs=[],reason=""),**changes)
 
 
-def apply(db, actor, now=NOW, *, topic="Compare source words", **changes):
+def apply(db, actor, now=NOW, *, topic="Compare lookup speedup", **changes):
     who = store.member(db,actor)
     context = {"messages":[{"body":topic}]}
     schema = {"properties":{}}
@@ -43,7 +57,7 @@ class Registry(TestCase):
             self.assertEqual(skills.due(db,NOW),set())
             self.assertIn("awaits",apply(db,"auxpow",**PROPOSE))
             self.assertEqual(skills.due(db,NOW),{"protocol"})
-            self.assertFalse(skills.discover(db,"protocol","word counts",NOW))
+            self.assertFalse(skills.discover(db,"protocol","lookup speedup",NOW))
             for actor in ("auxpow","engineering","marketing"):
                 self.assertIn("held",apply(db,actor,action="test",id=1,revision=1,example=[2,6],expected=4))
             self.assertIn("held",apply(db,"protocol",action="test",id=1,revision=1,example=[8,10,7],expected=3))
@@ -51,29 +65,29 @@ class Registry(TestCase):
                 skills.adopt(db,"protocol",NOW,1,1,"promote","No second test.")
             self.assertIn("passed",apply(db,"protocol",action="test",id=1,revision=1,example=[4,8],expected=4))
             with self.assertRaises(ValueError):
-                skills.call(db,"rpc",NOW,1,1,PUBLIC)
+                skills.call(db,"rpc",NOW,1,1,lookup_refs(db,"rpc"))
         with store.database(self.path,write=True) as db:
             self.assertEqual(skills.due(db,NOW),{"protocol"})
             self.assertIn("approved",apply(db,"protocol",id=1,revision=1,action="promote",reason="Checked the gap."))
             self.assertEqual(skills.due(db,NOW),set())
-            self.assertFalse(skills.discover(db,"marketing","source words",NOW))
+            self.assertFalse(skills.discover(db,"marketing","lookup speedup",NOW))
             self.assertFalse(skills.discover(db,"rpc","invite speakers to tomorrow",NOW))
-            self.assertEqual(skills.discover(db,"rpc","source words",NOW)[0]["name"],"source_gap")
+            self.assertEqual(skills.discover(db,"rpc","lookup speedup",NOW)[0]["name"],"speed_gap")
             with self.assertRaises(ValueError):
-                skills.call(db,"marketing",NOW,1,1,PUBLIC)
-            result = skills.call(db,"rpc",NOW,1,1,PUBLIC)
+                skills.call(db,"marketing",NOW,1,1,lookup_refs(db,"marketing"))
+            result = skills.call(db,"rpc",NOW,1,1,lookup_refs(db,"rpc"))
             self.assertTrue(result["ok"])
-            self.assertEqual(result["unit"],"words")
+            self.assertEqual(result["unit"],"x")
             self.assertGreater(result["value"],0)
             self.assertTrue(skills.current(db,"rpc",result))
-            got = json.loads(apply(db,"rpc",action="run",id=1,revision=1,refs=PUBLIC).removeprefix("Skill result "))
+            got = json.loads(apply(db,"rpc",action="run",id=1,revision=1,refs=lookup_refs(db,"rpc")).removeprefix("Skill result "))
             self.assertEqual(got,result)
             rows = skills.recent(db,"rpc",NOW)
             self.assertEqual([r["phase"] for r in rows],["run","run","review","author"])
             self.assertTrue(all(r["ok"] and r["reviewed"] and r["elapsed_ns"]>=0 for r in rows))
             full = skills.trial(db,"rpc",rows[0]["trial_id"])
             self.assertEqual(len(full["timings_ns"]),9)
-            self.assertEqual(full["refs"],PUBLIC)
+            self.assertEqual(full["refs"],lookup_refs(db,"rpc"))
             self.assertIsNone(skills.trial(db,"auxpow",rows[0]["trial_id"]))
             self.assertFalse(skills.recent(db,"marketing",NOW))
             self.assertEqual(len(skills.recent(db,"auxpow",NOW)),2)
@@ -81,7 +95,7 @@ class Registry(TestCase):
     def test_negative_trial_review_and_prior_version_rollback(self):
         with store.database(self.path,write=True) as db:
             approved(db)
-            original = skills.call(db,"rpc",NOW,1,1,PUBLIC)
+            original = skills.call(db,"rpc",NOW,1,1,lookup_refs(db,"rpc"))
             for v in (1,2,3):
                 proposal = dict(PROPOSE,id=1,revision=v,steps=["sum"],expected=0 if v==1 else 25)
                 outcome = apply(db,"auxpow",**proposal)
@@ -99,7 +113,7 @@ class Registry(TestCase):
             self.assertEqual(check["observed"],17)
             self.assertTrue(check["ok"] and not check["baseline"]["ok"])
             skills.adopt(db,"protocol",NOW,1,4,"promote","Valid checksum.")
-            replacement = skills.call(db,"rpc",NOW,1,4,PUBLIC)
+            replacement = skills.call(db,"rpc",NOW,1,4,lookup_refs(db,"rpc"))
             self.assertFalse(skills.current(db,"rpc",original))
             self.assertTrue(skills.current(db,"rpc",replacement))
             with self.assertRaises(ValueError):
@@ -108,7 +122,7 @@ class Registry(TestCase):
             self.assertTrue(skills.current(db,"rpc",original))
             self.assertFalse(skills.current(db,"rpc",replacement))
             self.assertIn("disabled",skills.adopt(db,"protocol",NOW,1,1,"rollback","Retire it."))
-            self.assertFalse(skills.discover(db,"rpc","source words",NOW))
+            self.assertFalse(skills.discover(db,"rpc","lookup speedup",NOW))
             self.assertEqual(db.execute("SELECT count(*) FROM org_skill_decisions").fetchone()[0],4)
 
     def test_changed_manager_needs_a_fresh_independent_check(self):
@@ -137,7 +151,7 @@ class Registry(TestCase):
             approved(db)
             db.execute("UPDATE org_skill_trials SET elapsed_ns=elapsed_ns+20 WHERE phase='review'")
             self.assertIsNone(skills.trial(db,"protocol",2))
-            self.assertFalse(skills.discover(db,"protocol","source words",NOW))
+            self.assertFalse(skills.discover(db,"protocol","lookup speedup",NOW))
             self.assertFalse(any(r["reviewed"] for r in skills.recent(db,"protocol",NOW)))
 
     def test_coordinator_requires_another_reviewer_and_no_repeated_wake_after_omissions(self):
@@ -154,19 +168,19 @@ class Registry(TestCase):
     def test_failed_runtime_measurement_and_idempotency(self):
         with store.database(self.path,write=True) as db:
             approved(db)
-            first = skills.call(db,"rpc",NOW,1,1,PUBLIC[:1],turn=55,call_id="abc")
+            first = skills.call(db,"rpc",NOW,1,1,lookup_refs(db,"rpc")[:1],turn=55,call_id="abc")
             self.assertFalse(first["ok"])
             self.assertIsNone(first["value"])
-            self.assertEqual(first,skills.call(db,"rpc",NOW,1,1,PUBLIC[:1],turn=55,call_id="abc"))
+            self.assertEqual(first,skills.call(db,"rpc",NOW,1,1,lookup_refs(db,"rpc")[:1],turn=55,call_id="abc"))
             self.assertEqual(len(skills.recent(db,"rpc",NOW)),3)
             with self.assertRaises(ValueError):
-                skills.call(db,"rpc",NOW,1,1,PUBLIC,turn=55,call_id="abc")
+                skills.call(db,"rpc",NOW,1,1,lookup_refs(db,"rpc"),turn=55,call_id="abc")
 
     def test_held_input_boundaries_and_no_other_authority(self):
         with store.database(self.path,write=True) as db:
             for update in (dict(steps=["fetch","mean"]),dict(steps=["send_message"]),dict(example=[1,True]),
                            dict(example=[1,float("nan")]),dict(example=[1,10**20]),dict(example=[1]*9),
-                           dict(steps=[]),dict(field="file"),dict(scope="studio"),dict(approval=True)):
+                           dict(steps=[]),dict(field="file"),dict(field="source_words"),dict(field="source_overlap"),dict(scope="studio"),dict(approval=True)):
                 self.assertIn("held",apply(db,"auxpow",**dict(PROPOSE,**update)))
             self.assertFalse(db.execute("SELECT 1 FROM org_skills").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_skill_versions").fetchone())
@@ -176,7 +190,7 @@ class Registry(TestCase):
                 with self.assertRaises(ValueError):
                     skills.call(db,"rpc",NOW,1,1,refs)
             self.assertFalse(skills.offer(db,store.member(db,"rpc"),{"simulation":True},{},NOW))
-            self.assertIn("held",apply(db,"rpc",action="run",topic="write an invitation",id=1,revision=1,refs=PUBLIC))
+            self.assertIn("held",apply(db,"rpc",action="run",topic="write an invitation",id=1,revision=1,refs=lookup_refs(db,"rpc")))
             self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
 
     def test_unverified_examples_or_tampered_revision_do_not_promote(self):
@@ -189,17 +203,6 @@ class Registry(TestCase):
             db.execute("UPDATE org_skill_versions SET steps='[\"max\"]'")
             with self.assertRaises(ValueError):
                 skills.adopt(db,"protocol",NOW,1,1,"promote","Different calculation.")
-
-    def test_first_document_similarity_and_live_recheck(self):
-        with store.database(self.path,write=True) as db:
-            approved(db,question=dict(PROPOSE,field="source_overlap"))
-            data = {"a":{"excerpt":"one two"},"b":{"excerpt":"two three"},"c":{"excerpt":"one two"}}
-            out = skills.call(db,"rpc",NOW,1,1,["a","b","c"],catalog=data)
-            self.assertAlmostEqual(out["value"],200/3)
-            self.assertEqual(out["unit"],"percent")
-            self.assertTrue(skills.current(db,"rpc",out,catalog=data))
-            data["b"]["excerpt"]="changed"
-            self.assertFalse(skills.current(db,"rpc",out,catalog=data))
 
     def test_compatible_lookup_trials_include_failures_and_retain_only_live_receipts(self):
         def receipt(k, value):
@@ -232,7 +235,7 @@ class Registry(TestCase):
         self.assertEqual(ops.run(["change_percent","absolute","mean"],[8,4,4]),25)
         self.assertEqual(ops.run(["spread"],[9,5,6]),4)
         self.assertEqual(ops.run(["median"],[8,6,7]),7)
-        self.assertEqual(ops.measure("source_words",["change_percent","sum"],[0,10]),(None,[]))
+        self.assertEqual(ops.measure("lookup_speedup",["change_percent","sum"],[0,10]),(None,[]))
 
     def test_every_allowed_pipeline_against_exact_rational_arithmetic(self):
         from fractions import Fraction
@@ -262,7 +265,7 @@ class Registry(TestCase):
                     plan = list(prefix)+[last]
                     for series in [[3],[4,4],[10,0,7],[3,4,10,5,18],[1,2,4,7,11,16,22,29]]:
                         expected = reference(plan,series)
-                        actual,times = ops.measure("source_words",plan,series)
+                        actual,times = ops.measure("lookup_speedup",plan,series)
                         if expected is None:
                             self.assertEqual((actual,times),(None,[]),(plan,series))
                         else:

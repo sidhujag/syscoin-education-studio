@@ -258,6 +258,44 @@ class PeerBoard(TestCase):
         self.assertEqual((item["reporter"], item["reported_at"]), (self.dan, self.p.now))
         self.assertNotIn("task_steps", str(self.commitments()))
 
+    def test_reopened_review_restores_the_contributors_original_submission(self):
+        t = self.t
+        t.act(t.dan, "volunteer")
+        t.act(t.dan, "submit", body="Verified the missing package.")
+        submitted = t.worker(t.dan)
+        self.p.now += 10
+        t.act(t.ada, "approve", t.dan)
+        self.assertEqual(t.worker(t.dan)["at"], self.p.now)
+        self.p.now += 10
+        t.act(t.ada, "revise", body="Specify the target version.")
+        self.p.now += 10
+        t.act(t.bob, "answer", body="Build 311.")
+
+        self.assertEqual(t.worker(t.dan), submitted)
+        item = self.one("review", "submitted")
+        self.assertEqual((item["reporter"], item["reported_at"], item["update"], item["updated"]),
+                         (self.dan, submitted["at"], submitted["body"], self.p.now))
+        with store.database(self.p.path) as db:
+            headline = org_worklog.headlines(db, self.p.now)[self.dan]
+            self.assertEqual((headline["state"], headline["at"]), ("submitted", submitted["at"]))
+
+    def test_invalidated_approval_cannot_reorder_same_second_submissions(self):
+        t = self.t
+        output = t.post(t.dan, recipe(t.key))
+        t.act(t.bob, "volunteer")
+        t.act(t.bob, "submit", body="A later result.")
+        t.act(t.ada, "approve", t.dan)
+        t.act(t.aster, "duplicate")
+        t.act(t.ada, "useful")
+
+        item = self.one("review", "submitted")
+        self.assertEqual((item["reporter"], item["update"]), (self.bob, "A later result."))
+        with store.database(self.p.path) as db:
+            owner = org_worklog.View(db, self.p.now, "owner")
+            self.assertEqual(owner.board.task_receipts[t.key, self.dan], ("output", output))
+        t.act(t.aster, "approve", t.dan)
+        self.assertEqual(t.worker(t.dan)["state"], "approved")
+
     def test_current_owner_work_state_tracks_the_board_without_changing_receipts(self):
         from studio.agent_store import digest
 
@@ -807,17 +845,3 @@ class AssignmentHistory(TestCase):
         with store.database(path) as db:
             self.assertFalse(cards(board(db, now+1)))
             self.assertIsNone(org_activity.card(db, now+1, "research:1"))
-
-    def test_historical_patch_registration_does_not_create_current_work(self):
-        from tests import historical_engineering_fixture as jobs
-        f = setup_fixture(self, jobs.PriorEngineering())
-        for i, state in enumerate(("accepted", "failed", "cancelled", "ready", "working"), 1):
-            f.job(i, state=state)
-        with store.database(f.path) as db:
-            result = board(db, f.now)
-            self.assertFalse(cards(result))
-            self.assertEqual(org_activity.card(db, f.now, "job:1")["state"], "accepted")
-            self.assertNotIn(jobs.PATCH, str(result))
-        with patch.dict("os.environ", CLOUD_REPOSITORIES=""), store.database(f.path) as db:
-            self.assertFalse(cards(board(db, f.now)))
-            self.assertIsNone(org_activity.card(db, f.now, "job:1"))

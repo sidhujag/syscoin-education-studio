@@ -204,9 +204,18 @@ def match_excerpt(body,phrase):
     return phrase in body and re.search(r"(?<!\w)"+re.escape(phrase)+r"(?!\w)",body)
 
 
+def _task_ids(context):
+    """Only completed results actually visible on this turn."""
+    returned={item["id"] for name in ("my_tasks","requested_tasks") for item in context.get(name,())
+              if item.get("status")=="completed" and item.get("result")}
+    offered={item["task_id"] for name in ("quality_inbox","quality_followup") for item in context.get(name,())
+             if item.get("result")}
+    return returned,offered
+
+
 def excerpts(db,context,text):
     """Compare literal approved excerpts against both sides of a handoff."""
-    from . import org_evidence,org_perspective
+    from . import org_evidence
     wording=org_evidence.key(text)
     if len(wording)<8:
         return
@@ -220,7 +229,7 @@ def excerpts(db,context,text):
             if len(phrase)>=24 and match_excerpt(wording,phrase):
                 yield job,phrase
         shown.setdefault(job,[]).append(org_evidence.key(body))
-    returned,offered=org_perspective._task_ids(context)
+    returned,offered=_task_ids(context)
     for name in ("quality_inbox","quality_followup","my_tasks","requested_tasks"):
         for row in context.get(name,()):
             job=row.get("task_id") if name.startswith("quality") else row.get("id")
@@ -247,7 +256,7 @@ def excerpts(db,context,text):
 
 def dependencies(db,context,mail,*,reply=None,prior=False,attachment=None):
     """A number in prose is never authority to read a different member's job."""
-    from . import org_perspective, org_quality, org_sessions
+    from . import org_quality, org_sessions
     parents=set(mail.get("answering",()))
     if reply:
         parents.add(reply)
@@ -260,7 +269,7 @@ def dependencies(db,context,mail,*,reply=None,prior=False,attachment=None):
     jobs=inherited|{job for job,_ in quotes}
     named=set(org_sessions._numbers(text))
     if named:
-        returned,offered=org_perspective._task_ids(context)
+        returned,offered=_task_ids(context)
         shown=received(context) | {m["id"] for m in context.get("direct_history",())}
         shared={job for _,job,_ in links(db,shown)}
         jobs.update(named & (returned|offered|shared))

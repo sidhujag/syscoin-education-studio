@@ -2,14 +2,15 @@
 from contextlib import redirect_stdout
 from io import StringIO
 import json
-from os import environ, urandom
+from os import urandom
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio.agent import Agent, main
-from studio.agent_postgres import Postgres
+from studio.agent_store import Slot
+from tests.agent_fixture import operator_directory
 
 
 def check(test, status):
@@ -42,29 +43,24 @@ class Capacity(TestCase):
                 check(self,after)
                 self.assertLess(after["used_bytes"],larger["used_bytes"])
 
-
-@skipUnless(environ.get("STUDIO_TEST_PG_URL"),"Use an isolated encrypted PostgreSQL store")
-class EncryptedCapacity(TestCase):
-    def test_same_slot_limit_reclamation_and_unchanged_ciphertext(self):
-        from tests.pg_fixture import pg_pool
-        from studio import agent_postgres
-        pool=self.enterContext(pg_pool())
-        store=Postgres(pool,"capacity-test",urandom(32))
-        a=Agent.create(store,"Encrypted Ada")
-        base=a.storage()
-        check(self,base)
-        self.assertEqual(base["limit_bytes"],agent_postgres._MAX)
+    def test_managed_capacity_is_sqlite_capacity_and_read_does_not_change_file(self):
+        store = Slot(operator_directory(self), "capacity-test", urandom(32))
+        a = Agent.create(store, "Ada")
+        base = a.storage()
+        check(self, base)
+        with a.store() as db:
+            page = db.execute("PRAGMA page_size").fetchone()[0]
+            limit = db.execute("PRAGMA max_page_count").fetchone()[0]
+        self.assertEqual(base["limit_bytes"], page * limit)
         with a.store(write=True) as db:
             db.execute("CREATE TABLE diagnostic_fixture(payload BLOB)")
             db.execute("INSERT INTO diagnostic_fixture VALUES(zeroblob(262144))")
         bigger=a.storage()
         self.assertGreaterEqual(bigger["used_bytes"]-base["used_bytes"],262144)
-        with pool.connection() as pg:
-            prior=pg.execute("SELECT revision,size,seal FROM agent_snapshots").fetchone()
-        check(self,a.storage())
-        self.assertEqual(a.inspect()["storage"],bigger)
-        with pool.connection() as pg:
-            self.assertEqual(pg.execute("SELECT revision,size,seal FROM agent_snapshots").fetchone(),prior)
+        prior = store.file.read_bytes()
+        check(self, a.storage())
+        self.assertEqual(a.inspect()["storage"], bigger)
+        self.assertEqual(store.file.read_bytes(), prior)
         with a.store(write=True) as db:
             db.execute("DELETE FROM diagnostic_fixture")
         smaller=a.storage()

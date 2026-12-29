@@ -1,6 +1,6 @@
 from contextlib import nullcontext,redirect_stdout,redirect_stderr
-import io,json,os
-from unittest import TestCase,skipUnless
+import io,json
+from unittest import TestCase
 from unittest.mock import patch
 from studio import agent_cli,agent_cloud,agent_local,agent_recall
 from studio.agent import Agent
@@ -250,6 +250,5 @@ class NoteLocale:
                     self.assertEqual(agent_recall.restore_page(db,a,selector,pin),selected)
 
 
-class SQLiteLocale(NoteLocale,TestCase): postgres=False
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Disposable PostgreSQL")
-class PostgresLocale(NoteLocale,TestCase): postgres=True
+class SQLiteLocale(NoteLocale,TestCase): hosted=False
+class HostedLocale(NoteLocale,TestCase): hosted=True

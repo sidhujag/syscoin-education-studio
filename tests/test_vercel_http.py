@@ -88,7 +88,7 @@ class VercelHTTP(TestCase):
         self.assertEqual(c.post(API+"message",json={"body":"a"*13000}).status_code, 413)
 
     def test_fresh_owner_public_media_without_historical_ledger_is_cleanly_rejected(self):
-        from studio import cloud_public, org_public_media
+        from studio import cloud_public, cloud_resources, org_storyboard
         from tests.native_signed_checks import schema
 
         self.login()
@@ -108,14 +108,17 @@ class VercelHTTP(TestCase):
         fields={"media_export":{},"media_file":{"format":"svg","sha256":file,"previous":""},
                 "media_confirm":{"format":"svg","sha256":file,"remote":"124"},
                 "media_withdraw":{}}
-        with patch.object(org_public_media,"_render",side_effect=AssertionError("No media rendering")) as render:
+        with (patch.object(org_storyboard,"export",side_effect=AssertionError("No media rendering")) as render,
+              patch.object(cloud_resources,"_database",side_effect=AssertionError("No vault access")) as vault):
             for action,extra in fields.items():
                 data=dict(action=action,approved=True,post_id=1,digest="a"*64,**extra)
                 with self.subTest(action=action):
                     self.assertEqual(anonymous.post(API+"public",json=data).status_code,401)
                     self.assertEqual(viewer.post(API+"public",json=data).status_code,403)
-                    with self.assertRaisesRegex(ValueError,r"^Project accounts are managed by independent agents\.$"):
-                        cloud_public.edit(self.service,data)
+                    with patch.object(org_store,"database",side_effect=AssertionError("No workspace access")) as workspace:
+                        with self.assertRaisesRegex(ValueError,r"^Project accounts are managed by independent agents\.$"):
+                            cloud_public.edit(self.service,data)
+                        workspace.assert_not_called()
                     result=self.client.post(API+"public",json=data)
                     self.assertEqual(result.status_code,400,result.text)
                     self.assertEqual(result.json(),{"error":"Invalid Studio request. Check the fields and limits."})
@@ -124,6 +127,7 @@ class VercelHTTP(TestCase):
             self.assertEqual(self.client.post(API+"public",json=dict(data,approved=False)).status_code,400)
             self.assertEqual(self.client.post(API+"public",json=dict(action="questions",provider="x",page=1)).status_code,400)
             render.assert_not_called()
+            vault.assert_not_called()
         self.assertEqual(snapshot(),before)
         self.assert_no_hosted()
 

@@ -401,6 +401,60 @@ class RemoteConsent(TestCase):
             self.assertEqual("".join(frames).count("The new date is Thursday."),1)
             self.assertNotIn(original["body"]["text"],"".join(frames))
 
+    def test_meet_resumes_the_dm_after_group_withdrawal_and_new_input(self):
+        self.interrupted_dm(replace_dm=False)
+
+    def test_meet_drops_the_remaining_dm_when_its_replacement_arrives(self):
+        self.interrupted_dm(replace_dm=True)
+
+    def interrupted_dm(self,*,replace_dm):
+        grant,send,_=self.fixture("Meet")
+        direct="Start of the review. "+("日期🙂"*45)+" End of the review."
+        newer="Next meeting on Friday."
+        event=self.action("message",member_id="coordinator",body=direct)["event_id"]
+        frames=[]
+        async def append(event):
+            self.assertEqual(event["type"],"session.thinking.append")
+            frames.append(event["content"])
+        async def room(_):
+            self.fail("A private observation reached the room")
+        relay=agent_live_sdk._Relay(grant,SimpleNamespace(send=append),room,{"local_recall"},"fixture")
+
+        def lost(request):
+            reply=send(request)
+            if (request["action"]=="voice" and "sources" in request["data"]
+                    and "Start of the review." in "".join(frames)):
+                raise OSError("Lost the proof for the next part of the DM")
+            return reply
+        lost.studio_origin=send.studio_origin
+        with patch.object(agent_arrival,"https",return_value=lost):
+            asyncio.run(relay.refresh_context())
+        prefix="".join(frames)
+        group="Group source with remote voice authority."
+        self.assertIn(group,prefix)
+        self.assertIn("Start of the review.",prefix)
+        self.assertNotIn("End of the review.",prefix)
+        group_id,direct_id=relay.context_seen
+        if replace_dm:
+            self.action("message",member_id="coordinator",body=newer,supersedes=event)
+        else:
+            self.action("remove_group",members=["coordinator"],group_id=self.room,revision=1)
+            self.action("message",member_id="coordinator",body=newer)
+        with patch.object(agent_arrival,"https",return_value=send):
+            asyncio.run(relay.refresh_context())
+            delivered="".join(frames)
+            asyncio.run(relay.refresh_context())
+        self.assertEqual(delivered,"".join(frames))
+        self.assertEqual(relay.context_seen[direct_id if replace_dm else group_id],"withdrawn")
+        for token in (group,"Start of the review.",newer):
+            self.assertEqual(delivered.count(token),1)
+        if replace_dm:
+            self.assertNotIn("日期",delivered[len(prefix):])
+            self.assertNotIn("End of the review.",delivered)
+        else:
+            self.assertEqual(delivered.count(direct),1)
+            self.assertLess(delivered.index(direct),delivered.index(newer))
+
     def test_meet_receives_a_labelled_burst_from_the_existing_wake_without_lookup(self):
         from studio import agent_context,agent_stream
         from tests.test_meet_local_recall import packet

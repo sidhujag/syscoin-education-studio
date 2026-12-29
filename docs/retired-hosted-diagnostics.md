@@ -103,6 +103,8 @@ Phase 2 removes the unreachable central speech-to-work/referral writers, old cen
 
 `studio/org_coder.py` generated proposals from centrally supplied model responses; after the hosted executor was retired, its sole production reference was the archived engineering draft reader's text screening predicate. That reader now applies the same three shared text rules directly. `tests/test_org_coder.py` (18 proposal-only tests) remains reproducible from `5a419080e590631be0dea66f1075d2b86d77bc47`. Historical tested patch/receipt projection and draft screening remain in `tests/test_cloud_engineering.py`; the current agent uses its own tools.
 
+The isolated central Git patch planner (`studio/org_patch.py`) and the local checkout/edit helpers in `studio/org_engineering.py` had no remaining runtime or CLI callers. Its 12 planner-specific diagnostics in `tests/test_org_patch.py` (literal source, isolated configuration, rejected edits, path/link guards, alternate commit hashes) remain reproducible from `b482d59704cc0cf276379cc832e11e6dc6c304f9`. The separate real Git bundle verification in `tests/test_git_artifacts.py` still requires the original regression to fail, the exact new commit to pass, and the same parent, patch bytes, blob digest and passing source recovered after deleting the original stores. It operates on trusted local synthetic fixture files only. Historical engineering receipt parsing, pinned repository authorization, exact tested-head evidence and retained owner read paths are unchanged.
+
 The provider snapshot, evaluation listing and usage extraction helpers in `cloud_session_outcomes` had no remaining call sites. The exact historical criteria and linked turn/receipt validation remain available; no saved assessment, expense, session, authorization, or workspace schema changes.
 
 `org_initiative` no longer contains the unreachable central proposal or review admission bodies. `targets` returns no offers; `offer` explicitly returns nothing and `authorize` rejects. Prior grant/source checks used for outstanding coding settlement, immutable private case provenance, review/decline lineage and historical permissions are unchanged and tested in `tests/test_org_initiative`, `tests/test_org_ci_followup`, and `tests/test_service_plane_receipts`.
@@ -147,12 +149,11 @@ handlers (`org_personal.offer/apply/private_reply` and
 `org_private_notes.offer/apply`) are removed. Their former mutation-only tests
 lived in `test_org_personal` (malformed hosted mutation, duplicate/rollback
 hosted commit, and foreign edit) and `test_org_private_notes` (mixed hosted
-mutation and hosted model output projection). The remaining historical read,
-exact source/revision, private call/DM scope, key/actor isolation, encrypted
-record, and credential boundary tests seed synthetic historical records
-directly and retain their reader checks. No stored data, schema, record
-cryptography, or current signed replay/lineage checks are changed. Current
-agent-owned private memory and account handling remain separate.
+mutation and hosted model output projection). The disconnected historical account and note cognition readers (including
+private-note lookup and English identifier-request parsing) are also removed.
+Current private dialogue admission, signed voice isolation, encrypted credential
+operations, existing stored records and generic shared source lineage remain
+unchanged; independent workers keep their own private notes and accounts.
 
 ### Retired central study offer scheduler
 
@@ -421,3 +422,15 @@ No actor-local application, media, SDK, provider, current Storyboard,
 Team/Work, or current Community source/auth semantics changed. Current
 receipt tests run in synthetic offline Chromium; backend native
 `tests/test_project_distribution.py` remains untouched.
+
+### Retired hosted compute admission and setup lookup
+
+The old central model compute offer, prompt and admission helpers are removed.
+Existing compute records, evidence and exact worker completion/expiry remain
+readable and settle through the original receipt paths. Independent workers
+continue to select the shared peer compute API with current authorization.
+The disconnected central `@setup` model lookup and its recipient pin state are
+also removed; current placement-bound reply contacts and onboarding health
+checks are unchanged.
+
+The unscheduled retired `cloud_operations` rollout lane is also removed; the current daemon queue test still checks exact signed service admission, absence of the retired adapter, and unknown receipt accounting.

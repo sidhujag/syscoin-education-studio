@@ -49803,6 +49803,10 @@ for(const [surface,width,field,mode] of [
   ["chat task",1180,"outputs","auto recovery"],
   ["Team task",320,"events","auto recovery"],
   ["chat task",320,"events","poll newer focus"],
+  ["Team task",320,"events","interrupted"],
+  ["Team task",1180,"outputs","interrupted"],
+  ["Team task",320,"links","interrupted Retry"],
+  ["Team task",320,"events","interrupted newer focus"],
   ["Work task",1180,"outputs","empty older"]
 ])test("Agent2 Task stream pager · "+surface+" "+field+" "+mode+" "+width,async t=>{
   const f=surface==="chat task"?await taskChat(t,width):await chatDesk(t,width);
@@ -49814,7 +49818,9 @@ for(const [surface,width,field,mode] of [
   const output=(id,earlier)=>({id,version:1,title:(earlier?"Earlier":"Current")+" submission "+id,
     name:"Sam",body:"Recorded independent evidence. ".repeat(8),checks:1,uses:0});
   const event=(id,earlier)=>({id,kind:"update",actor:"eng",at:now-id,body:(earlier?"Earlier":"Current")+" update "+id});
-  const failures=mode==="poll Retry"?2:["Retry","auto recovery","poll newer focus"].includes(mode)?1:0;
+  const interrupted=mode.startsWith("interrupted"),leaving=mode.endsWith("newer focus");
+  const manual=mode==="Retry"||mode==="interrupted Retry";
+  const failures=mode==="poll Retry"?2:manual||mode==="auto recovery"||mode==="poll newer focus"?1:0;
   let failed=0;
   const started=Promise.withResolvers(),release=Promise.withResolvers();
   t.after(()=>release.resolve());
@@ -49824,7 +49830,7 @@ for(const [surface,width,field,mode] of [
     queries.push({item:q.get("item"),...selected});
     if(selected[field]&&failed<failures)
       return {status:503,error:++failed===1?"Synthetic history unavailable.":"The requested page is still unavailable."};
-    if(mode.endsWith("newer focus")&&selected[field]){started.resolve();await release.promise;}
+    if((interrupted||leaving)&&selected[field]){started.resolve();await release.promise;}
     return {...data,summary:"Initial task overview ".repeat(35),
       links:{items:selected.links?[source(33,true),source(32,true)]:[source(45,false),source(44,false)],before:selected.links?null:44},
       outputs:selected.outputs?(mode==="empty older"?[]:[output(50,true),output(49,true)]):[output(61,false),output(60,false)],outputs_before:selected.outputs?null:60,
@@ -49842,29 +49848,48 @@ for(const [surface,width,field,mode] of [
   const earlierLabel={links:"Earlier linked discussion 33",outputs:"Earlier submission 50",events:"Earlier update 12"}[field];
   const headingLabel={links:surface==="Team task"?"Linked discussions":"Discussions",outputs:"Submissions",events:"Updates"}[field];
   const older=scope.locator('[data-work-control^="'+field+':older:"]'),heading=scope.getByRole("heading",{name:headingLabel,exact:true});
+  const focusedHit=el=>{
+    const r=el.getBoundingClientRect();
+    return el===document.activeElement&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  };
   await older.scrollIntoViewIfNeeded();await older.focus();
-  if(mode.startsWith("poll")||mode==="auto recovery"){
+  if(interrupted||mode.startsWith("poll")||mode==="auto recovery"){
     await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
     assert.ok(await older.evaluate(el=>el===document.activeElement));
+    if(interrupted)assert.ok(await older.evaluate(focusedHit));
   }
   await p.keyboard.press("Enter");
   if(failures){
     const retry=scope.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
     assert.ok(await retry.evaluate(el=>el===document.activeElement));
-    if(mode!=="Retry")await p.clock.fastForward(15000);
+    if(!manual)await p.clock.fastForward(15000);
     if(failures===2){
       await scope.getByText("The requested page is still unavailable.",{exact:true}).waitFor();
-      assert.ok(await retry.evaluate(el=>{
-        const r=el.getBoundingClientRect();
-        return el===document.activeElement&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
-      }));
+      assert.ok(await retry.evaluate(focusedHit));
     }
-    if(mode==="Retry"||mode==="poll Retry")await p.keyboard.press("Enter");
+    if(manual||mode==="poll Retry")await p.keyboard.press("Enter");
   }
-  if(mode.endsWith("newer focus")){
-    await started.promise;await p.locator("#side-close").focus();release.resolve();
+  const close=p.locator(interrupted?"#team-task-close":"#side-close");
+  if(interrupted){
+    await started.promise;
+    assert.equal(await scope.getAttribute("aria-busy"),"true");
+    assert.ok(await scope.locator("p:focus").evaluate(focusedHit));
+    const snapshot=handlers.snapshot,retry=scope.locator("[data-work-control=resume]");
+    handlers.snapshot=()=>({status:503,error:"Connection lost"});
+    await p.clock.fastForward(5500);await retry.waitFor();
+    assert.ok(await retry.evaluate(focusedHit));
+    handlers.snapshot=snapshot;
+    if(leaving){
+      await p.keyboard.press("Shift+Tab");assert.ok(await close.evaluate(el=>el===document.activeElement));
+    }else await p.keyboard.press("Enter");
+    release.resolve();
+    if(leaving)await p.clock.fastForward(6000);
+  }else if(leaving){
+    await started.promise;await close.focus();release.resolve();
+  }
+  if(leaving){
     await scope.getByText(earlierLabel,{exact:true}).waitFor();
-    assert.ok(await p.locator("#side-close").evaluate(el=>el===document.activeElement));
+    assert.ok(await close.evaluate(el=>el===document.activeElement));
   }else{
     const item=mode==="empty older"?heading:scope.getByText(earlierLabel,{exact:true});await item.waitFor();
     await heading.waitFor();
@@ -49874,6 +49899,7 @@ for(const [surface,width,field,mode] of [
       return {top:r.top,bottom:r.bottom,clipTop:top,clipBottom:bottom,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
     });
     assert.ok(await heading.evaluate(el=>el===document.activeElement),JSON.stringify(geometry));
+    if(interrupted)assert.ok(await heading.evaluate(focusedHit));
     assert.ok(geometry.hit&&geometry.top>=geometry.clipTop-.5&&geometry.bottom<=geometry.clipBottom+.5,JSON.stringify(geometry));
     const newer=scope.locator('[data-work-control^="'+field+':newer:"]');await newer.scrollIntoViewIfNeeded();await newer.focus();
     await p.keyboard.press("Enter");await scope.getByText(currentLabel,{exact:true}).waitFor();
@@ -49884,8 +49910,8 @@ for(const [surface,width,field,mode] of [
     assert.ok(returned);
   }
   const next={item:"peer:31",links:null,outputs:null,events:null};next[field]=cursors[field];
-  const expected=Array(failures+1).fill(next);
-  if(!mode.endsWith("newer focus"))expected.push({item:"peer:31",links:null,outputs:null,events:null});
+  const expected=Array(failures+(interrupted?2:1)).fill(next);
+  if(!leaving)expected.push({item:"peer:31",links:null,outputs:null,events:null});
   assert.deepEqual(queries.slice(initial),expected);assert.equal(reads.filter(op=>op==="worklog").length,prior+expected.length);
   assert.deepEqual(posts,[]);if(f.kept)await f.kept();
 });

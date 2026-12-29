@@ -335,8 +335,11 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   function suspend(){
     if(!page)return;
     const focused=document.activeElement;
+    // While a pager read is pending, its loading message owns the section.
+    const pending=pendingReturn?.page===page&&pendingReturn.target===focused?pendingReturn.at:null;
     const at=page.message?page.anchor:focused===taskList?{action:"back"}:
-      root.contains(focused)&&focused.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focused):null;
+      !root.contains(focused)?null:pending?.section?pending:
+      focused.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focused):null;
     const saved={member,page:page.message?page.parent:page,at,query:taskQuery.value};
     reset();suspended=saved;
   }

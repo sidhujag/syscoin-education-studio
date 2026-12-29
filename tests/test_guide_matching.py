@@ -52,6 +52,16 @@ class GuideMatching(TestCase):
             self.assertEqual(self.match(prefix+"/crops",cards=[other,literal]),[literal])
             self.assertEqual(self.match(prefix+"/crop",cards=[other,literal]),[])
 
+    def test_protocol_names_are_literal_and_link_schemes_are_not_topics(self):
+        http = dict(kind="official link", title="HTTP", summary="", example="", url="https://example.org/a")
+        https = dict(http, title="HTTPS")
+        other = dict(http, title="Garden planning")
+        for prefix in ("", "@guides:"):
+            for query, expected in (("Http", http), ("https", https)):
+                with self.subTest(prefix=prefix, query=query):
+                    self.assertEqual(self.match(prefix+query, cards=[other, https, http]), [expected])
+        self.assertEqual(self.match("clas", cards=[dict(other, title="Class")]), [])
+
     def test_named_chapter_navigation_is_unchanged(self):
         for topic, prefix in (("startup", "Startup"), ("memory", "AiDA memory")):
             wanted = [f"{prefix} {i}" for i in range(1, 6)]

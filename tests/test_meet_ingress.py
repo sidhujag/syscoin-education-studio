@@ -69,7 +69,7 @@ class MeetIngress(IsolatedAsyncioTestCase):
             self.assertEqual(len(recent[1]),len(frames))
             for item in recent[0]:
                 self.assertEqual((item["source"],item["audience"],item["role"],item["direction"],item["speech"]),
-                                 ("meet_calls","meeting","context","context","context_sent"))
+                                 ("meet_calls","meeting","context","context","context_received"))
                 self.assertEqual((item["start"],item["end"]),(0,0))
                 self.assertNotIn("delivery",item)
         if closed:
@@ -80,6 +80,31 @@ class MeetIngress(IsolatedAsyncioTestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],1)
         for text in texts:
             self.assertNotIn(text,str(self.f.team.sent))
+
+    async def test_peer_handoff_arrival_is_independent_of_send_result(self):
+        frames=[dict(type="session.thinking.append",delegation_id=None,event_id=f"peer-{i}",
+                     content=f"Handoff number {i} to the active listener.") for i in range(3)]
+        self.provider.send.side_effect=[True,False,OSError("connection lost")]
+        with self.assertRaises(OSError):
+            await self.relay.incoming(AsyncMock(side_effect=frames))
+        await self.check_history(frames,closed=False)
+        with self.f.agent.store() as db:
+            keys=[r[0] for r in db.execute(
+                "SELECT event FROM agent_private_captions WHERE ticket=? ORDER BY rowid",(self.grant.ticket,))]
+        self.assertEqual(keys,["text:"+f["event_id"] for f in frames])
+
+    async def test_replayed_handoff_has_one_local_event_after_a_cut(self):
+        update=dict(type="session.thinking.append",delegation_id=None,
+                    event_id="handoff-retry",content="New assembly location.")
+        self.provider.send.side_effect=[False,OSError("connection lost")]
+        with self.assertRaises(OSError):
+            await self.relay.incoming(AsyncMock(side_effect=[update,update]))
+        self.relay.captions.put_nowait(None)
+        await self.relay._remember()
+        with self.f.agent.store() as db:
+            rows=[tuple(r) for r in db.execute(
+                "SELECT event,body FROM agent_private_captions WHERE ticket=?",(self.grant.ticket,))]
+        self.assertEqual(rows,[("text:handoff-retry",update["content"])])
 
     async def test_noop_and_accepted_frames_keep_each_admission_once_in_order(self):
         room,speaker=await room_frames()

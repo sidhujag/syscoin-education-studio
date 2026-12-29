@@ -10,7 +10,7 @@ from .agent_store import digest, encode, text
 _CHANNELS = ("Studio call", "Meet")
 RECALL_UNAVAILABLE = "Local memory authority changed before delivery."
 # This is an observed local relay input, not confirmed speech or an instruction.
-MEET_TEXT = "local.meet.context.sent"
+MEET_TEXT = "local.meet.context.received"
 INPUT_COMPLETE = "local.input_transcript.complete"
 INPUT_PARTIAL = "local.input_transcript.partial"
 OUTPUT_PARTIAL = "local.output_transcript.partial"

@@ -938,7 +938,7 @@ class UnifiedExperience(TestCase):
             recent=json.loads(prompt)["your_memory"]["recent_observations"]
             context,=[item for item in recent if item.get("text")==forwarded]
             self.assertEqual((context["direction"],context["audience"],context["speech"]),
-                             ("context","meeting","context_sent"))
+                             ("context","meeting","context_received"))
             for text in (own_dm,own_group,own_voice,own_meet,unknown):
                 row,=[item for item in recent if item.get("text")==text]
                 self.assertEqual(row["direction"],"outgoing")

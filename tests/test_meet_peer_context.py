@@ -50,7 +50,7 @@ class MeetPeerContext(IsolatedAsyncioTestCase):
         def check():
             item,=agent.observations()["items"]
             self.assertEqual((item["source"],item["audience"],item["role"],item["direction"],item["speech"]),
-                             ("meet_calls","meeting","context","context","context_sent"))
+                             ("meet_calls","meeting","context","context","context_received"))
             self.assertEqual((item["text"],item["start"],item["end"]),(caption,0,0))
             self.assertNotIn("delivery",item)
             with agent.store() as db:

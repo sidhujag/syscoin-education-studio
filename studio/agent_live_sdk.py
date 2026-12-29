@@ -468,7 +468,7 @@ class _Relay:
             event = await receive()
             _bounded(event,_keys(self.grant))
             kind = event["type"]
-            keyed_context=None
+            chat=None
             if kind=="session.close":
                 _require(set(event)=={"type"})
                 # End delivery and queue the single upstream close here.
@@ -488,14 +488,13 @@ class _Relay:
                 agent_store.text(event["content"],2000)
                 if "event_id" in event:
                     _id(event["event_id"])
-                if kind=="session.thinking.append" and self.captions is not None and self.grant.context=="meet":
-                    context=dict(type=agent_call_memory.MEET_TEXT,event_id=event.get("event_id") or secrets.token_hex(16),
-                                 start_ms=0,end_ms=0,delta=event["content"])
-                    if "event_id" in event:
-                        keyed_context=context
-                    else:
-                        # Each authenticated room update is already an input to
-                        # this worker. Provider delivery can fail or be cancelled.
+                if kind=="session.thinking.append":
+                    chat=client_live.CHAT_FRAME.fullmatch(event.get("event_id",""))
+                    if not chat and self.captions is not None and self.grant.context=="meet":
+                        # Only a signed chat frame has a separate source in
+                        # message history. Room and peer updates arrive here.
+                        context=dict(type=agent_call_memory.MEET_TEXT,event_id=event.get("event_id") or secrets.token_hex(16),
+                                     start_ms=0,end_ms=0,delta=event["content"])
                         _require(await self._caption(context,incoming=True) is not False)
                         if not self._can_deliver():
                             return
@@ -523,8 +522,6 @@ class _Relay:
                 # A visit-directed DM and the worker's shared context can
                 # name the same signed event. Present it only once. A
                 # reservation, failed claim or receipt is never an input.
-                chat=(kind=="session.thinking.append" and
-                      client_live.CHAT_FRAME.fullmatch(event.get("event_id","")))
                 if chat:
                     from . import agent_observation_turn as attention
                     seat=[self.grant._record[k] for k in ("workspace","reference","member")]
@@ -545,10 +542,7 @@ class _Relay:
                         return
                     parts.clear()
                     continue
-                sent=await self.live.send(event)
-                if sent is not False and keyed_context is not None:
-                    # Keyed handoffs still require a successful send.
-                    await self._caption(keyed_context,incoming=True)
+                await self.live.send(event)
 
     def _current_turn(self,origin):
         return origin is None or origin==getattr(self.live,"turn",None)

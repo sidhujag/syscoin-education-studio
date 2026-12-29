@@ -156,7 +156,7 @@ def _call_body(original):
         agent_call_memory.output_status(body,body["role"],body["start"],body["end"])
         body.update(role="draft",speech="playback_unconfirmed")
     elif body["role"]=="context":
-        body["speech"]="context_sent"
+        body["speech"]="context_received"
     if not _safe_prose([body["text"]]) or len(agent_store.encode(body).encode())>_MAX_BYTES-512:
         return dict(id=original["id"],withheld=True)
     return body

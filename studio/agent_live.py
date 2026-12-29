@@ -410,7 +410,10 @@ class Grant:
 
     def context_access(self,sources=(),*,pins=None):
         from . import agent_call_memory,agent_observation_turn as attention
-        if self.context!="private":
+        # A Meet model may explicitly recall its own private experience on
+        # the same operator-approved reasoning route. Ambient context is
+        # separately private-call-only; this does not authorize disclosure.
+        if self.context not in ("private","meet"):
             return False
         with self._agent.store() as db:
             authority=agent_call_memory.natural_authority(db,self._agent,self._cfg.live_route)
@@ -501,7 +504,9 @@ class Grant:
             return None
         try:
             from .agent_studio_turn import read_current
-            visible=read_current(lambda:self.source_snapshot(shared,[]),self.current)[0] if shared else {}
+            # A Meet may have no shared source pins (e.g. a personal note),
+            # but its current signed visit still gates private recall.
+            visible=read_current(lambda:self.source_snapshot(shared,[]),self.current)[0] if shared or self.context=="meet" else {}
         except (OSError,ValueError,TypeError,KeyError):
             return None
         return self.recall_current(value,pins,visible)

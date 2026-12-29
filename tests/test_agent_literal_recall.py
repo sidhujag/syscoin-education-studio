@@ -1,0 +1,76 @@
+"""Explicit actor-local search, executed without shared databases or providers."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_recall,client_terms
+from studio.agent import Agent
+
+
+class LiteralRecall(TestCase):
+    def setUp(self):
+        for target in ("socket.socket.connect","socket.getaddrinfo"):
+            self.enterContext(patch(target,side_effect=AssertionError("Offline only")))
+        self.agent=Agent.create(Path(self.enterContext(TemporaryDirectory()))/"worker","Reader")
+
+    def test_explicit_words_and_rank_hints_do_not_create_unrelated_matches(self):
+        a=self.agent
+        key=a.remember("The IT budget uses HTTP.")
+        others=[a.remember(f"Budget update {i}.") for i in range(7)]
+        unrelated=a.remember("It was a different topic.")
+        for q,expected in (("the",[key]),("IT",[key,unrelated]),("it",[unrelated,key]),
+                           ("HTTP",[key]),("http",[key]),("HTTPS",[]),
+                           ("it budget",[key,*others[::-1][:5]]),
+                           ("IT budget",[key,*others[::-1][:5]]),
+                           ("it_budget",[key,*others[::-1][:5]]),
+                           ("budget",others[::-1][:6]),("budgetary",[])):
+            with self.subTest(query=q):
+                self.assertEqual([r["id"] for r in a.recall(q)],expected)
+                self.assertEqual([r["id"] for r in a.history(q,limit=6)["personal"]["items"]],expected)
+        # Ambient query rules ignore standalone lowercase filler as before.
+        self.assertEqual(client_terms._query_words("it"),(set(),set()))
+        self.assertEqual(client_terms._query_words("it budget"),({"budget"},set()))
+
+    def test_identifier_spelling_then_case_insensitive_literal_overlap(self):
+        a=self.agent
+        lower=a.remember("it budget")
+        exact=a.remember("IT budget")
+        budget=a.remember("budget")
+        unrelated=a.remember("it planning")
+        for query in ("IT budget","it_budget"):
+            self.assertEqual([row["id"] for row in a.recall(query)],[exact,lower,budget])
+            self.assertEqual([row["id"] for row in a.history(query,limit=6)["personal"]["items"]],
+                             [exact,lower,budget])
+        self.assertNotIn(unrelated,[row["id"] for row in a.recall("it budget")])
+
+    def test_pagination_and_exact_current_source_receipts(self):
+        a=self.agent
+        key=a.remember("IT budget line. "+"Neutral background sentence. "*70+"Budget later line.")
+        others=[a.remember(f"Budget update {i}.") for i in range(7)]
+        selector=dict(query="it budget",cursor="",open=[])
+        with a.store() as db:
+            page,pin=agent_recall.capture_page(db,a,selector)
+            self.assertEqual([r["id"] for r in page["items"]],[key,*others[::-1][:5]])
+            self.assertTrue(page["items"][0]["excerpt"])
+            self.assertIn("IT budget line.",page["items"][0]["text"])
+            self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
+            self.assertTrue(page["cursor"].startswith("mem6_"))
+            next_selector=dict(selector,cursor=page["cursor"])
+            second,second_pin=agent_recall.capture_page(db,a,next_selector)
+            self.assertEqual([r["id"] for r in second["items"]],others[:2][::-1])
+            self.assertEqual(agent_recall.restore_page(db,a,next_selector,second_pin),second)
+            with self.assertRaises(ValueError):
+                agent_recall.page(db,selector["query"],agent=a,cursor="mem5_"+page["cursor"][5:])
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,a,selector,dict(pin,view="altered"))
+        a.remember("IT budget newer note.")
+        with a.store() as db:
+            self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
+            opened=agent_recall.model_page(db,a,dict(query="",cursor="",open=[key]))
+            self.assertEqual(opened["items"][0]["id"],key)
+            self.assertIn("Budget later line.",opened["items"][0]["text"])
+        with a.store(write=True) as db:
+            db.execute("DELETE FROM memories WHERE id=?",(key,))
+        with a.store() as db,self.assertRaises(ValueError):
+            agent_recall.restore_page(db,a,selector,pin)

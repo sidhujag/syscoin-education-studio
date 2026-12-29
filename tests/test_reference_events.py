@@ -37,7 +37,7 @@ class LocalObservations(TestCase):
     def test_history_and_observation_recall_keep_literal_identifiers(self):
         from studio import agent_observation_turn as attention, agent_recall
         key=self.agent.remember("IT budget.")
-        dm=self.dm("IT support budget.")
+        dm=self.dm("The IT support budget.")
         room=self.room()
         http=self.post(room,"HTTP transport guidance.")
         unrelated=self.dm("Unrelated recent garden update.")
@@ -49,7 +49,7 @@ class LocalObservations(TestCase):
             self.assertCountEqual(by_event,[dm,http,unrelated])
             it=actor.history("IT")["personal"]["items"]
             h=actor.history("HTTP")["personal"]["items"]
-            selector=dict(query="IT",cursor="",open=[])
+            selector=dict(query="it",cursor="",open=[])
             result,pin=agent_recall.capture_page(db,actor,selector)
             self.assertCountEqual([x["id"] for x in it],[key,by_event[dm]])
             self.assertEqual([x["id"] for x in h],[by_event[http]])
@@ -58,12 +58,18 @@ class LocalObservations(TestCase):
             self.assertEqual((h[0]["audience"],h[0]["direction"]),("group","incoming"))
             self.assertCountEqual([x["id"] for x in result["items"]],[key,by_event[dm]])
             self.assertEqual(agent_recall.restore_page(db,actor,selector,pin),result)
-            self.assertEqual(actor.history("the")["personal"]["items"],[])
+            self.assertEqual([x["id"] for x in actor.history("the")["personal"]["items"]],[by_event[dm]])
+            self.assertCountEqual([x["id"] for x in actor.history("it budget")["personal"]["items"]],[key,by_event[dm]])
+            self.assertEqual([x["id"] for x in actor.history("http")["personal"]["items"]],[by_event[http]])
             self.assertEqual(actor.history("HTTPS")["personal"]["items"],[])
             get=lambda query:[x["source_id"] for x in attention.observations(db,actor,["studio_chat"],query)]
             self.assertEqual(get("IT"),[dm])
             self.assertEqual(get("HTTP"),[http])
-            self.assertEqual(get("the"),[])
+            self.assertEqual(get("it"),[dm])
+            self.assertEqual(get("http"),[http])
+            self.assertEqual(get("it budget"),[dm])
+            self.assertEqual(get("the"),[dm])
+            self.assertEqual(attention.observations(db,actor,["studio_chat"],"the",literal=False),[])
             self.assertEqual(get("HTTPS"),[])
             self.assertCountEqual(get(""),[dm,http,unrelated])
 

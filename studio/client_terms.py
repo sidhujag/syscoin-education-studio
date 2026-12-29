@@ -48,23 +48,29 @@ def _identifier_words(text):
             yield from (word for word in _words(token) if len(word)<=64)
 
 
-def _query_words(text, *, literal=False):
+def _query_words(text):
     """Use ordinary words first. Explicit spelling can resolve ties."""
     primary = set(_terms(text))
     identifiers = set(_identifier_words(text)) - primary
-    if literal and not (primary or identifiers):
-        # A direct note lookup can name any token, including a common word.
-        primary = {word for word in _words(text) if len(word) <= 64}
     return primary or identifiers, identifiers
 
 
-def _match_score(text, terms, identifiers=()):
-    """Prefer explicit spelling over ordinary prose at equal whole-word overlap."""
-    matched = len(terms.intersection(_words(text)))
-    if not matched or not identifiers:
-        return matched
-    exact = len(identifiers.intersection(_identifier_words(text)))
-    return matched * (len(identifiers) + 1) + exact
+def _literal_query(text):
+    """Explicit local lookup: soft words can resolve ties, not create unrelated hits."""
+    terms, identifiers = _query_words(text)
+    words = {word for word in _words(text) if len(word) <= 64}
+    return terms or words, identifiers, words - terms if terms else set()
+
+
+def _match_score(text, terms, identifiers=(), soft=()):
+    """Rank ordinary overlap, explicit spelling, then other literal words."""
+    words = set(_words(text))
+    matched = len(terms.intersection(words))
+    if not matched:
+        return 0
+    exact = len(identifiers.intersection(_identifier_words(text))) if identifiers else 0
+    score = matched * (len(identifiers) + 1) + exact
+    return score * (len(soft) + 1) + len(words.intersection(soft))
 
 
 _JOIN = re.compile(r"\b(?:correction[.!]|correcci[oó]n[.!]|(?:mr|mrs|ms|dr|prof|sr|sra|dra|e\.g|i\.e)\.)$",re.I)

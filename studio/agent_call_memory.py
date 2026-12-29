@@ -486,7 +486,7 @@ def live_context(grant,query="",seen=None):
                 return ""
             ticket=grant._record.get("ticket")
             recent=attention.observations(db,agent,approved,limit=12,exclude_ticket=ticket)
-            relevant=attention.observations(db,agent,approved,query[:2000],limit=8,exclude_ticket=ticket) if query else ()
+            relevant=attention.observations(db,agent,approved,query[:2000],limit=8,exclude_ticket=ticket,literal=False) if query else ()
             rows={item["id"]:item for item in [*relevant,*recent]}
             # Rotate the oldest still-exposed keys, not just the newest.
             # Each native refresh rechecks a bounded slice; an exact older

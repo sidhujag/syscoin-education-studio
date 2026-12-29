@@ -11,6 +11,7 @@ from . import agent_store, client_terms
 
 _BUDGET = 9000
 _FIELD = 1000
+_RANKING = 6
 _IDENTIFIER_RANKING = 5
 _NOTE_STOPS = "。！？।॥؟"
 _NOTE_TERMINATORS = re.compile(rf"[{_NOTE_STOPS}]+")
@@ -309,8 +310,8 @@ def _terms(text):
     return set(client_terms._terms(text))
 
 
-def _score(fields, terms, identifiers=(), *, attribution=""):
-    return client_terms._match_score(" ".join((attribution, *fields)),terms,identifiers)
+def _score(fields, terms, identifiers=(), *, soft=(), attribution=""):
+    return client_terms._match_score(" ".join((attribution, *fields)),terms,identifiers,soft)
 
 
 def _note_sentences(text):
@@ -327,32 +328,32 @@ def _note_sentences(text):
         yield text[start:]
 
 
-def _snippet(text, terms, identifiers=(), *, direct_note=False, legacy_excerpt=False):
+def _snippet(text, terms, identifiers=(), *, soft=(), direct_note=False, legacy_excerpt=False):
     if len(text.encode()) <= _FIELD:
         return text
     # Keep qualifications, abbreviations, signs and quantities intact. Include
     # adjacent sentences, especially short amendments following a matched fact.
     parts = [s.strip() for line in text.splitlines() for s in client_terms._sentences(line) if s.strip()]
-    excerpt = _excerpt(parts, terms, identifiers)
-    if (direct_note and (not excerpt or identifiers and not legacy_excerpt)
+    excerpt = _excerpt(parts, terms, identifiers, soft)
+    if (direct_note and (not excerpt or (identifiers or soft) and not legacy_excerpt)
             and any(stop in text for stop in _NOTE_STOPS)):
         # Skipping an oversized paragraph can leave a weaker line. Compare
         # complete, readable excerpts and keep the original on ties.
         parts = [piece.strip() for part in parts for piece in _note_sentences(part) if piece.strip()]
-        candidate = _excerpt(parts, terms, identifiers)
-        if not excerpt or (client_terms._match_score(candidate, terms, identifiers)
-                           > client_terms._match_score(excerpt, terms, identifiers)):
+        candidate = _excerpt(parts, terms, identifiers, soft)
+        if not excerpt or (client_terms._match_score(candidate, terms, identifiers, soft)
+                           > client_terms._match_score(excerpt, terms, identifiers, soft)):
             return candidate
     return excerpt
 
 
-def _excerpt(parts, terms, identifiers=()):
+def _excerpt(parts, terms, identifiers=(), soft=()):
     if not parts:
         return ""
     # A spelling hint must not displace readable evidence with a sentence
     # that cannot fit. Older receipts keep their original sentence choice.
-    candidates=(n for n,part in enumerate(parts) if not identifiers or len(part.encode())<=_FIELD)
-    i = max(candidates, key=lambda n: (client_terms._match_score(parts[n],terms,identifiers), n),default=None)
+    candidates=(n for n,part in enumerate(parts) if not (identifiers or soft) or len(part.encode())<=_FIELD)
+    i = max(candidates, key=lambda n: (client_terms._match_score(parts[n],terms,identifiers,soft), n),default=None)
     if i is None:
         return ""
     excerpt = parts[i]
@@ -369,9 +370,9 @@ def _excerpt(parts, terms, identifiers=()):
     return excerpt
 
 
-def _snippets(source, fields, terms, identifiers=(), *, legacy_excerpt=False):
+def _snippets(source, fields, terms, identifiers=(), *, soft=(), legacy_excerpt=False):
     direct = source in ("note", "transferred note")
-    return tuple(_snippet(field, terms, identifiers=identifiers, direct_note=direct,
+    return tuple(_snippet(field, terms, identifiers=identifiers, soft=soft, direct_note=direct,
                           legacy_excerpt=legacy_excerpt) for field in fields)
 
 
@@ -525,8 +526,8 @@ def capture_page(db,agent,selector):
         view=agent_store.digest(view),
         labels=sorted({key for row in found["items"] for key in _presentation_fields(row) if key in row}))
     # A single page has no next cursor to record its excerpt rules.
-    if any(row.get("excerpt") for row in found["items"]) and client_terms._query_words(selector["query"])[1]:
-        pin["ranking"]=_IDENTIFIER_RANKING
+    if any(row.get("excerpt") for row in found["items"]):
+        pin["ranking"]=_RANKING
     return found,pin
 
 
@@ -536,7 +537,7 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
     required={"binding","rows","truncated","cursor"}
     if (not isinstance(pin,dict) or not required<=pin.keys() or pin.keys()-required-{"view","labels","ranking"}
             or "ranking" in pin and (type(pin["ranking"]) is not int
-                                     or pin["ranking"] not in (4,_IDENTIFIER_RANKING) or "view" not in pin)
+                                     or pin["ranking"] not in (4,_IDENTIFIER_RANKING,_RANKING) or "view" not in pin)
             or pin["binding"]!=_history_binding(db,selector["query"],"")
             or type(pin["truncated"])is not bool or type(pin["cursor"])is not str
             or not isinstance(pin["rows"],list) or len(pin["rows"])>6):
@@ -568,14 +569,17 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
         # This is receipt recovery, not a new ranked search. An unchanged
         # full source needs no current query match, and its original order
         # was already selected. A newly saved page binds the exact excerpt.
-        if "ranking" in pin:
+        soft=set()
+        if pin.get("ranking")==_RANKING:
+            terms,identifiers,soft=client_terms._literal_query(selector["query"])
+        elif "ranking" in pin:
             terms,identifiers=client_terms._query_words(selector["query"])
         else:
             terms,identifiers=_terms(selector["query"]),set()
         by_id={}
         for key,source,at,_,fields,meta in _sources(db,selector["query"],len(ids),agent,only=set(ids)):
             # Version 4 split note sentences only when the first excerpt was empty.
-            parts=_snippets(source,fields,terms,identifiers,legacy_excerpt=pin.get("ranking")==4)
+            parts=_snippets(source,fields,terms,identifiers,soft=soft,legacy_excerpt=pin.get("ranking")==4)
             if not any(parts):
                 raise ValueError("A selected local memory changed.")
             record=_record(key,source,at,parts,meta)
@@ -630,16 +634,16 @@ def _history_binding(db, query, exclude):
     return agent_store.digest([identity,actor,list(seat) if seat else None,mail,query.strip(),exclude])
 
 
-def _cursor(binding,rank,*,version=3):
+def _cursor(binding,rank,*,version=_RANKING):
     return f"mem{version}_"+base64.urlsafe_b64encode(agent_store.encode([binding,list(rank)]).encode()).decode().rstrip("=")
 
 
-def _before(binding,cursor,*,legacy=False,version=3):
+def _before(binding,cursor,*,legacy=False,version=_RANKING):
     if not cursor:
         return None
     try:
         if (type(cursor)is not str or len(cursor)>900
-                or not re.fullmatch(r"mem[12345]_[A-Za-z0-9_-]+",cursor)
+                or not re.fullmatch(r"mem[123456]_[A-Za-z0-9_-]+",cursor)
                 or not legacy and not cursor.startswith(f"mem{version}_")):
             raise ValueError
         raw=cursor[5:]
@@ -663,8 +667,8 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
     if type(limit) is not int or limit < 1 or not isinstance(query, str) or type(cursor) is not str:
         raise ValueError("Use a text query and a positive result limit.")
     query = query.strip()
-    terms,identifiers = client_terms._query_words(query)
-    version = _IDENTIFIER_RANKING if identifiers else 3
+    terms,identifiers,soft = client_terms._literal_query(query)
+    version = _RANKING
     result = dict(items=[], truncated=False)
     binding=_history_binding(db,query,exclude)
     before=_before(binding,cursor,version=version)
@@ -676,14 +680,14 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
             if key == exclude or only is not None and key not in only:
                 continue
             attribution=meta.get("claimed_sender","") if query else ""
-            score=_score(fields,terms,identifiers,attribution=attribution) if query else 0
+            score=_score(fields,terms,identifiers,soft=soft,attribution=attribution) if query else 0
             if query and not score:
                 continue
-            parts = _snippets(source, fields, terms, identifiers)
+            parts = _snippets(source, fields, terms, identifiers, soft=soft)
             # Rank only the evidence that actually fits. An indivisible line
             # cannot consume a slot and hide the next readable result.
             if query and parts != fields:
-                score=_score(parts,terms,identifiers,attribution=attribution)
+                score=_score(parts,terms,identifiers,soft=soft,attribution=attribution)
             if not any(parts) or query and not score:
                 result["truncated"] = True
                 continue

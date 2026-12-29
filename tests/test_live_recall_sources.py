@@ -38,12 +38,13 @@ def recall_stream(test, grant, args):
         processed.set()
     async def run():
         stopped=asyncio.Event()
-        worker=SimpleNamespace(stop_output=stopped.set)
+        worker=None if grant.context=="meet" else SimpleNamespace(stop_output=stopped.set)
         relay=agent_live_sdk._Relay(grant,Socket(),notice,{"local_recall"},"fixture",worker=worker)
         with test.assertRaisesRegex(RuntimeError,"Missing Live receipt"):
             await relay.outgoing()
         # EOF stops local output without a close write or final receipt.
-        test.assertTrue(stopped.is_set())
+        if worker is not None:
+            test.assertTrue(stopped.is_set())
         test.assertFalse(relay.closed)
     asyncio.run(run())
     test.assertTrue(processed.is_set())
@@ -116,6 +117,23 @@ class RecallSources(TestCase):
         self.assertIn("Independent current private owner source.",str(result))
         agent_messages.catch_up(self.agent,self.f.team.exchange)
         self.assertIn("Amended shared source.",str(self.recall(query="Amended shared")))
+
+    def test_explicit_live_local_recall_keeps_lowercase_words_and_current_pins(self):
+        key=self.agent.remember("The IT budget uses HTTP.")
+        self.agent.remember("Budget update, unrelated garden.")
+        event=self.f.dm("HTTP support thread.")
+        agent_messages.catch_up(self.agent,self.f.team.exchange)
+        with self.agent.store() as db:
+            shared=next(x["id"] for x in attention.observations(db,self.agent,["studio_chat"])
+                        if x["source_id"]==event)
+        found=self.recall(query="http")
+        self.assertCountEqual([x["id"] for x in found["items"]],[key,shared])
+        self.assertEqual([x["id"] for x in self.recall(query="it")["items"]],[key])
+        self.assertEqual([x["id"] for x in self.recall(query="the")["items"]],[key])
+        mixed=self.recall(query="it budget")
+        self.assertEqual(mixed["items"][0]["id"],key)
+        self.assertEqual(self.recall(query="HTTPS")["items"],[])
+        self.assertEqual([x["id"] for x in self.recall(ids=[key,shared])["items"]],[key,shared])
 
     def test_voice_revoke_during_shared_read_never_delivers(self):
         _,_,key,other=self.shared()
@@ -203,13 +221,18 @@ class RecallSources(TestCase):
 
 
 class RemoteConsent(TestCase):
-    def fixture(self):
+    def fixture(self,channel="Studio call"):
         from studio import org_store,organization,org_arrivals,org_arrival_mail
         from tests.test_agent_live import Live
         f=setup_fixture(self,Live())
         f.agent.memory(enabled=True)
-        grant=f.open()
+        if channel=="Meet":
+            self.assertTrue(agent_arrival.voice(f.agent,f.f.send,enabled=True,worker=True,meet=True)["enabled"])
+        grant=f.open(channel)
         f.outside(grant.ticket,state="live",seconds=0)
+        if channel=="Meet":
+            with f.f.db() as db:
+                db.execute("UPDATE org_calls SET channel='Meet' WHERE ticket=%s",(grant.ticket,))
         self.requests=[]
         def send(packet):
             self.requests.append(packet)
@@ -274,6 +297,31 @@ class RemoteConsent(TestCase):
             self.assertEqual(packet["data"]["ticket"],grant.ticket)
         self.assertEqual(self.requests[0]["serial"],self.requests[1]["serial"])
         self.assertNotEqual(self.requests[0]["nonce"],self.requests[1]["nonce"])
+
+    def test_meet_current_signed_voice_and_source_deliver_privately(self):
+        grant,send,_=self.fixture("Meet")
+        args=json.dumps(dict(query="Group source",cursor="",open=[]))
+        with patch.object(agent_arrival,"https",return_value=send):
+            item,continuation=recall_stream(self,grant,args)
+        self.assertIn("Group source with remote voice authority.",item["item"]["output"])
+        self.assertEqual(continuation,{"type":"response.create"})
+        self.assertEqual([set(p["data"]) for p in self.requests],
+                         [{"ticket","observer"},{"ticket","observer","sources"}])
+        for p in self.requests:
+            self.assertTrue(agent_arrival.host_probe(p["action"],p["data"]))
+            self.assertEqual(p["data"]["ticket"],grant.ticket)
+            self.assertNotIn("Group source",str(p))
+
+    def test_meet_lost_remote_withdrawal_during_signed_read_never_delivers(self):
+        grant,send,after=self.fixture("Meet")
+        args=json.dumps(dict(query="Group source",cursor="",open=[]))
+        with patch.object(agent_arrival,"https",return_value=send):
+            self.assertTrue(grant.observer_current())
+            with patch.object(agent_call_memory,"shared_context_plan",side_effect=after) as plan:
+                output=recall_stream(self,grant,args)
+            plan.assert_called_once()
+            self.assertFalse(grant.observer_current())
+        self.assertEqual(output,[])
 
     def test_eof_during_signed_source_read_never_delivers_late_recall(self):
         self.close_during_read(local=False)

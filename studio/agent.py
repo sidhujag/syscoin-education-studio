@@ -177,9 +177,9 @@ class Agent:
 
     def recall(self, query):
         """Search one's own notes locally. Selecting them for a turn is a separate action."""
-        from .client_terms import _query_words, _match_score
+        from .client_terms import _literal_query, _match_score
         query=plain(query, 2000)
-        terms,identifiers=_query_words(query,literal=True)
+        terms,identifiers,soft=_literal_query(query)
         with self.store() as db:
             profile = agent_store.preference_profile(db.execute("SELECT preferences FROM person").fetchone()[0])
             limit = profile.get("recall", 6)
@@ -187,7 +187,7 @@ class Agent:
                 raise ValueError("Set recall (3 or 6).")
             def candidates():
                 for row in db.execute("SELECT * FROM memories ORDER BY rowid DESC"):
-                    score=_match_score(row["text"],terms,identifiers)
+                    score=_match_score(row["text"],terms,identifiers,soft)
                     if score:
                         yield score,row
             # Stable bounded ranking projects only the notes being returned.

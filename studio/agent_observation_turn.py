@@ -616,7 +616,7 @@ def iter_observations(db,agent,approved,*,retained=None,recent=None,speech_only=
                   pending=None if retained is None else not retained,recent=recent,speech_only=speech_only,exclude_ticket=exclude_ticket)
 
 
-def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only=False,exclude_ticket=None):
+def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only=False,exclude_ticket=None,literal=True):
     """Generic source-labelled local recall. No provider, network or shared projection."""
     from heapq import nlargest
     from . import client_terms
@@ -624,7 +624,11 @@ def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only
             or len(query)>2000 or retained not in (None,True,False)):
         raise ValueError("Choose a topic and a bounded history count.")
     query=query.strip()
-    terms,identifiers=client_terms._query_words(query)
+    if literal:
+        terms,identifiers,soft=client_terms._literal_query(query)
+    else:
+        terms,identifiers=client_terms._query_words(query)
+        soft=()
     if query and not terms:
         return []
     def relevance(item):
@@ -633,7 +637,7 @@ def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only
         # Typed callback fields have already passed the projection's prose gate.
         text=" ".join([*(str(body.get(k,"")) for k in ("title","name","text","claimed_sender")),
                        *(str(v) for v in values.values() if type(v) in (str,int,float,bool))])
-        return client_terms._match_score(text,terms,identifiers)
+        return client_terms._match_score(text,terms,identifiers,soft)
     items=iter_observations(db,agent,approved,retained=retained,recent=None if terms else limit,speech_only=speech_only,exclude_ticket=exclude_ticket)
     if not terms:
         return nlargest(limit,items,key=_chronological)
@@ -642,7 +646,7 @@ def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only
 
 
 def retained_observations(db,agent,approved,query="",limit=20):
-    return [i for i in observations(db,agent,approved,query,limit,retained=True)
+    return [i for i in observations(db,agent,approved,query,limit,retained=True,literal=False)
             if not i["body"].get("withheld")]
 
 

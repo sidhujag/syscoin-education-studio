@@ -91,7 +91,8 @@ class NoteLocale:
             self.assertIn(strong,row["text"])
             self.assertEqual(agent_recall.restore_page(db,a,selector,pin),found)
             # The previous identifier rule chose the only short line.
-            old,prior=agent_recall.capture_page(db,a,dict(selector,query="us cargo"))
+            with patch.object(agent_recall.client_terms,"_literal_query",return_value=({"cargo"},set(),set())):
+                old,prior=agent_recall.capture_page(db,a,dict(selector,query="us cargo"))
             self.assertEqual(old["items"][0]["text"],weak)
             prior.update(binding=pin["binding"],ranking=4)
             self.assertEqual(agent_recall.restore_page(db,a,selector,prior),old)

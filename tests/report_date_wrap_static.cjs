@@ -15,7 +15,7 @@ for(const width of [280,320,390,768])for(const scale of [1,2,3])test(`Localized 
    report.style.fontSize=13*scale+"px";
    const options={month:"short",day:"numeric",year:"numeric",timeZone:"UTC"};
    const texts=["Just now","59m ago","23h ago","6d ago",...["en-US","fr-FR","de-DE","ar","he","ja-JP","ru-RU"].map(locale=>new Date(Date.UTC(2026,8,29,12)).toLocaleDateString(locale,options))];
-   return texts.map(text=>{e.textContent=text;const b=reader.getBoundingClientRect(),range=new Range();range.selectNodeContents(e);const rs=[...range.getClientRects()];return {text,actual:e.textContent,fragments:rs.length,overflow:reader.scrollWidth-reader.clientWidth,contained:rs.every(r=>r.left>=b.left-.5&&r.right<=b.right+.5)};});
+   return texts.map(text=>{e.textContent=text;const b=reader.getBoundingClientRect(),range=new Range();range.selectNodeContents(e);const rs=[...range.getClientRects()];return {text,actual:e.textContent,fragments:rs.length,overflow:reader.scrollWidth-reader.clientWidth,contained:rs.every(r=>r.width>0&&r.height>0&&r.left>=b.left-.5&&r.right<=b.right+.5)};});
   },{scale});
   for(const r of results){assert.ok(r.fragments>0&&r.contained&&r.overflow<=1,JSON.stringify(r));assert.equal(r.actual,r.text);}
  }

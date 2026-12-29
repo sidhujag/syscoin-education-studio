@@ -460,7 +460,10 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
     if local_check:
         try:
             with agent.store() as db:
-                local_page,_=_memory_chain(db,agent,key,check,private_text=private_text)
+                local_page,previous=_memory_chain(db,agent,key,check,private_text=private_text)
+                # Delivery compacts the page selectors before ordinary cleanup.
+                # Bind every intermediate page to the same exact receipt now.
+                substeps+=tuple(item for item in previous if item!=initial)
         except ValueError:
             return result("held",block=True)
         prompt["local_history"]=local_page

@@ -59,13 +59,17 @@ def compact(db, reference, event, reply, source, checksum):
           AND state='completed' AND ended IS NOT NULL AND text!=''""", (actor, encode(selected))).fetchall()
     # Compaction consumes the lookup selectors. Release the exact private
     # context pins here, even if the sender missed the first acknowledgement.
-    # Keep a receipt-bound owner decision for normal memory settlement.
+    # The receipt-bound owner decision and its recorded dependencies are
+    # still needed for revalidation by memory.commit in the sender/reconciler.
     from . import agent_memory
     if rows and agent_memory._present(db):
         db.execute("""DELETE FROM agent_pending_insights
             WHERE request IN (SELECT value FROM json_each(?))
-              AND ((event=0 AND checksum IN ('',?)) OR (event=? AND checksum=''))""",
-                   (encode([request for request, _ in rows]), checksum, event))
+              AND ((event=0 AND checksum IN ('',?)) OR (event=? AND checksum=''))
+              AND request NOT IN (SELECT value FROM agent_pending_insights p, json_each(p.data,'$.related_context')
+                  WHERE p.request=? AND p.event=? AND p.checksum=?)""",
+                   (encode([request for request, _ in rows]), checksum, event,
+                    "mail-choose:" + stamp, event, checksum))
     for request, proposed in rows:
         proposal = json.loads(proposed) if proposed else None
         receipt = agent_outcomes.APP_STATUS if status_only and request == "mail-choose:" + stamp else None

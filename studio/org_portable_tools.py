@@ -431,12 +431,19 @@ def team_versions(db, now):
     """Read the shared pointer and live proposals once for the owner, without personal tools."""
     if not installed(db):
         return
+    # Repeated transfers can leave older proposals pending. Only the current
+    # personal pointer or newest non-failed proposal can pass _current_proposal.
+    # Discard earlier manifests before fetching. _review_status remains authoritative.
     with db.stream("""SELECT t.*,v.*,coalesce((
             SELECT max(d.created) FROM agent_tool_decisions d
             WHERE d.tool=v.tool AND d.version=v.version AND d.digest=v.digest
         ),v.created) AS updated
         FROM agent_tools t JOIN agent_tool_versions v ON t.id=v.tool
-        WHERE (v.version=t.shared AND v.state='approved') OR v.state IN ('pending','checked')""") as rows:
+        WHERE (v.version=t.shared AND v.state='approved') OR
+          (v.state IN ('pending','checked') AND v.fallback=t.shared AND
+            ((t.shared=0 AND v.version=t.personal) OR NOT EXISTS (
+                SELECT 1 FROM agent_tool_versions newer WHERE newer.tool=t.id
+                AND newer.version>v.version AND newer.state!='failed')))""") as rows:
         # Only a few manifests in memory at once, even with many shared releases.
         while batch := rows.fetchmany(8):
             for candidate in batch:

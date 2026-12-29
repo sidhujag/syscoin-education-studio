@@ -1714,6 +1714,31 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass15 passiv
   assert.ok(fallback.focus&&fallback.top>=0&&fallback.bottom<=height&&fallback.left>=0&&fallback.right<=width,JSON.stringify(fallback));
   await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});assert.deepEqual(posts,[]);
 });
+for(const [width,height] of [[320,180],[320,240]])for(const dir of ["ltr","rtl"])for(const forcedColors of ["none","active"])
+ test("Inbox long row · visible keyboard focus at "+width+"x"+height+" "+dir+" "+forcedColors,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);
+  await p.setViewportSize({width,height});await p.emulateMedia({forcedColors,colorScheme:"dark",reducedMotion:"reduce"});
+  const title="Reference review — "+"教育資料の比較".repeat(20);
+  handlers.inbox=()=>({unread:1,latest:[{thread:"group:1",id:21,title,sender:"eng",count:1,kind:"mention"}]});
+  await open("/#activity");await p.click("#open-inbox");
+  const row=p.locator("#inbox-items .lineitem"),dialog=p.locator("#chat-inbox");await row.waitFor();
+  await dialog.evaluate((e,dir)=>{
+    e.dir=dir;const els=[...e.querySelectorAll("#inbox-items,#inbox-items *")];
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));els.forEach((el,i)=>el.style.fontSize=2*sizes[i]+"px");
+  },dir);
+  await p.keyboard.press("Tab");
+  const geometry=()=>row.evaluate(e=>{const list=e.closest("#inbox-items"),a=e.getBoundingClientRect(),b=list.getBoundingClientRect();return {focus:e===document.activeElement,visible:e.matches(":focus-visible"),row:a.toJSON(),list:b.toJSON(),scroll:list.scrollTop};});
+  const before=await geometry();assert.ok(before.focus&&before.visible&&before.row.height>before.list.height,JSON.stringify(before));
+  const snap=()=>p.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+  const painted=await snap();
+  await row.evaluate(e=>e.style.setProperty("outline-style","none","important"));
+  const bare=await snap();await row.evaluate(e=>e.style.removeProperty("outline-style"));
+  const after=await geometry();assert.deepEqual(after,before);
+  const {rasterChange}=require("./support/static_raster.cjs"),ink=await rasterChange(p,painted,bare);
+  console.log("INBOX_FOCUS_INK",JSON.stringify({width,height,dir,forcedColors,ink}));
+  assert.ok(ink.sameSize&&!ink.alphaChanged&&ink.changed>3&&ink.maxRGB>2,JSON.stringify(ink));
+  assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+ });
 for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass15 passive Inbox · deliberate nested read scroll survives row refresh at "+width+"x"+height,async t=>{
   const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height});
   const latest=Array.from({length:24},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Reference review "+(i+1),sender:"eng",count:1,kind:"mention"}));

@@ -65,7 +65,7 @@ function facts(item,extra=""){
 function evidence(item){
   const panel=node("section","kb-evidence");
   panel.append(node("h4","","Evidence"));
-  const check=item.skill?"Independent check passed.":"Release tests passed.";
+  const check="Independent check passed.";
   if(inReview(item)){
     if(item.state==="checked")panel.append(node("p","kb-meta",check));
     panel.append(node("p","kb-meta",reviewProgress(item)));

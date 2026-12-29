@@ -3,15 +3,15 @@ import { dollars } from "./learning.js";
 
 const results={pass:"Check passed",fail:"Check failed",used:"Used",rejected:"Rejected",stopped:"Stopped using"};
 const methods={tool:"Tool",recipe:"Note",note:"Note"};
-const states={open:"Open",claimed:"Claimed",closed:"Closed",pending:"Awaiting independent tests",checked:"Tests passed",rejected:"Changes requested",withdrawn:"Withdrawn",superseded:"Superseded",held:"Held"};
+const states={open:"Open",claimed:"Claimed",closed:"Closed",pending:"Awaiting independent check",checked:"Independent check passed",rejected:"Changes requested",withdrawn:"Withdrawn",superseded:"Superseded",held:"Held"};
 
 function record(item,library,authorContact){
   const method=item.kind==="contribution",evidence=item.kind==="evidence",need=item.kind==="opportunity";
   const kind=method?(item.skill?"Skill":methods[item.format]):evidence?results[item.result]:need?"Opportunity":"Update";
   const label=item.state==="claimed"&&item.claimant_name?"Claimed by "+memberDisplayName(item.claimant_name):
-    (item.skill&&item.state==="checked"?"Independent check passed":states[item.state])||(method&&item.state==="active"?item.contested?evidenceLabels.contested:
+    states[item.state]||(method&&item.state==="active"?item.contested?evidenceLabels.contested:
     item.uses?(item.recommended?"Recommended · ":"")+evidenceLabels.proven:
-    item.checks?evidenceLabels.checked:item.local_checks?evidenceLabels.local:item.published?(item.skill?"Independent check passed":"Tests passed"):evidenceLabels.untested:"");
+    item.checks?evidenceLabels.checked:item.local_checks?evidenceLabels.local:item.published?states.checked:evidenceLabels.untested:"");
   const entry=node("details","learn-item"),head=node("summary");
   const title=node("strong","",item.title);title.dir="auto";head.append(title);
   const line=["#"+item.id,item.name&&memberDisplayName(item.name),kind,label,item.target&&"On #"+item.target];
@@ -31,7 +31,7 @@ function record(item,library,authorContact){
   if(item.published!=null){
     fact("Submitted",stamp(item.created));
     fact("Publication",!item.published?"Unpublished":item.state==="active"?"Available in Studio":"Previously published in Studio");
-    if(item.review)fact("Next",!item.review.evaluation?"Independent testing":
+    if(item.review)fact("Next",!item.review.evaluation?"Independent check":
       item.review.reviews_left===1?"Coordinator’s final decision":"Manager review");
   }else fact("Shared",stamp(item.created)+" · "+(item.audience==="team"?"Team only":"Studio"));
   if(need){

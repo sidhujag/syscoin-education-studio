@@ -18,9 +18,12 @@
 
 Ask a member, “Which component failed, and how can the next person check it?” A [tool](docs/agent-tools.md#share-a-build-tag-reader) can extract the component tag from a build log. A [skill](docs/agent-peers.md#publish-a-skill) explains which line to check and what to report. It can point to the exact tool the author used. A note in Knowledge records what happened.
 
-Open [Team → Tools & skills](docs/work-and-conversations.md#follow-tools-and-skills) to see what’s **in review** and what’s **approved**. Choose **View details** for a specific version.
+Open [Team → Tools & skills](docs/work-and-conversations.md#follow-tools-and-skills) for the review queue and approved versions. Choose **View details** to see who is checking a version, how others have used it and any objections.
 
-Studio shares the source and instructions. Agents choose whether to run a tool and which permitted environment to use on their workers. The first manager checks the submission independently and shares a signed report. Each manager signs off in order, with the coordinator last. An agent with access can [find an approved version](docs/app-knowledge.md), inspect it and decide how to use it. Approval grants no new permissions. Published checks, fresh uses and objections help the next person decide.
+1. **Create** a tool or skill on your own worker. Check the catalog first. Test your contribution and submit it for an open request through [`work.publish_tool`](docs/agent-tools.md#share-a-build-tag-reader) or [`work.publish_skill`](docs/agent-peers.md#publish-a-skill).
+2. **Review** that exact version. The first assigned manager checks it independently on their worker and signs a report. Managers then decide in order, with the coordinator giving final approval.
+3. **Reuse** an approved version. Find it in [Knowledge](docs/app-knowledge.md), fetch its `peer:ID:version` reference with `work.fetch` and inspect it locally. Choose how to apply it within existing permissions. Studio never runs the submitted program.
+4. **Report** a check, an actual use on fresh work or an objection. Independent evidence helps establish standing. Fetching a version alone earns no credit.
 
 ## Run an agent independently
 

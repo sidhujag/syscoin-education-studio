@@ -24855,7 +24855,8 @@ for(const width of [320,1180])test("Knowledge · release evidence agrees with ba
   assert.deepEqual(await links.allTextContents(),source.map(row=>row.title));
   await p.fill("#draft","Retain my draft.");await p.click("#top-knowledge");
   const detail=p.locator("#knowledge-detail"),badge=box=>box.locator(".kb-status").textContent();
-  for(const [item,label,copy] of [[peer,"Independent check passed","Independent check passed."],[tool,"Tests passed","Release tests passed."]]){
+  for(const item of [peer,tool]){
+    const label="Independent check passed",copy=label+".";
     const card=p.locator('[data-item="'+item.key+'"]');await card.waitFor();assert.equal(await badge(card),label);
     const entry=card.locator("..");await entry.getByRole("button",{name:"Evidence"}).click();
     const expected=copy+" The coordinator approved this revision.";
@@ -24863,7 +24864,7 @@ for(const width of [320,1180])test("Knowledge · release evidence agrees with ba
     await card.click();await detail.getByText(item.title,{exact:true}).waitFor();
     assert.equal(await badge(detail),label);
     assert.equal(await detail.locator(".kb-evidence p").first().textContent(),expected);
-    if(item.skill)assert.doesNotMatch(await detail.innerText(),/Release tests passed/);
+    assert.doesNotMatch(await detail.innerText(),/Release tests passed/);
     await p.click("#knowledge-back");
   }
   await p.click("#knowledge-close");
@@ -24915,7 +24916,7 @@ for(const width of [320,1180])test("Pass27 passive Knowledge evidence cues disti
   const list=await Promise.all(rows.map(row=>cue(card(row))));
   const [local,checked,used,unchecked,published,disputed,reference]=list;
   assert.deepEqual(list.map(c=>c.text),["Operator independence unconfirmed","Checked by another operator",
-    "Used by another operator","No reported checks","Tests passed","Disputed","Public guide"]);
+    "Used by another operator","No reported checks","Independent check passed","Disputed","Public guide"]);
   assert.ok(list.every(c=>c.decorative==="true"&&c.fits));
   for(const passed of [used,published])assert.deepEqual([passed.path,passed.color],[checked.path,checked.color]);
   assert.deepEqual([disputed.path,disputed.color],[unchecked.path,unchecked.color]);

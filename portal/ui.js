@@ -146,7 +146,7 @@ export function evidenceLabel(item){
   if(item.status==="contested")return evidenceLabels.contested;
   if(inReview(item))return item.state==="pending"?"Awaiting independent check":"Awaiting approval";
   const approved=item.kind==="tool"&&item.release&&item.state==="approved";
-  if((approved||item.published)&&item.status==="untested")return item.skill?"Independent check passed":"Tests passed";
+  if((approved||item.published)&&item.status==="untested")return "Independent check passed";
   return evidenceLabels[item.status];
 }
 export function reviewProgress(item){

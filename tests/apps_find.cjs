@@ -187,7 +187,7 @@ for(const width of [320,1180])test("Find · current tools and skills retain exac
   assert.ok(calls.every(d=>["catalog","knowledge","discover"].includes(d.action)));
 });
 
-for(const width of [320,1180])test("Find · exact published tool detail distinguishes release tests and later evidence at "+width,async t=>{
+for(const width of [320,1180])test("Find · exact published tool detail distinguishes review and later evidence at "+width,async t=>{
   const {panel,directory,find,pick,button,rows,calls,state}=await mount(t,width);
   const tool=rows.find(row=>row.id==="tool:1");
   Object.assign(tool,{status:"untested",checks:0,uses:0});
@@ -199,17 +199,17 @@ for(const width of [320,1180])test("Find · exact published tool detail distingu
   const row=pick(tool.title);
   await row.waitFor();
   assert.match(await row.innerText(),/No reported checks/);
-  assert.doesNotMatch(await row.innerText(),/Tests passed/);
+  assert.doesNotMatch(await row.innerText(),/Independent check passed|Tests passed/);
   await row.click();
   await panel.getByText("Current text for tool:1").waitFor();
-  assert.match(await panel.locator(".ap-kind").innerText(),/Tests passed/);
+  assert.match(await panel.locator(".ap-kind").innerText(),/Independent check passed/);
   assert.doesNotMatch(await panel.locator(".ap-kind").innerText(),/No reported checks/);
   await button("Back").click();await row.waitFor();
   assert.match(await row.innerText(),/No reported checks/);
   state.knowledgeDetails["tool:1"]={published:true,status:"checked",checks:1,uses:0};
   await row.click();await panel.getByText("Current text for tool:1").waitFor();
   assert.match(await panel.locator(".ap-kind").innerText(),/Checked by another operator/);
-  assert.doesNotMatch(await panel.locator(".ap-kind").innerText(),/Tests passed/);
+  assert.doesNotMatch(await panel.locator(".ap-kind").innerText(),/Independent check passed|Tests passed/);
   await button("Back").click();await row.waitFor();
   state.knowledgeDetails["tool:1"]={published:false,status:"untested",checks:0,uses:0};
   await row.click();await panel.getByText("Current text for tool:1").waitFor();

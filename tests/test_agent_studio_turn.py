@@ -1135,12 +1135,15 @@ class AssignedStudio(TestCase):
                 return assigned.w.transport(packet)
             except Exception as error:
                 # TestClient raises its own HTTP status exception. Match the
-                # production HTTPS adapter's exact definitive 403 refusal;
+                # production HTTPS adapter's exact definitive 409 conflict;
                 # never turn an unrelated error into a source withdrawal.
                 status=getattr(getattr(error,"response",None),"status_code",None)
-                if not (mode=="withdraw" and not current[0] and status==403
+                if not (mode=="withdraw" and not current[0] and status==409
                         and packet["action"]=="apps" and packet["data"].get("action")=="check_source"):
                     raise
+                data=error.response.json()
+                self.assertEqual(data,{"error":"Check your current Studio placement."})
+                self.assertFalse(agent_arrival.sequence_rejected(status,data))
                 denied.append((status,packet["reference"],packet["action"],packet["data"]["action"]))
                 raise agent_arrival.ResponseRejected(agent_arrival._BAD) from None
         transport.studio_origin=ORIGIN
@@ -1226,7 +1229,7 @@ class AssignedStudio(TestCase):
         self.assertEqual(called,[] if mode=="browse" else [{}])
         if mode!="browse":
             self.assertIn(digest({"rows":18}),checked)
-        self.assertEqual(denied,[(403,reference,"apps","check_source")] if mode=="withdraw" else [])
+        self.assertEqual(denied,[(409,reference,"apps","check_source")] if mode=="withdraw" else [])
         history=assigned.history()
         shared="submit" if mode in ("browse","submit") else "update" if mode=="update" else ""
         self.assertEqual(history["task"]["state"],"submitted" if shared=="submit" else "working")

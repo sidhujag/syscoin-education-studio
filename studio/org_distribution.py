@@ -36,7 +36,7 @@ def view(db):
     if not installed(db):
         return []
     return [dict(r,counters=json.loads(r["counters"]) if r["counters"] else None)
-            for r in db.execute("""SELECT a.provider,a.handle,a.uid AS account_id,a.destination,a.operator,
+            for r in db.execute("""SELECT a.binding,a.provider,a.handle,a.uid AS account_id,a.destination,a.operator,
               a.revision,a.state AS account_state,j.id,
               j.mode,j.state,j.author,j.reviewer,j.reviewed,j.attempted,j.sent,j.verified,j.counters,j.remote,j.media
               FROM org_channels a LEFT JOIN org_channel_jobs j ON a.binding=j.binding

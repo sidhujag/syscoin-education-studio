@@ -39560,8 +39560,8 @@ for(const width of [320,390])test("Team Work · real touch hit area for the Work
   assert.ok(posts.every(post=>post.op==="apps"));
 });
 
-async function pausedBoard(t){
-  const fixture=await boardDesk(t,320),{handlers,shared_work,config}=fixture;
+async function pausedBoard(t,options){
+  const fixture=await boardDesk(t,320,options),{handlers,shared_work,config}=fixture;
   Object.assign(config,independentConfig,{model:"",founder_pending:false,shared_work});
   hostingFixture(handlers);shared_work.enabled=false;
   handlers.assembly=()=>({...pendingCoordinator(),placed:1,founder_pending:false,access:{...accessView,...shared_work}});
@@ -50811,4 +50811,639 @@ test("Agent2 cleanup newer disclosure "+mode+" "+width,async t=>{
  if(mode==="reader scroll")assert.ok(Math.abs(after.scroll-Math.min(chosen.scroll,after.max))<=1,JSON.stringify({chosen,after}));
  else assert.ok(after.full&&after.hit,JSON.stringify(after));
  if(mode==="read refusal"){await p.keyboard.press("Tab");assert.equal((await geometry()).text,"Refresh list");}
+});
+
+for(const width of [320,1180])for(const mode of ["unrelated delivery","reordered","same receipt changed","same revision edited","same receipt removed","duplicate identity","new batch","action available","failed read"])
+test("Agent2 Settings · read-only invitation receipt text selection "+mode+" "+width,async t=>{
+  const older={...pendingEmail,ref:"aabbccddeeff0011".repeat(2),revision:2,masked:"f•••@r•••.invalid",state:"claimed"};
+  const waiting={...pendingEmail,delivery:"queued"};
+  const f=await emailPage(t,{width,invites:[older,waiting]}),{p,email,posts,reads,handlers,team}=f;
+  await p.setViewportSize({width,height:480});
+  const selected=p.locator("#email-invitations article").filter({hasText:"aabbccdd"}),
+    label=selected.locator("strong"),another=p.locator("#email-invitations article").filter({hasText:"19876543"});
+  await label.waitFor();assert.equal(await selected.locator("button").count(),0);
+  await label.scrollIntoViewIfNeeded();
+  assert.equal(await label.textContent(),"f•••@r•••.invalid · aabbccdd");
+  // Select the exact masked receipt identifier with native pointer drag.
+  const point=await label.evaluate(el=>{
+    const n=el.firstChild,start=n.data.indexOf("aabbccdd"),r=document.createRange();r.setStart(n,start);r.setEnd(n,start+8);
+    const b=r.getBoundingClientRect();return {left:b.left,right:b.right,y:b.top+b.height/2};
+  });
+  await p.mouse.move(point.left+.1,point.y);await p.mouse.down();await p.mouse.move(point.right-.1,point.y,{steps:8});await p.mouse.up();
+  const prior=await label.evaluate(el=>{
+    window.agent2InviteLabel=el;window.agent2InviteRow=el.closest("article");
+    const s=getSelection();return {text:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode)};
+  });
+  assert.deepEqual(prior,{text:"aabbccdd",owned:true});
+  const before=reads.filter(op=>op==="assembly").length;
+  if(mode==="same receipt changed"){older.state="revoked";older.revision++;}
+  if(mode==="same revision edited")older.masked="g•••@r•••.invalid";
+  if(mode==="same receipt removed")email.invites.splice(0,1);
+  if(mode==="duplicate identity")email.invites.push({...older});
+  if(mode==="new batch")team.batch="synthetic-next-batch";
+  if(mode==="action available"){older.state="pending";older.delivery="sent";}
+  if(mode==="reordered")email.invites.reverse();
+  if(mode==="failed read")handlers.assembly=()=>({status:503,error:"Synthetic unavailable"});
+  waiting.delivery="sent";
+  const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="assembly");
+  await p.clock.fastForward(15100);await (await response).finished();
+  if(mode==="failed read")await p.locator("#email-invitations").waitFor({state:"hidden"});
+  else await another.getByText(/Invitation sent/).waitFor();
+  const observed=await p.evaluate(()=>{
+    const s=getSelection(),el=window.agent2InviteLabel;
+    return {text:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode),
+      connected:el.isConnected,rowConnected:window.agent2InviteRow.isConnected};
+  });
+  console.log("AGENT2 INVITE SELECTION",JSON.stringify({width,mode,prior,observed}));
+  assert.equal(reads.filter(op=>op==="assembly").length,before+1);
+  if(mode==="same receipt changed")assert.match(await selected.textContent(),/Revoked/);
+  if(["same receipt removed","failed read"].includes(mode))assert.equal(await selected.count(),0);
+  if(mode==="same revision edited")assert.match(await selected.textContent(),/g•••@r•••.invalid/);
+  if(mode==="duplicate identity")assert.equal(await selected.count(),2);
+  if(mode==="action available")assert.equal(await selected.locator("button").count(),2);
+  if(mode==="reordered")assert.match(await p.locator("#email-invitations article").first().textContent(),/19876543/);
+  assert.deepEqual(observed,["unrelated delivery","reordered"].includes(mode)?{text:"aabbccdd",owned:true,connected:true,rowConnected:true}:
+    {text:"",owned:false,connected:false,rowConnected:false});
+  assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])for(const mode of ["unrelated registry","unrelated measured registry","catalog expanded","selected registry","unrelated card"])test("Agent2 Research passive registry reader · "+mode+" at "+width,async t=>{
+ const {p,user,open,handlers,reads,posts}=await portal(t,{width});
+ await p.setViewportSize({width,height:420});user.briefing=true;
+ const selected={scope_id:7,scope_revision:2,author:"dev-1",title:"Selected historical reading",brief:"Complete original public context.",
+   criterion:"Distinct evidence remains readable throughout review.",subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
+ const adjacent={...selected,scope_id:8,title:"Adjacent measured comparison",criterion:"Separate evidence requirement.",
+   trial_rule:{minimum_executions:2,trial_check:"target",comparator:"gte",target:1},benchmark_minimums:{"Synthetic reference":1}};
+ if(mode==="selected registry")Object.assign(selected,{trial_rule:adjacent.trial_rule,benchmark_minimums:adjacent.benchmark_minimums});
+ if(mode==="unrelated measured registry")Object.assign(selected,{trial_rule:adjacent.trial_rule,benchmark_minimums:{"Own reference":1}});
+ let measurements={"Synthetic reference":{metric:"Recorded metric A",unit:"units"},"Own reference":{metric:"Own stable metric",unit:"items"}};
+ let benchmarks=["Synthetic reference","Own reference"];
+ const project={id:17,category:"Project",lead_id:"eng",title:"Reference project A",status:"active",updated_at:now};
+ let held=null;
+ handlers.briefing=()=>held?held():{items:[project],threads:[],retired:[],research:[selected,adjacent],research_readers:["eng"],benchmarks,measurements};
+ await open("/#activity");const panel=p.locator("#research-scopes");
+ await panel.waitFor();await panel.locator(":scope>summary").press("Enter");
+ const first=panel.locator("article.initiative").filter({hasText:selected.title});
+ const other=panel.locator("article.initiative").filter({hasText:adjacent.title});
+ const text=first.getByText("Success criterion · "+selected.criterion,{exact:true});
+ await text.waitFor();await other.getByText("Measures Recorded metric A (units).",{exact:true}).waitFor();
+ const count=reads.filter(op=>op==="briefing").length;
+ const started=Promise.withResolvers(),finish=Promise.withResolvers();
+ held=()=>{started.resolve();return finish.promise;};
+ t.after(()=>finish.resolve({items:[project],threads:[],retired:[],research:[selected,adjacent],research_readers:["eng"],benchmarks,measurements}));
+ await p.clock.fastForward(31000);await started.promise;
+ await text.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const coords=await text.evaluate(el=>{
+   const t=el.firstChild,r=new Range(),start=t.textContent.indexOf("Distinct");
+   r.setStart(t,start);r.setEnd(t,start+"Distinct".length);
+   const b=r.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2,hit:el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))};
+ });
+ assert.ok(coords.hit,JSON.stringify(coords));await p.mouse.dblclick(coords.x,coords.y);
+ const old=await first.elementHandle(),before=await text.evaluate(el=>{
+   const s=getSelection();return {selection:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode),text:el.closest("article").innerText,scroll:scrollY};
+ });
+ assert.ok(before.owned&&before.selection==="Distinct",JSON.stringify(before));
+ if(mode==="unrelated card"||mode==="catalog expanded"){
+   adjacent.title="Adjacent updated current comparison";
+   if(mode==="catalog expanded"){benchmarks=[...benchmarks,"Fresh independent benchmark"];measurements={...measurements,"Fresh independent benchmark":{metric:"Fresh metric",unit:"items"}};}
+ }else measurements={...measurements,"Synthetic reference":{metric:"Recorded metric B",unit:"units"}};
+ held=null;finish.resolve({items:[project],threads:[],retired:[],research:[selected,adjacent],research_readers:["eng"],benchmarks,measurements});
+ if(mode==="unrelated card"||mode==="catalog expanded")await panel.getByText(adjacent.title,{exact:true}).waitFor();
+ else await other.getByText("Measures Recorded metric B (units).",{exact:true}).waitFor();
+ const changed=mode==="selected registry";
+ if(changed)await first.getByText("Measures Recorded metric B (units).",{exact:true}).waitFor();
+ const after=await text.evaluate(el=>{const s=getSelection();return {selection:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode),text:el.closest("article").innerText,scroll:scrollY};});
+ after.connected=await old.evaluate(el=>el.isConnected);
+ console.log("AGENT2_RESEARCH_REGISTRY_READER",JSON.stringify({width,mode,before,after}));
+ assert.deepEqual(posts,[]);
+ assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+ if(changed){assert.notEqual(after.text,before.text);assert.equal(after.selection,"");assert.equal(after.connected,false);}
+ else{
+   assert.equal(after.text,before.text);
+   assert.ok(after.connected&&after.owned&&after.selection===before.selection,JSON.stringify({mode,before,after}));
+   if(mode==="catalog expanded"){
+     await first.getByRole("button",{name:"Amend scope",exact:true}).click();
+     const editor=p.locator(".research-editor[open]");
+     await editor.waitFor();
+     assert.equal(await editor.getByText("Fresh independent benchmark",{exact:true}).count(),1);
+     await editor.getByRole("button",{name:"Cancel",exact:true}).click();
+     await editor.waitFor({state:"hidden"});assert.deepEqual(posts,[]);
+   }
+ }
+});
+
+for(const [width,start,mode,view] of [
+  ...[320,1180].flatMap(width=>[false,true].flatMap(start=>["current","newer focus","unchanged"].map(mode=>[width,start,mode,"Team"]))),
+  ...[320,1180].flatMap(width=>[false,true].map(start=>[width,start,"current","Work"])),
+  [320,false,"deliberate reader","Team"],[1180,true,"deliberate reader","Team"]
+])test("Agent2 shared work launcher transition · "+view+" "+(start?"open":"paused")+" "+mode+" at "+width,async t=>{
+  const {p,ready,open,shared_work,handlers,reads,posts}=await pausedBoard(t,{wheel:mode==="deliberate reader"});
+  shared_work.enabled=start;
+  await p.setViewportSize({width,height:480});if(view==="Work")await open("/#activity");else await ready();await pauseAfterSetup(p);
+  const paused=p.locator("#work-paused a"),goal=p.locator("#workspace-goal-link"),
+    source=start?goal:paused,destination=start?paused:goal,other=p.locator(view==="Work"?"#work-back":"#team-people");
+  await source.waitFor();await source.scrollIntoViewIfNeeded();
+  await source.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+  const state=async(el)=>el.evaluate(e=>{const r=e.getBoundingClientRect(),fragments=[...e.getClientRects()].filter(b=>b.width>0&&b.height>0);
+    return {focused:document.activeElement===e,visible:e.getClientRects().length>0,focusVisible:e.matches(":focus-visible"),
+      tag:document.activeElement.tagName,active:document.activeElement.id||document.activeElement.textContent.slice(0,70),
+      top:r.top,bottom:r.bottom,hit:fragments.length>0&&fragments.every(b=>e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))),scroll:scrollY};});
+  const before=await state(source);assert.ok(before.focused&&before.visible&&before.focusVisible&&before.hit,JSON.stringify(before));
+  const writes=posts.length;const first=await source.elementHandle(),base=handlers.snapshot;
+  let held=false;
+  const started=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
+  handlers.snapshot=async()=>{if(!held){held=true;started.resolve();await release.promise;}return base();};
+  const tick=p.clock.fastForward(5200);await started.promise;
+  if(mode==="newer focus"){await other.focus();assert.ok(await other.evaluate(e=>e===document.activeElement));}
+  let chosen;
+  if(mode==="deliberate reader"){
+    await p.mouse.move(width/2,440);await p.mouse.wheel(0,600);await p.clock.runFor(100);
+    await p.waitForFunction(()=>scrollY>200,null,{timeout:3000});
+    chosen=await state(source);assert.ok(chosen.focused&&!chosen.hit&&chosen.bottom<0,JSON.stringify(chosen));
+  }
+  if(mode!=="unchanged"){shared_work.enabled=!start;shared_work.revision++;}
+  release.resolve();await tick;await p.waitForFunction(open=>document.querySelector("#work-paused").hidden===open,shared_work.enabled);
+  await p.clock.runFor(100);
+  const target=mode==="unchanged"?source:mode==="newer focus"?other:destination,after=await state(target);
+  console.log("AGENT2_SHARED_WORK_LAUNCHER",JSON.stringify({width,start,mode,view,before,chosen,after}));
+  assert.ok(posts.slice(writes).every(post=>post.op==="apps"));
+  if(mode==="unchanged")assert.ok(await first.evaluate(e=>e.isConnected&&e===document.activeElement));
+  else assert.ok(!await source.isVisible()&&await destination.isVisible());
+  assert.ok(after.focused&&after.focusVisible,"The current equivalent settings launcher (or deliberate newer focus) must own native keyboard focus");
+  if(mode==="deliberate reader")assert.ok(!after.hit&&after.scroll>200&&after.bottom<0,"A deliberate older reading viewport must not be auto-revealed");
+  else assert.ok(after.hit);
+  if(mode==="current"){
+    assert.ok(after.top>=0&&after.bottom<=480);
+    await p.keyboard.press("Enter");await p.waitForSelector("#shared-goal");
+    assert.equal(await p.inputValue("#shared-goal"),shared_work.goal);
+    assert.ok(posts.slice(writes).every(post=>post.op==="apps"));
+  }
+});
+
+for(const [width,height] of [[320,240],[1180,180]])for(const mode of ["no motion","actual wheel","canceled wheel","newer focus","refocus"])test("Agent2 shared work launcher short reader · "+mode+" at "+width+"x"+height,async t=>{
+ const wheel=["actual wheel","newer focus","refocus"].includes(mode);
+ const {p,open,shared_work,handlers,posts}=await pausedBoard(t,{wheel:mode!=="no motion"});
+ shared_work.enabled=false;
+ await p.setViewportSize({width,height});await open("/#activity");await pauseAfterSetup(p);
+ const source=p.locator("#work-paused a"),target=p.locator("#workspace-goal-link");
+ await source.waitFor();await source.scrollIntoViewIfNeeded();await source.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const state=el=>el.evaluate(e=>{const r=e.getBoundingClientRect();return {focused:document.activeElement===e,y:scrollY,top:r.top,bottom:r.bottom,viewport:innerHeight,active:document.activeElement.id||document.activeElement.tagName,
+  fragments:[...e.getClientRects()].map(r=>({top:r.top,bottom:r.bottom,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}))};});
+ const before=await state(source);assert.ok(before.focused&&before.top>=0&&before.bottom<=height,JSON.stringify(before));
+ const started=Promise.withResolvers(),release=Promise.withResolvers(),base=handlers.snapshot;let held=false;
+ t.after(()=>release.resolve());handlers.snapshot=async()=>{if(!held){held=true;started.resolve();await release.promise;}return base();};
+ const tick=p.clock.fastForward(5200);await started.promise;
+ if(mode!=="no motion"){
+   if(mode==="canceled wheel")await p.evaluate(()=>document.addEventListener("wheel",e=>{
+     e.preventDefault();window.sharingWheelCanceled=e.isTrusted&&e.defaultPrevented;
+   },{once:true,passive:false}));
+   await p.mouse.move(width/2,height-6);await p.mouse.wheel(0,22);await p.clock.runFor(100);
+   if(wheel)await p.waitForFunction(y=>scrollY>=y+22,before.y,{timeout:4000});
+   else assert.ok(await p.evaluate(()=>window.sharingWheelCanceled));
+ }
+ const chosen=await state(source);assert.ok(wheel?chosen.y>before.y:chosen.y===before.y,JSON.stringify(chosen));assert.ok(chosen.focused&&chosen.top>=0&&chosen.bottom<=height&&chosen.fragments.every(x=>x.hit),JSON.stringify(chosen));
+ const other=p.locator("#work-back");let later;
+ if(mode==="newer focus"||mode==="refocus"){
+   await other.evaluate(e=>e.focus({preventScroll:true}));
+   assert.ok(await other.evaluate(e=>document.activeElement===e));
+   if(mode==="newer focus")later=await state(other);
+   if(mode==="refocus"){
+     await source.evaluate(e=>e.focus({preventScroll:true}));
+     assert.ok(await source.evaluate(e=>document.activeElement===e&&e.matches(":focus-visible")));
+   }
+ }
+ await p.evaluate(()=>{window.launcherReveals=[];const old=Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView=function(...args){launcherReveals.push([this.id||this.tagName,args]);return old.apply(this,args);};});
+ const writes=posts.length;
+ shared_work.enabled=true;shared_work.revision++;release.resolve();await tick;await target.waitFor();await p.clock.runFor(100);
+ const after=await state(target),otherAfter=await state(other),reveals=await p.evaluate(()=>window.launcherReveals);
+ console.log("MODERATE WHEEL",JSON.stringify({width,height,mode,before,chosen,later,after,otherAfter,reveals,posts:posts.slice(writes),url:p.url()}));
+ if(mode==="newer focus"){
+   assert.ok(!after.focused&&otherAfter.focused&&otherAfter.fragments.every(x=>x.hit));
+   // The new focus owns its actual position, not the former launcher's raw scroll.
+   assert.ok(Math.abs(otherAfter.top-later.top)<=1&&Math.abs(otherAfter.bottom-later.bottom)<=1,JSON.stringify({later,otherAfter}));
+ }else assert.ok(after.focused);
+ assert.ok(p.url().endsWith("#activity"));assert.equal(await p.locator("#shared-goal").isVisible(),false);
+ assert.deepEqual(posts.slice(writes),[]);
+ if(mode==="actual wheel"||mode==="newer focus"){
+   assert.deepEqual(reveals,[], "Real newer viewport intent must not trigger explicit reveal even while prior launcher remains entirely visible");
+   if(mode==="actual wheel")assert.equal(after.y,chosen.y);
+ }
+ // Allow native subpixel scroll/geometry rounding at the viewport edge;
+ // every actual fragment must still be hit-testable.
+ else assert.ok(after.top>=-1&&after.bottom<=height+1&&after.fragments.every(x=>x.hit),JSON.stringify({width,height,mode,before,chosen,later,after,otherAfter,reveals,posts:posts.slice(writes),url:p.url()}));
+});
+
+for(const width of [320,1180])for(const mode of ["success","denied","lost","newer focus"])
+test("Agent2 Resources Check access · "+mode+" retains current owned keyboard route at "+width,async t=>{
+  const {p,inventory,handlers,posts,reads}=await resourcesPage(t,{width});await p.setViewportSize({width,height:340});
+  const slot=width===320?"runpod":"clore",revision=7;
+  inventory.providers[slot]={configured:true,revision,hint:"••••SYN7"};
+  await p.selectOption("#provider",slot);await p.click("#resource-refresh");
+  const check=p.locator("#compute-check"),status=p.locator("#resource-status"),refresh=p.locator("#resource-refresh"),outside=p.locator("#prefs");
+  await check.waitFor();await check.scrollIntoViewIfNeeded();await check.focus();
+  const before=await resourceRefreshGeometry(check);assert.ok(before.focus&&before.top>=0&&before.bottom<=340&&before.hit,JSON.stringify(before));
+  const started=Promise.withResolvers(),hold=Promise.withResolvers();t.after(()=>hold.resolve());
+  handlers.resource=async()=>{started.resolve();await hold.promise;return mode==="lost"?"drop":
+    {...inventory,check:{status:mode==="denied"?"denied":"ok",count:3,more:false}};};
+  const count=reads.filter(op=>op==="resources").length;
+  await p.keyboard.press("Enter");await started.promise;await p.waitForSelector("#compute-check:disabled");
+  const parked=await resourceRefreshGeometry(status);
+  if(mode==="newer focus")await outside.focus();
+  hold.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  const message=mode==="lost"?"No confirmation. Refresh before trying again.":mode==="denied"?"denied access":"connected · 3";
+  await p.waitForSelector("#resource-status:has-text('"+message+"')");
+  const target=mode==="lost"?refresh:check,after=await resourceRefreshGeometry(target);
+  const feedback=await resourceRefreshGeometry(status);
+  const focusedBefore=await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
+  if(mode!=="newer focus")await p.keyboard.press("Tab");
+  const tab=await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
+  console.log("AGENT2_RESOURCE_CHECK",JSON.stringify({width,mode,before,parked,after,feedback,focusedBefore,tab,message:await status.textContent()}));
+  assert.deepEqual(posts,[{op:"resource",body:{action:"check",slot,revision}}]);
+  assert.equal(reads.filter(op=>op==="resources").length,count);
+  if(mode==="newer focus")assert.equal(focusedBefore,"prefs");
+  else{
+    assert.ok(parked.focus&&parked.hit&&parked.top>=0&&parked.bottom<=340,"Pending check must preserve reachable owned status: "+JSON.stringify(parked));
+    assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=340,"Completed check must preserve reachable current action or safe Refresh: "+JSON.stringify(after));
+    assert.ok(feedback.hit&&feedback.top>=0&&feedback.bottom<=340,"Current result must also be reachable: "+JSON.stringify(feedback));
+    if(mode!=="lost")assert.equal(tab,"compute-show","Continue to the next current provider control");
+  }
+});
+
+for(const [width,height,mode] of [[320,180,"pointer"],[1180,180,"pointer"],[320,340,"wheel success"],[1180,340,"wheel loss"],[320,340,"retry read"],[1180,340,"repeat check"]])
+test("Agent2 Resources Check continuation · "+mode+" at "+width+"×"+height,async t=>{
+  const {p,inventory,handlers,posts,reads}=await resourcesPage(t,{width,wheel:mode.startsWith("wheel")});await p.setViewportSize({width,height});
+  const slot=width===320?"runpod":"clore",revision=7,lost=mode==="wheel loss"||mode==="retry read";
+  inventory.providers[slot]={configured:true,revision,hint:"••••SYN7"};
+  await p.selectOption("#provider",slot);await p.click("#resource-refresh");
+  const check=p.locator("#compute-check"),status=p.locator("#resource-status"),refresh=p.locator("#resource-refresh");
+  await check.waitFor();await check.scrollIntoViewIfNeeded();await check.focus();
+  const before=await resourceRefreshGeometry(check);assert.ok(before.focus&&before.top>=0&&before.bottom<=height&&before.hit,JSON.stringify(before));
+  const started=Promise.withResolvers(),hold=Promise.withResolvers();t.after(()=>hold.resolve());
+  const receipt=()=>({...inventory,check:{status:"denied",count:0,more:false}});
+  handlers.resource=async()=>{started.resolve();await hold.promise;return lost?"drop":receipt();};
+  const count=reads.filter(op=>op==="resources").length;
+  if(mode==="pointer")await check.click();else await p.keyboard.press("Enter");
+  await started.promise;await p.waitForSelector("#compute-check:disabled");
+  const parked=await resourceRefreshGeometry(status);assert.ok(parked.focus&&parked.hit&&parked.top>=0&&parked.bottom<=height,JSON.stringify(parked));
+  let scrolled;
+  if(mode.startsWith("wheel")){
+    await p.evaluate(()=>{window.checkReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){
+      if(["compute-check","resource-status","resource-refresh"].includes(this.id))checkReveals.push(this.id);return original.apply(this,args);};});
+    await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,-280);
+    await p.waitForFunction(y=>scrollY===y-280,parked.y);await p.waitForTimeout(160);
+    scrolled=await resourceRefreshGeometry(status);assert.ok(scrolled.focus&&scrolled.y===parked.y-280&&!scrolled.hit,JSON.stringify(scrolled));
+  }
+  hold.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  await p.waitForSelector("#resource-status:has-text('"+(lost?"No confirmation. Refresh before trying again.":"denied access")+"')");
+  const target=lost?refresh:check,after=await resourceRefreshGeometry(target),feedback=await resourceRefreshGeometry(status);
+  console.log("AGENT2_RESOURCE_CONTINUATION",JSON.stringify({mode,width,height,before,parked,scrolled,after,feedback}));
+  assert.ok(after.focus);const exact={op:"resource",body:{action:"check",slot,revision}};
+  assert.deepEqual(posts,[exact]);assert.equal(reads.filter(op=>op==="resources").length,count);
+  if(mode.startsWith("wheel")){
+    const max=await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight);
+    assert.deepEqual(await p.evaluate(()=>checkReveals),[]);assert.ok(Math.abs(after.y-Math.min(scrolled.y,max))<=1,JSON.stringify({scrolled,after,max}));
+  }else{
+    assert.ok(after.hit&&after.top>=0&&after.bottom<=height,JSON.stringify(after));
+    assert.ok(feedback.hit&&feedback.top>=0&&feedback.bottom<=height,JSON.stringify(feedback));
+    if(mode==="retry read"){
+      await p.keyboard.press("Enter");await check.waitFor();await p.waitForSelector("#resource-refresh:enabled");
+      assert.ok(await refresh.evaluate(el=>document.activeElement===el));assert.deepEqual(posts,[exact]);
+      assert.equal(reads.filter(op=>op==="resources").length,count+1);
+    }else if(mode==="repeat check"){
+      handlers.resource=receipt;await p.keyboard.press("Enter");await p.waitForSelector("#compute-check:enabled");
+      assert.deepEqual(posts,[exact,exact]);assert.ok(await check.evaluate(el=>document.activeElement===el));
+      assert.equal(reads.filter(op=>op==="resources").length,count);
+    }
+  }
+});
+
+for(const width of [320,1180])test("History · exact destination binding survives actor retirement at "+width,async t=>{
+ const {p,inventory,posts,handlers}=await resourcesPage(t,{width});
+ inventory.servers.sequencer.configured=true;
+ const channel={provider:"folder",handle:"Education",account_id:"42",revision:1,account_state:"ready",id:null,mode:null,state:null};
+ const data=[{...channel,binding:"a".repeat(64),destination:"First education folder",operator:"eng"},
+   {...channel,binding:"b".repeat(64),destination:"Second education folder",operator:"community"},
+   {...channel,binding:"c".repeat(64),account_id:"43",destination:"Other education folder",operator:"marketing"}];
+ inventory.public={accounts:[],posts:[],questions:[],channels:data};
+ await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+ const rows=p.locator("#project-receipts details");
+ const one=rows.filter({has:p.getByText(/First education folder/, {exact:false})}),two=rows.filter({has:p.getByText(/Second education folder/)}),other=rows.filter({has:p.getByText(/Other education folder/)});
+ await one.locator("summary").click();await one.locator("summary").focus();
+ const initial=await rows.evaluateAll(els=>els.map(e=>({open:e.open,key:e.dataset.channelReceipt,text:e.textContent,active:e.contains(document.activeElement)})));
+ assert.equal(initial.filter(e=>e.open).length,1);
+ const members=handlers.snapshot().members;const index=members.findIndex(m=>m.id==="eng");
+ assert.ok(index>=0);members.splice(index,1);
+ const sync=await p.textContent("#sync"),snapshot=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+ await p.clock.fastForward(16000);await snapshot;
+ await p.waitForFunction(previous=>document.getElementById("sync").textContent!==previous,sync);
+ const prior=await one.elementHandle();
+ await p.clock.fastForward(31000);await p.waitForFunction(el=>!el.isConnected,prior);
+ const after=await rows.evaluateAll(els=>els.map(e=>({open:e.open,key:e.dataset.channelReceipt,text:e.textContent,active:e.contains(document.activeElement)})));
+ console.log("EXACT RECEIPT", JSON.stringify({width,initial,after,posts}));
+ assert.match(await one.innerText(),/By eng/);
+ assert.equal(await other.evaluate(e=>e.open),false);
+ assert.deepEqual(posts,[]);
+ assert.ok(data.every(r=>!after.some(row=>row.text.includes(r.binding))),"Opaque binding must not be displayed");
+ assert.equal(await two.evaluate(e=>e.open),false,"Different original binding must not inherit the opened account's disclosure");
+ assert.equal(await one.evaluate(e=>e.open&&e.querySelector("summary")===document.activeElement),true);
+ assert.equal(new Set(after.map(e=>e.key)).size,3);
+});
+
+for(const [width,height] of [[320,240],[1180,340]])for(const mode of ["owned welcome","newer settings"])
+test("Agent2 first-run current founder joins · "+mode+" "+width,async t=>{
+ const {p,team,config,posts,reads}=await firstRun(t,{width});
+ await p.setViewportSize({width,height});
+ const start=p.locator("#setup-coordinator"),goal=p.locator("#team-sharing"),settings=p.locator("#prefs");
+ await start.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await start.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ const state=()=>p.evaluate(()=>{
+   const a=document.activeElement,r=a.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+   return {id:a.id,tag:a.tagName,text:a===document.body?"BODY":a.textContent.slice(0,100),focus:a.matches(":focus-visible"),
+     rect:[r.top,r.bottom],full:r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1&&r.left>=-1&&r.right<=innerWidth+1,
+     hit:a!==document.body&&a.contains(document.elementFromPoint(x,y)),y:scrollY,url:location.hash,viewport:[innerWidth,innerHeight],
+     welcome:!document.querySelector("#welcome").hidden,goal:!document.querySelector("#team-sharing").hidden};
+ });
+ const before=await state();assert.ok(before.full&&before.hit,JSON.stringify(before));
+ if(mode==="newer settings")await settings.focus();
+ const prior=await state(),count=reads.filter(op=>op==="snapshot").length;
+ // The foundership is accepted independently in another current tab.
+ Object.assign(team,{founder_pending:false,founder_revision:3,placed:1,access:{...accessView,explicit:true,enabled:false}});
+ Object.assign(config,{founder_pending:false,shared_work:{enabled:false,explicit:true,goal:"",revision:2}});
+ await p.clock.fastForward(6100);
+ await p.waitForSelector("#directory:visible");await goal.waitFor();
+ assert.match(await p.locator("#remote-chat").textContent(),/Tala Sol/);
+ const after=await state();
+ await p.keyboard.press("Tab");const next=await state();
+ console.log("FIRST_RUN_FOUNDER_READER",JSON.stringify({width,height,mode,before,prior,after,next,posts,reads:reads.filter(op=>op==="snapshot").length-count}));
+ assert.deepEqual(posts,[]);
+ assert.equal(reads.filter(op=>op==="assembly").length,0,"Passive founder join must not issue an invitation/settings read.");
+ assert.ok(!after.welcome&&after.goal&&after.url===prior.url);
+ if(mode==="newer settings")assert.equal(after.id,"prefs");
+ else{
+   assert.equal(after.id,"team-sharing","The current same destination should replace the retired first-run launcher.");
+   assert.ok(after.full&&after.hit,JSON.stringify(after));
+ }
+});
+
+for(const [width,height] of [[320,240],[1180,340]])for(const mode of ["actual motion","canceled motion","unchanged"])
+test("Agent2 first-run founder held reader · "+mode+" "+width,async t=>{
+ const {p,team,config,posts,reads,handlers}=await firstRun(t,{width});
+ await p.setViewportSize({width,height});
+ const start=p.locator("#setup-coordinator"),target=p.locator("#team-sharing");
+ await start.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await start.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const inspect=el=>el.evaluate(e=>{const r=e.getBoundingClientRect();return {focus:e===document.activeElement,
+   visible:e.getClientRects().length>0,full:r.top>=-1&&r.bottom<=innerHeight+1&&r.left>=-1&&r.right<=innerWidth+1&&r.height>0,
+   hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),top:r.top,bottom:r.bottom,y:scrollY,hash:location.hash};});
+ const before=await inspect(start);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ const started=Promise.withResolvers(),release=Promise.withResolvers(),base=handlers.snapshot;
+ let held=false;t.after(()=>release.resolve());
+ handlers.snapshot=async(...args)=>{if(!held){held=true;started.resolve();await release.promise;}return base(...args);};
+ const initial=reads.filter(op=>op==="snapshot").length,response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+ const tick=p.clock.fastForward(5200);await started.promise;
+ if(mode==="actual motion"){
+   // The real native scroll finishes while the current snapshot is held.
+   await p.evaluate(()=>{window.founderScrollEnded=false;document.addEventListener("scrollend",()=>window.founderScrollEnded=true,{once:true});});
+   await p.keyboard.press("ArrowUp");await p.clock.runFor(150);
+   await p.waitForFunction(y=>scrollY<y&&window.founderScrollEnded,before.y);
+ }else if(mode==="canceled motion"){
+   await p.evaluate(()=>document.addEventListener("keydown",e=>{
+     if(e.key==="ArrowUp"){e.preventDefault();window.founderArrowCanceled=e.isTrusted&&e.defaultPrevented;}
+   },{once:true}));
+   await p.keyboard.press("ArrowUp");
+   assert.ok(await p.evaluate(()=>window.founderArrowCanceled));
+ }
+ const chosen=await inspect(start);
+ assert.ok(chosen.focus&&chosen.full&&chosen.hit,JSON.stringify(chosen));
+ if(mode==="actual motion")assert.ok(chosen.y<before.y);
+ else assert.equal(chosen.y,before.y);
+ await p.evaluate(()=>{window.founderReveals=[];const old=Element.prototype.scrollIntoView;
+   Element.prototype.scrollIntoView=function(...args){founderReveals.push(this.id||this.tagName);return old.apply(this,args);};});
+ if(mode!=="unchanged"){
+   Object.assign(team,{founder_pending:false,founder_revision:3,placed:1,access:{...accessView,explicit:true,enabled:false}});
+   Object.assign(config,{founder_pending:false,shared_work:{enabled:false,explicit:true,goal:"",revision:2}});
+ }
+ release.resolve();await tick;await (await response).finished();
+ if(mode!=="unchanged")await target.waitFor();else await start.waitFor();await p.clock.runFor(100);
+ const current=mode==="unchanged"?start:target,after=await inspect(current),reveals=await p.evaluate(()=>founderReveals);
+ console.log("FIRST_RUN_HELD_READER",JSON.stringify({width,height,mode,before,chosen,after,reveals,reads:reads.filter(op=>op==="snapshot").length-initial}));
+ assert.ok(after.focus&&after.visible,JSON.stringify(after));
+ assert.equal(after.hash,before.hash);assert.deepEqual(posts,[]);
+ assert.equal(reads.filter(op=>op==="snapshot").length-initial,1);assert.equal(reads.filter(op=>op==="assembly").length,0);
+ if(mode==="actual motion")assert.ok(!reveals.includes("team-sharing"),"Real newer viewport movement suppresses the launcher's explicit reveal.");
+ else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ if(mode==="canceled motion"){
+   // The transferred launcher is not just focus decoration. Only this
+   // new deliberate trusted activation opens the current authorized goal.
+   await p.keyboard.press("Enter");
+   await setupTarget(p,"#shared-goal");
+   assert.ok(p.url().endsWith("#settings"));
+   assert.equal(reads.filter(op=>op==="assembly").length,1);assert.deepEqual(posts,[]);
+ }
+});
+
+for(const [width,height] of [[320,240],[1180,340]])for(const mode of ["accepted","conflict","newer focus","reader motion","validation","lost","implicit"])
+test("Agent2 server edit keyboard save outcome "+width+" "+mode,async t=>{
+ const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+ await p.setViewportSize({width,height});
+ await p.locator("#resources,#resources button,#resources input,#resources label,#resources select").evaluateAll(els=>{for(const el of els)el.style.fontSize="2rem";});
+ Object.assign(inventory.servers.sequencer,{mode:"ssh",configured:true,label:"Synthetic server",revision:1,jobs:false,online:false,host:"192.0.2.9",username:"synthetic",unit:"test.service"});
+ await p.locator("#resource-refresh").click();const opener=p.locator('#ssh-open:text-is("Edit server")');
+ await opener.waitFor(); await pauseAfterSetup(p);
+ const started=Promise.withResolvers(),finish=Promise.withResolvers();t.after(()=>finish.resolve());
+ const beforeRead=reads.filter(x=>x==="resources").length;
+ handlers.resource=async data=>{
+   assert.deepEqual(data,{slot:"sequencer",revision:1,action:"update",unit:"test.service",label:"Renamed synthetic server",jobs:false});
+   started.resolve();await finish.promise;
+   if(mode==="conflict")return {status:409,error:"Server changed. Refresh before trying again."};
+   if(mode==="validation")return {status:422,error:"Current server settings refused."};
+   Object.assign(inventory.servers.sequencer,{label:data.label,revision:2});
+   // The synthetic current edit committed, but its response was lost.
+   if(mode==="lost")return "drop";
+   return {...inventory,selected:"sequencer"};
+ };
+ await opener.focus();await p.keyboard.press("Enter");await p.waitForSelector("#ssh-label:focus");
+ await p.locator("#ssh-label").fill("Renamed synthetic server");
+ // Actual keyboard Tab from the final field instead of invoking submit directly.
+ const save=p.locator("#ssh-save");
+ if(mode==="implicit")await p.locator("#ssh-label").focus();
+ else{await p.locator("#ssh-jobs").focus();await p.keyboard.press("Tab");assert.ok(await save.evaluate(el=>el===document.activeElement));}
+ const measure=()=>p.evaluate(()=>{
+   const el=document.activeElement,r=el.getBoundingClientRect(),note=document.querySelector("#resource-status"),n=note.getBoundingClientRect();
+   return {active:el.id||el.tagName,full:r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1,hit:r.height>0&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),r:[r.top,r.bottom],y:scrollY,status:note.textContent,n:[n.top,n.bottom],view:innerHeight,max:document.scrollingElement.scrollHeight-innerHeight,bodyHidden:document.querySelector("#resource-body").hidden,editorHidden:document.querySelector("#ssh").hidden};
+ });
+ const before=await measure();assert.ok(before.hit&&before.full,JSON.stringify(before));
+ await p.keyboard.press("Enter");await started.promise;
+ await p.clock.runFor(100);const during=await measure();
+ if(mode==="newer focus"){
+   await p.locator("#prefs").focus();await p.keyboard.press("Shift+Tab");
+   assert.notEqual((await measure()).active,"resource-status");
+   await p.evaluate(()=>{window.serverEditorNewer=document.activeElement;});
+ }else if(mode==="reader motion"){
+   const motion=await p.evaluateHandle(()=>{
+     const guard=new AbortController(),options={capture:true,signal:guard.signal};let start=null,end=null,version=0;
+     document.addEventListener("keydown",event=>{if(event.isTrusted&&event.key==="PageUp")start=scrollY;},options);
+     window.addEventListener("scroll",()=>{if(start!==null){end=null;version++;}},options);
+     window.addEventListener("scrollend",()=>{if(start!==null&&start-scrollY>40)end=scrollY;},options);
+     return {settled:()=>end!==null&&scrollY===end?{end,version}:null,clear:()=>guard.abort()};
+   });
+   try{
+     await p.keyboard.press("PageUp");await p.clock.runFor(400);
+     let stable=false;
+     for(let n=0;n<4;n++){
+       await p.waitForFunction(x=>x.settled()!==null,motion);
+       const a=await motion.evaluate(x=>x.settled());await new Promise(resolve=>setTimeout(resolve,100));const b=await motion.evaluate(x=>x.settled());
+       if(a&&b&&a.end===b.end&&a.version===b.version){assert.ok(during.y-b.end>40);stable=true;break;}
+     }
+     assert.ok(stable);
+   }finally{await motion.evaluate(x=>x.clear());await motion.dispose();}
+ }
+ const chosen=await measure();
+ await p.evaluate(()=>{window.serverEditorReveals=[];const scroll=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-status"||this.id==="ssh-open"||this.id==="resource-refresh")serverEditorReveals.push(this.id);return scroll.apply(this,args);};});
+ finish.resolve();
+ await p.waitForSelector(mode==="conflict"||mode==="lost"?"#resource-refresh:enabled":mode==="validation"?"#ssh-save:enabled":"#ssh-open:enabled");
+ await p.clock.runFor(100);
+ const after=await measure(),reveals=await p.evaluate(()=>serverEditorReveals);
+ console.log("SERVER_EDIT_KEYBOARD",JSON.stringify({width,height,mode,before,during,chosen,after,reveals,posts,reads:reads.filter(x=>x==="resources").length-beforeRead}));
+ assert.deepEqual(posts,[{op:"resource",body:{slot:"sequencer",revision:1,action:"update",unit:"test.service",label:"Renamed synthetic server",jobs:false}}]);
+ assert.equal(reads.filter(x=>x==="resources").length-beforeRead,0);
+ assert.equal(after.editorHidden,mode!=="validation");
+ const expectedOutcome={conflict:"Server changed. Refresh before trying again.",validation:"Current server settings refused.",lost:"No confirmation. Refresh before trying again."}[mode]||"SSH login verified. Server saved.";
+ assert.equal(after.status,expectedOutcome);
+ if(mode==="validation")assert.equal(await p.locator("#ssh-label").inputValue(),"Renamed synthetic server");
+ if(mode==="newer focus"){
+   assert.ok(await p.evaluate(()=>document.activeElement===window.serverEditorNewer));assert.equal(after.y,chosen.y);assert.deepEqual(reveals,[]);
+ }
+ else {
+   assert.equal(during.active,"resource-status","A current explicit keyboard Save parks the actual busy receipt.");
+   assert.ok(during.hit&&during.full,JSON.stringify(during));
+   assert.equal(after.active,"resource-status","Current result retains the visible receipt reader rather than restarting global Tab order.");
+   if(mode==="reader motion"){assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1,JSON.stringify({chosen,after}));assert.deepEqual(reveals,[]);}
+   else{
+     assert.ok(after.hit&&after.full,JSON.stringify(after));
+     await p.keyboard.press("Tab");
+     const next=await measure();
+     assert.equal(next.active,mode==="conflict"||mode==="lost"?"resource-refresh":mode==="validation"?"ssh-save":"ssh-open",JSON.stringify(next));
+     assert.ok(next.hit&&next.full,JSON.stringify(next));
+     if(mode==="lost"){
+       // Only the user's new explicit Refresh reads the authoritative current
+       // server label; no replay of an uncertain update.
+       await p.keyboard.press("Enter");await p.waitForSelector('#server option:text-is("Renamed synthetic server")',{state:"attached"});
+       assert.equal(await p.locator("#server").inputValue(),"sequencer");assert.equal(posts.length,1);
+       assert.equal(reads.filter(x=>x==="resources").length-beforeRead,1);
+     }
+   }
+ }
+});
+
+
+for(const [width,height] of [[320,240],[1180,340]])for(const newer of [false,true])
+test("Maintainability settled server receipt during passive refusal "+width+" "+(newer?"newer":"owned"),async t=>{
+ const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+ await p.setViewportSize({width,height});
+ await p.locator("#resources,#resources button,#resources input,#resources label,#resources select").evaluateAll(els=>{for(const el of els)el.style.fontSize="2rem";});
+ Object.assign(inventory.servers.sequencer,{mode:"ssh",configured:true,label:"Synthetic server",revision:1,jobs:false,online:false,host:"192.0.2.9",username:"synthetic",unit:"test.service"});
+ await p.locator("#resource-refresh").click();
+ const opener=p.locator('#ssh-open:text-is("Edit server")');
+ await opener.waitFor();await pauseAfterSetup(p);
+ const expected={slot:"sequencer",revision:1,action:"update",unit:"test.service",label:"Renamed synthetic server",jobs:false};
+ handlers.resource=data=>{assert.deepEqual(data,expected);
+   Object.assign(inventory.servers.sequencer,{label:data.label,revision:2});return {...inventory,selected:"sequencer"};
+ };
+ await opener.focus();await p.keyboard.press("Enter");await p.waitForSelector("#ssh-label:focus");
+ await p.locator("#ssh-label").fill(expected.label);
+ await p.locator("#ssh-jobs").focus();await p.keyboard.press("Tab");await p.keyboard.press("Enter");
+ const status=p.locator("#resource-status");await p.getByText("SSH login verified. Server saved.",{exact:true}).waitFor();
+ await p.locator("#ssh-open:enabled").waitFor();
+ const state=()=>p.evaluate(()=>{
+   const a=document.activeElement,s=document.querySelector("#resource-status"),r=s.getBoundingClientRect();
+   return {active:a.id||a.tagName,summary:a===document.querySelector("#resources > summary"),inside:document.querySelector("#resources").contains(a),
+     status:s.textContent,full:r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1,hit:s.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight};
+ });
+ await p.clock.runFor(100);
+ const settled=await state();assert.ok(settled.active==="resource-status"&&settled.full&&settled.hit,JSON.stringify(settled));
+ const before=reads.filter(x=>x==="resources").length,started=Promise.withResolvers(),done=Promise.withResolvers();t.after(()=>done.resolve());
+ handlers.resources=async()=>{started.resolve();await done.promise;return {status:503,error:"Synthetic report unavailable"};};
+ await p.clock.fastForward(31000);await started.promise;
+ const during=await state();assert.equal(during.active,"resource-status");
+ if(newer){
+   await p.keyboard.press("Shift+Tab");assert.ok((await state()).summary);
+   await p.clock.runFor(100);await new Promise(resolve=>setTimeout(resolve,100));
+ }
+ const chosen=await state();
+ await p.evaluate(()=>{window.passiveServerReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-status"||this.id==="resource-refresh")passiveServerReveals.push(this.id);return original.apply(this,args);};});
+ done.resolve();await p.waitForSelector("#resource-body",{state:"hidden"});await p.waitForSelector("#resource-refresh:enabled");await p.clock.runFor(100);
+ const after=await state(),reveals=await p.evaluate(()=>passiveServerReveals);
+ console.log("INDEPENDENT_SERVER_PASSIVE_RECEIPT",JSON.stringify({width,newer,settled,during,chosen,after,reveals,reads:reads.filter(x=>x==="resources").length-before,posts:posts.length}));
+ assert.equal(after.status,"Synthetic report unavailable");
+ assert.deepEqual(posts,[{op:"resource",body:expected}]);assert.equal(reads.filter(x=>x==="resources").length-before,1);
+ if(newer){
+   assert.ok(after.summary);assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1);assert.deepEqual(reveals,[]);
+ }else{
+   assert.ok(after.active==="resource-status"||after.active==="resource-refresh","Current settled reader must remain at its actual refusal or visible retry, not BODY.");
+   assert.ok(after.full&&after.hit);
+ }
+});
+
+for(const [width,height] of [[320,240],[1180,340]])for(const mode of ["motion refusal","healthy"])
+test("Agent2 settled server receipt during passive report "+width+" "+mode,async t=>{
+ const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+ await p.setViewportSize({width,height});
+ await p.locator("#resources,#resources button,#resources input,#resources label,#resources select").evaluateAll(els=>{for(const el of els)el.style.fontSize="2rem";});
+ Object.assign(inventory.servers.sequencer,{mode:"ssh",configured:true,label:"Synthetic server",revision:1,jobs:false,online:false,host:"192.0.2.9",username:"synthetic",unit:"test.service"});
+ await p.locator("#resource-refresh").click();const opener=p.locator('#ssh-open:text-is("Edit server")');
+ await opener.waitFor();await pauseAfterSetup(p);
+ const expected={slot:"sequencer",revision:1,action:"update",unit:"test.service",label:"Renamed synthetic server",jobs:false};
+ handlers.resource=data=>{assert.deepEqual(data,expected);Object.assign(inventory.servers.sequencer,{label:data.label,revision:2});return {...inventory,selected:"sequencer"};};
+ await opener.focus();await p.keyboard.press("Enter");await p.waitForSelector("#ssh-label:focus");
+ await p.locator("#ssh-label").fill(expected.label);await p.keyboard.press("Enter");
+ const status=p.locator("#resource-status");await p.getByText("SSH login verified. Server saved.",{exact:true}).waitFor();
+ await p.locator("#ssh-open:enabled").waitFor();await p.clock.runFor(100);
+ const identity=await status.elementHandle();
+ const state=()=>identity.evaluate(s=>{const r=s.getBoundingClientRect();return {
+   owned:s===document.activeElement,connected:s.isConnected,text:s.textContent,y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,
+   full:r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1,hit:s.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await state();assert.ok(before.owned&&before.full&&before.hit,JSON.stringify(before));
+ const count=reads.filter(x=>x==="resources").length,started=Promise.withResolvers(),done=Promise.withResolvers();t.after(()=>done.resolve());
+ handlers.resources=async()=>{started.resolve();await done.promise;
+   if(mode==="motion refusal")return {status:503,error:"Synthetic report unavailable"};
+   Object.assign(inventory.servers.sequencer,{hostname:"Synthetic current host",last_seen:now,online:true});return inventory;
+ };
+ await p.clock.fastForward(31000);await started.promise;
+ const during=await state();assert.ok(during.owned&&during.full&&during.hit,JSON.stringify(during));
+ if(mode==="motion refusal"){
+   // A real native PageUp while this same current receipt is focused. The
+   // virtual app clock is paused, so require a directional native end and
+   // two stable host observations before releasing the held report.
+   const motion=await p.evaluateHandle(()=>{
+     const guard=new AbortController(),options={capture:true,signal:guard.signal};let start=null,end=null,version=0;
+     document.addEventListener("keydown",event=>{if(event.isTrusted&&event.key==="PageUp")start=scrollY;},options);
+     window.addEventListener("scroll",()=>{if(start!==null){end=null;version++;}},options);
+     window.addEventListener("scrollend",()=>{if(start!==null&&start-scrollY>40)end=scrollY;},options);
+     return {settled:()=>end!==null&&scrollY===end?{end,version}:null,clear:()=>guard.abort()};
+   });
+   try{
+     await p.keyboard.press("PageUp");await p.clock.runFor(400);let stable=false;
+     for(let n=0;n<4;n++){
+       await p.waitForFunction(x=>x.settled()!==null,motion);const a=await motion.evaluate(x=>x.settled());
+       await new Promise(resolve=>setTimeout(resolve,100));const b=await motion.evaluate(x=>x.settled());
+       if(a&&b&&a.end===b.end&&a.version===b.version){assert.ok(during.y-b.end>40);stable=true;break;}
+     }
+     assert.ok(stable);
+   }finally{await motion.evaluate(x=>x.clear());await motion.dispose();}
+ }
+ const chosen=await state();assert.ok(chosen.owned);
+ await p.evaluate(()=>{window.passiveServerReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-status"||this.id==="resource-refresh")passiveServerReveals.push(this.id);return original.apply(this,args);};});
+ done.resolve();
+ if(mode==="motion refusal")await p.waitForSelector("#resource-body",{state:"hidden"});
+ else await p.waitForSelector("#server-state:has-text('Synthetic current host')");
+ await p.waitForSelector("#resource-refresh:enabled");await p.clock.runFor(100);
+ const after=await state(),reveals=await p.evaluate(()=>passiveServerReveals);
+ console.log("AGENT2_SERVER_PASSIVE_REPORT",JSON.stringify({width,mode,before,during,chosen,after,reveals,reads:reads.filter(x=>x==="resources").length-count,posts:posts.length}));
+ assert.equal(reads.filter(x=>x==="resources").length-count,1);assert.deepEqual(posts,[{op:"resource",body:expected}]);
+ assert.ok(after.owned&&after.connected,JSON.stringify(after));assert.deepEqual(reveals,[]);
+ if(mode==="motion refusal"){
+   assert.equal(after.text,"Synthetic report unavailable");
+   assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1,JSON.stringify({chosen,after}));
+ }else assert.equal(after.text,before.text);
 });

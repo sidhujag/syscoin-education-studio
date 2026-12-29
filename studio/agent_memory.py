@@ -1421,7 +1421,7 @@ def _observation_detail(db,origins,focus,links,terms,*,exclude_events=(),seen=()
             if not (focus and (focus<=matched or len(matched)>=2)
                     or links.intersection(_labels(search))):
                 continue
-            excerpt=agent_recall._snippet(line,terms)
+            excerpt=agent_recall.observation_excerpt(opened,line,terms)
             if excerpt:
                 details.append(dict(id=opened["id"],source=opened["source"],origin="external",
                                     who=_source_who(opened["body"]),
@@ -1471,7 +1471,7 @@ def _matched_sources(db, query, focus, links, terms, origins, count, *, exclude_
         # so the end of one field cannot change a clause in the other.
         if not any(_source_relevance(part,(search,"",""))[0] for part in (inputs or (query,)) if part):
             continue
-        if not (excerpt:=agent_recall._snippet(line,terms)):
+        if not (excerpt:=agent_recall.observation_excerpt(item,line,terms)):
             continue
         view=dict(kind="observation",source_kind=item["source"],origin="external",
                   who=_source_who(item["body"]),at=item["body"].get("at",item["observed"]),

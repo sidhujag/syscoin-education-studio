@@ -450,12 +450,25 @@ def _ranked_parts(source,fields,terms,identifiers,soft,meta,*,legacy_excerpt=Fal
     attribution=_attribution(meta) if terms else ""
     if any(parts) and (not terms or _score(parts,terms,identifiers,soft=soft,attribution=attribution)):
         return parts,False
+    return _literal_parts(fields,terms,identifiers,soft,attribution=attribution),True
+
+
+def _literal_parts(fields,terms,identifiers=(),soft=(),*,attribution=""):
     # Preserve version 6 receipts when another word already yielded a
     # readable window. Recover a missing match using the scorer's tokens.
     windows=tuple(_literal_window(field,terms,normalized=False) for field in fields)
     if terms and (not any(windows) or not _score(windows,terms,identifiers,soft=soft,attribution=attribution)):
         windows=tuple(_literal_window(field,terms) for field in fields)
-    return windows,True
+    # The visible attribution can be the only match. Pair it with a bounded
+    # excerpt without inserting the address into the author's own words.
+    if terms and attribution and not any(windows) and _score((attribution,),terms):
+        windows=tuple(_literal_window(field,()) for field in fields)
+    return windows
+
+
+def observation_excerpt(item,line,terms):
+    """Keep readable reminders and use the same bounded fallback as lookup."""
+    return _snippet(line,terms) or _literal_parts((line,),terms,attribution=_attribution(item["body"]))[0]
 
 
 def _record(key, source, at, parts, meta):

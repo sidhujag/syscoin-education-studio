@@ -4,9 +4,8 @@ import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButt
 import { displayPosts, messageAt, revision } from "./message-edits.js";
 import { mediaViewer } from "./media.js";
 import { sizeChat } from "./chat-size.js";
-import { repairLabel, repairScope, reviewRepair } from "./oversight.js";
 
-const types={peer:"Shared task",project:"Project",session:"Assignment",work:"Submission",job:"Engineering",case:"Support",research:"Research"};
+const types={peer:"Shared task",project:"Project",session:"Assignment",work:"Submission",case:"Support",research:"Research"};
 // The assignment receipt calls acceptance "working". Only a current Work
 // projection distinguishes that from progress, a blocker or pending help.
 const workLabels={working:"In progress",offered:"Awaiting acceptance",submitted:"Submitted for review",
@@ -221,6 +220,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     return old;
   }
   function anchor(el){
+    // A focused Retry still belongs to the requested page of this stream.
+    if(el.dataset.workControl==="retry"&&page.landing)return page.landing;
     const action=el.dataset.workControl,at={key:el.dataset.key,source:el.dataset.source,action,y:offset(el)};
     // Carry keyboard tracking only while the reader still owns this control.
     // Replacing the page ends the original focus visit and its resize observer.
@@ -245,11 +246,27 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     el.focus({preventScroll:true});
     if(!reveal||document.activeElement!==el)return;
     // Restored recovery actions can move again when the pane reflows.
-    if(el.matches(":focus-visible,.task-title"))followReading(el);
+    if(el.matches(':focus-visible,.task-title,[data-work-control^="detail:section:"]'))followReading(el);
     else revealControl(el);
   }
   function position(box,at,focusPage,reveal=true){
     if(!root.getClientRects().length)return;
+    if(at?.section){
+      // An explicit detail page belongs to one history stream, not to a
+      // new task. Reveal its newly read section rather than the task title.
+      const section=box.querySelector('[data-work-control="detail:section:'+at.section+'"]');
+      if(section){
+        section.focus({preventScroll:true});
+        if(reveal&&document.activeElement===section){
+          section.scrollIntoView({block:"start",behavior:"instant"});
+          followReading(section);
+        }
+      }else{
+        const safe=box.querySelector(".task-refresh");
+        if(safe)focusControl(safe,reveal);
+      }
+      return;
+    }
     if(team&&at?.action==="back"&&!taskList.hidden){
       taskList.focus({preventScroll:true});return;
     }
@@ -422,7 +439,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     const focused=()=>current()&&document.activeElement===target?target:null;
     // A viewport change can also clamp the old scroll offset. A scrollbar
     // movement in an unchanged layout belongs to the reader instead.
-    const layout=()=>[scroller.clientWidth,scroller.clientHeight,scroller.scrollHeight].join();
+    const section=target.dataset.workControl?.startsWith("detail:section:");
+    const layout=()=>[scroller.clientWidth,scroller.clientHeight,scroller.scrollHeight,
+      ...(section?[innerWidth,innerHeight,window.visualViewport?.width,window.visualViewport?.height]:[])].join();
     // Focus can center the card before the first layout sample. If the
     // reader instead scrolls it out of view, even before the scroll event,
     // neither the first sample nor a replacement should bring it back.
@@ -437,9 +456,14 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       if(!focused()||motion.focused())return false;
       const top=scroller.scrollTop;
       if(top===shown.top||!readingFocus(target).offscreen)return true;
+      const changed=layout()!==shown.layout;
+      // A docked section can scroll with the browser's native anchoring
+      // before resize delivery, even far from the end. Its true reader
+      // motion has already relinquished ownership above.
+      if(section&&changed)return true;
       // Reflow can clamp the offset before the header and wrapping settle.
       // A jump farther from the end than either viewport is a reader move.
-      return top<shown.top&&layout()!==shown.layout&&
+      return top<shown.top&&changed&&
         Math.min(shown.end,scroller.scrollHeight)-top<=Math.max(shown.height,innerHeight);
     };
     function stop(){
@@ -493,10 +517,15 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       data.before?{...page,path:[...path,data.before]}:null,"Earlier tasks");
     return grid;
   }
+  function sectionHeading(box,field,caption){
+    const heading=node("h4","",caption);
+    heading.tabIndex=-1;heading.dataset.workControl="detail:section:"+field;
+    box.append(heading);
+  }
   function paginator(box,field,cursor){
     const path=page[field]||[];
-    controls(box,path.length?{...page,[field]:path.slice(0,-1)}:null,
-      cursor?{...page,[field]:[...path,cursor]}:null,"Older",field);
+    const target=values=>({...page,[field]:values,landing:{section:field}});
+    controls(box,path.length?target(path.slice(0,-1)):null,cursor?target([...path,cursor]):null,"Older",field);
   }
   // Contact is offered only by a view that can return to this exact task.
   // A recorded name alone never grants a current contact.
@@ -673,7 +702,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     if(summary&&(team||workState(card)))box.append(node("strong","task-kicker","Task description"));
     if(summary)box.append(node("p","task-copy",summary));
     if(data.expected)box.append(node("strong","task-kicker","Expected result"),node("p","task-copy",data.expected));
-    box.append(node("h4","",team?"Linked discussions":"Discussions"));
+    sectionHeading(box,"links",team?"Linked discussions":"Discussions");
     if(!links.items.length)box.append(node("p","task-caption",card.historical?"No visible messages linked.":"No linked messages to show. In a chat, open ••• on a message and choose Link to task."));
     for(const m of links.items){
       const row=node("div","task-source"),go=button(null,()=>{
@@ -718,7 +747,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       }
     }
     if(data.outputs?.length||page.outputs?.length){
-      box.append(node("h4","","Submissions"));
+      sectionHeading(box,"outputs","Submissions");
       for(const out of data.outputs){
         const post=node("article","task-update");
         if(Number.isSafeInteger(out.id)&&Number.isSafeInteger(out.version))outputKeys.set(post,JSON.stringify([out.id,out.version]));
@@ -735,7 +764,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       }
       paginator(box,"outputs",data.outputs_before);
     }
-    if(data.events.length||page.events?.length)box.append(node("h4","","Updates"));
+    if(data.events.length||page.events?.length)sectionHeading(box,"events","Updates");
     for(const e of data.events){
       const post=node("article","task-update"),by=node("div","task-byline");
       by.append(node("strong","",display(names,e.actor)),time(e.at,now));
@@ -794,6 +823,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   }
   async function load(next,quiet=false,at=null,warning="",announceSearch=null){
     if(!current())return;
+    // A history page keeps its destination through interrupted and failed
+    // reads. Only explicit navigation or Retry may reclaim that destination.
+    if(!quiet&&next.landing)at=next.landing;
     resultFocus.cancel();
     request?.abort();
     const cycle=request=new AbortController();
@@ -901,7 +933,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       grid?.addEventListener("focusin",({target})=>{
         if(target.matches(".task-card:focus-visible"))followTask(target);
       });
-      signature=mark;
+      signature=mark;delete next.landing;
     }catch(e){
       if(valid()){
         const message=e.status?e.message:"Couldn’t refresh this view.",mark="error:"+message;
@@ -980,10 +1012,23 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     linking:()=>linking,
     contactFocus(){
       const b=document.activeElement;
-      if(contact&&page?.item&&root.contains(b)&&b.matches(".task-contact"))return {item:page.item,at:anchor(b)};
+      if(!contact||!root.contains(b))return;
+      if(page?.item&&b.matches(".task-contact"))return {item:page.item,at:anchor(b)};
+      if(page?.message&&b.matches(".task-open"))return {discussion:page,at:anchor(b)};
     },
     restoreContact(saved){
-      if(contact&&current()&&page?.item===saved.item)position(root,saved.at,false);
+      if(!contact||!current())return;
+      if(saved.discussion){
+        if(page!==saved.discussion)return;
+        const open=root.querySelector(".task-open");
+        if(open?.dataset.workControl===saved.at.action)position(root,saved.at,false);
+        else{
+          // The exact source was withdrawn while the conversation was open.
+          // Return to the current task's Back action, not another discussion.
+          const back=root.querySelector(".task-back");
+          if(back)focusControl(back,true);
+        }
+      }else if(page?.item===saved.item)position(root,saved.at,false);
     },
     watchContacts,
     refresh(reader,workChanged=false){
@@ -1516,7 +1561,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   };
 }
 
-function standingReport(data,name,assigned,openTask,openRepair,before,page){
+function standingReport(data,name,assigned,openTask){
   const box=document.createDocumentFragment(),{work,assessment,reputation,credits,advances,reassessment}=data;
   const line=(...items)=>{
     const row=node("div"),detail=node("small");
@@ -1550,19 +1595,6 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
   if(reassessment)line(reassessment+" awaiting reassessment");
   if(reputation||credits)line("Prior workflow · "+count(reputation,"verified adopter")+" · "+count(credits,"workflow credit"));
   if(data.withdrawn_uses)line(count(data.withdrawn_uses,"workflow use")+" withdrawn");
-  for(const item of data.calculation_repairs||[]){
-    const review=button(repairLabel(item),()=>openRepair(item),"task-action repair-link");
-    review.dataset.key="repair:"+item.work;
-    review.dataset.scope=repairScope(item,data.version);
-    box.append(review);
-  }
-  function navigate(caption,cursor){
-    const action=button(caption,()=>page(cursor),"task-action repair-link");
-    action.dataset.key="repairs:"+cursor;
-    box.append(action);
-  }
-  if(data.repair_before)navigate("Older calculations",data.repair_before);
-  if(before)navigate("Latest calculations",null);
   if(!box.childElementCount)line("No current reviews or verified reuse.");
   return box;
 }
@@ -1581,27 +1613,16 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const current=()=>!!session()&&!document.hidden&&Date.now()<session().expires_at*1000;
   const inside=()=>current()&&identity===thread()&&modal.open;
   const standing=$("profile-standing");
-  let pendingReview,repair,nextReview=0,saved,repairBefore=null;
-  // Memory only. The profile, account and session teardown paths discard it.
-  function closeReview(temporary){
-    if(!temporary)saved=null;
-    else if(repair)saved=repair.draft();
-    repair?.close();repair=null;
-  }
-  function clearStanding(temporary=false){
+  let pendingReview,nextReview=0;
+  function clearStanding(){
     pendingReview?.abort();pendingReview=null;nextReview=0;
-    closeReview(temporary);
-    if(!temporary)repairBefore=null;
     standing.hidden=true;standing.replaceChildren();
   }
   function showStanding(report){
     const title=node("h3","","Reviews and credit");
     title.tabIndex=-1;
     const next=document.createDocumentFragment();
-    next.append(title);
-    if(saved)next.append(node("small","","Calculation #"+saved.work+
-      (saved.pending?" · Check unconfirmed":" · Draft kept")));
-    next.append(report);
+    next.append(title,report);
     // An unchanged read must not disturb a selection or a focused task.
     if(next.children.length===standing.children.length&&
         [...next.children].every((el,i)=>el.isEqualNode(standing.children[i])))return;
@@ -1615,49 +1636,22 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     }
     targets.profile.scrollTop=top;
   }
-  async function loadStanding(actor,background=false,before=repairBefore){
+  async function loadStanding(actor,background=false){
     const active=()=>actor&&inside()&&session().standing===true&&panel==="profile"&&person===actor;
     if(!active())return clearStanding();
-    repairBefore=before;
     pendingReview?.abort();
     const cycle=pendingReview=new AbortController();
     const valid=()=>pendingReview===cycle&&active();
     if(!background||standing.hidden)showStanding(showProgress(node("small"),"Checking…","Still checking…"));
     standing.hidden=false;
     try{
-      const data=await api("member-standing",null,query({member:actor,before}),false,cycle.signal);
+      const data=await api("member-standing",null,query({member:actor}),false,cycle.signal);
       if(!valid())return;
-      if(data.member!==actor){closeReview(false);throw Error();}
-      // New calculations may have pushed the active review onto an older page.
-      const target=repair?.work||saved?.work;
-      if(target&&target<data.repair_before&&before!==target+1)return loadStanding(actor,true,target+1);
-      if(saved&&!data.calculation_repairs?.some(row=>repairScope(row,data.version)===saved.scope))saved=null;
-      repair?.update(data);
+      if(data.member!==actor)throw Error();
       showStanding(standingReport(data,name,assignment?.(actor)?.key,
-        key=>{if(active())setPanel("work",key);},item=>{
-          if(!active()||repair)return;
-          const resume=saved?.work===item.work?saved:null;
-          if(resume)saved=null;
-          const review=repair=reviewRepair({api,item,version:data.version,active,saved:resume,
-            refresh:()=>loadStanding(actor,true),closed:unconfirmed=>{
-              if(repair!==review)return;
-              if(unconfirmed)saved=unconfirmed;
-              repair=null;
-              // A refreshed result may have replaced the button that opened this dialog.
-              if(active()&&(document.activeElement===document.body||document.activeElement===modal)){
-                const trigger=standing.querySelector('[data-key="repair:'+item.work+'"]');
-                (trigger||standing.querySelector("h3"))?.focus({preventScroll:true});
-              }
-            }});
-        },before,cursor=>{
-          if(!active()||repair)return;
-          saved=null;loadStanding(actor,false,cursor);
-        }));
+        key=>{if(active())setPanel("work",key);}));
     }catch(error){
-      if(valid()){
-        closeReview(!error.status||error.status>=500||error.status===429);
-        showStanding(button("Retry reviews",()=>loadStanding(actor)));
-      }
+      if(valid())showStanding(button("Retry reviews",()=>loadStanding(actor)));
     }finally{
       if(pendingReview===cycle){pendingReview=null;nextReview=Date.now()+12000;}
     }
@@ -1844,7 +1838,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     if(panel==="shared"&&Date.now()-mediaRefresh>12000){mediaRefresh=Date.now();gallery.refresh();}
   }
   function hide(temporary=false){
-    clearStanding(temporary&&session()?.standing===true&&panel==="profile");
+    clearStanding();
     clearTimeout(expires);board.reset();opening=null;
     directory.open=false;directory.hidden=true;all.reset();
     if(panel==="discussion")discussion.suspend(temporary);

@@ -69,7 +69,7 @@ class Following(TestCase):
 
     def wake(self, send=None):
         f = self.worker.fleet
-        return agent_cloud.Fleet(f._pool, f._key).tick(["agent"], peers={"agent": send or self.f.p.exchange},
+        return agent_cloud.Fleet(f.directory, f._key).tick(["agent"], peers={"agent": send or self.f.p.exchange},
                                                        mail_tools=True, apps=True)["agent"]
 
     def begin(self, count):

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import cloud_learning as desk, cloud_snapshot, cloud_source
+from studio import cloud_learning as desk
 from studio import org_fleet, org_grants, org_learning, org_store as store
 from tests.test_org_grants import payload, REPO
 from tests.test_org_learning import DESIGN, SAMPLE, NOW
@@ -28,7 +28,7 @@ class Fixture(TestCase):
         self.path=seeded_roster.init(self,NOW)
         self.enterContext(patch.dict(os.environ,{"STUDIO_TEST_PG_URL":os.environ["STUDIO_TEST_PG_URL"]},clear=True))
         for method in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen",
-                       "studio.cloud_github._send","studio.project_channels._https"):
+                       "studio.project_channels._https"):
             guard=self.enterContext(patch(method,side_effect=AssertionError("Desk must stay local")))
             self.addCleanup(guard.assert_not_called)
         self.swarm=SimpleNamespace(db_path=self.path)
@@ -80,7 +80,7 @@ class Permissions(Fixture):
             self.assertFalse(store.settings(db)["enabled"])
 
     def test_retired_central_draft_registration_never_offers_new_authority(self):
-        registration(REPO,"example/research",cloud_snapshot.REPO.upper())
+        registration(REPO,"example/research","EXAMPLE/STUDIO")
         with patch("builtins.open",side_effect=AssertionError("No credential reads")):
             before=self.read()
         self.assertEqual(before["targets"],[])
@@ -244,8 +244,12 @@ class Studies(Fixture):
             with store.database(self.path) as db:
                 with patch.object(org_outcome_costs,"snapshot",side_effect=without_page):
                     expected=desk.view(db,self.now)
-                with patch.object(org_learning,"_report",wraps=org_learning._report) as report:
+                with patch.object(org_learning,"_report",wraps=org_learning._report) as report, \
+                     patch.object(db,"execute",wraps=db.execute) as reads:
                     actual=desk.view(db,self.now)
+                coordinator_reads=sum("SELECT id FROM org_members WHERE active=1 AND rank='coordinator'" in call.args[0]
+                                      for call in reads.call_args_list)
+                self.assertLessEqual(coordinator_reads,1)
                 self.assertEqual(actual,expected)
                 self.assertEqual(len(actual["studies"]),min(count,100))
                 self.assertEqual(report.call_count,count)
@@ -337,7 +341,7 @@ class Studies(Fixture):
         self.path=f.path
         control,treatment=f.viewers[:6],f.viewers[6:]
         baseline=f.invite(control[0])
-        trial.period(control,baseline,completions=2,resolved=3,returns=1)
+        trial.period(control,baseline,resolved=3,returns=1)
         f.now+=7*store.DAY
         project=f.invite(treatment[0],baseline=baseline)
         study=trial.begin(project)
@@ -345,7 +349,7 @@ class Studies(Fixture):
         with self.assertRaises(PermissionError):
             self.post(dict(action="observe",request_id="manual",id=study["id"],
                            revision=study["revision"],**SAMPLE))
-        trial.period(treatment,project,completions=5,resolved=5,returns=4)
+        trial.period(treatment,project,resolved=5,returns=4)
         self.now=f.now+7*store.DAY
         before=self.read()
         for hidden in ("Private question","Private guidance","Private name","example.invalid","community_receipts"):

@@ -15,7 +15,7 @@ class CohortTiming(TestCase):
         self.f=f=self.fixture.f
         self.control,self.people=f.viewers[:6],f.viewers[6:]
         self.baseline=previous=f.invite(self.control[0])
-        self.fixture.period(self.control,previous,completions=2,resolved=3,returns=1)
+        self.fixture.period(self.control,previous,resolved=2,returns=1)
         f.now+=7*store.DAY
         self.project=f.invite(self.people[0],baseline=previous)
         with store.database(f.path,write=True) as db:
@@ -36,10 +36,9 @@ class CohortTiming(TestCase):
             f.now+=1
             f.invite(person,baseline=self.baseline)
             f.submit(person,"join",consent=True)
-            f.submit(person,"attempt")
             f.submit(person,"question",body="Which network should I choose?")
         f.path=f.s.swarm.db_path=reopen_workspace(self,f.path)
-        design=dict(agents.DESIGN,source="community",subject=self.project)
+        design=dict(agents.DESIGN,source="community",subject=self.project,metric="question_resolution")
         for key in ("baseline","baseline_ref","direction"):
             del design[key]
         with store.database(f.path,write=True) as db:
@@ -47,38 +46,36 @@ class CohortTiming(TestCase):
             self.assertEqual(row["subject"],self.project)
             self.assertFalse(row["registration_closed"])
 
-    def test_consent_is_not_an_attempt_but_a_pending_attempt_closes_registration(self):
+    def test_consent_is_not_a_contribution_but_a_proposal_closes_return_registration(self):
         f=self.f
         self.assertEqual(self.choices(),set(studies.METRICS))
         f.submit(self.people[0],"join",consent=True)
         self.assertEqual(self.choices(),set(studies.METRICS))
-        # A first action in the very same second already counts, even without an outcome.
-        f.submit(self.people[0],"attempt")
+        f.submit(self.people[0],"proposal",body="Try a clearer introduction.")
         self.assertEqual(self.choices(),{"question_resolution","repeat_questions"})
-        for metric in ("onboarding_completion","return_7d"):
-            self.assertFalse(self.fixture.begin(self.project,metric)["predeclared"])
-        f.submit(self.people[0],"outcome",step="network")
-        self.assertEqual(self.choices(),{"question_resolution","repeat_questions"})
+        self.assertFalse(self.fixture.begin(self.project,"return_7d")["predeclared"])
+        f.submit(self.people[0],"question",body="Where is the guide?")
+        self.assertFalse(self.choices())
 
-    def test_one_pending_question_counts_before_feedback_but_is_not_an_onboarding_attempt(self):
+    def test_one_pending_question_counts_before_feedback_for_all_current_measures(self):
         f=self.f
         f.submit(self.people[0],"join",consent=True)
-        f.submit(self.people[0],"question",body="Which network should I choose?")
-        self.assertEqual(self.choices(),{"onboarding_completion"})
-        for metric in ("question_resolution","repeat_questions"):
+        f.submit(self.people[0],"question",body="Where is the guide?")
+        self.assertFalse(self.choices())
+        for metric in ("repeat_questions","return_7d"):
             self.assertFalse(self.fixture.begin(self.project,metric)["predeclared"])
         row=self.fixture.begin(self.project)
-        self.assertTrue(row["predeclared"])
+        self.assertFalse(row["predeclared"])
         f.now=row["end"]
         with store.database(f.path) as db:
             final=studies.get(db,f.now,row["id"])
             self.assertEqual(final["status"],"inconclusive")
             self.assertEqual((final["observed"]["missing"],final["observed"]["denominator"]),(1,0))
 
-    def test_start_registration_survives_join_only_and_closes_on_first_attempt(self):
+    def test_start_registration_survives_join_only_and_closes_on_first_contribution(self):
         f=self.f
         leader="spanish-examples"
-        design=dict(agents.DESIGN,source="community",subject=self.project)
+        design=dict(agents.DESIGN,source="community",subject=self.project,metric="return_7d")
         for field in ("baseline","baseline_ref","direction"):
             del design[field]
         with store.database(f.path,write=True) as db:
@@ -86,7 +83,7 @@ class CohortTiming(TestCase):
         f.submit(self.people[0],"join",consent=True)
         with store.database(f.path) as db:
             self.assertFalse(studies.get(db,f.now,row["id"])["registration_closed"])
-        f.submit(self.people[0],"attempt")
+        f.submit(self.people[0],"proposal",body="Try a clearer introduction.")
         with store.database(f.path,write=True) as db:
             current=studies.get(db,f.now,row["id"])
             self.assertTrue(current["registration_closed"])
@@ -97,15 +94,15 @@ class CohortTiming(TestCase):
         f.now=started["end"]
         self.assertFalse(self.read(started)["verified"])
 
-    def test_pending_attempt_closes_exactly_that_measure(self):
+    def test_pending_contribution_closes_exactly_the_return_measure(self):
         f=self.f
         f.submit(self.people[0],"join",consent=True)
-        f.submit(self.people[0],"attempt")
+        f.submit(self.people[0],"proposal",body="Try a clearer introduction.")
         self.assertEqual(self.choices(),{"question_resolution","repeat_questions"})
         f.submit(self.people[0],"withdraw")
         self.assertFalse(self.choices())
 
-    def begin(self,budget=0,metric="onboarding_completion"):
+    def begin(self,budget=0,metric="question_resolution"):
         design=dict(agents.DESIGN,source="community",subject=self.project,budget_micros=budget,metric=metric)
         for field in ("action","baseline","baseline_ref","direction"):
             del design[field]
@@ -113,7 +110,7 @@ class CohortTiming(TestCase):
         return self.fixture.action("spanish-examples","start",proposed,reviewers=["protocol-research"])
 
     def finish(self,row,completions=5):
-        self.fixture.period(self.people,self.project,completions=completions,resolved=5,returns=4)
+        self.fixture.period(self.people,self.project,resolved=completions,returns=4)
         self.f.now=row["end"]
         return self.read(row)
 
@@ -129,7 +126,7 @@ class CohortTiming(TestCase):
 
     def vote(self,row,ref="first-check"):
         return self.fixture.action("protocol-research","review",row,decision="verify",
-            reason="Compared the reported stops and completions over both weeks.",
+            reason="Compared the confirmed question outcomes over both weeks.",
             receipt=row["receipt"],evidence_ref=ref)
 
     def test_receipt_rechecks_votes_deduplicates_and_withdrawal_removes_credit(self):
@@ -261,7 +258,7 @@ class CohortTiming(TestCase):
         with self.assertRaises(store.Conflict):
             self.fixture.action("spanish-examples","decide",checked,**learning.LEARN)
         rejected=self.fixture.action("spanish-examples","decide",checked,decision="reject",
-            reason="Completion reports fell from 2/6 to 1/6.",lesson="Try another label.",share=True)
+            reason="Confirmed resolutions fell from 2/6 to 1/6.",lesson="Try another label.",share=True)
         self.assertTrue(rejected["shared"])
         self.assertIsNone(rejected["spend_micros"])
 
@@ -285,7 +282,7 @@ class CohortTiming(TestCase):
     def test_two_week_historical_goal_joined_before_start_confirmed_free_after_close(self):
         f=self.f
         f.submit(self.people[0],"join",consent=True)
-        self.assertIn("onboarding_completion",self.choices())
+        self.assertIn("question_resolution",self.choices())
         row=self.begin(0)
         self.assertTrue(row["predeclared"])
         self.assertEqual(row["end"]-row["start"],14*store.DAY)
@@ -295,8 +292,11 @@ class CohortTiming(TestCase):
             if index:
                 f.invite(user,self.project)
                 f.submit(user,"join",consent=True)
-            f.submit(user,"attempt")
-            f.submit(user,"outcome",step="completed" if index<5 else "network")
+            f.submit(user,"question",body="Where is the guide?")
+            member=f.member(user)
+            post=member["posts"][0]["id"]
+            f.act(f.a,"answer",member,post=post,body="Try the introduction.",approved=True)
+            f.submit(user,"resolve" if index<5 else "reopen",post=post)
         for day in (7,14):
             f.now=row["start"]+day*store.DAY
             f.path=f.s.swarm.db_path=reopen_workspace(self,f.path)
@@ -305,8 +305,8 @@ class CohortTiming(TestCase):
                 self.assertEqual(current["status"],"running" if day==7 else "review")
                 self.assertIsNone(current["spend_micros"])
                 self.assertFalse(studies.lessons(db,f.now))
-        self.assertEqual(current["observed"]["attempts"],6)
-        self.assertEqual(current["observed"]["first_stops"]["network"],1)
+        self.assertEqual(current["observed"]["denominator"],6)
+        self.assertEqual(current["observed"]["numerator"],5)
         self.cost(current,0,ref="guide-final-statement",request="confirmed-free")
         current=self.read(row)
         kept=self.fixture.action("spanish-examples","decide",self.vote(current),**learning.LEARN)

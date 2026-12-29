@@ -94,7 +94,13 @@ function options(label,entries){
   return select;
 }
 
-export function storyboardPanel(work,send,ask){
+// Local reader choices belong only to this exact storyboard, not a review ID.
+const selections=new WeakMap();
+export function storyboardSelection(detail){
+  return selections.get(detail?.querySelector(".storyboard"))?.();
+}
+
+export function storyboardPanel(work,send,ask,selection){
   const {story,sources,media:m}=work;
   const panel=node("section","storyboard");
   const fields={project_id:m.project_id,work_id:m.work_id,pin:m.pin,review_id:m.review_id};
@@ -128,6 +134,12 @@ export function storyboardPanel(work,send,ask){
   const formats=[["svg","Animated SVG"],["vtt","WebVTT subtitles"],["json","Storyboard JSON"]];
   if(window.VideoEncoder)formats.unshift(["webm","WebM video"]);
   const format=options("Download format",formats);
+  if(selection&&selection.project_id===m.project_id&&selection.work_id===m.work_id&&selection.pin===m.pin)
+    for(const [select,value] of [[languages,selection.language],[format,selection.format]])
+      if([...select.options].some(option=>option.value===value))select.value=value;
+  const currentSelection=()=>({project_id:m.project_id,work_id:m.work_id,pin:m.pin,
+    language:languages.value,format:format.value});
+  selections.set(panel,currentSelection);
   const play=node("button","","Preview"),save=node("button","primary","Download");
   controls.append(captionLanguage,play,format,save);
   const heading=node("strong","",title);heading.tabIndex=-1;
@@ -271,6 +283,7 @@ export function storyboardPanel(work,send,ask){
         notice.textContent="";
       }else if([401,403,409].includes(error.status)){
         const follow=ownsFocus(),expired=node("p","","This preview expired. Refresh Work.");
+        selections.delete(panel);
         panel.replaceChildren(expired);
         if(follow){expired.tabIndex=-1;handoff(expired);}
       }
@@ -335,7 +348,7 @@ export function storyboardPanel(work,send,ask){
       if(!confirm(question))return;
       run(async(_active,replace)=>{
         const next=await send({...fields,action,...(approving?{claims:true,rights:true}:{})});
-        if(panel.isConnected)replace(storyboardPanel({...work,media:next},send,ask));
+        if(panel.isConnected)replace(storyboardPanel({...work,media:next},send,ask,currentSelection()));
       });
     };
   }

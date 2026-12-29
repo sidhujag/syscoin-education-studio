@@ -732,8 +732,20 @@ class PublishedExpertise(TestCase):
             self.assertFalse({"seat","grant","preference"}&row.keys())
             return row
 
+        def find_ids(query, selected=client):
+            return {row["id"] for row in selected.discover(query,kinds=["person"])["items"]}
+
         colleague=w.members[1]
         original=current(colleague)
+        self.assertIn(colleague,find_ids("team peer"))
+        lead=w.leads["engineering"]
+        # Like any newly placed independent worker, the lead must read its
+        # signed placement before opening a placement-bound client.
+        placement=lead.status()
+        self.assertEqual((placement["state"],placement["member"]),("placed",original["manager"]))
+        reports={row["id"] for row in lead.chat.contacts(query="direct report")["items"]}
+        self.assertEqual(reports,set(w.members))
+        self.assertEqual(find_ids("direct report",lead.apps),reports)
         self.assertEqual(original["relation"],"team peer")
         manager=current(original["manager"])
         self.assertEqual(manager["relation"],"manager")
@@ -742,6 +754,7 @@ class PublishedExpertise(TestCase):
         self.assertEqual(other["description"],manager["description"])
         self.assertNotEqual(other["sector"],manager["sector"])
         self.assertEqual(other["relation"],"colleague")
+        self.assertNotIn(other["id"],find_ids("team peer"))
         # Retained incomplete applications remain in the old Find name/role
         # projection, but Chat excludes them from the exact signed directory.
         # A missing manager key must also mask that manager on valid reports.
@@ -760,6 +773,8 @@ class PublishedExpertise(TestCase):
                 self.assertNotIn(incomplete,visible)
                 legacy=find(incomplete)
                 self.assertEqual(set(legacy),{"kind","id","title","description","joined_at"})
+                if incomplete==colleague:
+                    self.assertNotIn(colleague,find_ids("team peer"))
                 if incomplete==manager_id:
                     target=find(colleague)
                     self.assertNotIn("manager",target)
@@ -791,6 +806,9 @@ class PublishedExpertise(TestCase):
         self.assertEqual((moved["sector"],moved["relation"]),("marketing","colleague"))
         self.assertNotEqual(moved["manager"],original["manager"])
         self.assertEqual(moved["joined_at"],original["joined_at"])
+        self.assertNotIn(colleague,find_ids("team peer"))
+        self.assertIn(colleague,find_ids("marketing"))
+        self.assertNotIn(colleague,find_ids("direct report",lead.apps))
 
         # Retirement removes old contacts and evidence. Rejoining with the
         # same signing key creates an independently authorized new stay.
@@ -812,6 +830,8 @@ class PublishedExpertise(TestCase):
         self.assertIsNone(find(colleague))
         returned=current(successor)
         self.assertEqual(returned["relation"],"team peer")
+        self.assertIn(successor,find_ids("team peer"))
+        self.assertNotIn(colleague,find_ids("team peer"))
         self.assertGreater(returned["joined_at"],original["joined_at"])
         self.assertNotIn("standing",returned)
 

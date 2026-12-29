@@ -1,10 +1,28 @@
 """Offline lifecycle checks using fresh Studio workspaces, synthetic clocks and roles."""
 from unittest import TestCase
 
-from studio import org_briefs, org_experiments as experiments, org_learning as studies
-from studio import org_store as store, org_work, org_study_evidence as pins
+from studio import org_experiments as experiments, org_learning as studies
+from studio import org_projects, org_store as store, org_work, org_study_evidence as pins
 from tests import test_org_learning as fixtures, test_storyboard
 from tests.native_pg_fixture import reopen_workspace, restart_community
+
+
+def brief(f,title,previous=0):
+    spec=org_work.prepare(dict(kind="brief",title=title,body="Internal fixture",code="",
+                               revision_of=previous,fixture=""),None)
+    return org_work.save(f.db,f.now,store.member(f.db,"rpc"),spec,[])
+
+
+def approve(f,work):
+    manager=store.member(f.db,"engineering-team")
+    lead=store.member(f.db,"rpc")
+    project=org_projects.apply(f.db,manager,f.now,dict(action="create",id=0,title=f"Study report {work}",
+        body="Review the sample counts.",status="active",lead_id=lead["id"]))
+    update=dict(action="update",id=project,title="",lead_id="",status="active",body="For review.")
+    org_projects.apply(f.db,lead,f.now,update,work)
+    org_projects.apply(f.db,manager,f.now,dict(update,status="done",body="Accepted the report."))
+    return project
+
 
 def repeat_design(origin,subject,**changes):
     """A fresh exact community repeat uses current explicit design fields."""
@@ -104,16 +122,14 @@ class Controls(TestCase):
             f.propose(**repeat,threshold=1)
         self.assertEqual(f.propose(**repeat)["reused_from"],retained["id"])
 
-    def test_checked_program_without_project_then_private_revision(self):
+    def test_accepted_submission_then_private_revision(self):
         f=self.f
-        def calculate(previous=0):
-            data=org_work.prepare(dict(kind="program",title="Compare sample sizes",body="Internal fixture",
-                code="return sum(data['counts'])",fixture='{"counts":[2,3]}',revision_of=previous),{})
-            self.assertTrue(data["ok"])
-            return org_work.save(self.db,f.now,store.member(self.db,"rpc"),data,[])
-        ident=calculate()
-        ref=f"work:{ident}/v:1"
-        for artifact,author in ((ref,"marketing"),(f"work:{ident}/v:2","rpc"),("work:999/v:1","rpc")):
+        ident=brief(f,"Compare sample sizes")
+        bare=f"work:{ident}/v:1"
+        project=approve(f,ident)
+        ref=f"project:{project}/{bare}"
+        for artifact,author in ((bare,"rpc"),(ref,"marketing"),(f"project:{project}/work:{ident}/v:2","rpc"),
+                                (f"project:{project}/work:999/v:1","rpc")):
             with self.assertRaises(store.Conflict):
                 f.propose(author,artifact=artifact)
         retained=f.call(f.verify(f.due(artifact=ref)),"decide",**fixtures.LEARN)
@@ -121,7 +137,7 @@ class Controls(TestCase):
         current=studies.lessons(self.db,f.now,actor="community")
         self.assertIn(retained["id"],[r["id"] for r in current])
         self.assertNotIn("Internal fixture",str(current))
-        calculate(ident)
+        brief(f,"Updated counts",ident)
         self.assertFalse(studies.lessons(self.db,f.now,actor="community"))
         self.assertEqual(f.read(retained)["status"],"withdrawn")
         self.assertFalse(studies.lessons(self.db,f.now))
@@ -131,7 +147,7 @@ class Controls(TestCase):
         board=test_storyboard.Board()
         self.addCleanup(board.doCleanups)
         board.setUp()
-        board.save(links=org_briefs.marketing(None,test_storyboard.NOW)["sources"])
+        board.save(links=[test_storyboard.SOURCE])
         board.attach()
         now=test_storyboard.NOW+20
         ref=f"project:{board.project}/work:{board.work}/v:1"
@@ -164,11 +180,11 @@ class Succession(TestCase):
             db.execute("UPDATE org_control SET enabled=1,budget=96")
         control,self.treatment=f.viewers[:6],f.viewers[6:]
         self.control=f.invite(control[0])
-        trial.period(control,self.control,completions=2,resolved=2,returns=1)
+        trial.period(control,self.control,resolved=2,returns=1)
         f.now+=7*store.DAY
         group=f.invite(self.treatment[0],baseline=self.control)
         designs=[trial.begin(group,metric) for metric in studies.METRICS]
-        trial.period(self.treatment,group,completions=5,resolved=5,returns=5)
+        trial.period(self.treatment,group,resolved=5,returns=5)
         f.now+=7*store.DAY
         with store.database(f.path,write=True) as db:
             studies.tick(db,f.now)
@@ -222,8 +238,11 @@ class Succession(TestCase):
             if n:
                 f.invite(person,new["subject"])
             f.submit(person,"join",consent=True)
-            f.submit(person,"attempt")
-            f.submit(person,"outcome",step="completed")
+            f.submit(person,"question",body="Where is the guide?")
+            member=f.member(person)
+            post=member["posts"][0]["id"]
+            f.act(f.a,"answer",member,post=post,body="Try the introduction.",approved=True)
+            f.submit(person,"resolve",post=post)
         restart_community(self,f)
         with store.database(f.path) as db:
             counted=studies.get(db,f.now,new["id"])
@@ -246,7 +265,7 @@ class Succession(TestCase):
                 self.assertEqual((report["status"],report["method_use"]),("withdrawn","withdrawn"))
                 self.assertFalse(report["verified"] or report["shared"] or report["lesson"])
             self.assertEqual(studies.lessons(db,f.now),[])
-            self.assertEqual(studies.tick(db,f.now),6)
+            self.assertEqual(studies.tick(db,f.now),5)
             self.assertEqual(studies.tick(db,f.now),0)
 
     def test_challenge_during_proposal_invalidates_packet_and_retains_fresh_choices(self):
@@ -270,8 +289,11 @@ class Succession(TestCase):
             if n:
                 f.invite(person,row["subject"])
             f.submit(person,"join",consent=True)
-            f.submit(person,"attempt")
-            f.submit(person,"outcome",step="network")
+            f.submit(person,"question",body="Where is the guide?")
+            member=f.member(person)
+            post=member["posts"][0]["id"]
+            f.act(f.a,"answer",member,post=post,body="Try the introduction.",approved=True)
+            f.submit(person,"reopen",post=post)
         f.now+=14*store.DAY
         return row
 
@@ -279,8 +301,8 @@ class Succession(TestCase):
         f=self.f
         row=self.failed_repeat()
         with store.database(f.path,write=True) as db:
-            decision=dict(decision="reject",reason="No one completed setup in this trial.",
-                          lesson="Reproduce the new network issue before retrying.",share=True)
+            decision=dict(decision="reject",reason="No one confirmed resolution in this trial.",
+                          lesson="Reproduce the unresolved issue before retrying.",share=True)
             failed=self.keep(db,row["id"],decision)
             self.assertTrue(failed["verified"])
             self.assertTrue(studies.get(db,f.now,self.original["id"])["verified"])

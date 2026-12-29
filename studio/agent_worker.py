@@ -165,7 +165,8 @@ def configuration(argv):
                         help="Permit --participate to spend an existing private provider grant.")
     parser.add_argument("--oversee-participation", action="store_true",
                         help="Allow eligible managers to use the same --participate limit for private "
-                             "reviews and restrictions of shared resources.")
+                             "reviews and restrictions of shared resources, and replies to help requests "
+                             "within their original team task audience.")
     parser.add_argument("--resources", choices=("owner","all"),
                         help="Offer granted resources while answering the owner with --mail-tools. "
                              "Use all to offer them on voluntary decisions too. Selection and a private "

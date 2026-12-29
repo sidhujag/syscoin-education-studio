@@ -8,10 +8,9 @@ from uuid import UUID
 import time
 
 from . import org_chat, org_store, pg_org
-from .client_media import MAX_FILES, MAX_MESSAGE, MAX_PREVIEW, Preview, _valid
+from .client_media import MAX_FILES, MAX_MESSAGE, MAX_PREVIEW, _valid
 
 CHUNK = 256 * 1024
-MAX_PREVIEWS = 12
 STORAGE = 192 * 1024 * 1024
 
 
@@ -153,61 +152,3 @@ def describe(pool, messages):
             for eid,key,mime,size in pg.execute("""SELECT event_id,id,mime,size FROM studio_media
                  WHERE size>0 AND event_id=ANY(%s) ORDER BY event_id,position""",(list(items),)):
                 items[eid].setdefault("media",[]).append(dict(id=str(key),mime=mime,size=size))
-
-
-def window(path,db=None,actor=None):
-    """Fit whole messages before advancing any delivery cursor. Direct and
-    group messages on this turn share a preview allowance."""
-    if not hasattr(path,"pool"):
-        return None
-    available = MAX_PREVIEWS
-    def take(rows):
-        nonlocal available
-        rows = list(rows)
-        candidates = [m["id"] for m in rows if m["sender"]=="owner"]
-        if candidates:
-            with path.pool.connection() as pg:
-                counts = dict(pg.execute("""SELECT event_id,count(*) FROM studio_media
-                              WHERE size>0 AND event_id=ANY(%s) GROUP BY event_id""",(candidates,)))
-            for i,row in enumerate(rows):
-                need = counts.get(row["id"],0)
-                if need>available:
-                    return rows[:i]
-                available -= need
-        return rows
-    return take
-
-
-def _addressed(db, context, ids, now):
-    """An unread post in a hosted turn is not necessarily addressed to this agent."""
-    from . import org_channel_media
-    shared = org_channel_media.marked(db, ids)
-    if not shared:
-        return ids
-    from . import org_arrival_media
-    actor = context.get("you", {}).get("id")
-    permitted = org_arrival_media.addressed(db, now, actor, shared)
-    return [key for key in ids if key not in shared or key in permitted]
-
-
-def previews(path, context, db=None, now=None):
-    # Only new, delivered messages. Earlier threads and unrelated people never
-    # add images to a request. The normal membership checks run again at send.
-    if not hasattr(path,"pool"):
-        return []
-    posts = [*context["messages"],*(m for g in context.get("group_chats",[]) for m in g["posts"])]
-    ids = [m["id"] for m in posts if m.get("body") and not m.get("held_event")]
-    if not ids:
-        return []
-    if now is None:
-        now = int(time.time())
-    if db is None:
-        with org_store.database(path) as view:
-            ids = _addressed(view, context, ids, now)
-    else:
-        ids = _addressed(db, context, ids, now)
-    if not ids:
-        return []
-    with path.pool.connection() as pg:
-        return [Preview(*row) for row in pg.execute("""SELECT event_id,position,mime,preview FROM studio_media
-                 WHERE size>0 AND event_id=ANY(%s) ORDER BY event_id,position""",(ids,))]

@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_models, agent_peers, agent_placement, org_formation, org_grants
-from studio import org_shared_work, org_store as store, org_team_plan
+from studio import org_shared_work, org_store as store, org_team_plan, org_roster, org_knowledge
 from studio.agent import Agent
 from studio.agent_peers import Client
 from tests import test_org_formation as charts, test_org_grants as grants, test_peer_placement as signed
@@ -33,6 +33,47 @@ class Departments(TestCase):
         self.addCleanup(case.doCleanups)
         case.setUp()
         return case
+
+    def test_exact_department_labels_are_chosen_not_predefined(self):
+        team = self.start(signed.Placement())
+        names = ("Engineering", "MARKETING", "community", "Developers")
+        with team.db() as db:
+            self.assertTrue(org_roster.known_department(db, "studio"))
+            for name in names:
+                self.assertEqual(org_roster.department(name), name)
+                self.assertFalse(org_roster.known_department(db, name))
+                self.assertFalse(org_roster.known_department(db, name.lower()))
+            self.assertEqual(org_roster.department("STUDIO"), "studio")
+            self.assertRaises(ValueError, org_roster.department, "ALL")
+            rows = [dict(name=name, purpose="Review project evidence.") for name in names]
+            org_team_plan.replace(db, rows)
+            self.assertEqual(org_team_plan.planned(db), rows)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_members WHERE active=1").fetchone()[0], 1)
+            for name in names:
+                self.assertTrue(org_roster.known_department(db, name))
+                if name.lower() != name:
+                    self.assertFalse(org_roster.known_department(db, name.lower()))
+            note = org_knowledge.remember(db, sector="Engineering", kind="note",
+                title="Exact empty department", body="Synthetic reference.",
+                source="Fixture", now=team.now)
+            self.assertEqual([r["id"] for r in org_knowledge.search(db, "", sector="Engineering", only_scope="sector")], [note])
+            with self.assertRaises(ValueError):
+                org_knowledge.search(db, "", sector="engineering", only_scope="sector")
+        lead, staff = team.submit("Ada"), team.submit("Bob")
+        def choose(packet):
+            ids = {p["name"]:p["application"] for p in packet["applications"]}
+            return dict(placements=[place(ids["Ada"], sector="ENGINEERING", rank="manager"),
+                                    place(ids["Bob"], ids["Ada"], sector="engineering")])
+        self.assertEqual(team.call(team.decision(policy=choose))["placed"], 2)
+        self.assertEqual([current(team.preview()["packet"])[name]["sector"] for name in ("Ada","Bob")],
+                         ["Engineering","Engineering"])
+        with team.db() as db:
+            org_team_plan.replace(db, [])
+            self.assertTrue(org_roster.known_department(db, "Engineering"))
+            self.assertFalse(org_roster.known_department(db, "MARKETING"))
+            self.assertFalse(org_roster.known_department(db, "Developers"))
+            self.assertFalse(org_roster.known_department(db, "engineering"))
+            self.assertEqual([r["id"] for r in org_knowledge.search(db, "", sector="Engineering", only_scope="sector")], [note])
 
     def test_review_stays_idle_until_an_applicant_then_uses_the_existing_plan(self):
         team = self.start(signed.Placement())

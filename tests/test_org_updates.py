@@ -92,10 +92,20 @@ class ChannelStateUpdates(TestCase):
         self.assertEqual({m["id"] for m in f.bob.chat.get(room)["members"]},expected)
         self.assertEqual(f.bob.event_stamps([event]),{})
         with p.db() as db:
-            db.execute("UPDATE org_members SET active=0 WHERE id=%s",(actors[0],))
+            prior = org_updates._placed(db)
+            retired = actors[0]
+            self.assertIn(retired,prior)
+            # Retain the exact historical audience and old placed arrival,
+            # while recording the same valid roster fields as retirement.
+            db.execute("UPDATE org_members SET active=0,retired_at=%s,reason=%s WHERE id=%s",
+                       (p.now,"Fixture retired seat.",retired))
+            self.assertTrue(db.execute("""SELECT 1 FROM org_coord_audience
+                WHERE event=%s AND applicant=%s""",(event,prior[retired])).fetchone())
             placed = org_updates._placed(db)
-            actual = set(coord.recipients(db,p.now,event,placed))
-            self.assertEqual(actual,expected-{f.ids["Bob"],actors[0]})
+            self.assertNotIn(retired,placed)
+            remaining = expected-{f.ids["Bob"],retired}
+            self.assertEqual(set(coord.recipients(db,p.now,event,placed)),remaining)
+            self.assertEqual(set(coord.recipients(db,p.now,event,prior)),remaining)
 
     def test_group_state_changes_refresh_only_current_members(self):
         self._state()

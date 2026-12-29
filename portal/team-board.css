@@ -93,11 +93,11 @@
   #directory.team-operating .roster-toolbar:has(>#workspace-work){flex:1 1 100%;width:100%}
 }
 @media(max-width:500px){
-  #directory.team-operating .roster-toolbar:has(>#workspace-work) .roster-mode{gap:0 8px}
+  #directory.team-operating .roster-toolbar:has(>#workspace-work) .roster-mode{column-gap:8px}
   .team-operating .roster-toolbar #workspace-work{max-width:8em}
 }
 @media(max-width:369px){
-  #directory.team-operating .roster-toolbar:has(>#workspace-work) .roster-mode{gap:0 2px}
+  #directory.team-operating .roster-toolbar:has(>#workspace-work) .roster-mode{column-gap:2px}
   .team-operating .roster-toolbar #workspace-work{padding-inline:0}
   .team-operating .roster-toolbar #workspace-work::before{display:none}
 }

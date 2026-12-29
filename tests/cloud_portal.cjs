@@ -104,7 +104,7 @@ after(async()=>{
   await within(closing,"Isolated browser cleanup did not finish");
 });
 
-async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativeClock=false,wheel=false}={}){
+async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativeClock=false,wheel=false,portraitRaster=false}={}){
   // WebKit accepts a real wheel only in desktop mode. Keep touch and the narrow viewport.
   const mobile=width<500&&!(wheel&&engine.browserType().name()==="webkit");
   const p=await engine.newPage({viewport:{width,height:760},isMobile:mobile,hasTouch:width<500,
@@ -150,8 +150,17 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
       if(url.pathname!=="/api/studio"){
         assert.match(url.pathname,/^\/(index\.html|signin\.html|apps-shell\.js|apps-shell\.css|apps\.js|apps\.css|app-view\.js|app\.js|worklog\.js|team-board\.js|team-board\.css|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|message-edits\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|turn\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
-        return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
-          headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
+        const responseHeaders=Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])));
+        if(portraitRaster&&engine.browserType().name()==="webkit"&&(url.pathname==="/"||url.pathname==="/index.html")){
+          // WebKit Playwright screenshots synchronize painting by injecting
+          // the literal no-op stylesheet "body {}". Permit only its hash in
+          // these synthetic raster cases; retain every console CSP assertion.
+          const csp=responseHeaders["Content-Security-Policy"];
+          assert.ok(csp.includes("style-src 'self';"));
+          responseHeaders["Content-Security-Policy"]=csp.replace("style-src 'self';",
+            "style-src 'self' 'sha256-YjaKGiklmzC6wjXA513HAMmzus8VE61XCOT+SmwNZWA=';");
+        }
+        return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),headers:responseHeaders});
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");
       const read=["team-board","knowledge","worklog","thread_files","meet-host","inbox","community","session","snapshot","messages","conversation","conversations","briefing","settings","engineering","resources","learning","peers","member-inspection","member-standing"].includes(op)
@@ -23965,6 +23974,67 @@ for(const [width,height,scale,forced,scheme] of [
   assert.equal(reads.filter(op=>op==="knowledge").length,1);
   assert.deepEqual(posts,[]);
 });
+
+// Compare the actual painted top-center focus band, not the span's computed
+// outline or a changed image. Four opaque fixtures include both ring colors.
+async function portraitPaintedRing(p,face,inline=false){
+  for(const color of ["#13241f","#ffcb7e","#f4edce","#ffffff"]){
+    const fixture=await face.evaluate(async (el,{color,inline})=>{
+      const canvas=document.createElement("canvas");canvas.width=canvas.height=16;
+      const ctx=canvas.getContext("2d");ctx.fillStyle=color;ctx.fillRect(0,0,16,16);
+      const url=inline?canvas.toDataURL("image/png"):URL.createObjectURL(await new Promise(resolve=>canvas.toBlob(resolve,"image/png")));
+      const previous={key:el.getAttribute("data-portrait"),background:el.style.getPropertyValue("--portrait"),url};
+      const image=new Image();image.src=url;await image.decode();
+      el.dataset.portrait=el.dataset.portrait||"fixture";
+      el.style.setProperty("--portrait",'url("'+url+'") center / cover no-repeat');
+      return previous;
+    },{color,inline});
+    const focused=await face.evaluate(el=>{const s=getComputedStyle(el,"::after");
+      return {active:document.activeElement===el.previousElementSibling,checked:el.previousElementSibling.checked,ring:s.outlineColor,back:s.boxShadow};
+    });
+    assert.ok(focused.active&&focused.checked,JSON.stringify(focused));
+    const on=await face.screenshot({animations:"allow",caret:"initial",scale:"css"});
+    await p.keyboard.press("Tab");
+    assert.ok(await face.evaluate(el=>el.previousElementSibling.checked&&document.activeElement!==el.previousElementSibling));
+    const off=await face.screenshot({animations:"allow",caret:"initial",scale:"css"});
+    const painted=await p.evaluate(async ({on,off,ring,back,color,inline})=>{
+      async function pixels(encoded){
+        const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+        const url=inline?"data:image/png;base64,"+encoded:URL.createObjectURL(new Blob([bytes],{type:"image/png"})),image=new Image();
+        try{image.src=url;await image.decode();const canvas=document.createElement("canvas");canvas.width=image.width;canvas.height=image.height;
+          const ctx=canvas.getContext("2d");ctx.drawImage(image,0,0);return {width:image.width,height:image.height,data:ctx.getImageData(0,0,image.width,image.height).data};
+        }finally{if(!inline)URL.revokeObjectURL(url);}
+      }
+      const [a,b]=await Promise.all([pixels(on),pixels(off)]);
+      const rgb=value=>value.match(/rgba?\(([^)]+)\)/)?.[1].split(",").slice(0,3).map(Number);
+      const fg=rgb(ring),bg=rgb(back),near=(a,b)=>a&&b&&a.every((v,i)=>Math.abs(v-b[i])<=18);
+      const light=c=>c.reduce((sum,v,i)=>sum+[.2126,.7152,.0722][i]*(v/255<=.04045?v/255/12.92:Math.pow((v/255+.055)/1.055,2.4)),0);
+      let changed=0,ink=0,backing=0;
+      if(a.width===b.width&&a.height===b.height){
+        for(let y=0;y<8;y++)for(let x=Math.floor(a.width/2)-4;x<=Math.floor(a.width/2)+4;x++){
+          const i=(y*a.width+x)*4,one=[...a.data.slice(i,i+3)],two=[...b.data.slice(i,i+3)];
+          if(!near(one,two))changed++;
+          if(near(one,fg))ink++;
+          if(near(one,bg))backing++;
+        }
+      }
+      const contrast=fg&&bg?(Math.max(light(fg),light(bg))+.05)/(Math.min(light(fg),light(bg))+.05):0;
+      const center=(Math.floor(b.height/2)*b.width+Math.floor(b.width/2))*4;
+      const opaque=near([...b.data.slice(center,center+3)],color.slice(1).match(/../g).map(s=>parseInt(s,16)));
+      return {changed,ink,backing,contrast,opaque};
+    },{on:on.toString("base64"),off:off.toString("base64"),ring:focused.ring,back:focused.back,color,inline});
+    assert.ok(painted.opaque&&painted.changed>=6&&painted.ink>=4&&painted.backing>=4&&painted.contrast>=3,JSON.stringify({color,...painted}));
+    await p.keyboard.press("Shift+Tab");
+    assert.ok(await face.evaluate(el=>document.activeElement===el.previousElementSibling&&el.previousElementSibling.checked));
+    await face.evaluate((el,{key,background,url})=>{
+      if(key===null)el.removeAttribute("data-portrait");else el.dataset.portrait=key;
+      if(background)el.style.setProperty("--portrait",background);else el.style.removeProperty("--portrait");
+      if(url.startsWith("blob:"))URL.revokeObjectURL(url);
+    },fixture);
+    console.log("PORTRAIT_PAINTED_RING",JSON.stringify({color,...painted}));
+  }
+}
+
 // Exact passive portrait-picker styling with fictional native radio controls.
 // Keep a complete focused proxy and ring in the clipped scrollport, including
 // short enlarged-text windows. No mounted app, assets, or network requests.
@@ -23978,14 +24048,60 @@ for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]
  await p.locator("dialog").evaluate((el,scale)=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));el.showModal();},scale);
  await p.keyboard.press("ArrowRight");await p.keyboard.press("ArrowLeft");
  const measure=()=>p.evaluate(()=>{
-  const d=document.querySelector("dialog"),port=d.querySelector(".portrait-options"),radio=document.activeElement,proxy=radio.nextElementSibling,s=getComputedStyle(proxy),r=proxy.getBoundingClientRect(),q=port.getBoundingClientRect(),z=d.getBoundingClientRect();
-  const top=Math.max(0,q.top+port.clientTop,z.top+d.clientTop),bottom=Math.min(innerHeight,q.top+port.clientTop+port.clientHeight,z.top+d.clientTop+d.clientHeight),ring=parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset);
-  return {focus:radio.matches(":focus-visible"),label:radio.getAttribute("aria-label"),visible:r.top-ring>=top-.5&&r.bottom+ring<=bottom+.5,outline:s.outlineStyle,width:parseFloat(s.outlineWidth),proxy:r.height,clip:bottom-top};
+  const d=document.querySelector("dialog"),port=d.querySelector(".portrait-options"),radio=document.activeElement,proxy=radio.nextElementSibling,s=getComputedStyle(proxy,"::after"),r=proxy.getBoundingClientRect(),q=port.getBoundingClientRect(),z=d.getBoundingClientRect();
+  const top=Math.max(0,q.top+port.clientTop,z.top+d.clientTop),bottom=Math.min(innerHeight,q.top+port.clientTop+port.clientHeight,z.top+d.clientTop+d.clientHeight),ring=Math.max(0,parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset));
+  return {focus:radio.matches("input[type=radio]:checked:focus"),label:radio.getAttribute("aria-label"),visible:r.top-ring>=top-.5&&r.bottom+ring<=bottom+.5,outline:s.outlineStyle,width:parseFloat(s.outlineWidth),proxy:r.height,clip:bottom-top};
  });
- const first=await measure();for(let i=0;i<15;i++)await p.keyboard.press("ArrowRight");const last=await measure();
+ const first=await measure();
+ if(width===1180&&height===760&&scale===1)await portraitPaintedRing(p,p.locator(".portrait-option input:checked + span"),true);
+ for(let i=0;i<15;i++)await p.keyboard.press("ArrowRight");const last=await measure();
  await p.keyboard.press("Tab");const cancel=await p.locator("#cancel").evaluate(el=>{const r=el.getBoundingClientRect(),q=el.closest("dialog").getBoundingClientRect();return el===document.activeElement&&r.top>=Math.max(q.top,0)-1&&r.bottom<=Math.min(q.bottom,innerHeight)+1;});
  assert.deepEqual(requests,[]);assert.ok(cancel,"Cancel remains keyboard-reachable and visible");
  for(const [m,label] of [[first,"Example 1"],[last,"Example 16"]]){assert.equal(m.label,label);assert.ok(m.focus&&m.outline==="solid"&&m.width===2);assert.ok(m.visible,`Focused proxy ${m.proxy}px + ring must fit within ${m.clip}px`);}
+});
+
+// Exercise the mounted editor through its real owner Settings launcher.
+for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]])for(const scale of [1,2])for(const forcedColors of ["none","active"])test(`Portrait picker · mounted focused option ${width}x${height} text=${scale} ${forcedColors}`,async t=>{
+ const portraitRaster=width===1180&&height===760&&scale===1;
+ const {p,open,handlers,posts}=await portal(t,{width,portraitRaster});
+ const snapshot=handlers.snapshot;handlers.snapshot=()=>({...snapshot(),owner_portrait:"p01"});
+ await p.emulateMedia({forcedColors,reducedMotion:"reduce"});
+ await open("/#settings");await p.waitForSelector("#portraits > summary");
+ await p.setViewportSize({width,height});
+ await p.locator("#portraits > summary").press("Enter");
+ await p.locator("#portraits button").press("Enter");
+ const dialog=p.locator(".portrait-picker[open]"),radios=dialog.locator(".portrait-option input");
+ await dialog.waitFor();assert.equal(await radios.count(),16);
+ await dialog.evaluate((box,scale)=>{const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const measure=()=>dialog.evaluate(d=>{
+   const radio=document.activeElement;
+   if(!radio?.matches(".portrait-option input[type=radio]"))return {active:false,id:radio?.id};
+   const port=d.querySelector(".portrait-options"),proxy=radio.nextElementSibling,s=getComputedStyle(proxy,"::after"),r=proxy.getBoundingClientRect(),q=port.getBoundingClientRect(),z=d.getBoundingClientRect();
+   const top=Math.max(0,q.top+port.clientTop,z.top+d.clientTop),bottom=Math.min(innerHeight,q.top+port.clientTop+port.clientHeight,z.top+d.clientTop+d.clientHeight),ring=Math.max(0,parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset));
+   const left=Math.max(0,q.left+port.clientLeft,z.left+d.clientLeft),right=Math.min(innerWidth,q.left+port.clientLeft+port.clientWidth,z.left+d.clientLeft+d.clientWidth);
+   return {active:radio.matches(":focus"),checked:radio.checked,value:radio.value,
+     marker:getComputedStyle(proxy,"::before").content,outline:s.outlineStyle,width:parseFloat(s.outlineWidth),
+     visible:r.top-ring>=top-.5&&r.bottom+ring<=bottom+.5&&r.left-ring>=left-.5&&r.right+ring<=right+.5,
+     hit:radio.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ await p.keyboard.press("ArrowRight");await p.keyboard.press("ArrowLeft");
+ const first=await measure();
+ if(portraitRaster)await portraitPaintedRing(p,p.locator(".portrait-option input:checked + span"));
+ for(let i=0;i<15;i++)await p.keyboard.press("ArrowRight");const last=await measure();
+ for(const [m,value] of [[first,"p01"],[last,"p16"]]){
+   assert.equal(m.value,value);assert.ok(m.active&&m.checked&&m.outline==="solid"&&m.width===2&&m.marker.includes("✓")&&m.visible&&m.hit,JSON.stringify(m));
+ }
+ const cancel=dialog.getByRole("button",{name:"Cancel",exact:true});
+ await p.keyboard.press("Tab");assert.ok(await cancel.evaluate(el=>{const r=el.getBoundingClientRect(),d=el.closest("dialog").getBoundingClientRect();return document.activeElement===el&&r.top>=Math.max(d.top,0)-.5&&r.bottom<=Math.min(d.bottom,innerHeight)+.5;}));
+ // Pointer selection remains a separate checked state; only the currently
+ // focused native radio can have the focus outline.
+ await radios.nth(1).click();assert.ok(await radios.nth(1).isChecked()&&!await radios.nth(15).isChecked());
+ const pointer=await radios.evaluateAll(elements=>elements.map(el=>({focused:el===document.activeElement,
+   outline:getComputedStyle(el.nextElementSibling,"::after").outlineStyle,marker:getComputedStyle(el.nextElementSibling,"::before").content})));
+ for(const item of pointer)assert.equal(item.outline,item.focused?"solid":"none");
+ assert.ok(pointer[1].marker.includes("✓"));
+ await cancel.press("Enter");await dialog.waitFor({state:"hidden"});
+ assert.deepEqual(posts,[]);
 });
 
 // Static native controls only: do not mount the application, load a page,
@@ -49741,6 +49857,503 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
       assert.equal(await card.getByRole("button",{name:"Ask lead"}).count(),1);
     }
   }
+});
+
+for(const width of [320,1180])for(const mode of ["unrelated","lost reply","same member revision","completion","changed stop"])
+test("Agent2 Community Spanish outcome draft · "+mode+" at "+width,async t=>{
+  const {p,user,open,handlers,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
+  const person={id:9,revision:7,state:"active",credit:"Luna",attempted:now-1,first_action:now-1,
+    posts:[{id:31,ticket:11,state:"pending",kind:"question",body:"Una pregunta."}]};
+  if(mode==="completion")person.stopped="network";
+  const peer={id:10,revision:2,state:"active",posts:[{id:32,ticket:12,state:"pending",kind:"question",body:"Otra pregunta."}]};
+  const project=(id,member)=>({id,label:"Tutorial "+id,kind:"es-zksys",brief:"Usa un bloque público.",
+    start:now-100,initial_end:now+604800,end:now+1209600,members:[member]});
+  const projects=[project("primary",person),project("other",peer)];
+  handlers.community=()=>({owner:false,can_invite:false,now,projects});
+  let lost=mode==="lost reply";
+  const choice=mode==="completion"?"completed":"explorer";
+  handlers.contribute=body=>{
+    assert.equal(body.action,"outcome");assert.equal(body.member,person.id);
+    assert.equal(body.revision,person.revision);assert.equal(body.step,choice);
+    if(lost){lost=false;return "drop";}
+    if(body.step==="completed")person.completed=now;else person.stopped=body.step;
+    person.revision++;return handlers.community();
+  };
+  await open("/#activity");await p.click("#community > summary");
+  const panel=p.locator("#community-panel"),own=panel.locator('[data-project="primary"]');
+  await own.locator(":scope > summary").click();
+  const select=own.locator("[name=step]"),note=own.locator("textarea[name=body]"),submit=own.getByRole("button",{name:"Registrar resultado",exact:true});
+  await select.waitFor();await note.fill("Mi otra pregunta.");
+  await select.selectOption(choice);await select.focus();
+  const sample=()=>select.evaluate(el=>({value:el.value,focused:el===document.activeElement}));
+  assert.deepEqual(await sample(),{value:choice,focused:true});
+  await pauseAfterSetup(p);
+  const readCount=reads.filter(op=>op==="community").length;
+  await passiveCommunityPulse(p);assert.deepEqual(await sample(),{value:choice,focused:true});
+  assert.equal(reads.filter(op=>op==="community").length,readCount+1);assert.deepEqual(posts,[]);
+  if(mode==="lost reply"){
+    await submit.click();await panel.getByText("Could not confirm the update. Try again or refresh.",{exact:true}).waitFor();
+    assert.equal(posts.length,1);assert.equal(await select.inputValue(),choice);await select.focus();
+  }
+  const original=await select.elementHandle(),beforeWrites=posts.length;
+  if(mode==="same member revision"){
+    person.posts[0].state="replied";person.posts[0].reply="Respuesta actual";person.revision++;
+  }else if(mode==="changed stop"){
+    person.stopped="network";person.revision++;
+  }else{
+    peer.posts[0].state="replied";peer.posts[0].reply="Respuesta no relacionada";peer.revision++;
+  }
+  await passiveCommunityPulse(p);
+  const marker=mode==="same member revision"?"Respuesta actual":mode==="changed stop"?"Primer obstáculo · Identificar la red de prueba":"Respuesta no relacionada";
+  await panel.getByText(marker,{exact:true}).waitFor({state:"attached"});
+  assert.equal(await original.evaluate(el=>el.isConnected),false,"The passive read really rebuilt the form");
+  assert.equal(posts.length,beforeWrites,"Passive read must not submit a draft");
+  assert.equal(await note.inputValue(),"Mi otra pregunta.");
+  const after=await sample();
+  console.log("AGENT2_COMMUNITY_OUTCOME",JSON.stringify({width,mode,after,revision:person.revision,posts:posts.map(x=>x.body)}));
+  if(mode==="changed stop"){
+    assert.equal(after.value,"");assert.deepEqual(await select.locator("option").evaluateAll(rows=>rows.map(o=>o.value)),["","completed"]);
+    assert.deepEqual(posts,[]);return;
+  }
+  assert.deepEqual(after,{value:choice,focused:true});
+  await submit.click();
+  if(mode==="completion")await own.getByText("Prueba completada según tu informe.",{exact:true}).waitFor();
+  else await own.getByText("Primer obstáculo · Consultar el explorador",{exact:true}).waitFor();
+  assert.equal(posts.length,beforeWrites+1);
+  const sent=posts.at(-1).body;assert.equal(sent.member,9);assert.equal(sent.step,choice);
+  assert.equal(sent.revision,mode==="same member revision"?8:7);
+  if(mode==="lost reply")assert.deepEqual(posts[0].body,sent);
+  if(mode==="completion")assert.equal(await select.count(),0);
+  else assert.equal(await select.inputValue(),"","The completion form is a new choice");
+  assert.equal(await note.inputValue(),"Mi otra pregunta.");
+});
+
+for(const [width,height,mode] of [...[[320,180],[320,240],[1180,340]].flatMap(([w,h])=>["saved","stale refusal"].map(mode=>[w,h,mode])),[320,240,"reader scrolled"],[1180,340,"reader scrolled"]])
+test("Agent2 mounted portrait save feedback · "+mode+" "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});
+ let current="p02";
+ const original=handlers.snapshot,started=Promise.withResolvers(),release=Promise.withResolvers();
+ t.after(()=>release.resolve());
+ handlers.snapshot=(...args)=>({...original(...args),owner_portrait:current});
+ handlers.portrait=async data=>{
+   assert.deepEqual(data,{member_id:"owner",portrait:"p01",previous:"p02"});
+   started.resolve();await release.promise;
+   if(mode!=="saved"){
+     current="p03";return {status:409,error:"The portrait changed."};
+   }
+   current="p01";return {member_id:"owner",portrait:"p01"};
+ };
+ await p.setViewportSize({width,height});await open("/#settings");
+ await p.click("#portraits summary");
+ const opener=p.locator("#portraits").getByRole("button",{name:"Change portrait",exact:true});
+ await opener.focus();await p.keyboard.press("Enter");
+ const dialog=p.locator(".portrait-picker");await dialog.waitFor();
+ await dialog.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ await p.clock.runFor(150);
+ const radio=()=>p.evaluate(()=>{
+    const el=document.activeElement,d=document.querySelector(".portrait-picker"),port=d.querySelector(".portrait-options"),proxy=el.nextElementSibling||el.parentElement;
+    const a=d.getBoundingClientRect(),b=port.getBoundingClientRect(),r=proxy.getBoundingClientRect(),s=getComputedStyle(proxy);
+    const top=Math.max(0,a.top+d.clientTop,b.top+port.clientTop),bottom=Math.min(innerHeight,a.top+d.clientTop+d.clientHeight,b.top+port.clientTop+port.clientHeight);
+    const ring=(parseFloat(s.outlineWidth)||0)+(parseFloat(s.outlineOffset)||0);
+    return {tag:el.tagName,value:el.value,label:el.getAttribute("aria-label"),focus:el.matches(":focus-visible"),checked:el.checked,proxy:[r.top,r.bottom],clip:[top,bottom],
+      full:r.top-ring>=top-1&&r.bottom+ring<=bottom+1,hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),outer:d.scrollTop,inner:port.scrollTop};
+ });
+ const before=await radio();assert.equal(before.value,"p02");assert.equal(before.label.startsWith("Portrait 2,"),true);
+ await p.keyboard.press("ArrowLeft");await p.clock.runFor(100);await p.waitForTimeout(150);
+ const chosen=await radio();assert.equal(chosen.value,"p01");assert.equal(chosen.label.startsWith("Portrait 1,"),true);
+ const geometry=()=>p.evaluate(async()=>{
+   const {elementPlacement}=await import("/ui.js");
+   const el=document.activeElement,d=document.querySelector(".portrait-picker"),r=el.getBoundingClientRect(),a=d.getBoundingClientRect();
+   const top=Math.max(0,a.top+d.clientTop),bottom=Math.min(innerHeight,a.top+d.clientTop+d.clientHeight);
+   const range=document.createRange();range.selectNodeContents(el);const parts=[...range.getClientRects()].filter(r=>r.width&&r.height);
+   return {tag:el.tagName,text:el.textContent,role:el.getAttribute("role"),full:r.height>0&&r.top>=top-1&&r.bottom<=bottom+1,
+    textFull:parts.every(r=>r.top>=top-1&&r.bottom<=bottom+1&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))),
+    hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),clip:[top,bottom],rect:[r.top,r.bottom],outer:d.scrollTop,placement:elementPlacement(el)};
+ });
+ await p.keyboard.press("Tab");const cancel=await geometry();assert.equal(cancel.text,"Cancel");
+ await p.keyboard.press("Tab");const save=await geometry();assert.equal(save.text,"Save portrait");
+ await p.keyboard.press("Enter");await started.promise;await p.clock.runFor(200);await p.waitForTimeout(150);const during=await geometry();
+ let reader,reveals;
+ if(mode==="reader scrolled"){
+   await p.evaluate(()=>{const d=document.querySelector(".portrait-picker");window.portraitScrollEnded=false;d.addEventListener("scrollend",()=>window.portraitScrollEnded=true,{once:true});});
+   await p.keyboard.press("PageUp");await p.clock.runFor(300);
+   await p.waitForFunction(y=>document.querySelector(".portrait-picker").scrollTop<y-30&&window.portraitScrollEnded,during.outer);
+   reader=await geometry();assert.equal(reader.role,"status");assert.ok(reader.outer<during.outer);
+ }
+ await p.evaluate(()=>{window.portraitReveals=[];const old=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.closest(".portrait-picker"))portraitReveals.push(this.textContent);return old.apply(this,args);};});
+ release.resolve();let after;
+ if(mode!=="saved"){
+   await dialog.getByText("The profile changed. Close and reopen to review.",{exact:true}).waitFor();
+   await p.clock.runFor(200);await p.waitForTimeout(150);after=await geometry();assert.equal(after.text,"Close");
+ }else{
+   await dialog.waitFor({state:"detached"});await p.locator("#portraits").getByRole("button",{name:"Change portrait",exact:true}).waitFor();
+   after=await p.evaluate(()=>({tag:document.activeElement.tagName,text:document.activeElement.textContent}));
+ }
+ reveals=await p.evaluate(()=>portraitReveals);console.log("PORTRAIT_CURRENT_READER",JSON.stringify({width,height,mode,before,chosen,cancel,save,during,reader,after,reveals,posts:posts.map(r=>r.body)}));
+ assert.deepEqual(posts,[{op:"portrait",body:{member_id:"owner",portrait:"p01",previous:"p02"}}]);
+ assert.ok(chosen.checked&&chosen.hit,JSON.stringify(chosen));
+ assert.ok(cancel.full&&cancel.textFull&&cancel.hit,JSON.stringify(cancel));
+ assert.ok(save.full&&save.textFull&&save.hit,JSON.stringify(save));
+ assert.equal(during.role,"status");assert.ok(during.full&&during.textFull&&during.hit,JSON.stringify(during));
+ if(mode!=="saved"){
+   assert.equal(await dialog.locator(".portrait-note").getAttribute("tabindex"),null);
+   if(mode==="reader scrolled")assert.deepEqual(reveals.filter(text=>text==="Close"),[],"Actual newer reader motion prevents explicit reveal.");
+   else assert.ok(after.full&&after.textFull&&after.hit,JSON.stringify(after));
+   await p.keyboard.press("Enter");await dialog.waitFor({state:"detached"});
+   assert.equal(await p.locator("#portraits .avatar").getAttribute("data-portrait"),"p03");
+   assert.equal(posts.length,1);
+ }else assert.equal(after.text,"Change portrait");
+});
+
+for(const [width,height,scale] of [[320,240,2],[568,220,2],[1180,340,1]])
+test("Agent2 Calculation examples exact keyboard ownership "+width,async t=>{
+ const {p,posts,review,fill,submit,panel}=await repairDesk(t,width);
+ await resizeViewport(p,width,height);await fill();
+ // Enlarge existing text as in the original native enlarged-calculation fixture.
+ if(scale===2)await enlargeCalculation(review);
+ const add=review.getByRole("button",{name:"Add a case",exact:true});
+ const remove=review.getByRole("button",{name:"Remove last",exact:true});
+ const sample=async locator=>locator.evaluate(async el=>{
+  const {elementPlacement}=await import("/ui.js"),placement=elementPlacement(el),r=el.getBoundingClientRect();
+  return {text:el.tagName==="INPUT"?el.labels?.[0]?.textContent:el.textContent,active:el===document.activeElement,keyboard:el.matches(":focus-visible"),
+   full:r.top>=placement.clip.top-1&&r.bottom<=placement.clip.bottom+1&&r.left>=placement.clip.left-1&&r.right<=placement.clip.right+1,
+   hit:el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),top:r.top,bottom:r.bottom,clip:placement.clip,
+   outer:el.closest("dialog").scrollTop,inner:el.closest(".review-body")?.scrollTop};
+ });
+ const visibleFocused=async locator=>{
+  const s=await sample(locator);assert.ok(s.active&&s.keyboard&&s.hit&&s.full,JSON.stringify(s));return s;
+ };
+ const firstTwo=()=>review.locator("input").evaluateAll(nodes=>nodes.slice(0,5).map(el=>el.value));
+ const expected=await firstTwo();const samples=[];
+ const c2=review.getByLabel("Case 2 expected");await c2.focus();await p.keyboard.press("Tab");samples.push(await visibleFocused(add));
+ await p.keyboard.press("Enter");
+ const c3=review.getByLabel("Case 3 input");await c3.waitFor();samples.push(await visibleFocused(c3));
+ await p.keyboard.type("[3,6,9]");await p.keyboard.press("Tab");
+ const e3=review.getByLabel("Case 3 expected");samples.push(await visibleFocused(e3));await p.keyboard.type("6");
+ await p.keyboard.press("Tab");samples.push(await visibleFocused(add));await p.keyboard.press("Enter");
+ const c4=review.getByLabel("Case 4 input");await c4.waitFor();samples.push(await visibleFocused(c4));assert.ok(await add.isHidden());
+ await p.keyboard.type("[4,8,12]");await p.keyboard.press("Tab");const e4=review.getByLabel("Case 4 expected");samples.push(await visibleFocused(e4));await p.keyboard.type("8");
+ await p.keyboard.press("Tab");samples.push(await visibleFocused(remove));await p.keyboard.press("Enter");
+ assert.equal(await review.locator("input").count(),7);assert.equal(await c3.inputValue(),"[3,6,9]");assert.equal(await e3.inputValue(),"6");
+ assert.deepEqual(await firstTwo(),expected);assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+ await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))));
+ const settled=await sample(remove);
+ console.log("CALCULATION_REMOVE_SETTLED",JSON.stringify({width,height,scale,before:samples.at(-1),settled,remaining:await firstTwo(),posts:posts.length}));
+ samples.push(await visibleFocused(remove));
+ await p.keyboard.press("Enter");assert.equal(await review.locator("input").count(),5);assert.ok(await remove.isHidden());samples.push(await visibleFocused(add));assert.deepEqual(await firstTwo(),expected);
+ await p.keyboard.press("Tab");samples.push(await visibleFocused(submit));
+ console.log("CALCULATION_DYNAMIC_EXAMPLES",JSON.stringify({width,height,scale,samples,expected}));
+ assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+ await p.keyboard.press("Escape");await review.waitFor({state:"hidden"});await panel.locator(".repair-link:focus").waitFor();
+ assert.deepEqual(posts,[]);
+});
+
+for(const mode of ["scrolled keyboard","pointer"])
+test("Agent2 Calculation examples current Remove reader · "+mode,async t=>{
+ const width=568,height=220;
+ const {p,posts,review,fill,panel}=await repairDesk(t,width);
+ await resizeViewport(p,width,height);await fill();await enlargeCalculation(review);
+ const add=review.getByRole("button",{name:"Add a case",exact:true}),remove=review.getByRole("button",{name:"Remove last",exact:true}),body=review.locator(".review-body");
+ await add.click();await review.getByLabel("Case 3 input").fill("[3,6,9]");await review.getByLabel("Case 3 expected").fill("6");
+ await add.click();await review.getByLabel("Case 4 input").fill("[4,8,12]");await review.getByLabel("Case 4 expected").fill("8");
+ let before;
+ if(mode==="scrolled keyboard"){
+   // Deliberately activate the exact Remove by Tab, then choose another
+   // reading offset while retaining its native keyboard focus.
+   await review.getByLabel("Case 4 expected").focus();await p.keyboard.press("Tab");
+   before=await remove.evaluate(el=>({active:el===document.activeElement,scroll:el.closest(".review-body").scrollTop}));
+   assert.ok(before.active);
+   const r=await body.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-500);
+   await p.waitForFunction(old=>document.querySelector(".repair-review .review-body").scrollTop===old-500,before.scroll);
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ }else{
+   // The browser, not the test, decides whether pointer use moves focus.
+   // Leave the fourth expected field focused before deliberate pointer click.
+   await review.getByLabel("Case 4 expected").focus();
+ }
+ await remove.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js");
+   window.agent2RemoveMotion={reveals:[],activation:null};
+   const fn=Element.prototype.scrollIntoView;
+   Element.prototype.scrollIntoView=function(...args){
+     window.agent2RemoveMotion.reveals.push({text:this.textContent,active:this===document.activeElement});
+     return fn.apply(this,args);
+   };
+   el.addEventListener("click",()=>{window.agent2RemoveMotion.activation={
+     active:el===document.activeElement,full:elementPlacement(el)?.full,
+     scroll:el.closest(".review-body").scrollTop};},{capture:true,once:true});
+ });
+ if(mode==="scrolled keyboard")await p.keyboard.press("Enter");
+ else await remove.click();
+ assert.equal(await review.locator("input").count(),7);
+ await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const after=await remove.evaluate(async el=>{const {elementPlacement}=await import("/ui.js");return {active:el===document.activeElement,full:elementPlacement(el)?.full,
+   scroll:el.closest(".review-body").scrollTop,...window.agent2RemoveMotion};});
+ console.log("CALCULATION_REMOVE_OWNERSHIP",JSON.stringify({mode,before,after}));
+ if(mode==="scrolled keyboard"){
+   assert.ok(after.activation.active&&!after.activation.full&&after.active,JSON.stringify(after));
+   assert.equal(after.scroll,after.activation.scroll,"Actual newer reader position must survive the same-control edit.");
+   assert.deepEqual(after.reveals,[]);
+ }else if(!after.activation.active||!after.activation.full){
+   assert.deepEqual(after.reveals,[],"An unowned pointer action must not claim the reader.");
+   if(!after.activation.active)assert.ok(!after.active);
+ }else{
+   assert.ok(after.active&&after.full,JSON.stringify(after));
+   assert.ok(after.reveals.length<=1,JSON.stringify(after));
+ }
+ assert.equal(await review.getByLabel("Case 3 input").inputValue(),"[3,6,9]");
+ assert.equal(await review.getByLabel("Case 3 expected").inputValue(),"6");
+ assert.equal(await review.getByLabel("Case 2 expected").inputValue(),"4");
+ assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+ await p.keyboard.press("Escape");await review.waitFor({state:"hidden"});await panel.locator(".repair-link:focus").waitFor();
+ assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale] of [[320,240,1],[320,300,1],[320,340,2],[390,420,2],[1180,260,1],[1180,420,2]])
+test("Agent2 engineering modal passive changed disclosure · "+width+"x"+height+" text="+scale,async t=>{
+  const {p,open,job,extra,handlers,requests,posts}=await engineering(t,{width});
+  await p.setViewportSize({width,height});
+  await open("/#engineering");await p.locator("#job-list button").first().press("Enter");
+  await p.locator("#download:enabled").waitFor();await pauseAfterSetup(p);
+  if(scale>1)await p.evaluate(scale=>{const s=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));s.insertRule(`#job :is(h2,summary,p,strong,button){font-size:${16*scale}px!important;line-height:1.35!important}`,s.cssRules.length);},scale);
+  const target=p.locator("#job-content details > summary").first();
+  await target.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+  assert.ok(await target.evaluate(el=>el===document.activeElement));
+  await target.evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));
+  const geometry=()=>target.evaluate(el=>{
+    const d=el.closest("dialog"),r=el.getBoundingClientRect(),b=d.getBoundingClientRect();
+    const top=Math.max(0,b.top+d.clientTop),bottom=Math.min(innerHeight,b.top+d.clientTop+d.clientHeight);
+    const x=r.x+r.width/2,y=r.y+r.height/2;
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,clipTop:top,clipBottom:bottom,hit:el.contains(document.elementFromPoint(x,y)),dialogTop:d.scrollTop,dialogMax:d.scrollHeight-d.clientHeight,alert:document.querySelector("#job-alert").getBoundingClientRect().height};
+  });
+  const before=await geometry();
+  assert.ok(before.focus&&before.hit&&before.top>=before.clipTop-1&&before.bottom<=before.clipBottom+1,JSON.stringify(before));
+  job.head="9".repeat(40);job.status="failed";
+  await p.clock.fastForward(5100);await p.locator("#download:disabled").waitFor();
+  await p.clock.fastForward(80);await p.waitForTimeout(80);
+  const after=await geometry();
+  assert.deepEqual(requests.filter(r=>r.id).map(r=>r.id),["12"]);assert.deepEqual(posts,[]);
+  assert.ok(after.focus&&after.hit&&after.top>=after.clipTop-1&&after.bottom<=after.clipBottom+1,JSON.stringify({before,after}));
+});
+
+for(const [width,height] of [[320,240],[1180,260]])for(const mode of ["outage","wheel before","wheel pending","newer focus","fresh focus after wheel"])
+test("Agent2 engineering modal reader ownership · "+width+" "+mode,async t=>{
+  const {p,open,job,data,handlers,requests,posts}=await engineering(t,{width,wheel:mode.includes("wheel")});
+  await p.setViewportSize({width,height});await open("/#engineering");
+  await p.locator("#job-list button").first().press("Enter");await p.locator("#download:enabled").waitFor();await pauseAfterSetup(p);
+  const summary=p.locator("#job-content details > summary").first(),close=p.locator("#close-job");
+  await summary.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+  await summary.evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));
+  const measure=()=>summary.evaluate(el=>{
+    const dialog=el.closest("dialog"),r=el.getBoundingClientRect(),d=dialog.getBoundingClientRect(),top=Math.max(0,d.top+dialog.clientTop),bottom=Math.min(innerHeight,d.top+dialog.clientTop+dialog.clientHeight);
+    return {focused:el===document.activeElement,full:r.top>=top-1&&r.bottom<=bottom+1,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,clip:[top,bottom],scroll:dialog.scrollTop,max:dialog.scrollHeight-dialog.clientHeight};
+  });
+  const initial=await measure();assert.ok(initial.focused&&initial.full&&initial.hit,JSON.stringify(initial));
+  await p.evaluate(()=>{
+    window.modalReveals=[];window.modalTrustedWheel=null;
+    const origin=Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView=function(...args){if(this.matches("#job-content summary,#job-content pre"))window.modalReveals.push(this.tagName);return origin.apply(this,args);};
+    document.getElementById("job").addEventListener("wheel",e=>window.modalTrustedWheel=e.isTrusted,{once:true,passive:true});
+  });
+  const read=handlers.engineering,pending=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>pending.resolve(data));
+  const held=mode==="wheel pending"||mode==="newer focus";
+  if(held){
+    handlers.engineering=(...args)=>{const out=read(...args);if(args[2])return out;started.resolve();return pending.promise;};
+    await p.clock.fastForward(5100);await started.promise;
+  }
+  if(mode.includes("wheel")){
+    await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,25);
+    await p.waitForFunction(y=>document.getElementById("job").scrollTop>y,initial.scroll);
+    await p.waitForTimeout(80);assert.equal(await p.evaluate(()=>modalTrustedWheel),true);
+    const moved=await measure();assert.ok(moved.focused&&moved.full&&moved.hit&&moved.scroll>initial.scroll,JSON.stringify({initial,moved}));
+    if(mode==="fresh focus after wheel"){
+      await p.keyboard.press("Shift+Tab");assert.ok(await close.evaluate(el=>el===document.activeElement));
+      await p.keyboard.press("Tab");const refocused=await measure();assert.ok(refocused.focused&&refocused.full&&refocused.hit,JSON.stringify(refocused));
+      await p.evaluate(()=>modalReveals.length=0);
+    }
+  }else if(mode==="newer focus"){
+    await p.keyboard.press("Shift+Tab");assert.ok(await close.evaluate(el=>el===document.activeElement));
+  }
+  const before=await measure();
+  if(mode==="outage")handlers.engineering=(...args)=>args[2]?read(...args):"drop";
+  else job.head="9".repeat(40);
+  if(held){pending.resolve(data);}else await p.clock.fastForward(5100);
+  await p.locator("#download:disabled").waitFor();await p.clock.fastForward(80);await p.waitForTimeout(80);
+  const after=await measure(),reveals=await p.evaluate(()=>modalReveals);
+  if(mode==="newer focus"){assert.ok(await close.evaluate(el=>el===document.activeElement));assert.deepEqual(reveals,[]);}
+  else if(mode==="wheel before"||mode==="wheel pending"){assert.ok(after.focused);assert.deepEqual(reveals,[]);}
+  else assert.ok(after.focused&&after.full&&after.hit,JSON.stringify({before,after}));
+  if(mode==="outage"){
+    handlers.engineering=read;await p.clock.fastForward(5100);await p.locator("#download:enabled").waitFor();await p.clock.fastForward(80);
+    const recovered=await measure();assert.ok(recovered.focused&&recovered.full&&recovered.hit,JSON.stringify(recovered));
+  }
+  assert.deepEqual(requests.filter(r=>r.id).map(r=>r.id),["12"]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["settings","review","settings Forward","settings other Back","settings two visits","review native Back","cancel Settings","settings nested Review","review nested history","refresh"])test("Independent Work entry origin · "+mode+" at "+width,async t=>{
+ const source=mode.startsWith("review")?"engineering":"settings",fromReview=source==="engineering";
+ const permissions=["settings","settings Forward","settings other Back","settings two visits","cancel Settings","refresh"].includes(mode);
+ const f=permissions?await learningPage(t,width,"settings"):await engineering(t,{width});
+ const {p,open,user,handlers,posts,reads}=f;
+ user.conversations=true;user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ if(!permissions)await open("/#"+source);
+ await p.waitForSelector("#"+source+":visible");
+ const work=p.locator("#workspace-work"),back=p.locator("#work-back");
+ const expected=fromReview?"Back to Review":"Back to Settings";
+ const current=async(selector,label,hash)=>{
+   await p.waitForSelector("#"+hash+":visible");
+   assert.equal(new URL(p.url()).hash,"#"+hash);
+   assert.equal(await selector.innerText(),label);
+ };
+ const placement=async target=>assert.deepEqual(await target.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+   return {focus:document.activeElement===el,full:elementPlacement(el)?.full,
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ }),{focus:true,full:true,hit:true});
+
+ if(mode==="cancel Settings"){
+   await f.inspect("New permission");await selectGrantMember(p,"eng");
+   const evidence=p.locator(grantForm+"[name=evidence]");
+   await evidence.fill("Keep this exact unsaved Settings draft.");
+   const count=reads.filter(x=>x==="learning").length;
+   p.once("dialog",d=>d.dismiss());await work.press("Enter");
+   await p.waitForFunction(()=>location.hash==="#settings");
+   assert.equal(await evidence.inputValue(),"Keep this exact unsaved Settings draft.");
+   assert.equal(reads.filter(x=>x==="learning").length,count);
+   p.once("dialog",d=>d.accept());
+ }
+ await work.press("Enter");await current(back,expected,"activity");
+ await p.waitForSelector("#work-back:focus");
+ await placement(back);
+ if(mode==="settings Forward"){
+   await p.goBack();await current(work,"Work",source);
+   await p.goForward();await current(back,expected,"activity");
+ }else if(mode==="settings other Back"){
+   await p.locator('#nav [data-view=team]').press("Enter");await current(work,"Work","team");
+   await p.goBack();await current(back,expected,"activity");
+ }else if(mode==="settings two visits"){
+   await p.locator('#nav [data-view=team]').press("Enter");await current(work,"Work","team");
+   await work.press("Enter");await current(back,"Back to Team","activity");
+   await p.goBack();await current(work,"Work","team");
+   await p.goBack();await current(back,expected,"activity");
+ }else if(mode==="review native Back"){
+   await p.goBack();await current(work,"Work","engineering");
+   await p.goForward();await current(back,expected,"activity");
+ }else if(mode.includes("nested")){
+   const archive=p.locator("#work-archive > summary"),review=p.locator("#engineering-tab");
+   if(!await archive.locator("..").evaluate(e=>e.open))await archive.click();
+   await review.press("Enter");await current(work,"Back to Work","engineering");
+   if(mode==="review nested history"){
+     await p.goBack();await current(back,expected,"activity");
+     await p.goForward();await current(work,"Back to Work","engineering");
+   }
+   await work.press("Enter");await current(back,expected,"activity");
+ }else if(mode==="refresh"){
+   // Route-origin state belongs only to the current document, not a saved
+   // permission draft or a future visit through a direct URL.
+   await p.reload({timeout:portalSetupTimeout});await current(back,"Back to Team","activity");
+   await back.press("Enter");await current(work,"Work","team");
+   assert.deepEqual(posts,[]);return;
+ }
+ await back.press("Enter");await current(work,"Work",source);
+ await placement(work);
+ if(permissions)assert.ok(!await p.locator("#permissions").evaluate(el=>el.open),"Do not reopen a former Settings editor");
+ assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [320,1180])test("Independent Work entry origin · fresh direct link at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{width});
+ user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ await open("/#activity");await p.waitForSelector("#activity:visible");
+ const back=p.getByRole("button",{name:"Back to Team",exact:true});
+ await back.press("Enter");await p.waitForSelector("#team:visible");
+ assert.equal(new URL(p.url()).hash,"#team");assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,240],[1180,340]])for(const mode of ["new invitation","sibling claimed","unchanged"])
+test("Agent2 current invitation action passive reader · "+mode+" "+width,async t=>{
+ const sibling={...pendingEmail,ref:"a".repeat(32),masked:"n•••@e•••.invalid",created:now-1,delivery:"queued"};
+ const prior={...pendingEmail,created:now-5,delivery:"queued"};
+ const f=await emailPage(t,{width,invites:[sibling,prior]}),{p,email,posts,reads,handlers}=f;
+ await resizeViewport(p,width,height);await pauseAfterSetup(p);
+ const row=p.locator("#email-invitations article").filter({hasText:inviteRef.slice(0,8)});
+ const reissue=row.getByRole("button",{name:"Reissue",exact:true}),revoke=row.getByRole("button",{name:"Revoke",exact:true});
+ await reissue.focus();await p.keyboard.press("Tab");
+ const view=()=>revoke.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),q=elementPlacement(el),r=el.getBoundingClientRect();
+   return {active:document.activeElement===el,keyboard:el.matches(":focus-visible"),
+    full:q.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,clip:q.clip,scroll:scrollY};
+ });
+ const before=await view();assert.ok(before.active&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ const old=await revoke.elementHandle(),count=reads.filter(name=>name==="assembly").length;
+ const started=Promise.withResolvers(),pending=Promise.withResolvers(),read=handlers.assembly;
+ t.after(()=>pending.resolve(f.team));
+ handlers.assembly=body=>{if(body)return read(body);started.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(15100);await started.promise;assert.ok(await revoke.isDisabled());
+ if(mode==="new invitation"){
+   email.invites.unshift({...pendingEmail,ref:"b".repeat(32),masked:"r•••@e•••.invalid",created:now+10,delivery:"sent"});
+ }else if(mode==="sibling claimed")Object.assign(sibling,{state:"claimed",revision:2,delivery:"sent"});
+ prior.delivery="sent";pending.resolve(f.team);await tick;
+ await row.getByText(/Invitation sent/).waitFor();
+ await p.waitForFunction(()=>{const b=[...document.querySelectorAll("#email-invitations article")].find(r=>r.textContent.includes("19876543"));return b&&!b.querySelector("button").disabled;});
+ // The source uses preventScroll when reacquiring the exact row action. Wait
+ // for real native rendering after data state settled, not an old response.
+ await p.clock.runFor(80);await p.waitForTimeout(100);
+ const after=await view();
+ console.log("INVITATION_ROW_READER",JSON.stringify({width,height,mode,before,after,oldConnected:await old.evaluate(el=>el.isConnected),reads:reads.filter(name=>name==="assembly").length-count,posts:posts.length}));
+ assert.equal(reads.filter(name=>name==="assembly").length-count,1);assert.deepEqual(posts,[]);
+ assert.ok(after.active&&after.keyboard&&after.full&&after.hit,JSON.stringify({before,after}));
+});
+
+for(const [width,height,mode] of [[1180,340,"wheel before"],[1180,340,"wheel pending"],[320,240,"newer draft"]])
+test("Agent2 current invitation reader does not reclaim · "+mode,async t=>{
+ const sibling={...pendingEmail,ref:"a".repeat(32),masked:"n•••@e•••.invalid",created:now-1,delivery:"queued"};
+ const prior={...pendingEmail,created:now-5,delivery:"queued"};
+ const f=await emailPage(t,{width,invites:[sibling,prior]}),{p,email,posts,reads,handlers}=f;
+ await resizeViewport(p,width,height);await pauseAfterSetup(p);
+ const row=p.locator("#email-invitations article").filter({hasText:inviteRef.slice(0,8)});
+ const reissue=row.getByRole("button",{name:"Reissue",exact:true}),revoke=row.getByRole("button",{name:"Revoke",exact:true}),address=p.locator("#invite-address");
+ await reissue.focus();await p.keyboard.press("Tab");
+ const view=()=>revoke.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),q=elementPlacement(el),r=el.getBoundingClientRect();
+   return {active:document.activeElement===el,full:q.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+    top:r.top,bottom:r.bottom,scroll:scrollY,focused:document.activeElement.id||document.activeElement.tagName};
+ });
+ const before=await view();assert.ok(before.active&&before.full&&before.hit,JSON.stringify(before));
+ async function wheel(){
+   const y=await p.evaluate(()=>scrollY);
+   await p.mouse.move(8,height/2);await p.mouse.wheel(0,-400);
+   await p.clock.runFor(500);
+   await p.waitForFunction(old=>scrollY===old-400,y,{timeout:3000});
+ }
+ if(mode==="wheel before"){await wheel();const s=await view();assert.ok(s.active&&!s.full);}
+ const started=Promise.withResolvers(),pending=Promise.withResolvers(),read=handlers.assembly,count=reads.filter(name=>name==="assembly").length;
+ t.after(()=>pending.resolve(f.team));handlers.assembly=body=>{if(body)return read(body);started.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(15100);await started.promise;assert.ok(await revoke.isDisabled());
+ if(mode==="wheel pending")await wheel();
+ else if(mode==="newer draft"){await address.click();await p.keyboard.type("other@example.invalid");}
+ const chosen=await view();
+ await p.evaluate(()=>{
+   window.agent2InvitationReveals=[];
+   const original=Element.prototype.scrollIntoView;
+   Element.prototype.scrollIntoView=function(...args){
+     window.agent2InvitationReveals.push(this.textContent);return original.apply(this,args);
+   };
+ });
+ email.invites.unshift({...pendingEmail,ref:"b".repeat(32),masked:"r•••@e•••.invalid",created:now+10,delivery:"sent"});
+ prior.delivery="sent";pending.resolve(f.team);await tick;
+ await row.getByText(/Invitation sent/).waitFor();
+ await p.waitForFunction(()=>{const b=[...document.querySelectorAll("#email-invitations article")].find(r=>r.textContent.includes("19876543"));return b&&!b.querySelector("button").disabled;});
+ await p.clock.runFor(80);await p.waitForTimeout(100);
+ const after=await view(),reveals=await p.evaluate(()=>window.agent2InvitationReveals);
+ console.log("INVITATION_ROW_OWNERSHIP",JSON.stringify({mode,before,chosen,after,reveals}));
+ assert.deepEqual(reveals,[]);assert.equal(after.scroll,chosen.scroll);assert.deepEqual(posts,[]);
+ assert.equal(reads.filter(name=>name==="assembly").length-count,1);
+ if(mode==="wheel before")assert.ok(after.active&&!after.full);
+ else if(mode==="wheel pending")assert.ok(!after.active);
+ else {assert.equal(after.focused,"invite-address");assert.equal(await address.inputValue(),"other@example.invalid");}
 });
 
 // History belongs in the same first viewport as Team modes, without

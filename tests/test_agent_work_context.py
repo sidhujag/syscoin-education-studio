@@ -9,6 +9,7 @@ from unittest.mock import patch
 from studio import agent_discovery, agent_inference, agent_local, agent_models, agent_recall, agent_store, agent_tools
 from studio.agent import Agent
 from tests import test_agent_practice_history_provenance as practice
+from tests.test_agent_personal_reflections import lesson
 from tests.test_event_replay_scale import instruction_count
 
 
@@ -23,6 +24,40 @@ class WorkChecks:
         result = self.a.run(goal=key, route="local:extractive")
         self.assertEqual(result["state"], "completed")
         return key
+
+    def test_authored_answers_require_current_placement_and_the_original_run(self):
+        practice.seed_messages(self.a)
+        with self.a.store(write=True) as db:
+            agent_inference.grant(db, self.a.actor, route=practice.ROUTE, private=True, payer="own", calls=2)
+        answer = "The package passed."
+        goal = self.a.goal("Review the package.", text="Private supporting material.")
+        response = dict(text=answer, reflection=lesson("", ""))
+        with patch.object(agent_models, "complete", return_value=(agent_store.encode(response), (30, 8))):
+            self.assertEqual(self.a.run(goal=goal, route=practice.ROUTE)["text"], answer)
+        # Identical wording from an extractive receipt stays in explicit history.
+        copied = self.finish(answer)
+        with Agent(self.a.path).store(write=True) as db:
+            (row, pin), = agent_recall.recent_work(db, authored=True)
+            self.assertEqual((row["id"], row["text"]), (goal, answer))
+            self.assertEqual(agent_recall.work_pin(db, goal, authored=True), pin)
+            self.assertIsNone(agent_recall.work_pin(db, copied, authored=True))
+            self.assertTrue(agent_recall.record_pin(db, copied))
+            for statement, args in (
+                ("UPDATE checkpoints SET receipt='invalid' WHERE goal=?", (goal,)),
+                ("UPDATE agent_model_runs SET text='Changed.'", ()),
+                ("UPDATE agent_model_runs SET request_id=request_id||'-other'", ()),
+                ("UPDATE agent_model_steps SET goal='different' WHERE goal=?", (goal,)),
+                ("UPDATE arrival_link SET reference='different'", ()),
+                ("INSERT INTO selected VALUES('op','result',?,0,'d','w',1,'withdrawing','',1)", (goal,)),
+            ):
+                with self.subTest(statement=statement):
+                    db.execute("SAVEPOINT change")
+                    db.execute(statement, args)
+                    self.assertFalse(agent_recall.recent_work(db, authored=True))
+                    self.assertIsNone(agent_recall.work_pin(db, goal, authored=True))
+                    db.execute("ROLLBACK TO change")
+                    db.execute("RELEASE change")
+                    self.assertEqual(agent_recall.work_pin(db, goal, authored=True), pin)
 
     def test_terminal_answer_only_order_and_exact_pins_after_restart(self):
         self.clock.return_value += 1
@@ -132,6 +167,7 @@ class WorkChecks:
             self.assertLessEqual(len(row["text"].encode()), agent_recall._FIELD)
             self.assertEqual(agent_recall.work_pin(db, goal), pin)
             self.assertIn(answer, agent_recall.exact_record(db, goal)["text"])
+            self.assertEqual(agent_recall.recent_work(db, authored=True), [(row, pin)])
 
     def test_iterative_reconsideration_exposes_only_verified_terminal_result(self):
         _, practice_goal = practice.prepare(self.a)
@@ -145,8 +181,10 @@ class WorkChecks:
             self.assertEqual([(r["id"], r["text"]) for r, _ in rows],
                              [(goal, "The result is ready."), (practice_goal, "stdio")])
             self.assertEqual(agent_recall.work_pin(db, goal), rows[0][1])
+            self.assertEqual(agent_recall.recent_work(db, authored=True), rows[:1])
             db.execute("UPDATE agent_model_runs SET text='Different.' WHERE text='The result is ready.'")
             self.assertIsNone(agent_recall.work_pin(db, goal))
+            self.assertIsNone(agent_recall.work_pin(db, goal, authored=True))
             self.assertEqual(agent_recall.recent_work(db), rows[1:])
             tool, = db.execute("SELECT id,personal FROM agent_tools")
             agent_tools.withdraw(db, self.a.actor, *tool, now=self.clock.return_value, reason="Retired")
@@ -186,6 +224,8 @@ class LocalWork(WorkChecks, TestCase):
             db.execute("CREATE TABLE reserved_goals(goal TEXT PRIMARY KEY REFERENCES goals(id))")
             db.execute("CREATE TABLE goal_operations(operation TEXT PRIMARY KEY,signature TEXT,goal TEXT UNIQUE)")
             def read():
+                self.assertFalse(agent_recall.recent_work(db, limit=1, authored=True))
+                self.assertIsNone(agent_recall.work_pin(db, older, authored=True))
                 return agent_recall.recent_work(db, limit=1), agent_recall.work_pin(db, older)
             (first, original), small = instruction_count(db, read)
             self.assertEqual(original, pin)
@@ -198,6 +238,8 @@ class LocalWork(WorkChecks, TestCase):
             db.executemany("""INSERT INTO checkpoints VALUES(?,0,'answer','"Ready."','{}',1)""",
                            ((key,) for key in ids))
             db.executemany("INSERT INTO goal_operations VALUES(?,'signature',?)", ((key,key) for key in ids))
+            db.executemany("INSERT INTO agent_model_steps VALUES(?,?,?,'answer','')",
+                           ((self.a.actor,key,key) for key in ids))
             db.executemany("INSERT INTO goal_collaboration VALUES(?,'other','actor',1,1,'[]',0)",
                            ((key,) for key in ids))
             db.executemany("INSERT INTO selected VALUES(?,'result',?,1,'d','w',1,'withdrawn','',1)",

@@ -510,7 +510,7 @@ def record_source(db,ident,expected,memo=None):
         return memo.get(("local-record-source",ident))
 
 
-def _work_candidates(db, agent, *, limit=None, ident=None):
+def _work_candidates(db, agent, *, limit=None, ident=None, authored=False):
     """Only this actor's private, unassisted work in the current placement."""
     from . import agent_memory, agent_outcomes
     if not agent_memory.settings(db):
@@ -535,11 +535,13 @@ def _work_candidates(db, agent, *, limit=None, ident=None):
     if agent_outcomes.installed(db):
         where += " AND NOT EXISTS (SELECT 1 FROM agent_model_trials WHERE actor=? AND goal=g.id)"
         args.append(current.actor)
+    elif authored:
+        return set()
     # A loop's exact receipt is checked by the history reader. A missing
     # or replaced terminal step cannot turn it into an ordinary answer.
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone():
         where += " AND (c.phase='iterate' OR NOT EXISTS (SELECT 1 FROM agent_goal_loops WHERE goal=g.id))"
-    return {key for key, in db.execute(f"""SELECT g.id FROM checkpoints c
+    candidates = f"""FROM checkpoints c
         JOIN goals g ON g.id=c.goal AND c.step=g.step-1 WHERE {where}
         AND g.context='private' AND g.memories='[]' AND g.state='completed' AND g.phase='done'
         AND typeof(c.recorded)='integer' AND g.result!=''
@@ -548,15 +550,41 @@ def _work_candidates(db, agent, *, limit=None, ident=None):
                  WHEN c.phase='decision' THEN json_extract(c.value,'$.action')='answer'
                       AND json_extract(c.value,'$.state')='completed' AND json_extract(c.value,'$.goal')=g.id
                       AND json_extract(c.value,'$.text')=g.result
-                 ELSE c.phase='iterate' END""", args)}
+                 ELSE c.phase='iterate' END"""
+    if not authored:
+        return {key for key, in db.execute("SELECT g.id " + candidates, args)}
+
+    # The final checkpoint can be a verbatim passage or an exact tool
+    # delivery. Seek its original model run from the bounded checkpoint
+    # window. Starting at the actor's model ledger would scan every step.
+    from . import agent_local, agent_models
+    rows = db.execute(f"""SELECT w.id,w.step,w.phase,r.request_id,r.route
+        FROM (SELECT g.id,g.result,c.step,c.phase,
+              CASE WHEN json_valid(c.receipt) THEN c.receipt END AS receipt {candidates}) w
+        CROSS JOIN agent_model_runs r ON r.usage_ref=json_extract(w.receipt,'$.usage_ref')
+        CROSS JOIN agent_model_steps s ON s.actor=r.actor AND s.usage_ref=r.usage_ref AND s.goal=w.id
+        WHERE r.actor=? AND r.kind='ordinary' AND r.scope='private' AND r.state='completed'
+        AND s.task=CASE w.phase WHEN 'iterate' THEN 'iteration' ELSE w.phase END
+        AND r.route=json_extract(w.receipt,'$.route') AND r.effort=json_extract(w.receipt,'$.effort')
+        AND r.text=w.result""", [*args,current.actor])
+    keys = set()
+    for row in rows:
+        request = (agent_local.decision_key(current.identity, row["id"], row["step"])
+                   if row["phase"] == "decision" else agent_local._step(current.identity, row).key)
+        try:
+            if request == row["request_id"] and agent_models.capabilities(row["route"])["structured"]:
+                keys.add(row["id"])
+        except ValueError:
+            continue
+    return keys
 
 
-def recent_work(db, agent=None, *, limit=4):
-    """Newest private final answers and their exact local history pins."""
+def recent_work(db, agent=None, *, limit=4, authored=False):
+    """Newest private final answers, optionally restricted to verified model authorship."""
     from . import agent_history
     if type(limit) is not int or not 1 <= limit <= agent_history.MAX_REFERENCES:
         raise ValueError("Choose a bounded recent work count.")
-    keys = _work_candidates(db, agent, limit=min(agent_history.MAX_REFERENCES, 2*limit))
+    keys = _work_candidates(db, agent, limit=min(agent_history.MAX_REFERENCES, 2*limit), authored=authored)
     if not keys:
         return []
     found = []
@@ -576,9 +604,9 @@ def recent_work(db, agent=None, *, limit=4):
     return [(record, pin) for _, record, pin in sorted(found, reverse=True)[:limit]]
 
 
-def work_pin(db, ident, agent=None, memo=None):
-    """Reopen an exact automatic work source even after it leaves the window."""
-    if not isinstance(ident, str) or ident not in _work_candidates(db, agent, ident=ident):
+def work_pin(db, ident, agent=None, memo=None, *, authored=False):
+    """Recheck one answer under the same source rules, even outside the recent window."""
+    if not isinstance(ident, str) or ident not in _work_candidates(db, agent, ident=ident, authored=authored):
         return None
     memo = {} if memo is None else memo
     pin = record_pin(db, ident, agent, memo)

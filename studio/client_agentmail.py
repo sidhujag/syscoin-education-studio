@@ -16,6 +16,7 @@ from .client_mail import HOST, MailCapacity, MailError, Refused, _EMAIL, _MAX_SI
 
 _LIMIT = 25
 _MAX_BATCH = 50
+_LOCAL_TEXT_LIMIT = 32768
 _PRIVATE = re.compile(
     r"\b(?:account|pass(?:word|code|phrase|key)s?|pin|otp|totp|mfa|2fa|reset|recovery|recover|"
     r"verif\w*|authenticat\w*|authori[sz]\w*|credential\w*|confirmation|activation|security|access|secret|"
@@ -105,7 +106,7 @@ def _local_private(row):
         value=row.get(key)
         if not isinstance(value,str):
             continue
-        if len(value)>(250_000 if "html" in key else 32768):
+        if len(value)>(250_000 if "html" in key else _LOCAL_TEXT_LIMIT):
             return True
         field=_plain(value)
         if (text_rules.SECRET.search(field) or text_rules.INLINE_SECRET.search(field)
@@ -153,8 +154,8 @@ def _meeting(text):
     return invites.pop() if len(invites) == 1 else ""
 
 
-def _item(ident, at, message, *, sender, text, private=_private):
-    """Only a short plaintext excerpt. Never interpret HTML or attachments."""
+def _item(ident, at, message, *, sender, text, private=_private, full=False):
+    """Screen before shortening. Never interpret HTML or attachments."""
     if private(message):
         return _hidden(ident, at)
     title = _plain(message.get("subject"))
@@ -166,9 +167,10 @@ def _item(ident, at, message, *, sender, text, private=_private):
     sender = address.group(1) if address else sender
     if len(sender) > 254 or not _EMAIL.fullmatch(sender):
         sender = "Unknown sender"
+    screened = _LINK.sub("[link removed]", text)
     return {**_reference(ident, hidden=False), "at": at, "redacted": False, "sender": sender,
             "title": _LINK.sub("[link removed]", title)[:125] or "Received mail",
-            "text": _LINK.sub("[link removed]", text)[:600] or "No plain-text excerpt available.",
+            "text": (screened if full else screened[:600]) or "No plain-text excerpt available.",
             "url": _meeting(text)}
 
 
@@ -202,14 +204,15 @@ def provision(credential, member_id, name, client_id, *, check=None):
     return owner
 
 
-def _received(row, inbox_id):
+def _admitted(row, inbox_id, *, sent=False):
     if not isinstance(row, dict) or row.get("inbox_id") != inbox_id:
         raise MailError("A message did not match the requested inbox.")
     labels = row.get("labels")
     if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
         raise MailError("Could not verify the message direction.")
-    blocked = {"sent", "draft", "outbound", "spam", "blocked", "unauthenticated", "trash", "agent-armor-held"}
-    if "received" not in labels or blocked.intersection(labels):
+    blocked = {"draft", "spam", "blocked", "unauthenticated", "trash", "agent-armor-held"}
+    blocked.update({"received"} if sent else {"sent", "outbound"})
+    if ("sent" if sent else "received") not in labels or blocked.intersection(labels):
         return False
     armor = row.get("agent_armor")
     if armor is None:
@@ -217,6 +220,63 @@ def _received(row, inbox_id):
     if isinstance(armor, dict) and armor.get("status") == "pending":
         raise MailError("AgentMail is still checking this inbox. Try again later.")
     return isinstance(armor, dict) and armor.get("status") == "complete" and armor.get("verdict") == "clear"
+
+
+def _received(row, inbox_id):
+    return _admitted(row, inbox_id)
+
+
+def _detail(credential, inbox_id, ident, *, check, at, sent=False):
+    path = "/v0/inboxes/" + quote(_id(inbox_id), safe="") + "/messages/" + quote(_id(ident), safe="")
+    message = _request(HOST, credential, path, **({"before_read":check} if check else {}))
+    if not _admitted(message, inbox_id, sent=sent):
+        return None
+    if message.get("message_id") != ident or (not sent and _at(message.get("timestamp")) != at):
+        raise MailError("The requested AgentMail message could not be confirmed.")
+    return message
+
+
+def content_digest(text):
+    """Bind the complete source before shortening or removing links."""
+    if not isinstance(text, str) or len(text) > _LOCAL_TEXT_LIMIT or not text.strip():
+        raise MailError("The original plain text is unavailable.")
+    try:
+        return sha256(text.encode()).hexdigest()
+    except UnicodeError:
+        raise MailError("Invalid mailbox text.") from None
+
+
+def read_message(credential, inbox_id, *, expected, locator, content, direction, sender, at,
+                 recipient=None, check=None):
+    """Reopen a single pinned actor-local message. Return only screened plain text."""
+    from . import client_mail_send as outbound
+    if (direction not in ("incoming", "outgoing") or not isinstance(content, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", content)):
+        raise MailError("Choose an original mailbox message.")
+    _id(locator)
+    owner = identity(credential, inbox_id, **({"check":check} if check else {}))
+    address = _address(expected).lower()
+    if owner["handle"].lower() != address:
+        raise MailError("The inbox address changed.")
+    sent = direction == "outgoing"
+    message = _detail(credential, inbox_id, locator, check=check, at=at, sent=sent)
+    if not message:
+        raise MailError("The requested AgentMail message is unavailable.")
+    if sent:
+        # An accepted send has a local receipt time. Only the exact authored
+        # body can be reopened, even when the provider includes quoted history.
+        if (outbound._mailbox(message.get("from")) != address or _address(sender).lower() != address
+                or message.get("cc") or message.get("bcc")
+                or not outbound._one(message.get("to"), _address(recipient).lower())):
+            raise MailError("The original correspondence changed.")
+        text = message.get("text")
+    else:
+        text = message.get("extracted_text") or message.get("text")
+    item = _item(locator, at, message, sender=message.get("from"), text=text, private=_local_private, full=True)
+    if (item["redacted"] or len(item["text"]) > _LOCAL_TEXT_LIMIT
+            or (not sent and item["sender"] != sender) or content_digest(text) != content):
+        raise MailError("The original correspondence changed.")
+    return item["text"]
 
 
 def read(credential, inbox_id, *, since=None, check=None, expected=None, notification_only=False, actor_local=False):
@@ -270,13 +330,12 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
         if summary is None or private(summary):
             items.append(org_outbound.screen(_hidden(ident, at), summary, owner))
             continue
-        message = _request(HOST, credential, path + "/" + quote(ident, safe=""),
-                           **({"before_read":check} if check else {}))
-        if not _received(message, inbox_id):
+        message = _detail(credential, inbox_id, ident, check=check, at=at)
+        if message is None:
             continue
-        if message.get("message_id") != ident or _at(message.get("timestamp")) != at:
-            raise MailError("The requested AgentMail message could not be confirmed.")
-        item = _item(ident, at, message, sender=message.get("from"),
-                     text=message.get("extracted_text") or message.get("text"),private=private)
+        text = message.get("extracted_text") or message.get("text")
+        item = _item(ident, at, message, sender=message.get("from"), text=text, private=private)
+        if actor_local and not item["redacted"] and _plain(text):
+            item.update(_locator=ident, _content=content_digest(text))
         items.append(org_outbound.screen(item, message, owner, summary))
     return {**owner, "items": items}

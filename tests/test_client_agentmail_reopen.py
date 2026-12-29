@@ -1,0 +1,97 @@
+"""Exact message reads against the offline AgentMail HTTP fixture."""
+from unittest.mock import Mock
+
+from studio import client_agentmail as mail
+from tests.test_org_mail import AT, INBOX, KEY, MailFixture, incoming
+
+
+class Reopen(MailFixture):
+    def batch(self, row, *, local=True):
+        summary = {k: row[k] for k in ("message_id", "inbox_id", "timestamp", "labels")}
+        self.replies.extend([INBOX, {"messages": [summary]}, row])
+        item, = mail.read(KEY, INBOX["inbox_id"], actor_local=local)["items"]
+        return item
+
+    def read(self, row, **overrides):
+        self.replies.extend([INBOX, row])
+        args = dict(expected=INBOX["email"], locator="one", content=mail.content_digest(incoming()["text"]),
+                    sender="sender@example.org", direction="incoming", at=AT)
+        return mail.read_message(KEY, INBOX["inbox_id"], **{**args, **overrides})
+
+    def test_private_pointer_reopens_only_the_selected_text_without_reply_authority(self):
+        body = "Cedar " * 120 + "Final action. https://example.org/private"
+        row = incoming("<one@example.org>", extracted_text=body, text="Quoted thread",
+                       attachments=[dict(filename="attachment.txt")])
+        item = self.batch(row)
+        self.assertNotIn("_origin", item)
+        self.assertEqual(item["_locator"], row["message_id"])
+        self.assertEqual(item["_content"], mail.content_digest(body))
+        self.assertEqual(item["text"], body[:600])
+        check = Mock(return_value=True)
+        text = self.read(row, locator=item["_locator"], content=item["_content"], check=check)
+        self.assertEqual(text, body.split("https:")[0] + "[link removed]")
+        self.assertEqual(check.call_count, 2)
+        self.assertEqual(self.calls[-2:], [("GET", "/v0/inboxes/inbox-1", None),
+                                           ("GET", "/v0/inboxes/inbox-1/messages/%3Cone%40example.org%3E", None)])
+        public = self.batch(row, local=False)
+        self.assertNotIn("_locator", public)
+        self.assertNotIn("_content", public)
+
+    def test_no_private_pointer_for_withheld_or_empty_mail(self):
+        for row in (incoming(text="<p>HTML only</p>"), incoming(text=""), incoming(text="x"*32769)):
+            item = self.batch(row)
+            self.assertNotIn("_locator", item)
+            self.assertNotIn("_content", item)
+        self.replies.extend([INBOX, {"messages": [incoming(extracted_code="held")]}])
+        item, = mail.read(KEY, INBOX["inbox_id"], actor_local=True)["items"]
+        self.assertTrue(item["redacted"])
+        self.assertNotIn("_locator", item)
+        self.assertNotIn("_content", item)
+
+    def test_unchanged_preview_cannot_hide_changed_full_source(self):
+        start = "Maple " * 160
+        original = self.batch(incoming(text=start + "Approved"))
+        changed = incoming(text=start + "Deferred")
+        current = self.batch(changed)
+        self.assertEqual(current["text"], original["text"])
+        self.assertNotEqual(current["_content"], original["_content"])
+        with self.assertRaises(mail.MailError):
+            self.read(changed, content=original["_content"])
+
+    def test_changed_or_withheld_provider_record_stays_unavailable(self):
+        for change in ({"message_id":"another"}, {"inbox_id":"another"}, {"timestamp":AT + 1},
+                       {"from":"other@example.org"}, {"labels":["received","sent"]}, {"labels":["trash"]},
+                       {"agent_armor":{"status":"pending"}}, {"agent_armor":{"status":"complete","verdict":"blocked"}},
+                       {"prompt_injection_suspected":True}, {"extracted_code":"held"}, {"subject":"<b>markup</b>"}):
+            with self.subTest(change=change), self.assertRaises(mail.MailError):
+                self.read({**incoming(), **change})
+
+    def test_guard_and_identity_checked_before_detail(self):
+        self.replies.append(dict(INBOX, email="changed@example.org"))
+        with self.assertRaises(mail.MailError):
+            mail.read_message(KEY, INBOX["inbox_id"], expected=INBOX["email"], locator="one", content="0" * 64,
+                              sender="sender@example.org", direction="incoming", at=AT)
+        with self.assertRaises(mail.MailError):
+            self.read(incoming(), check=Mock(side_effect=[True, False]))
+        self.assertEqual([path for _,path,_ in self.calls], ["/v0/inboxes/inbox-1"] * 2)
+
+    def test_malformed_pointer_does_not_dispatch(self):
+        for patch in (dict(locator="bad/id"), dict(content=""), dict(direction="all")):
+            with self.subTest(patch=patch), self.assertRaises(mail.MailError):
+                self.read(incoming(), **patch)
+        self.assertEqual(self.calls, [])
+
+    def test_outgoing_only_matches_the_exact_author_and_single_recipient(self):
+        body = "Sent text at the accepted source."
+        args = dict(direction="outgoing", sender=INBOX["email"], recipient="friend@example.org",
+                    content=mail.content_digest(body))
+        row = incoming(at=AT + 1, labels=["sent"], to=["Friend <friend@example.org>"], text=body,
+                       extracted_text="Different provider excerpt", **{"from": INBOX["email"]})
+        self.assertEqual(self.read(row, **args), body)
+        for change in ({"from":"other@example.org"}, {"to":["friend@example.org","second@example.org"]},
+                       {"to":["second@example.org"]}, {"cc":["other@example.org"]}, {"bcc":["other@example.org"]},
+                       {"labels":"sent"}, {"labels":["draft","sent"]}, {"labels":["sent","received"]},
+                       {"labels":["outbound"]}, {"inbox_id":"different"}, {"message_id":"other"},
+                       {"text":body + " Quoted earlier message"}, {"extracted_code":"held"}):
+            with self.subTest(change=change), self.assertRaises(mail.MailError):
+                self.read({**row, **change}, **args)

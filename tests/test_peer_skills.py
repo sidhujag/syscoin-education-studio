@@ -173,5 +173,7 @@ class PeerSkills(TestCase):
         event, = self.manager.overview()["events"]
         self.manager.restrict(event["id"],operation="hold",reason="Review the current method.")
         with self.assertRaises(HTTPStatusError):
+            self.a.fetch(part["record"]["release"], grant=self.ga)
+        with self.assertRaises(HTTPStatusError):
             self.submit(skill(part),"after-hold")
         self.assertNotIn("skill",records(self.a.sync())[key])

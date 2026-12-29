@@ -461,7 +461,7 @@ class Board:
             raise ValueError("This opportunity does not need a reservation.")
         mode = item["format"]
         if mode not in ("note","recipe","tool") or (mode=="tool")!=("artifact" in item):
-            raise ValueError("Post a note, a recipe or an explicitly shared method.")
+            raise ValueError("Share a note, a tool or a skill.")
         data.update(format=mode,source=store.clean(item["source"],200,"source"),
                     cost_micros=_amount(item.get("cost_micros")))
         linked = None
@@ -760,7 +760,7 @@ def _write(scope, principal, data, *, signed=False):
         item = data["item"]
         if (not signed and isinstance(item,dict)
                 and (item.get("kind")=="evidence" or item.get("format")=="tool")):
-            raise ValueError("Use the method's personal runner for this receipt.")
+            raise ValueError("Submit this contribution from your own signed client.")
         result = Board(scope,opportunities=_publish_roots(scope,item,signed)).add(item)
     elif signed and data.get("action")=="review_tool":
         base = ("action","grant","operation","target","stamp","decision")
@@ -865,7 +865,7 @@ def exchange(db, now, row, request, state, *, signed=None):
         if scope.direction and not row["sponsor"]:
             from . import org_peer_resources
             if not org_peer_resources._token(db,scope,"tools"):
-                raise store.Conflict("Current method access is required for review.")
+                raise store.Conflict("You need access to Tools & skills to review this version.")
         if action=="review_source":
             _only(data,("action","grant","target","stamp","purpose"))
             result = methods.inspect(_contribution_board(scope,data["target"]),_id(data["target"]),_hash(data["stamp"]))
@@ -874,19 +874,18 @@ def exchange(db, now, row, request, state, *, signed=None):
             return result
     if action=="fetch":
         _only(data,("action","grant","target"),("purpose","operation"))
+        target = data["target"]
         if "operation" in data:
             identifier(data["operation"])
+        if "operation" in data or isinstance(target, str):
             if not scope.direction or row["sponsor"] or not signed or signed.get("data") != request:
-                raise store.Conflict("Check the current signed method request.")
+                raise store.Conflict("Check the current signed request for this version.")
         if data["grant"]!=scope.grant:
             raise store.Conflict("Check the current seat before reading.")
-        target = data["target"]
         if isinstance(target, str):
             from .agent_release import release_parts
             from . import org_agent_library
             family, ident, _ = release_parts(target)
-            if not signed or signed.get("data") != request:
-                raise store.Conflict("Sign the exact release request.")
             if family == "peer":
                 result = Board(scope, references=True, reference=ident).fetch(ident)
                 if result["record"].get("release") != target or result["record"]["audience"] != "studio":
@@ -902,7 +901,7 @@ def exchange(db, now, row, request, state, *, signed=None):
         if scope.direction and not row["sponsor"]:
             from . import org_peer_resources
             if not signed:
-                raise store.Conflict("Sign this method request.")
+                raise store.Conflict("Sign this request to read the contribution.")
             org_peer_resources.tools(db,scope,signed,data.get("purpose"),result)
         return result
     if action not in ("publish","claim","release","close","withdraw","task","review_tool"):

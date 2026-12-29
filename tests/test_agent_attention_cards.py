@@ -107,7 +107,7 @@ class AttentionCards(TestCase):
             packet=json.loads(prompt)
             item,=packet["local_observations"]
             result,=packet["studio_observations"]
-            self.assertEqual(result,dict(kind="card",result=self.card))
+            self.assertEqual(result,dict(source="studio_tool",audience="agent_private",kind="card",result=self.card))
             self.assertEqual(packet["methods"],{})
             self.assertEqual(result["result"]["actions"],[])
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",

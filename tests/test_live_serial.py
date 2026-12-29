@@ -253,7 +253,7 @@ class Native(IsolatedAsyncioTestCase):
         reading, release, called = Event(), Event(), Event()
         stopped = asyncio.Event()
         order = []
-        def choose(choice, call):
+        def choose(choice, call, selection):
             reading.set()
             if not release.wait(5):
                 raise TimeoutError("Read not released")
@@ -273,7 +273,7 @@ class Native(IsolatedAsyncioTestCase):
                                       "sid", worker=object(), native=native)
         reader = asyncio.create_task(relay.outgoing())
         try:
-            socket.events.put_nowait(command("studio_native", {"choice":"catalog"}))
+            socket.events.put_nowait(command("studio_native", {"choice":"catalog","arguments":""}))
             self.assertTrue(await asyncio.to_thread(reading.wait, 2))
             socket.events.put_nowait(command(call="two"))
             await asyncio.wait_for(stopped.wait(), 2)

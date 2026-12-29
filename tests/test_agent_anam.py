@@ -753,11 +753,11 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await self.replace_queued_lookup(tool(enabled=False))
 
     async def test_interrupted_queued_lookup_releases_id_for_another_lookup(self):
-        await self.replace_queued_lookup(dict(tool(),name="studio_native",arguments='{"choice":"next"}'))
+        await self.replace_queued_lookup(dict(tool(),name="studio_native",arguments='{"choice":"next","arguments":""}'))
 
     async def replace_queued_lookup(self,replacement):
         await self.start()
-        old=dict(tool(),name="studio_native",arguments='{"choice":"catalog"}')
+        old=dict(tool(),name="studio_native",arguments='{"choice":"catalog","arguments":""}')
         self.replies.extend([[old],[replacement],["Done."]])
         native=NS(choose=Mock(return_value=dict(state="read")),current_results=lambda ids:ids,close=Mock())
         grant=NS(api_key="synthetic",context="private",media=MEDIA,current=lambda:True,settle=Mock(),
@@ -778,7 +778,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
             relay._serial.release()
             await until(lambda:grant.settle.call_count==3)
             if replacement["name"]=="studio_native":
-                native.choose.assert_called_once_with("next","t0")
+                native.choose.assert_called_once_with("next","t0",None)
                 grant.live_tool.assert_not_called()
             else:
                 native.choose.assert_not_called()
@@ -810,7 +810,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
             if not delivered and "first" in ids:
                 pause()
             return ids
-        def choose(choice,call):
+        def choose(choice,call,selection):
             return dict(state="unavailable" if closed.is_set() else "read",title=choice)
         native=NS(choose=Mock(side_effect=choose),current_results=check,close=closed.set)
         grant=NS(api_key="synthetic",context="private",media=MEDIA,current=current,settle=Mock(),
@@ -818,7 +818,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         relay=agent_live_sdk._Relay(grant,self.live,None,{"studio_native"},
                                     self.session.session_id,worker=object(),native=native)
         for key in ("first","second"):
-            self.replies.append([dict(tool(key),name="studio_native",arguments=json.dumps(dict(choice=key)))])
+            self.replies.append([dict(tool(key),name="studio_native",arguments=json.dumps(dict(choice=key,arguments="")))])
         self.replies.append(["Done."])
         reader=asyncio.create_task(relay.outgoing())
         try:
@@ -829,7 +829,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
             await until(lambda:grant.settle.call_count==3)
             self.assertFalse(closed.is_set())
             self.assertEqual([entry.args for entry in native.choose.call_args_list],
-                             [("first","first"),("second","second")])
+                             [("first","first",None),("second","second",None)])
             self.assertIn("second",self.live.private_tools)
             self.assertEqual(len(self.requests),3)
         finally:
@@ -876,7 +876,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
 
     async def test_fresh_renderer_request_rechecks_exact_private_tool_result(self):
         await self.start()
-        action=dict(tool(),name="studio_native",arguments='{"choice":"catalog"}')
+        action=dict(tool(),name="studio_native",arguments='{"choice":"catalog","arguments":""}')
         self.replies.extend([[action],["First spoken answer"],["Second spoken answer"]])
         await self.hear("Check the native catalog.")
         await until(lambda:self.live.calls and self.live.reply.done())
@@ -1160,7 +1160,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
 
     async def test_optional_private_tool_result_cannot_cross_interrupted_turn(self):
         await self.start()
-        action=dict(tool(),name="studio_native",arguments='{"choice":"catalog"}')
+        action=dict(tool(),name="studio_native",arguments='{"choice":"catalog","arguments":""}')
         self.replies.extend([[action],["New utterance"]])
         await self.hear("Check the native catalog.")
         await until(lambda: self.live.calls and self.live.reply.done())

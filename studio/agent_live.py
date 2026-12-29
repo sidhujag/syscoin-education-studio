@@ -300,8 +300,8 @@ class Grant:
             fresh=loop._standing(db)
             return bool(fresh and fresh["generation"]==generation
                         and studio._scope_matches(db,config) and self.current(db))
-        # No service, channel mutation or previously authorized private
-        # argument is implied by access to the live voice route.
+        # The same standing read grant covers deliberate native inputs, not
+        # service spending, shared writes or automatic disclosure of private context.
         config=dict(config,studio_actions=["apps"])
         return studio.NativeReader(self._agent,wire.https(self._cfg.origin),config,current=current,
                                    observer=self.observer_current,ticket=self.ticket,snapshot=self.source_snapshot)

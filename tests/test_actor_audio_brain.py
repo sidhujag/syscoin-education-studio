@@ -577,10 +577,10 @@ class ActorAudio(IsolatedAsyncioTestCase):
         self.enterContext(patch.object(agent_live.Grant,"native_reader",reader))
         return entered,release,calls,signed
 
-    async def native_choice(self,choice,call):
+    async def native_choice(self,choice,call,arguments=None):
         await self.provider.incoming.put(NS(type="response.event",event=dict(type="response.output_item.done",
             item=dict(type="function_call",name="studio_native",call_id=call,
-                      arguments=json.dumps(dict(choice=choice))))))
+                      arguments=json.dumps(dict(choice=choice,arguments="" if arguments is None else json.dumps(arguments)))))))
 
     async def native_result(self,call):
         def continued():
@@ -636,6 +636,112 @@ class ActorAudio(IsolatedAsyncioTestCase):
         self.assertEqual(calls,[{}])
         await self.close()
         self.assertEqual(self.calls,1)
+
+    async def test_live_native_required_input_uses_common_signed_selection_and_fixed_read(self):
+        _,release,calls,signed=self.native_fixture(knowledge=True)
+        self.agent.continuation(dict(route=self.live_fixture.cfg.live_route,effort="low",steps=15,
+                                     budget_micros=100000,studio_actions=["apps"]))
+        release.set()
+        await self.open()
+        await self.native_choice("catalog","wrong-catalog",{"query":"Not a catalog input."})
+        self.assertEqual(await self.native_result("wrong-catalog"),{"state":"unavailable"})
+        self.assertFalse(signed)
+        self.assertFalse(self.native_reader.stopped.is_set())
+        await self.native_choice("catalog","catalog")
+        page=await self.native_result("catalog")
+        for app,operation,prefix in (("studio.knowledge","search","knowledge"),
+                                     ("studio.measurement","measure","measurement")):
+            key,=[item["id"] for item in page["choices"] if item["name"]=="inspect_app" and item["app"]==app]
+            await self.native_choice(key,prefix+"-app")
+            page=await self.native_result(prefix+"-app")
+            key,=[item["id"] for item in page["choices"] if item["name"]=="inspect_operation"
+                  and item["app"]==app and item["operation"]==operation]
+            await self.native_choice(key,prefix+"-schema")
+            page=await self.native_result(prefix+"-schema")
+            self.assertEqual(page["state"],"read")
+            self.assertFalse(self.native_reader.stopped.is_set())
+            if operation=="search":
+                choice,=[item for item in page["choices"] if item["name"]=="search"]
+                self.assertEqual(choice["selection"],"arguments")
+                self.assertEqual(choice["contract"],page["observations"][-1]["result"]["inputSchema"])
+                self.assertEqual(choice["contract"]["required"],["query"])
+                before=len(self.native_reader.records)
+                for bad,call in (({}, "missing-query"), ({"query":"test","other":"not offered"}, "unknown-field")):
+                    await self.native_choice(choice["id"],call,bad)
+                    self.assertEqual(await self.native_result(call),{"state":"unavailable"})
+                    self.assertFalse(self.native_reader.stopped.is_set())
+                    self.assertEqual(len(self.native_reader.records),before)
+                for raw,call in (("{", "malformed-json"), ('{"query":"first","query":"second"}', "duplicate-json"),
+                                 ('{"query":NaN}', "nan-json"), ('{"query":Infinity}', "infinite-json")):
+                    await self.provider.incoming.put(NS(type="response.event",event=dict(type="response.output_item.done",
+                        item=dict(type="function_call",name="studio_native",call_id=call,
+                                  arguments=json.dumps(dict(choice=choice["id"],arguments=raw))))))
+                    self.assertEqual(await self.native_result(call),{"state":"unavailable"})
+                    self.assertFalse(self.native_reader.stopped.is_set())
+                    self.assertEqual(len(self.native_reader.records),before)
+                # Use only the synthetic fixture's assigned local marker.
+                # Each JSON layer can encode an identical value differently.
+                marker=self.grant.api_key
+                plain=json.dumps({"query":marker})
+                escaped="\\u%04x" % ord(marker[0])+marker[1:]
+                outer=json.dumps(dict(choice=choice["id"],arguments=plain))
+                for raw,call in ((outer,"private-key-plain"),
+                                 (outer.replace(marker,escaped,1),"private-key-outer"),
+                                 (json.dumps(dict(choice=choice["id"],arguments=plain.replace(marker,escaped,1))),"private-key-inner")):
+                    self.assertEqual(json.loads(json.loads(raw)["arguments"]),{"query":marker})
+                    if call!="private-key-plain":
+                        self.assertNotIn(marker,raw)
+                    await self.provider.incoming.put(NS(type="response.event",event=dict(type="response.output_item.done",
+                        item=dict(type="function_call",name="studio_native",call_id=call,arguments=raw))))
+                    self.assertEqual(await self.native_result(call),{"state":"unavailable"})
+                    self.assertFalse(self.native_reader.stopped.is_set())
+                    self.assertEqual(len(self.native_reader.records),before)
+                    self.assertFalse(any(p["data"]["action"]=="call" for p in signed))
+                query={"query":"release checklist"}
+                await self.native_choice(choice["id"],"knowledge-read",query)
+                page=await self.native_result("knowledge-read")
+                self.assertEqual(page["state"],"read")
+                self.assertEqual(page["observations"][-1]["result"]["tool"],"search")
+                self.assertEqual(page["observations"][-1]["kind"],"call")
+                self.assertEqual(await asyncio.to_thread(self.native_reader.current_results,{"knowledge-read"}),{"knowledge-read"})
+                await self.native_choice(choice["id"],"repeat-query",query)
+                self.assertEqual(await self.native_result("repeat-query"),{"state":"unavailable"})
+                self.assertEqual(len(self.native_reader.records),before+1)
+                self.assertFalse(calls)
+        selected,=[item["id"] for item in page["choices"] if item["name"]=="measure"]
+        await self.native_choice(selected,"measurement-read")
+        value=await self.native_result("measurement-read")
+        self.assertEqual(value["observations"][-1]["result"]["data"],{"count":42})
+        self.assertFalse(self.native_reader.stopped.is_set())
+        self.assertEqual(calls,[{}])
+        invoked=[p["data"] for p in signed if p["data"]["action"]=="call"]
+        self.assertEqual([(p["tool"],p["arguments"]) for p in invoked],
+                         [("search",{"query":"release checklist"}),("measure",{})])
+        self.assertNotIn("release checklist",str(self.received)+str(self.wire))
+        await self.close()
+
+    async def test_live_native_can_choose_a_distinct_required_query_within_same_grant(self):
+        _,release,calls,signed=self.native_fixture(knowledge=True)
+        self.agent.continuation(dict(route=self.live_fixture.cfg.live_route,effort="low",steps=13,
+                                     budget_micros=100000,studio_actions=["apps"]))
+        release.set()
+        await self.open()
+        await self.native_choice("catalog","catalog")
+        page=await self.native_result("catalog")
+        for name,call in (("inspect_app","app"),("inspect_operation","schema")):
+            selected,=[item["id"] for item in page["choices"] if item["name"]==name
+                       and item["app"]=="studio.knowledge" and (name!="inspect_operation" or item["operation"]=="search")]
+            await self.native_choice(selected,call)
+            page=await self.native_result(call)
+        choice,=[item for item in page["choices"] if item["name"]=="search"]
+        for query,call in (("first checklist","first"),("second checklist","second")):
+            await self.native_choice(choice["id"],call,{"query":query})
+            self.assertEqual((await self.native_result(call))["state"],"read")
+        invoked=[p["data"] for p in signed if p["data"]["action"]=="call"]
+        self.assertEqual([(p["tool"],p["arguments"]) for p in invoked],
+                         [("search",{"query":"first checklist"}),("search",{"query":"second checklist"})])
+        self.assertEqual(calls,[])
+        await self.close()
 
     async def test_unheard_discovery_can_resume_but_an_executed_operation_stays_spent(self):
         _,release,calls,signed=self.native_fixture()

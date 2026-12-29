@@ -154,7 +154,7 @@ def _observe_sent(db,p,key,remote,to,subject,text,at):
     # completes after local policy changes. An existing tombstone stays final.
     source=org_outbound._hash(p["inbox"],"sent",remote)
     body=dict(at=at,redacted=False,sender=p["address"],recipient=to,title=subject,text="",direction="outgoing",
-              locator=remote,content=org_mail.content_digest(text),permission=p["permission"])
+              locator=remote,content=org_mail.original_stamp(at,p["address"],text),permission=p["permission"])
     if p.get("seat"):
         body["seat"]=p["seat"]
     # A late receipt can settle the operation without creating a new memory
@@ -633,9 +633,7 @@ class Tools:
                     # A reused provider ID alone cannot revoke an earlier
                     # experience. Require the same evidence as a direct open.
                     prior=json.loads(old["payload"])
-                    restricted=(projected["redacted"] and prior.get("content")
-                                and org_mail.original_stamp(prior["at"],prior["sender"],prior["content"])
-                                    in item.get("_evidence",()))
+                    restricted=projected["redacted"] and prior.get("content") in item.get("_evidence",())
                     if old["pending"] or restricted:
                         _withdraw(db,self.agent,old["id"])
                     else:

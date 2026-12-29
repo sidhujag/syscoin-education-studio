@@ -357,7 +357,7 @@ class Mailbox(TestCase):
             def row(i,mailbox=mailbox,generation=generation,*,withdrawn=False):
                 text=f"Received fixture {i} 東京"
                 body=local.Tools._projection(policy,dict(at=base+i%121,redacted=False,sender=CONTACT,
-                    title="Café प्रश्न",text=text,_locator=f"fixture-{i}",_content=org_mail.content_digest(text)))
+                    title="Café प्रश्न",text=text,_locator=f"fixture-{i}",_content=org_mail.original_stamp(base+i%121,CONTACT,text)))
                 stamp=agent_store.digest(body)
                 if i%2:
                     body["preview"]=text

@@ -14,7 +14,7 @@ class Reopen(MailFixture):
 
     def read(self, row, **overrides):
         self.replies.extend([INBOX, row])
-        args = dict(expected=INBOX["email"], locator="one", content=mail.content_digest(incoming()["text"]),
+        args = dict(expected=INBOX["email"], locator="one", content=mail.original_stamp(AT, "sender@example.org", incoming()["text"]),
                     sender="sender@example.org", direction="incoming", at=AT)
         return mail.read_message(KEY, INBOX["inbox_id"], **{**args, **overrides})
 
@@ -25,7 +25,7 @@ class Reopen(MailFixture):
         item = self.batch(row)
         self.assertNotIn("_origin", item)
         self.assertEqual(item["_locator"], row["message_id"])
-        self.assertEqual(item["_content"], mail.content_digest(body))
+        self.assertEqual(item["_content"], mail.original_stamp(AT, row["from"], body))
         self.assertEqual(item["text"], body[:600])
         check = Mock(return_value=True)
         text = self.read(row, locator=item["_locator"], content=item["_content"], check=check)
@@ -37,8 +37,36 @@ class Reopen(MailFixture):
         self.assertNotIn("_locator", public)
         self.assertNotIn("_content", public)
 
+    def test_display_fallback_is_never_the_identity_of_a_retained_message(self):
+        row = incoming(**{"from": "Reader <o'neil@example.org>"})
+        original = self.batch(row)
+        self.assertEqual(original["sender"], "Unknown sender")
+        self.assertNotIn("o'neil", str(original))
+        pointer = dict(content=original["_content"], sender=original["sender"])
+        # Listing and full detail may format the same address differently.
+        bare = {**row, "from": "o'neil@example.org"}
+        self.assertEqual(self.read(bare, **pointer), row["text"])
+        with self.assertRaises(mail.MessageWithheld):
+            self.read(dict(bare, extracted_code="held"), **pointer)
+        for replacement in ("d'angelo@example.org", "Unknown sender", None,
+                            "o'neil@exam\u200bple.org", "o'neil@ｅxample.org"):
+            changed = dict(row)
+            if replacement is None:
+                del changed["from"]
+            else:
+                changed["from"] = replacement
+            with self.subTest(replacement=replacement):
+                for entry in (changed, dict(changed, extracted_code="held")):
+                    with self.assertRaisesRegex(mail.MailError, "original correspondence changed"):
+                        self.read(entry, **pointer)
+                self.replies.extend([INBOX, {"messages": [dict(changed, extracted_code="held")]}])
+                hidden, = mail.read(KEY, INBOX["inbox_id"], actor_local=True)["items"]
+                self.assertTrue(hidden["redacted"])
+                self.assertNotIn(original["_content"], hidden.get("_evidence", ()))
+
     def test_provider_revision_holds_reply_but_preserves_retained_reflection(self):
         import sqlite3
+        from contextlib import closing
         from types import SimpleNamespace
         from unittest.mock import patch
         from studio import agent_mailbox as local,agent_memory as memory,agent_observation_turn as attention,agent_store as store
@@ -50,7 +78,7 @@ class Reopen(MailFixture):
                     seat=None,reply_inbound=False,recipients=[],purpose="Research")
         agent=SimpleNamespace(identity="local-actor")
         worker=local.Tools(agent)
-        with sqlite3.connect(":memory:") as db, patch.object(agent_local,"now",return_value=AT+1):
+        with closing(sqlite3.connect(":memory:")) as db, patch.object(agent_local,"now",return_value=AT+1):
             db.row_factory=sqlite3.Row
             db.execute("CREATE TABLE person(identity TEXT,epoch INTEGER,paused INTEGER)")
             db.execute("INSERT INTO person VALUES(?,1,0)",(agent.identity,))
@@ -134,7 +162,7 @@ class Reopen(MailFixture):
     def test_outgoing_only_matches_the_exact_author_and_single_recipient(self):
         body = "Sent text at the accepted source."
         args = dict(direction="outgoing", sender=INBOX["email"], recipient="friend@example.org",
-                    content=mail.content_digest(body))
+                    content=mail.original_stamp(AT, INBOX["email"], body))
         row = incoming(at=AT + 1, labels=["sent"], to=["Friend <friend@example.org>"], text=body,
                        extracted_text="Different provider excerpt", **{"from": INBOX["email"]})
         self.assertEqual(self.read(row, **args), body)

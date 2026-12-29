@@ -154,10 +154,18 @@ def _meeting(text):
     return invites.pop() if len(invites) == 1 else ""
 
 
+def _claimed_sender(sender):
+    # A provider listing may omit the display name. Preserve the spelling
+    # of the mailbox, including addresses unsupported by outgoing mail.
+    if isinstance(sender, str):
+        address = re.fullmatch(r"[^<>@\r\n]*<([^<>\s@]+@[^<>\s@]+)>", sender)
+        if address:
+            return address[1]
+    return sender
+
+
 def _screened_sender(sender):
-    sender = _plain(sender)
-    address = re.fullmatch(r"[^<>]*<([^<>]+)>", sender)
-    sender = address.group(1) if address else sender
+    sender = _plain(_claimed_sender(sender))
     return sender if len(sender) <= 254 and _EMAIL.fullmatch(sender) else "Unknown sender"
 
 
@@ -239,32 +247,26 @@ def _detail(credential, inbox_id, ident, *, check, at, sent=False):
     return message
 
 
-def content_digest(text):
-    """Bind the complete source before shortening or removing links."""
+def original_stamp(at, sender, text):
+    """Pin one source before any display, excerpt or reply screening."""
+    from .client_mail_send import _hash
     if not isinstance(text, str) or len(text) > _LOCAL_TEXT_LIMIT or not text.strip():
         raise MailError("The original plain text is unavailable.")
     try:
-        return sha256(text.encode()).hexdigest()
+        return _hash(at, _claimed_sender(sender), text)
     except UnicodeError:
         raise MailError("Invalid mailbox text.") from None
-
-
-def original_stamp(at, sender, content):
-    """Proof of the correspondence behind a provider ID, even after screening."""
-    from .client_mail_send import _hash
-    return _hash(at, sender, content)
 
 
 def _record_evidence(evidence, ident, at, message):
     # Keep exact matches separately from the display candidate. Two pages
     # can disagree on a label or snippet and still identify the same original.
     try:
-        content = content_digest(message.get("extracted_text") or message.get("text"))
+        stamp = original_stamp(at, message.get("from"), message.get("extracted_text") or message.get("text"))
     except MailError:
         return None  # A partial listing cannot identify an earlier body.
-    stamp = original_stamp(at, _screened_sender(message.get("from")), content)
     evidence.setdefault(ident, set()).add(stamp)
-    return content
+    return stamp
 
 
 class MessageWithheld(MailError):
@@ -297,8 +299,7 @@ def read_message(credential, inbox_id, *, expected, locator, content, direction,
         text = message.get("text")
     else:
         text = message.get("extracted_text") or message.get("text")
-    author = sender if sent else _screened_sender(message.get("from"))
-    if original_stamp(at, author, content_digest(text)) != original_stamp(at, sender, content):
+    if original_stamp(at, sender if sent else message.get("from"), text) != content:
         raise MailError("The original correspondence changed.")
     item = _item(locator, at, message, sender=message.get("from"), text=text, private=_local_private, full=True)
     if item["redacted"]:

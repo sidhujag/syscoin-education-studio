@@ -49738,3 +49738,305 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
     }
   }
 });
+
+for(const width of [320,1180])for(const mode of ["accepted","cancelled"])
+test("Agent2 Storyboard same-pin review retains selected export "+mode+" "+width,async t=>{
+ const f=await storyboardPage(t,width),{p,open,posts,handlers,media}=f;
+ media.languages=["en","es"];
+ const original=handlers.briefing;
+ handlers.briefing=(...args)=>{
+   const result=original(...args);
+   if(result.work)result.work.story={...result.work.story,subtitles:{es:["Inicio · versión española"]}};
+   return result;
+ };
+ let exported,downloads=[];
+ p.on("download",file=>downloads.push(file.suggestedFilename()));
+ handlers.storyboard=body=>{
+   assert.equal(body.pin,media.pin);assert.equal(body.work_id,media.work_id);assert.equal(body.project_id,media.project_id);
+   assert.equal(body.review_id,media.review_id);
+   if(body.action==="approve"){
+     assert.equal(body.claims,true);assert.equal(body.rights,true);
+     Object.assign(media,{review:"owner",review_id:1});return {...media};
+   }
+   assert.equal(body.action,"export");exported=body;
+   // Observe the actual explicit request without synthesizing a real file.
+   return {status:503,error:"Stop after synthetic export selection."};
+ };
+ await open("/#activity");await p.click(".initiative summary");
+ const panel=p.locator(".storyboard"),language=panel.getByLabel("Caption language"),format=panel.getByLabel("Download format");
+ await language.selectOption("es");await format.selectOption("vtt");
+ await panel.getByText("Inicio · versión española",{exact:true}).waitFor();
+ const before={language:await language.inputValue(),format:await format.inputValue(),caption:await panel.locator("li p").textContent()};
+ assert.deepEqual(before,{language:"es",format:"vtt",caption:"Inicio · versión española"});assert.deepEqual(posts,[]);
+ const approval=panel.getByRole("button",{name:"Review rights and claims",exact:true});
+ await approval.focus();const prompt=p.waitForEvent("dialog"),press=p.keyboard.press("Enter");
+ const asked=await prompt;
+ assert.match(asked.message(),/every caption and claim stage in en, es/);
+ if(mode==="accepted")await asked.accept();else await asked.dismiss();await press;
+ if(mode==="accepted")await panel.getByText(/Owner reviewed/).waitFor();
+ else assert.equal(posts.length,0);
+ const after={language:await language.inputValue(),format:await format.inputValue(),caption:await panel.locator("li p").textContent()};
+ const save=panel.getByRole("button",{name:"Download",exact:true});await save.focus();await p.keyboard.press("Enter");
+ await panel.getByText("Stop after synthetic export selection.",{exact:true}).waitFor();
+ console.log("STORYBOARD_REVIEW_SELECTION",JSON.stringify({width,mode,before,after,exported,posts:posts.map(r=>r.body),downloads}));
+ assert.equal(posts.length,mode==="accepted"?2:1);assert.deepEqual(downloads,[]);
+ assert.equal(exported.review_id,mode==="accepted"?1:0);
+ assert.deepEqual(after,before,"Same work and content pin should retain the selected caption and format after a review-only change.");
+ assert.equal(exported.language,"es","The explicit next download must use the still-selected caption.");
+});
+
+for(const width of [320,1180])for(const mode of ["accepted"])
+test("Agent2 Storyboard same-pin review and fresh Work retain selected export "+mode+" "+width,async t=>{
+ const f=await storyboardPage(t,width),{p,open,posts,handlers,media}=f;
+ media.languages=["en","es"];
+ let detailReads=0;const original=handlers.briefing;
+ handlers.briefing=(...args)=>{
+   const result=original(...args);
+   if(result.work){detailReads++;result.work.story={...result.work.story,subtitles:{es:["Inicio · versión española"]}};}
+   return result;
+ };
+ let exported,downloads=[];
+ p.on("download",file=>downloads.push(file.suggestedFilename()));
+ handlers.storyboard=body=>{
+   assert.equal(body.pin,media.pin);assert.equal(body.work_id,media.work_id);assert.equal(body.project_id,media.project_id);
+   assert.equal(body.review_id,media.review_id);
+   if(body.action==="approve"){
+     assert.equal(body.claims,true);assert.equal(body.rights,true);
+     Object.assign(media,{review:"owner",review_id:1});return {...media};
+   }
+   assert.equal(body.action,"export");exported=body;
+   // Observe the actual explicit request without synthesizing a real file.
+   return {status:503,error:"Stop after synthetic export selection."};
+ };
+ await open("/#activity");await p.click(".initiative summary");
+ const panel=p.locator(".storyboard"),language=panel.getByLabel("Caption language"),format=panel.getByLabel("Download format");
+ const defaultFormat=await format.inputValue();
+ await language.selectOption("es");await format.selectOption("vtt");
+ await panel.getByText("Inicio · versión española",{exact:true}).waitFor();
+ const before={language:await language.inputValue(),format:await format.inputValue(),caption:await panel.locator("li p").textContent()};
+ assert.deepEqual(before,{language:"es",format:"vtt",caption:"Inicio · versión española"});assert.deepEqual(posts,[]);
+ const approval=panel.getByRole("button",{name:"Review rights and claims",exact:true});
+ await approval.focus();const prompt=p.waitForEvent("dialog"),press=p.keyboard.press("Enter");
+ const asked=await prompt;
+ assert.match(asked.message(),/every caption and claim stage in en, es/);
+ if(mode==="accepted")await asked.accept();else await asked.dismiss();await press;
+ if(mode==="accepted")await panel.getByText(/Owner reviewed/).waitFor();
+ else assert.equal(posts.length,0);
+ const immediate={language:await language.inputValue(),format:await format.inputValue(),caption:await panel.locator("li p").textContent()};
+ const prior=await panel.elementHandle(),oldReads=detailReads;
+ await p.clock.runFor(11000);
+ await p.waitForFunction(el=>!el.isConnected,prior,{timeout:4000});
+ await panel.getByText(/Owner reviewed/).waitFor();
+ assert.ok(detailReads>oldReads,"Fresh same-pin Work detail must actually have loaded.");
+ const after={language:await language.inputValue(),format:await format.inputValue(),caption:await panel.locator("li p").textContent()};
+ console.log("STORYBOARD_REVIEW_REFRESH",JSON.stringify({width,before,immediate,after,detailReads,oldReads}));
+ const save=panel.getByRole("button",{name:"Download",exact:true});await save.focus();await p.keyboard.press("Enter");
+ await panel.getByText("Stop after synthetic export selection.",{exact:true}).waitFor();
+ console.log("STORYBOARD_REVIEW_SELECTION",JSON.stringify({width,mode,before,after,exported,posts:posts.map(r=>r.body),downloads}));
+ assert.equal(posts.length,mode==="accepted"?2:1);assert.deepEqual(downloads,[]);
+ assert.equal(exported.review_id,mode==="accepted"?1:0);
+ assert.deepEqual(after,before,"Same work and content pin should retain the selected caption and format after a review-only change.");
+ assert.equal(exported.language,"es","The explicit next download must use the still-selected caption.");
+ const summary=p.locator('#initiatives article[data-key="Project-3"] > details > summary');
+ await summary.click();await panel.waitFor({state:"detached"});
+ await summary.click();await panel.getByText(/Owner reviewed/).waitFor();
+ assert.equal(await language.inputValue(),"en");assert.equal(await format.inputValue(),defaultFormat);
+ assert.equal(posts.length,2,"Explicit close/reopen must not replay any prior action.");
+
+});
+
+for(const mode of ["new pin same translations","new pin removed translation"])test("Agent2 Storyboard current source does not inherit export selection · "+mode,async t=>{
+ const f=await storyboardPage(t,320),{p,open,posts,handlers,media}=f;
+ media.languages=["en","es"];
+ const original=handlers.briefing;
+ let changed=false,exported,detailReads=0;
+ handlers.briefing=(...args)=>{
+   const result=original(...args);
+   if(result.work){
+     detailReads++;
+     result.work.story={...result.work.story,frames:[{scene:"studio",caption:changed?"New source text":"Start"}],
+       subtitles:changed&&mode.endsWith("removed translation")?{fr:["Nouvelle source"]}:{es:[changed?"Nuevo texto":"Inicio"]}};
+   }
+   return result;
+ };
+ handlers.storyboard=body=>{exported=body;return {status:503,error:"Synthetic new source checked."};};
+ await open("/#activity");await p.click(".initiative summary");
+ const panel=p.locator(".storyboard"),language=panel.getByLabel("Caption language"),format=panel.getByLabel("Download format");
+ const defaultFormat=await format.inputValue();
+ await language.selectOption("es");await format.selectOption("vtt");await panel.getByText("Inicio",{exact:true}).waitFor();
+ const old=await panel.elementHandle();
+ changed=true;media.pin="e".repeat(64);if(mode.endsWith("removed translation"))media.languages=["en","fr"];
+ await p.clock.runFor(11000);await p.waitForFunction(el=>!el.isConnected,old,{timeout:4000});
+ await panel.getByText("New source text",{exact:true}).waitFor();
+ assert.ok(detailReads>=2);assert.deepEqual(posts,[]);
+ assert.equal(await language.inputValue(),"en");assert.equal(await format.inputValue(),defaultFormat);
+ const choice=mode.endsWith("removed translation")?"fr":"es";
+ await language.selectOption(choice);await format.selectOption("vtt");
+ await panel.getByRole("button",{name:"Download",exact:true}).focus();await p.keyboard.press("Enter");
+ await panel.getByText("Synthetic new source checked.",{exact:true}).waitFor();
+ assert.deepEqual(exported,{project_id:3,work_id:19,pin:media.pin,review_id:0,action:"export",language:choice});
+ assert.equal(posts.length,1);
+});
+
+test("Agent2 Storyboard current same-pin hold and release retain reader choices",async t=>{
+ const {p,open,posts,handlers,media}=await storyboardPage(t,1180);
+ media.languages=["en","es"];const original=handlers.briefing;
+ handlers.briefing=(...args)=>{const result=original(...args);if(result.work)result.work.story.subtitles={es:["Inicio"]};return result;};
+ handlers.storyboard=body=>{
+   assert.equal(body.pin,media.pin);assert.equal(body.review_id,media.review_id);
+   if(body.action==="hold")Object.assign(media,{review_id:1,review:"held"});
+   else if(body.action==="release")Object.assign(media,{review_id:2,review:"pending"});
+   else assert.fail("No export from a review receipt.");
+   return {...media};
+ };
+ await open("/#activity");await p.click(".initiative summary");
+ const panel=p.locator(".storyboard"),language=panel.getByLabel("Caption language"),format=panel.getByLabel("Download format");
+ await language.selectOption("es");await format.selectOption("json");
+ for(const [action,label] of [["Hold for correction",/On hold/],["Clear hold",/Awaiting review/]]){
+   const trigger=panel.getByRole("button",{name:action,exact:true});await trigger.focus();
+   p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");await panel.getByText(label).waitFor();
+   assert.equal(await language.inputValue(),"es");assert.equal(await format.inputValue(),"json");
+   assert.ok(await panel.getByText("Inicio",{exact:true}).isVisible());
+ }
+ assert.deepEqual(posts.map(row=>[row.body.action,row.body.review_id]),[["hold",0],["release",1]]);
+});
+
+test("Agent2 Storyboard same-pin review drops only newly unavailable local format",async t=>{
+ const {p,open,posts,handlers,media}=await storyboardPage(t,320);
+ media.languages=["en","es"];const original=handlers.briefing;
+ handlers.briefing=(...args)=>{const result=original(...args);if(result.work)result.work.story.subtitles={es:["Inicio"]};return result;};
+ handlers.storyboard=body=>{
+   assert.equal(body.action,"approve");Object.assign(media,{review_id:1,review:"owner"});return {...media};
+ };
+ await open("/#activity");await p.click(".initiative summary");
+ const panel=p.locator(".storyboard"),language=panel.getByLabel("Caption language"),format=panel.getByLabel("Download format");
+ await format.waitFor();
+ if(!await format.locator('option[value="webm"]').count()){t.skip("Optional local video codec is unavailable");return;}
+ await language.selectOption("es");await format.selectOption("webm");await panel.getByText("Inicio",{exact:true}).waitFor();
+ // Synthetic browser capability withdrawal, not a provider setting or a real encode.
+ await p.evaluate(()=>Object.defineProperty(window,"VideoEncoder",{value:undefined,configurable:true}));
+ const approve=panel.getByRole("button",{name:"Review rights and claims",exact:true});await approve.focus();
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");await panel.getByText(/Owner reviewed/).waitFor();
+ assert.equal(await language.inputValue(),"es");assert.equal(await format.inputValue(),"svg");
+ assert.equal(await format.locator('option[value="webm"]').count(),0);
+ assert.equal(posts.length,1);
+});
+
+for(const width of [320,1180])for(const mode of ["same pin held then released","changed title and pin"])
+test("Agent2 independent Storyboard "+mode+" "+width,async t=>{
+ const {p,open,posts,handlers,media}=await storyboardPage(t,width);
+ media.languages=["en","es"];
+ const original=handlers.briefing,held=Promise.withResolvers(),started=Promise.withResolvers();
+ let reads=0,listReads=0,changed=false,holdNext=false,fresh;
+ t.after(()=>held.resolve());
+ handlers.briefing=async(...args)=>{
+   const response=structuredClone(original(...args));
+   if(changed){
+     if(response.work)response.work.title="Map · updated title";
+     else response.items[0].title="Drawing the route · updated";
+     if(response.work)response.title="Drawing the route · updated";
+   }
+   if(response.work){
+     reads++;
+     response.work.story.subtitles={es:["Inicio · traducción"]};
+     if(holdNext){holdNext=false;started.resolve(reads);await held.promise;}
+   }else listReads++;
+   return response;
+ };
+ handlers.storyboard=body=>{fresh=body;return {status:503,error:"Synthetic explicit export checked."};};
+ await open("/#activity");
+ await p.click(".initiative summary");
+ const panel=p.locator(".storyboard"),lang=panel.getByLabel("Caption language"),fmt=panel.getByLabel("Download format");
+ const originalFormat=await fmt.inputValue();
+ await lang.selectOption("es");await fmt.selectOption("vtt");
+ await panel.getByText("Inicio · traducción",{exact:true}).waitFor();
+ const previous=await panel.elementHandle();
+ const priorReads=reads;
+ if(mode==="same pin held then released"){
+   // An owner hold arrives while this other owner read is open; a valid release
+   // arrives while that refreshed detail read is still in flight.
+   Object.assign(media,{review:"held",review_id:1});holdNext=true;
+   await p.clock.runFor(11000);await started.promise;
+   await p.waitForFunction(el=>!el.isConnected,previous);
+   assert.equal(reads,priorReads+1);
+   assert.equal(await panel.count(),0);
+   Object.assign(media,{review:"pending",review_id:2});
+   await p.clock.runFor(11000);await panel.getByText(/Awaiting review/).waitFor();
+   assert.equal(reads,priorReads+2);assert.equal(posts.length,0);
+   held.resolve();
+   // A late response for review #1 must not replace the latest read.
+   await p.clock.runFor(100);
+   assert.equal(await panel.getByText(/Awaiting review/).count(),1);
+ }else{
+   changed=true;media.pin="e".repeat(64);
+   await p.clock.runFor(11000);await p.waitForFunction(el=>!el.isConnected,previous);
+   await p.getByText("Work #19 · Map · updated title",{exact:true}).waitFor();
+ }
+ const state={language:await lang.inputValue(),format:await fmt.inputValue(),review:media.review_id,reads,listReads};
+ console.log("STORYBOARD_INDEPENDENT",JSON.stringify({width,mode,state,priorReads}));
+ assert.deepEqual(posts,[]);
+ if(mode==="same pin held then released"){
+   const download=panel.getByRole("button",{name:"Download",exact:true});await download.focus();await p.keyboard.press("Enter");
+   await panel.getByText("Synthetic explicit export checked.",{exact:true}).waitFor();
+   assert.deepEqual(fresh,{project_id:3,work_id:19,pin:media.pin,review_id:2,action:"export",language:"es"});
+   assert.equal(state.language,"es");assert.equal(state.format,"vtt");
+   assert.equal(posts.length,1);
+ }else{
+   assert.equal(state.language,"en");assert.equal(state.format,originalFormat);assert.equal(posts.length,0);
+ }
+});
+
+for(const mode of ["explicit close","current refusal","new pin"])test("Agent2 Storyboard pending selection ends on "+mode,async t=>{
+ const {p,open,posts,handlers,media}=await storyboardPage(t,320);
+ media.languages=["en","es"];
+ const original=handlers.briefing,held=Promise.withResolvers(),started=Promise.withResolvers();
+ const priorPin=media.pin;
+ let reads=0,holdNext=false,refuse=false;
+ t.after(()=>held.resolve());
+ handlers.briefing=async(...args)=>{
+   const response=structuredClone(original(...args));
+   if(response.work){
+     reads++;
+     response.work.story.subtitles={es:["Inicio · traducción"]};
+     if(holdNext){holdNext=false;started.resolve();await held.promise;}
+     else if(refuse)return {status:503,error:"Current details unavailable."};
+   }
+   return response;
+ };
+ await open("/#activity");await p.click(".initiative summary");
+ const panel=p.locator(".storyboard"),lang=panel.getByLabel("Caption language"),fmt=panel.getByLabel("Download format");
+ const defaultFormat=await fmt.inputValue();
+ await lang.selectOption("es");await fmt.selectOption("vtt");await panel.getByText("Inicio · traducción",{exact:true}).waitFor();
+ const prior=await panel.elementHandle(),oldReads=reads;
+ Object.assign(media,{review:"held",review_id:1});holdNext=true;
+ await p.clock.runFor(11000);await started.promise;await p.waitForFunction(el=>!el.isConnected,prior);
+ assert.equal(reads,oldReads+1);assert.equal(await panel.count(),0);
+ const detail=p.locator('#initiatives article[data-key="Project-3"] > details'),summary=detail.locator("summary");
+ if(mode==="explicit close"){
+   await summary.click();
+   await p.waitForFunction(()=>{const d=document.querySelector('#initiatives article[data-key="Project-3"] > details');return !d.open&&!d.querySelector("div").hasChildNodes();});
+   await summary.click();await panel.getByText(/On hold/).waitFor();
+   assert.equal(reads,oldReads+2);
+ }else if(mode==="current refusal"){
+   Object.assign(media,{review:"pending",review_id:2});refuse=true;
+   await p.clock.runFor(11000);await detail.getByText("Current details unavailable.",{exact:true}).waitFor();
+   assert.equal(reads,oldReads+2);
+   Object.assign(media,{review:"held",review_id:3});refuse=false;
+   await p.clock.runFor(11000);await panel.getByText(/On hold/).waitFor();
+   assert.equal(reads,oldReads+3);
+ }else{
+   Object.assign(media,{pin:"e".repeat(64),review:"pending",review_id:0});
+   await p.clock.runFor(11000);await panel.getByText(/Awaiting review/).waitFor();
+   assert.equal(reads,oldReads+2);
+   assert.notEqual(media.pin,priorPin);
+ }
+ held.resolve();await p.clock.runFor(150);
+ assert.equal(await lang.inputValue(),"en");assert.equal(await fmt.inputValue(),defaultFormat);
+ assert.deepEqual(posts,[]);
+ let exported;handlers.storyboard=body=>{exported=body;return {status:503,error:"Synthetic explicit export checked."};};
+ await lang.selectOption("es");await fmt.selectOption("vtt");
+ await panel.getByRole("button",{name:"Download",exact:true}).focus();await p.keyboard.press("Enter");
+ await panel.getByText("Synthetic explicit export checked.",{exact:true}).waitFor();
+ assert.deepEqual(exported,{project_id:3,work_id:19,pin:media.pin,review_id:media.review_id,action:"export",language:"es"});
+ assert.equal(posts.length,1);
+});

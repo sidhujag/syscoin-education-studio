@@ -4,11 +4,13 @@ from unittest.mock import patch
 
 from studio import agent_apps, agent_peer_tools, agent_wasm, app_search, org_agent_library as library
 from studio import org_economy, org_library_view as view, org_portable_tools, org_skill_ops, org_skills, org_store
+from studio.pg_org import Database
 from tests import seeded_roster, test_app_search, test_peer_signoffs, test_team_board_tools
 from tests.borrowed_fixture import setup_fixture
 from tests.test_org_economy import run
 from tests.test_org_shared_skills import APPROVE, CHECK, SHARE, WITHDRAW, approved
 from tests.test_org_skills import NOW, apply
+from tests.test_peer_records import HTTPStatusError
 from tests.tool_signatures import sign_release
 
 
@@ -75,6 +77,7 @@ class Releases(TestCase):
             self.assertFalse(self.owner(search=key)["items"])
             self.assertFalse(self.find(key))
             self.assertFalse(self.client.discover(key, kinds=["tool"])["items"])
+            self.assertRaises(HTTPStatusError, self.peer.b.fetch, key, grant=self.peer.gb)
             with self.w.db() as db:
                 scope, _ = library._access(db, self.w.now, self.reader)
                 self.assertRaises(org_store.Conflict, library.release, scope, key)
@@ -119,6 +122,11 @@ class Releases(TestCase):
             worker, = self.client.discover(key, kinds=["tool"])["items"]
             for hit in (owner, worker):
                 self.assertEqual((hit["kind"], hit["release"], hit["state"]), ("tool", key, "approved"))
+            download = self.peer.b.fetch(worker["release"], grant=self.peer.gb)
+            self.assertEqual(download["record"]["release"], key)
+            self.assertNotIn("Written example", str(download))
+            self.assertNotIn(SHARE["name"], str(download))
+            self.assertNotIn(SHARE["intent"], str(download))
             with self.w.db() as db:
                 scope, _ = library._access(db, self.w.now, self.reader)
                 current = library.release(scope, key)
@@ -130,6 +138,7 @@ class Releases(TestCase):
                 if key != self.peer_key:
                     self.assertEqual((detail["runs"], detail["reusers"], detail["task_key"]), (0, 0, ""))
                     selected = library.fetch(scope, key)
+                    self.assertEqual(selected, download)
                     self.assertEqual(selected["record"], current)
                     artifact = selected["artifact"]
                     if key == wasm:
@@ -145,6 +154,7 @@ class Releases(TestCase):
             db.execute("INSERT INTO org_peer_limits VALUES(%s,'tools',1,1,0)", (self.reader,))
         for key in keys:
             self.assertFalse(self.client.discover(key, kinds=["tool"])["items"])
+            self.assertRaises(HTTPStatusError, self.peer.b.fetch, key, grant=self.peer.gb)
             with self.w.db() as db:
                 scope, _ = library._access(db, self.w.now, self.reader)
                 self.assertRaises(org_store.Conflict, library.release, scope, key)
@@ -159,6 +169,57 @@ class Releases(TestCase):
         self.assertEqual(self.owner(kind="tool")["total"], 1)
         legacy = self.owner(item=f"tool:{self.peer.key}")["item"]
         self.assertEqual(legacy["release"], self.peer_key)
+
+    def test_displayed_release_eligibility_batched(self):
+        team, w = self.team, self.w
+        with w.db(write=True) as db:
+            self.assertIn("awaits", apply(db, w.members[0], w.now, **SHARE))
+            self.assertIn("passed", apply(db, team.peer.line[0], w.now, **CHECK))
+            for member in team.peer.line:
+                apply(db, member, w.now, **APPROVE)
+        self.read_only()
+
+        def read(**kwargs):
+            queries = []
+            def traced(method):
+                def call(db, sql, *args, **options):
+                    queries.append(sql)
+                    return method(db, sql, *args, **options)
+                return call
+            with patch.object(Database, "execute", traced(Database.execute)), patch.object(Database, "stream", traced(Database.stream)):
+                response = team.board(**kwargs)
+            return response, len(queries)
+
+        one, baseline = read()
+        self.assertEqual(one["approved_tools"]["count"], 1)
+        with w.db(write=True) as db:
+            # Scale the same independently approved calculation under distinct IDs.
+            db.execute("""INSERT INTO org_skills(id,author,sector,name,active)
+                SELECT n,author,sector,name||n,active FROM org_skills CROSS JOIN generate_series(2,100) n WHERE id=1""")
+            db.execute("""INSERT INTO org_skill_versions(skill,revision,parent,intent,field,steps,digest,state,created,due)
+                SELECT n,revision,parent,intent,field,steps,digest,state,created,due
+                FROM org_skill_versions CROSS JOIN generate_series(2,100) n WHERE skill=1""")
+            db.execute("""INSERT INTO org_tool_reviews(kind,tool,version,author,digest,reviewers)
+                SELECT kind,n::text,version,author,digest,reviewers FROM org_tool_reviews
+                CROSS JOIN generate_series(2,100) n WHERE kind='skill' AND tool='1'""")
+            db.execute("""INSERT INTO org_skill_decisions(skill,revision,actor,decision,reason,digest,created)
+                SELECT n,revision,actor,decision,reason,digest,created FROM org_skill_decisions
+                CROSS JOIN generate_series(2,100) n WHERE skill=1 ORDER BY n,id""")
+            db.execute("""INSERT INTO org_skill_trials(skill,revision,digest,actor,phase,inputs,expected,observed,
+                    elapsed_ns,timings,ok,artifact,created)
+                SELECT n,revision,digest,actor,phase,inputs,expected,observed,elapsed_ns,timings,ok,artifact,created
+                FROM org_skill_trials CROSS JOIN generate_series(2,100) n WHERE skill=1 ORDER BY n,id""")
+        many, direct = read()
+        self.assertEqual(many["approved_tools"]["count"],100)
+        cursor = many["approved_tools"]["before"]
+        page, extra = read(expanded={"approved_tools": cursor})
+        self.assertEqual(len(page["expanded"]["approved_tools"]["items"]),12)
+        self.assertLessEqual(max(direct, extra), baseline+3)
+        with w.db(write=True) as db:
+            db.execute("UPDATE org_tool_reviews SET reviewers='[]' WHERE kind='skill' AND tool='94'")
+            db.execute("UPDATE org_skill_trials SET artifact='corrupted' WHERE skill=38 AND phase='review'")
+        self.assertEqual(team.board()["approved_tools"]["count"], 98)
+        self.assertEqual(self.owner(kind="tool")["total"], 98)
 
 
 class StoredEvidence(TestCase):

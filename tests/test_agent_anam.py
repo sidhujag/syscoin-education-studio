@@ -555,7 +555,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         def context(query, ids):
             if not view:
                 wait()
-            return "", set()
+            return "", set(), lambda:("",set())
 
         self.live.speaker = NS(view=picture)
         self.live.private_input_context = context
@@ -818,7 +818,10 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         def sources(ids):
             checked.append(set(ids))
             return set(ids) if current else set()
-        self.live.private_input_context=lambda _query,ids:("",sources(ids))
+        def context(_query,ids):
+            allowed=sources(ids)
+            return "",allowed,lambda:("",allowed if current else set())
+        self.live.private_input_context=context
         result=dict(type="response.item.create",item=dict(type="function_call_output",
             call_id="t0",output="Current private native result 42"))
         self.assertIsNot(await self.live.send_current_tool(result),False)

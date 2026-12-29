@@ -144,7 +144,9 @@ class Recall(TestCase):
             ["session.started","response.event","session.closed"])
         self.assertEqual([event["type"] for event in provider if event.get("item",{}).get("call_id")=="room-search"],
             ["response.item.create"])
-        return [event["item"]["output"] for event in provider if event.get("item",{}).get("call_id")=="private-note"]
+        private=[event["item"]["output"] for event in provider if event.get("item",{}).get("call_id")=="private-note"]
+        self.assertEqual(sum(event["type"]=="response.create" for event in provider),1+len(private))
+        return private
 
     def test_meet_transport_cannot_submit_a_private_local_recall_result(self):
         sent=[]
@@ -218,7 +220,8 @@ class Recall(TestCase):
                     # renderer uses before it calls Responses. The result
                     # body remains in its private history, not in relay pins.
                     self_check=await asyncio.to_thread(check_context,"",self.private_tools)
-                    self_outer.assertEqual(self_check,("",{"private-note"}))
+                    self_outer.assertEqual(self_check[:2],("",{"private-note"}))
+                    self_outer.assertEqual(self_check[2](),("",{"private-note"}))
                     self_outer.assertEqual(self.private_tools,{"private-note"})
                     self_outer.assertIn(NOTE,str(self.history))
                     self_outer.assertNotIn(NOTE,str(relay.recall_results))
@@ -228,11 +231,11 @@ class Recall(TestCase):
                     with self_outer.agent.store(write=True) as db:
                         db.execute("UPDATE memories SET text=? WHERE id=?",
                                    ("Changed Cedar record.",self_outer.key))
-                    self_outer.assertEqual(await asyncio.to_thread(check_context,"",self.private_tools),("",set()))
+                    self_outer.assertEqual((await asyncio.to_thread(check_context,"",self.private_tools))[2](),("",set()))
                     self_outer.assertEqual(proofs,[expected]*3)
                     with self_outer.agent.store(write=True) as db:
                         db.execute("UPDATE memories SET text=? WHERE id=?",(NOTE,self_outer.key))
-                    self_outer.assertEqual(await asyncio.to_thread(check_context,"",self.private_tools),
+                    self_outer.assertEqual((await asyncio.to_thread(check_context,"",self.private_tools))[2](),
                                            ("",{"private-note"}))
                     # Even an unchanged personal note cannot be reused after
                     # the meeting's signed visit is withdrawn.
@@ -258,6 +261,118 @@ class Recall(TestCase):
         self.assertEqual([event["type"] for event in room],["session.closed"])
         for private in (NOTE,QUERY,"private-note",self.key):
             self.assertNotIn(private,str(room))
+
+    def change_after_read(self,mode):
+        if mode=="permission":
+            self.agent.memory(enabled=False)
+        elif mode=="source":
+            with self.agent.store(write=True) as db:
+                db.execute("UPDATE memories SET text=? WHERE id=?",("Changed Cedar note.",self.key))
+
+    def restore_read(self):
+        self.agent.memory(enabled=True)
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE memories SET text=? WHERE id=?",(NOTE,self.key))
+
+    def test_native_recall_rechecks_at_admission_after_executor_return(self):
+        original=asyncio.to_thread
+        for mode in ("healthy","permission","source"):
+            with self.subTest(mode=mode):
+                completed=[]
+                async def held(fn,*args,**kwargs):
+                    result=await original(fn,*args,**kwargs)
+                    if getattr(fn,"__func__",None) is agent_live.Grant.current_recall:
+                        self.assertIn(NOTE,str(result))
+                        completed.append(result)
+                        self.change_after_read(mode)
+                    return result
+                try:
+                    with patch.object(asyncio,"to_thread",side_effect=held):
+                        private=self.exercise()
+                    proof_count=len(self.proofs)
+                finally:
+                    self.restore_read()
+                    self.proofs.clear()
+                self.assertEqual(len(completed),1)
+                self.assertEqual(proof_count,1) # No repeat signed proof.
+                if mode=="healthy":
+                    self.assertEqual(len(private),1)
+                    self.assertIn(NOTE,private[0])
+                else:
+                    self.assertEqual(private,[])
+
+    def test_renderer_rechecks_at_request_admission_after_executor_return(self):
+        from collections import deque
+        from studio import agent_anam
+        original=asyncio.to_thread
+        for mode in ("healthy","permission","source"):
+            with self.subTest(mode=mode):
+                requests,completed,proofs=[],[],[]
+                def snapshot(shared,native):
+                    self.assertEqual((shared,native),([{},{}],[]))
+                    proofs.append(shared)
+                    return {},set()
+                async def run():
+                    raw=self.grant.local_recall(json.dumps(dict(query=QUERY,cursor="",open=[])))
+                    value=self.grant.current_recall(raw["result"],raw["pins"],raw["shared"])
+                    self.assertIn(NOTE,str(value))
+                    renderer=object.__new__(agent_anam.Conversation)
+                    renderer.calls={"private-note":(1,tool("local_recall","private-note",
+                        dict(query=QUERY,cursor="",open=[])).event["item"])}
+                    renderer.private_tools=set()
+                    renderer.turn=1
+                    renderer.closing=False
+                    renderer.speaker=None
+                    renderer.history=deque([[{"role":"user","content":"Keep this meeting question."}]],maxlen=96)
+                    renderer.continue_turn=None
+                    renderer.image=None
+                    renderer.directed=False
+                    renderer.runtime="Synthetic renderer"
+                    renderer.config=packet()["session"]
+                    renderer.preparing=1
+                    class Events:
+                        async def __aenter__(self):return self
+                        async def __aexit__(self,*args):pass
+                        async def __aiter__(self):
+                            yield NS(type="response.completed",response=NS(id="fresh",usage=None))
+                    async def create(**kwargs):
+                        requests.append(kwargs)
+                        return Events()
+                    async def record(*args,**kwargs):pass
+                    renderer.client=NS(responses=NS(create=create))
+                    renderer._event=record
+                    relay=agent_live_sdk._Relay(self.grant,renderer,None,{"local_recall"},"fixture")
+                    renderer.private_input_context=relay.current_renderer_context
+                    event=dict(type="response.item.create",item=dict(type="function_call_output",
+                        call_id="private-note",output=json.dumps(value)))
+                    self.assertIsNot(await renderer.send_current_tool(event),False)
+                    relay.remember_recall("private-note",value,raw)
+                    self.assertNotIn(NOTE,str(relay.recall_results))
+                    async def held(fn,*args,**kwargs):
+                        result=await original(fn,*args,**kwargs)
+                        if fn==relay.current_renderer_context:
+                            self.assertEqual(result[:2],("",{"private-note"}))
+                            completed.append(result)
+                            self.change_after_read(mode)
+                        return result
+                    with (patch.object(agent_live.Grant,"source_snapshot",side_effect=snapshot),
+                          patch.object(asyncio,"to_thread",side_effect=held)):
+                        await renderer._reply(1)
+                try:
+                    asyncio.run(run())
+                finally:
+                    self.restore_read()
+                    self.proofs.clear()
+                self.assertEqual(len(completed),1)
+                self.assertEqual(len(proofs),1) # No repeat signed proof.
+                self.assertEqual(len(requests),1)
+                request=requests[0]
+                self.assertIn("Keep this meeting question.",str(request["input"]))
+                if mode=="healthy":
+                    self.assertIn(NOTE,str(request["input"]))
+                else:
+                    self.assertNotIn(NOTE,str(request["input"]))
+                    self.assertIn("Original private tool result is no longer available.",str(request["input"]))
 
     def test_signed_visit_revoke_during_recall_never_sends_private_result(self):
         self.cut=True

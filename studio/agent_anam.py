@@ -499,7 +499,12 @@ class Conversation:
             query=" ".join(row.get("content","") for row in reversed(items)
                            if row.get("role")=="user" and isinstance(row.get("content"),str))[:2000]
             try:
-                context,current=await asyncio.to_thread(self.private_input_context,query,private)
+                _,_,admit=await asyncio.to_thread(self.private_input_context,query,private)
+                # A completed proof may wait on the event loop while the
+                # local owner withdraws a selected source. Consume only
+                # its current local pins immediately before the provider
+                # request; never repeat the signed RPC or hold a DB lock.
+                context,current=admit()
             except Exception:
                 # A late context refusal must not win over the actual
                 # hang-up receipt with a synthetic connection loss.

@@ -754,13 +754,16 @@ class _Relay:
             return self._current_turn(origin)
         return current(call,turn=origin) if origin is not None else current(call)
 
-    async def _send_tool(self,send,event,call):
+    async def _send_tool(self,send,event,call,*,admit=None):
         # _while_open schedules delivery on another turn of the event loop.
         consumed=event["type"]=="response.create"
-        if not self._can_deliver(call,consumed=consumed):
+        if (not self._can_deliver(call,consumed=consumed)
+                or admit is not None and (not admit() or not self._can_deliver(call,consumed=consumed))):
             if not consumed:
                 self._discard_tool(call)
             return False
+        # The local-only admission check cannot yield another queued turn
+        # before entering the provider send. No DB lock spans that await.
         return await send(event)
 
     def _discard_tool(self,call):
@@ -1140,25 +1143,27 @@ class _Relay:
                                 asyncio.to_thread(self.grant.current_recall,value,result["pins"],result["shared"]),replayable_read=True)
                             if not self._keep_tool(call,value is not None):
                                 continue
-                            if value.get("items"):
-                                self.recalled=True
-                                self.recall_sources.update(record["source"] for record in value["items"]
-                                                           if record["source"] in attention.SOURCES)
+                        private_items=local_recall and isinstance(value,dict) and bool(value.get("items"))
+                        # The signed check above may have returned while the
+                        # result waited for the event loop. At actual admission
+                        # recheck exactly the allowed items, with no new RPC.
+                        admit=(lambda:self.grant.recall_current(value,result["pins"],result["shared"])==value) if private_items else None
                         output=value if item["name"]=="view_screen" or isinstance(value,str) else agent_store.encode(value)
                         response=dict(type="function_call_output",call_id=call,output=output)
                         _result(response,item["name"]=="view_screen")
                         _bounded(response,_keys(self.grant),256*1024 if item["name"]=="view_screen" else 32768)
                         event=dict(type="response.item.create",item=response)
-                        if (item["name"]=="local_recall" and isinstance(value,dict) and value.get("items")
-                                and (send_current:=getattr(self.live,"send_current_tool",None))):
+                        send_current=getattr(self.live,"send_current_tool",None) if private_items else None
+                        if await self._while_open(self._send_tool(send_current or self.live.send,event,call,admit=admit)) is False:
+                            continue
+                        if private_items:
+                            self.recalled=True
+                            self.recall_sources.update(record["source"] for record in value["items"]
+                                                       if record["source"] in attention.SOURCES)
                             # Anam sends fresh Responses requests. Retain only the exact
                             # admitted source pins, so its raw prior result can be qualified.
-                            if await self._while_open(self._send_tool(send_current,event,call)) is False or not self._can_deliver():
-                                continue
-                            self.remember_recall(call,value,result)
-                        else:
-                            if await self._while_open(self._send_tool(self.live.send,event,call)) is False:
-                                continue
+                            if send_current and self._can_deliver():
+                                self.remember_recall(call,value,result)
                         if self._can_deliver():
                             await self._while_open(self._send_tool(self.live.send,dict(type="response.create"),call))
                     continue  # Tool args/results/response events stay worker-local.
@@ -1236,7 +1241,10 @@ class _Relay:
         if not self._can_deliver() or not self._current():
             raise ValueError("Check the current call authority.")
         if not context and not ids:
-            return "",set()
+            def admit_empty():
+                _require(self._current() and self._can_deliver())
+                return "",set()
+            return "",set(),admit_empty
         recall=self.recall_results.copy()
         native=ids-recall.keys()
         # Identical ordered pages and exact source/body pins share checks
@@ -1252,20 +1260,30 @@ class _Relay:
             checks=self.native.source_checks(records) if self.native else []
             visible,valid=read_current(lambda:self.grant.source_snapshot(required,checks),self._current)
         native_allowed=self.native.checked_results(records,valid) if self.native and native else set()
-        allowed=set()
-        for (page,pins,shared_pins,_),calls in groups.values():
-            current=self.grant.recall_current(page,pins,
-                 {key:stamp for key,stamp in shared_pins.items() if visible.get(key)==stamp})
-            _require(current is not None)
-            if current==page:
-                allowed.update(calls)
-        if native_allowed and self.native.approved_results():
-            allowed.update(native_allowed)
-        context=context if (context and all(visible.get(key)==stamp for key,stamp in shared.items())
-                            and self.grant.context_access(sources,pins=ambient)) else ""
-        if not self._current() or not self._can_deliver():
-            raise ValueError("Check the current call authority.")
-        return context,allowed
+
+        def local():
+            allowed=set()
+            for (page,pins,shared_pins,_),calls in groups.values():
+                current=self.grant.recall_current(page,pins,
+                     {key:stamp for key,stamp in shared_pins.items() if visible.get(key)==stamp})
+                _require(current is not None)
+                if current==page:
+                    allowed.update(calls)
+            if native_allowed and self.native.approved_results():
+                allowed.update(native_allowed)
+            accepted=context if (context and all(visible.get(key)==stamp for key,stamp in shared.items())
+                                and self.grant.context_access(sources,pins=ambient)) else ""
+            if not self._current() or not self._can_deliver():
+                raise ValueError("Check the current call authority.")
+            return accepted,allowed
+
+        accepted,allowed=local()
+        def admit():
+            # Preserve this exact signed proof and original pin group even
+            # if its executor return sits queued before the fresh request.
+            fresh,remaining=local()
+            return accepted if fresh==accepted else "",allowed & remaining
+        return accepted,allowed,admit
 
     async def _native_read(self,item):
         import json
@@ -1761,7 +1779,10 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
         # event. No response in that startup interval may skip local consent.
         def opening_context(_query,ids):
             _require(not ids and grant.current())
-            return "",set()
+            def admit():
+                _require(grant.current())
+                return "",set()
+            return "",set(),admit
         live.private_input_context=opening_context
         async with asyncio.timeout(10):
             await grant.confirm(receive,send)

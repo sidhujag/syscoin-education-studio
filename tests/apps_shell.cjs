@@ -4422,8 +4422,9 @@ test("App permission refusal stays readable through a refresh · "+mode,async t=
   assert.deepEqual(writes,[]);assert.ok(!requests.some(b=>["call","share","vote"].includes(b.action)));
 });
 
-for(const when of ["before","after"])
-test("App permission refusal · disabled app · Tab to Save error "+when+" rotation",async t=>{
+for(const [when,denial] of [["before"],["after"],
+  ["before","Enable refused. Ask the app owner to restore access."],["after","Enable refused."]])
+test("App permission refusal · disabled app · Tab to Save error "+when+" rotation"+(denial?" · retry Enable":""),async t=>{
   const {p,app,requests,writes}=await mount(t,{width:320,height:240});
   app.preference_stamp="old";
   const panel=p.locator(".apps-host"),summary=panel.locator(".ap-settings summary"),enable=button(panel,"Enable app");
@@ -4442,6 +4443,7 @@ test("App permission refusal · disabled app · Tab to Save error "+when+" rotat
       app.enabled=false;app.preference_stamp="current";app.permissions.present=false;
       return route.fulfill({status:409,json:{error:text}});
     }
+    if(denial&&saves.length===2)return route.fulfill({status:403,json:{error:denial}});
     app.enabled=body.enabled;
     return route.fulfill({json:{item:app}});
   });
@@ -4489,8 +4491,28 @@ test("App permission refusal · disabled app · Tab to Save error "+when+" rotat
   const first={...base,preference_stamp:"old",subscribed:true};
   await nextAction(p,true);assert.ok(await enable.evaluate(el=>el===document.activeElement));
   assert.deepEqual(saves,[first]);
-  await p.keyboard.press("Enter");await summary.waitFor();
-  assert.deepEqual(saves,[first,{...base,preference_stamp:"current",enabled:true}]);
+  const current={...base,preference_stamp:"current",enabled:true};
+  await p.keyboard.press("Enter");
+  if(denial){
+    const error=panel.getByRole("status").filter({hasText:denial});
+    const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    const inView=el=>{
+      const r=el.getBoundingClientRect(),b=el.closest(".ap-scroll").getBoundingClientRect();
+      return el===document.activeElement&&el.matches(":focus-visible")&&
+        r.top>=b.top-.5&&r.bottom<=b.bottom+.5&&r.left>=b.left-.5&&r.right<=b.right+.5&&
+        el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    };
+    await error.waitFor();await paint();
+    if(!await enable.evaluate(el=>el===document.activeElement)){
+      assert.ok(await error.evaluate(inView),"Keep the focused refusal in view");
+      await nextAction(p,true);await paint();
+    }
+    assert.ok(await enable.evaluate(inView),"Keep the focused retry in view");
+    assert.deepEqual(saves,[first,current]);
+    await p.keyboard.press("Enter");
+  }
+  await summary.waitFor();
+  assert.deepEqual(saves,denial?[first,current,current]:[first,current]);
   assert.equal(app.subscribed,false);assert.deepEqual(writes,[]);
   assert.ok(!requests.some(b=>["call","share","respond","vote"].includes(b.action)));
 });

@@ -689,7 +689,7 @@ export function createApps(host){
     // A form footer can shorten the entire pane, including controls
     // reached above the form while its operations were still loading.
     if(movingFocus||target===body||!target.matches(":focus-visible")||
-       !main.querySelector(".ap-settings,.ap-setting-detail"))return;
+       !main.querySelector(".ap-settings,.ap-setting-status"))return;
     // A notice taking focus back from its detail is still the same
     // reading position. Only fresh navigation should reveal it offscreen.
     const returning=relatedTarget instanceof Node&&target.contains(relatedTarget);
@@ -1915,6 +1915,7 @@ export function createApps(host){
     main.querySelector(".ap-preference-refusal")?.remove();
     const matches=()=>Object.keys(values).every(key=>app[key]===values[key]);
     const info=status(),saving="Saving…",slow="Still saving. Please wait…";
+    info.classList.add("ap-setting-status");
     const checking="Checking the current setting…",changed="This setting changed again.";
     const value="subscribed" in values?settingSlot(info,[
       saving,slow,checking,changed,followStatus(app,false),followStatus(app,true)
@@ -2010,9 +2011,9 @@ export function createApps(host){
       updateSettingNotice(info,message(e),{error:true});
     }finally{
       control.disabled=false;
-      // Returning focus also reveals a settings button on the next frame.
-      // Keep the notice as the Tab anchor if the reader left it behind.
-      if(live(token)&&onStatus()&&(removeInfo||!main.contains(info)||inView())){
+      // A short pane may only fit the reply. Keep it as the keyboard
+      // anchor until Shift+Tab so focus never jumps to a hidden retry.
+      if(live(token)&&onStatus()&&(removeInfo||!main.contains(info)||inView()&&elementPlacement(control)?.full)){
         control.focus({preventScroll:true});
       }
       if(removeInfo)info.remove();

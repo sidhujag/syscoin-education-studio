@@ -93,6 +93,7 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
  #nav button[aria-current="page"],
  .roster-mode button[aria-pressed=true],
  .task-filter button[aria-pressed=true],
+ #chat-filter button[aria-pressed=true],
  :is(#participant-home,.ap-panel) .ap-btn.ap-segment[aria-pressed=true],
  #knowledge-filters button[aria-pressed=true],
  .ap-member-option[aria-selected=true]>*,
@@ -123,6 +124,10 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
  header .mast :is(.brand,#nav button,#logout){min-width:44px;min-height:44px}
  .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a{min-height:44px}
  #work-archive :is(summary,button){min-height:44px;align-content:center}
+ #work-tools>details.learn-item>summary,#compute-receipts>summary,#community>summary{min-height:44px;align-content:center}
+ /* Reuse the existing closed disclosure spacing as part of its native target. */
+ #work-tools>details[data-work-tool]:not([open]){padding-block:0}
+ #work-tools>details[data-work-tool]:not([open])>summary{padding-block:13px}
  .workspace-goal{align-items:center}
  .workspace-goal a{display:inline-flex;align-items:center}
 }
@@ -232,6 +237,8 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 #setup summary{cursor:pointer;color:var(--mint)}
 #engineering .buttons,#job .buttons{flex-wrap:wrap;margin-top:15px}
 #job{width:min(95vw,820px)}
+#job>.row{flex-wrap:wrap}
+#close-job{margin-inline-start:auto}
 #job-content p{white-space:pre-wrap;margin:12px 0}
 #job-alert:empty,.pin:empty{display:none}
 #job pre{max-height:35vh;overflow:auto;background:var(--bg);padding:12px;border-radius:8px}
@@ -275,8 +282,14 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #agent-host .row,#collaboration .row{flex-wrap:wrap}
 #shared-overview{white-space:pre-wrap;max-height:14rem;overflow:auto}
 #work-team-actions{flex-wrap:wrap}
+#service-health>.row{flex-wrap:wrap}
 #service-health>.scope{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:20px;padding-top:18px;border-top:1px solid var(--hair)}
 @media(max-width:760px){#service-health>.scope{grid-template-columns:1fr}}
+/* Preserve whole words at enlarged text sizes, but bound individual long tokens to the row. */
+@media(width > 760px){
+ #service-health>.scope{display:flex;flex-wrap:wrap}
+ #service-health>.scope>div{flex:1 1 0;min-width:auto;max-width:100%;overflow-wrap:break-word}
+}
 #shared-work h3{margin-bottom:12px}
 #shared-work{margin:0;padding:0}
 #shared-work label{margin-top:0;font-weight:600}
@@ -385,6 +398,9 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .gate{text-align:center;width:min(495px,93vw);background:#12221ef5;box-shadow:0 20px 100px #02070570}
 .gate h1{font-size:clamp(36px,5vw,48px);margin:35px 0 12px}
 .gate .brand,#google{display:flex;justify-content:center}
+/* Keep brand words intact at enlarged type, borrowing at most the existing
+   22px panel padding only when the brand font grows beyond 40px. */
+.gate .brand{flex-wrap:wrap;margin-inline:clamp(-22px,calc(40px - 1em),0px)}
 #google{margin:30px auto 8px;min-height:44px}
 #feedback{font-size:14px;color:var(--muted)}
 #retry{margin-top:12px}
@@ -399,8 +415,9 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .search{width:100%}
 main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #workspace:has(>:is(#team,#activity):not([hidden]))>.intro{gap:6px;align-items:stretch;margin-bottom:10px}
-#workspace:has(>:is(#team,#activity):not([hidden])) .stats{justify-content:flex-start;gap:18px;container:workspace-stats / inline-size}
-#workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:flex;align-items:baseline;gap:7px;padding-left:8px}
+#workspace:has(>:is(#team,#activity):not([hidden])) .stats{justify-content:flex-start;gap:18px;container:workspace-stats / inline-size;flex-wrap:wrap}
+#workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:flex;align-items:baseline;gap:7px;padding-left:8px;flex-wrap:wrap}
+#workspace:has(>:is(#team,#activity):not([hidden])) .stats span{overflow-wrap:break-word}
 /* Keep the next inline statistic fixed when the initial dash becomes a count. */
 #workspace:has(>:is(#team,#activity):not([hidden])) .stats strong{font-size:22px;min-inline-size:3ch}
 #workspace:has(>:is(#team,#activity):not([hidden])) h1#heading{font-size:36px}
@@ -410,10 +427,11 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #directory .team-chat{margin-bottom:6px}
 #directory .map{padding:10px}
 }
-/* Enlarged text in a compact header needs the label's column rather than
-   the remaining sliver beside its reserved count. Keep two statistics. */
+/* Keep equal columns where whole labels fit; allow another row when
+   enlarged reading text needs more space beside its reserved count. */
 @container workspace-stats (max-width:14em){
- #workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:grid;flex:1 1 0;align-self:stretch;align-items:start;grid-template-rows:1fr auto;gap:4px}
+ #workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:grid;flex:1 1 0;align-self:stretch;align-items:start;grid-template-rows:1fr auto;gap:4px;min-width:min-content}
+ #workspace:has(>:is(#team,#activity):not([hidden])) .stats span{min-width:min-content}
 }
 /* Preserve reading styles for static notes without loading private reflections in Chats. */
 .learning{margin:.6rem 0 1rem}
@@ -465,6 +483,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox{width:min(470px,95vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
 #chat-inbox .row{justify-content:space-between}
 #chat-inbox h2{margin:0}
+@media(any-pointer:coarse){#inbox-close{min-width:44px;min-height:44px}}
 #inbox-items{margin:18px 0;max-height:44dvh;overflow:auto}
 #inbox-hint{flex:1 1 200px}
 #inbox-notify{white-space:nowrap;flex:none}
@@ -631,7 +650,8 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #edit-versions p{color:var(--fg);font-size:16px;white-space:pre-wrap;unicode-bidi:plaintext;margin-top:4px}
 #edit-versions small{display:flex;flex-wrap:wrap;justify-content:space-between;gap:3px 12px}
 #edit-versions strong{color:var(--mint)}
-#message-history>.row{margin-bottom:10px;flex-wrap:nowrap}
+#message-history>.row{margin-bottom:10px;flex-wrap:wrap}
+:is(#message-history,#preview-details)>.row>.icon{min-width:max(44px,1em);min-height:max(44px,1em);margin-inline-start:auto}
 #versions-close{flex:none;font-size:24px}
 @media(max-height:390px){
  dialog.message-dialog{padding:12px 16px}
@@ -1073,7 +1093,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #attachments{padding:3px 8px}
 #attachments small{font-size:11px}
 #file-count{display:none}
-#preview-details .row{flex-wrap:nowrap;justify-content:space-between}
+#preview-details .row{flex-wrap:wrap;justify-content:space-between}
 #preview-details p{margin:6px 0;line-height:1.45}
 .thumb{position:relative;display:block}
 .thumb span{position:absolute;inset:auto auto 2px 2px;font-size:10px;line-height:1;pointer-events:none;text-shadow:0 1px 2px #000}
@@ -1300,7 +1320,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 }
 .research-editor .research-evidence,#research-scopes .research-evidence,.initiative .research-evidence{color:var(--fg)}
 .research-hold{color:#ffccac}
-.learn-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+/* Keep at most two compact fields per row; enlarged numeric limits need
+   room for their whole value rather than an invisible decimal suffix. */
+.learn-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(7.5em,calc((100% - 12px)/2))),1fr));gap:12px}
+/* Let the insets yield to ten digit widths in a compact pair. */
+.learn-fields input:is([type=number],[inputmode=decimal]){padding-inline:clamp(6px,50% - 5ch,15px)}
 @media(max-width:520px){
   .learn-facts{display:block}
   .learn-facts dt{font-size:13px;margin-top:9px}
@@ -1496,7 +1520,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #team-task :is(.task-refresh,.task-contact) svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
 #team-task .task-contact{display:inline-flex;align-items:center;gap:8px;text-decoration:none;text-align:start}
 #team-task .task-context+.task-title{margin-top:4px}
-#team-task .task-report time{white-space:nowrap}
+#team-task .task-report time{white-space:normal;overflow-wrap:anywhere}
 #team-task .task-contact:hover bdi{text-decoration:underline}
 #team-task .task-facts{font-size:14px}
 #team-task .task-responsible{margin:0}
@@ -1667,6 +1691,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #rail-start>.row{border-bottom:1px solid var(--hair);padding:14px 22px}
 #rail-start h3{flex:1;font-size:19px}
 #rail-start #rail-close{min-height:max(44px,1.4em)}
+@media(any-pointer:coarse){#rail-start #rail-back{min-width:44px;min-height:max(44px,1.4em)}}
 #rail-start #rail-board{flex:1;overflow:auto;padding:18px clamp(16px,3vw,40px);scrollbar-width:thin}
 #rail-board .task-card{background:#172d25;border-color:#355346;padding:18px;gap:12px}
 #rail-board .task-card:hover{background:#203b31;border-color:#618e78}
@@ -1724,6 +1749,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #rail-pages button,#rail-retry,#rail-contacts,#rail-expand,.rail-empty{font-size:13px;color:#a2b4ac;padding:6px 12px}
 #rail-notice:empty,#rail-outcome:empty{display:none}
 #rail-notice,#rail-stale,#rail-outcome{font-size:13px;max-height:22%;overflow:auto;padding:8px 10px;color:#ffd6a7}
+/* A short fixed reconnecting notice belongs to the outer rail scroll. */
+#rail-stale{flex:none;max-height:none}
 #rail-outcome{color:var(--fg)}
 #rail-shortcuts{display:grid;grid-template-columns:1.15fr 1fr;flex:none;padding:8px 0 12px;
  border-top:1px solid #293632}
@@ -2342,6 +2369,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 /* With the keyboard up, keep the conversation and return path together.
    The usual tools open on demand without moving the draft. */
 #thread-context,#side-close .thread-back{display:none}
+/* The compact thread Back arrow follows the logical navigation edge. */
+#side-close:dir(rtl) .thread-back{transform:scaleX(-1);transform-origin:center;transform-box:view-box}
 .chat-options,#chat-actions{display:contents}
 #detail .chat-head #chat-tools{display:none}
 /* A second header would crowd out the reader beside a reply and its status. */
@@ -2717,6 +2746,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #chat-history>.chats{border:0;margin:0}
 #chat-history .chat-heading{align-items:center}
 #chat-history .chat-heading h2{max-width:100%}
+@media(any-pointer:coarse){#chat-history #history-close,#chat-history #chat-filter button{min-width:44px;min-height:44px}}
 #briefing{grid-template-columns:1fr}
 
 #rail-board:empty,#rail-board:not(:empty)+#rail-summary{display:none}

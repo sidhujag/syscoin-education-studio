@@ -72,7 +72,6 @@ class MediaFence(TestCase):
         from psycopg.conninfo import make_conninfo
         from studio import pg_workspace
         from studio.pg_store import Pool
-        from tests.native_pg_fixture import SOURCES
         with self.workspace.pool.connection() as pg:
             schema, = pg.execute("SELECT current_schema()").fetchone()
         # A genuine new PostgreSQL session defaults to repeatable read.
@@ -80,7 +79,7 @@ class MediaFence(TestCase):
                             options=f"-csearch_path={schema} -cdefault_transaction_isolation=repeatable\\ read")
         pool = Pool(dsn,shared=True)
         self.addCleanup(pool.close)
-        reader = pg_workspace.Workspace(pool, SOURCES)
+        reader = pg_workspace.Workspace(pool)
         with pool.connection() as pg:
             self.assertEqual(pg.execute("SHOW default_transaction_isolation").fetchone()[0],"repeatable read")
         with reader.org_database() as db:

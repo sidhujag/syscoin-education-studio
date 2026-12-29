@@ -272,12 +272,24 @@ def _routes(db, actor, config):
             and c["payer"] == config["payer"] and c["private"] and c["structured"] and c["available"]}
 
 
+_SPENT = """coalesce(sum(max(coalesce(r.cost,0),coalesce(r.reserve,0))),0)
+                FROM agent_model_steps s JOIN agent_model_runs r USING(actor,usage_ref)
+                WHERE s.actor=?"""
+
+
 def _spent(db, actor, goal):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_steps'").fetchone():
-        return db.execute("""SELECT coalesce(sum(max(coalesce(r.cost,0),coalesce(r.reserve,0))),0)
-                FROM agent_model_steps s JOIN agent_model_runs r USING(actor,usage_ref)
-                WHERE s.actor=? AND s.goal=?""", (actor, goal)).fetchone()[0]
+        return db.execute("SELECT "+_SPENT+" AND s.goal=?", (actor, goal)).fetchone()[0]
     return 0
+
+
+def _spent_by_goal(db, actor, goals):
+    # One read-only inspection snapshot; no cached spend on dispatch paths.
+    if not goals or not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_steps'").fetchone():
+        return {}
+    return dict(db.execute("SELECT s.goal,"+_SPENT+"""
+        AND s.goal IN (SELECT value FROM json_each(?)) GROUP BY s.goal""",
+        (actor, encode(list(goals)))))
 
 
 def single_terminal(db, actor, row, root):

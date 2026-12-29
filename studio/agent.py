@@ -560,11 +560,12 @@ class Agent:
             policies = {}
             if goals and db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone():
                 policies = {r["goal"]:r for r in db.execute("SELECT goal,config,route,effort FROM agent_goal_loops")}
+            loop_spend = agent_iterative._spent_by_goal(db,self.actor,policies)
             for goal in goals:
                 if spec := policies.get(goal["id"]):
                     config = json.loads(spec["config"])
                     goal["loop"] = dict(step_limit=config["steps"], remaining_steps=max(0,config["steps"]-goal["step"]),
-                        budget_micros=config["budget_micros"], reserved_micros=agent_iterative._spent(db,self.actor,goal["id"]),
+                        budget_micros=config["budget_micros"], reserved_micros=loop_spend.get(goal["id"],0),
                         next_route=spec["route"], next_effort=spec["effort"])
                     if goal["state"] == agent_iterative.READY:
                         goal["state"] = "ready"

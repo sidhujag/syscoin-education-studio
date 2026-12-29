@@ -25,8 +25,6 @@ def _item(db, actor, key):
     if item["story"] and not item["simulated"]:
         from . import org_storyboard
         item.update(org_storyboard.review_flags(db,key))
-        if actor!=item["member_id"] and (excerpts:=org_storyboard.evidence(item["sources"])):
-            item["media_evidence"]=excerpts
     return item
 
 
@@ -48,6 +46,3 @@ def acknowledge(db, actor, message, now):
     """A current signed inbox receipt acknowledges exactly its original event."""
     db.execute("UPDATE org_events SET unread=0 WHERE id=%s AND peer_id=%s",(message["id"],actor))
     db.execute("DELETE FROM org_delivery WHERE event_id=%s",(message["id"],))
-    if message["kind"]=="handoff" and message.get("reply_to") and message.get("body"):
-        from . import org_replies
-        org_replies.coaching_read(db,message["id"],at=now)

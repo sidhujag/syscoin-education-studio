@@ -9,40 +9,19 @@ from datetime import datetime, timezone
 import json
 
 from studio import org_lab, org_roster as roster, org_work as work
-from studio import org_direction, org_chat
-from studio.org_direction import CHARTER, PURPOSE
+from studio import org_chat
 from studio.org_store import DAY, settings
 from studio.org_brain import _object, _choice, _contacts
 
 
 # Archived hosted packet vocabulary only, not an offered runtime capability.
 READS = {
-    "rpc": "Public RPC + explorer samples. data.items has id, label, status, head, delta, observed_at, history.",
-    "upstream": "Recent public project, release and pull request metadata from Studio's cache.",
-    "developers": "Public change evidence and developer documentation.",
-    "media": "Citable reference material for an educational piece.",
-    "community": "Local terminology and public documentation for your audience.",
-    "settlement": "Dated comparison of Starknet's proposed L1 with Syscoin, including source links.",
     "activity": "My team's internal workload. data.items has name, turns, pending, last_at. Never user adoption.",
-    "library": "Look up a Studio source by its ID from the reading list.",
-    "zksys": "Read-only zkSYS Genesis testnet height and SHA-256 check.",
-    "tanenbaum": "Read-only Tanenbaum testnet height and SHA-256 check.",
 }
-TESTNET = {"zksys", "tanenbaum"}
+
 
 def _last_read(db, who, now):
-    saved = json.loads(who["tool"] or "{}")
-    if key := saved.get("public_cache"):
-        from studio import cloud_readings, org_briefs
-        if not cloud_readings.enabled():
-            return {}
-        if key in ("rpc", "zksys", "tanenbaum"):
-            return cloud_readings.network(db, now, key)
-        if key in ("upstream", "developers"):
-            report = (org_briefs.engineering if key == "upstream" else org_briefs.developers)(db, now)
-            return dict(report, public_cache=key)
-        return {}
-    return saved
+    return json.loads(who["tool"] or "{}")
 
 
 def _perspective_schema():
@@ -157,8 +136,6 @@ def _personal(db, who, context, now, index, trace, *, browse=False, include_hist
         # assignment filtering separately watches what the worker receives.
         from studio import org_lineage
         context["you"]["focus"] = org_lineage.Inputs().focus(db,now,who)
-    from studio import org_personal
-    org_personal.prune_history(db,who["id"],context)
     org_spoken.attach(db,who,now,context,trace,include_history=include_history)
 
 
@@ -180,19 +157,14 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
     incoming, attachments, projects = historical_delivery.packet(
         db, who["id"], now=now, media=media, reading=who["reading_project"] or None)
     contacts = _contacts(db, who, incoming)
-    from studio import cloud_readings
-    if cloud_readings.enabled():
-        reads = {**READS, "rpc":"Dated public zkSYS and Tanenbaum RPC samples with history.",
-                 **{chain:f"Cached {chain} chain ID and height. No live request." for chain in TESTNET}}
-    else:
-        reads = {k:v for k,v in READS.items() if ctl["testnet"] or k not in TESTNET}
+    reads = READS.copy()
     context = {
-        "at":datetime.fromtimestamp(now,timezone.utc).isoformat(), "purpose":PURPOSE,
+        "at":datetime.fromtimestamp(now,timezone.utc).isoformat(), "purpose":ctl["goal"],
         "you":_fields(who,"id name role rank region personality interests outlook focus turns last_at"),
         "messages":incoming, "contacts":list(contacts.values()), "memory":[],
         "my_work":attachments,
         "last_read":_last_read(db,who,now), "available_readings":reads,
-        "reading_list":list(catalog), "analysis_language":org_lab.LANGUAGE,
+        "analysis_language":org_lab.LANGUAGE,
     }
     if include_history:
         context["earlier_owner_messages"] = [dict(m) for m in db.execute("""SELECT id,kind,title,body,created_at
@@ -206,7 +178,7 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
     context["practice"] = [dict(m) for m in db.execute(f"""SELECT id,title,detail,work_id FROM org_milestones
         WHERE member_id=%s AND {org_growth.current(db)} ORDER BY id DESC LIMIT 4""",(who["id"],))]
     if manager:
-        context.update(charter=CHARTER, direction=ctl["goal"], review_due=0<who["review_at"]<=now,
+        context.update(direction=ctl["goal"], review_due=0<who["review_at"]<=now,
             staffing={"permitted":bool(ctl["staffing"]), "can_add_manager":roster.capacity(db,who["id"],"manager"),
                       "can_add_staff":roster.capacity(db,who["id"],"staff")})
         if who["rank"]=="coordinator":

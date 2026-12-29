@@ -11056,8 +11056,8 @@ for(const [width,height] of [[320,340],[1180,280]])test("Peer work keyboard · d
  const after=await refresh.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:el===document.activeElement}));
  assert.ok(after.focus&&Math.abs(after.y-before.y)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
 });
-async function learningPage(t,width,view,configure=()=>{}){
-  const page=await portal(t,{width}),{p,user,posts,handlers,open,reads,config}=page;
+async function learningPage(t,width,view,configure=()=>{},options={}){
+  const page=await portal(t,{width,...options}),{p,user,posts,handlers,open,reads,config}=page;
   await pauseBeforeOpen(p,2);
   const shared_work={enabled:true,explicit:true};
   Object.assign(config,{independent:true,founder_pending:false,shared_work});
@@ -51041,7 +51041,7 @@ for(const width of [320,1180])for(const mode of ["trusted wheel","newer focus"])
   const cursor="1:1800000000:11";
   const {p,handlers,posts,data}=await learningPage(t,width,"activity",board=>{
     board.studies=Array.from({length:100},(_,i)=>({...board.studies[0],id:110-i,status:"proposed",title:"Comparison "+(110-i)}));board.older_studies=cursor;
-  });
+  },{wheel:mode==="trusted wheel"});
   const box=p.locator("#experiments"),older=box.getByRole("button",{name:"Older experiments",exact:true});
   const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve({status:503,error:"Unavailable"}));
   let requests=0;
@@ -51050,7 +51050,14 @@ for(const width of [320,1180])for(const mode of ["trusted wheel","newer focus"])
   await p.keyboard.press("Enter");await started.promise;assert.ok(await older.isDisabled());
   await p.evaluate(()=>{window.actualLearningWheel=false;document.addEventListener("wheel",e=>window.actualLearningWheel=e.isTrusted,{once:true,capture:true,passive:true});});
   if(mode==="trusted wheel"){await p.mouse.move(width/2,170);await boardWheel(p,-500);}
-  else await p.locator("#work-back").focus();
+  else {
+    await p.locator("#work-back").focus();
+    // WebKit can report focus before native scrolling reaches the control.
+    await p.waitForFunction(()=>{
+      const back=document.querySelector("#work-back"),r=back.getBoundingClientRect();
+      return document.activeElement===back&&r.top>=0&&r.bottom<=innerHeight;
+    });
+  }
   const chosen=await p.evaluate(()=>({y:scrollY,trusted:actualLearningWheel,active:document.activeElement.id||document.activeElement.tagName}));
   if(mode==="trusted wheel")assert.ok(chosen.trusted&&chosen.y<=before.y-400);
   else assert.equal(chosen.active,"work-back");
@@ -51062,4 +51069,35 @@ for(const width of [320,1180])for(const mode of ["trusted wheel","newer focus"])
   if(mode==="trusted wheel")assert.ok(after.focus);
   else assert.equal(after.active,"work-back");
   assert.ok(Math.abs(after.y-chosen.y)<=1,JSON.stringify({chosen,after}));
+});
+
+for(const width of [320,1180])for(const direction of ["Older experiments","Back to latest experiments"])
+test("Learning pagination · "+direction+" retains a later reader choice at "+width,async t=>{
+  const cursor="1:1789191000:101",requests=[];
+  const page=(sample,start)=>Array.from({length:100},(_,i)=>({...sample,id:start-i,status:"proposed",title:"Comparison "+(start-i)}));
+  const {p,data,handlers,posts}=await learningPage(t,width,"activity",board=>{
+    board.studies=page(board.studies[0],200);board.older_studies=cursor;
+  });
+  await p.setViewportSize({width,height:width===320?350:670});
+  const box=p.locator("#experiments"),older=box.getByRole("button",{name:"Older experiments",exact:true});
+  const latest=direction==="Back to latest experiments",held=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  handlers.learning=async(_m,_b,_j,q)=>{
+    const before=q.get("study_before")||"";requests.push(before);
+    if(Boolean(before)!==latest){started.resolve();await held.promise;}
+    return before?{...data,studies:page(data.studies[0],100),older_studies:""}:data;
+  };
+  if(latest){await older.press("Enter");await box.locator('[data-study-id="100"]').waitFor();}
+  const action=box.getByRole("button",{name:direction,exact:true});
+  await action.press("Enter");await started.promise;
+  const outcomes=box.getByRole("heading",{name:"Outcomes",exact:true});
+  if(width<500)await outcomes.tap();else await outcomes.click();
+  const position=()=>outcomes.evaluate(e=>{
+    const r=e.getBoundingClientRect();return {top:r.top,y:scrollY,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),focus:document.activeElement.tagName};
+  });
+  const before=await position();assert.ok(before.hit);
+  held.resolve();await box.locator('[data-study-id="'+(latest?200:100)+'"]').waitFor();
+  const after=await position();console.log("MOUNTED_NEWER",JSON.stringify({width,direction,before,after,requests}));
+  assert.ok(after.hit&&after.focus===before.focus,JSON.stringify({before,after}));
+  assert.deepEqual(requests,latest?[cursor,""]:[cursor]);assert.deepEqual(posts,[]);
 });

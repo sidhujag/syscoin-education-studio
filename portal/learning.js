@@ -780,9 +780,11 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   }
   // Keep the exact confirmation/receipt path. Only the explicit launcher
   // being disabled may park focus on the visible status.
-  function actionProgress(action,reading,initial,slow){
+  function actionProgress(action,reading,initial,slow,navigating=false){
     const active=document.activeElement,owned=active===action;
-    let follow=owned,show=owned?elementPlacement(active)?.full:true;
+    // Explicit navigation brings the destination into view even when the
+    // browser has not yet scrolled the keyboard launcher into frame.
+    let follow=owned,show=!owned||navigating||elementPlacement(active)?.full;
     const location=reading?auth:actions;
     if(message.nextElementSibling!==location)box.insertBefore(message,location);
     showProgress(message,initial,slow,{announce:false});
@@ -824,7 +826,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     visual?.addEventListener("scroll",rawScroll,{passive:true});
     return {
       placeholder:message.firstChild,
-      beforeApply(){resized();show=show&&document.activeElement===park&&position()===scroll&&!reader.snapshot();},
+      beforeApply(){resized();show=show&&document.activeElement===park&&position()===scroll&&!reader.snapshot();return show;},
       finish(target=message){
         window.removeEventListener("resize",resized);window.removeEventListener("scroll",rawScroll);reader.close();
         visual?.removeEventListener("resize",resized);visual?.removeEventListener("scroll",rawScroll);
@@ -1116,16 +1118,20 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       position:()=>scrollY,limit:()=>Math.max(0,document.documentElement.scrollHeight-innerHeight)}):null;
     let revealReader=false;
     loading=true;
-    const progress=action&&(access||movingPage)?actionProgress(action,access,"Loading…",access?"Still loading access…":"Still loading experiments…"):null;
+    const progress=action&&(access||movingPage)?actionProgress(action,access,"Loading…",access?"Still loading access…":"Still loading experiments…",movingPage):null;
     controls();if(!progress)showProgress(message,"Loading…","Still loading experiments…");
-    let clearMessage=false;
+    let clearMessage=false,readingY;
     try{
       const data=await studyRead(before);
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
       if(!valid(data))throw Error();
       studyPage=before;olderStudies=typeof data.older_studies==="string"?data.older_studies:"";
-      rememberMotion();progress?.beforeApply();
+      rememberMotion();
+      const revealPage=progress?.beforeApply();
+      // Once the reader moves away, keep their position through synchronous
+      // report replacement. A newly focused control owns its own placement.
+      if(movingPage&&!revealPage&&(document.activeElement===document.body||document.activeElement===message))readingY=scrollY;
       // A first successful timestamp can wrap the toolbar and move the
       // still-owned button out of view. Capture ownership before that layout.
       revealReader=readerVisible&&keyboardRead===reader&&document.activeElement===refresh&&
@@ -1166,6 +1172,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
           if(document.activeElement===message)refresh.focus({preventScroll:true});
           message.textContent="";
         }
+        if(readingY!==undefined&&scrollY!==readingY)scrollTo({top:readingY,behavior:"instant"});
       }else progress?.finish(null);
       refresh.removeEventListener("blur",leaveReader);
       leaveReader();

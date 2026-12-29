@@ -344,8 +344,8 @@ def _test(db, who, now, row, action):
         "passed independent testing. Promotion needs a separate decision." if ok else "failed independent testing.")
 
 
-def _verified(db, row, *, reviewer=None):
-    """Recompute both tests from immutable examples, requiring a different reviewer."""
+def _verified(db, row, *, reviewer=None, author_only=False):
+    """Recompute the author's example and, after the first check, the independent test."""
     results = {}
     for test in db.execute("""SELECT * FROM org_skill_trials WHERE skill=%s AND revision=%s
                           AND phase IN ('author','review') ORDER BY id""",(row["id"],row["revision"])):
@@ -357,8 +357,12 @@ def _verified(db, row, *, reviewer=None):
                 or not isclose(test["observed"],test["expected"],abs_tol=1e-9,rel_tol=1e-9)):
             return False
         results[test["phase"]] = (test["actor"],sorted(values))
-    return ("author" in results and "review" in results and results["author"][0] == row["author"]
-            and results["review"][0] != row["author"] and results["author"][1] != results["review"][1])
+    if "author" not in results or results["author"][0] != row["author"]:
+        return False
+    if author_only:
+        return "review" not in results
+    return ("review" in results and results["review"][0] != row["author"]
+            and results["author"][1] != results["review"][1])
 
 
 def adopt(db, actor, now, id, revision, decision, reason):
@@ -528,6 +532,13 @@ def _visible(db,who,row,item):
             who["id"] in (row["author"],item["actor"],_reviewer(db,row)))
 
 
+def _run_values(db, actor, row, raw, catalog=None):
+    values,pin = ops.resolve(db,actor,row["field"],raw[0],catalog)
+    if raw!=_binding(db,actor,row,raw[0],pin):
+        raise ValueError("The inputs changed.")
+    return values
+
+
 def trial(db, actor, trial_id):
     """Expand a measurement by ID without distributing raw inputs in every prompt."""
     who = _member(db,actor)
@@ -543,10 +554,8 @@ def trial(db, actor, trial_id):
         if item["actor"]!=actor:
             return None
         try:
-            values,pin = ops.resolve(db,actor,row["field"],raw[0])
+            values = _run_values(db,actor,row,raw)
         except ValueError:
-            return None
-        if raw!=_binding(db,actor,row,raw[0],pin):
             return None
     else:
         values = raw
@@ -557,6 +566,70 @@ def trial(db, actor, trial_id):
                 timings_ns=json.loads(item["timings"]),elapsed_ns=item["elapsed_ns"],cents=None,
                 baseline=json.loads(item["baseline"]) if item["baseline"] else None,
                 artifact_sha256=item["artifact"],active=row["active"]==row["revision"])
+
+
+def _team_usage(db, row, now):
+    """Count current receipts and distinct adopters without disclosing anyone's inputs."""
+    from . import org_economy
+    from .catalog import _load_catalog
+    from pathlib import Path
+    runs, people, catalog = 0, set(), None
+    economy = org_economy.installed(db)
+    with db.stream("""SELECT * FROM org_skill_trials WHERE skill=%s AND revision=%s AND digest=%s
+            AND phase='run' AND ok=1 AND created<=%s""",
+            (row["id"],row["revision"],row["digest"],now)) as trials:
+        while batch := trials.fetchmany(256):
+            if catalog is None and row["field"].startswith("source_"):
+                catalog = _load_catalog(Path(__file__).resolve().parents[1] / "sources")
+            valid = set()
+            for item in batch:
+                try:
+                    if _intact(item,row):
+                        _run_values(db,item["actor"],row,json.loads(item["inputs"]),catalog)
+                        valid.add(item["id"])
+                except (ValueError, TypeError, IndexError):
+                    continue
+            runs += len(valid)
+            if valid and economy:
+                tasks = {r[0] for r in db.execute("""SELECT task FROM org_contributions
+                    WHERE trial=ANY(%s::bigint[]) AND withdrawn IS NULL AND created<=%s""",(list(valid),now))}
+                people.update(w["consumer"] for w in org_economy._winners(db,tasks=tasks).values()
+                              if w["trial"] in valid and w["created"]<=now)
+    return runs, len(people)
+
+
+def team_versions(db, now):
+    """Studio-wide skills on the owner's Team board, under the live review or release."""
+    if not installed(db) or not db.table_exists("org_tool_reviews"):
+        return
+    with db.stream("""SELECT r.*, greatest(r.created,
+            (SELECT max(created) FROM org_skill_decisions WHERE skill=r.id AND revision=r.revision AND digest=r.digest),
+            (SELECT max(created) FROM org_skill_trials WHERE skill=r.id AND revision=r.revision
+                AND digest=r.digest AND phase='review')) AS updated
+            FROM (""" + _JOIN + """) r WHERE r.studio AND
+            (r.state='approved' AND r.active=r.revision OR r.state IN ('pending','checked') AND r.parent=r.active)""") as rows:
+        for row in rows:
+            if row["updated"]>now or _decision(db,row,"withdraw_studio"):
+                continue
+            try:
+                card = _show(db,row,shared=True)
+                if row["state"]=="approved":
+                    if not _approved(db,row):
+                        continue
+                    pending = ()
+                    runs, reusers = _team_usage(db,row,now)
+                else:
+                    pending = _remaining(db,row)
+                    if (not pending or not _participants(db,row,pending[0])
+                            or not _verified(db,row,reviewer=_reviewer(db,row),author_only=row["state"]=="pending")):
+                        continue
+                    runs = reusers = 0
+            except ValueError:
+                continue
+            yield dict(key=f"skill:{row['id']}:{row['revision']}",kind="skill",title=card["name"],
+                       version=row["revision"],author=row["author"],state=row["state"],updated=row["updated"],
+                       reviewer=pending[0] if pending else "",reviews_left=len(pending),reference="",
+                       runs=runs,reusers=reusers)
 
 
 def recent(db, actor, now, *, trial_ids=None):

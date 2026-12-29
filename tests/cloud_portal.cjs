@@ -23341,6 +23341,21 @@ test("Owner mentions · identical names beyond the first screen at "+width+(thre
   assert.deepEqual(posts.map(({body})=>[body.body,body.mentions,body.reply_to]),[["@Kim Please check.",["human-10"],thread?4:undefined]]);
 });
 
+test("Owner mentions · apostrophe variants keep the exact thread recipient",async t=>{
+  const {p,state,posts,enter}=await channelFixture(t,1180);
+  state.group.people=[{id:"human-1",name:"Dára O’Connor"},{id:"human-2",name:"Dara O'Connor"}];
+  await enter();await p.click("#messages .thread-summary");
+  await p.waitForSelector(".discussion-list [data-message='12']");
+  const draft=p.locator("#discussion-draft"),choices=p.locator("#discussion-mentions [role=option]");
+  await draft.fill("@O‘Co");
+  assert.deepEqual(await choices.allTextContents(),["@Dára O’Connor · human-1","@Dara O'Connor · human-2"]);
+  await draft.press("ArrowDown");await draft.press("Tab");
+  assert.equal(await draft.inputValue(),"@Dara O'Connor ");assert.deepEqual(posts,[]);
+  await p.keyboard.type("Review.");await p.click("#discussion-send");
+  await p.waitForFunction(()=>!document.querySelector("#discussion-draft").value);
+  assert.deepEqual(posts.map(({body})=>[body.body,body.mentions,body.reply_to]),[["@Dara O'Connor Review.",["human-2"],4]]);
+});
+
 test("Owner mentions · an authored name cannot occupy another recipient’s suffix",async t=>{
   const {p,start,channel,handlers,posts}=await chatDesk(t,320);
   const people=handlers.snapshot().members,dev=people.find(m=>m.id==="dev-1");

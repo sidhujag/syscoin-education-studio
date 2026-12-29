@@ -668,18 +668,21 @@ export function recipientList(labels){
   }
   return list;
 }
-export const channelLabel=title=>title&&!title.startsWith("#")?"#"+title:title;
+export const channelPrefix=(title,prefix="#")=>title&&!visibleName(title).startsWith("#")?prefix:"";
+export const channelLabel=(title,prefix)=>title&&channelPrefix(title,prefix)+title;
 // Only the currently authorized title list is available, not its hidden or
 // off-page channels. A visible collision gets the exact existing room ID.
-// The rail displays the title alone. Destinations also add a leading #.
-// Distinguish collisions in either form, even if a name already has one.
+// Reserve the rail title and both compact and spaced # presentations.
 export const channelDisambiguators=channels=>identitySuffixes(channels,c=>c.title,c=>"Channel #"+c.id,{
-  labels:({title},mark)=>[line(visibleName(title),mark),line(channelLabel(authoredDisplayName(title)),mark)]
+  labels:({title},mark)=>{
+    const name=visibleName(title);
+    return [line(name,mark),line(channelLabel(name),mark),line(channelLabel(name,"# "),mark)];
+  }
 });
 // Display labels stay unchanged. Discovery tolerates accent, apostrophe and
 // word-order differences. Match the apostrophe aliases in client_roster._name_key
 // without rewriting an independent member's displayed name or a channel query.
-const memberSearchText=value=>value.normalize("NFKD").replace(/[‘’‛ʼʻ]/gu,"'").replace(/\p{M}/gu,"").toLowerCase();
+export const memberSearchText=value=>value.normalize("NFKD").replace(/[‘’‛ʼʻ]/gu,"'").replace(/\p{M}/gu,"").toLowerCase();
 // Reserve the final mention labels across the whole channel before the
 // picker filters them. A member's name can itself contain another's suffix.
 export function mentionChoices(people){
@@ -694,6 +697,7 @@ const mentionRows=new WeakMap();
 const nameSegments=typeof Intl.Segmenter==="function"?new Intl.Segmenter(undefined,{granularity:"word"}):null;
 export function mentionButton(choice,run,cls){
   const row=button(choice.label,run,cls);
+  row.onmousedown=e=>e.preventDefault();
   mentionRows.set(row,choice);
   return row;
 }
@@ -702,7 +706,7 @@ const mentionWords=row=>mentionRows.get(row).label.slice(1).trim().split(/\s+/u)
 
 // Observe the highlighted row too. Larger type can wrap a label without
 // resizing the menu. Reflow outside the observer's measurement pass.
-export function mentionPreview(list){
+export function mentionPreview(list,input){
   let selected,query,frame,position,height;
   function track(){
     position=list.scrollTop;height=list.scrollHeight;
@@ -723,6 +727,7 @@ export function mentionPreview(list){
     });
   });
   function clear(){
+    input.removeAttribute("aria-activedescendant");input.removeAttribute("aria-controls");
     resize.disconnect();selected=undefined;list.removeEventListener("scroll",browse);
     if(frame!==undefined)cancelAnimationFrame(frame);
     frame=undefined;
@@ -731,6 +736,8 @@ export function mentionPreview(list){
   }
   function show(row,term){
     selected=row;query=term;
+    input.setAttribute("aria-controls",list.id);
+    input.setAttribute("aria-activedescendant",row.id);
     revealMention(list,row,term);
     track();list.addEventListener("scroll",browse);
     resize.observe(list);resize.observe(row);

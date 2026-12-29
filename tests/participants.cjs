@@ -2758,6 +2758,34 @@ for(const thread of [false,true])test("Participant mentions · Page keys reveal 
   assert.deepEqual((await posts()).map(b=>[b.body,b.mentions,b.reply_to||null]),[["@"+names[1]+" Review",["south"],thread?40:null]]);
 });
 
+test("Participant mentions · apostrophe variants keep the selected identity and caret",async t=>{
+  const p=await mount(t,320),main=p.locator(".ph-main"),draft=main.locator("textarea");
+  await p.evaluate(async()=>{
+    fixture.info.members[0].name="Kai O'Connell";fixture.info.members[1].name="Dára O’Connor";
+    fixture.info.channels[0].revision++;await home.refresh();
+  });
+  const choices=main.locator(".ph-choices"),rows=choices.locator(".ph-pick");
+  await draft.fill("Review, please.");await draft.press(lineStartKey);
+  await p.keyboard.type("@O'Co");
+  assert.deepEqual(await rows.allTextContents(),["@Kai O'Connell","@Dára O’Connor"]);
+  assert.ok(await choices.getAttribute("id"));assert.ok(await rows.first().getAttribute("id"));
+  assert.equal(await draft.getAttribute("aria-controls"),await choices.getAttribute("id"));
+  assert.equal(await draft.getAttribute("aria-activedescendant"),await rows.first().getAttribute("id"));
+  await draft.press("ArrowDown");
+  assert.equal(await draft.getAttribute("aria-activedescendant"),await rows.last().getAttribute("id"));
+  await draft.evaluate(el=>el.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",isComposing:true,bubbles:true})));
+  assert.equal(await draft.inputValue(),"@O'CoReview, please.");
+  await draft.press("Tab");
+  assert.equal(await draft.getAttribute("aria-activedescendant"),null);
+  assert.equal(await draft.getAttribute("aria-controls"),null);
+  assert.equal(await draft.inputValue(),"@Dára O’Connor Review, please.");
+  assert.equal(await draft.evaluate(el=>el.selectionStart),"@Dára O’Connor ".length);
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body.mentions));
+  assert.deepEqual(await posts(),[]);
+  await button(main,"Send message").click();await p.waitForFunction(()=>!home.hasDraft());
+  assert.deepEqual(await posts(),[["kai"]]);
+});
+
 test("Participant mentions · an authored name cannot occupy another recipient’s suffix",async t=>{
   const p=await mount(t,1180),draft=typed(p,"Message #Release planning");
   await p.evaluate(async()=>{
@@ -4971,6 +4999,25 @@ for(const [width,height,title] of [[320,310,"Release planning · cross-team curr
  await p.locator("[data-message='40'] .ph-reply").click();await draft.waitFor();
  assert.equal(await draft.inputValue(),"Preserve thread draft");
  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});
+
+test("Participant channel labels · one prefix and the current marker across People and Tasks",async t=>{
+  const p=await mount(t,320),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  await p.evaluate(async()=>{
+    fixture.info.channels[0].title="#Launch";fixture.info.channels[1].title="Launch";await home.refresh();
+  });
+  assert.equal(await main.locator("h2").getAttribute("aria-label"),"#Launch · Channel #1");
+  assert.equal(await main.locator("textarea").getAttribute("placeholder"),"Message #Launch");
+  await main.locator(".ph-people").click();
+  assert.equal(await side.locator(".ph-heading small").textContent(),"#Launch · Channel #1");
+  await p.evaluate(async()=>{fixture.info.channels[1].title="Design";await home.refresh();});
+  assert.equal(await side.locator(".ph-heading small").textContent(),"#Launch");
+  await button(p,"Back").click();await menu(p,320);
+  assert.equal(await p.locator('[data-anchor="channel:1"]').textContent(),"#Launch");
+  await p.locator('[data-anchor="tasks"]').click();await main.locator(".ph-task").first().click();
+  await button(p,"Discussion in #Launch").click();
+  assert.equal(await side.locator(".ph-thread-title").textContent(),"#Launch");
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
 });
 
 for(const width of [320,1180])test("Participant channel labels · marked authored graphemes remain exact "+width,async t=>{

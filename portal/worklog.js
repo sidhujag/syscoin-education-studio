@@ -1462,9 +1462,9 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       status.style.minHeight="";
       checkHistory=check;mentions.dismiss();suspend();
     },
-    appTarget(){
+    appTarget(conversationLabel){
       if(!current()||!page||page.root.id!==root||!group||page.group.revision!==group.revision)return null;
-      return {destination:{thread:thread(),root},label:"Thread in #"+group.title,
+      return {destination:{thread:thread(),root},label:"Thread in "+conversationLabel(group),
         revision:group.revision,readOnly:!ready()||archived()||!!page.root.held||!hasRecipients()};
     },
     trigger(){

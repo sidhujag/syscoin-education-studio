@@ -141,10 +141,10 @@ function syncApps(){
       },
       target(inThread){
         if(!owner()||!selected||!$("detail").open||$("detail").classList.contains("former"))return null;
-        if(inThread)return tools.appThread();
+        if(inThread)return tools.appThread(conversationLabel);
         if(thread&&(!thread.startsWith("group:")||!audience||waitingRoster))return null;
         return {destination:{thread:thread||"owner:"+selected,root:0},revision:audience?.revision,
-          label:(thread?"#":"")+$("person").textContent,
+          label:conversationLabel(thread?audience:null),
           readOnly:$("send").hidden||!$("audience").hidden||channelRestricted(audience)};
       }
     });

@@ -20,7 +20,7 @@ const shot=async(p,name)=>{
   if(process.env.STUDIO_TEST_SHOTS)
     await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
 };
-async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=true,paged=false,styleGate,summary,builtinsOnly=false}={}){
+async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=true,paged=false,styleGate,summary,builtinsOnly=false,channelTitles=["Infrastructure"]}={}){
   const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
   p.setDefaultTimeout(3500);
   const errors=[],assets=[],requests=[],writes=[],now=Math.floor(Date.now()/1000);
@@ -28,7 +28,8 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
   p.on("pageerror",e=>errors.push(e.message));
   p.on("console",m=>{if(m.text().includes("Content Security Policy"))errors.push(m.text());});
   t.after(async()=>{await p.close();assert.deepEqual(errors,[]);});
-  const channel={id:8,title:"Infrastructure",latest:39,revision:7,updated_at:now,app_revision:1};
+  const channels=channelTitles.map((title,i)=>({id:8+i,title,latest:39,revision:7,updated_at:now,app_revision:1}));
+  const [channel]=channels;
   const human={id:"human-"+"7".repeat(32),name:"Janet Li"};
   const user={role,apps,email:role+"@example.invalid",expires_at:now+3600,channels:role!=="owner",conversations:true};
   const members=[{id:"coordinator",rank:"coordinator",name:"Aster",role:"Coordinator",sector:"studio",independent:true},
@@ -102,9 +103,9 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
       case "session":json=user;break;
       case "snapshot":json={now,members,version:1,usage:{calls:0,budget:1},enabled:false,projects:[],activity:[],cases:[],
         app_revision:channel.app_revision};break;
-      case "conversations":json={channels:[channel]};break;
+      case "conversations":json={channels};break;
       case "messages":json={member,items:history,media_previews:previews};break;
-      case "channel-list":json={...human,channels:[channel],members,tasks:[]};break;
+      case "channel-list":json={...human,channels,members,tasks:[]};break;
       case "channel-read":case "conversation":
         json={thread:"group:8",group:{...channel,members:["eng"],people:[human]},names:{[human.id]:human.name},
           ...(root?{root:history.find(m=>m.id===root),items:[]}:!paged?{items:history}:
@@ -2117,6 +2118,36 @@ test("A human author label stays on one line in a narrow channel",async t=>{
     return range.getClientRects().length;
   }),1);
   assert.equal(await fits(p),true);
+});
+
+for(const role of ["owner","participant"])
+test("Shared apps · one channel prefix with an exact destination in "+role+" chat and thread",async t=>{
+  const owner=role==="owner";
+  const {p,dm,requests,writes}=await mount(t,{role,width:owner?1180:320,channelTitles:["#Launch","Launch"]});
+  if(owner){
+    await dm();
+    const room=p.locator('#chat-rail [data-thread="group:8"]');
+    if(!await room.isVisible())await p.locator("#rail-toggle").click();
+    await room.click();
+  }
+  const main=p.locator(owner?"#send":".ph-main");
+  await main.locator("textarea").waitFor();
+  assert.equal(await main.locator("textarea").getAttribute("placeholder"),"Message #Launch");
+  for(const root of [0,38]){
+    if(root){
+      if(owner)await chooseMessageAction(p.locator('#messages [data-message="38"]'),"Reply in thread");
+      else await main.locator('[data-message="38"] .ph-reply').click();
+    }
+    const pane=root?p.locator(owner?".discussion-compose":".ph-side"):main;
+    await pane.locator("textarea:enabled").waitFor();
+    await pane.locator(".apps-add").click();await p.locator(".apps-shared").click();
+    const title=(root?"Thread in ":"")+"#Launch · Channel #8";
+    await p.locator(".apps-host").getByText("Shared in this chat · "+title,{exact:true}).waitFor();
+    await p.locator(".apps-host .ap-row").first().waitFor();
+    assert.deepEqual(requests.filter(r=>r.action==="shared").at(-1).destination,{thread:"group:8",root});
+    await button(p,"Close Apps").click();
+  }
+  assert.deepEqual(writes,[]);
 });
 
 test("An independent text-only DM keeps Apps separate from media and owner controls",async t=>{

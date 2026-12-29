@@ -530,6 +530,25 @@ class LocalHistoryAccounting(TestCase):
             self.grant(db,restored.actor,ROUTES[0])
             self.assertEqual([dict(r) for r in db.execute("SELECT * FROM agent_model_steps")],worker)
         self.assertEqual(self.stats(restored),self.stats())
+        # The two ledgers coexist in this genuine backup. Neither a mail
+        # charge nor its original parent may become the root or step of an
+        # unrelated generic worker just by changing the portable relation.
+        data=json.loads(backup.read_text())["data"]
+        stored=data["inference"]["agent_model_runs"]
+        child=next(r for r in stored if r["mail_turn"])
+        parent=next(r for r in stored if r["request_id"]=="mail-choose:"+child["mail_turn"])
+        for i,(target,field) in enumerate((r,k) for r in (parent,child) for k in ("usage_ref","root")):
+            with self.subTest(target=target["request_id"].partition(":")[0],field=field):
+                changed=json.loads(json.dumps(data))
+                steps=changed["inference"]["agent_model_steps"]
+                if field=="usage_ref":
+                    steps.append(dict(steps[0],usage_ref=target["usage_ref"],task="summarize"))
+                else:
+                    steps[0]["root"]=target["usage_ref"]
+                bad=self.root/f"cross-ledger-{i}"
+                bad.write_text(agent_store.encode(dict(data=changed,sha256=agent_store.digest(changed))))
+                with self.assertRaisesRegex(ValueError,"private mail worker linkage"):
+                    Agent.restore(self.root/f"cross-ledger-worker-{i}",bad)
         self.assertEqual((len(self.calls),len(self.delivered)),(2,1))
 
     def test_real_signed_digest_never_matches_generic_secret_screen(self):

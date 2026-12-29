@@ -355,11 +355,15 @@ class Mailbox(TestCase):
             policy=local._policy(db)
             mailbox,generation=local._mailbox(policy),policy["permission"]
             def row(i,mailbox=mailbox,generation=generation,*,withdrawn=False):
-                body=dict(at=base+i%121,redacted=False,sender=CONTACT,title="Café प्रश्न",
-                          text=f"Received fixture {i} 東京",direction="incoming")
+                text=f"Received fixture {i} 東京"
+                body=local.Tools._projection(policy,dict(at=base+i%121,redacted=False,sender=CONTACT,
+                    title="Café प्रश्न",text=text,_locator=f"fixture-{i}",_content=org_mail.content_digest(text)))
+                stamp=agent_store.digest(body)
+                if i%2:
+                    body["preview"]=text
                 if i%3:
                     body["observed"]=base+i//4
-                return mailbox,f"fixture-{i}",generation,None if withdrawn else agent_store.encode(body),agent_store.digest(body),i%2
+                return mailbox,f"fixture-{i}",generation,None if withdrawn else agent_store.encode(body),stamp,i%2
             db.executemany("""INSERT INTO personal_mail_observations
                 (mailbox,source,generation,payload,stamp,pending) VALUES(?,?,?,?,?,?)""",
                 (row(i) for i in range(20)))

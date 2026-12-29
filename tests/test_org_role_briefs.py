@@ -2,7 +2,7 @@
 import json
 from unittest import TestCase
 
-from studio import agent_arrival_mail, cloud_voice, org_direction, org_pods
+from studio import agent_arrival_mail, cloud_voice, org_pods
 from studio import org_role_briefs as briefs, org_store as store
 from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_initiative as workers, test_agent_mail_context as conversation

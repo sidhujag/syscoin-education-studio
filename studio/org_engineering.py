@@ -1,4 +1,4 @@
-"""Read-only projections of pinned engineering receipts and review decisions."""
+"""Read-only historical tested change receipts and review decisions."""
 import json
 import re
 

@@ -57,11 +57,11 @@ class Requests(TestCase):
         # Existing receipt-reader fixtures can select a fresh native pool;
         # no serialized state is copied.
         with seeded_roster.workspace("demo"):
-            self.path=self.swarm.db_path=pg_workspace.Workspace(pool,None)
+            self.path=self.swarm.db_path=pg_workspace.Workspace(pool)
         self.update("UPDATE org_control SET enabled=1")
 
     def restart(self,now=None):
-        self.path=self.swarm.db_path=pg_workspace.Workspace(self.path.pool,None)
+        self.path=self.swarm.db_path=pg_workspace.Workspace(self.path.pool)
 
     def exchange(self,*_):
         self.calls+=1
@@ -136,35 +136,39 @@ class CurrentRequests(TestCase):
         return service
 
     def test_daemon_admits_only_current_signed_queue_and_retains_original_unknown(self):
-        from studio import cloud_daemon, cloud_public, cloud_requests
+        from importlib.util import find_spec
+        from studio import cloud_daemon, cloud_public, cloud_requests, org_operations
         service=self.service()
         swarm=service.w.service.swarm
+        self.assertIsNone(find_spec("studio.cloud_operations"))
         self.assertFalse(hasattr(cloud_public,"due"))
         self.assertFalse(hasattr(cloud_public,"tick"))
-        with service.w.db() as db:
-            self.assertFalse(db.table_exists("org_operations"))
-            self.assertFalse(db.table_exists("org_public_attempts"))
-            self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[])
-        queued=service.call(service.request)
-        self.assertEqual(queued["state"],"queued")
-        with service.w.db() as db:
-            self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[cloud_requests.tick])
-        service.transport.side_effect=PowerLoss
-        with self.assertRaises(PowerLoss):
-            service.tick()
-        with service.w.db() as db:
-            self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[])
-        service.w.now+=121
-        with service.w.db() as db:
-            self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[cloud_requests.tick])
-        self.assertTrue(service.tick())
-        self.assertFalse(service.tick())
-        with service.w.db() as db:
-            self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[])
-            receipt=db.execute("SELECT state,response FROM org_service_requests WHERE id=%s",(queued["id"],)).fetchone()
-            self.assertEqual(tuple(receipt),("unknown",None))
-        self.assertEqual(service.usage(),(0,80,1))
-        service.transport.assert_called_once()
+        with patch.object(org_operations,"installed",side_effect=AssertionError("No retired rollout lane")) as rollout:
+            with service.w.db() as db:
+                self.assertFalse(db.table_exists("org_operations"))
+                self.assertFalse(db.table_exists("org_public_attempts"))
+                self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[])
+            queued=service.call(service.request)
+            self.assertEqual(queued["state"],"queued")
+            with service.w.db() as db:
+                self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[cloud_requests.tick])
+            service.transport.side_effect=PowerLoss
+            with self.assertRaises(PowerLoss):
+                service.tick()
+            with service.w.db() as db:
+                self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[])
+            service.w.now+=121
+            with service.w.db() as db:
+                self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[cloud_requests.tick])
+            self.assertTrue(service.tick())
+            self.assertFalse(service.tick())
+            with service.w.db() as db:
+                self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[])
+                receipt=db.execute("SELECT state,response FROM org_service_requests WHERE id=%s",(queued["id"],)).fetchone()
+                self.assertEqual(tuple(receipt),("unknown",None))
+            rollout.assert_not_called()
+            self.assertEqual(service.usage(),(0,80,1))
+            service.transport.assert_called_once()
 
     def test_departed_queued_request_is_held_without_provider_or_data(self):
         from studio import agent_arrival

@@ -113,6 +113,40 @@ class Initiative(TestCase):
         for agent in self.w.agents:
             self.assertEqual(agent.inspect()["goals"], [])
 
+    def test_unrelated_public_words_do_not_veto_typed_reply_or_need(self):
+        self.grant()
+        self.approve(calls=2)
+        grant=self.b.sync()["grant"]
+        body="Please check the next release."
+        root=self.b.publish(dict(board.need(),title="Packaging question"),
+                            grant=grant,operation="target")["id"]
+        unrelated=self.b.publish(dict(kind="record",title="A separate project",body=body),
+                                 grant=grant,operation="unrelated")["id"]
+        action=f"reply_{root}"
+        self.answer(dict(action=action,title="Packaging response",text=body))
+        self.assertEqual(self.wake(),"ready")
+        prompt,choices=self.wire()
+        self.assertIn(action,choices)
+        self.assertTrue(any(row["id"]==unrelated and row["body"]==body for row in prompt["records"]))
+        own=[row for row in self.b.sync()["records"] if row["actor"]==self.w.members[0]]
+        self.assertEqual([(row["kind"],row["target"],row["body"]) for row in own],
+                         [("record",root,body)])
+        self.assertEqual(self.status()["last"],"posted")
+
+        self.b.publish(dict(board.need(),title="Other release",body="A new board question."),
+                       grant=grant,operation="fresh-news")
+        self.answer(dict(action="new_need",title="Independent release check",text=body))
+        self.assertEqual(self.wake(),"completed")
+        prompt,choices=self.wire()
+        self.assertIn("new_need",choices)
+        self.assertTrue(any(row["id"]==unrelated and row["body"]==body for row in prompt["records"]))
+        own=[row for row in self.b.sync()["records"] if row["actor"]==self.w.members[0]]
+        self.assertCountEqual([(row["kind"],row["target"],row["body"]) for row in own],
+                              [("record",root,body),("opportunity",0,body)])
+        self.assertEqual(self.status()["last"],"posted")
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.local.request.call_count,2)
+
     def test_only_existing_public_topics_can_connect_a_habit_to_an_opportunity(self):
         self.grant()
         self.grant(1)

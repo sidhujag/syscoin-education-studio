@@ -152,7 +152,7 @@ def _candidates(db, params, names):
         # clock moves backward. Chronological history retains its time bound.
         time_scope=("e.id > %(placed_after)s" if values.get("replay")
                     else "e.created_at BETWEEN %(placed)s AND %(now)s")
-        query=f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.reply_to,l.thread,e.title AS event_subject,
+        query=f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.reply_to,l.thread,
                 CASE WHEN %(search)s AND l.thread=%(direct)s AND (e.member_id=%(actor)s OR
                      (e.member_id='owner' AND e.peer_id=%(actor)s AND e.reply_to IS NULL)) THEN e.body END AS hint,
                 CASE WHEN e.kind='group' AND (SELECT true FROM org_chat_groups g
@@ -276,10 +276,8 @@ def _items(db, now, params, names, terms, *, annotate=True):
             item = dict(id=key, at=msg["created_at"], thread=thread, sender=sender,
                         name=author_name, title=msg["title"], text=msg["body"])
             item["kind"] = row["kind"]
-            if row["event_subject"]:
-                item["event_subject"]=row["event_subject"]
             if row["subject"]:
-                item["subject"] = row["subject"]
+                item.update(subject=row["subject"],event_subject=row["subject"])
             if stale:=origins.get(key,set()) & superseded & visible.keys():
                 item["superseded_sources"]=sorted(stale)
             if row["reply_to"] and row["reply_to"] in visible:

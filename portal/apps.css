@@ -214,6 +214,7 @@
 :is(.ap-panel,.ap-card) .ap-field :is(input,select){margin-top:6px;scroll-margin-block:12px}
 .ap-field small{margin-left:8px}
 .ap-field .ap-detail{display:block;margin:5px 0 0}
+.ap-field .ap-exact-choice{overflow-wrap:anywhere;unicode-bidi:plaintext}
 
 .ap-private,.ap-live{font-size:13px;font-weight:550;color:var(--ap-accent)}
 .ap-private svg,.ap-consent svg{width:16px;height:16px}

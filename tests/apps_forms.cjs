@@ -395,6 +395,40 @@ test("A large form uses the same exact operation directly in the panel",async t=
   assert.equal(log("describe").length,1);assert.equal(log("tools").length,0);
   assert.equal(log("call").length,0);
 });
+for(const width of [320,1180])test("Exact enum · selected wide value is readable in the closed form at "+width,async t=>{
+  const {p,row,log,tool}=await mount(t,"owner",width);
+  const labels=["9007199254740992","9007199254740993"];
+  tool.inputSchema.properties.build={type:"integer",title:"Build",enum:[JSON.rawJSON(labels[0]),JSON.rawJSON(labels[1]),7],default:JSON.rawJSON(labels[0])};
+  await button(row,"Fill privately").click();
+  const select=p.getByLabel("Build",{exact:true}),field=select.locator("xpath=.."),mirror=field.locator(".ap-exact-choice");
+  await select.waitFor();
+  const enlarge=()=>field.evaluate(el=>{const ns=[el,...el.querySelectorAll("*")],sizes=ns.map(n=>parseFloat(getComputedStyle(n).fontSize));ns.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+  await enlarge();
+  const readable=async label=>{
+    assert.equal(await select.locator(":checked").textContent(),label);
+    assert.equal(await mirror.count(),1,"The complete current exact selection needs a wrapped visible label.");
+    await mirror.waitFor();assert.equal(await mirror.textContent(),"Selected exact value: "+label);
+    assert.equal(await mirror.getAttribute("aria-hidden"),"true");
+    await mirror.scrollIntoViewIfNeeded();
+    const geometry=await mirror.evaluate(el=>{
+      const b=el.getBoundingClientRect(),r=new Range(),n=el.firstChild;let count=0,hit=0;
+      for(let i=0;i<n.length;i++){if(!n.data[i].trim())continue;r.setStart(n,i);r.setEnd(n,i+1);const g=r.getBoundingClientRect();count++;
+        if(g.width>0&&g.height>0&&g.left>=b.left-.6&&g.right<=b.right+.6&&g.top>=b.top-.6&&g.bottom<=b.bottom+.6&&el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)))hit++;}
+      return {count,hit,root:document.documentElement.scrollWidth};
+    });
+    assert.ok(geometry.count>16&&geometry.hit===geometry.count&&geometry.root<=width,JSON.stringify(geometry));
+  };
+  await readable(labels[0]);
+  await select.selectOption({label:labels[1]});await readable(labels[1]);
+  await select.selectOption({label:"7"});await mirror.waitFor({state:"hidden"});assert.equal(await mirror.textContent(),"");
+  await select.selectOption("");await mirror.waitFor({state:"hidden"});assert.equal(await mirror.textContent(),"");
+  await select.selectOption({label:labels[1]});await readable(labels[1]);
+  await button(row,"Hide form").click();await select.waitFor({state:"detached"});
+  await button(row,"Fill privately").click();await select.waitFor();await enlarge();await readable(labels[1]);
+  assert.equal(await p.locator(".ap-exact-choice:not([hidden])").count(),1);
+  assert.deepEqual(log("call"),[]);
+});
+
 test("A required manual choice and an exact wide integer stay intact on the wire",async t=>{
   const {p,row,log,tool}=await mount(t);
   tool.inputSchema.properties.build={type:"integer",enum:[JSON.rawJSON("9007199254740992"),JSON.rawJSON("9007199254740993")]};

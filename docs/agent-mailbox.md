@@ -123,7 +123,12 @@ screened excerpt of up to 600 characters while considering incoming mail.
 When the agent keeps the reference, the worker drops that excerpt. A sent
 receipt keeps the reference as well. Both retain the subject, time,
 direction, correspondent and evidence needed to check the original.
-Discards remove the reference from recall.
+A key renewal, a bulk label or disconnecting the mailbox can prevent a
+reply without erasing what the agent already learned. A retained link
+still identifies the original correspondence offline. Reopening its text
+requires current access to the same inbox, address and placement. Explicit
+discard or reclassification as restricted content withdraws the source
+and any dependent lesson.
 
 During the same decision the agent can keep a short reflection in its own
 words, such as a deadline, decision or open question. Ordinary private

@@ -345,7 +345,7 @@ def _source_items(db,agent,binding,source,**options):
             coordination=original.get("coordination")
             actual=("studio_callbacks" if isinstance(coordination,dict)
                     and coordination.get("type")=="card.response" else "studio_chat")
-        yield dict(_item(actual,binding,key,original,observed),pending=is_pending)
+        yield _local_item(_item(actual,binding,key,original,observed),is_pending)
 
 
 def _items(db,agent,config,*,pending=True,exact=None,recent=None,exclude_ticket=None):
@@ -551,7 +551,7 @@ def _row(db,agent,item):
     event=item["source_id"]
     if source=="personal_mail":
         from . import agent_mailbox
-        return agent_mailbox.observation(db,agent,event)
+        return agent_mailbox.observation(db,agent,event,local=True)
     if source in _CALL_CHANNELS:
         from . import agent_call_memory as calls
         return calls.observation(db,agent,_CALL_CHANNELS[source],event)
@@ -563,10 +563,13 @@ def _row(db,agent,item):
 
 def open_observation(db,agent,item,*,retained=False,pending=False):
     """Reopen exactly one private source pin; neither restore nor lookup fetches the network."""
-    if item["source"] not in SOURCES or not _active(db,agent,item["scope"],item["source"]):
+    source=item["source"]
+    if source not in SOURCES or source!="personal_mail" and not _active(db,agent,item["scope"],source):
         return None
     row=_row(db,agent,item)
     if not row or row["payload"] is None or pending and not row["pending"] or retained and row["pending"]:
+        return None
+    if source=="personal_mail" and row["scope"]!=tuple(item["scope"]):
         return None
     from . import agent_messages
     original=(agent_messages._observation(db,item["scope"],row["payload"])
@@ -577,7 +580,14 @@ def open_observation(db,agent,item,*,retained=False,pending=False):
     fresh=_item(item["source"],item["scope"],item["source_id"],original,observed)
     if pin_item(fresh)!=pin_item(item):
         return None
-    return dict(fresh,pending=bool(row["pending"]))
+    return _local_item(fresh,row["pending"])
+
+
+def _local_item(item,pending):
+    if item["source"]=="personal_mail" and not pending:
+        item["body"].pop("reply_allowed",None)
+        item["body"].pop("reply_purpose",None)
+    return dict(item,pending=bool(pending))
 
 
 def restore(db,agent,saved):
@@ -591,14 +601,16 @@ def restore(db,agent,saved):
     return dict(saved,items=items)
 
 
-def current(db,agent,page,*,pending=False):
+def _page_shape(page):
     if not page or page["source"] not in ("mixed","personal_mail") or not page["items"]:
         return False
     if (page["source"]=="personal_mail" and (len(page["items"])!=1 or page["items"][0]["source"]!="personal_mail")):
         return False
-    if len({i["id"] for i in page["items"]})!=len(page["items"]):
-        return False
-    return all(_active(db,agent,item["scope"],item["source"]) and
+    return len({i["id"] for i in page["items"]})==len(page["items"])
+
+
+def current(db,agent,page,*,pending=False):
+    return _page_shape(page) and all(_active(db,agent,item["scope"],item["source"]) and
                (not pending or open_observation(db,agent,item,pending=True)) for item in page["items"])
 
 
@@ -698,7 +710,17 @@ def open_ids(db,agent,ids):
         if source not in SOURCES or not sep or not sep2 or not key.isascii() or not key.isdecimal():
             continue
         key=int(key)
-        if not 0<key<2**63 or not (binding:=_source_scope(db,agent,source)):
+        if not 0<key<2**63:
+            continue
+        if source=="personal_mail":
+            from . import agent_mailbox
+            if row:=agent_mailbox.observation(db,agent,key,local=True):
+                original=json.loads(row["payload"])
+                item=_item(source,row["scope"],key,original,original.get("observed",original["at"]))
+                if item["id"]==ident:
+                    result.append(_local_item(item,row["pending"]))
+            continue
+        if not (binding:=_source_scope(db,agent,source)):
             continue
         for candidate,original,observed,pending in _source_rows(db,agent,binding,source,pending=None,exact=key):
             item=_item(source,binding,candidate,original,observed)
@@ -1004,7 +1026,7 @@ def origins_current(db,pages,*,retained=False):
     agent=SimpleNamespace(identity=db.execute("SELECT identity FROM person").fetchone()[0],path=None)
     try:
         for key,page in pages.items():
-            if key!=agent_store.digest(page) or not page["items"] or not current(db,agent,page):
+            if key!=agent_store.digest(page) or not _page_shape(page):
                 return False
             for item in page["items"]:
                 if not (fresh:=open_observation(db,agent,item,retained=retained)) or fresh["body"].get("withheld"):

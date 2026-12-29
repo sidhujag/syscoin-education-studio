@@ -85,6 +85,19 @@ class MailExperience(TestCase):
         agent=self.assert_remembered()
         self.assertEqual(agent.mailbox.open(self.ident,purpose=mail.PURPOSE)["text"],mail.BODY)
 
+    def test_label_change_at_dispatch_retires_only_the_unsent_choice(self):
+        def provider(host,key,path,**kwargs):
+            if path.endswith("/reply"):
+                self.box.native["labels"].append("bulk")
+                self.agent.mailbox.read(purpose=mail.PURPOSE)
+            return self.box.provider(host,key,path,**kwargs)
+
+        with patch.object(client_agentmail,"_request",side_effect=provider):
+            self.assertEqual(self.agent.mailbox.dispatch_reply(),"refused")
+        self.assertFalse(self.box.sent)
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"idle")
+        self.assertIn(self.lesson,[r["id"] for r in self.agent.reflections()])
+
     def test_stop_blocks_access_but_allows_offline_recall_and_discard(self):
         self.agent.mailbox.stop()
         agent=self.assert_remembered()

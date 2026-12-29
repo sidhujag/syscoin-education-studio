@@ -150,9 +150,16 @@ def _observe_sent(db,p,key,remote,to,subject,text,at):
     source=org_outbound._hash(p["inbox"],"sent",remote)
     body=dict(at=at,redacted=False,sender=p["address"],recipient=to,title=subject,text="",direction="outgoing",
               locator=remote,content=org_mail.content_digest(text))
+    if p.get("seat"):
+        body["seat"]=p["seat"]
+    # A late receipt can settle the operation without creating a new memory
+    # for a permission that had already ended when acceptance was observed.
+    active=db.execute("SELECT policy FROM personal_mailbox").fetchone()
+    payload=(store.encode(dict(body,observed=agent_local.now())) if active
+             and json.loads(active[0])["permission"]==p["permission"] else None)
     db.execute("""INSERT OR IGNORE INTO personal_mail_observations
         (mailbox,source,generation,payload,stamp,pending) VALUES(?,?,?,?,?,0)""",
-        (_mailbox(p),source,p["permission"],store.encode(dict(body,observed=agent_local.now())),store.digest(body)))
+        (_mailbox(p),source,p["permission"],payload,store.digest(body)))
 
 
 def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=False,recent=None,chronological=False,count_only=False,exists_only=False):
@@ -190,15 +197,35 @@ def pending(db,agent):
     return [(r["id"],dict(json.loads(r["payload"]),id=r["id"])) for r in _observations(db,agent,pending=True)]
 
 
-def observation(db,agent,event):
-    for row in _observations(db,agent,event=event):
-        card=dict(json.loads(row["payload"]),id=row["id"])
-        preview=card.pop("preview",None)
-        return dict(payload=store.encode(card),pending=row["pending"],preview=preview)
+def observation(db,agent,event,*,local=False):
+    """A retained source link belongs to its author. Pending mail and operations
+    always require the original active mailbox permission.
+    """
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='personal_mail_observations'").fetchone():
+        return None
+    row=db.execute("""SELECT mailbox,generation,payload,pending FROM personal_mail_observations
+                      WHERE id=? AND payload IS NOT NULL""",(event,)).fetchone()
+    if not row:
+        return None
+    card=dict(json.loads(row["payload"]),id=event)
+    try:
+        if not local or row["pending"]:
+            p,_,_=_current(db,agent)
+            if row["generation"]!=p["permission"] or row["mailbox"]!=_mailbox(p):
+                return None
+        else:
+            _epoch(db)
+            if card.get("seat") and card["seat"]!=_seat(db,agent.identity):
+                return None
+    except ValueError:
+        return None
+    preview=card.pop("preview",None)
+    return dict(payload=store.encode(card),pending=row["pending"],preview=preview,
+                mailbox=row["mailbox"],scope=("local-mail",agent.identity,row["generation"]))
 
 
 def consider(db,agent,event,retain,*,discard_retained=False):
-    if row:=observation(db,agent,event):
+    if row:=observation(db,agent,event,local=discard_retained and not retain):
         if row["pending"] or discard_retained and not retain:
             # Keep the same reference used by the decision and its learned note.
             # The intake excerpt is needed only while this message is pending.
@@ -375,7 +402,7 @@ def approve_reply(db,agent,goal,request_id,pin):
         ON personal_mail_replies(state) WHERE state='ready' OR state='sending'""")
 
 
-def _verify(p,key,*,check=None):
+def _verify_key(p,key,*,check=None):
     """Confirm the effective permissions of this exact authenticated key."""
     try:
         guard={"before_read":check} if check is not None else {}
@@ -398,6 +425,13 @@ def _verify(p,key,*,check=None):
             _require(identity.get("scope_type")=="inbox" and identity.get("scope_id")==p["inbox"]
                      and identity.get("inbox_id")==p["inbox"] and identity.get("api_key_id")==p["key_id"]
                      and set(perms)<={*_BASE,"message_send"})
+    except (ValueError,KeyError,TypeError,AttributeError,OSError):
+        raise ValueError(_ERROR) from None
+
+
+def _verify(p,key,*,check=None):
+    _verify_key(p,key,check=check)
+    try:
         _require(org_mail.identity(key,p["inbox"],**({"check":check} if check is not None else {}))["handle"].casefold()==p["address"])
     except (ValueError,KeyError,TypeError,AttributeError,OSError):
         raise ValueError(_ERROR) from None
@@ -537,6 +571,8 @@ class Tools:
         from . import agent_memory, agent_recall
         body={k:item[k] for k in ("at","redacted","sender","title")}
         body["text"]=""
+        if p.get("seat"):
+            body["seat"]=p["seat"]
         if not item["redacted"] and not agent_recall._safe("observation",item["title"],item["text"]):
             body["redacted"]=True
         if not body["redacted"]:
@@ -558,10 +594,25 @@ class Tools:
             # replacement or resurrect a considered/discarded observation.
             source=item.get("source")
             if isinstance(source,str) and len(source)==64:
-                old=db.execute("SELECT id,stamp,payload FROM personal_mail_observations WHERE mailbox=? AND source=?",
+                old=db.execute("SELECT id,stamp,payload,pending FROM personal_mail_observations WHERE mailbox=? AND source=?",
                                (_mailbox(p),source)).fetchone()
-                if old and old["payload"] is not None and old["stamp"]!=store.digest(self._projection(p,item)):
-                    db.execute("UPDATE personal_mail_observations SET pending=0,payload=NULL WHERE id=?",(old["id"],))
+                projected=self._projection(p,item)
+                if old and old["payload"] is not None and old["stamp"]!=store.digest(projected):
+                    # Changing reply eligibility retires the draft. A retained
+                    # observation survives only if its actual source is unchanged.
+                    before=json.loads(old["payload"])
+                    def evidence(record):
+                        return {k:v for k,v in record.items() if k not in ("origin","reply_purpose","observed")}
+                    # A sender may have claimed the draft before this read.
+                    # Retire it only on this side of the atomic dispatch boundary.
+                    claiming=db.execute("""SELECT * FROM personal_mail_replies
+                                           WHERE observation=? AND state='sending'""",(old["id"],)).fetchone()
+                    if claiming:
+                        receipt=_reply_receipt(db,self.agent,claiming["operation"])
+                        if not receipt or receipt["state"]=="reserved":
+                            _settle_reply_claim(db,self.agent,claiming,stale=True)
+                    if old["pending"] or projected["redacted"] or evidence(before)!=evidence(projected):
+                        db.execute("UPDATE personal_mail_observations SET pending=0,payload=NULL WHERE id=?",(old["id"],))
                     db.execute("UPDATE personal_mail_replies SET state='held',body=NULL WHERE observation=? AND state IN ('draft','ready')",
                                (old["id"],))
 
@@ -589,10 +640,10 @@ class Tools:
         def reference(db):
             items=attention.open_ids(db,self.agent,[ident])
             _require(items and not items[0]["body"].get("withheld"))
-            row=observation(db,self.agent,items[0]["source_id"])
-            _require(row)
+            row=observation(db,self.agent,items[0]["source_id"],local=True)
+            _require(row and row["mailbox"]==_mailbox(p))
             card=json.loads(row["payload"])
-            _require(card.get("locator") and card.get("content"))
+            _require(card.get("seat")==p.get("seat") and card.get("locator") and card.get("content"))
             return card
 
         with self.agent.store() as db:
@@ -603,7 +654,8 @@ class Tools:
             with self.agent.store() as db:
                 self._guard(db,p,key,epoch)
                 _require(reference(db)==card)
-        _verify(p,key,check=current)
+        # read_message verifies inbox identity immediately before the read.
+        _verify_key(p,key,check=current)
         direction=card.get("direction","incoming")
         text=org_mail.read_message(key,p["inbox"],expected=p["address"],locator=card["locator"],
             content=card["content"],direction=direction,sender=card["sender"],at=card["at"],

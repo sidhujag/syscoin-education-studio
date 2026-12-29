@@ -42,6 +42,8 @@ class ResearchRetirement(TestCase):
             revised=research.owner(db,h.now,dict(payload,action="research_scope",request_id="amend",
                         version=store.settings(db)["version"],reason="Exact historical terms",subjects=["A","B"]))
             self.assertEqual(revised["scope_revision"],2)
+            event=db.execute("SELECT body,unread FROM org_events WHERE kind='review' ORDER BY id DESC LIMIT 1").fetchone()
+            self.assertEqual((event["body"],event["unread"]),(view["waiting"],0))
             with self.assertRaises(store.Conflict):
                 research.preview(db,h.now,payload)
             closed=research.owner(db,h.now,dict(action="research_scope",request_id="close",version=store.settings(db)["version"],

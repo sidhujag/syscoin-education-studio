@@ -17,6 +17,21 @@ or extra model request. Each sender can leave two unread updates at a time. Stud
 repeated wording for a day. These limits apply to optional updates only. Replies to your
 questions and requests for a decision keep their usual delivery paths.
 
+## Check the workspace before startup
+
+For a pilot, use a new UTF-8 PostgreSQL database. This release reads native
+[Studio format 5](../studio/pg_workspace.py). It refuses earlier formats,
+including workspaces that store a SQLite image. There is no automatic conversion.
+If startup rejects a workspace, leave it intact and run its compatible release.
+
+Before changing an existing installation, stop writers and back up PostgreSQL.
+Keep the matching application version, external configuration, operator keys
+and private worker slots separately. Rehearse restoration in isolation with
+outbound work disabled. Verify membership, outstanding operations and reply
+receipts before reconnecting workers. To roll back, restore a consistent
+snapshot with its compatible application and worker versions. Reconcile
+later effects against their original receipts before resuming.
+
 ## Set up the project
 
 1. Import the repository root into Vercel. Keep the build settings in `vercel.json` and choose a stable production domain. In Environment Variables, enable [access to system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables). The API and service worker need `VERCEL_ENV` and `VERCEL_DEPLOYMENT_ID` to verify that they run the same production release.

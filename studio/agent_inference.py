@@ -583,11 +583,16 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
 
 
 def _receipt(row):
+    proposed = row["proposed"]
+    if row["request_id"].startswith("mail-memory:"):
+        from . import agent_mail_archive
+        if pending := agent_mail_archive.pending_link(proposed):
+            proposed = pending[1]
     return dict(state=row["state"], reason=row["reason"], text=row["text"], route=row["route"],
                 usage_ref=row["usage_ref"], charge_ref=row["usage_ref"], effort=row["effort"],
                 factors=row["factors"], context=row["scope"], tools=json.loads(row["tools"]),
                 plan_digest=row["plan_digest"] if "plan_digest" in row.keys() else None,
-                delegate=bool(row["delegate"]), proposal=json.loads(row["proposed"] or "null"),
+                delegate=bool(row["delegate"]), proposal=json.loads(proposed or "null"),
                 elapsed_ms=row["elapsed_ms"], cost_micros=row["cost"], estimate_micros=row["estimate"],
                 tokens=dict(input_tokens=row["inputs"], output_tokens=row["outputs"]),
                 dispatches=row["dispatches"] if "dispatches" in row.keys() else 1)
@@ -1187,6 +1192,17 @@ def export_state(db, actor):
         if "id" in columns:
             for row in data[table]:
                 del row["id"]
+    # A portable backup lacks the placement's live arrival_reads evidence.
+    # Keep the exact validated linkage of unsettled continuations without
+    # changing the original local draft, selector, usage or delivery state.
+    if links := agent_outcomes._live_mail_memory(db,actor):
+        from . import agent_mail_archive
+        for row in data["agent_model_runs"]:
+            if link := links.get(row["request_id"]):
+                original = row["proposed"]
+                if pending := agent_mail_archive.pending_link(original):
+                    original = pending[1]
+                row["proposed"] = _json(dict(mail_pending=link[1],original=original))
     return data
 
 

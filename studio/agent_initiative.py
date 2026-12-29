@@ -134,7 +134,6 @@ commitment within your remaining approval. Use it only if you want to keep worki
 
 
 class _Team(_Offer):
-    opportunities = ""
     restricted = True
 
     def contract(self):

@@ -1364,7 +1364,7 @@ def _observed_relevance(db,origins,query,learned,auxiliary=""):
                 continue
             item=attention.open_observation(db,agent,pin)
             if item and not attention.stale(item["body"]):
-                line=_source_search(item["body"],agent_recall.observation_text(item))
+                line=agent_recall.observation_search_text(item)
                 if line and _source_relevance(query,(line,"",learned),auxiliary)[0]:
                     return True
     return False
@@ -1389,11 +1389,6 @@ def _source_who(body):
     return body.get("name") or body.get("role") or body.get("sender") or "correspondent"
 
 
-def _source_search(body, line):
-    # The existing exact source supplies attribution as data, not authority.
-    return "\n".join(filter(None,(body.get("claimed_sender"),line)))
-
-
 def _observation_detail(db,origins,focus,links,terms,*,exclude_events=(),seen=()):
     """Reopen matched exact source receipts, not new history or a provider call."""
     from . import agent_observation_turn as attention
@@ -1413,7 +1408,7 @@ def _observation_detail(db,origins,focus,links,terms,*,exclude_events=(),seen=()
                     or opened["source"]=="studio_chat" and opened["source_id"] in exclude_events
                     or not (line:=agent_recall.observation_text(opened))):
                 continue
-            search=_source_search(opened["body"],line)
+            search=agent_recall.observation_search_text(opened,line=line)
             matched=focus.intersection(agent_recall._terms(search))
             if not (focus and (focus<=matched or len(matched)>=2)
                     or links.intersection(_labels(search))):
@@ -1426,7 +1421,7 @@ def _observation_detail(db,origins,focus,links,terms,*,exclude_events=(),seen=()
                                     audience=opened["body"].get("audience","private"),text=excerpt,
                                     **(dict(excerpt=True) if excerpt!=line else {}),
                                     **agent_recall.observation_identity(opened["body"]),
-                                    **{k:opened["body"][k] for k in ("direction","speech","timing") if k in opened["body"]}))
+                                    **{k:opened["body"][k] for k in ("direction","speech","timing","recipient") if k in opened["body"]}))
     # Provide the strongest matching passages first and keep the same small
     # per-reminder detail budget. No new copy is persisted.
     return sorted(details,key=lambda d:(len(terms & agent_recall._terms(d["text"])),d["at"]),
@@ -1453,7 +1448,7 @@ def _matched_sources(db, query, focus, links, terms, origins, count, *, exclude_
     # does not consume a source, trigger another turn or authorize an action.
     candidates=attention.observations(db,agent,attention.SOURCES,query=query[:2000],
             limit=min(128,7+len(exclude_events)),literal=False)
-    text_by_id={item["id"]:_source_search(item["body"],agent_recall.observation_text(item)) for item in candidates}
+    text_by_id={item["id"]:agent_recall.observation_search_text(item) for item in candidates}
     refs_by_id={key:_references(_labels(value)) for key,value in text_by_id.items()}
     frequency=Counter(tag for values in refs_by_id.values() for tags in values.values() for tag in tags)
     for item in candidates:
@@ -1475,7 +1470,7 @@ def _matched_sources(db, query, focus, links, terms, origins, count, *, exclude_
                   source_id=item["id"],thought=excerpt,tentative=True,pending=item["pending"],
                   **(dict(excerpt=True) if excerpt!=line else {}),
                   audience=item["body"].get("audience","private"),
-                  **{k:item["body"][k] for k in ("direction","speech","timing") if k in item["body"]})
+                  **{k:item["body"][k] for k in ("direction","speech","timing","recipient") if k in item["body"]})
         if identity:=agent_recall.observation_identity(item["body"]):
             view["record"]=identity
         if item["pending"]:
@@ -1566,9 +1561,8 @@ def observation(db, page, prompt, now):
     for item in prompt.get("local_observations",()):
         if item.get("withheld") or attention.stale(item):
             continue
-        labels.extend(item[k] for k in ("name","title","text","claimed_sender") if isinstance(item.get(k),str))
-        callback = item.get("coordination", {}).get("facts",{}).get("values",{})
-        labels.extend(v for v in callback.values() if isinstance(v,str))
+        if line:=agent_recall.observation_search_text({"body":item}):
+            labels.append(line)
     query = "\n".join(labels)
     observations = {digest(page):page}
     cards = _personal_cards(db,cfg,query,query,now,observations=observations) if query else ()
@@ -1582,7 +1576,7 @@ def conversation_query(db, query, now, *, exclude_events=()):
     cfg=settings(db)
     if not cfg or not isinstance(query,str):
         return None
-    cards=_personal_cards(db,cfg,query,query,now,exclude_events=exclude_events) if query else ()
+    cards=_personal_cards(db,cfg,query,query,now,exclude_events=exclude_events)
     return Context(cfg["revision"],"personal",_base(db,cfg),cards,draft_context=True)
 
 

@@ -1108,6 +1108,8 @@ class UnifiedExperience(TestCase):
             self.assertEqual(body["message"],DM)
             recent=body["your_memory"]["recent_observations"]
             self.assertFalse(any(item["id"].startswith(f"studio_chat:{current}:") for item in recent))
+            self.assertFalse(any(c.get("source_id","").startswith(f"studio_chat:{current}:")
+                                 for c in body["your_memory"]["reminders"]))
             for text in (CORRECTION,CALLBACK,EMAIL,CAPTION):
                 self.assertIn(text,str(recent))
             return json.dumps(dict(action="answer",text=reply)),(40,12)

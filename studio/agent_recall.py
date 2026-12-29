@@ -219,6 +219,21 @@ def observation_text(item):
     return line if line and _safe("observation",line) else ""
 
 
+def _attribution(record):
+    """Rank the original correspondence labels separately from the author's words."""
+    return "\n".join(filter(None,(record.get("claimed_sender"),record.get("recipient"))))
+
+
+def observation_search_text(item, *, line=None):
+    """Use only the screened source projection and its visible attribution."""
+    body=item["body"]
+    if body.get("withheld"):
+        return ""
+    if line is None:
+        line=observation_text(item)
+    return "\n".join(filter(None,(_attribution(body),line)))
+
+
 def _sources(db, query, limit, agent=None, *, include_observations=True, include_reflections=True,memo=None,only=None):
     from . import agent_observation_turn as attention, agent_memory
     # A previously selected page names exact local IDs. Reopen only those
@@ -288,7 +303,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             if type(at) is not int:
                 continue
             meta=dict(pending=item["pending"],audience=body.get("audience","private"),**observation_identity(body))
-            meta.update({k:body[k] for k in ("speech","timing","direction","delivery","claimed_sender",
+            meta.update({k:body[k] for k in ("speech","timing","direction","delivery","claimed_sender","recipient",
                                              "superseded","superseded_sources") if k in body})
             yield item["id"],item["source"],at,item["source_id"],(line,),meta
 
@@ -469,7 +484,7 @@ def exact_record(db,ident,agent=None,memo=None):
 
 # A page records which fields it displayed. Only derived labels can be
 # omitted from a full source stamp, including on a pre-existing receipt.
-_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance","audience","supersedes",*_CONVERSATION)
+_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance","audience","supersedes","recipient",*_CONVERSATION)
 
 
 def _presentation_fields(record):
@@ -497,7 +512,13 @@ def _page_fields(record,selector):
     # Exact opens have always included the signed identity in their source
     # stamp. Only timeline excerpts need to distinguish older presentations.
     fields=_presentation_fields(record)
-    return fields if selector["open"] else (*fields,*observation_identity(record))
+    if selector["open"]:
+        return fields
+    if record.get("source")=="personal_mail":
+        # The exact outgoing record already pinned its recipient. Older
+        # timeline excerpts did not display it.
+        return (*fields,"recipient")
+    return (*fields,*observation_identity(record))
 
 
 def _page_labels(page,selector):
@@ -912,7 +933,7 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
         for key, source, at, order, fields, meta in _sources(db, query, min(128, limit+1), agent,only=only):
             if key == exclude or only is not None and key not in only:
                 continue
-            attribution=meta.get("claimed_sender","") if query else ""
+            attribution=_attribution(meta) if query else ""
             score=_score(fields,terms,identifiers,soft=soft,attribution=attribution) if query else 0
             if query and not score:
                 continue

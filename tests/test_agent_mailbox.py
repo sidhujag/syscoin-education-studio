@@ -462,6 +462,80 @@ class Mailbox(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM personal_mail_observations WHERE payload IS NULL").fetchone()[0],1)
         self.assertNotIn(text,str(self.f.f.sent))
 
+    def test_received_sender_and_own_recipient_are_searchable_source_labels(self):
+        from studio import agent_memory,agent_recall
+        self.configure()
+        outgoing="A synthetic report about cedar calibration."
+        incoming="A synthetic answer about indigo calibration."
+        self.assertEqual(self.send(text=outgoing)["state"],"accepted")
+        self.f.now+=121
+        self.native=dict(inbox_id=INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now,
+            labels=["received"],to=[INBOX],subject="Independent response",text=incoming,
+            authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":CONTACT})
+        self.assertEqual(self.agent.mailbox.poll(),"observed")
+        self.agent.memory(enabled=True)
+        # Exact original observations exist, and neither original text
+        # contains the address used for the next ordinary search.
+        found={}
+        for topic,direction,body in (("cedar","outgoing",outgoing),("indigo","incoming",incoming)):
+            row,=[item for item in self.agent.history(topic)["personal"]["items"]
+                  if item["source"]=="personal_mail"]
+            found[direction]=row["id"]
+            exact,=self.agent.open_observations([row["id"]])["items"]
+            self.assertEqual(exact["text"],body)
+            self.assertNotIn(CONTACT,body)
+            self.assertEqual(exact["recipient" if direction=="outgoing" else "claimed_sender"],CONTACT)
+        requests=len(self.requests)
+        selector=dict(query=CONTACT,cursor="",open=[])
+        with self.agent.store() as db:
+            page,pin=agent_recall.capture_page(db,self.agent,selector)
+            by_direction={row["direction"]:row for row in page["items"]}
+            self.assertEqual(set(by_direction),{"incoming","outgoing"})
+            for direction,label,body in (("incoming","claimed_sender",incoming),
+                                         ("outgoing","recipient",outgoing)):
+                row=by_direction[direction]
+                self.assertEqual((row["id"],row["source"],row["audience"],row[label]),
+                                 (found[direction],"personal_mail","mailbox",CONTACT))
+                self.assertIn(body,row["text"])
+                self.assertNotIn(CONTACT,row["text"])  # Attribution remains a separate label.
+                self.assertNotIn("recipient" if direction=="incoming" else "claimed_sender",row)
+                exact=agent_recall.model_page(db,self.agent,dict(query="",cursor="",open=[row["id"]]))
+                self.assertEqual(exact["items"][0][label],CONTACT)
+                self.assertNotIn("reply_allowed",exact["items"][0])
+            self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin),page)
+            self.assertEqual(agent_recall.model_page(db,self.agent,selector),page)
+            frame=agent_memory.conversation(db,dict(message=CONTACT),self.f.now)
+            reminders={card["view"]["source_id"]:card["view"] for card in frame.cards}
+            sent=reminders[found["outgoing"]]
+            received=reminders[found["incoming"]]
+            self.assertEqual((sent["who"],sent["direction"],sent["recipient"]),("self","outgoing",CONTACT))
+            self.assertEqual((received["who"],received["direction"]),("claimed sender: "+CONTACT,"incoming"))
+            self.assertNotIn("recipient",received)
+        self.assertEqual(len(self.requests),requests)  # Local history only.
+        self.assertEqual(len(self.sent),1)
+        self.assertNotIn(outgoing,str(self.f.f.sent))
+        self.assertNotIn(incoming,str(self.f.f.sent))
+
+    def test_saved_outgoing_excerpt_restores_original_recipient_presentation(self):
+        from studio import agent_recall as recall
+        self.configure()
+        self.assertEqual(self.send(text="A short cedar report.")["state"],"accepted")
+        selector=dict(query="cedar",cursor="",open=[])
+        sources=recall._sources
+        def earlier(*args,**kwargs):
+            for key,source,at,order,fields,meta in sources(*args,**kwargs):
+                yield key,source,at,order,fields,{k:v for k,v in meta.items() if k!="recipient"}
+        with self.agent.store() as db:
+            with patch.object(recall,"_sources",earlier):
+                old,pin=recall.capture_page(db,self.agent,selector)
+            row,=old["items"]
+            self.assertNotIn("recipient",row)
+            self.assertEqual(recall.restore_page(db,self.agent,selector,pin),old)
+            fresh=recall.model_page(db,self.agent,selector)
+            self.assertEqual(fresh["items"],[dict(row,recipient=CONTACT)])
+            exact=recall.exact_record(db,row["id"],self.agent)
+            self.assertNotEqual(recall._record_stamp(exact),recall._record_stamp(dict(exact,recipient="else@example.org")))
+
     def test_exact_recovery_captures_accepted_own_mail_once(self):
         self.configure()
         text="An outgoing report about fir."

@@ -197,6 +197,17 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             frame=replace(frame,cards=frame.cards[:7])
     if not frame:
         return prompt, instructions, schema, None
+    if not (frame.source or frame.draft_context):
+        # A profile-only offer carries familiar words, never the private
+        # contents behind them. Eligibility comes from the original task.
+        if frame.cards:
+            body = json.loads(prompt)
+            body["familiar_topics"] = [card["view"] for card in frame.cards]
+            if len(encode(body).encode()) <= 64000:
+                instructions += (" Familiar topics reflect your own experience. "
+                                 "Your inclinations are private, never evidence about someone else's fitness.")
+                prompt = encode(body)
+        return prompt, instructions + PERSONA + encode(frame.profile), schema, frame
     if recent:=recent_context(frame):
         records,pins,omitted=recent
         if records:
@@ -214,18 +225,6 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             if not frame.cards:
                 return prompt,instructions,schema,None
             frame=replace(frame,cards=frame.cards[:-1])
-    if not frame.source:
-        if frame.cards or frame.recent_observations:
-            body = json.loads(prompt)
-            if frame.cards:
-                body["familiar_topics"] = [card["view"] for card in frame.cards]
-            if frame.recent_observations:
-                body["recent_observations"]=list(frame.recent_observations)
-            if len(encode(body).encode()) <= 64000:
-                instructions += (" Familiar topics reflect your own experience. "
-                                 "Your inclinations are private, never evidence about someone else's fitness.")
-                prompt = encode(body)
-        return prompt, instructions + PERSONA + encode(frame.profile), schema, frame
     body = json.loads(prompt) if decision else dict(request=prompt)
     if not isinstance(body, dict):
         return prompt, instructions, schema, None

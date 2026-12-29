@@ -2626,7 +2626,7 @@ export function createApps(host){
           app.native?"Studio may have received your request. Check its receipt before taking further action.":
           "The app may have received this request. Check the original receipt without sending it again.",
         failed:"The app couldn’t finish this request. Go back to check your inputs.",
-        withheld:"This result isn’t available with your current access."
+        withheld:"The result isn’t available. Check the original receipt before taking another action."
       };
       main.append(heading(stateName[r.state]||"Unavailable"),hint(copy[r.state]||copy.withheld));
       if(r.state!=="failed")main.append(button("Check receipt",()=>paint(),"ap-retry"));

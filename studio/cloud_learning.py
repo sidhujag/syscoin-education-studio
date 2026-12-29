@@ -159,7 +159,7 @@ def decide(db,now,data,*,deployment=""):
     return dict(request_id=request,result=result)
 
 
-def view(db,now,*,deployment=""):
+def view(db,now,*,deployment="",study_before=""):
     """Always read current state, including after a retry of an older decision."""
     from . import org_cost_sources, org_outcome_costs, org_service_receipts, org_peer_services
     board,approval=_approval_scope(db,now,deployment=deployment)
@@ -171,12 +171,12 @@ def view(db,now,*,deployment=""):
             grant["status"]="paused"
     objectives=[]
     receipts=org_cost_sources.ReceiptWindow()
-    owner_page=org_learning.view(db,now)
+    owner_page,older_studies=org_learning.owner_page(db,now,before=study_before)
     studies,costs=org_outcome_costs.snapshot(db,now,members=True,objectives=objectives,receipts=receipts,
                                            owner_page=owner_page)
     return dict(now=now,**board,actions=list(org_grants.ACTIONS),costs=costs,
                 objectives=objectives,**receipts.view(),
                 progress=org_outcome_costs.progress(db,now,studies),
                 mail=dict(inquiries=[],contacts=[],items=[]),service_reviews=org_service_receipts.reviews(db),
-                studies=[_study(s,db) for s in owner_page],
+                studies=[_study(s,db) for s in owner_page],older_studies=older_studies,
                 grants=grants,outcomes=list(_outcomes(studies)))

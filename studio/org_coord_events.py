@@ -61,14 +61,15 @@ def emit(db, now, actor, kind, object_id, revision, facts, audience, *, expires=
     return key
 
 
-def visible(db, now, applicant, key, payload, pin, *, scope=None, committed=False):
+def visible(db, now, applicant, key, payload, pin, *, scope=None, committed=False, _channel_memo=None):
     # New producers register their own visibility rule rather than allowing
     # all readers to see a generic event. Unknown types fail closed.
     if payload["expires"] and payload["expires"] <= now:
         return False
     if payload["type"].startswith("channel."):
         from . import org_agent_chat
-        return org_agent_chat.event_visible(db, now, applicant, key, payload, pin, scope=scope, committed=committed)
+        return org_agent_chat.event_visible(db, now, applicant, key, payload, pin, scope=scope, committed=committed,
+                                            _memo=_channel_memo)
     if payload["type"]=="work.lease":
         from . import org_peer_tasks
         return org_peer_tasks.lease_visible(db,now,applicant,payload,pin,scope=scope)
@@ -117,6 +118,10 @@ def items(db, now, applicant, after, limit, *, scope,ids=None):
     # The validated numeric expiry is a safe lower bound; visibility below
     # still rechecks the exact live source, grant, recipient and pin.
     expanded=None if scope.narrow else scope
+    # Exact source requests already name at most 640 event IDs. Their current
+    # recipient/stay facts share this read transaction and audience frontier.
+    # Normal replay can seek past unbounded rejected history; do not retain it.
+    channel_memo={} if ids is not None else None
     for row in _candidates(db,now,applicant,after,limit,ids):
         payload = json.loads(row["payload"])
         # Work leases and interactive result permissions are epoch-bound.
@@ -130,8 +135,12 @@ def items(db, now, applicant, after, limit, *, scope,ids=None):
         cross_member=scope.enabled and payload["type"] in ("channel.invited","work.lease","card.response")
         if cross_member and expanded is None:
             expanded=org_peer_access.Scope(db,now,scope.actor,read_only=True)
+        selected=expanded if cross_member else scope
+        # These two facts always use the original recipient scope; mention,
+        # invitation and cross-member work/card authority stay fully fresh.
+        memo=channel_memo if payload["type"] in ("channel.membership","channel.agreement") else None
         if not visible(db,now,applicant,row["id"],payload,row["pin"],
-                       scope=expanded if cross_member else scope,committed=True):
+                       scope=selected,committed=True,_channel_memo=memo):
             continue
         yield dict(id=row["id"],at=row["created_at"],kind="coordination",sender=row["member_id"],
                    name=row["member_id"],thread=payload["object"],title="Channel update" if payload["type"].startswith("channel.") else "Coordination update",

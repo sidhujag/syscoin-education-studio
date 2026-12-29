@@ -207,12 +207,20 @@ def membership(db, now, room, actor, action, people):
                                  dict(action=action,members=sorted(people)),audience)
 
 
-def event_visible(db, now, applicant, key, payload, pin, *, scope=None, committed=False):
+def event_visible(db, now, applicant, key, payload, pin, *, scope=None, committed=False, _memo=None):
     scope = scope or org_peer_access.Scope(db,now,applicant["member"],read_only=True)
     actor = applicant["member"]
+    if payload["type"] not in ("channel.membership","channel.agreement"):
+        _memo=None
+    def current(key, read):
+        if _memo is None:
+            return read()
+        if key not in _memo:
+            _memo[key]=read()
+        return _memo[key]
     # Existing channel membership facts are communication history, even if
     # work is paused. Invitations and mention actions remain grant-bound.
-    placed = _placed(db,actor,scope,capture=True)
+    placed = current("placement",lambda:_placed(db,actor,scope,capture=True))
     if not placed or placed["id"]!=applicant["id"]:
         return False
     room = int(payload["object"].removeprefix("group:"))
@@ -241,13 +249,14 @@ def event_visible(db, now, applicant, key, payload, pin, *, scope=None, committe
     if payload["type"] not in ("channel.membership","channel.agreement"):
         return False
     if pin=="exited":
-        latest=_membership(db,room,actor)
+        latest=current(("membership",room),lambda:_membership(db,room,actor))
         return bool(payload["type"]=="channel.membership" and payload["facts"]["action"] in ("left","removed")
-                    and actor in payload["facts"]["members"] and not _stay(db,room,actor)
+                    and actor in payload["facts"]["members"] and not current(("stay",room),lambda:_stay(db,room,actor))
                     and latest and latest["revision"]==payload["revision"]
                     and latest["action"]==payload["facts"]["action"])
     from . import org_chat_cleanup
-    return not org_chat_cleanup.closed(db,room) and _stay(db,room,actor)==pin
+    return (not current(("closed",room),lambda:org_chat_cleanup.closed(db,room))
+            and current(("stay",room),lambda:_stay(db,room,actor))==pin)
 
 
 def _read(db, now, applicant, scope, data):

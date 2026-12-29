@@ -189,6 +189,7 @@ class Export(TestCase):
             self.assertIn("License-Expression: MIT\n", metadata)
             self.assertIn("License-File: LICENSE\n", metadata)
             self.assertNotIn("psycopg", metadata)
+            self.assertNotIn("asyncssh", metadata)
         self.command(sys.executable, "-IB", "-m", "pip", "install", "--no-index", "--no-deps",
                      "--target", install, wheel)
         self.assertEqual((install / license_name).read_bytes(), (ROOT / "LICENSE").read_bytes())

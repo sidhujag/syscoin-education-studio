@@ -506,9 +506,11 @@ def _exact_reader(db,agent,ids):
     records={}
     if len(native)>1:
         try:
-            records={key:_record(key,source,at,parts,meta)
-                     for key,source,at,_,parts,meta in _sources(
-                         db,"",len(native),agent,include_observations=False,include_reflections=False,only=native)}
+            for key,source,at,_,parts,meta in _sources(
+                    db,"",len(native),agent,include_observations=False,include_reflections=False,only=native):
+                # An opaque ID can name both a note and a work result.
+                # Exact scalar opens select the first eligible source.
+                records.setdefault(key,_record(key,source,at,parts,meta))
         except ValueError:
             # Preserve each caller's exact-record error handling if an
             # individual source cannot be interpreted.

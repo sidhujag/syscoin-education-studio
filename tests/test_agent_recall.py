@@ -208,6 +208,31 @@ class Recall(TestCase):
             with self.assertRaisesRegex(ValueError,"Reopen the selected local excerpt"):
                 agent_recall.restore_page(db,self.agent,old,pin)
 
+    def test_batched_exact_open_keeps_first_typed_record_and_prior_pin(self):
+        a=self.agent
+        work=self.complete("The earlier private work result.")
+        note=a.remember("A distinct note with no work ancestry.")
+        sibling=a.remember("A second independent note.")
+        with a.store(write=True) as db:
+            db.execute("UPDATE memories SET id=? WHERE id=?",(work,note))
+        single=dict(query="",cursor="",open=[work])
+        selected=dict(query="",cursor="",open=[sibling,work])
+        with a.store() as db:
+            db.execute("PRAGMA query_only=ON")
+            record=agent_recall.exact_record(db,work,a)
+            self.assertEqual((record["source"],record["text"]),("note","A distinct note with no work ancestry."))
+            self.assertEqual(agent_recall.model_page(db,a,single)["items"],[record])
+            # Recreate the original scalar reader's exact, saved offer.
+            def separate(db,agent,ids):
+                return lambda key:agent_recall.exact_record(db,key,agent)
+            with patch.object(agent_recall,"_exact_reader",side_effect=separate):
+                expected,pin=agent_recall.capture_page(db,a,selected)
+            self.assertEqual([item["id"] for item in expected["items"]],[sibling,work])
+            self.assertEqual(expected["items"][1],record)
+            self.assertEqual(pin["rows"][1],[work,agent_recall.record_pin(db,work,a)])
+            self.assertEqual(agent_recall.capture_page(db,a,selected),(expected,pin))
+            self.assertEqual(agent_recall.restore_page(db,a,selected,pin),expected)
+
     def test_exact_selected_practice_pages_share_one_ancestry_read(self):
         from tests.test_event_replay_scale import instruction_count
         a=self.agent

@@ -523,7 +523,7 @@ class Tools:
     def _read(self,p,key,epoch,since):
         response=org_mail.read(key,p["inbox"],since=since,expected=p["address"],check=lambda:self._check(p,key,epoch),actor_local=True)
         _require(response["account_id"]==p["inbox"] and response["handle"].lower()==p["address"])
-        return response["items"]
+        return response["items"],response.get("_withdrawn",[])
 
     @staticmethod
     def _projection(p,item):
@@ -533,29 +533,37 @@ class Tools:
             body["reply_purpose"]=p["purpose"]
         return body
 
-    def _suppress(self,db,p,items):
-        for item in items:
+    def _suppress(self,db,p,items,withdrawn=()):
+        def retire(source,at,stamp=None):
+            old=db.execute("SELECT id,stamp,payload,generation FROM personal_mail_observations WHERE mailbox=? AND source=?",
+                           (_mailbox(p),source)).fetchone()
+            if (old and old["payload"] is not None and
+                    (old["stamp"]!=stamp if stamp is not None else
+                     old["generation"]==p["permission"] and json.loads(old["payload"])["at"]==at)):
+                db.execute("UPDATE personal_mail_observations SET pending=0,payload=NULL WHERE id=?",(old["id"],))
+                db.execute("UPDATE personal_mail_replies SET state='held',body=NULL WHERE observation=? AND state IN ('draft','ready')",
+                           (old["id"],))
+        for item in (*items,*withdrawn):
             _require(type(item["at"]) is int and 0<item["at"]<=agent_local.now())
+        for item in items:
             if hint:=item.get("_optout"):
                 db.execute("INSERT OR IGNORE INTO personal_mail_optouts VALUES(?)",(hint,))
             # A later screened projection can withdraw the original source
-            # from consideration (including a newly detected private code or
-            # changed routing evidence). Keep a tombstone, never expose the
-            # replacement or resurrect a considered/discarded observation.
+            # from consideration. Existing tombstones always stay final.
             source=item.get("source")
             if isinstance(source,str) and len(source)==64:
-                old=db.execute("SELECT id,stamp,payload FROM personal_mail_observations WHERE mailbox=? AND source=?",
-                               (_mailbox(p),source)).fetchone()
-                if old and old["payload"] is not None and old["stamp"]!=store.digest(self._projection(p,item)):
-                    db.execute("UPDATE personal_mail_observations SET pending=0,payload=NULL WHERE id=?",(old["id"],))
-                    db.execute("UPDATE personal_mail_replies SET state='held',body=NULL WHERE observation=? AND state IN ('draft','ready')",
-                               (old["id"],))
+                retire(source,item["at"],store.digest(self._projection(p,item)))
+        for item in withdrawn:
+            # Only an already captured exact source may be retired by this
+            # bodyless provider classification, never an absent listing row.
+            if _digest_field(item.get("source")):
+                retire(item["source"],item["at"])
 
     def _screened_read(self,p,key,epoch,since):
-        items=self._read(p,key,epoch,since)
+        items,withdrawn=self._read(p,key,epoch,since)
         with self.agent.store(write=True) as db:
             self._guard(db,p,key,epoch)
-            self._suppress(db,p,items)
+            self._suppress(db,p,items,withdrawn)
         return items
 
     def read(self,*,purpose,since=None):
@@ -588,13 +596,13 @@ class Tools:
         except ValueError:
             return "idle"
         _verify(p,key,check=lambda:self._check(p,key,epoch))
-        items=self._read(p,key,epoch,prior["observed"])
+        items,withdrawn=self._read(p,key,epoch,prior["observed"])
         with self.agent.store(write=True) as db:
             self._guard(db,p,key,epoch)
             _require(db.execute("SELECT 1 FROM personal_mail_poll WHERE mailbox=? AND observed=? AND next_at=?",
                                 (mailbox,prior["observed"],now+120)).fetchone())
             _observation_index(db)
-            self._suppress(db,p,items)
+            self._suppress(db,p,items,withdrawn)
             fresh=[]
             for item in items:
                 source=item["source"]

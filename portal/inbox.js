@@ -1,4 +1,4 @@
-import { $, node, text, setMemberName, memberDisplayName, watchReaderScroll } from "./ui.js";
+import { $, node, text, setMemberName, memberDisplayName, watchReaderScroll, elementPlacement } from "./ui.js";
 
 function decisionLabel(title){
   if(!title)return "Decision needed";
@@ -11,7 +11,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   const dialog=$("chat-inbox"),alerts=new Map(),reads=new Map(),sent=new Map();
   const opt="studio.chat.alerts",mark="studio.chat.last",list=$("inbox-items"),readingMarks=new WeakMap();
   let current=[],ready=false,hiddenTimer,serial=0,rendered="",cleanupSeq=0;
-  let unavailable=false,watching=null,releaseLock,offpage=0,permissionRequest=null;
+  let unavailable=false,watching=null,releaseLock,offpage=0,permissionRequest=null,railReturn=null;
   const rowMotion=new WeakSet(),listReader=watchReaderScroll({
     events:list,focused:()=>list.contains(document.activeElement)&&document.activeElement.dataset.thread?document.activeElement:null,
     position:()=>list.scrollTop,limit:()=>Math.max(0,list.scrollHeight-list.clientHeight)
@@ -77,6 +77,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       text("inbox-hint","Finish the current conversation before opening this message.");
       return;
     }
+    railReturn=null;
     if(dialog.open)dialog.close();
     open(row);
   }
@@ -333,11 +334,28 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     permissions();visibility();
   });
   $("open-inbox").onclick=()=>{
-    if(!owner())return;
+    if(!owner()||dialog.open)return;
+    const active=document.activeElement;
+    railReturn=$("rail-priority").contains(active)?active:null;
     permissions();
     dialog.showModal();
   };
-  $("inbox-close").onclick=()=>dialog.close();
+  function closeInbox(){
+    const opener=railReturn;railReturn=null;
+    dialog.close();
+    // Native return works while the launching decision shortcut survives.
+    // If a refresh removed it during this dialog, return to Inbox itself.
+    const fallback=$("rail-inbox");
+    if(opener&&(!opener.isConnected||!opener.getClientRects().length)&&
+        (document.activeElement===document.body||dialog.contains(document.activeElement))&&owner()&&$("detail").open&&
+        !fallback.disabled&&fallback.getClientRects().length){
+      fallback.focus({preventScroll:true});
+      if(document.activeElement===fallback&&!elementPlacement(fallback)?.full)
+        fallback.scrollIntoView({block:"nearest",inline:"nearest"});
+    }
+  }
+  $("inbox-close").onclick=closeInbox;
+  dialog.oncancel=event=>{event.preventDefault();closeInbox();};
   dialog.onclose=()=>{
     $("organize").open=false;
     $("cleanup-results").replaceChildren();cleanupSeq++;
@@ -515,7 +533,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   $("organize").ontoggle=()=>review();
   function clear(){
     release();
-    serial++;permissionRequest=null;clearTimeout(hiddenTimer);current=[];ready=false;offpage=0;rendered="";reads.clear();sent.clear();closeAlerts();
+    serial++;permissionRequest=null;railReturn=null;clearTimeout(hiddenTimer);current=[];ready=false;offpage=0;rendered="";reads.clear();sent.clear();closeAlerts();
     $("inbox-window").hidden=true;text("inbox-window","");
     dialog.close();list.replaceChildren();$("open-inbox").hidden=true;
     stale(false);updateCounts(null);

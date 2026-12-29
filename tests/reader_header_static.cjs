@@ -1,0 +1,78 @@
+// Native read-only dialog header layouts; literal public markup, synthetic
+// body text, no portal script, data, network or form submission.
+const {before,after,test}=require("node:test"),assert=require("node:assert/strict");
+const fs=require("node:fs"),path=require("node:path"),{chromium}=require("playwright-core");
+const portal=path.resolve(__dirname,"../portal"),css=fs.readFileSync(path.join(portal,"style.css"),"utf8");
+const html=fs.readFileSync(path.join(portal,"index.html"),"utf8");
+const cases=[
+  ["message-history","Edit history","Close edit history"],
+  ["preview-details","Preview access","Close preview details"],
+  ["job","Engineering","Close"]
+];
+let browser;
+before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
+after(()=>browser?.close());
+function markup(id){
+  const open=html.match(new RegExp('<dialog id="'+id+'"[^>]*>'))[0];
+  const row=html.slice(html.indexOf(open)+open.length).match(/<(div|form)[^>]*class="row"[^>]*>[\s\S]*?<\/\1>/)[0];
+  return open+row+(id==="job"?'<h2 id="job-title">Example</h2>':'')+'<p'+(id==="preview-details"?' id="preview-description"':'')+'>Fictional reading.</p></dialog>';
+}
+for(const [id,title,label] of cases)
+for(const [width,height,scale] of [[280,240,2],[280,240,3],[320,240,2],[320,240,3],[390,240,3],[280,180,3],[390,600,1],[1180,760,1]])
+for(const direction of ["ltr","rtl"])
+for(const forcedColors of ["none","active"])
+test(id+" · "+width+"x"+height+" text="+scale+" "+direction+" "+forcedColors,async t=>{
+  const page=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});
+  t.after(()=>page.close());const requests=[];await page.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
+  await page.emulateMedia({forcedColors,colorScheme:"dark"});
+  await page.setContent('<!doctype html><html lang="en" dir="'+direction+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style>'+markup(id)+'</html>');
+  await page.evaluate(scale=>{
+    const d=document.querySelector("dialog"),row=d.querySelector(".row");
+    d.showModal();
+    const nodes=[...row.children],sizes=nodes.map(node=>parseFloat(getComputedStyle(node).fontSize));
+    nodes.forEach((node,i)=>node.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+    document.activeElement?.blur();
+  },scale);
+  assert.equal(await page.getByRole("button",{name:label,exact:true}).count(),1);
+  const button=page.locator("dialog>.row button");
+  await button.scrollIntoViewIfNeeded();
+  const geometry=await page.evaluate(()=>{
+    const row=document.querySelector("dialog>.row"),heading=row.firstElementChild,button=row.lastElementChild;
+    const rect=e=>{const {x,y,right,bottom,width,height}=e.getBoundingClientRect();return {x,y,right,bottom,width,height};};
+    const r=rect(row),b=rect(button),h=rect(heading),words=[];
+    for(const e of [heading,button]){
+      const text=e.firstChild,s=getComputedStyle(e),range=document.createRange();
+      for(const match of text.textContent.matchAll(/\S+/g)){
+        range.setStart(text,match.index);range.setEnd(text,match.index+match[0].length);
+        const glyphs=[...range.getClientRects()].filter(x=>x.width>0&&x.height>0);
+        const probe=e.cloneNode(false);probe.removeAttribute("id");probe.textContent=match[0];
+        Object.assign(probe.style,{position:"fixed",visibility:"hidden",whiteSpace:"nowrap",width:"max-content",height:"auto",padding:0,border:0,minWidth:0,minHeight:0,margin:0});
+        row.append(probe);const intrinsic=probe.getBoundingClientRect().width;probe.remove();
+        words.push({word:match[0],lines:new Set(glyphs.map(x=>x.y)).size,positive:glyphs.length>0,intrinsic,available:r.width-(e===button?parseFloat(s.paddingLeft)+parseFloat(s.paddingRight)+parseFloat(s.borderLeftWidth)+parseFloat(s.borderRightWidth):0)});
+      }
+    }
+    return {r,b,h,words,hit:button.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),docWidth:document.documentElement.scrollWidth};
+  });
+  const {r,b,h,words}=geometry,inside=(a,z)=>a.x>=z.x-.6&&a.right<=z.right+.6&&a.y>=z.y-.6&&a.bottom<=z.bottom+.6;
+  assert.ok(inside(b,r)&&inside(h,r)&&inside(b,{x:0,y:0,right:width,bottom:height})&&geometry.hit&&geometry.docWidth<=width,JSON.stringify(geometry));
+  assert.ok(h.right<=b.x+.6||b.right<=h.x+.6||h.bottom<=b.y+.6,JSON.stringify(geometry));
+  for(const w of words)assert.ok(w.positive&&(w.intrinsic>w.available+.6||w.lines===1),JSON.stringify(geometry));
+  if(scale===1)assert.ok(Math.abs((h.y+h.height/2)-(b.y+b.height/2))<1,JSON.stringify(geometry));
+  if(id!=="job"){
+    assert.ok(b.width>=44&&b.height>=44,JSON.stringify(geometry));
+    const shot=()=>page.screenshot({scale:"css",animations:"disabled"});
+    const raw=await shot();
+    await button.evaluate(e=>{const span=document.createElement("span");span.style.visibility="hidden";span.append(e.firstChild);e.append(span);});
+    const blank=await shot();
+    const pixels=await page.evaluate(async({raw,blank,b})=>{
+      async function decode(bytes){const im=await createImageBitmap(new Blob([new Uint8Array(bytes)],{type:"image/png"}));const c=new OffscreenCanvas(im.width,im.height),ctx=c.getContext("2d");ctx.drawImage(im,0,0);im.close();return ctx.getImageData(0,0,c.width,c.height);}
+      const a=await decode(raw),z=await decode(blank);let ink=0,outside=0;
+      for(let i=0;i<a.data.length;i+=4){if(Math.max(...[0,1,2].map(j=>Math.abs(a.data[i+j]-z.data[i+j])))<=2)continue;
+        ink++;const x=(i/4)%a.width,y=Math.floor(i/4/a.width);
+        if(x+1<b.x||x>b.right||y+1<b.y||y>b.bottom)outside++;
+      }return {ink,outside};
+    },{raw:[...raw],blank:[...blank],b});
+    assert.ok(pixels.ink>20&&pixels.outside===0,JSON.stringify({pixels,b}));
+  }
+  assert.deepEqual(requests,[]);
+});

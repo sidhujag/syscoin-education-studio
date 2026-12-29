@@ -5,31 +5,26 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
+from tests.agent_fixture import operator_directory
 from studio import agent_cli, agent_cloud, agent_local, agent_models, agent_worker
 from studio.agent import Agent
 
 
 class RouteHold(TestCase):
-    postgres = False
+    hosted = False
 
     def setUp(self):
         home = Path(self.enterContext(TemporaryDirectory()))
-        if self.postgres:
-            from tests.pg_fixture import pg_pool
-            from studio.agent_postgres import Postgres
-            from studio.pg_store import Pool
-            pool = self.enterContext(pg_pool())
-            with pool.connection() as db:
-                schema = db.execute("SELECT current_schema()").fetchone()[0]
+        if self.hosted:
+            from studio.agent_store import Slot
+            directory = operator_directory(self)
             seed = os.urandom(32)
-            self.fleet = agent_cloud.Fleet(pool, seed)
+            self.fleet = agent_cloud.Fleet(directory, seed)
             def cold():
-                other = Pool(pool.fixture_dsn, schema=schema)
-                self.addCleanup(other.close)
-                return Agent(Postgres(other, "worker", seed))
+                return Agent(Slot(directory, "worker", seed))
             self.cold = cold
             self.backend = ["--cloud", "worker"]
         else:
@@ -93,6 +88,5 @@ class RouteHold(TestCase):
         self.exercise(worker=True)
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-class PostgresRouteHold(RouteHold):
-    postgres = True
+class HostedRouteHold(RouteHold):
+    hosted = True

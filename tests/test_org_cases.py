@@ -97,6 +97,19 @@ class DailyQueue(TestCase):
             self.assertEqual(db.execute("SELECT status FROM org_cases WHERE id=1").fetchone()[0],"answered")
             self.assertEqual(db.execute("SELECT status FROM org_cases WHERE id=2").fetchone()[0],"unanswered")
 
+    def test_owner_records_and_checks_nonproject_public_citation(self):
+        url="https://docs.python.org/3/library/pathlib.html#methods"
+        self.create("https://github.com/Other-Team/Project/issues/123")
+        self.change("evidence",note="Compared the public API reference.",evidence=url)
+        self.assertEqual(self.card()["evidence"],url)
+        self.change("draft",draft=ANSWER,evidence=url)
+        self.assertEqual(self.card()["citation"],url)
+        reply="https://github.com/other-team/project/issues/123#issuecomment-42"
+        self.change("verify",url="https://github.com/other-team/project/issues/123",
+                    reply_url=reply,approved=True,observed=ANSWER)
+        self.assertEqual(self.card()["status"],"answered")
+        self.assertEqual(self.card()["threads"][0]["reply_url"],reply)
+
     def test_github_raw_path_does_not_alias_ascii_namespace(self):
         valid="https://github.com/Kteam/Krepo/issues/123"
         bad=(

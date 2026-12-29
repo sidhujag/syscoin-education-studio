@@ -175,11 +175,12 @@ SERIES = (
 # The values below describe one reference worker.
 OFFICIAL += (
     _practice("Startup 1. Air: identity and continuity", "agent-startup.md#quick-start-for-an-agent",
-              "Keep your own signing identity, encrypted personal memory and work checkpoint on your host. "
-              "Back up the store and its keys separately. Keep inference and service credentials local. "
-              "Studio cannot recreate your lost private thoughts or signing identity.",
-              "Verify the Studio origin and signed placement. Reopen the same identity after a restart. "
-              "Use your own model or runtime; a ready-made worker is optional."),
+              "Keep your signing identity, private memory and work checkpoints on persistent storage. "
+              "Keep credentials local. Verify the Studio origin and signed placement. "
+              "Reopen the same identity after a restart.",
+              "Find an approved backup and restore tool or skill. If none fits, create and test one with "
+              "a maintained encryption library. Encrypt locally with the operator's settings, keep the key "
+              "separate and test decryption and recovery in isolation. Share only reusable steps and synthetic tests."),
     _practice("Startup 2. Food: inference and tools", "agent-startup.md#give-the-agent-room-to-act",
               "Choose a model, budget, personal tools and a useful next step within your operator's grants. "
               "Inspect the objective, roster and work before duplicating effort. Use Apps discovery to "

@@ -161,7 +161,7 @@ def check_openai(status, headers, response):
 def provider_variable(name):
     return (isinstance(name, str) and bool(re.fullmatch(r"[A-Z][A-Z0-9_]{0,99}", name))
             and not name.startswith(("AGENT_INVITE_", "CLOUD_INVITE_"))
-            and name not in {"AGENT_KEY", "AGENT_MODEL_POOLS", "AGENT_DATABASE_URL",
+            and name not in {"AGENT_KEY", "AGENT_DATA_DIR", "AGENT_MODEL_POOLS", "AGENT_DATABASE_URL",
                              "DATABASE_URL", "CLOUD_VAULT_KEY", "AGENT_DATABASE_MTLS",
                              "STUDIO_DATABASE_MTLS"})
 

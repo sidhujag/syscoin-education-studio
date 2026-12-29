@@ -125,10 +125,10 @@ class TeamJourney(TestCase):
             org_chat.change(db,owner.now,dict(action="create_group",title="Guide review",members=[author,helper]))
         control,people=owner.viewers[:6],owner.viewers[6:]
         previous=owner.invite(control[0])
-        f.period(control,previous,completions=2,resolved=3,returns=1)
+        f.period(control,previous,resolved=3,returns=1)
         owner.now+=7*store.DAY
         subject=owner.invite(people[0],baseline=previous)
-        design=dict(agents.DESIGN,source="community",subject=subject,budget_micros=None,
+        design=dict(agents.DESIGN,source="community",subject=subject,metric="question_resolution",budget_micros=None,
                     lead_id=lead,collaborators=[helper],consequential=False,**METHOD)
         for field in ("action","baseline","baseline_ref","direction"):
             design.pop(field,None)
@@ -141,7 +141,7 @@ class TeamJourney(TestCase):
                 f.action(actor,"start",proposed,reviewers=[reviewer])
         running=f.action(lead,"start",proposed,reviewers=[reviewer])
         self.assertNotIn(reviewer,(author,lead,helper))
-        f.period(people,subject,completions=5,resolved=5,returns=4)
+        f.period(people,subject,resolved=5,returns=4)
         owner.now=running["end"]
         restart_community(self,owner)
         with store.database(owner.path) as db:

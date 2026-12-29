@@ -2,10 +2,9 @@
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
-import os
 import subprocess
 import sys
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_cli, agent_cloud
@@ -62,7 +61,7 @@ class ExplicitGoal:
         self.assertEqual(worker.run(goal="",route="local:extractive")["state"],"completed")
 
 class SQLiteExplicitGoal(ExplicitGoal,TestCase):
-    postgres=False
+    hosted=False
 
     def test_native_cli_empty_argument_and_help(self):
         worker=Agent.create(self.location("worker"),"Reader")
@@ -79,6 +78,5 @@ class SQLiteExplicitGoal(ExplicitGoal,TestCase):
         help_result=subprocess.run([*command,"--help"],capture_output=True,text=True,check=True)
         self.assertIn("omit to use the oldest ready goal",help_result.stdout)
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable loopback PostgreSQL")
-class PostgresExplicitGoal(ExplicitGoal,TestCase):
-    postgres=True
+class HostedExplicitGoal(ExplicitGoal,TestCase):
+    hosted=True

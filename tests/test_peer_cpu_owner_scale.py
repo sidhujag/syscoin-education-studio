@@ -8,14 +8,14 @@ from unittest.mock import patch
 from studio import org_peer_compute as cpu, org_store as store
 from studio.agent_peer_compute import Client
 from tests import test_peer_compute as fixture
-from tests.native_pg_metrics import measure_reads,index_exists,trace_statements
+from tests.native_pg_metrics import measure_reads,index_exists,trace_statements,is_pure_read,plan_blocks
 
 
 class OwnerCPUInventory(TestCase):
     def fixture(self):
         from studio import cloud_assembly, pg_workspace
         from tests.peer_workspace import peer_workspace
-        w=self.enterContext(peer_workspace())
+        w=self.w=self.enterContext(peer_workspace())
         def api(data=None):
             return (cloud_assembly.status(w.service) if data is None else
                     cloud_assembly.change(w.service,data,authorize=lambda:True))
@@ -76,6 +76,36 @@ class OwnerCPUInventory(TestCase):
         self.assertFalse(any(q.lstrip().upper().startswith(("INSERT ","UPDATE ","DELETE ","CREATE ","DROP "))
                              for q in work.statements))
         return packet,work.blocks
+
+    def manager_report(self, *, scaled=False):
+        # Compare the signed projection with the same current authority in
+        # a pinned read snapshot. The original all-visible query is an exact
+        # receipt/order oracle and its measured work is the scale control.
+        signed=self.manager.overview()
+        with self.i.db() as db:
+            view=cpu._View(db,self.i.now,self.i.service.config.deployment)
+            bindings={member:binding for member,(_,binding,managers,_) in view.members.items()
+                      if "coordinator" in managers}
+            with measure_reads() as work:
+                result=cpu._report(view,"coordinator")
+            with measure_reads() as reference:
+                rows=db.execute("""WITH visible AS (
+                    SELECT g.* FROM org_peer_cpu_grants g JOIN jsonb_each_text(%(bindings)s::jsonb) a
+                    ON a.key=g.actor AND a.value=g.binding)
+                    SELECT * FROM visible WHERE id IN (SELECT id FROM visible ORDER BY id DESC LIMIT 64)
+                        OR (expires>%(now)s AND revoked=0) ORDER BY id DESC""",
+                    dict(bindings=cpu.encode(bindings),now=view.now)).fetchall()
+            self.assertEqual([g["id"] for g in result["grants"]],
+                             [r["id"] for r in rows if view.manages("coordinator",r)])
+            queries=[q for q in work.statements if is_pure_read(q)]
+            self.assertEqual(len(queries),len(work.plans))
+            [plan]=[p for q,p in zip(queries,work.plans) if q.startswith("WITH bindings AS")]
+            self.manager_blocks=(plan_blocks(plan),reference.blocks)
+            if scaled:
+                self.assertLess(*self.manager_blocks)
+        self.assertEqual(result,signed)
+        self.assert_counts(result["grants"])
+        return result
 
     def actor_scopes(self, packet, *, physical=False):
         with self.i.db() as db:
@@ -152,6 +182,10 @@ class OwnerCPUInventory(TestCase):
         current,work=self.owner()
         self.actor_scopes(current,physical=True)
         check(current)
+        manager=self.manager_report(scaled=True)
+        same_binding_blocks=self.manager_blocks[0]
+        self.assertIn(self.active,[r["id"] for r in manager["grants"]])
+        self.assertEqual([r["id"] for r in manager["jobs"]],[self.current_job])
         # An older restored store still reads exact receipts, without installing
         # an index from the owner page. Compare the entire owner response.
         with self.i.db(True) as db:
@@ -190,7 +224,74 @@ class OwnerCPUInventory(TestCase):
         self.assertEqual(final,current)
         self.assertLess(final_work,legacy_work)
         self.actor_scopes(final,physical=True)
+        # A second real actor's grant and a genuine signed role change
+        # exercise the global limit and prior-binding exclusion. The stored
+        # original grants remain valid history for owner inspection, not
+        # manager-visible authority under the changed seat.
+        other=self.w.members[1]
+        other_grant=self.approve(other,"other-grant")
+        mixed=self.manager_report()
+        self.assertIn(other_grant,[r["id"] for r in mixed["grants"]])
+        self.assertIn(self.active,[r["id"] for r in mixed["grants"]])
+        from tests.independent_fixtures import current as placements
+        chart=self.w.founder.work.placements()
+        roles=placements(chart["packet"])
+        roles[self.w.names[0]].update(role="Compatibility verification")
+        self.assertEqual(self.w.founder.work.place(chart,dict(placements=list(roles.values())),
+                                                  operation="change-cpu-role")["changed"],1)
+        stale=self.manager_report()
+        self.assertLessEqual(self.manager_blocks[0],same_binding_blocks)
+        self.assertEqual([r["id"] for r in stale["grants"]],[other_grant])
+        self.assertEqual(stale["jobs"],[])
+        fresh=self.approve(self.f.member,"fresh-role-grant")
+        final=self.manager_report()
+        self.assertLessEqual(self.manager_blocks[0],same_binding_blocks)
+        self.assertEqual([r["id"] for r in final["grants"]],[fresh,other_grant])
+        self.assertEqual(final["jobs"],[])
         self.i.service.swarm.org_api_request.assert_not_called()
+
+        # A current FORMAT 5 workspace can reopen after an index-only
+        # deployment. An ordinary signed read must not install the index.
+        with self.i.db(True) as db:
+            self.assertTrue(index_exists(db,"org_peer_cpu_actor_binding"))
+            db.execute("DROP INDEX org_peer_cpu_actor_binding")
+        self.assertEqual(self.manager_report(),final)
+        with self.i.db() as db:
+            self.assertFalse(index_exists(db,"org_peer_cpu_actor_binding"))
+            self.assertTrue(index_exists(db,"org_peer_cpu_actor"))
+            self.assertTrue(index_exists(db,"org_peer_cpu_current_permissions"))
+
+        from fastapi.testclient import TestClient
+        from unittest.mock import Mock
+        from studio import cloud, pg_workspace
+        from tests.native_pg_fixture import reopen_workspace
+        with trace_statements() as repaired:
+            cold=reopen_workspace(self,self.i.path)
+        statement="CREATE INDEX IF NOT EXISTS org_peer_cpu_actor_binding"
+        self.assertEqual(sum(q.startswith(statement) for q in repaired),1)
+        with trace_statements() as reopened:
+            cold=reopen_workspace(self,cold)
+        self.assertFalse(any(q.startswith(statement) for q in reopened))
+        with store.database(cold) as db:
+            self.assertTrue(index_exists(db,"org_peer_cpu_actor_binding"))
+            self.assertEqual(db.execute("SELECT format FROM studio_workspace WHERE id=1").fetchone()[0],
+                             pg_workspace.FORMAT)
+        service=cloud.Service(self.i.service.config,cold.pool)
+        service.swarm.org_api_request=Mock(side_effect=AssertionError("No hosted inference."))
+        http=self.enterContext(TestClient(cloud.routes(service),base_url=service.config.origin))
+
+        def send(packet):
+            reply=http.post("/api/studio?op=arrival",json=packet)
+            reply.raise_for_status()
+            return reply.json()
+
+        self.i.service=service
+        self.i.db=lambda write=False:store.database(service.swarm.db_path,write=write)
+        self.manager=Client(self.i.agent,send)
+        self.assertEqual(self.manager_report(),final)
+        self.assertLessEqual(self.manager_blocks[0],same_binding_blocks)
+        service.swarm.org_api_request.assert_not_called()
+
 
     def test_owner_cpu_report_seeks_exact_recent_and_unexpired_grants(self):
         from tests.pg_fixture import pg_pool

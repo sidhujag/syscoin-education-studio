@@ -15,10 +15,11 @@ _BOARD_BYTES = 240_000
 
 
 def install_work_indexes(db):
-    """Select current and completion-day roots without walking the goal archive."""
+    """Select current work and review roots without walking the goal archive."""
     # A deployment reopens the same native workspace. Avoid taking a table
     # lock for index DDL on subsequent cold starts.
-    names = ("org_peer_current_opportunity", "org_peer_closed_opportunity")
+    names = ("org_peer_current_opportunity", "org_peer_closed_opportunity",
+             "org_peer_pending_review_roots")
     indexes = db.relation_kinds(*names)
     if all(indexes.get(name) == "i" for name in names):
         return
@@ -26,6 +27,9 @@ def install_work_indexes(db):
         ON org_peer_entries(goal,id) WHERE kind='opportunity' AND state IN ('open','claimed')""")
     db.execute("""CREATE INDEX IF NOT EXISTS org_peer_closed_opportunity
         ON org_peer_entries(goal,changed,id) WHERE kind='opportunity' AND state='closed'""")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_peer_pending_review_roots
+        ON org_peer_entries(goal,actor,target) WHERE kind='contribution'
+        AND state IN ('pending','checked') AND audience='studio'""")
 
 
 def install(db):

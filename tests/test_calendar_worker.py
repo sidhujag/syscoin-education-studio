@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock,patch
 
-from studio import cloud_daemon as daemon,cloud_email_invites,cloud_readings,cloud_servers
+from studio import cloud_daemon as daemon,cloud_email_invites,cloud_servers
 from studio import cloud_service_authority as authority,org_store as store
 
 
@@ -31,8 +31,6 @@ class CalendarWorker(TestCase):
         self.service.calendar_reader=SimpleNamespace(tick=self.calendar)
         self.enterContext(patch.object(daemon,"time",SimpleNamespace(time=lambda:self.now,monotonic=lambda:self.now)))
         self.servers=self.enterContext(patch.object(cloud_servers,"tick"))
-        self.readings=self.enterContext(patch.object(cloud_readings,"tick"))
-        self.readings_on=self.enterContext(patch.object(cloud_readings,"enabled",return_value=False))
         self.invite=self.enterContext(patch.object(cloud_email_invites,"tick"))
         self.invite_due=self.enterContext(patch.object(cloud_email_invites,"due",return_value=False))
 
@@ -72,7 +70,7 @@ class CalendarWorker(TestCase):
         self.assertEqual(self.service.heartbeat.call_count,2)
         self.assertEqual(self.calendar.call_count,2)
         self.assertEqual(self.servers.call_count,2)
-        self.invite.assert_not_called();self.readings.assert_not_called()
+        self.invite.assert_not_called()
 
     def test_calendar_optional_without_suppressing_services(self):
         self.service.calendar_reader=None
@@ -86,9 +84,8 @@ class CalendarWorker(TestCase):
         with store.database(self.path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=1,budget=1")
         self.invite_due.return_value=True
-        self.readings_on.return_value=True
         self.cycles(7)
-        self.assertEqual((self.calendar.call_count,self.servers.call_count,self.readings.call_count),(2,2,2))
+        self.assertEqual((self.calendar.call_count,self.servers.call_count),(2,2))
         self.assertEqual(self.invite.call_count,7)
 
     def test_slow_calendar_does_not_overlap_or_block_other_monitors(self):

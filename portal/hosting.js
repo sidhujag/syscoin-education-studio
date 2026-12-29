@@ -569,11 +569,16 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         const option=selected();
         return JSON.stringify([host?.slot,host?.revision,host?.reader,option?.slot,option?.proof,option?.label]);
       };
-      const before=stamp();
-      return captureFocus(()=>{
-        if(document.activeElement===document.body&&!prior.disabled&&prior.getClientRects().length&&
-           stamp()===before)prior.focus({preventScroll:true});
-      });
+      const before=stamp(),stayed=followFocus(prior,true);
+      return current=>{
+        const owned=stayed();
+        if(!current)return;
+        // A disabled control can keep native focus through the lock. Retire
+        // that exact stop even if a newer gesture already cancelled restoration.
+        if(!owned||prior.disabled||!prior.getClientRects().length||stamp()!==before){
+          if(document.activeElement===prior)prior.blur();
+        }else if(document.activeElement===document.body)prior.focus({preventScroll:true});
+      };
     }
     if(kind==="pulse"&&[suggestion,send].includes(prior)){
       // Locking a pending read can blur an unchanged invitation draft action.

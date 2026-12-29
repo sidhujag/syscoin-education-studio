@@ -7,7 +7,7 @@ are evidence for it. Neither a message nor a presence report starts a task.
 import heapq
 import re
 
-from . import org_activity, org_coordination, org_decisions, org_lineage, org_peers
+from . import org_activity, org_coordination, org_decisions, org_lineage, org_peer_tasks, org_peers
 from . import org_project_sources, org_work_state
 from .agent_store import digest
 from .client_dialogue import task_key
@@ -86,20 +86,25 @@ def _card(card, *, update="", blocker="", next_action="", reviewer="", help_requ
     # Preserve exact participation on Work detail. A board page carries only
     # two responsible IDs, the full count and one selected report per task.
     assignees = card["assignees"]
-    return dict(card, assignees=assignees[:2], assignee_count=len(assignees),
+    return dict(card, assignees=assignees[:2], assignee_count=card.get("assignee_count", len(assignees)),
                 update=update or "", blocker=blocker or "", next_action=next_action or "",
                 reviewer=reviewer or "", help_requested=help_request is not None,
                 help_when=(help_request[0] or "") if help_request else "")
 
 
-def _peer(view, board, entry):
+def _peer(view, board, entry, *, summary=None):
     card = view._peer(entry, board)
     status = org_work_state.peer(board, entry, card)
     if not status:
         return
     lane, state, assignees, picked = status
     card.update(state=state, assignees=assignees)
-    if len(assignees) > 2:
+    if summary and summary["workers"] is not None:
+        card.update(assignees=summary["first_two"] or [], assignee_count=summary["workers"],
+                    updated=max(card["updated"], summary["activity"]))
+        if summary["workers"] > 2 and summary["departments"] is not None:
+            card["department_count"] = summary["departments"]
+    elif len(assignees) > 2:
         # Use the same authorized roster, including people outside the two
         # visible names. A missing seat cannot establish a department count.
         roster = board.scope._members
@@ -135,6 +140,78 @@ def _peer(view, board, entry):
                        next_action=progress.get("next_action"), help_request=request)
 
 
+def _card_events(board, roots):
+    """Reduce independent commitments only, in the same snapshot as visibility.
+
+    For a direct report, only its last step and the progress it carries can
+    affect the headline. Keep the newest receipt of each kind for the normal
+    priority comparison. Count people and activity across *all* reporters.
+    A review also needs its exact submission. Any dependency between streams
+    (handoff, lease, curation, output, changed seat, etc.) keeps the full log.
+    """
+    scope = board.scope
+    actors = {m: seat.key for m in scope._members if (seat := scope.seat(m)) and scope.current(m, seat.key)}
+    direct = [k not in board.outputs and k not in board.claims for k in roots]
+    closed = [board.records[k]["state"] == "closed" for k in roots]
+    return scope.db.execute("""
+        SELECT e.*, s.activity,s.workers,s.first_two,s.departments
+        FROM unnest(%s::bigint[], %s::boolean[], %s::boolean[]) AS root(id,direct,closed)
+        LEFT JOIN LATERAL (
+        WITH seats AS (
+            SELECT * FROM unnest(%s::text[], %s::text[], %s::text[]) AS s(actor,seat,sector)
+        ), people AS (
+            SELECT coalesce(nullif(e.member,''),e.actor) AS person,
+                   max(CASE WHEN e.member='' THEN a.sector ELSE m.sector END) AS sector,
+                   max(e.at) AS activity, max(e.id) AS latest, (array_agg(e.step ORDER BY e.id DESC))[1] AS step,
+                   max(e.id) FILTER (WHERE e.step!='approve') AS personal,
+                   max(e.id) FILTER (WHERE e.progress IS NOT NULL OR e.step IN ('volunteer','decline')) AS report,
+                   (array_agg(e.progress ORDER BY e.id DESC) FILTER
+                       (WHERE e.progress IS NOT NULL OR e.step IN ('volunteer','decline')))[1]::json AS progress,
+                   max(e.id) FILTER (WHERE e.step='submit') AS submitted,
+                   max(e.submission) FILTER (WHERE e.step='approve') AS reviewed,
+                   count(*) FILTER (WHERE e.step='approve') AS reviews,
+                   bool_and((a.seat=e.seat) IS TRUE AND e.reservation='' AND e.output=0 AND (
+                       (e.member='' AND e.step IN ('volunteer','update','submit','decline')) OR
+                       (e.step='approve' AND e.member!=e.actor AND (m.seat=e.recipient) IS TRUE))) AS independent
+            FROM org_peer_task_events e
+            LEFT JOIN seats a ON a.actor=e.actor
+            LEFT JOIN seats m ON m.actor=e.member
+            WHERE root.direct AND e.target=root.id
+              -- A single acceptance, submission and decision cost less
+              -- to read directly than to join against the current roster.
+              AND EXISTS (SELECT 1 FROM org_peer_task_events WHERE target=root.id OFFSET 3)
+            GROUP BY person
+        ), heads AS (
+            SELECT people.*,
+                   CASE WHEN root.closed THEN step='approve'
+                        ELSE step IN ('volunteer','update','submit') END AS responsible,
+                   CASE WHEN step='approve' THEN latest END AS approval,
+                   reviews=0 OR (reviews=1 AND step='approve' AND reviewed=personal AND personal=submitted) AS matched,
+                   row_number() OVER (PARTITION BY step,
+                       coalesce(progress->>'blockers','')!='',
+                       coalesce(progress#>>'{intervention,requested}','')='true'
+                       ORDER BY latest DESC) AS position
+            FROM people
+        )
+            SELECT max(activity) AS activity,
+                   count(*) FILTER (WHERE responsible) AS workers,
+                   (array_agg(person ORDER BY approval DESC,person COLLATE "C")
+                       FILTER (WHERE responsible))[1:2] AS first_two,
+                   CASE WHEN bool_and(coalesce(sector,'')!='') FILTER (WHERE responsible)
+                        THEN count(DISTINCT sector) FILTER (WHERE responsible) END AS departments,
+                   array_agg(latest) FILTER (WHERE position=1) ||
+                   array_agg(report) FILTER (WHERE position=1 AND step='update' AND report IS NOT NULL) ||
+                   array_agg(personal) FILTER (WHERE position=1 AND approval IS NOT NULL) AS keep
+            FROM heads HAVING bool_and(independent AND matched IS TRUE)
+        ) s ON TRUE
+        CROSS JOIN LATERAL (
+            SELECT * FROM org_peer_task_events WHERE s.keep IS NULL AND target=root.id
+            UNION ALL
+            SELECT * FROM org_peer_task_events WHERE id=ANY(s.keep)
+        ) e ORDER BY e.id""", (roots, direct, closed, list(actors), list(actors.values()),
+                 [scope._members[m]["sector"] for m in actors]))
+
+
 def _peers(view, start, end, lane):
     scope = view._scope
     if not scope:
@@ -149,9 +226,11 @@ def _peers(view, start, end, lane):
             """, (scope.goal, lane != "done", lane in ("", "done"), start, end)) as rows:
         while batch := rows.fetchmany(_PEER_BATCH):
             roots = [row[0] for row in batch]
-            board = org_peers.Board(scope, opportunities=roots, task_order=True)
+            board = org_peers.Board(scope, opportunities=roots, task_order=True, defer_tasks=True)
+            org_peer_tasks.attach(board, opportunities=roots, actions=False, owner_rows=_card_events)
             for key in roots:
-                if item := _peer(view, board, board.records.get(key)):
+                events = board.task_log[key]
+                if item := _peer(view, board, board.records.get(key), summary=events and events[0]):
                     yield item
 
 

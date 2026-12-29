@@ -82,7 +82,7 @@ def _event(row):
     return result
 
 
-def attach(board, *, opportunities=None, actions=True):
+def attach(board, *, opportunities=None, actions=True, owner_rows=None):
     """One read for the entire board. The parent already enforced its audience."""
     board.task_log, board.outputs = defaultdict(list), defaultdict(list)
     if board.task_receipts is not None:
@@ -96,7 +96,10 @@ def attach(board, *, opportunities=None, actions=True):
     roots = [key for key in (board.records if opportunities is None else dict.fromkeys(opportunities))
              if key in board.records and board.records[key]["kind"]=="opportunity"]
     rows = ()
-    if roots:
+    if roots and owner_rows is not None:
+        assert board.scope.owner and not actions
+        rows = owner_rows(board, roots)
+    elif roots:
         # The board already established each root's current goal and audience.
         # Seek only those histories, using the installed (target,id) index.
         if len(roots)==1:

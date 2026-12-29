@@ -22555,6 +22555,41 @@ for(const width of [320,1180]){
   });
 }
 
+for(const [width,touch] of [[820,true],[860,true],[1024,true],[1180,true],[1180,false]])
+test("Chats rail · New channel uses its full touch target "+width+" coarse="+touch,async t=>{
+  const {p,start,reads,posts}=await chatDesk(t,touch?320:width);
+  await p.setViewportSize({width,height:768});await start();await pauseAfterSetup(p);
+  const button=p.locator("#rail-new"),section=p.locator('[aria-controls="rail-room-list"]'),picker=p.locator("#group-picker");
+  const measure=()=>button.evaluate((e,edge)=>{
+    const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+    const hits=[[x-edge,y],[x+edge,y],[x,y-edge],[x,y+edge]].map(([cx,cy])=>e.contains(document.elementFromPoint(cx,cy)));
+    return {width:r.width,height:r.height,x,y,hits,coarse:matchMedia("(any-pointer:coarse)").matches};
+  },touch?21:16);
+  await p.evaluate(()=>{
+    window.channelTargetActivations=[];
+    document.addEventListener("click",event=>{
+      const b=event.target.closest("button");
+      window.channelTargetActivations.push({trusted:event.isTrusted,target:b?.id||b?.getAttribute("aria-controls")});
+    },true);
+  });
+  const count=reads.length;
+  for(const [dx,dy] of touch?[[-21,0],[21,0],[0,-21],[0,21]]:[[0,0]]){
+    await button.scrollIntoViewIfNeeded();const before=await measure();
+    const prior=await p.evaluate(()=>channelTargetActivations.length);
+    if(touch)await p.touchscreen.tap(before.x+dx,before.y+dy);else await button.click();
+    await p.waitForFunction(prior=>channelTargetActivations.length>prior,prior);
+    const activation=await p.evaluate(prior=>channelTargetActivations[prior],prior);
+    assert.deepEqual(activation,{trusted:true,target:"rail-new"},JSON.stringify({width,touch,before,dx,dy,activation}));
+    await picker.waitFor();assert.equal(await section.getAttribute("aria-expanded"),"true");
+    assert.equal(before.coarse,touch);
+    if(touch)assert.ok(before.width>=44&&before.height>=44,JSON.stringify(before));
+    else assert.deepEqual([before.width,before.height],[34,34]);
+    assert.ok(before.hits.every(Boolean),JSON.stringify(before));
+    await p.keyboard.press("Escape");await picker.waitFor({state:"hidden"});
+  }
+  assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Chats history · exact current draft and route stay in place at "+width,async t=>{
   const {p,start,channel,rail,posts}=await chatDesk(t,width);
   await start();await p.click(channel);await p.waitForSelector("#messages article");

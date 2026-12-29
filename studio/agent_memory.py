@@ -163,12 +163,6 @@ def configure(db, *, enabled=None, profile=None, core=None):
               old["core"] if core is None else encode(core), audience)
     if values != tuple(old)[1:5]:
         db.execute("UPDATE agent_mind SET enabled=?,profile=?,core=?,owner=?,revision=revision+1", values)
-        # Clear retired notes and their derivatives, even when one is still
-        # around as an unrelated personal note or in a portable backup.
-        removed = set(json.loads(old["core"])) - set(json.loads(values[2]))
-        if removed:
-            _retire(db, {r["id"] for r in db.execute("SELECT id,origins FROM agent_insights")
-                         if removed.intersection(json.loads(r["origins"]).get("notes", {}))})
     return dict(enabled=bool(values[0]), profile=values[1], core=json.loads(values[2]),
                 reflections=db.execute("SELECT count(*) FROM agent_insights").fetchone()[0])
 
@@ -418,12 +412,17 @@ def compact(db, now):
             body = ""
             if stage == 1 or row["importance"] == 2:
                 body = row["summary"]
-                if row["stage"] or len(row["insight"].encode()) <= SUMMARY_BYTES:
+                if (row["stage"] or len(row["insight"].encode()) <= SUMMARY_BYTES
+                        or row["importance"] == 2 and not body):
+                    # Important knowledge without a genuine shorter form
+                    # keeps its existing bounded words, not an invented summary.
                     body = row["insight"]
             db.execute("""UPDATE agent_insights SET insight=?,summary='',stage=? WHERE id=?""",
                        (body, min(2, stage), key))
     if expired:
-        _retire(db, expired)
+        # Ordinary aging removes cached detail, not the learned conclusions
+        # or source ancestry of younger and more important reflections.
+        _evict(db, [row for row in rows if row["id"] in expired])
         rows = list(db.execute("SELECT * FROM agent_insights ORDER BY rowid"))
     if len(rows) > CAPACITY:
         _evict(db, sorted(rows, key=lambda r: _strength(r, now))[:len(rows) - CAPACITY])
@@ -553,8 +552,10 @@ def _valid(db, origins, memo=None):
             WHERE goal IN (SELECT value FROM json_each(?))""", (encode(work),))}
         if keys != set(iterations):
             return False
-    memo = {} if memo is None else memo
-    return all(isinstance(pin,str) and bool(pin) and agent_recall.iteration_receipt(db,goal,memo)==pin
+    # Learned history keeps its paid receipt. A qualified context pin must
+    # also collect the exact current inputs of each underlying decision.
+    qualified = isinstance(memo, agent_recall._ContextMemo) and memo.unqualified is None
+    return all(isinstance(pin,str) and bool(pin) and agent_recall.iteration_receipt(db,goal,memo,learned=not qualified)==pin
                for goal,pin in iterations.items())
 
 
@@ -711,7 +712,7 @@ def review(db, query="", *, limit=10):
         if observed:=origins.get("observations"):
             result[-1].update(tentative=True,observations=_observation_sources(observed))
         result[-1].update(source="reflection", audience="agent_private", provenance=_source_labels(origins))
-        if recalled:=_recalled_labels(db,origins):
+        if recalled:=_recalled_labels(db,origins,parents=result[-1]["parents"]):
             result[-1]["recalled_provenance"]=recalled
         if entry := views.get(row["id"]):
             result[-1].update(aspect=entry["aspect"], revised=bool(entry["revised"]), replaces=entry["prior"])
@@ -730,7 +731,7 @@ def _reflection_record(db,row,views=None,memo=None):
     record=dict(id="reflection:"+row["id"],source="reflection",audience="agent_private",at=row["created"],text=body,
                 tentative=True,provenance=_source_labels(origins),
                 importance=LEVELS[row["importance"]],stage=row["stage"])
-    if recalled:=_recalled_labels(db,origins,memo):
+    if recalled:=_recalled_labels(db,origins,memo,json.loads(row["parents"])):
         record["recalled_provenance"]=recalled
     if views is None:
         views=_perspectives(db,"personal",[row["id"]])
@@ -783,11 +784,17 @@ def _source_labels(origins):
                   {entry["source"] for entry in _observation_sources(origins.get("observations",{}))})
 
 
-def _recalled_labels(db,origins,memo=None):
-    """Derived labels for explicitly pinned local records, not another source."""
+def _recalled_labels(db,origins,memo=None,parents=()):
+    """Derived labels of recalled sources and retained reflection ancestry."""
+    from . import agent_observation_turn as attention
     memo={} if memo is None else memo
-    return sorted({source for ident,stamp in origins.get("local_records",{}).items()
-                   if (source:=agent_recall.record_source(db,ident,stamp,memo))})
+    labels={source for ident,stamp in origins.get("local_records",{}).items()
+            if (source:=agent_recall.record_source(db,ident,stamp,memo))}
+    # A normalized internal parent remains a reflection source after its
+    # old exact presentation or cached detail has naturally aged.
+    if any(key.partition(":")[0] not in attention.SOURCES for key in parents):
+        labels.add("reflection")
+    return sorted(labels)
 
 
 def _origin(card):
@@ -1255,11 +1262,12 @@ def _card(db, row, memo=None):
     if entry := _perspectives(db, row["scope"], [row["id"]]).get(row["id"]):
         view["aspect"] = entry["aspect"]
     origins=json.loads(row["origins"])
-    if json.loads(row["parents"]) or origins.get("observations"):
+    parents=json.loads(row["parents"])
+    if parents or origins.get("observations"):
         view["tentative"] = True
     view.update(source_kind="reflection", origin="internal", source_id="reflection:"+row["id"],
                 who="self", provenance=_source_labels(origins),audience="agent_private")
-    if recalled:=_recalled_labels(db,origins,memo):
+    if recalled:=_recalled_labels(db,origins,memo,parents):
         view["recalled_provenance"]=recalled
     return dict(view=view, key=row["id"], scope=row["scope"], origins=origins)
 
@@ -1867,9 +1875,10 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
         if active and pins and not settings(db):
             return None
         if _receipt_links:
-            # Internal erasure/eviction only: receipt-authenticated references
-            # are still useful after their source becomes unavailable.
-            return {k:sources[k] for k in ("parents","local_records","observations","recent")}
+            # Preserve receipt-authenticated links for retirement and the
+            # original paid context pins for historical learned provenance.
+            return dict(pins={str(k):v for k,v in pins.items()},
+                        **{k:sources[k] for k in ("parents","local_records","observations","recent")})
         cards = _context_cards(db, memo, **sources)
         if cards is None:
             return None
@@ -1974,6 +1983,46 @@ def pending(db, request):
             return json.loads(row[0])
 
 
+def _learned_lineage(db,draft,memo):
+    """Keep source ancestry, not an old projection of an internal reflection.
+
+    The original selection has already been checked. Ordinary aging may
+    change its presentation without changing the experience the agent learned.
+    """
+    origins=json.loads(encode(draft["origins"]))
+    parents=list(draft["parents"])
+    records=origins.get("local_records",{})
+    seen,converted=set(),set()
+    while unseen:=next((key for key in records if key not in seen),None):
+        seen.add(unseen)
+        if unseen.startswith("reflection:"):
+            key=unseen.removeprefix("reflection:")
+            row=db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'",(key,)).fetchone()
+            if not row:
+                return
+            parents.append(key)
+            _add_origins(origins,[dict(origins=json.loads(row[0]))])
+        elif (":" not in unseen and agent_recall.record_source(db,unseen,records[unseen],memo)=="work"
+                and (pin:=agent_recall.iteration_receipt(db,unseen,memo))):
+            # The same completed-work receipt is stable. Keep its original
+            # source links instead of the exact old rendered work excerpt.
+            step=db.execute("SELECT step FROM goals WHERE id=?",(unseen,)).fetchone()[0]
+            lineage=iteration_context(db,unseen,step,memo=memo)
+            if lineage is None:
+                return
+            _add_origins(origins,[dict(origins=dict(work=[unseen],iterations={unseen:pin})),
+                                  *lineage["cards"]])
+            parents.extend(card["key"] for card in lineage["cards"] if card.get("key"))
+        else:
+            continue
+        converted.add(unseen)
+    for key in converted:
+        records.pop(key,None)
+    if not records:
+        origins.pop("local_records",None)
+    return origins,list(dict.fromkeys(parents))
+
+
 def _remember(db, key, scope, draft, now):
     """Consume a suggestion once. A repeated insight in the same context reinforces one row."""
     _refresh_terms(db)
@@ -1986,9 +2035,14 @@ def _remember(db, key, scope, draft, now):
             continue
         db.execute("""UPDATE agent_insights SET uses=uses+1,last_used=max(last_used,?)
                       WHERE id=? AND scope IN (?,?)""", (now, entry, *allowed))
-    if "topic" not in draft or not _valid(db, draft["origins"]):
+    memo={}
+    if "topic" not in draft or not _valid(db, draft["origins"],memo):
         return
-    parents = draft["parents"]
+    lineage=_learned_lineage(db,draft,memo)
+    if lineage is None:
+        return
+    origins,parents=lineage
+    draft=dict(draft,origins=origins,parents=parents)
     if parents and len(parents) != db.execute("""SELECT count(*) FROM agent_insights WHERE scope IN (?,?)
         AND id IN (SELECT value FROM json_each(?))""", (*allowed, encode(parents))).fetchone()[0]:
         return

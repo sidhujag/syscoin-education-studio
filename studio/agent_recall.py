@@ -85,22 +85,25 @@ def iteration_current(db, goal):
     return bool(item and item[0]["phase"] == "iterate")
 
 
-def iteration_receipt(db, goal, memo=None):
+def iteration_receipt(db, goal, memo=None, *, learned=False):
     """Pin only the exact own completed terminal answer, never an intermediate."""
     from . import agent_history
     memo = {} if memo is None else memo
-    if goal not in memo:
-        # Goal IDs are strings. Tuple keys cache the value and source of
-        # an already counted record and are not additional goal references.
-        if len(memo) >= agent_history.MAX_REFERENCES and sum(
-                isinstance(key, str) for key in memo) >= agent_history.MAX_REFERENCES:
-            return None
-        memo[goal] = None  # Reject cycles and share validation of repeated sources.
-        memo[goal] = _iteration_receipt(db,goal,memo)
-    return memo[goal]
+    key = ("learned-iteration", goal) if learned else goal
+    if key not in memo:
+        # Current and historical checks can share an underlying goal. Other
+        # cache entries describe its records, not additional paid decisions.
+        if len(memo) >= agent_history.MAX_REFERENCES:
+            goals = {k if isinstance(k, str) else k[1] for k in memo
+                     if isinstance(k, str) or isinstance(k, tuple) and k[0] == "learned-iteration"}
+            if goal not in goals and len(goals) >= agent_history.MAX_REFERENCES:
+                return None
+        memo[key] = None  # Reject cycles and share validation of repeated sources.
+        memo[key] = _iteration_receipt(db,goal,memo,learned=learned)
+    return memo[key]
 
 
-def _iteration_receipt(db, goal, memo):
+def _iteration_receipt(db, goal, memo, *, learned=False):
     from . import agent_local, agent_memory, agent_outcomes, client_expenses
     try:
         if not agent_outcomes.installed(db):
@@ -136,7 +139,9 @@ def _iteration_receipt(db, goal, memo):
                 or run["text"] != row["result"] or not run["text"]
                 or any(usage.get(k)!=run[k] for k in ("route","effort","usage_ref"))):
             return
-        lineage=agent_memory.iteration_context(db,goal,row["step"],memo=memo)
+        # A committed learned conclusion keeps its immutable original
+        # receipt. Live exact history/recovery still requires current sources.
+        lineage=agent_memory.iteration_context(db,goal,row["step"],memo=memo,_receipt_links=learned)
         if lineage is None:
             return
         # Billing can be reconciled later without rewriting the observation.

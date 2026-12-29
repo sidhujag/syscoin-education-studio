@@ -10,6 +10,7 @@ from studio import agent_inference, agent_live, agent_messages, agent_models
 from studio import agent_observation_turn as attention, organization, org_store, client_agentmail
 from studio.agent import Agent
 from tests import live_source_fixture
+from tests.reflection_fixture import assert_siblings_current, newer_reflections
 from tests import test_agent_mailbox as mail
 
 ROUTE="llama:unified-experience"
@@ -373,8 +374,11 @@ class UnifiedExperience(TestCase):
                 self.assertEqual(old_pin["view"],new_pin["view"])
                 self.assertNotIn("recalled_provenance",old_pin["labels"])
                 self.assertIn("recalled_provenance",new_pin["labels"])
-                origins=json.loads(db.execute("SELECT origins FROM agent_insights WHERE id=?",(ident.removeprefix("reflection:"),)).fetchone()[0])
-                self.assertEqual(origins,dict(local_records=ids))
+                stored=db.execute("SELECT origins,parents FROM agent_insights WHERE id=?",(ident.removeprefix("reflection:"),)).fetchone()
+                origins=json.loads(stored["origins"])
+                self.assertEqual(origins,dict(local_records={k:v for k,v in ids.items()
+                                                            if not k.startswith("reflection:")}))
+                self.assertEqual(json.loads(stored["parents"]),["prior-recalled-note"])
                 card=agent_memory._card(db,db.execute("SELECT * FROM agent_insights WHERE id=?",(ident.removeprefix("reflection:"),)).fetchone())
                 self.assertEqual(card["view"]["recalled_provenance"],expected)
         reviewed,=self.agent.reflections("Exact private source provenance")
@@ -1123,6 +1127,83 @@ class UnifiedExperience(TestCase):
         self.assertFalse(any(x in str(deliveries) for x in (CORRECTION,CALLBACK,EMAIL,CAPTION)))
         self.assertFalse(self.mail.sent)
 
+    def test_forget_is_scoped_to_exact_selected_private_memory_lineage(self):
+        from studio import agent_memory,agent_recall
+        self.seed_shared()
+        with self.agent.store() as db:
+            source,=attention.observations(db,self.agent,["studio_chat"],query="Juniper")
+            ident=source["id"]
+            pin=agent_recall.record_pin(db,ident,self.agent)
+            revision=agent_memory.settings(db)["revision"]
+        forgotten="Zebra unrelated independent method."
+        durable="Juniper durable interpretation from the current source."
+        parent_text="Cobalt independent premise."
+        child_text="Indigo method derived interpretation."
+        def response(kw,topic,insight,used=()):
+            fields=kw["schema"]["properties"]["reflection"]["properties"]
+            draft=dict(topic=topic,insight=insight,summary="",importance="high",aspect="lesson",
+                       feeling="",performance=None,replaces=0,parents=[],used=list(used))
+            return json.dumps(dict(text="Reviewed.",reflection={k:draft[k] for k in fields})),(40,12)
+        def goal(title,operation,choose,state="completed"):
+            key=self.agent.goal(title,operation=operation)
+            with patch.object(agent_models,"complete",side_effect=choose) as model:
+                self.assertEqual(self.agent.run(goal=key,route=ROUTE)["state"],state)
+                model.assert_called_once()
+            return key
+        goal("Zebra method","scope-forget-seed",lambda route,prompt,**kw:response(kw,"Zebra method",forgotten))
+        unrelated,=self.agent.reflections("Zebra method")
+        hidden, siblings = newer_reflections(self, self.agent)
+        def current(route,prompt,**kw):
+            self.assertIn(DM,prompt)
+            self.assertNotIn(forgotten,prompt)
+            self.assertNotIn(unrelated["id"],prompt)
+            for marker in hidden:
+                self.assertNotIn(marker,prompt)
+            fresh=Agent(self.slot)
+            self.assertEqual(fresh.forget_reflection(unrelated["id"]),1)
+            with fresh.store() as db:
+                self.assertEqual(agent_recall.record_pin(db,ident,fresh),pin)
+            return response(kw,"Juniper work",durable)
+        done=goal("Juniper work","scope-forget-active",current)
+        assert_siblings_current(self, self.agent, siblings)
+        with self.agent.store() as db:
+            self.assertEqual(agent_memory.settings(db)["revision"],revision)
+        self.assertEqual(self.agent.reflections("Zebra method"),[])
+        learned,=self.agent.reflections("Juniper work")
+        self.assertEqual(learned["insight"],durable)
+        with self.agent.store() as db:
+            record=agent_recall.exact_record(db,"reflection:"+learned["id"],self.agent)
+            self.assertIn(ident,[link["id"] for link in record["links"]])
+            current=agent_recall.exact_record(db,ident,self.agent)
+            self.assertEqual((current["source"],current["direction"]),("studio_chat","incoming"))
+        with patch.object(agent_models,"complete",side_effect=AssertionError("Do not repeat the settled model.")) as model:
+            self.assertEqual(Agent(self.slot).run(goal=done,route=ROUTE)["state"],"completed")
+            model.assert_not_called()
+        goal("Cobalt basis","scope-forget-parent",lambda route,prompt,**kw:response(kw,"Cobalt basis",parent_text))
+        parent,=self.agent.reflections("Cobalt basis")
+        def child(route,prompt,**kw):
+            card,=[c for c in json.loads(prompt)["your_memory"]["reminders"] if c.get("thought")==parent_text]
+            return response(kw,"Indigo method",child_text,[card["number"]])
+        goal("Cobalt basis","scope-forget-child",child)
+        descendant,=self.agent.reflections("Indigo method")
+        self.assertIn(parent["id"],descendant["parents"])
+        hidden, siblings = newer_reflections(self, self.agent)
+        def selected(route,prompt,**kw):
+            self.assertIn(child_text,prompt)
+            self.assertNotIn(parent_text,prompt)
+            self.assertNotIn(parent["id"],prompt)
+            for marker in hidden:
+                self.assertNotIn(marker,prompt)
+            fresh=Agent(self.slot)
+            self.assertEqual(fresh.forget_reflection(parent["id"]),2)
+            return response(kw,"Indigo method","Do not learn from a deleted ancestor.")
+        goal("Indigo method","scope-forget-descendant",selected,state="failed")
+        assert_siblings_current(self, self.agent, siblings)
+        with self.agent.store() as db:
+            self.assertEqual(agent_memory.settings(db)["revision"],revision)
+        self.assertEqual(self.agent.reflections("Indigo method"),[])
+        self.assertIn(durable,str(self.agent.reflections("Juniper work")))
+
     def test_natural_recent_callback_withdrawal_fences_paid_result(self):
         self.seed_callback()
         goal=self.agent.goal("Consider the current evidence.",loop=dict(route=ROUTE,effort="low",steps=2,budget_micros=0))
@@ -1528,11 +1609,17 @@ class UnifiedExperience(TestCase):
             learn("work-derived",work,"An interpretation of the original private work.")
             learn("independent",same_phrase_note,"An unrelated working reflection must remain.")
             agent_memory._evict(db,list(db.execute("SELECT * FROM agent_insights WHERE id IN ('first','next')")))
-            last=db.execute("SELECT parents FROM agent_insights WHERE id='last'").fetchone()
-            self.assertIn(source,json.loads(last[0]))
+            last=db.execute("SELECT id,scope,parents,origins FROM agent_insights WHERE id='last'").fetchone()
+            self.assertEqual(set(json.loads(last["parents"])),{"first","next"})
+            self.assertEqual(json.loads(last["origins"])["local_records"][source],
+                             agent_recall.record_pin(db,source,self.agent))
+            self.assertIn(source,agent_memory._reflection_dependencies(db,last,{}))
             links=agent_memory.iteration_context(db,work,1,_receipt_links=True)
             self.assertIn(source,links["local_records"])
-            self.assertIn(work,json.loads(db.execute("SELECT origins FROM agent_insights WHERE id='work-derived'").fetchone()[0])["local_records"])
+            lineage=json.loads(db.execute("SELECT origins FROM agent_insights WHERE id='work-derived'").fetchone()[0])
+            self.assertIn(work,lineage["work"])
+            self.assertEqual(lineage["iterations"][work],agent_recall.iteration_receipt(db,work))
+            self.assertEqual(lineage["local_records"][source],agent_recall.record_pin(db,source,self.agent))
         cold=Agent(self.slot)
         cold.consume_observations([source],retain=False)
         with cold.store() as db:

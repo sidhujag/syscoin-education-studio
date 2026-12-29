@@ -9,6 +9,7 @@ from unittest.mock import patch
 from studio import agent_decisions, agent_inference, agent_local, agent_memory, agent_models, client_provider
 from studio.agent import Agent
 from tests import provider_fixtures as http
+from tests.reflection_fixture import assert_siblings_current, newer_reflections
 
 
 NOW = 1800000000
@@ -196,8 +197,20 @@ class Reflections(TestCase):
         self.assertEqual(fields["properties"]["reflection"]["properties"]["replaces"]["enum"], [0,2])
         self.turn("Cedars")
         self.assertEqual([v.get("aspect") for v in self.projection["reminders"]], [None,"habit"])
+        prior=self.worker.reflections()
         self.worker.memory(core=[])
-        self.assertEqual(self.worker.reflections(), [])
+        self.assertEqual({row["id"] for row in self.worker.reflections()},
+                         {row["id"] for row in prior})
+        self.assertEqual(self.worker.memory()["core"],[])
+        self.turn("Cedars")
+        self.assertEqual([v.get("aspect") for v in self.projection["reminders"]],["habit"])
+        self.assertTrue(all(v["source_kind"]!="note" for v in self.projection["reminders"]))
+        self.assertEqual(self.worker.memory()["core"],[])
+        # Forget is a separate deliberate choice, and still cascades.
+        ancestor=next(row["id"] for row in prior if row["aspect"]=="question")
+        self.assertEqual(self.worker.forget_reflection(ancestor),2)
+        self.assertEqual(self.worker.reflections(),[])
+        self.assertIn(pinned,[item["id"] for item in self.worker.inspect()["memories"]])
 
     def test_private_inclination_can_reverse_without_sharing_the_incident(self):
         opportunity = [dict(title="Review documentation")]
@@ -523,7 +536,7 @@ class Reflections(TestCase):
         self.assertEqual(fields["used"]["items"]["enum"],[1])
         self.assertNotIn("parents",fields)
 
-    def test_two_distinct_cores_are_required_and_removing_one_retires_descendants(self):
+    def test_two_distinct_cores_are_required_unpin_keeps_learning_and_correction_invalidates(self):
         notes = [self.worker.remember(t) for t in ("Inspect the retail build.", "Check the nightly build.")]
         self.worker.memory(core=notes)
         for parents in ([1], [1, 1], [1, 3], [1, True]):
@@ -539,8 +552,27 @@ class Reflections(TestCase):
         self.assertEqual(child["parents"], [row["id"]])
         self.assertEqual(set(child["work"]), {goal, follow})
         self.worker.memory(core=notes[:1])
-        self.assertEqual(Agent(self.worker.path).reflections(), [])
-        self.assertEqual(len(self.worker.inspect()["memories"]), 2)
+        cold=Agent(self.worker.path)
+        self.assertEqual({r["id"] for r in cold.reflections()},{row["id"],child["id"]})
+        self.assertEqual(cold.memory()["core"],notes[:1])
+        self.assertEqual(len(cold.inspect()["memories"]),2)
+        self.turn("Compare")
+        self.assertEqual([r["source_id"] for r in self.projection["reminders"]
+                          if r["source_kind"]=="note"],notes[:1])
+        self.assertEqual(cold.memory()["core"],notes[:1])
+        from studio import agent_recall
+        with cold.store() as db:
+            selector=dict(query="",cursor="",open=[notes[1]])
+            page=agent_recall.model_page(db,cold,selector)
+            self.assertEqual([item["id"] for item in page["items"]],notes[1:])
+            self.assertIn("Check the nightly build.",page["items"][0]["text"])
+        # Changing the exact underlying note, not its selection status,
+        # invalidates both original and derived learned content.
+        with cold.store(write=True) as db:
+            db.execute("UPDATE memories SET text=? WHERE id=?",("Check the weekly build instead.",notes[1]))
+        self.assertEqual(cold.reflections(),[])
+        self.assertEqual(cold.memory()["core"],notes[:1])
+        self.assertEqual(len(cold.inspect()["memories"]),2)
 
     def test_only_a_confirmed_use_refreshes_a_lesson_once(self):
         first = self.turn("Canary", lesson("Canary", "Check the manifest."), decision=True)
@@ -584,6 +616,112 @@ class Reflections(TestCase):
         self.assertEqual(Agent(self.worker.path).run(goal=goal, decide=True)["text"], ANSWER)
         self.assertEqual(self.worker.reflections(), [])
         self.remote.request.assert_called_once()
+
+    def _scoped_forget_reply(self,kw,topic,insight,used=()):
+        props=kw["schema"]["properties"]["reflection"]["properties"]
+        draft=lesson(topic,insight,importance="high",aspect="lesson",feeling="",
+                     performance=None,replaces=0,used=list(used))
+        return json.dumps(dict(text=ANSWER,reflection={k:draft[k] for k in props})),(30,10)
+
+    def test_forgetting_unrelated_reflection_does_not_cancel_current_private_result(self):
+        from studio import agent_recall
+        forgotten="Zebra unrelated independent method."
+        durable="Atlas independent interpretation from the current source."
+        note_text="My current Atlas note."
+        note=self.worker.remember(note_text)
+        self.worker.memory(core=[note])
+        self.turn("Zebra method",lesson("Zebra method",forgotten,importance="high"),brief="")
+        row,=self.worker.reflections("Zebra method")
+        with self.worker.store() as db:
+            stamp=agent_recall.record_pin(db,note,self.worker)
+            revision=agent_memory.settings(db)["revision"]
+        hidden, siblings = newer_reflections(self, self.worker)
+        def current(route,prompt,**kw):
+            self.assertIn(note_text,prompt)
+            self.assertNotIn(forgotten,prompt)
+            self.assertNotIn(row["id"],prompt)
+            for marker in hidden:
+                self.assertNotIn(marker,prompt)
+            fresh=Agent(self.worker.path)
+            self.assertEqual(fresh.forget_reflection(row["id"]),1)
+            with fresh.store() as db:
+                self.assertEqual(agent_recall.record_pin(db,note,fresh),stamp)
+            return self._scoped_forget_reply(kw,"Atlas",durable)
+        goal=self.worker.goal("Atlas",operation="forget-unrelated-active")
+        with patch.object(agent_models,"complete",side_effect=current) as model:
+            self.assertEqual(self.worker.run(goal=goal,route=LLAMA)["state"],"completed")
+            self.assertEqual(Agent(self.worker.path).run(goal=goal,route=LLAMA)["state"],"completed")
+            model.assert_called_once()
+        assert_siblings_current(self, self.worker, siblings)
+        with self.worker.store() as db:
+            self.assertEqual(agent_memory.settings(db)["revision"],revision)
+        learned,=self.worker.reflections("Atlas")
+        self.assertEqual(learned["insight"],durable)
+        self.assertEqual(self.worker.reflections("Zebra method"),[])
+
+    def test_forgetting_selected_descendant_and_changing_current_guidance_still_fence(self):
+        from studio import agent_recall
+        parent_text="Cobalt independent premise."
+        child_text="Indigo method derived interpretation."
+        self.turn("Cobalt basis",lesson("Cobalt basis",parent_text,importance="high"),brief="")
+        parent,=self.worker.reflections("Cobalt basis")
+        def child(route,prompt,**kw):
+            card,=[c for c in json.loads(prompt)["your_memory"]["reminders"] if c.get("thought")==parent_text]
+            return self._scoped_forget_reply(kw,"Indigo method",child_text,[card["number"]])
+        with patch.object(agent_models,"complete",side_effect=child) as model:
+            job=self.worker.goal("Cobalt basis",operation="forget-child")
+            self.assertEqual(self.worker.run(goal=job,route=LLAMA)["state"],"completed")
+            model.assert_called_once()
+        descendant,=self.worker.reflections("Indigo method")
+        self.assertIn(parent["id"],descendant["parents"])
+        with self.worker.store() as db:
+            revision=agent_memory.settings(db)["revision"]
+        hidden, siblings = newer_reflections(self, self.worker)
+        def selected(route,prompt,**kw):
+            self.assertIn(child_text,prompt)
+            self.assertNotIn(parent_text,prompt)
+            self.assertNotIn(parent["id"],prompt)
+            for marker in hidden:
+                self.assertNotIn(marker,prompt)
+            self.assertEqual(Agent(self.worker.path).forget_reflection(parent["id"]),2)
+            return self._scoped_forget_reply(kw,"Indigo method","Do not learn from a deleted ancestor.")
+        with patch.object(agent_models,"complete",side_effect=selected) as model:
+            job=self.worker.goal("Indigo method",operation="forget-descendant-active")
+            self.assertEqual(self.worker.run(goal=job,route=LLAMA)["state"],"failed")
+            model.assert_called_once()
+        assert_siblings_current(self, self.worker, siblings)
+        with self.worker.store() as db:
+            self.assertEqual(agent_memory.settings(db)["revision"],revision)
+        self.assertEqual(self.worker.reflections("Indigo method"),[])
+        note_text="My private operator note."
+        note=self.worker.remember(note_text)
+        self.worker.memory(core=[note])
+        with self.worker.store() as db:
+            revision=agent_memory.settings(db)["revision"]
+            stamp=agent_recall.record_pin(db,note,self.worker)
+        def changed_note(route,prompt,**kw):
+            self.assertIn(note_text,prompt)
+            fresh=Agent(self.worker.path)
+            with fresh.store(write=True) as db:
+                db.execute("UPDATE memories SET text=? WHERE id=?",("Changed note.",note))
+                self.assertNotEqual(agent_recall.record_pin(db,note,fresh),stamp)
+                self.assertEqual(agent_memory.settings(db)["revision"],revision)
+            return self._scoped_forget_reply(kw,"New note","Do not learn from the changed note.")
+        with patch.object(agent_models,"complete",side_effect=changed_note) as model:
+            job=self.worker.goal("Independent review",operation="forget-note-active")
+            self.assertEqual(self.worker.run(goal=job,route=LLAMA)["state"],"failed")
+            model.assert_called_once()
+        self.assertEqual(self.worker.reflections("New note"),[])
+        def changed_profile(route,prompt,**kw):
+            Agent(self.worker.path).memory(profile="Actually changed operator guidance.")
+            return self._scoped_forget_reply(kw,"New profile","Do not learn from the changed profile.")
+        with patch.object(agent_models,"complete",side_effect=changed_profile) as model:
+            job=self.worker.goal("Independent review",operation="forget-profile-active")
+            self.assertEqual(self.worker.run(goal=job,route=LLAMA)["state"],"failed")
+            model.assert_called_once()
+        with self.worker.store() as db:
+            self.assertGreater(agent_memory.settings(db)["revision"],revision)
+        self.assertEqual(self.worker.reflections("New profile"),[])
 
     def test_unrelated_high_priority_insights_are_retained_without_inheriting_their_sources(self):
         self.turn("Juniper", lesson("Juniper", "Deliver the garden plans.", importance="high"))
@@ -690,6 +828,57 @@ class Reflections(TestCase):
                       lesson("Plan","Private draft",summary="Later. "*30,aspect="identity")):
             self.turn("Plan", entry)
             self.assertEqual(self.worker.reflections(), [])
+
+    def test_high_insight_with_no_genuine_summary_retains_bounded_meaning(self):
+        from studio import agent_recall
+        detail=("Enduring careful judgement: preserve qualifications and compare actual evidence "
+                "before changing an important decision. ")*3
+        detail=detail.strip()
+        self.assertGreater(len(detail.encode()),agent_memory.SUMMARY_BYTES)
+        for number,summary in enumerate(("", "An oversized alternative. "*20)):
+            with self.subTest(summary_length=len(summary)):
+                self.at(0)
+                person=self.slot("Enduring"+str(number))
+                note=person.remember("The original decision anchor.")
+                person.memory(core=[note])
+                self.turn("Evidence",lesson("Evidence",detail,summary=summary,importance="high"),person=person)
+                high,=person.reflections()
+                for stage in (1,2):
+                    self.at(stage*agent_memory.INTERVALS[2]*DAY)
+                    self.turn("Unrelated topic",person=person)
+                    row,=person.reflections()
+                    self.assertEqual((row["id"],row["stage"],row["insight"]),(high["id"],stage,detail))
+                    with person.store() as db:
+                        opened=agent_recall.exact_record(db,"reflection:"+high["id"],person)
+                        self.assertIn(detail,opened["text"])
+                        self.assertIn(note,[link["id"] for link in opened["links"]])
+                # The original exact source, not the presence of a compact
+                # alternative, continues to govern validity.
+                with person.store(write=True) as db:
+                    db.execute("UPDATE memories SET text=? WHERE id=?",("Corrected decision anchor.",note))
+                self.assertEqual(person.reflections(),[])
+
+    def test_long_current_identity_does_not_become_an_empty_pointer(self):
+        self.at(0)
+        for topic in ("Orchard","Harbour"):
+            self.turn(topic,lesson(topic,"Run the experiment with a partner.",importance="high"))
+        detail=("My usual approach is to compare the actual evidence with another colleague, "
+                "preserve uncertainty, and revise my judgement when I learn something different. ")*2
+        detail=detail.strip()
+        self.assertGreater(len(detail.encode()),agent_memory.SUMMARY_BYTES)
+        self.turn("Orchard Harbour",lesson("Style",detail,importance="high",aspect="identity",parents=[1,2]))
+        original,=[row for row in self.worker.reflections() if row.get("aspect")=="identity"]
+        for stage in (1,2):
+            self.at(stage*agent_memory.INTERVALS[2]*DAY)
+            self.turn("Unrelated topic")
+            current,=[row for row in self.worker.reflections() if row.get("aspect")=="identity"]
+            self.assertEqual((current["id"],current["stage"],current["insight"]),(original["id"],stage,detail))
+            identity,=self.projection["reminders"]
+            self.assertEqual((identity["aspect"],identity["thought"]),("identity",detail))
+        ancestor,=[row["id"] for row in self.worker.reflections() if row["topic"]=="Orchard"]
+        self.assertGreater(self.worker.forget_reflection(ancestor),1)
+        self.turn("Unrelated topic")
+        self.assertEqual(self.projection["reminders"],[])
 
     def test_cold_worker_can_skip_straight_to_the_high_summary(self):
         original = self.turn("Azalea", lesson("Azalea", "Check the production branch. "*8,

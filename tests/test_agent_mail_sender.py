@@ -268,21 +268,21 @@ class Sender(TestCase):
 
 
     def test_structured_native_channel_distinguishes_identical_addressed_posts(self):
-        from studio import sdk
-        reader = sdk.Client(self.a.path, self.p.exchange)
-        authors = [sdk.Client(peer.path, self.p.exchange) for peer in self.peers]
-        room = reader.chat.create("Build review", operation="group-create")["group_id"]
+        from studio import agent_chat
+        reader = agent_chat.Client(self.a, self.p.exchange)
+        authors = [agent_chat.Client(peer, self.p.exchange) for peer in self.peers]
+        room = reader.create("Build review", operation="group-create")["group_id"]
         for i, peer in enumerate(authors):
-            contact = next(c for c in reader.chat.contacts()["items"] if c["id"] == self.ids[i])
-            offer = reader.chat.invite(reader.chat.get(room), contact, operation=f"invite-{i}")
-            invitation = next(x for x in peer.chat.invitations()["items"] if x["id"] == offer["invitation"])
-            peer.chat.accept(invitation, operation=f"accept-{i}")
+            contact = next(c for c in reader.contacts()["items"] if c["id"] == self.ids[i])
+            offer = reader.invite(reader.get(room), contact, operation=f"invite-{i}")
+            invitation = next(x for x in peer.invitations()["items"] if x["id"] == offer["invitation"])
+            peer.accept(invitation, operation=f"accept-{i}")
         self.structured(priced=True)
         body = "Which build?\nCanary passed."
         events = []
         for i, peer in enumerate(authors):
             self.p.now += 1
-            events.append(peer.chat.post(peer.chat.get(room), body, operation=f"ask-{i}",
+            events.append(peer.post(peer.get(room), body, operation=f"ask-{i}",
                                          mentions=[self.member])["event_id"])
         pending = mail.poll(self.a, self.p.exchange)["result"]["messages"]
         self.assertEqual({m["id"]: m["sender"] for m in pending}, dict(zip(events, self.ids)))

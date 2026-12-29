@@ -560,6 +560,13 @@ def _refresh_terms(db):
     db.execute("PRAGMA user_version=1")
 
 
+def _insights(db, scope, views):
+    """Keep insertion order for relevance ties. Explicit history passes no revision filter."""
+    for row in db.execute("SELECT * FROM agent_insights WHERE scope=? ORDER BY rowid DESC", (scope,)):
+        if row["id"] not in views or not views[row["id"]]["revised"]:
+            yield row
+
+
 def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
     terms = _terms(query)
     if scope != "personal":
@@ -574,9 +581,8 @@ def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
     candidates = []
     views = {} if explicit else _perspectives(db, scope)
     literal = db.execute("PRAGMA user_version").fetchone()[0] >= 1
-    rows = [(r, json.loads(r["terms"]) if literal else _literal_tags(db,r,json.loads(r["terms"]))) for r in db.execute(
-        "SELECT * FROM agent_insights WHERE scope=? ORDER BY rowid DESC", (scope,))
-        if explicit or r["id"] not in views or not views[r["id"]]["revised"]]
+    rows = [(r, json.loads(r["terms"]) if literal else _literal_tags(db,r,json.loads(r["terms"])))
+            for r in _insights(db, scope, views)]
     # At most 128 lessons, already loaded locally for ranking.
     frequency = Counter(t for _, tags in rows for t in tags if t.startswith("#")) if identifiers else {}
     for row, indexed in rows:
@@ -1155,7 +1161,7 @@ def _seeds(db, cfg, scope, query):
     return [c for _,c in sorted(notes, key=lambda p:-p[0]) if c["view"]["thought"]][:4]
 
 
-def _card(db, row):
+def _card(db, row, memo=None):
     kind = "core" if row["importance"] == 2 else "reminder"
     view = dict(kind=kind, topic=row["topic"], thought=row["insight"], at=row["created"])
     if entry := _perspectives(db, row["scope"], [row["id"]]).get(row["id"]):
@@ -1165,9 +1171,29 @@ def _card(db, row):
         view["tentative"] = True
     view.update(source_kind="reflection", origin="internal", source_id="reflection:"+row["id"],
                 who="self", provenance=_source_labels(origins),audience="agent_private")
-    if recalled:=_recalled_labels(db,origins):
+    if recalled:=_recalled_labels(db,origins,memo):
         view["recalled_provenance"]=recalled
     return dict(view=view, key=row["id"], scope=row["scope"], origins=origins)
+
+
+def recent_reflections(db, *, limit=2, exclude=()):
+    """Newest current personal thoughts. Owner replies need their signed conversation plan."""
+    if type(limit) is not int or not 1 <= limit <= CAPACITY:
+        raise ValueError("Use a positive reflection limit up to 128.")
+    if not settings(db):
+        return ()
+    views = _perspectives(db, "personal")
+    cards = []
+    for row in sorted(_insights(db, "personal", views), key=lambda r: -r["created"]):
+        # A compacted pointer can still open the original, but has no thought to offer.
+        if not row["insight"] or (exclude and "reflection:" + row["id"] in exclude):
+            continue
+        memo = {}
+        if _reflection_record(db, row, views, memo):
+            cards.append(_card(db, row, memo))
+            if len(cards) == limit:
+                break
+    return tuple(cards)
 
 
 def _source_relevance(query, prior, auxiliary=""):

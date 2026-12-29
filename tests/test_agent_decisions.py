@@ -479,6 +479,25 @@ class Decisions(TestCase):
         self.llama.request.assert_not_called()
 
     @ENGINE
+    def test_private_input_menu_counts_only_methods_that_can_read_it(self):
+        from tests.test_agent_tools import copy_tool
+        for i in range(6):
+            reader = self.a.synthesize(f"Package reader {i}", CASES, purpose=OBJECTIVE, objective=OBJECTIVE)
+            self.assertTrue(reader["ok"])
+        echo = self.a.author(dict(copy_tool(), tests=[dict(input=s, output=s) for s in ("one", "two")]),
+                             objective=OBJECTIVE)
+        self.assertTrue(echo["ok"])
+        value = "Package name without a crate field."
+        goal = self.a.goal(OBJECTIVE, tool="auto", exact=True, args=value)
+        self.reply("use:1")
+        decision = self.decide(goal)
+        self.assertEqual(decision["state"], "ready", decision)
+        self.assertEqual(decision["tool"]["id"], echo["id"])
+        self.assertNotIn(value, str(self.llama.request.call_args))
+        self.assertEqual(Agent(self.a.path).run(goal=goal, steps=2)["text"], value)
+        self.llama.request.assert_called_once()
+
+    @ENGINE
     def test_first_pass_selection_honors_a_private_argument_on_a_model_decision(self):
         from studio import source_ref
         self.a.synthesize("Parser", CASES, objective=OBJECTIVE)

@@ -670,14 +670,6 @@ def _source(db, row, actor, cards, public=None):
     return values, observations, assets, observed_tools, created
 
 
-def _bind(row, card, value):
-    agent_wasm.encode(value, card["contract"]["input"])
-    binding = agent_discovery.bind_input(row, card, value, None)
-    if binding is None:
-        raise ValueError
-    return binding
-
-
 def _menu(row, cards, values, created=()):
     methods = {}
     # One capability per exact source. Search signals only bound the menu;
@@ -689,26 +681,19 @@ def _menu(row, cards, values, created=()):
         # apply; no version is chosen for execution.
         if created:
             ranked.sort(key=lambda pair:_tool_version(pair[1]) not in created)
-        eligible = 0
-        for _, card in ranked:
-            try:
-                binding = _bind(row, card, value)
-            except ValueError:
-                continue
+        for card, binding in agent_discovery.offered(row, ranked, value):
             methods[f"use:{len(methods)+1}"] = dict(source=label, digest=digest(value),
                 tool=agent_discovery.pin(card), contract=card["contract"], purpose=card["purpose"], **binding)
-            eligible += 1
-            if eligible == 6:
-                break
     return methods
 
 
 def _input(row, cards, values, item):
     value = values[item["source"]]
     card = cards.get(item["tool"]["id"])
-    if (not card or not agent_discovery.same_operation(card, item["tool"])
-            or digest(value) != item["digest"] or _bind(row, card, value) !=
-                    {k: item[k] for k in ("input_ref",) if k in item}):
+    if not card or not agent_discovery.same_operation(card, item["tool"]) or digest(value) != item["digest"]:
+        raise ValueError
+    agent_wasm.encode(value, card["contract"]["input"])
+    if agent_discovery.bind_input(row, card, value, None) != {k: item[k] for k in ("input_ref",) if k in item}:
         raise ValueError
     return source_ref.read(value, item["input_ref"]) if "input_ref" in item else value
 

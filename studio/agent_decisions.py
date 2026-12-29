@@ -84,7 +84,11 @@ class Choices:
 
 def _methods(db, actor, row, value):
     ranked = agent_discovery.ranked(db, actor, row, value, choosing=True)
-    return {f"use:{n}": card for n, (_, card) in enumerate(ranked[:6], 1)}
+    options = agent_discovery.offered(row, ranked, value, agent_discovery.selection(db, row))
+    # When no reader binds, keep its contract available for clarification
+    # or revision. A use choice still needs an exact binding before execution.
+    cards = [card for card, _ in options] or [card for _, card in ranked[:agent_discovery.METHOD_LIMIT]]
+    return {f"use:{n}": card for n, card in enumerate(cards, 1)}
 
 
 def _contacts(agent, db, contacts, goal):

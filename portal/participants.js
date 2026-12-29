@@ -493,8 +493,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   function inspect(next){
     const same=detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread;
     if(same&&!menu)return;
-    if(apps()?.leave(side)===false)return;
-    if(!same){if(detail)stack.push(detail);detail=next;}
+    if(!same){
+      if(apps()?.leave(side)===false)return;
+      if(detail)stack.push(detail);
+      detail=next;
+    }
     menu=false;layout();
     focusNavigation(side.querySelector(".ph-head button"));
   }

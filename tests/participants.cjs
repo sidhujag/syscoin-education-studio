@@ -127,7 +127,7 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false,mouse
       if(f.lost){f.lost=false;throw Error("Receipt lost");}
       return receipt;
     };
-    window.home=participantHome({root:document.querySelector("#participant-home"),api,session:()=>signedIn?fixture.auth:null});
+    window.home=participantHome({root:document.querySelector("#participant-home"),api,session:()=>signedIn?fixture.auth:null,apps:()=>fixture.apps});
     await home.refresh();
   },passiveDirectory);
   return page;
@@ -5273,5 +5273,59 @@ test("Public task directory · dismiss rotated drawer with existing detail "+wid
       el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
   }));
   await p.keyboard.press("Enter");await detail.waitFor({state:"hidden"});
+  assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
+});
+
+for(const width of [320,568])test("Public task directory · guard a draft on compact reselect "+width,async t=>{
+  const p=await mount(t,1180,undefined,{passiveDirectory:true});
+  const side=p.locator(".ph-side"),drawer=p.locator(".ph-sidebar"),search=drawer.locator("input");
+  await p.locator(".ph-main .ph-task").click();
+  const title=await side.locator(".ph-title").elementHandle();
+  await p.evaluate(()=>{
+    // Public task details are read-only. Model a dirty Apps field at the
+    // pane boundary to distinguish dismissal from an actual replacement.
+    const input=document.createElement("input");
+    input.setAttribute("aria-label","Private draft");
+    document.querySelector(".ph-side .ph-content").append(input);
+    fixture.leaves=0;
+    fixture.apps={leave(replacing){
+      if(replacing.contains(input)&&input.value){
+        ++fixture.leaves;
+        if(!fixture.discard)return false;
+        input.value="";
+      }
+    }};
+    fixture.calls.length=0;
+  });
+  const draft=side.getByLabel("Private draft"),back=button(side,"Back");
+  await draft.fill("Check Monday");
+  async function rotate(query){
+    await search.fill(query);
+    await drawer.locator(".ph-list button").focus();
+    await p.setViewportSize({width,height:300});
+    await side.waitFor({state:"hidden"});
+    assert.ok(await drawer.isVisible());
+    await p.keyboard.press("Enter");
+  }
+  await rotate("public educational notes");
+  assert.equal(await p.evaluate(()=>fixture.leaves),0);
+  assert.ok(await title.evaluate(el=>el.isConnected));
+  assert.ok(await back.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),"Check Monday");
+  await p.setViewportSize({width:1180,height:760});
+  await drawer.waitFor();
+  await rotate("Ana Cruz");
+  assert.equal(await p.evaluate(()=>fixture.leaves),1);
+  assert.ok(await drawer.isVisible());
+  assert.equal(await draft.inputValue(),"Check Monday");
+  await p.evaluate(()=>fixture.discard=true);
+  await p.keyboard.press("Enter");
+  await side.getByRole("heading",{name:"Ana Cruz"}).waitFor();
+  assert.equal(await p.evaluate(()=>fixture.leaves),2);
+  await back.press("Enter");
+  assert.ok(await title.evaluate(el=>el.isConnected));
+  assert.equal(await draft.inputValue(),"");
+  await back.press("Enter");
+  await side.waitFor({state:"hidden"});
   assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
 });

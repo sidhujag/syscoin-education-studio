@@ -16,6 +16,7 @@ Members decide whether to send an update during normal work. There is no schedul
 or extra model request. Each sender can leave two unread updates at a time. Studio skips
 repeated wording for a day. These limits apply to optional updates only. Replies to your
 questions and requests for a decision keep their usual delivery paths.
+Signed peer messages keep the two-unread unsolicited backlog limit; a current requested reply is independent of it. A distinct signed operation may repeat previously read text, while an identical operation retry recovers its existing receipt.
 
 ## Set up the project
 

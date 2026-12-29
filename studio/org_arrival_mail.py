@@ -756,18 +756,18 @@ def preference(db, applicant, target, mode):
 
 
 def _handoff(db, now, actor, recipient, subject, body, reply=None, *, return_admission=False, scoped_pair=False, pair_admission=None):
-    if db.execute("""SELECT count(*) FROM org_events WHERE member_id=%s AND peer_id=%s AND unread=1""",
-                  (actor, recipient)).fetchone()[0] >= 2:
+    # A current, source-bound requested reply has its own exact request
+    # lifecycle and operation receipt. Keep unsolicited backlog backpressure,
+    # but never let it prevent answering the recipient's pending question.
+    requested = (reply is not None and org_replies._installed(db) and db.execute(
+        """SELECT 1 FROM org_chat_routes WHERE event=%s AND member=%s
+           AND room IS NULL AND answer IS NULL""", (reply, actor)).fetchone())
+    if not requested and db.execute("""SELECT count(*) FROM org_events WHERE member_id=%s AND peer_id=%s AND unread=1""",
+                                   (actor, recipient)).fetchone()[0] >= 2:
         raise store.Conflict("Two messages are already waiting with this person.")
     indexed = bool(db.execute("SELECT to_regclass('org_handoff_recent')").fetchone()[0])
-    # The exact NULL or non-NULL parent is part of the duplicate identity.
-    # An explicit typed predicate also lets PostgreSQL seek the composite
-    # parent/time index instead of scanning the pair's retained history.
-    parent = "reply_to IS NULL" if reply is None else "reply_to=%s"
-    params = (actor, recipient, body, now-3600) if reply is None else (actor, recipient, body, reply, now-3600)
-    if db.execute(f"""SELECT 1 FROM org_events WHERE member_id=%s AND peer_id=%s AND kind='handoff'
-              AND body=%s AND {parent} AND created_at>%s""", params).fetchone():
-        raise store.Conflict("This person already received that message.")
+    # The signed operation and exact checksum, not message wording, identify
+    # a retry. A deliberately new operation may repeat previously read text.
     from . import org_founder
     mode="normal"
     admission=None

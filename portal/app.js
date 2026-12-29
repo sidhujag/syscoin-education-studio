@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -812,6 +812,7 @@ function elapsed(t){
 }
 function avatar(p){
   const face=node("span","avatar",avatarInitials(p.name));
+  face.dataset.hue=p.sector==="studio"?0:avatarHue(p.sector||"");
   // The name is already part of the card. Initials and portraits are decorative.
   face.ariaHidden="true";
   return paintPortrait(face,p.portrait);
@@ -1134,8 +1135,16 @@ function departmentControls(){
   if($("find").placeholder!==hint)$("find").placeholder=hint;
   const filters=$("filters");
   filters.hidden=teamEnabled&&groups.length===1;
+  const baseLabel=group=>aliases.has(group)?"Department · "+group:departmentName(group)||(menu?"All departments":"Everyone");
+  const vacancy=group=>group&&!occupied.has(group)?" · Vacant":"";
+  const labelOf=(group,mark)=>baseLabel(group)+(mark?" · "+mark:"");
+  const markers=identitySuffixes(groups.filter(group=>group&&group!=="studio").map(id=>({id})),
+    item=>baseLabel(item.id),item=>item.id,{
+      reserved:groups.filter(group=>!group||group==="studio").map(group=>[group,baseLabel(group)+vacancy(group)]),
+      labels:(item,mark)=>[labelOf(item.id,mark)+vacancy(item.id)]
+    });
   const controls=groups.map(group=>{
-    const label=aliases.has(group)?"Department · "+group:departmentName(group)||(menu?"All departments":"Everyone");
+    const label=labelOf(group,markers.get(group));
     const vacant=group&&!occupied.has(group);
     if(menu){
       const option=node("option","",label+(vacant?" · Vacant":""));option.value=group;return option;

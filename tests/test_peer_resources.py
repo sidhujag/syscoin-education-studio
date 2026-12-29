@@ -6,7 +6,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from tests.native_pg_metrics import measure_reads,trace_statements,index_exists
 
-from studio import agent_arrival, agent_resources, cloud, org_knowledge, org_peer_resources, org_store
+from studio import agent_arrival, agent_resources, cloud, org_knowledge, org_peer_resources, org_store, org_team_plan
 from studio.agent import Agent
 from studio.agent_peer_compute import Client as Compute
 from studio.agent_resources import Client
@@ -34,6 +34,9 @@ class Resources(TestCase):
         place("apply",stamp=preview["stamp"],grant=preview["grant"],operation="place",
               plan=chart(preview["packet"]))
         self.member=agent_arrival.call(self.agent,"status",{},f.send)["member"]
+        # Some synthetic notes belong to a deliberately different, vacant department.
+        with f.db(True) as db:
+            org_team_plan.replace(db,[dict(name="engineering",purpose="Synthetic separate shelf.")],initial=True)
         self.reader=Client(self.agent,f.send)
         self.manager=Client(f.agent,f.send)
 

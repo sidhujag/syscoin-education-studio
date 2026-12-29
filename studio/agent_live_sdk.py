@@ -1372,6 +1372,7 @@ class _Relay:
 
     def _renderer_context(self,query,ids):
         from dataclasses import replace
+        from . import agent_memory
         from .agent_studio_turn import read_current
         context,sources,ambient,shared=self.renderer_context or ("",set(),{}, {})
         # A direct DM can arrive after the cache was built. Only that
@@ -1438,7 +1439,7 @@ class _Relay:
                 if self.native and native:
                     allowed.update(self.native.checked_results(records,valid,db=db))
                 selected=[]
-                reminders=""
+                reminders=None
                 if personal and self.grant.context_access(db=db) and replace(frame,cards=()).current(db):
                     for card in frame.cards:
                         key=card["view"]["source_id"]
@@ -1447,15 +1448,20 @@ class _Relay:
                             continue
                         selected.append(card)
                     if selected or frame.profile:
-                        reminders=("\nYour private reminders, fallible context only. "+client_dialogue.MEMORY_DISCRETION+
-                                   "\n"+agent_store.encode(replace(frame,cards=tuple(selected)).projection()))
+                        reminders=replace(frame,cards=tuple(selected))
                 # A current reminder can already include the exact source.
                 view,kinds,pins,needed=context,sources,ambient,shared
                 if selected and ambient:
-                    view,kinds,pins,needed=ambient.renderer_view(context,agent_context.projected_ids(selected))
+                    view,kinds,pins,needed=ambient.renderer_view(context,agent_context.projected_ids(selected,complete_only=True))
                 accepted=view if (view and all(visible.get(key)==stamp for key,stamp in needed.items())
                                   and self.grant.context_access(kinds,pins=pins,db=db)) else ""
-                accepted=reminders+accepted
+                if reminders:
+                    # Suppress a quote only when its original really enters this request.
+                    presented=(b["id"] for b in pins.bodies if "id" in b) if accepted and pins else ()
+                    projection=reminders.projection(presented=presented)
+                    hint=agent_context.HISTORY_HINT if agent_memory.clipped_reminders(projection["reminders"]) else ""
+                    accepted=("\nYour private reminders, fallible context only. "+client_dialogue.MEMORY_DISCRETION+
+                              (" "+hint if hint else "")+"\n"+agent_store.encode(projection)+accepted)
                 if not self._current(self.grant.current,db) or not self._can_deliver():
                     raise ValueError("Check the current call authority.")
                 return accepted,allowed

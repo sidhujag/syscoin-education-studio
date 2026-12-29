@@ -212,8 +212,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             frame=replace(frame,cards=tuple(reminders))
         if records:
             frame=replace(frame,recent_observations=records,recent_pins=pins)
-    if omitted or any(item.get("excerpt") or any(s.get("excerpt") for s in item.get("sources",()))
-                      for item in frame.projection()["reminders"]):
+    if omitted or memory.clipped_reminders(frame.projection()["reminders"]):
         instructions+="\n"+agent_context.HISTORY_HINT
     if frame.draft_context:
         body=json.loads(prompt)

@@ -971,6 +971,11 @@ def _add_origins(origins, cards):
                 origins.setdefault(category, {}).update(values)
 
 
+def clipped_reminders(items):
+    return any(item.get("excerpt") or any(s.get("excerpt") for s in item.get("sources", ()))
+               for item in items)
+
+
 @dataclass(frozen=True)
 class Context:
     revision: int
@@ -1014,11 +1019,11 @@ class Context:
             and card.get("scope",self.scope) in (self.scope,"personal"))
             for card in self.cards)
 
-    def projection(self):
+    def projection(self, *, presented=()):
         items = [dict(number=i, **c["view"]) for i,c in enumerate(self.cards, 1)]
         # Keep the exact opening or current record ahead of a linked quote.
         # Numbering and the underlying evidence on each card stay intact.
-        shown = {row["id"] for row in self.recent_observations}
+        shown = set(presented).union(row["id"] for row in self.recent_observations)
         shown.update(item["source_id"] for item in items if item["kind"] == "history")
         for item in items:
             if item["kind"] == "observation" and item["source_id"] in shown:

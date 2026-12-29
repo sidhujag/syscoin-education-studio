@@ -123,6 +123,39 @@ class ConversationIdentity(TestCase):
                 self.assertEqual(recall.exact_record(db,item["id"],self.agent)["text"],text)
             self.agent.consume_observations([item["id"]],retain=False)
 
+    def test_call_quote_yields_only_to_an_admitted_record(self):
+        from types import MethodType, SimpleNamespace
+        from studio import agent_call_memory, agent_live, agent_live_sdk
+        ending="The loading gate is closed."
+        opening="Inspect the crate before boarding."
+        text=opening+" "+"Every crate has a separate numbered packing slip. "*24+ending
+        self.replay([dict(self.events[-1],id=5,at=1800000005,text=text)])
+        key=next(r["id"] for r in self.agent.observations()["items"] if r["text"]==text)
+        self.linked_report([key])
+        with self.agent.store() as db:
+            current,other=attention.open_ids(db,self.agent,[key,next(iter(self.exact))])
+        grant=SimpleNamespace(_agent=self.agent,_cfg=SimpleNamespace(live_route=practice.ROUTE),
+            _anam=None,current=lambda db=None:True,source_snapshot=lambda batch,checks:({key:current["body_stamp"]},set()))
+        grant.turn_reminders=MethodType(agent_live.Grant.turn_reminders,grant)
+        grant.context_access=MethodType(agent_live.Grant.context_access,grant)
+        with patch.object(agent_live,"_source",return_value=(None,())):
+            for channel in ("private","meet"):
+                grant.context=channel
+                relay=agent_live_sdk._Relay(grant,None,None,set(),"local")
+                # Without the second event's signed proof the whole cached
+                # group is withheld. Its independently valid quote remains.
+                for rows in ((current,), (current,other)):
+                    pins=agent_call_memory.ContextPins({r["id"]:r["body_stamp"] for r in rows})
+                    pins.bodies=tuple(agent_context.payload(r) for r in rows)
+                    relay.renderer_context=pins.renderer_view(store.encode(pins.bodies))
+                    prompt,_,admit=relay._renderer_context("Inspect the crate",set())
+                    self.assertEqual(admit()[0],prompt)
+                    self.assertEqual(prompt.count(opening),1)
+                    self.assertEqual(ending in prompt,len(rows)==1)
+                    self.assertEqual(agent_context.HISTORY_HINT in prompt,len(rows)>1)
+        self.agent.consume_observations([key],retain=False)
+        self.assertEqual(admit()[0],"")
+
     def test_same_names_and_text_survive_recent_ranked_and_exact_restore(self):
         with self.agent.store() as db:
             for key,row in self.exact.items():

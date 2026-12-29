@@ -585,6 +585,8 @@ test("A late owner profile check cannot interrupt typing; an explicit revisit pr
   await p.locator("#person:has-text('Aster')").waitFor();
   assert.equal(await draft.inputValue(),"");
   await p.locator("#close").click();
+  await button("Open profile").waitFor();
+  await button("Close Apps").click();
   await p.locator('#branches [data-member="sam"]').click();
   await p.waitForFunction(()=>document.querySelector("#draft").value==="Limit to 1500.");
   assert.equal(await p.locator("#person").innerText(),"Sam Ray");
@@ -901,7 +903,10 @@ for(const width of [320,1180])test("Find · author contact preserves another exa
   person.title=oldName;
   await contact.press("Enter");await p.locator("#person:has-text('Sam Ray')").waitFor();
   assert.equal(await draft.inputValue(),"");
-  await p.locator("#close").click();await p.locator('#root [data-member="coordinator"]').click();
+  await p.locator("#close").click();
+  await panel.getByText("Current text for tool:1").waitFor();
+  await button("Close Apps").click();
+  await p.locator('#root [data-member="coordinator"]').click();
   await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep this private coordinator draft.");
   assert.doesNotMatch(JSON.stringify(calls),/private coordinator draft/);
   assert.ok(!calls.some(c=>["call","share","vote","respond","describe","resolve"].includes(c.action)));
@@ -950,6 +955,88 @@ for(const [width,height] of [[320,340],[568,300],[320,240]])test("Find · enlarg
   assert.equal(calls.filter(d=>d.action==="discover"&&d.query==="sam").length,1);
   assert.ok(await contact.isEnabled());
   assert.ok(!await p.isVisible("#detail"));
+});
+
+for(const [width,height] of [[320,240],[568,300],[1180,340]])test("Find · enlarged reading actions share reachable space at "+width+"x"+height,async t=>{
+  const {p,panel,directory,find,pick,button,calls}=await mount(t,width,height);
+  await p.addStyleTag({content:".ap-panel .ap-reading{font-size:30px!important}.ap-panel .ap-btn{font-size:28px!important;font-family:monospace!important;letter-spacing:.12em!important}"});
+  await directory();await find();await pick("Release helper").press("Enter");
+  await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray"),open=button("Open in Knowledge");
+  const placement=el=>el.evaluate(async e=>(await import("/ui.js")).elementPlacement(e));
+  await contact.focus();
+  await contact.evaluate(e=>{const b=e.closest(".ap-scroll");b.scrollTop+=e.getBoundingClientRect().bottom-b.getBoundingClientRect().bottom+2;});
+  const geometry=await contact.evaluate(e=>{
+    const pane=e.closest(".ap-scroll"),bar=e.closest(".ap-panel").querySelector(".ap-bar");
+    const range=document.createRange();range.selectNodeContents(e);
+    return {wrapped:range.getClientRects().length>1,flow:bar.parentElement===pane,
+      contact:e.getBoundingClientRect().height,pane:pane.clientHeight,footer:bar.clientHeight};
+  });
+  assert.ok((await placement(contact)).full,JSON.stringify(geometry));
+  if(width===320)assert.ok(geometry.wrapped&&geometry.flow,JSON.stringify(geometry));
+  else assert.ok(!geometry.flow,JSON.stringify(geometry));
+  const before=calls.length;
+  await p.keyboard.press("Tab");
+  assert.ok(await open.evaluate(e=>e===document.activeElement));
+  assert.ok((await placement(open)).full,JSON.stringify(await placement(open)));
+  await p.keyboard.press("Shift+Tab");
+  assert.ok(await contact.evaluate(e=>e===document.activeElement));
+  assert.ok((await placement(contact)).full,JSON.stringify(await placement(contact)));
+  assert.equal(calls.length,before);
+  assert.ok(!await p.isVisible("#detail"));
+});
+
+test("Find · enlarged reading footer without an author fits at 320x180",async t=>{
+  const {p,panel,directory,find,pick,button,calls}=await mount(t,320,180);
+  await p.addStyleTag({content:".ap-panel .ap-reading{font-size:30px!important}.ap-panel .ap-btn{font-size:28px!important;font-family:monospace!important;letter-spacing:.12em!important}"});
+  await directory();await find();await pick("Starting a release").press("Enter");
+  await panel.getByText("Current text for guide:5:2").waitFor();
+  const open=button("Open in Knowledge"),before=calls.length;
+  await button("Close Apps").focus();await p.keyboard.press("Tab");
+  assert.ok(await open.evaluate(e=>e===document.activeElement));
+  const geometry=await open.evaluate(async e=>{
+    const {elementPlacement}=await import("/ui.js"),bar=e.closest(".ap-bar"),pane=e.closest(".ap-scroll");
+    return {full:elementPlacement(e)?.full,flow:!!pane&&bar.parentElement===pane,height:e.getBoundingClientRect().height,footer:bar.clientHeight};
+  });
+  console.log("FIND_READING_FOOTER",JSON.stringify(geometry));
+  assert.ok(geometry.full&&geometry.flow,JSON.stringify(geometry));
+  assert.equal(calls.length,before);
+});
+
+for(const mode of ["contact","footer","scroll","newer","latched"])test("Find · enlarged reading actions preserve reader on rotation "+mode,async t=>{
+  const latched=mode==="latched";
+  const {p,panel,directory,find,pick,button,calls}=await mount(t,latched?320:1180,latched?240:340);
+  await p.addStyleTag({content:".ap-panel .ap-reading{font-size:30px!important;"+(mode==="scroll"?"min-height:400px":"")+"}.ap-panel .ap-btn{font-size:28px!important;font-family:monospace!important;letter-spacing:.12em!important}"});
+  await directory();await find();await pick("Release helper").press("Enter");
+  await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray"),open=button("Open in Knowledge"),pane=panel.locator(".ap-scroll");
+  const sample=()=>panel.evaluate(async p=>{
+    const {elementPlacement}=await import("/ui.js"),b=p.querySelector(".ap-scroll"),bar=p.querySelector(".ap-bar"),focus=document.activeElement;
+    return {active:focus.textContent.trim()||focus.getAttribute("aria-label"),full:elementPlacement(focus)?.full,flow:bar.parentElement===b,scroll:b.scrollTop,
+      height:focus.getBoundingClientRect().height,top:focus.getBoundingClientRect().top,bottom:focus.getBoundingClientRect().bottom};
+  });
+  await contact.focus();await contact.evaluate(e=>e.scrollIntoView({block:"nearest",behavior:"instant"}));
+  const first=await sample();assert.ok(first.full,JSON.stringify(first));
+  if(mode==="footer")await p.keyboard.press("Tab");
+  if(mode==="newer")await button("Back").focus();
+  if(mode==="scroll"){
+    assert.ok(first.scroll>0);
+    const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-10000);
+    await p.waitForFunction(()=>document.querySelector(".ap-scroll").scrollTop===0);
+    await p.waitForTimeout(100);
+  }
+  const before=await sample(),requests=calls.length;
+  await p.setViewportSize(latched?{width:1180,height:340}:{width:320,height:240});
+  await p.waitForTimeout(160);const rotated=await sample();
+  if(mode==="footer")await p.keyboard.press("Shift+Tab");
+  else if(mode==="contact"||latched)await p.keyboard.press("Tab");
+  await p.waitForTimeout(160);const next=await sample();
+  console.log("FIND_READING_ROTATE",JSON.stringify({mode,first,before,rotated,next}));
+  if(mode==="footer")assert.ok(rotated.full&&next.active==="Message Sam Ray"&&next.full&&next.flow,JSON.stringify(next));
+  else if(mode==="newer")assert.ok(await button("Back").evaluate(e=>e===document.activeElement));
+  else if(mode==="scroll")assert.ok(next.active==="Message Sam Ray"&&!next.full&&next.scroll===0,JSON.stringify(next));
+  else assert.ok(rotated.full&&next.active==="Open in Knowledge"&&next.full&&next.flow,JSON.stringify({rotated,next}));
+  assert.equal(calls.length,requests);assert.ok(!await p.isVisible("#detail"));
 });
 
 for(const width of [320,1180])for(const move of ["scroll","focus"])test("Find · late author contact error honors deliberate "+move+" at "+width,async t=>{
@@ -1776,4 +1863,88 @@ for(const destination of ["reader","footer","draft"])test("Agent2 Find exact ref
   await p.locator("#knowledge-detail").getByText("The first release",{exact:true}).waitFor();
   assert.equal(await draft.inputValue(),"Keep this private draft.");assert.deepEqual(calls.filter(c=>c.action==="knowledge").map(c=>c.key),["report:7","report:7","report:7"]);
   assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));const closed=await sample();assert.equal(closed.tab,null);assert.equal(closed.role,null);assert.equal(closed.label,null);
+});
+
+for(const [width,height] of [[320,640],[568,320],[1180,800],[320,240],[568,240]])for(const mode of ["direct","source"])test("Independent Find contact returns exact route "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,calls}=await mount(t,width,height);
+ await directory();await find();const query=panel.getByLabel("Find in Studio");
+ await pick("Release helper").waitFor();
+ if(mode==="source"){await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1").waitFor();}
+ const contact=button("Message Sam Ray");await contact.waitFor();await contact.focus();
+ const before=await contact.evaluate(e=>({focus:e===document.activeElement,top:e.getBoundingClientRect().top,scroll:e.closest(".ap-scroll").scrollTop}));
+ const routed=p.waitForResponse(r=>{const u=new URL(r.url());return u.searchParams.get("op")==="messages"&&u.searchParams.get("member")==="sam";});
+ await p.keyboard.press("Enter");await routed;await p.waitForSelector("#messages article");assert.equal(await p.textContent("#person"),"Sam Ray");
+ assert.ok(await p.locator("#draft").evaluate(e=>e===document.activeElement));await p.fill("#draft","Check your release helper.");
+ const start=calls.length;
+ await p.locator("#close").press("Enter");await p.waitForSelector("#detail:not([open])",{state:"attached"});
+ await panel.waitFor();await contact.waitFor();
+ const after=await contact.evaluate(e=>({focus:e===document.activeElement,top:e.getBoundingClientRect().top,scroll:e.closest(".ap-scroll").scrollTop,hit:e.contains(document.elementFromPoint(e.getBoundingClientRect().x+e.getBoundingClientRect().width/2,e.getBoundingClientRect().y+e.getBoundingClientRect().height/2))}));
+ console.log("FIND_RETURN",JSON.stringify({width,height,mode,before,after,calls:calls.slice(start)}));
+ assert.ok(after.focus&&after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+ if(mode==="source"){await panel.getByText("Current text for tool:1").waitFor();assert.ok(calls.slice(start).some(c=>c.action==="knowledge"&&c.key==="tool:1"));await button("Back").press("Enter");}
+ assert.equal(await query.inputValue(),"release");await pick("Release helper").waitFor();
+ if(mode==="source")await p.waitForFunction(el=>el===document.activeElement,await pick("Release helper").elementHandle());
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
+for(const width of [320,1180])for(const mode of ["withdrawn source","withdrawn peer","newer opening"])test("Independent Find restored contact respects current authority and newer view "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,calls,state,rows}=await mount(t,width,640,false,true);
+ await directory();await find();await pick("Release helper").waitFor();
+ if(mode==="withdrawn source"){await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1").waitFor();}
+ const direct=button("Message Sam Ray");
+ await direct.press("Enter");await p.waitForSelector("#messages article");
+ if(mode==="withdrawn source")rows.splice(rows.findIndex(r=>r.id==="tool:1"),1);
+ if(mode==="withdrawn peer"){
+   rows.splice(rows.findIndex(r=>r.id==="sam"),1);state.members.splice(state.members.findIndex(m=>m.id==="sam"),1);
+   const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+   await p.clock.fastForward(16000);await(await response).finished();await p.clock.fastForward(100);
+ }
+ if(mode==="newer opening"){
+   await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+   await find("sam");await pick("Sam Ray").waitFor();
+   await button("Close Apps").press("Enter");await panel.waitFor({state:"hidden"});
+ }
+ const start=calls.length;
+ await p.locator("#close").press("Enter");await p.waitForSelector("#detail:not([open])",{state:"attached"});
+ if(mode==="newer opening"){assert.ok(await panel.isHidden());assert.deepEqual(calls.slice(start),[]);return;}
+ await panel.waitFor();
+ if(mode==="withdrawn source"){
+   await panel.getByText("This result changed or is no longer available.",{exact:true}).waitFor();
+   assert.equal(await panel.getByText("Current text for tool:1").count(),0);assert.equal(await direct.count(),0);
+   assert.ok(calls.slice(start).some(c=>c.action==="knowledge"&&c.key==="tool:1"));
+ }else{
+   await pick("Release helper").waitFor();assert.equal(await direct.count(),0);
+   assert.equal(await panel.getByLabel("Find in Studio").inputValue(),"release");
+   assert.ok(calls.slice(start).some(c=>c.action==="discover"&&c.query==="release"));
+ }
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
+// Explicit Home/Team is a different destination from Back to the Find
+// source. The current conversation may still park its plain private draft.
+for(const width of [320,1180])for(const mode of ["direct","source"])test("Independent Find contact explicit Team departure "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,calls}=await mount(t,width,640,false,true);
+ await directory();await find();await pick("Release helper").waitFor();
+ if(mode==="source"){await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1").waitFor();}
+ await button("Message Sam Ray").press("Enter");await p.waitForSelector("#messages article");
+ assert.equal(await p.textContent("#person"),"Sam Ray");
+ const draft=p.locator("#draft");await draft.fill("Keep my private draft.");
+ const home=p.locator("#rail-home");
+ if(width===320)await p.locator("#rail-toggle").tap();
+ await home.waitFor();
+ const target=await home.evaluate(e=>{const r=e.getBoundingClientRect();return {hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),left:r.left,right:r.right,top:r.top,bottom:r.bottom}});
+ assert.ok(target.hit,JSON.stringify(target));
+ const start=calls.length;
+ if(width===320)await p.touchscreen.tap((target.left+target.right)/2,(target.top+target.bottom)/2);
+ else{await home.focus();await p.keyboard.press("Enter");}
+ await p.waitForSelector("#detail:not([open])",{state:"attached"});await p.clock.fastForward(100);
+ assert.equal(await p.evaluate(()=>location.hash),"#team");
+ const team=p.locator('[data-view="team"]');
+ const outcome={closed:await panel.isHidden(),focused:await team.evaluate(el=>el===document.activeElement),calls:calls.slice(start)};
+ console.log("FIND_EXPLICIT_TEAM",JSON.stringify({width,mode,...outcome}));
+ assert.deepEqual(outcome,{closed:true,focused:true,calls:[]});
+ // The explicit destination does not discard the private plain chat draft.
+ await p.locator('#branches [data-member="sam"]').click();await p.waitForSelector("#messages article");
+ await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep my private draft.");
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
 });

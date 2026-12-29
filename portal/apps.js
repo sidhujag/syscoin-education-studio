@@ -649,21 +649,29 @@ export function createApps(host){
   let footerFrame;
   function placeFormActions(){
     const box=main.querySelector(".ap-settings");
-    if(!box||!frame.clientHeight||bar.contains(document.activeElement))return;
+    const reading=main.querySelector(":scope>.ap-reading");
+    if((!box&&!reading)||!frame.clientHeight||bar.contains(document.activeElement))return;
+    // A reading view that needed a single scrollport keeps its actions in
+    // reading order until navigation, including after a pending status changes.
+    if(reading&&!box&&bar.parentElement===body)return;
     const room=frame.clientHeight-top.offsetHeight-tabs.offsetHeight-bar.offsetHeight;
     // Measure the reserved row, independent of the space currently
     // available to the scrollable text inside it.
-    const controls=main.querySelectorAll(".ap-settings summary,[role=status]>.ap-setting-copy,.ap-form :is(input,select,textarea,button)");
+    const controls=main.querySelectorAll(box?
+      ".ap-settings summary,[role=status]>.ap-setting-copy,.ap-form :is(input,select,textarea,button)":
+      ":scope>button");
     // A fractional field origin can span one more row than its CSS height.
     // At an exact fit an integral scroll offset can clip either edge.
-    const pane=box.open||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
+    const footerClips=reading&&Array.from(bar.querySelectorAll("button")).some(el=>
+      Math.ceil(el.getBoundingClientRect().height)>bar.clientHeight);
+    const pane=box?.open||footerClips||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
     if(bar.parentElement!==pane){
       pane.append(bar);
       settingsReader?.resize();
     }
   }
   function scheduleFormLayout(){
-    if(footerFrame!==undefined||!main.querySelector(".ap-settings"))return;
+    if(footerFrame!==undefined||!main.querySelector(".ap-settings,:scope>.ap-reading"))return;
     footerFrame=requestAnimationFrame(()=>{footerFrame=undefined;placeFormActions();});
   }
   const formSizes=new ResizeObserver(scheduleFormLayout);
@@ -708,12 +716,14 @@ export function createApps(host){
   body.addEventListener("focusin",({target,relatedTarget})=>{
     // A form footer can shorten the entire pane, including controls
     // reached above the form while its operations were still loading.
+    const reading=main.querySelector(":scope>.ap-reading")&&target.matches("button");
     if(movingFocus||target===body||!target.matches(":focus-visible")||
-       !main.querySelector(".ap-settings,.ap-setting-status"))return;
+       !reading&&!main.querySelector(".ap-settings,.ap-setting-status"))return;
     // A notice taking focus back from its detail is still the same
     // reading position. Only fresh navigation should reveal it offscreen.
     const returning=relatedTarget instanceof Node&&target.contains(relatedTarget);
-    const revealOrigin=target===restoredOffscreen?false:returning?undefined:true;
+    const revealOrigin=target===restoredOffscreen?false:reading?
+      (bar.contains(relatedTarget)?true:undefined):returning?undefined:true;
     settingsReader=ownedReader(target,{port:body,revealOrigin,current:()=>body.contains(target)});
     settingsReader?.follow();
     if(target.matches(".ap-setting-status"))noticeSize.observe(target);
@@ -784,14 +794,15 @@ export function createApps(host){
     b.title=b.ariaLabel=expanded?"Return to panel":"Expand app";
     b.replaceChildren(icon(expanded?"restore":"expand"));
   }
-  function launch(view,launcher){
+  function launch(view,launcher,previous=null){
     origin=host.origin(launcher);
     if(!valid(origin))return;
     finishCheck(true);
     stack.forEach(dropResponse);stack.length=0;expanded=false;frame.classList.remove("ap-wide");
     host.show(false,launcher);
     document.addEventListener("visibilitychange",visibility);
-    push(view);
+    if(previous){stack.push(...previous,view);paint(true);}
+    else push(view);
   }
   function remember(){
     const v=current();
@@ -1651,6 +1662,22 @@ export function createApps(host){
   // still have published evidence after leaving the Team. The same current
   // roster and exact identity check serve search, profiles and source authors.
   const contactMember=id=>host.owner&&host.openPerson&&host.members?.()?.get(id);
+  // A contact is a read-only navigation from Find. Save typed route
+  // identities, never the loaded author, source content or a provider form.
+  function contactReturn(direct,position){
+    if(!stack.every(v=>v.kind==="directory"||v.kind==="match"&&!v.openNative))return;
+    remember();
+    current().focus=direct.dataset.returnKey;
+    Object.assign(current(),position);
+    const pages=stack.map(({kind,title,author,query,filter,pages,scroll,focus,focusVisible,caret,ref})=>
+      ({kind,title,author,query,filter,pages,scroll,focus,focusVisible,caret,ref}));
+    const closed=serial+1;
+    return launcher=>{
+      // Closing the old panel advances its generation once. A newer
+      // deliberate opening or account change must not resurrect this route.
+      if(serial===closed&&!current())launch(pages.at(-1),launcher,pages.slice(0,-1));
+    };
+  }
   function contactAction(id,token,{ref={kind:"person",id},source,profile=false,cls="ap-link",title,labelNode}={}){
     const member=contactMember(id);
     if(!member||labelNode&&labelNode.textContent!==member.name)return [];
@@ -1664,11 +1691,12 @@ export function createApps(host){
       // WebKit can leave focus on the dialog after a tap or click. Let the
       // pending status track that action until focus moves elsewhere.
       const focused=document.activeElement===direct||document.activeElement===host.root;
-      const reveal=focused&&elementPlacement(direct)?.full;
+      const initial={scroll:body.scrollTop,focusVisible:!!elementPlacement(direct)?.full};
+      const reveal=focused&&initial.focusVisible;
       const pane=direct.closest(".ap-scroll,.ap-bar");
       progressInStatus(info,"Opening…","Still opening…");
       if(focused){info.tabIndex=-1;info.focus({preventScroll:true});if(reveal)revealStatus(pane);}
-      const scroll=pane?.scrollTop;
+      const scroll=pane?.scrollTop,statusScroll=body.scrollTop;
       let owned=focused&&document.activeElement===info;
       const abandon=()=>{owned=false;};
       if(owned)info.addEventListener("blur",abandon,{once:true});
@@ -1686,7 +1714,9 @@ export function createApps(host){
         if(current()){
           const now=contactMember(id);
           if(!now||now.name!==member.name||hit.title!==member.name)throw changedMatch();
-          info.textContent=follows()?host.openPerson(id,profile)||"":"";
+          const position=body.scrollTop===statusScroll?initial:
+            {scroll:body.scrollTop,focusVisible:!!elementPlacement(direct)?.full};
+          info.textContent=follows()?host.openPerson(id,profile,contactReturn(direct,position))||"":"";
         }
       }catch(e){
         if(current()){
@@ -1839,7 +1869,11 @@ export function createApps(host){
       if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
       const author=["method","tool","note"].includes(kind)&&contactMember(item.author);
       if(author)main.append(...contactAction(author.id,token,{source:item,title:"Message "+memberDisplayName(author.name)}));
-      if(host.openReference)action("Open in Knowledge",()=>host.openReference(id));
+      if(host.openReference){
+        action("Open in Knowledge",()=>host.openReference(id));
+        placeFormActions();
+        for(const el of [frame,top,tabs,main,bar])formSizes.observe(el);
+      }
       body.role="region";body.ariaLabel=item.title;
       fitReferenceReader();referenceSize.observe(body);referenceSize.observe(main);
       return;
@@ -3451,10 +3485,25 @@ export function createApps(host){
       if(port)return watchFocusedReader(focused,{port,current:()=>focused.isConnected&&!!current()});
     },
     refreshMembers(reader){
-      const focused=document.activeElement,reveal=reader?.reveal()&&elementPlacement(focused)?.full;
+      const focused=document.activeElement,contact=frame.contains(focused)&&focused.matches(".ap-person-result>.ap-row,button[data-contact]");
+      const placement=contact&&elementPlacement(focused),reveal=reader?.reveal()&&placement?.full;
+      // The reader may have deliberately scrolled past a focused contact.
+      // A newly disambiguated name can add lines above their current result.
+      // Anchor a retained non-person result, rather than reveal the old action.
+      let marker,offset;
+      const edge=()=>body.getBoundingClientRect().top+body.clientTop;
+      if(current()?.kind==="directory"&&body.contains(focused)&&placement&&!placement.full){
+        const top=edge(),bottom=top+body.clientHeight;
+        const rows=[...body.querySelectorAll(".ap-row[data-return-key]:not(.ap-person-result>.ap-row)")];
+        marker=rows.find(row=>{const r=row.getBoundingClientRect();return r.top>=top-.5&&r.top<bottom;})||
+          rows.find(row=>{const r=row.getBoundingClientRect();return r.bottom>top&&r.top<bottom;});
+        if(marker)offset=marker.getBoundingClientRect().top-top;
+      }
       for(const input of host.root.querySelectorAll('input[role="combobox"]'))refreshMemberLookup(input);
       for(const control of host.root.querySelectorAll("button[data-contact]"))contactChecks.get(control)?.();
-      if(reveal&&document.activeElement===focused&&!elementPlacement(focused)?.full)
+      if(marker&&body.contains(marker)&&document.activeElement===focused)
+        body.scrollTop+=marker.getBoundingClientRect().top-edge()-offset;
+      else if(reveal&&document.activeElement===focused&&!elementPlacement(focused)?.full)
         focused.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     }};
 }

@@ -44,7 +44,10 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       now.revision===o.revision&&now.readOnly===o.readOnly;
   }
   const panel=createApps({root,origin,current,show,hide,pins,changed,paint,questionRead,revision:()=>revision,
-    owner,knowledge,openReference,openPerson,rememberApp,members,memberLabel,
+    owner,knowledge,openReference,rememberApp,members,memberLabel,
+    openPerson:(id,profile,restore)=>openPerson(id,profile,restore&&(()=>{
+      if(alive()&&!chat.open&&!root.open)restore(directory);
+    })),
     api:data=>alive()?api(data):Promise.reject(Error("Session ended."))});
 
   // One directory and one shortcut per explicit pin. Move this same row

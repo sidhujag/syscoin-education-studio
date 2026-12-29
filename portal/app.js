@@ -2736,7 +2736,12 @@ $("show-more").onclick=()=>{
   if(!briefing)return;
   const count=projectPage===1?briefing.items.length:briefing.items.filter(i=>i.category==="Project").length;
   if(maxWork>=count&&briefing.more_projects){changeProjectPage(projectPage+1);return;}
+  const previous=maxWork,focused=document.activeElement===$("show-more");
   maxWork+=10;const next=briefing;briefing=null;drawBriefing(next);
+  if(focused){
+    const first=$("initiatives").children[previous]?.querySelector(":scope > strong");
+    if(first){first.tabIndex=-1;focusWorkRead(first,true);}
+  }
 };
 function changePage(next){
   chatPage=next;maxChats=12;version++;revealChats=true;

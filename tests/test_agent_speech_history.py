@@ -232,6 +232,39 @@ class Speech(TestCase):
                 row, = self.history(query, speakers=["Alex"], limit=1)["speech"]
                 self.assertEqual(row["text"], expected)
 
+    def test_complete_selected_label_filters_but_does_not_supply_a_topic(self):
+        name = "Noël Park"
+        lines = ["The park entrance opens at noon.", "Noël Park approved the exhibit."]
+        for line in lines:
+            self.say(("user", line), meeting=True, label=name)
+        self.say(("user", "The ferry leaves at six."), meeting=True, label="Noel Park")
+        for query in ("ferry", "Noël Park ferry", "What did Noël Park say about the ferry?"):
+            with self.subTest(query=query):
+                self.assertNotIn("speech", self.history(query, speakers=[name]))
+        for query in ("", "Noël Park", "NOËL PARK…"):
+            with self.subTest(query=query):
+                rows = self.history(query, speakers=[name])["speech"]
+                self.assertEqual([row["text"] for row in rows], lines[::-1])
+        row, = self.history("park entrance", speakers=[name], limit=1)["speech"]
+        self.assertEqual(row["text"], lines[0])
+        labels = [name, "Noel Park"]
+        rows = self.history("Noël Park and Noel Park", speakers=labels, limit=2)["speech"]
+        self.assertEqual({row["display_name"] for row in rows}, set(labels))
+
+    def test_subject_pairs_do_not_include_or_bridge_a_selected_label(self):
+        expected = "La feria de libros empieza el martes."
+        echo = "¿Qué dijo Amélie sobre la feria de flores?"
+        plural = "The messages archive is ready."
+        for line in (expected, echo, "El diario dijo feria de coches.", plural,
+                     "What did Amélie say about the invoice archive?"):
+            self.say(("user", line), meeting=True, label="Amélie")
+        for query, answer in (("¿Qué dijo Amélie sobre la feria de libros?", expected),
+                              ("feria de flores", echo),
+                              ("What did Amélie say about the messages archive?", plural)):
+            with self.subTest(query=query):
+                row, = self.history(query, speakers=["Amélie"], limit=1)["speech"]
+                self.assertEqual(row["text"], answer)
+
     def test_explicit_archive_topic_respects_withdrawal_and_source_filters(self):
         query = "mensajes directos"
         public = "El informe incluye los mensajes directos."

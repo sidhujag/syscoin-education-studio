@@ -2,6 +2,7 @@
 from heapq import merge
 from itertools import islice, pairwise
 import json
+import unicodedata
 
 from . import agent_history, org_chat, org_chat_cleanup, org_chat_sources, org_dialogue, org_group_sources
 from . import org_peer_access, org_peer_dialogue as dialogue, org_people, org_review_links
@@ -365,6 +366,25 @@ def _adjacent_speech(db, row, candidates):
             return other
 
 
+def _subject_parts(query, speakers):
+    """Keep topic phrases on either side of a complete selected label separate."""
+    from . import client_terms
+    query = unicodedata.normalize("NFC", query)
+    tokens = list(client_terms._WORD.finditer(query))
+    words = [client_terms._normalized(token[0]) for token in tokens]
+    labels = [client_terms._words(name) for name in speakers]
+    i = start = 0
+    while i < len(words):
+        size = max((len(label) for label in labels if words[i:i+len(label)] == label), default=0)
+        if size:
+            yield query[start:tokens[i].start()]
+            i += size
+            start = tokens[i - 1].end()
+        else:
+            i += 1
+    yield query[start:]
+
+
 def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, visit_call=None, speakers=None):
     """Earlier speech, privately, after the participant history gate.
 
@@ -373,9 +393,13 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     """
     from . import client_terms, org_conversation, org_episodes, org_knowledge, org_voice_recall
     if speakers:
-        # A signed speaker selection already scopes the search to the
-        # archive. Channel words remain ordinary topic terms there.
+        # A signed selection already filters the archive. Only the remaining
+        # subject can qualify or rank what these speakers actually said.
         labels = {agent_history.speaker_label(label) for label in speakers}
+        parts = tuple(_subject_parts(query, speakers))
+        query = " ".join(parts).strip()
+        if len(parts) > 1 and not client_terms._query_words(query)[0]:
+            query = ""  # Only selected labels and connecting words.
         channel = scope = ""
     else:
         channel = org_conversation.reference_source(query)
@@ -398,12 +422,12 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     def pairs(text):
         return pairwise(org_conversation._ALIASES.get(word, word) for word in client_terms._terms(text))
 
-    # Break topic ties with adjacent search terms around the subject.
-    # For equal coverage, prefer a trailing qualifier over repeated lead-in.
-    phrases = {}
-    if literal_query:
-        subjects = topics.difference(*(org_episodes._topics(label) for label in speakers))
-        phrases = {pair: i for i, pair in enumerate(pairs(query)) if subjects.intersection(pair)}
+    phrases = set()
+    if speakers and topics:
+        # Prefer subject phrases to conversational framing. A literal
+        # qualifier still counts when it is the only one supplied.
+        phrases = {pair for part in parts for pair in pairs(part) if topics.intersection(pair)}
+        phrases = {pair for pair in phrases if org_conversation._EXCHANGE.isdisjoint(pair)} or phrases
     ids=set()
     if topics or literal_query:
         sector = store.member(db, actor)["sector"]
@@ -451,8 +475,15 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             delayed = row["via"] == "Meet" and row["at"] < question["at"]
             if row["at"] > question["at"] or row["after_event"] >= question["id"] and not delayed:
                 continue
-        body_topics, name_topics = org_episodes._topics(row["text"]), org_episodes._topics(name)
-        match = client_terms._match_score(row["text"], *literal_query) if literal_query else 0
+        body_topics = org_episodes._topics(row["text"])
+        if speakers:
+            match = client_terms._match_score(row["text"], *literal_query) if literal_query else 0
+            if (topics and topics.isdisjoint(body_topics)) or (not topics and literal_query and not match):
+                continue
+            hits = len(phrases.intersection(pairs(row["text"]))) if phrases else 0
+            ranked.append(((hits, match), row, body_topics))
+            continue
+        name_topics = org_episodes._topics(name)
         score = len(topics & (body_topics | name_topics))
         # Treat the actual displayed speaker's name as literal text, even
         # if a word elsewhere would have little lexical weight.
@@ -460,13 +491,7 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
         exact=bool(label and any(words[i:i+len(label)]==label for i in range(len(words))))
         if exact:
             speaker_terms.update(name_topics)
-            if speakers:
-                # An explicitly selected speaker already matches by label.
-                # Repeating that label is not additional subject coverage.
-                body_topics -= name_topics
         speaker=(int(exact),len(topics & name_topics))
-        if not topics and literal_query and not match and not exact:
-            continue
         if topics and not score and not exact and row["room_id"] != live:
             if (direct and (scope != "studio" or row["via"] == "Studio call")
                     and (overlap := direct & org_conversation._terms(row["text"]))):
@@ -474,11 +499,7 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             if question and row["via"] == "Studio call":
                 adjacent[key] = row
             continue
-        phrase_rank = ()
-        if phrases:
-            hits = phrases.keys() & pairs(row["text"])
-            phrase_rank = (len(hits), max((phrases[pair] for pair in hits), default=-1))
-        ranked.append(((*speaker,score,phrase_rank,match), row, body_topics))
+        ranked.append(((*speaker,score), row, body_topics))
 
     # A displayed name can also be a subject word. Do not erase literal
     # body evidence because an eligible label happens to contain that word.

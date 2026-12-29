@@ -3012,7 +3012,8 @@ function leaveChat(back=true){
       taskDialog.showModal();teamReader.resume();
     }else closeTeamTask(false);
   }
-  restoreMemberFocus(returnMemberFocus,true);
+  // Explicit Team navigation is a destination, not Back to Find.
+  if(back||!returnMemberFocus?.restore)restoreMemberFocus(returnMemberFocus,true);
   returnMemberFocus=null;
   if(previousHistory&&historyAllowed()){openHistory(previousHistory);return;}
   if(view==="activity"&&!briefing&&owner()&&session.briefing)readView();

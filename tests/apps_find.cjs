@@ -1745,3 +1745,32 @@ for(const width of [320,1180])for(const mode of ["withdrawn source","withdrawn p
  }
  assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
 });
+
+// Explicit Home/Team is a different destination from Back to the Find
+// source. The current conversation may still park its plain private draft.
+for(const width of [320,1180])for(const mode of ["direct","source"])test("Independent Find contact explicit Team departure "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,calls}=await mount(t,width,640,false,true);
+ await directory();await find();await pick("Release helper").waitFor();
+ if(mode==="source"){await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1").waitFor();}
+ await button("Message Sam Ray").press("Enter");await p.waitForSelector("#messages article");
+ assert.equal(await p.textContent("#person"),"Sam Ray");
+ const draft=p.locator("#draft");await draft.fill("Keep my private draft.");
+ const home=p.locator("#rail-home");
+ if(width===320)await p.locator("#rail-toggle").tap();
+ await home.waitFor();
+ const target=await home.evaluate(e=>{const r=e.getBoundingClientRect();return {hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),left:r.left,right:r.right,top:r.top,bottom:r.bottom}});
+ assert.ok(target.hit,JSON.stringify(target));
+ const start=calls.length;
+ if(width===320)await p.touchscreen.tap((target.left+target.right)/2,(target.top+target.bottom)/2);
+ else{await home.focus();await p.keyboard.press("Enter");}
+ await p.waitForSelector("#detail:not([open])",{state:"attached"});await p.clock.fastForward(100);
+ assert.equal(await p.evaluate(()=>location.hash),"#team");
+ const team=p.locator('[data-view="team"]');
+ const outcome={closed:await panel.isHidden(),focused:await team.evaluate(el=>el===document.activeElement),calls:calls.slice(start)};
+ console.log("FIND_EXPLICIT_TEAM",JSON.stringify({width,mode,...outcome}));
+ assert.deepEqual(outcome,{closed:true,focused:true,calls:[]});
+ // The explicit destination does not discard the private plain chat draft.
+ await p.locator('#branches [data-member="sam"]').click();await p.waitForSelector("#messages article");
+ await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep my private draft.");
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});

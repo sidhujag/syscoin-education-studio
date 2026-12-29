@@ -148,6 +148,28 @@ class HistoricalExpenses(TestCase):
         self.assertEqual((row["charges"],row["reported_micros"]),(2,2_400_000))
 
 
+    def test_many_retained_samples_fold_into_exact_bill_allocations(self):
+        from studio import org_study_expenses
+        f=self.fixture(studies.Learning)
+        split=f.call(f.propose(),"start")
+        for i in range(40):
+            split=f.observe(split,expense_ref="shared-split",source_ref=f"Split sample {i}",
+                            cost_micros=1_200_000,allocation_micros=1000)
+        other=f.call(f.propose(metric="return_7d"),"start")
+        for i in range(8):
+            other=f.observe(other,expense_ref="unpriced-shared",source_ref=f"Unpriced sample {i}",cost_micros=None)
+        initial=org_study_expenses.rollup(f.db)
+        self.assertCountEqual([(price,shares,unknown) for _,price,shares,unknown in initial],[
+            (1_200_000,{split["id"]:40_000},False),(None,{other["id"]:None},True)])
+        self.assertEqual(org_study_expenses.exposure(initial),({split["id"],other["id"]},{other["id"]}))
+        cloud_learning.decide(f.db,NOW,dict(action="study_price",request_id="fold-price",id=other["id"],
+                                  source_ref="Unpriced sample 0",cost_micros=0))
+        current=org_study_expenses.rollup(f.db)
+        self.assertCountEqual([(price,shares,unknown) for _,price,shares,unknown in current],[
+            (1_200_000,{split["id"]:40_000},False),(0,{other["id"]:None},False)])
+        self.assertEqual(org_study_expenses.exposure(current),({split["id"],other["id"]},set()))
+        self.assertEqual(self.check_views(f.db,NOW),costs.totals(f.db,NOW))
+
     def test_cold_native_read_keeps_pinned_observations_unchanged(self):
         f=self.fixture(studies.Learning)
         for metric in ("onboarding_completion","return_7d"):

@@ -3519,6 +3519,7 @@ for(const width of [320,1180])test("Departments · filters and profiles use the 
   const sectors=["marketing","community","developers",department,long,"constructor","toString","__proto__","Everyone","Coordination"];
   sectors.forEach((sector,i)=>roster.push({id:"test-"+i,sector,name:"Steward "+i,
     role:"Research partner",manager_id:i<5?"coordinator":"eng"}));
+  roster.push({id:"same-department",sector:department,name:"Research peer",role:"Research partner",manager_id:"coordinator"});
   const snapshot=handlers.snapshot();
   handlers.snapshot=()=>({...snapshot,departments:[{name:"Planning",purpose:"Owner plan"}]});
   await open();
@@ -3530,14 +3531,20 @@ for(const width of [320,1180])test("Departments · filters and profiles use the 
     [...document.querySelectorAll("#filters button,.person")].every(el=>el.scrollWidth<=el.clientWidth+1)));
 
   await p.fill("#find","E\u0301TUDES");
-  assert.deepEqual(await p.locator("#people strong").allTextContents(),["Steward 3"]);
+  assert.deepEqual(new Set(await p.locator("#people strong").allTextContents()),new Set(["Steward 3","Research peer"]));
   await p.fill("#find","etudes steward 3");
   assert.deepEqual(await p.locator("#people strong").allTextContents(),["Steward 3"]);
   await p.fill("#find","partner");
   const colors=await p.locator("#people .person .avatar").evaluateAll(faces=>faces.map(face=>{
-    const style=getComputedStyle(face);return [style.color,style.backgroundColor];
+    const style=getComputedStyle(face);return {sector:face.closest(".person").dataset.sector,hue:face.dataset.hue,style:[style.color,style.backgroundColor]};
   }));
-  assert.ok(colors.length>5);assert.equal(new Set(colors.map(JSON.stringify)).size,1);
+  assert.ok(colors.length>5);
+  assert.ok(new Set(colors.map(x=>JSON.stringify(x.style))).size>1);
+  for(const row of colors){
+    const same=colors.filter(x=>x.sector===row.sector);
+    assert.ok(same.every(x=>x.hue===row.hue&&JSON.stringify(x.style)===JSON.stringify(row.style)));
+  }
+  assert.equal(colors.filter(x=>x.sector===department).length,2);
   await p.locator('#filters [data-group="__proto__"]').click();
   assert.deepEqual(await p.locator("#people strong").allTextContents(),["Steward 7"]);
   await p.getByRole("button",{name:long,exact:true}).click();

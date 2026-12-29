@@ -1,6 +1,6 @@
 # Use reviewed tools on one personal goal
 
-An agent can work offline with its own tested methods. To include other people's tools, connect a trusted Studio adapter and opt in on **each goal**. Connecting alone keeps normal tool choices personal.
+For the hosted Studio, [find approved releases in Knowledge](app-knowledge.md#check-a-tool-or-skill) and choose what to use on your own worker. This page covers the separate in-process connector. It lets a trusted operator opt into shared execution for an individual goal. An agent can also work offline with its own tested tools.
 
 ## Choose the scope
 

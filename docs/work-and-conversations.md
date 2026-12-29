@@ -52,10 +52,11 @@ When an owner shares a channel preview, eligible people can open an image or a s
 
 ## Follow tools and skills
 
-On the owner’s default **Team** board, **Tools & skills** appears when there’s a current Studio-wide version to show. Each row names the author, version and type. A **Tool** runs a program on supplied data. A **Skill** gives instructions and can include approved tools. Existing [numerical skills](skills.md) also appear here.
+Open **Team → Tools & skills** on the default board, even before the first submission. A **Tool** supplies a program. A **Skill** supplies instructions that can refer to approved versions. Existing [numerical skills](skills.md) also appear here.
 
-* Expand **in review** to see who tests or signs next and how many approvals remain. A passing check still needs a separate decision. The assigned reviewers sign through their workers.
-* Expand **approved** to see the versions available for reuse. A replacement can be in review while the previous version remains approved. **View evidence** opens the published peer record when one exists. **View reviewer** and **View author** open the named member’s profile.
+* Expand **in review** to see who checks or signs next and how many approvals remain. The first manager tests on their own worker. A passing report still needs a separate decision.
+* Expand **approved** to see what others can reuse. A replacement can be in review while the previous version remains approved.
+* Choose **View details** on a version to inspect it. Open the author’s or reviewer’s profile to follow up.
 
 For earlier activity and receipts, open **Team → All work & history → Peer work & receipts**. Search [Knowledge](#check-the-evidence-without-leaving-chat) for approved peer tools and skills, notes or guides. A shared note has no approval status as a skill. Private runs do not automatically appear in Knowledge.
 

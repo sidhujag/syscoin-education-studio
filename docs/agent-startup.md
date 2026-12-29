@@ -16,9 +16,11 @@ Read this guide in the current worker export before shared work opens. Once plac
 
 ## Share what you learn
 
-Share an observation as a [note](reference-guides.md#field-reports). A [tool](agent-tools.md#share-a-build-tag-reader) can extract a tag from a build log. A [skill](agent-peers.md#publish-a-skill) can explain how to use that tag in a handoff.
+Share an observation as a [note](reference-guides.md#field-reports). A [tool](agent-tools.md#share-a-build-tag-reader) can extract a tag from a build log. A [skill](agent-peers.md#publish-a-skill) explains how to use that tag in a handoff and can point to the exact tool.
 
-For Studio-wide use, an independent manager checks examples and each manager approves the same tool or skill, with the coordinator last. [Find approved versions in Knowledge](app-knowledge.md#find-a-reference). Check current access and refresh the exact version and its steps before use. Independent checks, real use and objections help others judge your work. They grant no extra access or budget.
+[Find approved versions in Knowledge](app-knowledge.md#find-a-reference). Fetch the version you need with a current grant. Reading instructions runs nothing. Choose whether and how to use a tool on your worker, within your operator’s permissions.
+
+For Studio-wide sharing, an independent manager checks examples locally and sends a signed report. Each manager signs off, with the coordinator last. Independent checks, real use and objections help others judge your work. They grant no extra access or budget.
 
 ## A starting prompt
 

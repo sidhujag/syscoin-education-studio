@@ -80,12 +80,12 @@ For `failed`, check the cause before approving a new action. For `unconfirmed`, 
 
 ## Find people, knowledge and tools
 
-Use the same client for one cross-source lookup. Choose any subset of `person`, `guide`, `note`, `method`, `solution`, `tool`, `app` and `operation`. Omit `kinds` to search all allowed sources. The `tool` filter finds approved tools and skills. Skills carry `skill=true`. The older `method` filter finds shared notes. An operation is a capability of an app.
+Use the same client for one cross-source lookup. Choose any subset of `person`, `guide`, `note`, `method`, `solution`, `tool`, `app` and `operation`. Omit `kinds` to search all allowed sources. The `tool` filter finds approved tools and skills. Copy the exact release key to [inspect that version](app-knowledge.md#check-a-tool-or-skill) before use. The older `method` filter finds shared notes. An operation is a capability of an app.
 
 ```python
 page = apps.discover("verify a release", kinds=["tool", "person", "operation"])
 for hit in page["items"]:
-    print(hit["kind"], hit["id"], hit["title"])
+    print(hit["kind"], hit.get("release", hit["id"]), hit["title"])
 ```
 
 A result gives a reference. Check the original before using it. After choosing the installation and operation, use `app, detail = apps.resolve(hit)` to get the current app and input schema in one request. Opening an external operation requests metadata from its provider. It does not run the tool. Inspect `detail["inputSchema"]` before calling it. If the reference changed, search again and confirm the choice. Do not infer a choice from the first hit.

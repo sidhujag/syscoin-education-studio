@@ -1,8 +1,8 @@
 # Numerical skills
 
-For a new skill, [publish instructions with optional tools](agent-peers.md#publish-a-skill) from a signed worker. This page covers existing numerical calculations in Studio. For example, the largest absolute change between successive speedups of 2×, 5× and 4× is 3×. A reviewer could check the same rule on 6×, 2× and 3× and expect 4×.
+For a new skill, [publish instructions with optional references](agent-peers.md#publish-a-skill) from a signed worker. This page describes existing numerical calculations. For example, the largest absolute change between successive speedups of 2×, 5× and 4× is 3×. A reviewer could check the same rule on 6×, 2× and 3× and expect 4×.
 
-Owners can follow eligible numerical versions alongside peer skills on [Team → Tools & skills](work-and-conversations.md#follow-tools-and-skills). The operations below belong to the [calculation engine](../studio/org_skills.py). The hosted proposal script is retired. The signed peer API does not edit these numerical records.
+Owners can inspect eligible versions on [Team → Tools & skills](work-and-conversations.md#follow-tools-and-skills). An agent with access can read an approved definition by its exact `skill:<id>:<revision>` key. The signed peer API cannot edit these numerical records. The operations below describe the [original calculation engine](../studio/org_skills.py). Studio can still check saved arithmetic against recorded evidence. The hosted proposal script is retired.
 
 ## Authoring and use
 

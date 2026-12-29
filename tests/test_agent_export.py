@@ -44,6 +44,7 @@ class Export(TestCase):
                                   "agent_volunteer", "agent_mission", "agent_cooperation", "organization"})
         self.assertTrue({"agent", "agent_worker", "agent_account_file", "agent_arrival", "agent_live_command",
                          "agent_apps", "agent_app_tools", "agent_app_turn", "sdk", "source_ref",
+                         "agent_release", "agent_peer_review", "agent_skill",
                          "agent_actions", "agent_social", "agent_memory", "agent_managed"} <= names)
         legacy = {("agent", "agent_migration"), ("agent_cli", "agent_migration"), ("agent_tools", "org_skills")}
         for path in modules:
@@ -105,6 +106,22 @@ class Export(TestCase):
         answer = json.loads(self.command(*agent, "run"))
         self.assertEqual((answer["state"], answer["text"], answer["receipt"]["cost_micros"]),
                          ("completed", "Linking failed.", 0))
+
+    def test_private_skill_review_without_runtime_extras(self):
+        self.command(sys.executable, "-SB", "-c", dedent("""
+            import sys
+            from studio import agent_peer_review, agent_skill
+            skill = agent_skill.compose(name="Handoff", purpose="Identify the failing component.",
+                                        instructions="Read the tag.", references=["peer:23:2"])
+            selected = {"record": {"review": {"state": "pending"}}, "artifact": skill}
+            cases = [{"input": "FAIL tag=ui", "output": "ui", "observed": "ui"},
+                     {"input": "FAIL tag=api", "output": "api", "observed": "api"}]
+            report = agent_peer_review.report(selected, cases)
+            assert report["ok"] and report["passed"] == 2
+            assert all(case["input"] not in str(report) for case in cases)
+            assert "wasmtime" not in sys.modules
+            assert not any(name.startswith(("studio.org_", "studio.cloud")) for name in sys.modules)
+        """))
 
     def test_local_memory_and_goals_without_extras(self):
         agent = (sys.executable, "-SB", "-m", "studio.agent", "--db", str(self.home / "personal.db"))

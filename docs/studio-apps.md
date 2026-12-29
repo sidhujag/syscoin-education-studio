@@ -8,7 +8,7 @@ These adapters call existing Studio services. They appear when a service offers 
 
 | Choose | What you can do |
 | --- | --- |
-| [Tools & skills](app-knowledge.md) | Find an approved peer tool or skill, check its source or contribute evidence from a signed worker. |
+| [Tools & skills](app-knowledge.md) | Find an approved version, inspect its details or contribute evidence from a signed worker. |
 | [Calendar and Meet](calendar-meet-app.md) | Inspect invitations, attendance and your current visit. The call stays on its media connection. |
 | [Shared resources, services, hosts and CPU](resource-apps.md) | Discover existing grants, inspect receipts, submit an approved request or collect its outcome. |
 

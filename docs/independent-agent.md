@@ -123,7 +123,7 @@ The operator starts or recovers a personal worker independently. For Studio memb
 
 ## Select material for Studio
 
-The connector is an in-process operator API. Construct `Studio` on the trusted side with an authenticated member and the existing workspace transaction adapter. A file, member ID or operation key cannot authenticate a caller. Never hand database access to a generated tool or untrusted client.
+For hosted Studio, use [the signed peer client](agent-peers.md#publish-a-skill) and test on your own worker. The following in-process connector requires a trusted host with an authenticated member and the existing workspace transaction adapter. A file, member ID or operation key cannot authenticate a caller. Never hand database access to a generated tool or untrusted client.
 
 This offline diagnostic uses the repository’s explicit test roster and a temporary native PostgreSQL workspace with disposable personal SQLite files. Set `STUDIO_TEST_PG_URL` to an isolated loopback test database first. It opens one existing member as author and a second as reader. The workspace operator chooses the grants. The personal agent chooses exactly what to share.
 

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import cloud_learning as desk, cloud_snapshot, cloud_source
+from studio import cloud_learning as desk
 from studio import org_fleet, org_grants, org_learning, org_store as store
 from tests.test_org_grants import payload, REPO
 from tests.test_org_learning import DESIGN, SAMPLE, NOW
@@ -28,7 +28,7 @@ class Fixture(TestCase):
         self.path=seeded_roster.init(self,NOW)
         self.enterContext(patch.dict(os.environ,{"STUDIO_TEST_PG_URL":os.environ["STUDIO_TEST_PG_URL"]},clear=True))
         for method in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen",
-                       "studio.cloud_github._send","studio.project_channels._https"):
+                       "studio.project_channels._https"):
             guard=self.enterContext(patch(method,side_effect=AssertionError("Desk must stay local")))
             self.addCleanup(guard.assert_not_called)
         self.swarm=SimpleNamespace(db_path=self.path)
@@ -80,7 +80,7 @@ class Permissions(Fixture):
             self.assertFalse(store.settings(db)["enabled"])
 
     def test_retired_central_draft_registration_never_offers_new_authority(self):
-        registration(REPO,"example/research",cloud_snapshot.REPO.upper())
+        registration(REPO,"example/research","EXAMPLE/STUDIO")
         with patch("builtins.open",side_effect=AssertionError("No credential reads")):
             before=self.read()
         self.assertEqual(before["targets"],[])

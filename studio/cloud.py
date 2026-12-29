@@ -26,8 +26,8 @@ NONCE = "__Host-nonce"
 # or fold a mixed read/write operation into session validation.
 _PROJECTIONS = {"snapshot","messages","conversation","conversations","inbox","thread_files",
                 "worklog","team-board","briefing","knowledge","peers","learning","member-inspection","member-standing",
-                "settings","engineering"}
-READS = {"meet-host","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation", "conversations",
+                "settings"}
+READS = {"meet-host","session", "snapshot", "settings", "messages", "resources", "briefing", "conversation", "conversations",
          "channel-list","channel-read","team-board",
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","storyboard", "nonce", "login", "logout",    "message",  "decision",  "seen", "cleanup",
@@ -278,9 +278,6 @@ class Service:
                                                         root=organization._cursor(data,"root")))
         if op == "settings":
             return response(self.settings())
-        if op == "engineering":
-            from . import cloud_engineering
-            return response(cloud_engineering.read(self,data))
         if op in ("resources","resource"):
             from . import cloud_resources
             return response(cloud_resources.read(self) if op=="resources" else
@@ -762,7 +759,6 @@ def routes(service=None):
                    {"op","before"} if op=="channel-list" else
                    {"op","before","search"} if op=="conversations" else
                    {"op","member"} if op in ("member-inspection","member-standing") else
-                   {"op","job","before"} if op=="engineering" else
                    {"op","page"} if op=="cleanup" and not write else
                    {"op","kind","page","project_page","item"} if op=="briefing" else {"op"})
         if any(k not in allowed or len(query.getlist(k))!=1 for k in query):
@@ -813,10 +809,6 @@ def routes(service=None):
             data={"page":int(query["page"])}
         elif op == "briefing":
             data = {k:query[k] for k in ("kind","page","project_page","item") if k in query}
-        elif op == "engineering":
-            data = {k:query[k] for k in ("job","before") if k in query}
-            if len(data)>1:
-                return error(400, "Choose a job or a page.")
         elif op in ("messages","member-standing","peers","channel-list"):
             data = {k:query[k] for k in ("before","resource") if k in query}
             if "resource" in data and data["resource"] not in ("uses","attention"):

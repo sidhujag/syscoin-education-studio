@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS org_delivery(
 );
 CREATE INDEX IF NOT EXISTS org_sender ON org_events(member_id,id DESC);
 CREATE INDEX IF NOT EXISTS org_work_creation ON org_events(work_id) WHERE kind='work';
+CREATE INDEX IF NOT EXISTS org_work_member_event ON org_events(work_id,member_id,id) WHERE work_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS org_recipient ON org_events(peer_id,id DESC);
 CREATE INDEX IF NOT EXISTS org_incoming ON org_events(peer_id,id) WHERE unread=1;
 CREATE INDEX IF NOT EXISTS org_unresolved ON org_events(id DESC)

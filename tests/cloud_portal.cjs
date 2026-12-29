@@ -10554,6 +10554,94 @@ test("Work sign out warns before losing a pending request retained across sectio
   assert.deepEqual(posts.map(r=>r.op),["learning_action"]);
 });
 
+test("Workspace renewal protects edits behind a call and only prompts when leaving the page",async t=>{
+  const {p,inspect,user,posts,handlers}=await learningPage(t,390,"activity");
+  user.voice=true;user.expires_at=now+60;
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",items:[]});
+  await p.clock.fastForward(5100);
+  await inspect("Faster first transfer");await inspect("Add observation");
+  const draft=p.locator("#experiments [name=source_ref]"),renew=p.locator("#call-renew");
+  await draft.fill("trial-09");
+  const ask=p.locator("#experiments").getByRole("button",{name:"Ask Aster",exact:true}).first();
+  const warnings=[];
+  p.on("dialog",d=>{warnings.push(d.message());return warnings.length===1?d.dismiss():d.accept();});
+  await ask.click();await p.fill("#draft","");await p.click("#call");await renew.click();
+  assert.equal(warnings.length,1);assert.match(warnings[0],/unsaved edits/);
+  assert.equal(await p.inputValue("#draft"),"");assert.equal(await draft.inputValue(),"trial-09");
+  assert.equal(p.url(),origin+"/#activity");assert.deepEqual(posts,[]);
+  await p.click("#close");await p.waitForSelector("#detail",{state:"hidden"});
+  assert.equal(warnings.length,1);assert.equal(await draft.inputValue(),"trial-09");
+  await ask.click();await p.fill("#draft","Unsent question");await p.click("#call");await renew.press("Enter");
+  await p.waitForSelector("#google button");
+  assert.deepEqual(warnings,[warnings[0],warnings[0]]);
+  assert.equal(p.url(),origin+"/signin.html?confirm=1#member=coordinator");
+  assert.deepEqual(posts.map(r=>r.op),["nonce"]);
+});
+
+test("Workspace renewal protects a lost Learning receipt across all Settings links",async t=>{
+  const {p,inspect,handlers,posts,click,user}=await learningPage(t,320,"activity");
+  await inspect("Faster first transfer");await inspect("Add observation");
+  await p.fill("#experiments [name=numerator]","2");await p.fill("#experiments [name=denominator]","10");
+  await p.fill("#experiments [name=source_ref]","trial-09");
+  handlers.learning_action=()=>"drop";
+  p.once("dialog",d=>d.accept());await click('#experiments button:text-is("Record observation")');
+  await p.waitForSelector('#experiments button:text-is("Retry same request")');
+  hostingFixture(handlers);user.fresh_until=now-1;
+  handlers.login=()=>{user.fresh_until=now+300;return user;};
+  const warnings=[];let leave=false;
+  p.on("dialog",d=>{warnings.push(d.message());return leave?d.accept():d.dismiss();});
+  await p.locator("#prefs").press("Enter");await p.waitForSelector("#reauth");
+  await click("#hosting > summary");await click("#permissions > summary");
+  assert.deepEqual(warnings,[]);
+  for(const selector of ["#reauth a","#hosting-confirm a","#permissions a[href*='confirm=1']"]){
+    await p.locator(selector).press("Enter");
+    assert.match(warnings.shift(),/unsaved edits/);
+    assert.equal(p.url(),origin+"/#settings");
+  }
+  assert.deepEqual(warnings,[]);assert.deepEqual(posts.map(r=>r.op),["learning_action"]);
+  await p.locator("#workspace-work").press("Enter");await click("#experiments > summary");
+  await p.waitForSelector('#experiments button:text-is("Retry same request")');
+  leave=true;
+  await p.locator("#prefs").press("Enter");await p.click("#reauth a");
+  await p.waitForSelector("#google button");assert.equal(warnings.length,1);
+  assert.equal(p.url(),origin+"/signin.html?confirm=1");
+  await p.click("#google button");await p.waitForSelector('#settings[data-ready="true"]');
+  assert.equal(p.url(),origin+"/#settings");
+  assert.deepEqual(posts.map(r=>r.op),["learning_action","nonce","login"]);
+});
+
+test("Workspace renewal keeps channel access fields until one intentional confirmation",async t=>{
+  const {p,enter,posts,handlers}=await channelFixture(t,1180);
+  handlers["channel-people"]=()=>({status:428,error:"Confirm account"});
+  await enter();await p.click("#manage-group");await p.click("#group-humans");
+  await p.fill("#people-name","Morgan");await p.fill("#people-email","morgan@example.invalid");
+  await p.click("#people-add");await p.waitForSelector("#people-confirm");
+  const warnings=[];
+  p.on("dialog",d=>{warnings.push(d.message());return warnings.length===1?d.dismiss():d.accept();});
+  await p.click("#people-confirm");assert.equal(warnings.length,1);
+  assert.equal(await p.inputValue("#people-name"),"Morgan");
+  assert.equal(await p.inputValue("#people-email"),"morgan@example.invalid");
+  assert.deepEqual(posts.map(r=>r.op),["channel-people"]);
+  await p.click("#people-confirm");await p.waitForSelector("#google button");
+  assert.deepEqual(warnings,[warnings[0],warnings[0]]);
+  assert.equal(p.url(),origin+"/signin.html?confirm=1#channel=4");
+  assert.deepEqual(posts.map(r=>r.op),["channel-people","nonce"]);
+});
+
+test("Workspace renewal and home navigation only ask once for parked drafts",async t=>{
+  const {p,open,user,posts}=await portal(t,{width:1180});
+  user.fresh_until=now-1;
+  await open();await p.locator('[data-member="eng"]').first().click();
+  await p.fill("#draft","Keep this conversation");await p.click("#close");
+  const warnings=[];
+  p.on("dialog",d=>{warnings.push(d.type());return warnings.length===1?d.dismiss():d.accept();});
+  await p.locator(".brand").press("Enter");assert.deepEqual(warnings,["confirm"]);
+  await p.click("#prefs");await p.click("#reauth a");await p.waitForSelector("#google button");
+  assert.deepEqual(warnings,["confirm","confirm"]);
+  assert.equal(p.url(),origin+"/signin.html?confirm=1");
+  assert.deepEqual(posts.map(r=>r.op),["nonce"]);
+});
+
 for(const source of ["experiments","community"])test("Work renewal warns before discarding edits in "+source,async t=>{
   const page=await learningPage(t,390,"activity");
   const {p,handlers,user,posts}=await storyboardPage(t,390,page);

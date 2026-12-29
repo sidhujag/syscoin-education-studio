@@ -239,11 +239,10 @@ const inspection=memberInspection(api,currentMember);
 const meetVideo=meetVideoSettings(api,()=>Date.now()<session?.expires_at*1000?currentMember():null);
 const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,refresh,
   session:()=>session,updated:()=>refresh(),opened:row=>{parkPlain();showConversation(row,true);},
-  confirmPeople(id){
-    if(!owner()||busy||retired||selected!=="group:"+id||pendingPost||!canLeaveChat(false))return;
-    if(hasWorkspaceDraft()&&
-      !confirm("Discard other unsaved edits to confirm your account?"))return;
+  confirmPeople(id,editing){
+    if(selected!=="group:"+id||pendingPost||!canConfirmAccount(editing))return false;
     location.assign("/signin.html?confirm=1#channel="+encodeURIComponent(id));
+    return true;
   }
 });
 const voice=voicePanel(api,(id,ended)=>{
@@ -2984,7 +2983,7 @@ function inspect(id,cursor=null){
   refreshComposer();
   openConversation();
 }
-function canLeaveChat(keepPlain=true){
+function canLeaveChat(){
   if(tools.busy())return false;
   const draft=chat.hasDraft()||tools.hasDraft();
   const warning=tools.uncertain()?"Delivery of your thread reply is unconfirmed. ":"";
@@ -2992,8 +2991,22 @@ function canLeaveChat(keepPlain=true){
   if(warning||pendingPost?.uncertain)return confirm(warning+(pendingPost?.uncertain?"Message delivery is unconfirmed. ":"")+
     (chat.hasDraft()||profileEdits()?"Leave without checking and discard unsaved edits?":"Leave without checking delivery?"));
   if(guidance.editing())return confirm("Leave this chat and discard unsaved profile and message drafts?");
-  return !draft||keepPlain&&parkPlain()||confirm(keepPlain&&plainDrafts.has(conversation())?
+  return !draft||parkPlain()||confirm(plainDrafts.has(conversation())?
     "Discard this draft? Your earlier draft will still be here when you reopen this chat.":"Discard the unsent draft?");
+}
+// Leaving the page also loses edits behind a dialog and parked conversations.
+// Ask once for all of them, keeping the normal unload warning until consent.
+function canLeaveWorkspace(question,formDraft=false){
+  if(tools.busy())return false;
+  const warning=(tools.uncertain()?"Delivery of your thread reply is unconfirmed. ":"")+
+    (pendingPost?.uncertain?"Message delivery is unconfirmed. ":"");
+  if((formDraft||warning||pendingPost||chat.hasDraft()||tools.hasDraft()||profileEdits()||
+      plainDrafts.size||hasWorkspaceDraft())&&!confirm(warning+question))return false;
+  window.removeEventListener("beforeunload",draftWarning);
+  return true;
+}
+function canConfirmAccount(formDraft=false){
+  return owner()&&!retired&&!busy&&canLeaveWorkspace("Discard unsaved edits and drafts to confirm your account?",formDraft);
 }
 function leaveChat(back=true){
   if(!canLeaveChat())return;
@@ -3019,16 +3032,17 @@ function leaveChat(back=true){
 }
 $("close").onclick=leaveChat;
 $("detail").oncancel=e=>{e.preventDefault();if(!rail.back()&&!tools.collapse(true))leaveChat();};
-$("activity").addEventListener("click",event=>{
-  if(!event.target.closest('a[href="/signin.html?confirm=1#activity"]'))return;
-  if(!owner()||retired||busy||view!=="activity"){event.preventDefault();return;}
-  if((chat.hasDraft()||tools.hasDraft()||pendingPost||hasWorkspaceDraft())&&
-    !confirm("Discard unsaved edits and drafts to confirm your account?"))event.preventDefault();
+document.addEventListener("click",event=>{
+  if(event.defaultPrevented||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+  const link=event.target.closest?.("a[href]");
+  if(!link||link.target&&link.target!=="_self"||link.origin!==location.origin)return;
+  if(link.pathname==="/signin.html"&&new URLSearchParams(link.search).has("confirm")){
+    if(!$(view)?.contains(link)||!canConfirmAccount())event.preventDefault();
+  }else if(link.matches(".brand")&&owner()&&!canLeaveWorkspace("Discard unsaved edits and drafts to reload Studio?"))event.preventDefault();
 });
 $("meet-video-confirm").onclick=$("call-renew").onclick=e=>{
   e.preventDefault();
-  if(!owner()||!selected||thread||busy||retired)return;
-  if(!canLeaveChat(false))return;
+  if(!selected||thread||!canConfirmAccount())return;
   // Only the roster ID travels through sign-in. Never store a private draft.
   location.assign("/signin.html?confirm=1#member="+encodeURIComponent(selected));
 };
@@ -3895,9 +3909,7 @@ $("send").onsubmit=e=>{
   },!draft.fields.media);
 };
 $("logout").onclick=async()=>{
-  if(tools.busy())return;
-  if((tools.hasDraft()||chat.hasDraft()||plainDrafts.size||hasWorkspaceDraft())&&
-     !confirm("Discard your draft and sign out?"))return;
+  if(!canLeaveWorkspace("Discard your draft and sign out?"))return;
   clean();
   const retry=$("logout"),panel=$("alert");
   if(!signOutReader){

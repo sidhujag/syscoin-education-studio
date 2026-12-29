@@ -1456,7 +1456,7 @@ export function createApps(host){
       timer=setTimeout(reset,250);
     };
     input.onkeydown=e=>{
-      if(e.key==="ArrowDown"&&!e.isComposing){
+      if(e.key==="ArrowDown"&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey){
         const first=out.querySelector(":scope > :not([hidden])");
         if(first){e.preventDefault();(first.querySelector("button")||first).focus();}
       }

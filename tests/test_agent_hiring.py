@@ -24,7 +24,7 @@ from tests.independent_fixtures import place
 
 PARENT = "initial"
 PRIVATE = dict(parent=PARENT, studio=ORIGIN, max_agents=2, mode="private")
-EMAIL = dict(parent=PARENT, studio=ORIGIN, max_agents=2, sender=SENDER, key_env="AGENT_INVITE_TEAM")
+EMAIL = dict(parent=PARENT, studio=ORIGIN, max_agents=2, mode="email", sender=SENDER, key_env="AGENT_INVITE_TEAM")
 LOCAL = dict(route="llama:local", calls=4, port=8080)
 PAID = dict(route=pool.MODEL, pool=pool.LABEL, calls=6, budget_micros=5000,
             input_rate=2, output_rate=4, efforts=["low"])
@@ -134,7 +134,8 @@ class Hiring(TestCase):
         self.assertEqual(self.load().mode, "private")
         self.assertEqual(self.load(EMAIL).mode, "email")
         self.assertEqual(self.load(grants=[LOCAL, PAID], participate=3).origin, ORIGIN + ":443")
-        for data in (dict(EMAIL, key_env="OPENAI_API_KEY"), dict(EMAIL, mode="private"),
+        for data in ({k:v for k,v in EMAIL.items() if k!="mode"},
+                     dict(EMAIL, key_env="OPENAI_API_KEY"), dict(EMAIL, mode="private"),
                      dict(EMAIL, sender="bad"), dict(EMAIL, key="inline"), dict(PRIVATE, mode="email"),
                      dict(PRIVATE, parent=""), dict(PRIVATE, max_agents=True), dict(PRIVATE, max_agents=0),
                      dict(PRIVATE, studio=ORIGIN + "/path"), dict(PRIVATE, memory="yes"),
@@ -145,6 +146,21 @@ class Hiring(TestCase):
                      dict(PRIVATE, grants=[dict(PAID, calls=False)])):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 self.load(data)
+        self.request.assert_not_called()
+
+    def test_default_private_invitation_without_provider_secret(self):
+        os.environ.pop("AGENT_INVITE_TEAM")
+        cfg = self.load({k:v for k,v in PRIVATE.items() if k != "mode"})
+        self.assertEqual(cfg, self.load(PRIVATE))
+        self.assertEqual(cfg, hiring.Settings(PARENT, cfg.origin, 2))
+        child = self.invite(cfg)
+        self.assertEqual(wire.receipt(child)["state"], "submitted")
+        self.place()
+        self.assertEqual(self.sweep(cfg), ["placed"])
+        self.assertEqual(wire.receipt(child)["state"], "placed")
+        with self.assertRaisesRegex(ValueError, "Check provisioning"):
+            self.email(self.load(EMAIL), "explicit-email-no-key")
+        self.assertEqual(hiring.summary(self.agent,cfg)["remaining"],1)
         self.request.assert_not_called()
 
     def test_private_replay_identity_isolation_and_capacity(self):

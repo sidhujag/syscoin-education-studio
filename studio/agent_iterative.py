@@ -438,7 +438,7 @@ class Choice(agent_decisions.Choices):
                       "claim to have read the hidden text. This never answers Studio mail.")
             # The typed selection is the result. No raw message or derivative
             # free-text answer is saved into a transferable goal/checkpoint.
-            native_reads=any(v.get("studio") in studio_turn.NATIVE_READS for v in self.methods.values())
+            native_reads=any(v.get("studio") in studio_turn.ATTENTION_READS for v in self.methods.values())
             fields["text"]=dict(type="string",enum=["Local consideration complete.", ""] if native_reads else ["Local consideration complete."])
             guide += " Use the fixed text 'Local consideration complete.' for the terminal consideration; no transcript or summary."
             if native_reads:
@@ -467,7 +467,7 @@ class Choice(agent_decisions.Choices):
     def unpack(self,value):
         if self.local_ids:
             attention.dispositions(self.local_ids,value.get("consider"))
-            if self.methods.get(value["action"],{}).get("studio") in studio_turn.NATIVE_READS:
+            if self.methods.get(value["action"],{}).get("studio") in studio_turn.ATTENTION_READS:
                 if value["consider"]:
                     raise ValueError("Finish the original consideration after the selected read.")
             elif not value["action"].startswith("studio:") and value["text"]!="Local consideration complete.":
@@ -860,7 +860,7 @@ class Iterative(agent_local.Personal):
         def current_studio_menu():
             nonlocal studio_menu
             if studio_menu is None:
-                studio_menu = studio_turn.menu(db,row,config,studio_records)
+                studio_menu = studio_turn.menu(db,row,config,studio_records,local_page=local_page)
             return studio_menu
 
         if not saved["offer"]:
@@ -1266,11 +1266,13 @@ class Iterative(agent_local.Personal):
                      and studio_turn._scope_matches(db,config) and page
                      and offered["source"]==digest(page) and attention.current(db,self.agent,page))
         else:
-            allowed=offered in studio_turn.menu(db,row,config,records).values()
+            local_page=None
             if config.get("local_attention"):
                 page=offer.get("local_observations")
-                allowed=(allowed and page==config.get("attention_pin")
-                         and attention.current(db,self.agent,page,pending=True))
+                if (page!=config.get("attention_pin") or not attention.current(db,self.agent,page,pending=True)):
+                    raise _Wait("held","The original local observation source changed.")
+                local_page=attention.restore(db,self.agent,page)
+            allowed=offered in studio_turn.menu(db,row,config,records,local_page=local_page).values()
         if (agent_public_scope.scope(db,self.goal) or token!=dict(studio=plan["studio"],pin=digest(plan))
                 or not allowed):
             raise _Wait("held","The original Studio capability or exact source changed.")
@@ -1374,7 +1376,7 @@ class Iterative(agent_local.Personal):
                         if reply:=value.get("mail_reply"):
                             from . import agent_mailbox
                             agent_mailbox.approve_reply(db,self.agent,self.goal,step.key,reply)
-                        if value.get("tool_plan",{}).get("studio") in studio_turn.NATIVE_READS:
+                        if value.get("tool_plan",{}).get("studio") in studio_turn.ATTENTION_READS:
                             if value["consider"]:
                                 raise ValueError("Finish the original consideration after the selected read.")
                         else:

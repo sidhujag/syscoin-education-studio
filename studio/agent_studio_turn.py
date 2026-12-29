@@ -16,6 +16,7 @@ from .agent_store import digest, encode
 
 ACTIONS = ("apps", "channels", "changes", "services")
 NATIVE_READS = ("catalog", "tools", "describe", "call")
+ATTENTION_READS = (*NATIVE_READS, "card")
 PREFERENCE_MODES = ("normal", "muted", "blocked")
 _MAX_RESULT = 24000
 _METADATA = {"catalog", "tools", "describe", "channels", "invitations", "channel", "contacts", "card",
@@ -132,13 +133,35 @@ class Waiting(Exception):
     """A signed original service request is still queued; poll, don't infer."""
 
 
-def menu(db,row,config,records):
+def attention_cards(page):
+    """Exact signed attachment pointers on the already selected private page."""
+    from . import agent_arrival
+    seen=set()
+    for item in (page or {}).get("items", ()):
+        body=item["body"]
+        ref=body.get("attachment",{})
+        event=item["source_id"]
+        if (item["source"]=="studio_chat" and not body.get("withheld") and not body.get("superseded")
+                and body.get("kind") in ("group","progress") and type(ref) is dict
+                and ref.get("type")=="interactive" and ref.get("event")==event
+                and type(event) is int and 0<event<2**53 and agent_arrival._hex(ref.get("revision"),64)
+                and event not in seen):
+            seen.add(event)
+            yield dict(studio="card",event=event,revision=ref["revision"])
+
+
+def menu(db,row,config,records,*,local_page=None):
     if not _scope_matches(db,config):
         return {}
     caps=capabilities(config)
-    if config.get("local_attention"):
-        caps=[cap for cap in caps if cap=="apps" and config.get("attention_pin")]
     methods={}
+    if config.get("local_attention"):
+        if "channels" in caps and config.get("attention_pin"):
+            used={digest(r["plan"]) for r in records}
+            for plan in attention_cards(local_page):
+                if digest(plan) not in used:
+                    _offer(methods,"card",event=plan["event"],revision=plan["revision"])
+        caps=[cap for cap in caps if cap=="apps" and config.get("attention_pin")]
     # A recipient's own acknowledged preference changes the contact
     # directory snapshot, including its opaque page cursors.
     records=[r for i,r in enumerate(records) if not
@@ -389,7 +412,9 @@ def describe(plan):
                     purpose="Reserve and submit this exact metered service plan. The original service grant pays.")
     if kind=="channel":
         return dict(name="inspect_channel",group_id=plan["group_id"],purpose="Inspect the current shared channel.")
-    if kind in ("catalog","channels","invitations","contacts","card","services"):
+    if kind=="card":
+        return dict(name="card",event=plan["event"],purpose="Read the current signed shared card.")
+    if kind in ("catalog","channels","invitations","contacts","services"):
         if "cursor" in plan or "before" in plan or "after" in plan:
             return dict(name="more_"+kind,purpose="Read the next signed Studio capability page.")
         return dict(name=kind,purpose="Read current signed Studio capability metadata.")
@@ -484,7 +509,7 @@ def attention_origin(db,goal):
                     or actual!=json.loads(cp["value"]) or proof!=witness
                     or prior.get("tool_plan")!=dict(studio=record["kind"],pin=digest(record["plan"]))):
                 return None
-            if record["kind"] in NATIVE_READS and cp!=terminal and not prior["consider"]:
+            if record["kind"] in ATTENTION_READS and cp!=terminal and not prior["consider"]:
                 sources.append(proof)
             elif record["kind"]=="preference" and cp==terminal:
                 terminal=checkpoints[number-1]
@@ -918,6 +943,9 @@ def execute(agent,goal,step,plan,config,route,*,current):
                              **({"query":plan["query"]} if "query" in plan else {}))
     elif kind=="card":
         result=chat.card(plan["event"])
+        if (result.get("event")!=plan["event"] or
+                "revision" in plan and result.get("revision")!=plan["revision"]):
+            raise ValueError("The original shared card changed.")
     elif attempted:
         result=chat.receipt(operation)
     else:

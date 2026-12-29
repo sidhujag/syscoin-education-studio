@@ -839,6 +839,11 @@ def queue(db,agent,run,key,*,automatic=False):
             and base.get("studio_scope")==agent_studio_turn.scope(db)
             and "studio_chat" in sources(base)):
         spec.update(steps=2,studio_actions=["channels","changes"])
+    if ("channels" in caps and base["steps"]>=3
+            and base.get("studio_scope")==agent_studio_turn.scope(db)
+            and current(db,agent,bound,pending=True)
+            and any(agent_studio_turn.attention_cards(restore(db,agent,bound)))):
+        spec.update(steps=base["steps"],studio_actions=list(dict.fromkeys([*spec.get("studio_actions",[]),"channels"])))
     if ("apps" in caps and base["steps"]>=3 and fresh["source"]=="mixed"
             and base.get("studio_scope")==agent_studio_turn.scope(db)):
         spec.update(steps=base["steps"],studio_actions=[*spec.get("studio_actions",[]),"apps"])
@@ -852,7 +857,7 @@ def queue(db,agent,run,key,*,automatic=False):
                   attention_source=fresh["source"])
     if automatic:
         config["attention_automatic"]=True
-    if "apps" in spec.get("studio_actions",[]):
+    if spec["steps"]>=3 and spec.get("studio_actions"):
         if not current(db,agent,bound,pending=True):
             return None
         config["attention_pin"]=bound

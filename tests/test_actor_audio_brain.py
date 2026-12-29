@@ -184,10 +184,11 @@ class ActorAudio(IsolatedAsyncioTestCase):
         task.cancel()
         await asyncio.gather(task,return_exceptions=True)
 
-    async def open(self):
+    async def open(self,*,prior=True):
         from aiortc import RTCSessionDescription
-        self.owner("Maple previous review direction.")
-        self.catch()
+        if prior:
+            self.owner("Maple previous review direction.")
+            self.catch()
         await self.browser.setLocalDescription(await self.browser.createOffer())
         with self.hiring.db() as db:
             config=cloud_voice.setup(db,org_store.member(db,"coordinator"),self.live_fixture.now,"fixture-route")
@@ -249,6 +250,25 @@ class ActorAudio(IsolatedAsyncioTestCase):
         await self.hangup()
         await asyncio.wait_for(self.runner,4)
 
+    def text_turn(self,check):
+        from studio import agent_arrival_mail
+        self.catch()
+        route=self.live_fixture.cfg.live_route
+        self.agent.prefer(route)
+        def transport(packet): return self.exchange(packet)
+        transport.studio_origin=self.hiring.send.studio_origin
+        def decide(route,prompt,**kw):
+            check(prompt+" "+str(kw.get("instructions","")),json.loads(prompt)["your_memory"]["recent_observations"])
+            answer="I'm following the current conversation."
+            if (kw.get("schema") or {}).get("properties"):
+                return json.dumps(dict(action="answer",text=answer)),(20,15)
+            return answer,(20,15)
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            result=agent_arrival_mail.run_one(self.agent,transport,route=route,automatic=True,mail_tools=True)
+            self.assertEqual(result["state"],"delivered")
+            model.assert_called_once()
+            return result["event"]
+
     async def test_pcm_two_way_and_private_context_never_browser(self):
         await self.open()
         # The owner writes after call startup. The worker's signed inbox
@@ -280,19 +300,11 @@ class ActorAudio(IsolatedAsyncioTestCase):
         # access speech from the same local memory. Timed native fragments
         # are observations, not complete utterances.
         self.owner("What did you hear about Birch just now and how does Maple relate?")
-        self.catch()
-        from studio import agent_arrival_mail,client_dialogue
-        from tests.test_agent_memory_mail import offer
-        route=self.live_fixture.cfg.live_route
-        self.agent.prefer(route)
-        def transport(packet): return self.exchange(packet)
-        transport.studio_origin=self.hiring.send.studio_origin
-        def decide(route,prompt,**kw):
-            visible=prompt+" "+str(kw.get("instructions",""))
+        from studio import client_dialogue
+        def check(visible,recent):
             self.assertIn(USER,visible)
             self.assertIn(USER_NEXT,visible)
-            draft,=[row for row in json.loads(prompt)["your_memory"]["recent_observations"]
-                    if row.get("text")==HEARD]
+            draft,=[row for row in recent if row.get("text")==HEARD]
             self.assertEqual((draft["direction"],draft["speech"],draft["audience"]),
                              ("outgoing","playback_unconfirmed","private_call"))
             self.assertIn("I check sources before giving conclusions.",visible)
@@ -301,15 +313,8 @@ class ActorAudio(IsolatedAsyncioTestCase):
             self.assertNotIn(CONTEXT_ECHO,visible)
             self.assertIn("source",visible)
             self.assertIn(client_dialogue.MEMORY_DISCRETION,visible)
-            fields=(kw.get("schema") or {}).get("properties",{})
             self.assertIn("fragment",visible) # native stream does not prove utterance completion
-            if fields:
-                return json.dumps(dict(action="answer",text="I'm following the current conversation.")),(20,15)
-            return "I'm following the current conversation.",(20,15)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
-            result=agent_arrival_mail.run_one(self.agent,transport,route=route,automatic=True,mail_tools=True)
-            self.assertEqual(result["state"],"delivered")
-            model.assert_called_once()
+        self.text_turn(check)
         self.assertFalse(any(USER in str(p) for p in self.hiring.sent))
         for secret in (NOTE,UPDATE,USER,USER_NEXT,HEARD,CONTEXT_ECHO):
             self.assertNotIn(secret,str(self.received))
@@ -371,7 +376,8 @@ class ActorAudio(IsolatedAsyncioTestCase):
         output=self.draft()
         from studio import agent_recall
         with self.agent.store(write=True) as db:
-            self.assertTrue(agent_recall.record_pin(db,output,self.agent))
+            pin=agent_recall.record_pin(db,output,self.agent)
+            self.assertTrue(pin)
             state,expiry=db.execute("SELECT state,expires FROM agent_live_calls WHERE ticket=?",(self.grant.ticket,)).fetchone()
             self.assertEqual(state,"open")
             # Query the exact original source after its admission expiry,
@@ -383,19 +389,42 @@ class ActorAudio(IsolatedAsyncioTestCase):
         self.assertNotIn(CONTEXT_ECHO,str(self.agent.history("Maple")))
         self.provider.lost=True
         await self.close()
+        self.agent=Agent(self.agent.path)
         with self.agent.store() as db:
-            rows=db.execute("SELECT event,role FROM agent_private_captions WHERE ticket=?",(self.grant.ticket,)).fetchall()
-            self.assertEqual([tuple(row) for row in rows],[("actual-fragment","user")])
+            rows=db.execute("SELECT event,role FROM agent_private_captions WHERE ticket=? ORDER BY rowid",(self.grant.ticket,)).fetchall()
+            self.assertEqual([tuple(row) for row in rows],[("actual-fragment","user"),("spoken-output","draft")])
             self.assertEqual(db.execute("SELECT state FROM agent_direct_observers WHERE ticket=?",(self.grant.ticket,)).fetchone()[0],"unknown")
             self.assertEqual(tuple(db.execute("SELECT seconds,final FROM agent_live_calls WHERE ticket=?",(self.grant.ticket,)).fetchone()),(None,0))
+            self.assertEqual(agent_recall.record_pin(db,output,self.agent),pin)
         self.assertEqual(self.speech(USER),source)
-        self.assertNotIn(HEARD,str(self.agent.history("Synthetic")))
-        with self.agent.store() as db:
-            self.assertIsNone(agent_recall.record_pin(db,output,self.agent))
-        self.assertNotIn(USER,str(self.received))
-        self.assertNotIn(USER,str(self.hiring.sent))
+        self.assertEqual(self.draft(),output)
         with self.assertRaises(ValueError):
             agent_live.reserve(self.hiring.fleet,self.live_fixture.cfg,self.record,packet=self.packet)
+        self.assertFalse(any(packet["action"]=="deliver" for packet in self.hiring.sent))
+        for secret in (USER,HEARD):
+            self.assertNotIn(secret,str(self.received))
+            self.assertNotIn(secret,str(self.wire))
+            self.assertNotIn(secret,str(self.hiring.sent))
+        self.assertEqual(self.calls,1)
+
+    async def test_next_dm_after_disconnect_can_use_own_unconfirmed_draft(self):
+        await self.open(prior=False)  # No older messages waiting for an answer.
+        await self.provider.draft()
+        await until(self.draft,duration=6)
+        output=self.draft()
+        self.provider.lost=True
+        await self.close()
+        self.agent=Agent(self.agent.path)
+        self.assertFalse(any(packet["action"]=="deliver" for packet in self.hiring.sent))
+        question="We got cut off. What were you saying?"
+        event=self.owner(question)
+        def check(visible,recent):
+            self.assertIn(question,visible)
+            draft,=[row for row in recent if row.get("text")==HEARD]
+            self.assertEqual((draft["id"],draft["direction"],draft["role"],draft["speech"],draft["audience"]),
+                             (output,"outgoing","draft","playback_unconfirmed","private_call"))
+        self.assertEqual(self.text_turn(check),event)
+        self.assertNotIn(HEARD,str((self.received,self.wire,self.hiring.sent)))
         self.assertEqual(self.calls,1)
 
     async def test_current_authority_revoked_during_pcm_preserves_prior_source_only(self):

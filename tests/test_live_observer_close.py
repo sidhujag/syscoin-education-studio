@@ -63,4 +63,4 @@ class ObserverClose(IsolatedAsyncioTestCase):
         self.assertEqual((state, roles), ("unknown", ["user"]))
 
     async def test_continuous_conflicts_leave_the_observer_unknown(self):
-        self.assertEqual(await self.close_call(conflicts=4), ("unknown", ["user"], 3))
+        self.assertEqual(await self.close_call(conflicts=4), ("unknown", ["user", "draft"], 3))

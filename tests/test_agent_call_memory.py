@@ -186,6 +186,9 @@ class CallMemory(IsolatedAsyncioTestCase):
                 self.assertEqual(relay.authority_lost,revoked)
                 self.assertEqual(len(extra),int(revoked))
                 self.assertTrue(any(e["type"]=="session.closed" for e in sent))
+                if revoked:
+                    # A delayed writer cannot put the withdrawn draft back.
+                    grant.remember_captions(sid,[vars(output)],admitted=True)
                 with self.agent.store() as db:
                     self.assertEqual(tuple(db.execute("SELECT state,seconds,final FROM agent_live_calls WHERE ticket=?",(grant.ticket,)).fetchone()),("ended",3,1))
                     self.assertEqual(db.execute("SELECT state FROM agent_direct_observers WHERE ticket=?",(grant.ticket,)).fetchone()[0],"unknown" if revoked else "closed")
@@ -428,7 +431,7 @@ class CallMemory(IsolatedAsyncioTestCase):
         current.settle({"seconds":1},final=True)
         current.end_observer(current_sid,closed=True)
 
-    async def test_direct_auth_receipt_and_unknown_keeps_received_disposes_draft(self):
+    async def test_direct_auth_receipt_and_unknown_keeps_received_and_own_draft(self):
         grant=self.f.reserve()
         grant.dispatch()
         grant.settle({"session_id":"direct"},final=False)
@@ -462,11 +465,82 @@ class CallMemory(IsolatedAsyncioTestCase):
              dict(line,type=client_live.OUTPUT_DRAFT,event_id="draft",delta="withhold unconfirmed draft")])
         lost.end_observer("lost",closed=False)
         with self.agent.store() as db:
-            received=attention.observations(db,self.agent,["studio_calls"])
-            self.assertEqual({item["body"]["text"] for item in received},
+            rows=attention.observations(db,self.agent,["studio_calls"])
+            self.assertEqual({item["body"]["text"] for item in rows if item["body"]["role"]=="user"},
                              {line["delta"],"Received before uncertain cutoff"})
+            draft,=[item["body"] for item in rows if item["body"]["role"]=="draft"]
+            self.assertEqual((draft["direction"],draft["speech"],draft["text"]),
+                             ("outgoing","playback_unconfirmed","withhold unconfirmed draft"))
             self.assertEqual(agent_recall.record_pin(db,ident,self.agent),pin)
-            self.assertEqual(db.execute("SELECT count(*) FROM agent_private_captions").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_private_captions").fetchone()[0],3)
+
+    async def test_disconnect_without_terminal_preserves_only_observed_generation(self):
+        grant=self.f.reserve()
+        grant.dispatch()
+        sid="lost-stream"
+        output=SimpleNamespace(type="session.output_transcript.delta",event_id="out",
+                               start_ms=5,end_ms=40,delta="A private unfinished sentence")
+        class Stream:
+            async def __aiter__(stream):
+                yield output
+                async with asyncio.timeout(3):
+                    while not self.agent.observations()["items"]:
+                        await asyncio.sleep(.01)
+                raise ConnectionError("Lost provider stream")
+        sent=[]
+        async def send(packet): sent.append(packet)
+        relay=agent_live_sdk._Relay(grant,Stream(),send,set(),sid,worker=object())
+        with patch.object(relay,"authorized",side_effect=asyncio.Event().wait):
+            with self.assertRaisesRegex(ConnectionError,"Lost provider stream"):
+                async with agent_live_sdk._opened(relay):
+                    await relay.pump(asyncio.Queue().get)
+        draft,=self.agent.observations()["items"]
+        self.assertEqual((draft["text"],draft["direction"],draft["speech"]),
+                         (output.delta,"outgoing","playback_unconfirmed"))
+        with self.agent.store() as db:
+            self.assertEqual(agent_call_memory.direct_observer(db,grant.ticket)["state"],"unknown")
+            call=db.execute("SELECT state,seconds,final FROM agent_live_calls WHERE ticket=?",(grant.ticket,)).fetchone()
+            self.assertEqual(tuple(call),("open",None,0))
+            self.assertEqual([r[0] for r in db.execute("SELECT dispatches FROM agent_model_runs")],[1])
+        self.assertNotIn(output.delta,str((sent,self.f.f.sent)))
+
+    async def test_only_admitted_speech_can_finish_writing_after_unknown_end(self):
+        grant=self.open(channel="Meet")
+        sid="delayed-output"
+        grant.dispatch()
+        grant.settle({"session_id":sid},final=False)
+        grant.begin_observer(sid)
+        relay=agent_live_sdk._Relay(grant,None,None,set(),sid)
+        partial=dict(type=agent_call_memory.OUTPUT_PARTIAL,event_id="own",start_ms=0,end_ms=0,delta="My fragment")
+        forwarded=dict(partial,type=agent_call_memory.MEET_TEXT,event_id="other",delta="Broker text")
+        grant.remember_captions(sid,[partial,forwarded])
+        draft,=self.agent.observations()["items"]
+        self.assertEqual(draft["delivery"],"provider_fragment")
+        with self.agent.store() as db:
+            pin=agent_recall.record_pin(db,draft["id"],self.agent)
+            self.assertTrue(pin)
+        interrupted=dict(partial,type=agent_call_memory.OUTPUT_INTERRUPTED,delta="My fragment before interruption")
+        await relay._caption(interrupted)
+        await relay._caption(dict(forwarded,event_id="later"),incoming=True)
+        await relay.captions.put(None)
+        grant.end_observer(sid,closed=False)
+        with self.assertRaises(ValueError):
+            grant.remember_captions(sid,[interrupted])
+        with self.assertRaises(ValueError):
+            grant.remember_captions("another-session",[interrupted],admitted=True)
+        await relay._remember()
+        item,=self.agent.observations()["items"]
+        self.assertEqual((item["id"],item["observed"],item["text"],item["delivery"],item["speech"]),
+                         (draft["id"],draft["observed"],interrupted["delta"],"interrupted","playback_unconfirmed"))
+        with self.agent.store() as db:
+            updated=agent_recall.record_pin(db,item["id"],self.agent)
+            self.assertTrue(updated)
+            self.assertNotEqual(updated,pin)
+            self.assertEqual([r[0] for r in db.execute("SELECT role FROM agent_private_captions")],["draft_interrupted"])
+        self.agent.consume_observations([item["id"]],retain=False)
+        grant.remember_captions(sid,[interrupted],admitted=True)
+        self.assertFalse(self.agent.open_observations([item["id"]])["items"])
+        self.assertNotIn(interrupted["delta"],str(self.f.f.sent))
 
     async def test_anam_browser_close_cannot_qualify_memory_or_override_terminal_usage(self):
         from studio import agent_arrival as wire
@@ -518,11 +592,12 @@ class CallMemory(IsolatedAsyncioTestCase):
             await relay.finish_observer()
         with self.agent.store() as db:
             rows=list(agent_call_memory.pending(db,self.agent,"Studio call"))
-            self.assertEqual(len(rows),1)
-            self.assertEqual(rows[0][1]["role"],"user_complete")
+            self.assertEqual([row["role"] for _,row in rows],["user_complete","draft"])
             self.assertIn("Received local renderer caption",str(rows))
+            self.assertEqual(rows[1][1]["text"],"Unqualified local renderer draft")
             self.assertEqual(agent_call_memory.direct_observer(db,grant.ticket)["state"],"unknown")
-            self.assertFalse(db.execute("SELECT 1 FROM agent_private_captions WHERE ticket=? AND role='draft'",(grant.ticket,)).fetchone())
+            draft,=[r["body"] for r in attention.observations(db,self.agent,["studio_calls"]) if r["body"]["role"]=="draft"]
+            self.assertEqual((draft["direction"],draft["speech"]),("outgoing","playback_unconfirmed"))
 
     async def test_bound_caption_receipt_and_scope(self):
         grant=self.open()

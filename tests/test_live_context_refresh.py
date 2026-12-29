@@ -9,6 +9,35 @@ from studio import agent_live_sdk, agent_messages, agent_observation_turn as att
 
 
 class ContextRefresh(IsolatedAsyncioTestCase):
+    async def test_explicit_chat_and_shared_input_keep_other_sources_and_retryable_content(self):
+        from unittest.mock import AsyncMock
+        seat=dict(workspace="workspace",reference="reference",member="member")
+        grant=SimpleNamespace(context="meet",api_key="fixture-key",current=lambda:True,_record=seat)
+        provider=SimpleNamespace(send=AsyncMock(return_value=False))
+        relay=agent_live_sdk._Relay(grant,provider,None,set(),"session")
+        def ident(key):
+            return attention.qualify("studio_chat",key,list(seat.values()),{})
+        async def send(key):
+            event=dict(type="session.thinking.append",delegation_id=None,
+                       content="Same text",event_id=f"chat-{key}-end-"+"a"*32)
+            with self.assertRaises(StopAsyncIteration):
+                await relay.incoming(AsyncMock(side_effect=[event,StopAsyncIteration()]))
+        # Two independent messages are already present in the same private
+        # renderer input. A late explicit frame must not displace either.
+        cache=("combined",{"studio_chat"},{ident(1):"a",ident(2):"b"},{})
+        relay.renderer_context=cache
+        await send(1)
+        self.assertIs(relay.renderer_context,cache)
+        provider.send.assert_not_awaited()
+        # A rejected frame never suppresses the same signed observation.
+        await send(3)
+        self.assertNotIn(ident(3),relay._chat_inputs)
+        provider.send.return_value=None
+        await send(3)
+        await send(3)
+        self.assertIn(ident(3),relay._chat_inputs)
+        self.assertEqual(provider.send.await_count,2)
+
     async def check(self, obstacle, *, newer=True):
         phase="opening"
         frames=[]

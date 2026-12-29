@@ -511,13 +511,13 @@ class _Relay:
                     from . import agent_observation_turn as attention
                     seat=[self.grant._record[k] for k in ("workspace","reference","member")]
                     ident=attention.qualify("studio_chat",int(chat[1]),seat,{})
-                    if ident in self.context_seen or ident in self._chat_inputs:
+                    if (ident in self.context_seen or ident in self._chat_inputs or
+                            self.renderer_context and ident in self.renderer_context[2]):
                         continue
                     if chat[2]=="end":
                         self._chat_inputs.add(ident)
-                        if self.renderer_context and ident in self.renderer_context[2]:
-                            self.renderer_context=None
-                    await self.live.send(event)
+                    if await self.live.send(event) is False:
+                        self._chat_inputs.discard(ident)
                     continue
                 sent=await self.live.send(event)
                 if (sent is not False and self.captions is not None and self.grant.context=="meet"

@@ -104,6 +104,27 @@ class Duplex(TestCase):
             with p.f.db() as db:
                 reference = org_attendance.view(db, actor, p.call.clock)["reference"]
 
+            if replay=="pending":
+                # Keep the signed call open without starting the forwarding
+                # service. Its idle socket timeout must not drive this test.
+                worker=await opened
+                p.ask(question)
+                pending=[f"Pending handoff [{i}]" for i in range(12)]
+                for body in pending:
+                    p.ask(body,meet_reference=reference)
+                p.call.clock+=60
+                for _ in range(3):
+                    await worker.refresh_context()
+                for body in [question,*pending]:
+                    self.assertEqual(hints().count(body),1,body)
+                self.assertFalse(any(c.get("event_id","").startswith("chat-") for c in p.commands))
+                with p.f.db() as db:
+                    self.assertEqual(db.execute("""SELECT count(*) FROM org_meet_chat
+                        WHERE sent IS NULL AND received IS NULL""").fetchone()[0],len(pending))
+                await stream.send(dict(type="session.close"))
+                self.assertEqual((await stream.recv()).type,"session.closed")
+                return
+
             def status(path, *, timeout):
                 return {"state":"joined_recording"}
 
@@ -160,23 +181,6 @@ class Duplex(TestCase):
                                                 event_id=f"turn_{offset}",delta=text,
                                                 start_ms=offset,end_ms=offset+100))
                             self.assertEqual(await observed.get(),"session.input_transcript.delta")
-                    if replay=="pending":
-                        p.ask(question)
-                        pending=[f"Pending handoff [{i}]" for i in range(12)]
-                        for i,body in enumerate(pending):
-                            p.ask(body,meet_reference=reference)
-                            if i==5:
-                                await room_turn("Which changes are pending?",200)
-                        await room_turn("Let's review those.",400)
-                        # No broker poll, no acknowledged delivery.
-                        p.call.clock+=60
-                        for _ in range(3):
-                            await worker.refresh_context()
-                        for body in [question,*pending]:
-                            self.assertEqual(hints().count(body),1,body)
-                        self.assertTrue(frames.empty())
-                        self.assertEqual(socket.frames,[])
-                        return
                     event = p.ask(question, meet_reference=reference)
                     self.assertTrue(frames.empty())
                     if replay=="before":

@@ -108,10 +108,13 @@ async def _call(config, job, *, prepare_cpu=False, before_send=None):
             elif job:
                 req.update(program=job["program"],image=job["image"])
             payload = json.dumps(req,ensure_ascii=False).encode()
-            # A connection can outlive a grant. Commit the exact job's
-            # dispatch at the final boundary, before releasing any input.
-            if before_send is not None and (not job or before_send(req["program"],req["image"]) is not True):
-                raise ValueError()
+            # A connection can outlive a grant. Commit the exact operation
+            # at the final boundary, before releasing any input.
+            if before_send is not None:
+                allowed = (before_send() if prepare_cpu and job is None else
+                           not prepare_cpu and job and before_send(req["program"],req["image"]))
+                if allowed is not True:
+                    raise ValueError()
             proc.stdin.write(payload)
             proc.stdin.write_eof()
             response = bytearray()
@@ -129,21 +132,21 @@ def call(config, job=None, *, timeout=21, before_send=None):
     return _exchange(config, job, 132 if job else timeout, before_send=before_send)
 
 
-def prepare(config):
+def prepare(config, *, before_send=None):
     """One owner request. No arbitrary commands, registry or image arguments."""
     if config.get("jobs") is not True:
         raise ValueError("Select a server that shares spare CPU.")
-    return _exchange(config, None, 125, prepare_cpu=True)
+    return _exchange(config, None, 125, prepare_cpu=True, before_send=before_send)
 
 
 def _exchange(config, job, timeout, *, prepare_cpu=False, before_send=None):
     """Bound the exchange and suppress remote errors, banners and untrusted output."""
     from .cloud_resources import _metrics
     try:
+        options = {"prepare_cpu": True} if prepare_cpu else {}
         if before_send is not None:
-            request = _call(config,job,before_send=before_send)
-        else:
-            request = _call(config,None,prepare_cpu=True) if prepare_cpu else _call(config,job)
+            options["before_send"] = before_send
+        request = _call(config, job, **options)
         result = asyncio.run(_bounded(request,timeout))
         if job:
             if isinstance(result["output"],str) and len(result["output"])<=2200:

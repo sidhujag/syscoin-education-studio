@@ -55,7 +55,11 @@ class Transport(TestCase):
                 return username=="studio" and key==allowed
 
         async def serve(proc):
-            payload=json.loads(await proc.stdin.read())
+            raw=await proc.stdin.read()
+            if not raw:  # A final authority refusal closes the empty stdin.
+                proc.exit(0)
+                return
+            payload=json.loads(raw)
             entered.append((proc.command,payload))
             body=dict(output="[42]") if "program" in payload else dict(metrics=SAMPLE,status="active",image=IMAGE)
             proc.stdout.write(json.dumps(body))
@@ -76,6 +80,24 @@ class Transport(TestCase):
         with self.assertRaises(ValueError):
             transport.prepare({**config,"jobs":False})
         self.assertEqual(len(self.seen),2)
+
+    def test_prepare_final_guard_before_stdin(self):
+        config=transport.profile(request(transport.identity("fixture"),self.client))
+        calls=[]
+        def denied():
+            calls.append("denied")
+            return False
+        with self.assertRaises(ValueError):
+            transport.prepare(config,before_send=denied)
+        self.assertEqual(calls,["denied"])
+        # Authentication can finish; the fixed process receives no payload.
+        self.assertEqual(self.seen,["studio"])
+        def allowed():
+            calls.append("allowed")
+            return True
+        self.assertEqual(transport.prepare(config,before_send=allowed),(SAMPLE,"active",IMAGE))
+        self.assertEqual(calls,["denied","allowed"])
+        self.assertEqual(self.seen,["studio","studio",(transport.COMMAND,dict(unit="rpc.service",jobs=True,prepare_cpu=True))])
 
     def test_real_ssh_encrypted_key_host_pin_and_fixed_program(self):
         trust=transport.identity("fixture")
@@ -101,6 +123,12 @@ class Access(TestCase):
     setUp,open,cold,identity,login = (web.VercelHTTP.setUp,web.VercelHTTP.open,web.VercelHTTP.cold,
                                      web.VercelHTTP.identity,web.VercelHTTP.login)
 
+    def prepared(self,result):
+        def dispatch(info,*,before_send):
+            self.assertTrue(before_send())
+            return result
+        return dispatch
+
     def offer(self):
         self.login()
         public=userkey()
@@ -119,7 +147,7 @@ class Access(TestCase):
 
     def test_only_fresh_owner_can_prepare_one_confirmed_missing_image(self):
         data=self.offer()
-        call=self.enterContext(patch.object(transport,"prepare",return_value=(SAMPLE,"active",IMAGE)))
+        call=self.enterContext(patch.object(transport,"prepare",side_effect=self.prepared((SAMPLE,"active",IMAGE))))
         reader=self.open()
         self.login("reader",reader)
         self.assertEqual(reader.post(web.API+"resource",json=data).status_code,403)
@@ -157,7 +185,7 @@ class Access(TestCase):
             dispatch.assert_not_called()
         self.login()
         self.assertTrue(self.client.get(web.API+"resources").json()["servers"][data["slot"]]["prepare_cpu"])
-        with patch.object(transport,"prepare",return_value=(SAMPLE,"active",IMAGE)) as dispatch:
+        with patch.object(transport,"prepare",side_effect=self.prepared((SAMPLE,"active",IMAGE))) as dispatch:
             self.assertEqual(self.client.post(web.API+"resource",json=data).json()["preparation"],"ready")
             dispatch.assert_called_once()
 
@@ -190,10 +218,84 @@ class Access(TestCase):
             self.assertFalse(servers.can_prepare(db,entry,latest,started+149))
             self.assertTrue(servers.can_prepare(db,entry,latest,started+150))
 
+    def test_revoked_after_ssh_setup_but_before_payload_is_not_dispatched(self):
+        data=self.offer()
+        token=self.client.cookies[web.cloud.SESSION]
+        async def connected(config,job,*,prepare_cpu,before_send):
+            self.assertIsNone(job)
+            self.assertTrue(prepare_cpu)
+            self.service.identity.logout(token)
+            self.assertFalse(before_send())
+            raise ValueError("No payload sent")
+        with patch.object(transport,"_call",side_effect=connected) as send:
+            self.assertEqual(self.client.post(web.API+"resource",json=data).status_code,428)
+            send.assert_called_once()
+        self.login()
+        row=self.client.get(web.API+"resources").json()["servers"][data["slot"]]
+        self.assertTrue(row["prepare_cpu"])
+        self.assertFalse(row["available"])
+        with patch.object(transport,"prepare",side_effect=self.prepared((SAMPLE,"active",IMAGE))) as send:
+            self.assertEqual(self.client.post(web.API+"resource",json=data).json()["preparation"],"ready")
+            send.assert_called_once()
+
+    def test_replaced_server_after_ssh_setup_does_not_dispatch_or_clear_newer_probe(self):
+        data=self.offer()
+        other=self.open(cookies=self.client.cookies)
+        async def connected(config,job,*,prepare_cpu,before_send):
+            self.assertIsNone(job)
+            self.assertTrue(prepare_cpu)
+            reply=other.post(web.API+"resource",json=dict(slot=data["slot"],revision=1,action="update",
+                label="No shared CPU",unit="rpc.service",jobs=False))
+            self.assertEqual(reply.status_code,200)
+            self.assertFalse(before_send())
+            raise ValueError("No payload sent")
+        with patch.object(transport,"_call",side_effect=connected) as send:
+            self.assertEqual(self.client.post(web.API+"resource",json=data).status_code,409)
+            send.assert_called_once()
+        row=other.get(web.API+"resources").json()["servers"][data["slot"]]
+        self.assertEqual(row["revision"],2)
+        self.assertFalse(row["jobs"])
+        self.assertFalse(row["available"])
+        with store.database(self.service.swarm.db_path) as db:
+            self.assertIsNotNone(db.execute("SELECT 1 FROM org_cpu_preparations WHERE slot=%s",(data["slot"],)).fetchone())
+
+    def test_preparation_guard_does_not_clear_intervening_probe(self):
+        data=self.offer()
+        pending=[]
+        async def connected(config,job,*,prepare_cpu,before_send):
+            with store.database(self.service.swarm.db_path,write=True) as db:
+                started,=db.execute("SELECT started FROM org_cpu_preparations WHERE slot=%s",(data["slot"],)).fetchone()
+                pending.append(started)
+                self.assertIsNotNone(org_fleet.begin_probe(db,data["slot"],1))
+            self.assertFalse(before_send())
+            raise ValueError("No payload sent")
+        with patch.object(transport,"_call",side_effect=connected) as send:
+            self.assertEqual(self.client.post(web.API+"resource",json=data).status_code,409)
+            send.assert_called_once()
+        with store.database(self.service.swarm.db_path) as db:
+            self.assertEqual(db.execute("SELECT started FROM org_cpu_preparations WHERE slot=%s",(data["slot"],)).fetchone()[0],pending[0])
+
+    def test_preparation_guard_does_not_clear_replaced_reservation(self):
+        data=self.offer()
+        replacement=[]
+        async def connected(config,job,*,prepare_cpu,before_send):
+            with store.database(self.service.swarm.db_path,write=True) as db:
+                started,=db.execute("SELECT started FROM org_cpu_preparations WHERE slot=%s",(data["slot"],)).fetchone()
+                replacement.append(started+1)
+                db.execute("UPDATE org_cpu_preparations SET started=%s WHERE slot=%s",(replacement[0],data["slot"]))
+            self.assertFalse(before_send())
+            raise ValueError("No payload sent")
+        with patch.object(transport,"_call",side_effect=connected) as send:
+            self.assertEqual(self.client.post(web.API+"resource",json=data).status_code,409)
+            send.assert_called_once()
+        with store.database(self.service.swarm.db_path) as db:
+            self.assertEqual(db.execute("SELECT started FROM org_cpu_preparations WHERE slot=%s",(data["slot"],)).fetchone()[0],replacement[0])
+
     def test_prepare_settles_once_after_original_session_is_revoked(self):
         data=self.offer()
         token=self.client.cookies[web.cloud.SESSION]
-        def dispatched(_):
+        def dispatched(_,*,before_send):
+            self.assertTrue(before_send())
             self.service.identity.logout(token)
             return SAMPLE,"active",IMAGE
         with patch.object(transport,"prepare",side_effect=dispatched) as send, \
@@ -211,7 +313,8 @@ class Access(TestCase):
 
     def during_prepare(self, report):
         data=self.offer()
-        def delayed(info):
+        def delayed(info,*,before_send):
+            self.assertTrue(before_send())
             # A new sample starts and commits while the single pull is outside
             # both databases. Its available reading may now be obsolete.
             with patch.object(transport,"call",return_value=(SAMPLE,"active",IMAGE)):
@@ -243,7 +346,8 @@ class Access(TestCase):
     def test_lost_receipt_no_retry_through_restart_or_another_tab(self):
         data=self.offer()
         other=self.cold(self.client)
-        def overlap(_):
+        def overlap(_,*,before_send):
+            self.assertTrue(before_send())
             self.assertEqual(other.post(web.API+"resource",json=data).status_code,409)
             raise ValueError("private")
         with patch.object(transport,"prepare",side_effect=overlap) as send:
@@ -256,14 +360,15 @@ class Access(TestCase):
     def test_inspection_after_download_lost(self):
         data=self.offer()
         reason="daemon_unreachable"
-        with patch.object(transport,"prepare",return_value=(SAMPLE,"active","",reason,True)):
+        with patch.object(transport,"prepare",side_effect=self.prepared((SAMPLE,"active","",reason,True))):
             page=self.client.post(web.API+"resource",json=data).json()
         self.assertEqual(page["preparation"],"unconfirmed")
         self.assertFalse(page["servers"][data["slot"]]["available"])
 
     def test_login_change_after_dispatch_cannot_certify_the_new_target(self):
         data=self.offer()
-        def sent(_):
+        def sent(_,*,before_send):
+            self.assertTrue(before_send())
             self.enterContext(patch.object(servers,"_select",side_effect=servers.Conflict("Changed")))
             return SAMPLE,"active",IMAGE
         with patch.object(transport,"prepare",side_effect=sent) as send:
@@ -274,7 +379,7 @@ class Access(TestCase):
     def test_failed_pull_is_still_failed_when_load_rises(self):
         data=self.offer()
         reason="image_missing"
-        with patch.object(transport,"prepare",return_value=({**SAMPLE,"load100":9999},"active","",reason,True)):
+        with patch.object(transport,"prepare",side_effect=self.prepared(({**SAMPLE,"load100":9999},"active","",reason,True))):
             page=self.client.post(web.API+"resource",json=data).json()
         self.assertEqual(page["preparation"],"failed")
 

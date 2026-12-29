@@ -166,7 +166,12 @@ html:has(#team-board:focus-within){overflow-anchor:none}
   #board-tools .tool-toggle{text-decoration:underline;text-underline-offset:4px}
 }
 @media(forced-colors:active){
-  #board-tools .tool-toggle[aria-expanded=true]{outline:1px solid ButtonText;outline-offset:-3px}
+  /* Keep the expansion marker inside the control and reserve the outline for focus. */
+  #board-tools .tool-toggle[aria-expanded=true]{position:relative}
+  #board-tools .tool-toggle[aria-expanded=true]::after{
+    content:"";position:absolute;inset:3px;border:1px solid ButtonText;border-radius:inherit;pointer-events:none;
+  }
+  #board-tools .tool-toggle:focus-visible{outline:2px solid Highlight;outline-offset:2px}
 }
 
 #board-status .board-retry{border-color:var(--hair)}

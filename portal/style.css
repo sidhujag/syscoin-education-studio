@@ -2738,7 +2738,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #chat-history>.chats{border:0;margin:0}
 #chat-history .chat-heading{align-items:center}
 #chat-history .chat-heading h2{max-width:100%}
-@media(any-pointer:coarse){#chat-history #history-close,#chat-history #chat-filter button{min-width:44px;min-height:44px}}
+@media(any-pointer:coarse){#chat-history #history-close,#chat-history #new-group,#chat-history #chat-filter button{min-width:44px;min-height:44px}}
 #briefing{grid-template-columns:1fr}
 
 #rail-board:empty,#rail-board:not(:empty)+#rail-summary{display:none}

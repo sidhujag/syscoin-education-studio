@@ -558,6 +558,44 @@ test("Find ranking restart · held first page keeps "+outcome+" keyboard context
   }
 });
 
+for(const height of [180,240])test("Find ranking restart · loading text stays visible through retry at 320x"+height,async t=>{
+  const {p,directory,find,pick,button,rows,state,calls}=await mount(t,320,height,false,true);
+  const held=Promise.withResolvers(),started=Promise.withResolvers(),cursor=2**45+135;
+  let attempts=0;
+  state.hook=data=>{
+    if(data.action!=="discover"||data.query!=="release")return;
+    if(data.cursor===cursor)return {restart:"Order changed",items:[],next:null};
+    if(++attempts===1)return {items:rows.slice(0,1),next:cursor};
+    if(attempts===2){started.resolve();return held.promise;}
+    return {items:rows.slice(1,2),next:null};
+  };
+  t.after(()=>held.resolve({items:[],next:null}));
+  await directory();await find();await button("Show more").press("Enter");
+  const restart=button("Start from the first page");await restart.waitFor();
+  assert.ok(await restart.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");await started.promise;
+  const check=async text=>{
+    const reading=await p.evaluate(()=>{
+      const el=document.activeElement,range=document.createRange();
+      range.selectNodeContents(el);
+      const r=range.getBoundingClientRect(),x=(r.left+r.right)/2;
+      const visible=y=>el.contains(document.elementFromPoint(x,y));
+      return {role:el.getAttribute("role"),text:el.textContent,top:r.top,bottom:r.bottom,
+        first:visible(r.top+1),last:visible(r.bottom-1)};
+    });
+    assert.equal(reading.role,"status");assert.match(reading.text,text);
+    assert.ok(reading.first&&reading.last,JSON.stringify(reading));
+  };
+  await check(/Loading/);await p.clock.fastForward(2300);await check(/Still loading/);
+  held.resolve({syntheticReadFailure:true});
+  const retry=button("Try again");await retry.waitFor();
+  assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");const result=pick(rows[1].title);await result.waitFor();
+  assert.ok(await result.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(calls.filter(d=>d.action==="discover"&&d.query==="release").map(d=>d.cursor),[0,cursor,0,0]);
+  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+});
+
 for(const width of [320,1180])test("Find search · modified vertical arrows preserve native editing at "+width,async t=>{
   const {p,panel,directory,pick,search,rows,calls,state}=await mount(t,width,width===320?640:420);
   let results=false;

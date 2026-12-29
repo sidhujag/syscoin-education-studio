@@ -318,6 +318,36 @@ class ContextEvidence(TestCase):
                 self.assertNotIn(summary, sources.get("recent", {}))
                 self.assertTrue(agent_recall.context_evidence(db, goal, self.agent, authored=True)[0])
 
+    def test_ranked_lessons_leave_room_for_the_current_observations(self):
+        from studio import agent_context, agent_local
+        notes = [self.agent.remember(f"Prior inspection {n}.") for n in range(agent_history.MAX_REFERENCES)]
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=2)
+            large = self.save(db, "schedule", dict(local_records={
+                key:agent_recall.record_pin(db, key) for key in notes}))
+            small = self.save(db, "checklist", dict(local_records={
+                self.sent:agent_recall.record_pin(db, self.sent)}))
+        goal = self.agent.goal("Inspection of the old schedule")
+        with self.agent.store() as db:
+            ranked = agent_memory.personal(db, goal, agent_local.now()).cards
+            self.assertCountEqual([card["view"]["source_id"] for card in ranked], [large, small])
+        with patch.object(agent_models, "complete", return_value=practice.response("answer", "Ready.")) as model:
+            result = self.agent.run(goal=goal, route=practice.ROUTE, decide=True)
+            self.assertEqual(result["state"], "completed")
+            self.assertIn("memory_context", result["receipt"])
+            self.assertEqual(Agent(self.agent.path).run(goal=goal, route=practice.ROUTE, decide=True), result)
+            model.assert_called_once()
+            packet = json.loads(model.call_args.args[1])["your_memory"]
+            self.assertEqual([(c["source_id"], c["number"]) for c in packet["reminders"]], [(small, 1)])
+            self.assertCountEqual([r["id"] for r in packet["recent_observations"]], [self.received, self.sent])
+            self.assertIn(agent_context.HISTORY_HINT, str(model.call_args))
+        with self.agent.store() as db:
+            reopened = agent_recall.exact_record(db, large, self.agent)
+            self.assertCountEqual([link["id"] for link in reopened["links"]], notes)
+            pin, observations = agent_recall.context_evidence(db, goal, self.agent, authored=True)
+            self.assertTrue(pin)
+            self.assertCountEqual(observations, [self.received, self.sent])
+
     def test_context_rejects_an_overfull_selection_before_reopening_it(self):
         with self.agent.store(write=True) as db:
             oversized = {self.received:agent_recall.record_pin(db, self.received),

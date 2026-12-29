@@ -67,7 +67,7 @@ def _contract(db,cards, scope=None):
     return guide, dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
 
 
-def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False,cards=()):
+def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False,reminders=None):
     """Same generic signed/local observation timeline, bounded current context."""
     from types import SimpleNamespace
     from . import agent_call_memory,agent_observation_turn as attention,agent_recall
@@ -84,13 +84,9 @@ def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False,cards=())
     # A profile-only offer may use approved observations, but it never
     # opens the private notebook or results behind familiar topics.
     sources=tuple(s for s in approval[1] if not profile_only or s in attention.SOURCES)
-    # Explicit cards already occupy part of this decision's evidence budget.
-    reserved = agent_recall._ContextMemo()
-    for card in cards:
-        memory._valid(db, card["origins"], reserved)
     rows,omitted=agent_context.recent(db,agent,sources,limit=memory.RECENT_OBSERVATIONS,
                                      exclude_events=exclude_events,prompt_ids=exclude,
-                                     reserved=reserved.references())
+                                     reminders=reminders)
     packed,reduced=agent_context.pack((item,agent_context.payload(item)) for item in rows)
     omitted|=reduced
     for item,body in packed:
@@ -115,7 +111,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
     if not preview:
         memory.compact(db, now)
     original=prompt
-    def recent_context(frame):
+    def recent_context(frame, reminders=None):
         if not route or getattr(decision,"local_ids",()):
             return None
         # A message's exact current receipt (and any signed recalled event
@@ -127,7 +123,11 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             events.update(line["id"] for line in frame.recent if type(line.get("id")) is int)
             if frame.event:
                 events.add(frame.event)
-            excluded.update(agent_context.projected_ids(frame.cards))
+            if reminders is None:
+                excluded.update(agent_context.projected_ids(frame.cards))
+            else:
+                # Linked originals only count as shown if their lesson fits.
+                excluded.update(c["view"]["source_id"] for c in reminders if "source_id" in c["view"])
         if event:=getattr(decision,"event",None):
             events.add(event)
         if decision:
@@ -139,7 +139,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             excluded.update(item["id"] for item in body.get("local_history",{}).get("items",()))
         return _recent(db,route,exclude_events=events,exclude=excluded,
                        profile_only=frame is not None and not (frame.source or frame.draft_context),
-                       cards=frame.cards if frame and frame.scope=="personal" and frame.source else ())
+                       reminders=reminders)
     # Eligibility uses the frozen private goal scope, not this turn's menu.
     if frame is None and goal:
         # Local attention receives a private optional lesson in the same paid
@@ -204,8 +204,11 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
     if not frame:
         return prompt, instructions, schema, None
     omitted=False
-    if recent:=recent_context(frame):
+    reminders = list(frame.cards) if frame.scope=="personal" and frame.source else None
+    if recent:=recent_context(frame, reminders):
         records,pins,omitted=recent
+        if reminders is not None:
+            frame=replace(frame,cards=tuple(reminders))
         if records:
             frame=replace(frame,recent_observations=records,recent_pins=pins)
         if omitted:

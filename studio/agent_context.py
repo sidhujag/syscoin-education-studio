@@ -191,13 +191,38 @@ def pack(entries,*,budget=3600,limit=None,keep_first=False):
     return result,True
 
 
+def _fit_reminders(db, reminders, fresh):
+    """Keep explicit inputs and fit whole ranked lessons around current observations."""
+    from . import agent_history, agent_memory, agent_recall
+    used = set(fresh)
+    ranked = {}
+    for i, card in enumerate(reminders):
+        evidence = agent_recall._ContextMemo()
+        current = agent_memory._valid(db, card["origins"], evidence)
+        if card.get("key"):
+            ranked[i] = evidence.references() if current else None
+        else:
+            # An explicit history page or pinned note is part of the request.
+            used.update(evidence.references())
+    keep = []
+    for i, card in enumerate(reminders):
+        if i in ranked:
+            needed = ranked[i]
+            if needed is None or len(used.union(needed)) > agent_history.MAX_REFERENCES:
+                continue
+            used.update(needed)
+        keep.append(card)
+    return keep, used
+
+
 def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_events=(),
-           prompt_ids=(), reserved=()):
+           prompt_ids=(), reminders=None):
     """Return original rows in packing priority and whether this view may be incomplete.
 
     Look back one extra page per source so a busy thread cannot consume the
     whole candidate window. Callers pack against their own byte budget and
-    present the selected rows chronologically.
+    present the selected rows chronologically. If given, narrow the caller's
+    draft reminder list before it numbers the cards and binds the receipt.
     """
     if type(limit) is not int or not 1<=limit<=128:
         raise ValueError("Choose a bounded history count.")
@@ -241,13 +266,21 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
     # still be offered through ordinary history. Never trim its evidence.
     from . import agent_history
     ordered = latest + rest
-    selected, used = [], set(reserved)
+    selected, used = [], set()
     # Leave space for the observations themselves. In a busy second a
     # previous summary can sort before the new messages it never saw.
     for item in ordered[:limit]:
         if item["id"] not in origins and len(used) < agent_history.MAX_REFERENCES:
             used.add(item["id"])
+    projected = set()
+    if reminders:
+        kept, used = _fit_reminders(db, reminders, used)
+        omitted |= len(kept) < len(reminders)
+        reminders[:] = kept
+        projected = projected_ids(kept)
     for item in ordered:
+        if item["id"] in projected:
+            continue
         if len(selected) == limit:
             omitted = True
             break

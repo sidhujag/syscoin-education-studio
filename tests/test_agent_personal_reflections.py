@@ -196,8 +196,20 @@ class Reflections(TestCase):
         self.assertEqual(fields["properties"]["reflection"]["properties"]["replaces"]["enum"], [0,2])
         self.turn("Cedars")
         self.assertEqual([v.get("aspect") for v in self.projection["reminders"]], [None,"habit"])
+        prior=self.worker.reflections()
         self.worker.memory(core=[])
-        self.assertEqual(self.worker.reflections(), [])
+        self.assertEqual({row["id"] for row in self.worker.reflections()},
+                         {row["id"] for row in prior})
+        self.assertEqual(self.worker.memory()["core"],[])
+        self.turn("Cedars")
+        self.assertEqual([v.get("aspect") for v in self.projection["reminders"]],["habit"])
+        self.assertTrue(all(v["source_kind"]!="note" for v in self.projection["reminders"]))
+        self.assertEqual(self.worker.memory()["core"],[])
+        # Forget is a separate deliberate choice, and still cascades.
+        ancestor=next(row["id"] for row in prior if row["aspect"]=="question")
+        self.assertEqual(self.worker.forget_reflection(ancestor),2)
+        self.assertEqual(self.worker.reflections(),[])
+        self.assertIn(pinned,[item["id"] for item in self.worker.inspect()["memories"]])
 
     def test_private_inclination_can_reverse_without_sharing_the_incident(self):
         opportunity = [dict(title="Review documentation")]
@@ -523,7 +535,7 @@ class Reflections(TestCase):
         self.assertEqual(fields["used"]["items"]["enum"],[1])
         self.assertNotIn("parents",fields)
 
-    def test_two_distinct_cores_are_required_and_removing_one_retires_descendants(self):
+    def test_two_distinct_cores_are_required_unpin_keeps_learning_and_correction_invalidates(self):
         notes = [self.worker.remember(t) for t in ("Inspect the retail build.", "Check the nightly build.")]
         self.worker.memory(core=notes)
         for parents in ([1], [1, 1], [1, 3], [1, True]):
@@ -539,8 +551,27 @@ class Reflections(TestCase):
         self.assertEqual(child["parents"], [row["id"]])
         self.assertEqual(set(child["work"]), {goal, follow})
         self.worker.memory(core=notes[:1])
-        self.assertEqual(Agent(self.worker.path).reflections(), [])
-        self.assertEqual(len(self.worker.inspect()["memories"]), 2)
+        cold=Agent(self.worker.path)
+        self.assertEqual({r["id"] for r in cold.reflections()},{row["id"],child["id"]})
+        self.assertEqual(cold.memory()["core"],notes[:1])
+        self.assertEqual(len(cold.inspect()["memories"]),2)
+        self.turn("Compare")
+        self.assertEqual([r["source_id"] for r in self.projection["reminders"]
+                          if r["source_kind"]=="note"],notes[:1])
+        self.assertEqual(cold.memory()["core"],notes[:1])
+        from studio import agent_recall
+        with cold.store() as db:
+            selector=dict(query="",cursor="",open=[notes[1]])
+            page=agent_recall.model_page(db,cold,selector)
+            self.assertEqual([item["id"] for item in page["items"]],notes[1:])
+            self.assertIn("Check the nightly build.",page["items"][0]["text"])
+        # Changing the exact underlying note, not its selection status,
+        # invalidates both original and derived learned content.
+        with cold.store(write=True) as db:
+            db.execute("UPDATE memories SET text=? WHERE id=?",("Check the weekly build instead.",notes[1]))
+        self.assertEqual(cold.reflections(),[])
+        self.assertEqual(cold.memory()["core"],notes[:1])
+        self.assertEqual(len(cold.inspect()["memories"]),2)
 
     def test_only_a_confirmed_use_refreshes_a_lesson_once(self):
         first = self.turn("Canary", lesson("Canary", "Check the manifest."), decision=True)

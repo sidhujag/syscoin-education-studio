@@ -161,12 +161,6 @@ def configure(db, *, enabled=None, profile=None, core=None):
               old["core"] if core is None else encode(core), audience)
     if values != tuple(old)[1:5]:
         db.execute("UPDATE agent_mind SET enabled=?,profile=?,core=?,owner=?,revision=revision+1", values)
-        # Clear retired notes and their derivatives, even when one is still
-        # around as an unrelated personal note or in a portable backup.
-        removed = set(json.loads(old["core"])) - set(json.loads(values[2]))
-        if removed:
-            _retire(db, {r["id"] for r in db.execute("SELECT id,origins FROM agent_insights")
-                         if removed.intersection(json.loads(r["origins"]).get("notes", {}))})
     return dict(enabled=bool(values[0]), profile=values[1], core=json.loads(values[2]),
                 reflections=db.execute("SELECT count(*) FROM agent_insights").fetchone()[0])
 

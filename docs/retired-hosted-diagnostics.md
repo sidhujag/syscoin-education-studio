@@ -147,12 +147,11 @@ handlers (`org_personal.offer/apply/private_reply` and
 `org_private_notes.offer/apply`) are removed. Their former mutation-only tests
 lived in `test_org_personal` (malformed hosted mutation, duplicate/rollback
 hosted commit, and foreign edit) and `test_org_private_notes` (mixed hosted
-mutation and hosted model output projection). The remaining historical read,
-exact source/revision, private call/DM scope, key/actor isolation, encrypted
-record, and credential boundary tests seed synthetic historical records
-directly and retain their reader checks. No stored data, schema, record
-cryptography, or current signed replay/lineage checks are changed. Current
-agent-owned private memory and account handling remain separate.
+mutation and hosted model output projection). The disconnected historical account and note cognition readers (including
+private-note lookup and English identifier-request parsing) are also removed.
+Current private dialogue admission, signed voice isolation, encrypted credential
+operations, existing stored records and generic shared source lineage remain
+unchanged; independent workers keep their own private notes and accounts.
 
 ### Retired central study offer scheduler
 

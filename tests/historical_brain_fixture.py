@@ -157,8 +157,6 @@ def _personal(db, who, context, now, index, trace, *, browse=False, include_hist
         # assignment filtering separately watches what the worker receives.
         from studio import org_lineage
         context["you"]["focus"] = org_lineage.Inputs().focus(db,now,who)
-    from studio import org_personal
-    org_personal.prune_history(db,who["id"],context)
     org_spoken.attach(db,who,now,context,trace,include_history=include_history)
 
 

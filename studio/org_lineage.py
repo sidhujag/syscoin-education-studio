@@ -227,14 +227,7 @@ class Inputs:
         self.peer_view = None
         self.conversation_scope = self.conversation_view = None
         self.setup_status = None
-        self.personal_scope = None
         self.calendar_current = None
-        self.personal_views = []
-        self.verified_aliases = set()
-        self.private_records = None
-        self.private_views = []
-        self.private_lookup = False
-        self.private_misses = []
 
     def focus(self, db, now, who):
         """Use only this member's current step and its explicitly credited source."""
@@ -292,22 +285,6 @@ class Inputs:
         if self.setup_views:
             from . import org_setup
             if not org_setup.current(db,now,self):
-                return False
-        if self.personal_scope or self.personal_views:
-            from . import org_personal
-            if self.personal_scope:
-                who,context=self.personal_scope
-                if (not org_personal.worker_private(db,who,context,now)
-                        or not departure_only and not org_personal.summary_current(db,who,context,now)):
-                    return False
-            if not departure_only and not org_personal.current(db,now,self.personal_views):
-                return False
-        if self.private_records is not None or self.private_views:
-            from . import org_private_notes
-            if (not self.personal_scope or not org_private_notes.summary_current(
-                    db,*self.personal_scope,now,records=self.private_records)
-                    or not org_private_notes.current(db,now,self.private_views+self.private_misses,
-                                                     records=self.private_records)):
                 return False
         if self.skills or self.skill_choices or self.skill_offer:
             from . import org_skills

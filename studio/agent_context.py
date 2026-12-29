@@ -220,9 +220,9 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
     """Return original rows in packing priority and whether this view may be incomplete.
 
     Look back one extra page per source so a busy thread cannot consume the
-    whole candidate window. Callers pack against their own byte budget and
-    present the selected rows chronologically. If given, narrow the caller's
-    draft reminder list before it numbers the cards and binds the receipt.
+    whole candidate window. Older records outside that page require explicit
+    recall. Callers pack the combined view and present rows chronologically.
+    Narrow any draft reminders before numbering cards and binding the receipt.
     """
     if type(limit) is not int or not 1<=limit<=128:
         raise ValueError("Choose a bounded history count.")
@@ -252,6 +252,11 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
         # Records already put away by the agent age out with the ordinary
         # window. Personal results have no inbox disposition.
         if len(latest)+len(rest)>=limit and item.get('pending') is False:
+            omitted=True
+            continue
+        # A record that cannot fit even alone, including its labels and any
+        # safe excerpt, must not consume a thread slot or receipt budget.
+        if not pack([(item,payload(item))])[0]:
             omitted=True
             continue
         # Adapters without a stable thread key are represented by source.

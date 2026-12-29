@@ -1,12 +1,57 @@
 """Bounded private context across signed Studio events and local call receipts."""
+import asyncio
+import json
+from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
 
-from studio import agent_context, agent_observation_turn as attention, agent_recall, agent_reflection
+from studio import agent_arrival, agent_context, agent_live_sdk, agent_observation_turn as attention, agent_recall, agent_reflection
 from tests import test_agent_unified_experience as experience
 from tests.borrowed_fixture import setup_fixture
 
 
 class DenseContext(TestCase):
+    def test_oversized_captions_leave_the_next_complete_observation_available(self):
+        f=setup_fixture(self,experience.UnifiedExperience())
+        meeting=f.live.reserve("Meet")
+        meeting.dispatch()
+        meeting.settle({"session_id":"past"},final=False)
+        note="Livraison reportée à jeudi."
+        # Even when the text fits by itself, its source and receipt must fit too.
+        words=["บันทึก"*195,"ref-"*875]
+        captions=[note]+[str(i)+words[i%2] for i in range(12)]
+        meeting.remember_captions("past",[dict(type="session.input_transcript.delta",
+            event_id=f"part-{i}",start_ms=i*10,end_ms=i*10+9,delta=text) for i,text in enumerate(captions)])
+        meeting.settle({"seconds":1},final=True)
+        with f.agent.store() as db:
+            rows=attention.observations(db,f.agent,["meet_calls"],limit=24)
+            self.assertEqual([r["body"]["text"] for r in rows],captions[::-1])
+            records,pins,partial=agent_reflection._recent(db,experience.ROUTE)
+            self.assertTrue(partial)
+            expected=rows[-1]
+            self.assertEqual(records,(agent_context.payload(expected),))
+            key=expected["id"]
+            self.assertEqual(pins,{key:agent_recall.record_pin(db,key,f.agent)})
+
+        call=f.live.reserve()
+        call.dispatch()
+        call.settle({"session_id":"current"},final=False)
+        call.begin_observer("current")
+        frames=[]
+        async def append(event):
+            self.assertEqual(event["type"],"session.thinking.append")
+            frames.append(event["content"])
+        relay=agent_live_sdk._Relay(call,SimpleNamespace(send=append),None,set(),"fixture")
+        with patch.object(agent_arrival,"https",return_value=f.transport), \
+             patch.object(type(call),"observer_current",return_value=True):
+            asyncio.run(relay.refresh_context())
+            output="".join(frames)
+            asyncio.run(relay.refresh_context())
+        self.assertEqual("".join(frames),output)
+        self.assertIn(agent_context.HISTORY_HINT,output)
+        self.assertEqual(json.loads(output[output.index("[{"):]),list(records))
+        self.assertEqual(relay.context_seen,{key:expected["body_stamp"]})
+
     def test_fresh_agent_has_no_history_hint(self):
         f=setup_fixture(self,experience.UnifiedExperience())
         with f.agent.store() as db:

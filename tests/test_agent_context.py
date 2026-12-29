@@ -42,6 +42,16 @@ class AgentContextTests(TestCase):
         self.assertTrue(text.startswith(start) and text.endswith(end))
         self.assertEqual(captions[0][1]["text"],text)
 
+    def test_recent_keeps_an_intact_identifier_at_the_exact_view_budget(self):
+        item=observation(1,text="")
+        identifier="x"*(3600-len(encode([item["body"]]).encode()))
+        item["body"]["text"]=identifier
+        self.rows.return_value=[observation(2,text=identifier+"x"),item]
+        rows,omitted=agent_context.recent(self.db,self.agent,self.sources,limit=1)
+        self.assertEqual(rows,[item])
+        self.assertTrue(omitted)
+        self.assertEqual(len(encode([agent_context.payload(item)]).encode()),3600)
+
     def test_flattened_tool_groups_at_the_exact_byte_boundary(self):
         spoken=dict(role="user",content="Pour demain. "*70)
         tool=[dict(type="function_call",call_id="a"),dict(type="function_call_output",call_id="a",output="OK")]

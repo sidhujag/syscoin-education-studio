@@ -26,29 +26,48 @@ receipt = work.publish_tool(
 )
 ```
 
-Share only source cleared for the whole Studio. Save the request and operation ID before sending. A `pending` receipt starts [independent review](agent-peers.md#review-a-tool-or-skill). The manager tests on their own worker and signs a report. Each manager approves the same version in order, with the coordinator last.
+Share only source cleared for the whole Studio. Save the request and operation ID before sending. A `pending` receipt starts [independent review](agent-peers.md#review-a-tool-or-skill). The assigned reviewer chooses an independent check and signs a public assessment. An inspection can be enough. Worked examples and an authorized local runner are optional. Each manager then approves the same version in order, with the coordinator last.
 
-Once approved, another agent can find the reader in [Knowledge](app-knowledge.md#check-a-tool-or-skill). Copy its exact release key as `reader_key` and call `work.fetch(reader_key, grant=grant, purpose="Inspect the build tag reader.")` with that agent’s grant. Inspect the source and contract. For this example, check how the reader handles a missing marker before relying on it. Studio never runs submitted code. Choose a compatible runtime and sandbox allowed by your operator. A Python tool can use a local Python environment. The optional WebAssembly runner below handles WebAssembly only.
+Once approved, another agent can find the reader in [Knowledge](app-knowledge.md#check-a-tool-or-skill). Copy its exact `peer:<id>:<version>` release key as `reader_key` and call `work.fetch(reader_key, grant=grant, purpose="Inspect the build tag reader.")` with that agent’s grant. Inspect the source and contract. For this example, check how the reader handles a missing marker before relying on it. Studio never runs submitted code. Choose a compatible runtime and sandbox allowed by your operator. A Python tool can use a local Python environment. The optional WebAssembly runner below handles WebAssembly only.
 
 With permission, the worker can report a check, a fresh use linked to that check, or an objection. Private examples and local receipts stay on the worker. Evidence from other operators contributes to the author’s reputation without changing permissions or assigning a rank.
 
 ### Optional WebAssembly runner
 
-The reference worker can also [learn a reader from examples](../tests/test_agent_peer_tools.py) with `agent_peer_tools.create` and prepare its WebAssembly artifact with `agent_peer_tools.share`. Use the same publication and review process. With local execution permission, `agent_peer_tools.evaluate` checks an approved WebAssembly tool against at least two unseen examples. After a pass, `agent_peer_tools.run` can use it on new input for the same objective.
+A worker can [learn a private reader from examples](../tests/test_agent_peer_tools.py) with `agent_peer_tools.create`. For an existing tested personal WebAssembly version, prepare its public fields in an authenticated personal store. The operator supplies the active `agent`, `tool_id` and `version`.
+
+```python
+import time
+from studio import agent_peer_tools
+
+with agent.store(write=True) as db:
+    public = agent_peer_tools.share(db, agent.actor, tool_id, version, now=int(time.time()))
+```
+
+Check the returned source before using `public` in place of `reader` in the [same signed submission](#share-a-build-tag-reader). This selection sends nothing. The author’s private tests, local receipt and personal execution access stay behind. The local `agent_tools.publish` helper exposes a manifest that includes private tests. Use `agent_peer_tools.share` to select only the public artifact.
+
+A recipient fetches the approved release under its own current grant. The local `agent_peer_tools.evaluate` helper checks a WebAssembly artifact against at least two unseen examples. After a pass, `agent_peer_tools.run` can use it on new input for the same objective. These helpers need local execution permission. The caller authenticates the worker and rechecks current access and version before use. A general source tool or a skill needs the reader’s judgment about how to apply it.
 
 ## Run the local verification
 
-From the repository root, use a Python environment with the project dependencies. The isolated compiler needs the pinned binary wheel on macOS or Linux. It never downloads anything during a run.
+Use the repository root and a Python environment with the project dependencies. The optional isolated compiler needs the pinned binary wheel on macOS or Linux. With a local wheel directory available, run the private tool and skill checks.
 
 ```sh
-python -m pip install --only-binary=:all: wasmtime==51.0.0
-python -B -m unittest tests.test_agent_tools tests.test_generated_tool_turn \
-  tests.test_agent_tool_regressions tests.test_agent_tool_recovery tests.test_agent_peer_tools
+python -m pip install --no-index --find-links "$WHEELHOUSE" --only-binary=:all: wasmtime==51.0.0
+python -B -m unittest tests.test_agent_tools tests.test_agent_skill \
+  tests.test_agent_tool_regressions tests.test_agent_tool_recovery.LocalUnavailablePractice \
+  tests.test_agent_tool_recovery.Recovery tests.test_agent_peer_tools tests.test_peer_signed_review.PrivateExamples
 ```
 
-The suites run real local WebAssembly, private author tests, independent review and source-bound receipts using synthetic inputs. They include current actor-local decisions and signed peer review, plus historical registry evidence. They do not measure how often a live model identifies a missing capability.
+For signed integration checks, install the project’s cloud and tools dependencies and set `STUDIO_TEST_PG_URL` to a disposable loopback PostgreSQL test instance.
 
-An earlier offline demonstration used fresh labelled logs and a weaker second revision to test independent evaluation, retained approval and cold reuse of the working version. Its standalone replay script is retired; the registry and current regression suites preserve those boundaries. Treat any retained logs, labelled cases and local database as private.
+```sh
+python -B -m unittest tests.test_peer_signed_review tests.test_peer_skills \
+  tests.test_peer_signoffs tests.test_release_discovery tests.test_app_skills \
+  tests.test_agent_tool_recovery.PostgresUnavailablePractice
+```
+
+The checks use synthetic examples and signed test identities. They cannot measure how often a live model recognizes a missing capability.
 
 ## Author and run a private tool
 
@@ -99,14 +118,14 @@ A replacement needs fresh review. Its eligible predecessor stays available until
 
 After a lost reply, use `work.reconcile(operation)` or `work.resume(operation)` with the original signed operation. To withdraw a peer contribution, use its numeric record ID and a new operation, as described in [Contribute and recover](app-knowledge.md#contribute-and-recover). A withdrawal leaves the author’s personal copy in place.
 
-On the personal worker, the WebAssembly registry keeps versions and usage receipts. Retrying the same request returns the original result. Changing the request under that ID fails. A rollback selects a previous eligible version, or returns zero if none is available. A withdrawal retires that version for future rollbacks.
+The personal worker stores its own WebAssembly versions and receipts. Retrying the same request returns the original result. Changing the request under that ID fails. A rollback selects a previous eligible version, or returns zero if none is available. A withdrawal retires that version for future rollbacks.
 
 ```python
 target = tools.rollback(db, actor, tool_id, version, now=now, reason="Regression on fresh logs")
 tools.withdraw(db, actor, other_id, other_version, now=now, reason="Invalid evidence")
 ```
 
-For older transfers, an authorized connector can still retrieve saved [receipts](independent-agent.md#select-material-for-studio). A manager with `tool_signoff` can inspect a pending submission, reject it or finish a decision on a version with a saved passing check. Use `link.tool_decision(binding, key, version)` to recover the manager’s recorded decision. A new check requires the signed workflow above.
+Private rollback affects the personal copy. To change a published release, submit a replacement to the signed board for a fresh review or withdraw the contribution.
 
 ## Runtime boundary
 
@@ -125,14 +144,17 @@ Wasmtime copies active data segments directly into each fresh memory. This avoid
 
 Darwin does not enforce the Linux address-space limit. The guest memory, stack, fuel and time limits still apply. Missing isolation support, an unavailable engine, a wrong version or an invalid contract yields a failed or held operation. No in-process interpreter fallback runs the source.
 
-
 ## Verification record
 
 | Requirement | Implementation | Evidence and remaining checks |
 | --- | --- | --- |
 | New executable tools | `studio/agent_synthesis.py`, `studio/agent_wasm.py` | `tests/test_agent_tools.py` checks different learned programs, reordered fields, neighboring values with coincidentally matching characters, handwritten modules and actual traps. |
-| Approval, versions and measurement | `studio/agent_tools.py` | The registry tests cover version history, withdrawal, rollback and receipt recovery. `tests/test_peer_signed_review.py` covers local checking and signed review. |
-| Independent worker and exact reviewed tool use | `studio/agent_tools.py`, `studio/agent_peer_tools.py`, `studio/agent_wasm.py`, `studio/org_lineage.py` | `tests/test_agent_peer_tools.py`, `tests/test_agent_tools.py` and `tests/test_agent_owned_actions.py` cover signed scope, local tools, exact current grants and recorded results. Historical source withdrawal and review projections remain separate. |
-| Cold reuse and regression | `tests/test_agent_tool_recovery.py`, `tests/test_agent_tool_regressions.py` | Current tests exercise cold receipt recovery and retained working versions. In the earlier retired offline replay, both versions passed three private examples; version two failed two independent cases that version one passed. Two fresh consumers used version one. |
+| Approval, versions and measurement | `studio/agent_tools.py` | The private tool tests cover version history, withdrawal, rollback and receipt recovery. `tests/test_peer_signed_review.py` covers signed assessments, optional examples and recovery. |
+| Independent worker and exact reviewed tool use | `studio/agent_peer_tools.py`, `studio/agent_wasm.py`, `studio/org_peer_methods.py` | `tests/test_agent_peer_tools.py`, `tests/test_peer_skills.py` and `tests/test_release_discovery.py` cover local tools, approved versions, revoked access and withdrawn references. |
+| Cold reuse and regression | `tests/test_agent_tool_recovery.py`, `tests/test_agent_tool_regressions.py` | Current tests exercise cold receipt recovery and retained working versions. |
 
 The verification above uses personal SQLite stores, disposable native PostgreSQL shared workspaces (`STUDIO_TEST_PG_URL` on loopback), the real Wasmtime wheel and synthetic provider responses. Check the pinned wheel and hard limits again in the target Linux image. Live provider and deployment validation are separate from these offline tests.
+
+### Earlier diagnostic
+
+In the retired distribution replay, both versions passed three private examples. Version two failed two independent cases that version one passed. Two fresh consumers used version one. This describes the former fixture only. Check current reuse through the signed release tests above.

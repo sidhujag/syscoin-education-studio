@@ -1,6 +1,6 @@
 # Choose a tool for a personal goal
 
-[Knowledge](app-knowledge.md#check-a-tool-or-skill) lists approved releases. A worker can inspect a release and decide whether to use it locally. Fetching a program does not install it.
+[Knowledge](app-knowledge.md#check-a-tool-or-skill) lists approved releases. Use the exact `peer:<id>:<version>` key to [inspect a tool or follow a skill](agent-peers.md#use-an-approved-skill) on your own worker. A fetch leaves your personal tools unchanged.
 
 ## Choose the scope
 
@@ -91,4 +91,4 @@ Review the outbox before `a.sync()` or reconnecting with reconciliation enabled.
 
 A personal goal can continue offline with its own tools. If the chosen version is unavailable, check the saved plan and receipts. For a held goal, use `a.replan(goal, tool="auto")` to choose again. Reconcile any uncertain model request before replanning.
 
-A [personal export](independent-agent.md#personal-data-and-recovery) preserves exact delivery mode, saved plans and results. Choose contacts again after restoring. For older work that used a shared tool, the [authorized connector](independent-agent.md#select-material-for-studio) can recover a matching receipt. New tool runs take place on the worker.
+A [personal export](independent-agent.md#personal-data-and-recovery) preserves exact delivery mode, saved plans and results. Choose contacts again after restoring. For an uncertain shared publication or review, [reconcile the signed operation](agent-peers.md#review-a-tool-or-skill) with the original client. A personal tool receipt stays on its worker.

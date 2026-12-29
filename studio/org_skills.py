@@ -532,8 +532,8 @@ def _visible(db,who,row,item):
             who["id"] in (row["author"],item["actor"],_reviewer(db,row)))
 
 
-def _run_values(db, actor, row, raw, catalog=None):
-    values,pin = ops.resolve(db,actor,row["field"],raw[0],catalog)
+def _run_values(db, actor, row, raw):
+    values,pin = ops.resolve(db,actor,row["field"],raw[0])
     if raw!=_binding(db,actor,row,raw[0],pin):
         raise ValueError("The inputs changed.")
     return values
@@ -571,22 +571,22 @@ def trial(db, actor, trial_id):
 def _team_usage(db, row, now):
     """Count current receipts and distinct adopters without disclosing anyone's inputs."""
     from . import org_economy
-    from .catalog import _load_catalog
-    from pathlib import Path
-    runs, people, catalog = 0, set(), None
+    runs, people = 0, set()
     economy = org_economy.installed(db)
     with db.stream("""SELECT * FROM org_skill_trials WHERE skill=%s AND revision=%s AND digest=%s
             AND phase='run' AND ok=1 AND created<=%s""",
             (row["id"],row["revision"],row["digest"],now)) as trials:
         while batch := trials.fetchmany(256):
-            if catalog is None and row["field"].startswith("source_"):
-                catalog = _load_catalog(Path(__file__).resolve().parents[1] / "sources")
-            valid = set()
+            valid, resolved = set(), set()
             for item in batch:
                 try:
-                    if _intact(item,row):
-                        _run_values(db,item["actor"],row,json.loads(item["inputs"]),catalog)
-                        valid.add(item["id"])
+                    if not _intact(item,row):
+                        continue
+                    binding = item["actor"], item["inputs"]
+                    if binding not in resolved:
+                        _run_values(db,item["actor"],row,json.loads(item["inputs"]))
+                        resolved.add(binding)
+                    valid.add(item["id"])
                 except (ValueError, TypeError, IndexError):
                     continue
             runs += len(valid)
@@ -644,7 +644,7 @@ def team_versions(db, now):
                         continue
             except ValueError:
                 continue
-            yield dict(key=f"skill:{row['id']}:{row['revision']}",kind="skill",title=card["name"],
+            yield dict(key=f"skill:{row['id']}:{row['revision']}",kind="skill",title=card["intent"].capitalize(),
                        version=row["revision"],author=row["author"],state=row["state"],updated=row["updated"],
                        reviewer=pending[0] if pending else "",reviews_left=len(pending),reference="")
 

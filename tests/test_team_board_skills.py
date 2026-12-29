@@ -2,12 +2,12 @@
 
 from unittest import TestCase
 
-from studio import org_economy as economy, org_skills as skills, org_store as store
-from tests import seeded_roster
+from studio import org_economy as economy, org_knowledge, org_skills as skills, org_store as store
+from tests import seeded_roster, test_org_economy
 from tests.native_pg_fixture import reopen_workspace
 from tests.test_org_economy import run, tool
 from tests.test_org_shared_skills import APPROVE, CHECK, SHARE, WITHDRAW, approved, release
-from tests.test_org_skills import NOW, PUBLIC, apply
+from tests.test_org_skills import NOW, apply
 
 
 class TeamSkills(TestCase):
@@ -16,8 +16,8 @@ class TeamSkills(TestCase):
 
     def test_review_progress_reopens_without_private_labels_examples_or_team_tools(self):
         with store.database(self.path, write=True) as db:
-            self.assertIn("awaits", apply(db, "operations", **SHARE))
-            expected = dict(key="skill:1:1", kind="skill", title="studio_1_source_words", version=1,
+            self.assertIn("awaits", apply(db, "operations", **dict(SHARE, field="lookup_speedup")))
+            expected = dict(key="skill:1:1", kind="skill", title="Lookup speedup, largest absolute adjacent gap", version=1,
                             author="operations", state="pending", updated=NOW, reviewer="engineering-team",
                             reviews_left=3, reference="")
             self.assertEqual(list(skills.team_versions(db, NOW)), [expected])
@@ -47,9 +47,10 @@ class TeamSkills(TestCase):
                 self.assertEqual((row["runs"], row["reusers"]), (runs, people))
 
             counts(0, 0)
-            self.assertFalse(skills.call(db, "visual", NOW, 1, 1, PUBLIC[:1])["ok"])
             trial = run(db, 1, "visual", turn=-81, call_id="original")
             self.assertEqual(trial, run(db, 1, "visual", turn=-81, call_id="original"))
+            refs = skills.trial(db, "visual", trial)["refs"]
+            self.assertFalse(skills.call(db, "visual", NOW, 1, 1, refs[:1])["ok"])
             counts(1, 0)
             use = economy.adopt(db, "visual", NOW, trial, "largest_gap", "Used in a report.")
             other = run(db, 1, "marketing")
@@ -85,7 +86,26 @@ class TeamSkills(TestCase):
             self.assertEqual(items(), {("skill:1:1", "approved", 1)})
             self.assertIn("withdrawn", apply(db, "operations", **WITHDRAW))
             self.assertFalse(items())
-            self.assertTrue(skills.call(db, "rpc", NOW, 1, 1, PUBLIC)["ok"])
+            self.assertTrue(skills.trial(db, "rpc", run(db, 1, "rpc"))["ok"])
+
+    def test_withdrawn_input_cannot_back_a_run_or_adoption(self):
+        with store.database(self.path, write=True) as db:
+            db.execute("UPDATE org_control SET enabled=1")
+            approved(db, proposal=dict(SHARE, field="lookup_speedup", steps=["max"], expected=10),
+                     check=dict(CHECK, expected=9))
+            job = test_org_economy.Economy().benchmark(db, NOW, 1)
+            trial = run(db, 1, "rpc", refs=[str(job)], now=NOW+2)
+            economy.adopt(db, "rpc", NOW+2, trial, "max", "Used the peak.")
+
+            def usage():
+                row, = skills.team_versions(db, NOW+4)
+                skills.team_usage(db, [row], NOW+4)
+                return row["runs"], row["reusers"]
+
+            self.assertEqual(usage(), (1, 1))
+            note = db.execute("SELECT note FROM org_compute WHERE id=%s", (job,)).fetchone()[0]
+            org_knowledge.withdraw(db, note, now=NOW+3)
+            self.assertEqual(usage(), (0, 0))
 
     def test_stale_approval_or_examples_hide_the_version_until_recovered(self):
         with store.database(self.path, write=True) as db:

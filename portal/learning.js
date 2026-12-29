@@ -1120,7 +1120,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     loading=true;
     const progress=action&&(access||movingPage)?actionProgress(action,access,"Loading…",access?"Still loading access…":"Still loading experiments…",movingPage):null;
     controls();if(!progress)showProgress(message,"Loading…","Still loading experiments…");
-    let clearMessage=false,readingY,readingAnchor;
+    let clearMessage=false,readingY;const readingAnchors=[];
     try{
       const data=await studyRead(before);
       if(seq!==serial)return;
@@ -1137,7 +1137,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
           const heading=row.tagName==="H3",marker=heading?row:reportKeys.has(row)?row.querySelector(":scope > summary"):null;
           const place=elementPlacement(marker);
           if(!place?.full||place.rect.top<0||place.rect.bottom>innerHeight)continue;
-          readingAnchor={row,heading:heading?row.textContent:null,marker,top:place.rect.top};break;
+          readingAnchors.push({row,heading:heading?row.textContent:null,marker,top:place.rect.top});
         }
       }
       // A first successful timestamp can wrap the toolbar and move the
@@ -1183,12 +1183,15 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         if(readingY!==undefined){
           // A stable visible section or exact report can move above/below a
           // different page of studies. Keep its position, not the old pixels.
-          let marker=readingAnchor?.marker;
-          if(readingAnchor?.heading){
-            const matches=[...body.children].filter(row=>row.tagName==="H3"&&row.textContent===readingAnchor.heading);
-            marker=matches.length===1?matches[0]:null;
-          }else if(readingAnchor?.row.parentElement!==body)marker=null;
-          const top=marker?.isConnected?scrollY+marker.getBoundingClientRect().top-readingAnchor.top:readingY;
+          let top=readingY;
+          for(const anchor of readingAnchors){
+            let marker=anchor.marker;
+            if(anchor.heading){
+              const matches=[...body.children].filter(row=>row.tagName==="H3"&&row.textContent===anchor.heading);
+              marker=matches.length===1?matches[0]:null;
+            }else if(anchor.row.parentElement!==body)marker=null;
+            if(marker?.isConnected){top=scrollY+marker.getBoundingClientRect().top-anchor.top;break;}
+          }
           if(scrollY!==top)scrollTo({top,behavior:"instant"});
         }
       }else progress?.finish(null);

@@ -470,6 +470,7 @@ class Board:
             from .agent_peer_tools import fingerprint
             artifact = item["artifact"]
             data["fingerprint"] = fingerprint(artifact)
+            data["artifact_digest"] = digest(artifact)
             data["abi"] = artifact["abi"]
             if agent_skill.is_skill(artifact):
                 from . import org_peer_resources
@@ -568,7 +569,6 @@ class Board:
             if data["format"]=="tool" and audience=="studio":
                 org_tool_review.path(self.scope.db,actor)
                 data.setdefault("version",1)
-                data["artifact_digest"] = digest(item["artifact"])
                 if "contract" in item["artifact"]:
                     data["contract"] = item["artifact"]["contract"]
                 state = "pending"

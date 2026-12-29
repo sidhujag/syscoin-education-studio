@@ -22555,6 +22555,28 @@ for(const width of [320,1180]){
   });
 }
 
+for(const mode of ["unchanged","settled","rotate","direct"])for(const close of ["Escape","button"])test("Chats Inbox · returns focus after passive decision change "+mode+" "+close,async t=>{
+ const {p,start,handlers,posts,reads}=await chatDesk(t,320);
+ const decisions=[13,14].map(id=>({thread:"decision:"+id,id:id+7,kind:"decision",sender:"eng",title:"Release discussion "+id,count:1}));
+ handlers.inbox=()=>({unread:decisions.length,latest:decisions});
+ await p.setViewportSize({width:320,height:640});await pauseBeforeOpen(p,2);await start();
+ const more=p.getByRole("button",{name:"View all 2 decisions"}),inbox=p.locator("#rail-inbox");await more.waitFor();
+ const first=p.locator("#rail-priority [data-inbox='decision:13']");
+ if(mode==="direct")await inbox.focus();
+ else {await first.focus();await p.keyboard.press("Tab");assert.ok(await more.evaluate(e=>document.activeElement===e));}
+ await p.keyboard.press("Enter");await p.waitForSelector("#chat-inbox[open]");await p.waitForSelector("#inbox-close:focus");
+ const prior=reads.filter(op=>["messages","conversation","worklog","briefing"].includes(op));assert.deepEqual(prior,[]);
+ if(mode==="settled"||mode==="direct"){decisions.pop();await p.clock.fastForward(5200);await p.waitForFunction(()=>document.querySelectorAll("#inbox-items [data-thread]").length===1);await more.waitFor({state:"detached"});}
+ if(mode==="rotate"){await p.setViewportSize({width:1180,height:640});await more.waitFor({state:"detached"});}
+ if(close==="Escape")await p.keyboard.press("Escape");else await p.keyboard.press("Enter");
+ await p.waitForSelector("#chat-inbox",{state:"hidden"});assert.ok(await p.isVisible("#detail[open]"));
+ const before=await p.evaluate(()=>({id:document.activeElement.id||document.activeElement.dataset.inbox||document.activeElement.textContent.trim().slice(0,100),tag:document.activeElement.tagName,rail:!document.querySelector("#chat-rail").hidden}));
+ const expected=mode==="unchanged"?more:inbox,hit=await expected.evaluate(e=>{const r=e.getBoundingClientRect();return e===document.activeElement&&r.top>=0&&r.bottom<=innerHeight&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+ await p.keyboard.press("Tab");const after=await p.evaluate(()=>({id:document.activeElement.id||document.activeElement.dataset.inbox||document.activeElement.textContent.trim().slice(0,100),tag:document.activeElement.tagName}));
+ assert.deepEqual(posts,[]);assert.deepEqual(reads.filter(op=>["messages","conversation","worklog","briefing"].includes(op)),[]);
+ assert.ok(hit,JSON.stringify({mode,close,before,after}));
+});
+
 for(const width of [320,1180])test("Chats history · exact current draft and route stay in place at "+width,async t=>{
   const {p,start,channel,rail,posts}=await chatDesk(t,width);
   await start();await p.click(channel);await p.waitForSelector("#messages article");

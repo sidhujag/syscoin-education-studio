@@ -50187,6 +50187,87 @@ test("Agent2 engineering modal reader ownership · "+width+" "+mode,async t=>{
   assert.deepEqual(requests.filter(r=>r.id).map(r=>r.id),["12"]);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["settings","review","settings Forward","settings other Back","settings two visits","review native Back","cancel Settings","settings nested Review","review nested history","refresh"])test("Independent Work entry origin · "+mode+" at "+width,async t=>{
+ const source=mode.startsWith("review")?"engineering":"settings",fromReview=source==="engineering";
+ const permissions=["settings","settings Forward","settings other Back","settings two visits","cancel Settings","refresh"].includes(mode);
+ const f=permissions?await learningPage(t,width,"settings"):await engineering(t,{width});
+ const {p,open,user,handlers,posts,reads}=f;
+ user.conversations=true;user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ if(!permissions)await open("/#"+source);
+ await p.waitForSelector("#"+source+":visible");
+ const work=p.locator("#workspace-work"),back=p.locator("#work-back");
+ const expected=fromReview?"Back to Review":"Back to Settings";
+ const current=async(selector,label,hash)=>{
+   await p.waitForSelector("#"+hash+":visible");
+   assert.equal(new URL(p.url()).hash,"#"+hash);
+   assert.equal(await selector.innerText(),label);
+ };
+ const placement=async target=>assert.deepEqual(await target.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+   return {focus:document.activeElement===el,full:elementPlacement(el)?.full,
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ }),{focus:true,full:true,hit:true});
+
+ if(mode==="cancel Settings"){
+   await f.inspect("New permission");await selectGrantMember(p,"eng");
+   const evidence=p.locator(grantForm+"[name=evidence]");
+   await evidence.fill("Keep this exact unsaved Settings draft.");
+   const count=reads.filter(x=>x==="learning").length;
+   p.once("dialog",d=>d.dismiss());await work.press("Enter");
+   await p.waitForFunction(()=>location.hash==="#settings");
+   assert.equal(await evidence.inputValue(),"Keep this exact unsaved Settings draft.");
+   assert.equal(reads.filter(x=>x==="learning").length,count);
+   p.once("dialog",d=>d.accept());
+ }
+ await work.press("Enter");await current(back,expected,"activity");
+ await p.waitForSelector("#work-back:focus");
+ await placement(back);
+ if(mode==="settings Forward"){
+   await p.goBack();await current(work,"Work",source);
+   await p.goForward();await current(back,expected,"activity");
+ }else if(mode==="settings other Back"){
+   await p.locator('#nav [data-view=team]').press("Enter");await current(work,"Work","team");
+   await p.goBack();await current(back,expected,"activity");
+ }else if(mode==="settings two visits"){
+   await p.locator('#nav [data-view=team]').press("Enter");await current(work,"Work","team");
+   await work.press("Enter");await current(back,"Back to Team","activity");
+   await p.goBack();await current(work,"Work","team");
+   await p.goBack();await current(back,expected,"activity");
+ }else if(mode==="review native Back"){
+   await p.goBack();await current(work,"Work","engineering");
+   await p.goForward();await current(back,expected,"activity");
+ }else if(mode.includes("nested")){
+   const archive=p.locator("#work-archive > summary"),review=p.locator("#engineering-tab");
+   if(!await archive.locator("..").evaluate(e=>e.open))await archive.click();
+   await review.press("Enter");await current(work,"Back to Work","engineering");
+   if(mode==="review nested history"){
+     await p.goBack();await current(back,expected,"activity");
+     await p.goForward();await current(work,"Back to Work","engineering");
+   }
+   await work.press("Enter");await current(back,expected,"activity");
+ }else if(mode==="refresh"){
+   // Route-origin state belongs only to the current document, not a saved
+   // permission draft or a future visit through a direct URL.
+   await p.reload({timeout:portalSetupTimeout});await current(back,"Back to Team","activity");
+   await back.press("Enter");await current(work,"Work","team");
+   assert.deepEqual(posts,[]);return;
+ }
+ await back.press("Enter");await current(work,"Work",source);
+ await placement(work);
+ if(permissions)assert.ok(!await p.locator("#permissions").evaluate(el=>el.open),"Do not reopen a former Settings editor");
+ assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [320,1180])test("Independent Work entry origin · fresh direct link at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{width});
+ user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ await open("/#activity");await p.waitForSelector("#activity:visible");
+ const back=p.getByRole("button",{name:"Back to Team",exact:true});
+ await back.press("Enter");await p.waitForSelector("#team:visible");
+ assert.equal(new URL(p.url()).hash,"#team");assert.deepEqual(posts,[]);
+});
+
 for(const [width,height] of [[320,240],[1180,340]])for(const mode of ["new invitation","sibling claimed","unchanged"])
 test("Agent2 current invitation action passive reader · "+mode+" "+width,async t=>{
  const sibling={...pendingEmail,ref:"a".repeat(32),masked:"n•••@e•••.invalid",created:now-1,delivery:"queued"};

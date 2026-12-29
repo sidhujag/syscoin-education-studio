@@ -49909,7 +49909,7 @@ for(const [surface,width,target,mode] of [
   }
   const scrolled=await sample();
   if(mode==="deliberate older reader")assert.ok(scrolled.scroll>before.scroll&&!scrolled.hit,JSON.stringify(scrolled));
-  await p.setViewportSize({width:target,height:420});await p.clock.runFor(160);
+  await resizeViewport(p,target,420);await p.clock.runFor(160);
   const after=await sample();
   console.log("AGENT2_INDEPENDENT_TASK_PAGER",JSON.stringify({surface,width,target,mode,before,scrolled,after}));
   assert.deepEqual(queries.slice(beforeCount),[{item:"peer:31",outputs:"60",links:null,events:null}]);
@@ -49960,7 +49960,7 @@ for(const [surface,width,target,mode] of [
   await p.clock.runFor(160);
   assert.equal(await oldHeading.evaluate(el=>el.isConnected),false,"Actual changed passive refresh replaced heading");
   const scrolled=await sample();assert.ok(scrolled.focus&&scrolled.hit,JSON.stringify(scrolled));
-  await p.setViewportSize({width:target,height:420});await p.clock.runFor(160);
+  await resizeViewport(p,target,420);await p.clock.runFor(160);
   const after=await sample();
   console.log("AGENT2_INDEPENDENT_TASK_PAGER",JSON.stringify({surface,width,target,mode,before,scrolled,after}));
   assert.deepEqual(queries.slice(beforeCount),Array(2).fill({item:"peer:31",outputs:"60",links:null,events:null}));
@@ -50035,4 +50035,46 @@ for(const width of [320,1180]) for(const mode of ["selection","static selection"
     await section.getByText("Record a missing price",{exact:true}).waitFor();
     assert.equal(await section.locator('[name="usage_ref"] option[value="turn:14"]').getAttribute("value"),"turn:14");
   }
+});
+
+for(const mode of ["wheel during resize","newer focus"])test("Agent2 Task pager actual resize respects "+mode,async t=>{
+  const width=mode==="wheel during resize"?1180:320,target=width===1180?320:1180;
+  const f=await taskChat(t,width),{p,handlers,posts}=f,original=handlers.worklog,queries=[];
+  const output=(id,earlier)=>({id,version:1,title:(earlier?"Earlier saved output ":"Current saved output ")+id,
+    name:"Sam",body:"Recorded educational evidence ".repeat(20),checks:1,uses:0});
+  handlers.worklog=(...args)=>{const data=original(...args),q=args[3];if(!data.card)return data;
+    const cursor=q.get("outputs_before");queries.push({item:q.get("item"),outputs:cursor,links:q.get("linked_before"),events:q.get("before")});
+    return {...data,summary:"Read this long overview before the document evidence. ".repeat(15),
+      outputs:cursor?[output(50,true),output(49,true)]:[output(61,false),output(60,false)],outputs_before:cursor?null:60};};
+  await resizeViewport(p,width,420);await p.click(".linked-task");const scope=p.locator("#side-work");
+  await scope.getByText("Current saved output 61",{exact:true}).waitFor();await pauseAfterSetup(p);
+  const count=queries.length,older=scope.locator('[data-work-control^="outputs:older:"]');
+  await older.scrollIntoViewIfNeeded();await older.focus();await p.keyboard.press("Enter");
+  const heading=scope.getByRole("heading",{name:"Submissions",exact:true}),first=scope.getByText("Earlier saved output 50",{exact:true});
+  await first.waitFor();const sample=()=>heading.evaluate(el=>{const root=el.closest("#side-work"),r=el.getBoundingClientRect(),b=root.getBoundingClientRect();return {
+    focus:document.activeElement===el,top:r.top,bottom:r.bottom,clipTop:Math.max(0,b.top+root.clientTop),clipBottom:Math.min(innerHeight,b.top+root.clientTop+root.clientHeight),
+    hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:root.scrollTop};});
+  const before=await sample();assert.ok(before.focus&&before.hit&&before.top>=before.clipTop-.5&&before.bottom<=before.clipBottom+.5,JSON.stringify(before));
+  await p.evaluate(()=>{window.taskResizeMotion=[];const root=document.getElementById("side-work"),sample=e=>{
+    if(e.isTrusted)taskResizeMotion.push({kind:e.type,scroll:root.scrollTop,width:innerWidth,delta:e.deltaY||0});};
+    for(const type of ["wheel","scroll"])root.addEventListener(type,sample,{passive:true});addEventListener("resize",sample);});
+  const close=p.locator("#side-close");
+  if(mode==="wheel during resize"){
+    const r=await first.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);
+    // Dispatch to the mounted wide pane first; otherwise a simultaneous
+    // resize can put the mouse outside the new viewport. Wait only for the
+    // trusted input, not its displacement, before requesting the resize.
+    await p.mouse.wheel(0,280);
+    await p.waitForFunction(()=>taskResizeMotion.some(e=>e.kind==="wheel"&&e.delta===280));
+    await resizeViewport(p,target,420);
+    try{await p.waitForFunction(y=>document.getElementById("side-work").scrollTop===y+280,before.scroll,{timeout:4000});}
+    catch(error){console.log("AGENT2_TASK_WHEEL_PRECONDITION",JSON.stringify({before,after:await sample(),motion:await p.evaluate(()=>taskResizeMotion)}));throw error;}
+  }else{await close.focus();assert.ok(await close.evaluate(el=>el===document.activeElement));await resizeViewport(p,target,420);}
+  await p.clock.runFor(160);const after=await sample(),motion=await p.evaluate(()=>taskResizeMotion);
+  console.log("AGENT2_TASK_RESIZE_MOTION",JSON.stringify({mode,before,after,motion}));
+  if(mode==="wheel during resize"){
+    assert.ok(motion.some(e=>e.kind==="wheel"&&e.delta===280));assert.equal(after.scroll,before.scroll+280);
+    assert.ok(after.focus&&!after.hit,"The real newer reading gesture owns its deliberately clipped section");
+  }else assert.ok(await close.evaluate(el=>el===document.activeElement),"A deliberate newer control owns focus after rotation");
+  assert.deepEqual(queries.slice(count),[{item:"peer:31",outputs:"60",links:null,events:null}]);assert.deepEqual(posts,[]);await f.kept();
 });

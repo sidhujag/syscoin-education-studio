@@ -54,3 +54,43 @@ for(const width of [320,1180])for(const scale of [1,2])for(const kind of ['answe
   }
   assert.deepEqual(requests,[]);
 });
+
+// A full static reading card must expose every authored paragraph, rather
+// than silently retaining the four-line preview cap.
+const {rasterChange}=require('./support/static_raster.cjs');
+for(const width of [320,1180])for(const scale of [1,2])test(`Full summary preserves final paragraph ${width}px ${scale}x`,async t=>{
+  const p=await browser.newPage({viewport:{width,height:800},offline:true,serviceWorkers:'block'});t.after(()=>p.close());
+  const requests=[];await p.route('**/*',r=>{requests.push(r.request().url());return r.abort()});
+  await p.setContent('<!doctype html><html lang="en" dir="ltr"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><article class="ap-card" data-app-full="true"><p class="ap-summary"></p><p class="ap-hint">Fictional neighboring label</p></article>');
+  const authored=[...lines,...lines,{text:'Final 42!',dir:'ltr'}];
+  const outcome=await p.evaluate(({authored,scale})=>{
+    const e=document.querySelector('.ap-summary');
+    if(scale!==1)e.style.fontSize=parseFloat(getComputedStyle(e).fontSize)*scale+'px';
+    const entries=authored.map(({text},i)=>{if(i)e.append('\n');const s=document.createElement('span');s.textContent=text;e.append(s);return s});
+    const measure=s=>{
+      const n=s.firstChild,a=new Range(),z=new Range();a.setStart(n,0);a.setEnd(n,1);z.setStart(n,n.length-1);z.setEnd(n,n.length);
+      const x=a.getBoundingClientRect(),y=z.getBoundingClientRect(),r=e.getBoundingClientRect(),all=new Range();all.selectNodeContents(s);
+      const parts=[...all.getClientRects()];
+      return {order:Math.sign(y.left+y.right-x.left-x.right),sameLine:Math.min(x.bottom,y.bottom)>Math.max(x.top,y.top)+.5,top:x.top,
+        contained:parts.length>0&&parts.every(q=>q.left>=r.left-.5&&q.right<=r.right+.5&&q.top>=r.top-.5&&q.bottom<=r.bottom+.5),
+        region:{left:Math.floor(Math.min(...parts.map(q=>q.left-r.left)))-1,right:Math.ceil(Math.max(...parts.map(q=>q.right-r.left)))+1,
+          top:Math.floor(Math.min(...parts.map(q=>q.top-r.top)))-1,bottom:Math.ceil(Math.max(...parts.map(q=>q.bottom-r.top)))+1}};
+    };
+    const samples=entries.map(measure),c=getComputedStyle(e);
+    return {samples,text:e.textContent,clamp:c.webkitLineClamp,overflow:c.overflow,whiteSpace:c.whiteSpace};
+  },{authored,scale});
+  const summary=p.locator('.ap-summary'),image=()=>summary.screenshot({animations:'disabled',scale:'css'});
+  const before=await image();
+  await summary.locator('span').last().evaluate(e=>e.style.visibility='hidden');
+  const delta=await rasterChange(p,before,await image(),outcome.samples.at(-1).region);
+  await summary.locator('span').last().evaluate(e=>e.style.visibility='');
+  assert.equal(outcome.text,authored.map(l=>l.text).join('\n'));
+  assert.equal(outcome.whiteSpace,'pre-wrap');assert.equal(outcome.clamp,'none');assert.equal(outcome.overflow,'visible');
+  for(const [i,sample] of outcome.samples.entries()){
+    assert.ok(sample.sameLine&&sample.contained,`full paragraph ${i+1} is visible`);
+    if(i)assert.ok(sample.top>outcome.samples[i-1].top);
+    assert.equal(sample.order,authored[i].dir==='rtl'?-1:1);
+  }
+  assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.insideMaxRGB>1,JSON.stringify(delta));
+  assert.deepEqual(requests,[]);
+});

@@ -578,13 +578,6 @@ def superseded(records,index):
     return False
 
 
-def private_results(records):
-    """Capability signatures alone do not prevent an explicit task-only reply."""
-    return any(r["kind"] not in ("catalog","tools","describe")
-               and (r["kind"]!="services" or set(r["value"])!={"grant","services","after"}
-                    or r["value"]["services"]!=[] or r["value"]["after"]!="") for r in records)
-
-
 def projection(records):
     def visible(record):
         value=record["value"]

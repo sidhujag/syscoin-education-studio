@@ -116,6 +116,9 @@ class Client(arrival.Connection):
         self.before_retry = before_retry
 
     def _send(self, request, *, channel="board"):
+        if channel=="board" and request.get("action")=="review_tool":
+            from . import agent_peer_review
+            agent_peer_review.outgoing(request)
         # Only these decision receipts can settle after a pause or departure.
         settle = channel in ("board", "placement", "resource") and request.get("action") == "receipt"
         payload = dict(request, operator=self._tag) if channel == "board" else request
@@ -289,7 +292,6 @@ class Client(arrival.Connection):
                 if selected["record"]["id"]!=card["id"] or selected["record"]["review"]!=card["review"]:
                     raise ValueError("The assigned version changed.")
                 report = agent_peer_review.report(selected,cases)
-        agent_peer_review.validate(report,request["stamp"])
         return self.write(dict(request,report=report))
 
     def task_history(self, target, *, grant, before=0):

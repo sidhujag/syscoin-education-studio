@@ -462,8 +462,8 @@ class IterativePageRecoveryCases:
         self.assertEqual((receipt["state"],receipt["text"]),("completed","I found the exact original page."))
         return receipt
 
-    def remember_lesson(self,topic,insight,*,source=None,importance="high"):
-        goal=self.a.goal(topic,loop=dict(route=self.route,effort="low",steps=2 if source else 1,budget_micros=0))
+    def remember_lesson(self,topic,insight,*,source=None,importance="high",goal=None):
+        goal=goal or self.a.goal(topic,loop=dict(route=self.route,effort="low",steps=2 if source else 1,budget_micros=0))
         if source:
             self.model.return_value=self.choice("reconsider",dict(query="",cursor="",open=[source]))
             self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
@@ -489,6 +489,13 @@ class IterativePageRecoveryCases:
 
     def test_forget_scrubs_only_linked_pending_draft_preserving_receipt_fence(self):
         from studio import agent_memory
+        # Finish the unrelated inference before its prompt can include the source.
+        other=self.a.goal("Aspen",loop=dict(route=self.route,effort="low",steps=1,budget_micros=0))
+        independent="An unrelated pending reflection remains."
+        self.model.return_value=self.choice("answer","Another completed receipt.",lesson("Aspen",independent))
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic checkpoint loss")):
+            with self.assertRaisesRegex(RuntimeError,"checkpoint loss"):
+                self.cold().run(goal=other)
         a=self.remember_lesson("Cypress","Compare distinct compiler manifests.")
         goal=self.choose_page(dict(query="",cursor="",open=["reflection:"+a["id"]]))
         insight="An uncommitted derived insight from the forgotten source."
@@ -496,12 +503,6 @@ class IterativePageRecoveryCases:
         with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic checkpoint loss")):
             with self.assertRaisesRegex(RuntimeError,"checkpoint loss"):
                 self.cold().run(goal=goal)
-        other=self.a.goal("Aspen",loop=dict(route=self.route,effort="low",steps=1,budget_micros=0))
-        independent="An unrelated pending reflection remains."
-        self.model.return_value=self.choice("answer","Another completed receipt.",lesson("Aspen",independent))
-        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic checkpoint loss")):
-            with self.assertRaisesRegex(RuntimeError,"checkpoint loss"):
-                self.cold().run(goal=other)
         fresh=self.cold()
         with fresh.store() as db:
             linked,=[r for r in db.execute("SELECT request,data FROM agent_pending_insights")
@@ -529,6 +530,13 @@ class IterativePageRecoveryCases:
 
     def _evicted_pending(self,*,multi):
         from studio import agent_memory
+        # Finish the unrelated inference before its prompt can include the source.
+        other=self.a.goal("Aspen",loop=dict(route=self.route,effort="low",steps=1,budget_micros=0))
+        independent="Unrelated pending material stays byte-identical."
+        self.model.return_value=self.choice("answer","Unrelated original reply.",lesson("Aspen",independent))
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic checkpoint loss")):
+            with self.assertRaisesRegex(RuntimeError,"checkpoint loss"):
+                self.cold().run(goal=other)
         a=self.remember_lesson("Cypress","Compare distinct compiler manifests.")
         b=self.remember_lesson("Mallow","Compare the original measures.",source="reflection:"+a["id"],importance="low")
         c=self.remember_lesson("Willow","The next derived measure.",source="reflection:"+b["id"],importance="low") if multi else b
@@ -538,12 +546,6 @@ class IterativePageRecoveryCases:
         with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic checkpoint loss")):
             with self.assertRaisesRegex(RuntimeError,"checkpoint loss"):
                 self.cold().run(goal=goal)
-        other=self.a.goal("Aspen",loop=dict(route=self.route,effort="low",steps=1,budget_micros=0))
-        independent="Unrelated pending material stays byte-identical."
-        self.model.return_value=self.choice("answer","Unrelated original reply.",lesson("Aspen",independent))
-        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic checkpoint loss")):
-            with self.assertRaisesRegex(RuntimeError,"checkpoint loss"):
-                self.cold().run(goal=other)
         fresh=self.cold()
         with fresh.store(write=True) as db:
             rows={json.loads(row["data"])["draft"]["insight"]:dict(row) for row in
@@ -573,14 +575,18 @@ class IterativePageRecoveryCases:
         self.assertEqual(self.model.call_count,calls)
 
     def test_explicit_reflection_history_is_erased_transitively_after_eviction(self):
-        from studio import agent_memory
-        a=self.remember_lesson("Cypress","Compare distinct compiler manifests.")
+        from studio import agent_memory, agent_store
+        # Mention the future ID literally without exposing the lesson itself.
+        goal=self.a.goal("Cypress",loop=dict(route=self.route,effort="low",steps=1,budget_micros=0))
+        expected=agent_store.digest(["reflection",agent_local.decision_key(self.a.identity,goal,0)])
+        note=self.a.remember("A different record literally mentions reflection:"+expected+".")
+        independent=self.remember_lesson("Birch","Preserve this unrelated exact source.",source=note)
+        a=self.remember_lesson("Cypress","Compare distinct compiler manifests.",goal=goal)
+        self.assertEqual(a["id"],expected)
         b=self.remember_lesson("Mallow","Separate two kinds of measurements.",
                                source="reflection:"+a["id"],importance="low")
         c=self.remember_lesson("Willow","Keep the third unique derived insight.",
                                source="reflection:"+b["id"])
-        note=self.a.remember("A different record literally mentions reflection:"+a["id"]+".")
-        independent=self.remember_lesson("Birch","Preserve this unrelated exact source.",source=note)
         fresh=self.cold()
         with fresh.store(write=True) as db:
             for source,child in ((a,b),(b,c)):
@@ -618,7 +624,16 @@ class IterativePageRecoveryCases:
         note=fresh.remember("A distinct note with no reflection ancestry.")
         with fresh.store(write=True) as db:
             db.execute("UPDATE memories SET id=? WHERE id=?",(middle,note))
-        independent=self.remember_lesson("Aspen","Preserve this distinct note.",source=middle)
+        # Isolate the typed collision. Supplying the prior lesson alongside
+        # the note would make the second inference independently exposed.
+        from studio import agent_reflection
+        with patch.object(agent_reflection,"_recent",return_value=None):
+            independent=self.remember_lesson("Aspen","Preserve this distinct note.",source=middle)
+        for call in self.model.call_args_list[-2:]:
+            self.assertNotIn(a["insight"],call.args[1])
+            self.assertNotIn(child["insight"],call.args[1])
+        cards=json.loads(self.model.call_args.args[1])["your_memory"]["reminders"]
+        self.assertTrue(any(c["source_id"]==middle and c["source_kind"]=="note" for c in cards))
         self.assertEqual(fresh.forget_reflection(a["id"]),2)
         with fresh.store() as db:
             self.assertFalse(db.execute("SELECT 1 FROM agent_insights WHERE id=?",(child["id"],)).fetchone())

@@ -1301,20 +1301,20 @@ def _retained_sources(db, query, focus, links, terms, origins, count):
     """Use the same bounded local lookup when a question needs original detail."""
     if not query or count<=0 or len(origins.get("observations",{}))>=OBSERVATION_PAGES:
         return ()
-    from . import agent_iterative, agent_observation_turn as attention
+    from . import agent_observation_turn as attention
     from types import SimpleNamespace
-    setting=agent_iterative._standing(db)
-    config=json.loads(setting["config"]) if setting else None
-    if not config or not (allowed:=attention.sources(config)) or not (scope:=attention.scope(db)):
+    if not (scope:=attention.scope(db)):
         return ()
     identity,actor=db.execute("SELECT identity,actor FROM person").fetchone()
     agent=SimpleNamespace(identity=identity,actor=actor,path=None)
     seen={item["id"] for page in origins.get("observations",{}).values()
           for item in page["items"]}
     cards=[]
-    # Only already retained observations from the approved source scope, not
-    # another collection or a provider fetch. The raw source is not a lesson.
-    for item in attention.retained_observations(db,agent,allowed,query=query[:2000],limit=7):
+    # Private reasoning can recall its retained observations from current
+    # source scopes independently of the optional standing wake policy.
+    # The same local adapter checks source authority; this does not collect
+    # new observations, schedule inference or authorize an external action.
+    for item in attention.retained_observations(db,agent,attention.SOURCES,query=query[:2000],limit=7):
         if (item["id"] in seen or item["body"].get("superseded")
                 or not (line:=agent_recall.observation_text(item))):
             continue

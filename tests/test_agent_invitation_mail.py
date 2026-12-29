@@ -126,12 +126,13 @@ class Protocol(TestCase):
 
 class Server:
     """A socket transcript for the actual IMAP4_SSL command/response parser."""
-    def __init__(self, messages, *, reject=False, huge=False):
+    def __init__(self, messages, *, reject=False, huge=False, uidvalidity=1):
         self.pending = b"* OK mock service\r\n"
         self.messages = messages
         self.commands = []
         self.reject, self.huge = reject,huge
         self.closed = False
+        self.uidvalidity = uidvalidity
 
     def makefile(self, *args):
         return self
@@ -162,6 +163,8 @@ class Server:
                 result = b"NO "+FIRST.encode()+b" "+ENV[CFG["password_env"]].encode()
         elif cmd==b"EXAMINE INBOX":
             self.pending += b"* 42000 EXISTS\r\n"
+            if self.uidvalidity is not None:
+                self.pending += f"* OK [UIDVALIDITY {self.uidvalidity}] UIDs valid\r\n".encode()
         elif cmd.startswith(b"UID SEARCH "):
             subject = cmd.split(b'SUBJECT "')[1].split(b'"')[0]
             workspace = cmd.split(b'BODY "')[1][:-1]
@@ -204,7 +207,7 @@ class Inbox(TestCase):
                 self.assertEqual(tls.call_args.kwargs["server_hostname"],CFG["host"])
                 self.assertTrue(service.closed)
 
-    def test_normal_worker_polls_its_dedicated_inbox_for_both_stages(self):
+    def enrollment(self):
         from studio import agent_onboarding
         flow = fixture.EmailInvitations()
         self.addCleanup(flow.doCleanups)
@@ -214,9 +217,13 @@ class Inbox(TestCase):
         plan.write_text(json.dumps(dict(studio=ORIGIN,slots={
             "member":dict(approve_join=True,profile=fixture.PROFILE,inbox=dict(CFG,address=fixture.ADDRESS))})))
         fleet = SimpleNamespace(slot=lambda slot:flow.root/slot)
-        def poll():
+        def poll(send=None):
             return agent_onboarding.advance(fleet,"member",agent_onboarding.load(plan),
-                                             transport=flow.send,now=flow.now)
+                                             transport=flow.send if send is None else send,now=flow.now)
+        return flow,poll
+
+    def test_normal_worker_polls_its_dedicated_inbox_for_both_stages(self):
+        flow,poll = self.enrollment()
         inbox = {3:emit(flow.deliver("invitation"))}
         self.assertEqual(self.read(Server(inbox),poll=poll),"awaiting proof")
         self.assertEqual(flow.count(),0)
@@ -227,6 +234,77 @@ class Inbox(TestCase):
         with patch.object(mail,"_Reader") as connect:
             self.assertEqual(poll(),"submitted")
             connect.assert_not_called()
+
+    def test_uidvalidity_is_valid_and_constant_for_a_selected_inbox(self):
+        record, = self.read(Server({1:message()},uidvalidity=87))
+        self.assertEqual(record["uidvalidity"],87)
+        for invalid in (None,0,2**32,"bad"):
+            with self.subTest(invalid=invalid),self.assertRaises(OSError):
+                self.read(Server({1:message()},uidvalidity=invalid))
+
+        class Changed(Server):
+            def sendall(self,data):
+                super().sendall(data)
+                tag,command = data[:-2].split(b" ",1)
+                if command.startswith(b"UID FETCH"):
+                    done = tag+b" OK done\r\n"
+                    assert self.pending.endswith(done)
+                    self.pending = self.pending[:-len(done)]+b"* OK [UIDVALIDITY 88] changed\r\n"+done
+        with self.assertRaises(OSError):
+            self.read(Changed({1:message()},uidvalidity=87))
+
+    def test_uidvalidity_rollover_renews_without_replaying_old_proof(self):
+        flow,poll = self.enrollment()
+        first = emit(flow.deliver("invitation"),now=flow.now)
+        self.assertEqual(self.read(Server({100:first},uidvalidity=87),poll=poll),"awaiting proof")
+        old = flow.deliver("proof")
+        old_raw = emit(old,now=flow.now)
+        self.assertEqual(self.read(Server({1:first,2:old_raw},uidvalidity=88),poll=poll),"awaiting proof")
+        # A replay at a later UID is still the old exact proof. Do not join.
+        flow.now += 61
+        self.assertEqual(self.read(Server({1:first,501:old_raw},uidvalidity=88),poll=poll),"awaiting proof")
+        self.assertEqual(flow.count(),0)
+        self.assertIsNone(flow.take())
+        flow.now = old.expires+1
+        self.assertEqual(self.read(Server({1:first},uidvalidity=88),poll=poll),"awaiting proof")
+        fresh = flow.deliver("proof")
+        self.assertGreater(fresh.expires,old.expires)
+        self.assertEqual(self.read(Server({1:first,502:emit(fresh,now=flow.now)},uidvalidity=88),poll=poll),"submitted")
+        self.assertEqual(flow.count(),1)
+        self.assertEqual(poll(),"submitted")
+
+    def test_uidvalidity_rollover_recovers_lost_new_challenge_receipt(self):
+        flow,poll = self.enrollment()
+        first = emit(flow.deliver("invitation"),now=flow.now)
+        self.assertEqual(self.read(Server({100:first},uidvalidity=87),poll=poll),"awaiting proof")
+        old = flow.deliver("proof")
+        flow.now = old.expires+1
+        def lost(packet):
+            flow.send(packet)
+            raise TimeoutError("Lost signed challenge receipt")
+        self.assertEqual(self.read(Server({1:first},uidvalidity=88),poll=lambda:poll(lost)),"check onboarding")
+        fresh = flow.deliver("proof")
+        self.assertEqual(self.read(Server({1:first,2:emit(fresh,now=flow.now)},uidvalidity=88),poll=poll),"submitted")
+        self.assertEqual(flow.count(),1)
+        self.assertIsNone(flow.take())
+
+    def test_uidvalidity_rollover_reconfirms_unknown_pending_before_renewal(self):
+        flow,poll = self.enrollment()
+        first = emit(flow.deliver("invitation"),now=flow.now)
+        def lost(packet):
+            flow.send(packet)
+            raise TimeoutError("Lost signed challenge receipt")
+        self.assertEqual(self.read(Server({100:first},uidvalidity=87),poll=lambda:poll(lost)),"check onboarding")
+        old = flow.deliver("proof")
+        old_raw = emit(old,now=flow.now)
+        self.assertEqual(self.read(Server({1:first,2:old_raw},uidvalidity=88),poll=poll),"awaiting proof")
+        self.assertEqual(self.read(Server({1:first,503:old_raw},uidvalidity=88),poll=poll),"awaiting proof")
+        self.assertEqual(flow.count(),0)
+        flow.now = old.expires+1
+        self.assertEqual(self.read(Server({1:first},uidvalidity=88),poll=poll),"awaiting proof")
+        fresh = flow.deliver("proof")
+        self.assertEqual(self.read(Server({1:first,504:emit(fresh,now=flow.now)},uidvalidity=88),poll=poll),"submitted")
+        self.assertEqual(flow.count(),1)
 
     def test_read_only_authenticated_search_plain_and_proof_can_be_replayed(self):
         inbox = {7:message(),43:message(origin=ORIGIN+":8888"),14:message("proof")}

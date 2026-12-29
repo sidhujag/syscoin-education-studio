@@ -1,11 +1,14 @@
-import { $, node, text, button, line, labelPair, elementPlacement } from "./ui.js";
+import { $, node, text, button, line, labelPair, elementPlacement, watchReaderScroll } from "./ui.js";
 
 export function engineeringPanel({api,access,notice}){
   let board=null,beforeJob=null,opened=null;
   let rows=new Map();
   const sectionHeading=$("engineering-board").querySelector("h2"),emptyHeading=$("review-empty"),setup=$("setup");
   const [emptyNote,emptyHelp]=setup.querySelectorAll("p");
-  const pagers=[$("older-jobs"),$("latest-jobs")];
+  const pagers=[$("older-jobs"),$("latest-jobs")],dialog=$("job");
+  const modalFocus=()=>dialog.open&&document.activeElement?.matches("#job-content summary,#job-content pre")?document.activeElement:null;
+  const modalReader=watchReaderScroll({events:dialog,focused:modalFocus,position:()=>dialog.scrollTop,
+    limit:()=>Math.max(0,dialog.scrollHeight-dialog.clientHeight)});
   const jobOnPage=id=>board?.jobs.find(j=>j.id===id);
   const sameJob=(a,b)=>a&&b&&["id","case_id","revision","repo","base","registration","head","status","closed"].every(k=>a[k]===b[k]);
   const jobStatus=j=>line(j.repo,j.closed?"closed":j.status.replaceAll("_"," "),j.historical&&j.repo?"previous deployment":"");
@@ -57,7 +60,7 @@ export function engineeringPanel({api,access,notice}){
   }
   function closeJob(restore=false){
     const reading=opened;
-    opened=null;$("job").close();$("job-content").replaceChildren();text("job-alert","");text("job-title","");
+    opened=null;dialog.close();modalReader.reset();$("job-content").replaceChildren();text("job-alert","");text("job-title","");
     if(restore&&reading?.opener&&access.visible()){
       const row=rows.get(reading.job.id);
       const target=sameJob(reading.job,jobOnPage(reading.job.id))&&row?.button.getClientRects().length?
@@ -74,6 +77,9 @@ export function engineeringPanel({api,access,notice}){
   }
   function updateEngineering(explicit=false){
     const active=document.activeElement,waiting=access.busy()||!board;
+    // A changing status above a historical disclosure can push its still
+    // focused control out of the dialog. Only the stationary reader owns it.
+    const follow=modalFocus()===active&&elementPlacement(active)?.full&&modalReader.snapshot()!==active;
     const park=waiting&&pagers.includes(active);
     if(park)confirmMotion();
     const reveal=park&&(explicit||inView(active)&&reader!==active);
@@ -93,6 +99,8 @@ export function engineeringPanel({api,access,notice}){
       b.disabled=locked;
       if(locked&&b===active&&$("job").open)$("close-job").focus({preventScroll:!revealClose});
     }
+    if(follow&&modalFocus()===active&&!elementPlacement(active)?.full)
+      active.scrollIntoView({block:"nearest",behavior:"instant"});
   }
   // Keyboard selection and the visible reading position have different
   // owners. Keep one actual viewport-motion observation for the current control,

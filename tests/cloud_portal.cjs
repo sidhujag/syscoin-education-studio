@@ -49766,7 +49766,20 @@ for(const width of [320,1180])for(const mode of ["stationary","newer resources d
  }
  if(mode==="native Tab")await p.keyboard.press("Tab");
  if(mode==="reader wheel"){
-   await p.mouse.move(10,200);await p.mouse.wheel(0,190);await p.waitForFunction(()=>scrollY>20);
+   // Mobile WebKit has no native wheel in this fixture; keep genuine
+   // hardware-key scrolling rather than simulating a programmatic offset.
+   if(width<500&&p.context().browser().browserType().name()==="webkit")
+     await p.keyboard.press("PageDown",{delay:100});
+   else {await p.mouse.move(10,200);await p.mouse.wheel(0,190);}
+   await p.waitForFunction(()=>scrollY>20);
+   // Native scrolling can still be animating after its first displacement.
+   // Sample the reader only after an actually stationary run of frames.
+   await p.evaluate(()=>{window.onboardingScroll={last:scrollY,frames:0};});
+   await p.waitForFunction(()=>{
+     const state=window.onboardingScroll,y=scrollY;
+     state.frames=y===state.last?state.frames+1:0;state.last=y;
+     return state.frames>=6;
+   });
  }
  const chosen=await geometry();await p.waitForSelector("#settings:not([data-ready])");
  const assemblyCount=reads.filter(r=>r==="assembly").length;

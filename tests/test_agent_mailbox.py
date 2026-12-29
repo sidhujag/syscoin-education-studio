@@ -1497,6 +1497,67 @@ class Mailbox(TestCase):
         self.assertEqual(self.agent.mailbox.dispatch_reply(),"idle")
         self.assertFalse(self.sent)
 
+    def test_exact_blocked_detail_retires_pending_observation_without_new_inference(self):
+        from studio import agent_inference, agent_models, agent_observation_turn
+        self.configure(recipients=[],daily=0)
+        self.f.now+=1
+        self.native=dict(inbox_id=INBOX,message_id="native",timestamp=self.f.now,
+                         labels=["received"],subject="Build report",text="Original private email.",
+                         **{"from":CONTACT})
+        self.assertEqual(self.agent.mailbox.poll(),"observed")
+        def blocked(host,key,path,**kw):
+            result=self.provider(host,key,path,**kw)
+            return dict(result,labels=["received","spam"]) if path.endswith("/messages/native") else result
+        self.f.now+=121
+        with patch.object(org_mail,"_request",side_effect=blocked):
+            self.assertEqual(self.agent.mailbox.poll(),"idle")
+            self.assertEqual(self.agent.mailbox.read(purpose=PURPOSE,since=self.native["timestamp"])["items"],[])
+        with self.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT pending,payload FROM personal_mail_observations").fetchone()),(0,None))
+            self.assertEqual(db.execute("SELECT observed FROM personal_mail_poll").fetchone()[0],self.native["timestamp"])
+        route="llama:retired-source"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+                         observation_sources=["personal_mail"],observation_wake=True))
+        # Replaying a formerly available copy cannot restore the local source.
+        self.f.now+=121
+        self.assertEqual(self.agent.mailbox.poll(),"idle")
+        with patch.object(agent_models,"complete",side_effect=AssertionError("Retired source")) as model:
+            self.assertEqual(agent_observation_turn.wake(self.agent),"idle")
+            model.assert_not_called()
+        self.assertFalse(self.sent)
+
+    def test_positive_reclassification_retires_committed_body_not_unknown_receipt(self):
+        self._commit_worker_reply()
+        self.lost=True
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"unknown")
+        with self.agent.store() as db:
+            draft=tuple(db.execute("SELECT * FROM personal_mail_replies").fetchone())
+            receipt=tuple(db.execute("SELECT * FROM personal_mail_receipts").fetchone())
+        self.native["agent_armor"]={"status":"complete","verdict":"review"}
+        self.f.now+=121
+        self.assertEqual(self.agent.mailbox.poll(),"idle")
+        with self.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT pending,payload FROM personal_mail_observations").fetchone()),(0,None))
+            self.assertEqual(tuple(db.execute("SELECT * FROM personal_mail_replies").fetchone()),draft)
+            self.assertEqual(tuple(db.execute("SELECT * FROM personal_mail_receipts").fetchone()),receipt)
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"idle")
+        self.assertEqual(len(self.sent),1)
+
+    def test_positive_reclassification_retires_unstarted_committed_reply(self):
+        self._commit_worker_reply()
+        self.native["agent_armor"]={"status":"complete","verdict":"review"}
+        self.f.now+=121
+        self.assertEqual(self.agent.mailbox.poll(),"idle")
+        with self.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT pending,payload FROM personal_mail_observations").fetchone()),(0,None))
+            self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies").fetchone()),("held",None))
+            self.assertFalse(db.execute("SELECT 1 FROM personal_mail_receipts").fetchone())
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"idle")
+        self.assertFalse(self.sent)
+
     def test_private_answer_cannot_be_copied_to_portable_model_result(self):
         import json
         from pathlib import Path

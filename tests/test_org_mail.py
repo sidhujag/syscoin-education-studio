@@ -143,6 +143,76 @@ class AgentMailTests(MailFixture):
             with self.assertRaises(mail.MailError):
                 mail.read(KEY, "inbox-1")
 
+    def test_actor_local_positive_reclassification_is_only_a_bodyless_exact_source(self):
+        row = incoming("original")
+        marker = [{"source": sha256(b"original").hexdigest(), "at": AT}]
+        for fields in (dict(labels=["received", "spam"]), dict(labels=["trash"]),
+                       dict(agent_armor={"status": "complete", "verdict": "review"})):
+            blocked = dict(row, **fields)
+            for listed in (True, False):
+                with self.subTest(fields=fields, listed=listed):
+                    before = len(self.calls)
+                    self.replies.extend([INBOX, {"messages": [blocked if listed else row]}])
+                    if not listed:
+                        self.replies.append(blocked)
+                    batch = mail.read(KEY, "inbox-1", actor_local=True)
+                    self.assertEqual(batch["items"], [])
+                    self.assertEqual(batch["_withdrawn"], marker)
+                    self.assertEqual(len(self.calls)-before, 2 if listed else 3)
+            self.replies.extend([INBOX, {"messages": [row]}, blocked])
+            batch = mail.read(KEY, "inbox-1")
+            self.assertEqual(batch["items"], [])
+            self.assertNotIn("_withdrawn", batch)
+
+    def test_actor_local_unconfirmed_or_wrong_message_is_not_reclassification(self):
+        row = incoming("original")
+        self.replies.extend([INBOX, {"messages": []}])
+        self.assertNotIn("_withdrawn", mail.read(KEY, "inbox-1", actor_local=True))
+        for fields in (dict(labels=[]), dict(agent_armor={"status": "complete"}),
+                       dict(agent_armor={"status": "complete", "verdict": "unknown"})):
+            self.replies.extend([INBOX, {"messages": [row]}, dict(row, **fields)])
+            self.assertNotIn("_withdrawn", mail.read(KEY, "inbox-1", actor_local=True))
+        for detail in ((404, {}), dict(row, labels=None), dict(row, labels=["spam"], message_id="wrong"),
+                       dict(row, labels=["spam"], timestamp=AT+1), dict(row, labels=["spam"], inbox_id="wrong"),
+                       dict(row, agent_armor={"status": "pending"})):
+            self.replies.extend([INBOX, {"messages": [row]}, detail])
+            with self.assertRaises(mail.MailError):
+                mail.read(KEY, "inbox-1", actor_local=True)
+
+    def test_actor_local_overlapping_pages_cannot_undo_positive_reclassification(self):
+        row = incoming("original")
+        blocked = dict(row, labels=["received", "agent-armor-held"])
+        other = incoming("other")
+        for first, second in ((row, blocked), (blocked, row)):
+            self.replies.extend([INBOX, {"messages": [first], "next_page_token": "next"},
+                                 {"messages": [second, other]}, other])
+            before = len(self.calls)
+            batch = mail.read(KEY, "inbox-1", since=AT, actor_local=True)
+            self.assertEqual(batch["_withdrawn"], [{"source": sha256(b"original").hexdigest(), "at": AT}])
+            self.assertEqual([item["id"] for item in batch["items"]], ["other"])
+            self.assertEqual(len(self.calls)-before, 4)
+        self.replies.extend([INBOX, {"messages": [row], "next_page_token": "next"},
+                             {"messages": [dict(blocked, timestamp=AT+1)]}])
+        with self.assertRaises(mail.MailError):
+            mail.read(KEY, "inbox-1", actor_local=True)
+
+    def test_reclassified_overlap_does_not_consume_valid_prefix_capacity(self):
+        rows = [incoming(f"duplicate-{i}") for i in range(25)]
+        blocked = [dict(row, labels=["received", "spam"]) for row in rows]
+        survivor = incoming("survivor", AT+1)
+        self.replies.extend([INBOX, {"messages": rows, "next_page_token": "next"},
+                             {"messages": [*blocked, survivor]}, survivor])
+        batch = mail.read(KEY, "inbox-1", since=AT, actor_local=True)
+        self.assertEqual(len(batch["_withdrawn"]),25)
+        self.assertEqual([item["id"] for item in batch["items"]],["survivor"])
+        self.assertEqual(len(self.calls),4)
+        # A provider that exceeds the entire requested scan bound cannot
+        # create an unbounded reclassification result or partially import it.
+        rows = [incoming(f"held-{i}", labels=["spam"]) for i in range(251)]
+        self.replies.extend([INBOX, {"messages": rows}])
+        with self.assertRaises(mail.MailError):
+            mail.read(KEY, "inbox-1", since=AT, actor_local=True)
+
     def test_redaction_includes_sender_id_metadata_and_body_beyond_excerpt(self):
         for fields in (
             {"subject": "Reset password", "text": "Keep this secret"},

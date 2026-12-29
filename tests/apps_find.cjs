@@ -540,6 +540,59 @@ test("Find ranking restart · held first page keeps "+outcome+" keyboard context
   }
 });
 
+for(const width of [320,1180])test("Find search · modified vertical arrows preserve native editing at "+width,async t=>{
+  const {p,panel,directory,pick,search,rows,calls,state}=await mount(t,width,width===320?640:420);
+  let results=false;
+  state.hook=data=>data.action==="discover"&&data.query==="release"?
+    {items:results?rows:[],next:null}:null;
+  await directory();await search.fill("release");await panel.getByText("No matches. Try a different search.",{exact:true}).waitFor();
+  const keys=["Shift+ArrowDown","Control+ArrowDown","Alt+ArrowDown","Meta+ArrowDown"];
+  await p.evaluate(()=>document.addEventListener("keydown",e=>{
+    if(e.key==="ArrowDown")window.findArrow=e;
+  },true));
+  const selection=()=>search.evaluate(e=>({value:e.value,start:e.selectionStart,end:e.selectionEnd,
+    direction:e.selectionDirection,focused:e===document.activeElement}));
+  const press=async key=>{
+    await search.focus();await search.evaluate(e=>e.setSelectionRange(2,2));
+    const before=await selection();await p.keyboard.press(key);
+    const after=await selection(),event=await p.evaluate(()=>({trusted:findArrow.isTrusted,prevented:findArrow.defaultPrevented}));
+    return {before,after,event};
+  };
+  const native=[];
+  for(const key of keys)native.push(await press(key));
+  results=true;await search.press("Enter");await pick(rows[0].title).waitFor();
+  const actual=[];
+  for(const key of keys)actual.push(await press(key));
+  const synthetic=[];
+  for(const mode of ["composing","legacy","prevented"]){
+    await search.focus();synthetic.push(await search.evaluate((el,mode)=>{
+      el.setSelectionRange(2,2);
+      const e=new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true,
+        isComposing:mode==="composing",keyCode:mode==="legacy"?229:40});
+      if(mode==="prevented")e.preventDefault();
+      el.dispatchEvent(e);
+      return {mode,keyCode:e.keyCode,composing:e.isComposing,prevented:e.defaultPrevented,trusted:e.isTrusted,
+        focused:el===document.activeElement,selection:[el.selectionStart,el.selectionEnd]};
+    },mode));
+  }
+  console.log("FIND_NATIVE_ARROWS",JSON.stringify({width,keys,native,actual,synthetic}));
+  assert.equal(await search.inputValue(),"release");
+  assert.deepEqual(calls.filter(d=>d.action==="discover").map(d=>[d.query,d.cursor]),[["release",0],["release",0]]);
+  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+  assert.ok(native.every(r=>r.after.focused&&r.event.trusted&&!r.event.prevented),JSON.stringify(native));
+  assert.deepEqual(actual,native);
+  assert.deepEqual(synthetic,[
+    {mode:"composing",keyCode:40,composing:true,prevented:false,trusted:false,focused:true,selection:[2,2]},
+    {mode:"legacy",keyCode:229,composing:false,prevented:false,trusted:false,focused:true,selection:[2,2]},
+    {mode:"prevented",keyCode:40,composing:false,prevented:true,trusted:false,focused:true,selection:[2,2]}
+  ]);
+  assert.equal(await panel.locator(".ap-row").count(),rows.length);
+  const down=await press("ArrowDown");
+  assert.ok(down.event.trusted&&down.event.prevented);assert.ok(await pick(rows[0].title).evaluate(el=>el===document.activeElement));
+  assert.equal(down.after.value,"release");
+  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+});
+
 test("Empty categories and overlong input send no universal request",async t=>{
   const {panel,find,pick,directory,calls,search}=await mount(t);
   await directory();await panel.getByLabel("Filter results").selectOption({label:"Tools & skills"});

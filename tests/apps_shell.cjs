@@ -3984,12 +3984,17 @@ test("App preference · reading above a pending save survives "+result,async t=>
 
 for(const role of ["owner","participant"])
 for(const [width,height,large] of [[320,240],[1180,240],[360,600,true]])
-for(const result of ["saved","lost reply"])
-for(const input of large?["change while pressed","reverse while pressed"]:["Tab","click","held press","change while pressed"])
+for(const input of large?["change while pressed","reverse while pressed","Follow settles during press","Unfollow settles during press"]:
+  ["Tab","click","held press","change while pressed"])
+for(const result of input==="Follow settles during press"?["saved","lost reply","refused","lost before save"]:["saved","lost reply"])
 test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+result+
   (input==="Tab"?"":" · "+input)+(large?" at 2×":""),async t=>{
   const {p,dm,pick,app,channel,requests,writes,state}=await mount(t,{role,width,height});
-  const initial=input==="held press"||input==="reverse while pressed",label=on=>on?"Unfollow updates":"Follow updates";
+  const pending=input.endsWith("settles during press");
+  const missing=result==="lost before save",failed=missing||result==="refused";
+  const refusal="You can’t follow this app until the provider restores access. Please try again later.";
+  const initial=input==="held press"||input==="reverse while pressed"||input.startsWith("Unfollow");
+  const label=on=>on?"Unfollow updates":"Follow updates";
   app.preference_stamp="reviewed";app.subscribed=initial;
   if(role==="owner")await dm();
   await pick(role==="owner"?"#send":".ph-main");
@@ -4004,6 +4009,8 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
     if(body.action!=="preferences")return route.fallback();
     saves.push(body);await held.promise;
     if("enabled" in body)return route.fulfill({status:403,json:{error:"Disable refused."}});
+    if(result==="refused")return route.fulfill({status:403,json:{error:refusal}});
+    if(missing)return route.abort("failed");
     app.subscribed=body.subscribed;
     return result==="lost reply"?route.abort("failed"):route.fulfill({json:{item:app}});
   });
@@ -4014,7 +4021,7 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
     await enlargeComposerText(p,2,".apps-host .ap-settings");
     // A tall pane can start at the top. Read the enlarged notice first
     // so the wheel below really does scroll away from it on both engines.
-    await notice.scrollIntoViewIfNeeded();
+    if(!pending)await notice.scrollIntoViewIfNeeded();
   }
   const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
   async function wheel(view,distance){
@@ -4027,36 +4034,54 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
     await p.waitForFunction(()=>window.settingsSettled);await paint();
   }
   await paint();
-  assert.ok(await pane.evaluate(el=>el.scrollTop>0));
-  await wheel(await pane.boundingBox(),-1800);
-  assert.equal(await pane.evaluate(el=>el.scrollTop),0);
-  assert.ok(await notice.evaluate(el=>el.getBoundingClientRect().top>=el.closest(".ap-scroll").getBoundingClientRect().bottom));
-  held.resolve();
   const status=on=>on?"Following shared updates.":"No longer following.";
-  await notice.filter({hasText:status(!initial)}).waitFor();
-  await button(panel,label(!initial)).waitFor();await paint();
-  assert.equal(await pane.evaluate(el=>el.scrollTop),0);
   const lookups=()=>requests.slice(before).filter(d=>d.action==="catalog"&&d.query===app.id).length;
-  if(result==="lost reply")assert.ok(lookups()>0,"The lost reply required a matching read");
-
-  // Another session reverses the choice under the same grant. The reader
-  // still needs a truthful status and stable controls in Settings.
+  async function settleFollow(){
+    const live=panel.locator(".ap-follow + [role=status]");
+    if(failed){
+      await p.clock.fastForward(2200);
+      await live.filter({hasText:"Still saving"}).waitFor();
+    }
+    held.resolve();
+    await button(panel,label(failed?initial:!initial)).waitFor();
+    if(failed){
+      await live.filter({hasText:"Couldn’t save. See below."}).waitFor();
+      const detail=panel.locator(".ap-setting-detail").filter({hasText:missing?/connection/:refusal});
+      await detail.waitFor();
+      assert.ok(await detail.evaluate(el=>el.previousElementSibling.dataset.returnKey==="disable"));
+      assert.equal(await live.getAttribute("aria-description"),await detail.locator("span").textContent());
+    }else await live.filter({hasText:status(!initial)}).waitFor();
+    await paint();
+    if(result==="lost reply"||missing)assert.ok(lookups()>0,"The lost reply required a matching read");
+  }
   async function changeFollowing(on){
     const prior=lookups();
     app.subscribed=on;channel.app_revision++;await p.clock.fastForward(6500);
     await button(panel,label(on)).waitFor();await paint();
     assert.ok(lookups()>prior);
   }
-  await changeFollowing(initial);
-  const reading=await pane.evaluate(el=>[el.scrollTop,el.querySelector(".ap-follow + [role=status]:focus")?.textContent]);
-  if(result==="lost reply"&&!large){
-    await resizeViewport(p,width===320?1180:320,240);
-    await paint();
-    assert.equal(await panel.evaluate(el=>el.matches(":modal")),width!==320);
+  if(!pending){
+    assert.ok(await pane.evaluate(el=>el.scrollTop>0));
+    await wheel(await pane.boundingBox(),-1800);
     assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+    assert.ok(await notice.evaluate(el=>el.getBoundingClientRect().top>=el.closest(".ap-scroll").getBoundingClientRect().bottom));
+    await settleFollow();
     assert.equal(await notice.count(),1);
+    assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+
+    // Another session reverses the choice under the same grant. The reader
+    // still needs a truthful status and stable controls in Settings.
+    await changeFollowing(initial);
+    const reading=await pane.evaluate(el=>[el.scrollTop,el.querySelector(".ap-follow + [role=status]:focus")?.textContent]);
+    if(result==="lost reply"&&!large){
+      await resizeViewport(p,width===320?1180:320,240);
+      await paint();
+      assert.equal(await panel.evaluate(el=>el.matches(":modal")),width!==320);
+      assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+      assert.equal(await notice.count(),1);
+    }
+    assert.deepEqual(reading,[0,status(initial)]);
   }
-  assert.deepEqual(reading,[0,status(initial)]);
   const disable=button(panel,"Disable app"),base={action:"preferences",app:app.id,revision:app.revision,preference_stamp:"reviewed"};
   const expected=[{...base,subscribed:!initial}];
   if(input==="Tab"){
@@ -4071,10 +4096,13 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
     assert.ok(await pane.evaluate(el=>el.scrollTop>0));
     const hit=el=>{
       const b=el.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2;
-      return {x,y,inside:el.contains(document.elementFromPoint(x,y))};
+      const port=el.closest(".ap-scroll").getBoundingClientRect();
+      return {x,y,inside:el.contains(document.elementFromPoint(x,y)),
+        full:b.top>=port.top&&b.bottom<=port.bottom&&b.left>=port.left&&b.right<=port.right};
     };
     assert.equal(await notice.count(),1);
     const point=await disable.evaluate(hit);assert.ok(point.inside);
+    if(pending)assert.ok(point.full);
     // A refresh already in flight can finish even during a short press.
     let release,refreshed;
     if(input.endsWith("while pressed")){
@@ -4092,7 +4120,12 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
     if(input==="click")await p.mouse.click(point.x,point.y);
     else{
       await p.mouse.down();await paint();
-      if(release){
+      if(pending){
+        // The original save finishes with the pointer already down on Disable.
+        assert.deepEqual(await disable.evaluate(hit),point);
+        await settleFollow();
+        assert.deepEqual(saves,expected,"Disable must wait for pointerup");
+      }else if(release){
         assert.deepEqual(await disable.evaluate(hit),point);
         const rowHeights=()=>panel.locator(".ap-follow, .ap-follow + [role=status]").evaluateAll(
           rows=>rows.map(el=>el.getBoundingClientRect().height));
@@ -4101,8 +4134,9 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
         assert.equal(await panel.locator(".ap-follow + [role=status]").textContent(),status(!initial));
         assert.deepEqual(await rowHeights(),heights);
       }
-      assert.deepEqual(await disable.evaluate(hit),point);
+      const pressed=await disable.evaluate(hit);
       await p.mouse.up();
+      assert.deepEqual(pressed,point);
     }
     await panel.getByText("Disable refused.",{exact:true}).waitFor();
     expected.push({...base,enabled:false});

@@ -1118,45 +1118,69 @@ export function createApps(host){
     pin.classList.add("ap-pin");showPin(pin,app);
     top.querySelector(".ap-size").before(pin);
   }
-  // Sharing one grid cell lets both wordings size the row at the reader's
-  // current font and width. Only the current value is real text.
-  function settingText(control,text,alternate){
-    if(!alternate){control.textContent=text;return;}
-    if(control.textContent===text&&control.firstElementChild?.dataset.alternate===alternate)return;
-    const copy=node("span","ap-setting-copy");
-    copy.dataset.alternate=alternate;
-    copy.append(node("span","",text));
+  // Size the row for the whole interaction, including a delayed or lost
+  // reply. Only the live wording contributes text or an announcement.
+  function settingSlot(control,labels,slow){
+    const copy=node("span","ap-setting-copy"),value=node("span","ap-setting-value");
+    copy.append(value);
+    for(const label of labels){
+      const size=node("span",label===slow?"still-loading":"");
+      size.ariaHidden="true";
+      size.dataset.measure=label;
+      copy.append(size);
+    }
     control.replaceChildren(copy);
+    return value;
   }
   function showFollow(follow,app){
     setButtonDestination(follow,!!app.subscribed);
     follow.dataset.returnKey=app.subscribed?"unfollow":"follow";
-    const label=on=>on?"Unfollow updates":"Follow updates";
-    settingText(follow,label(app.subscribed),label(!app.subscribed));
+    const labels=["Follow updates","Unfollow updates"];
+    const value=follow.querySelector(".ap-setting-value")||settingSlot(follow,labels);
+    const label=app.subscribed?labels[1]:labels[0];
+    if(value.textContent!==label)value.textContent=label;
   }
-  function followStatus(app){
-    const status=on=>!on?"No longer following.":app.native?
+  function followStatus(app,on=app.subscribed){
+    return !on?"No longer following.":app.native?
       "Following new changes privately.":"Following shared updates.";
-    return [status(app.subscribed),status(!app.subscribed)];
+  }
+  const saveFailed="Couldn’t save. See below.";
+  function updateSettingNotice(note,text,{error=false}={}){
+    const visible=document.hasFocus()&&note===document.activeElement&&main.contains(note)&&elementPlacement(note)?.full;
+    const value=note.querySelector(".ap-setting-value")||note;
+    const settings=value!==note&&note.closest(".ap-settings");
+    if(settings){
+      settings.querySelector(".ap-setting-detail")?.remove();
+      note.removeAttribute("aria-description");
+    }
+    // A service error has no length limit. When it needs more space,
+    // put the full reason after the actions so none of them move.
+    const room=error&&settings&&note.offsetHeight;
+    value.textContent=text;
+    if(room&&note.offsetHeight>room){
+      const detail=hint("");
+      detail.classList.add("ap-setting-detail");
+      detail.append(node("strong","",note.previousElementSibling.textContent+" · "),node("span","",text));
+      settings.append(detail);
+      note.ariaDescription=text;
+      value.textContent=saveFailed;
+    }
+    if(visible)note.scrollIntoView({block:"nearest",behavior:"instant"});
   }
   function syncPreferences(app){
     const pin=top.querySelector(".ap-pin"),follow=main.querySelector(".ap-follow");
-    function refreshNotice(control,text,alternate){
+    function refreshNotice(control,text){
       const note=control.nextElementSibling;
       if(control.disabled||note?.getAttribute("role")!=="status")return;
-      // A press can move focus before the next read finishes. Keep the
-      // feedback in place even then, so a new value can't remove the
-      // row above the control being pressed. Only follow focused text.
-      const visible=note===document.activeElement&&main.contains(note)&&elementPlacement(note)?.full;
       delete note.dataset.returnKey;
-      settingText(note,text,alternate);
-      if(visible)note.scrollIntoView({block:"nearest",behavior:"instant"});
+      updateSettingNotice(note,text);
       // Tab retires the keyboard anchor. A pointer press or dock
       // transfer can also blur it, without ending the interaction.
       note.onkeydown=event=>{
         if(event.key!=="Tab"||!event.isTrusted)return;
         requestAnimationFrame(()=>{
-          if(!event.defaultPrevented&&note.isConnected&&note!==document.activeElement)note.remove();
+          if(!event.defaultPrevented&&note.isConnected&&note!==document.activeElement&&
+            !note.closest(".ap-settings")?.querySelector("button:active"))note.remove();
         });
       };
     }
@@ -1165,7 +1189,7 @@ export function createApps(host){
       showPin(pin,app);
     }
     if(follow){
-      if(follow.dataset.returnKey!==(app.subscribed?"unfollow":"follow"))refreshNotice(follow,...followStatus(app));
+      if(follow.dataset.returnKey!==(app.subscribed?"unfollow":"follow"))refreshNotice(follow,followStatus(app));
       showFollow(follow,app);
     }
   }
@@ -1873,7 +1897,13 @@ export function createApps(host){
     const view=current(),{observed,fromCard}=view;
     main.querySelector(".ap-preference-refusal")?.remove();
     const matches=()=>Object.keys(values).every(key=>app[key]===values[key]);
-    const info=progressInStatus(status(),"Saving…","Still saving. Please wait…");
+    const info=status(),saving="Saving…",slow="Still saving. Please wait…";
+    const checking="Checking the current setting…",changed="This setting changed again.";
+    if("subscribed" in values)control.closest(".ap-settings").querySelector(".ap-setting-detail")?.remove();
+    const value="subscribed" in values?settingSlot(info,[
+      saving,slow,checking,changed,saveFailed,followStatus(app,false),followStatus(app,true)
+    ],slow):info;
+    progressInStatus(value,saving,slow);
     if(control.nextElementSibling?.getAttribute("role")==="status")control.nextElementSibling.remove();
     control.after(info);
     // Disabling the focused button first drops the keyboard position.
@@ -1886,17 +1916,11 @@ export function createApps(host){
     let removeInfo=false;
     const onStatus=()=>document.hasFocus()&&document.activeElement===info;
     const inView=()=>elementPlacement(info)?.full;
-    function feedback(text,alternate){
-      // Check the old notice before the response changes its height. The
-      // button can still peek into the pane after the reader scrolls away.
-      const follow=main.contains(info)&&onStatus()&&inView();
-      settingText(info,text,alternate);
-      if(follow)info.scrollIntoView({block:"nearest",behavior:"instant"});
-    }
+    const feedback=text=>updateSettingNotice(info,text);
     // A matching read after a lost response confirms exactly the same
     // choice. Keep the same feedback and keyboard position in both cases.
     function confirmed(){
-      if("subscribed" in values)feedback(...followStatus(app));
+      if("subscribed" in values)feedback(followStatus(app));
       else removeInfo=true;
     }
     // Activation moves focus to the status before the browser necessarily
@@ -1917,7 +1941,7 @@ export function createApps(host){
       }
       if(!live(token))return;
       if(reconcile&&!matches()){
-        feedback("This setting changed again. The current setting is shown.");
+        feedback(changed);
         return;
       }
       if("pinned" in values||"subscribed" in values){
@@ -1956,7 +1980,7 @@ export function createApps(host){
       if(!definite(e)){
         if(live(token)){
           if(control.dataset.returnKey)info.dataset.returnKey=control.dataset.returnKey;
-          feedback("Checking the current setting…");
+          feedback(checking);
         }
         // Rechecking a shared post rebuilds its access panel. Carry the
         // notice only to that review, and show it only if still disabled.
@@ -1967,7 +1991,7 @@ export function createApps(host){
         if(live(token)&&matches())return confirmed();
       }
       if(!live(token))return;
-      feedback(message(e));
+      updateSettingNotice(info,message(e),{error:true});
     }finally{
       control.disabled=false;
       // Returning focus also reveals a settings button on the next frame.

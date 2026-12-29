@@ -1275,12 +1275,12 @@ export function createApps(host){
           Array.from(frame.querySelectorAll("[data-return-key]")).find(b=>b.dataset.returnKey===v.focus):null;
         const section=control?.closest(".ap-settings");
         if(section)section.open=true;
-        // The permission notice can move from expanded settings to the
-        // top of the refreshed app. Preserve it only while the reader
-        // follows it, including a scroll made during the tool lookup.
-        if(!refusal||!body.scrollTop){
+        // The refreshed notice is usable before the tools arrive. The
+        // old pane may restore its position only while the heading still
+        // owns focus and the reader hasn't scrolled through the new view.
+        if(!refusal||(document.activeElement===title&&!body.scrollTop)){
           body.scrollTop=v.scroll||0;
-          if(followRefusal&&document.activeElement===title&&!elementPlacement(refusal)?.full)
+          if(followRefusal&&!elementPlacement(refusal)?.full)
             refusal.scrollIntoView({block:"nearest",behavior:"instant"});
         }
         if(control&&document.activeElement===title){

@@ -4286,21 +4286,25 @@ test("App settings · read the whole refusal and retry · "+role+(mode?" · "+mo
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>d.action==="call"));
 });
 
-for(const mode of ["touch","follow","scroll away","reason","reason scrolled away","failed read","failed read after Tab"])
+for(const mode of ["touch","follow","scroll away","reason","reason scrolled away","failed read","failed read after Tab",
+  "focus while tools pending","reason refocused while tools pending"])
 test("App permission refusal stays readable through a refresh · "+mode,async t=>{
   const {p,app,requests,writes}=await mount(t,{width:320,height:240});
-  const reason=mode.startsWith("reason"),follow=mode==="follow"||reason;
+  const reason=mode.startsWith("reason"),late=mode.endsWith("tools pending");
+  const follow=mode==="follow"||reason||late;
   const failed=mode.startsWith("failed"),panel=p.locator(".apps-host");
   app.enabled=follow;app.preference_stamp="old";
   const text="App access changed. Refresh Apps before changing this setting.";
   const notice=panel.getByRole("status").filter({hasText:text}),close=button(panel,"Close Apps");
   const saves=[],held=Promise.withResolvers(),checking=Promise.withResolvers();
-  t.after(()=>held.resolve());
+  const tools=Promise.withResolvers();
+  t.after(()=>{held.resolve();tools.resolve();});
   await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
   if(follow)await panel.locator(".ap-settings summary").press("Enter");
   const choice=button(panel,follow?"Follow updates":"Enable app");
   await p.route("**/api/studio?op=apps",async route=>{
     const b=route.request().postDataJSON();
+    if(late&&b.action==="tools"&&saves.length)await tools.promise;
     if(b.action==="preferences"){
       saves.push(b);app.preference_stamp="current";app.permissions.present=false;
       return route.fulfill({status:409,json:{error:text}});
@@ -4332,7 +4336,22 @@ test("App permission refusal stays readable through a refresh · "+mode,async t=
     await p.mouse.move(pane.x+20,pane.y+pane.height/2);await p.mouse.wheel(0,-500);
     await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").scrollTop===0);
   }
+  const loading=late&&p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="tools");
   held.resolve();
+  if(late){
+    // The refreshed app shows the refusal before it has finished loading the form.
+    await loading;
+    const region=await notice.getByRole("region",{name:"Save error"}).elementHandle();
+    const focused=()=>region.evaluate(el=>el===document.activeElement);
+    const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    await paint();
+    for(let i=0;i<8&&!await focused();i++)await nextAction(p);
+    await paint();assert.ok(await focused());assert.ok(await readable());
+    tools.resolve();
+    await panel.locator(".ap-form input").first().waitFor();await paint();
+    assert.ok(await focused(),"The same Save error region must keep keyboard focus when the form arrives");
+    assert.ok(await readable(),"Keep the focused refusal in view when the form arrives");
+  }
   if(failed){
     await button(panel,"Browse apps").waitFor();
     const failure=panel.getByRole("status").filter({hasText:/Couldn’t load/});

@@ -5,6 +5,8 @@ are for owner review only. Commit a whole batch and deduplicate by source before
 advancing the inclusive Unix-seconds watermark to the latest returned time.
 """
 
+from email.errors import MessageError
+from email.policy import default as mail_policy
 from hashlib import sha256
 from http.client import HTTPSConnection
 import re
@@ -155,18 +157,25 @@ def _meeting(text):
 
 
 def _claimed_sender(sender):
-    # A provider listing may omit the display name. Preserve the spelling
-    # of the mailbox, including addresses unsupported by outgoing mail.
-    if isinstance(sender, str):
-        address = re.fullmatch(r"[^<>@\r\n]*<([^<>\s@]+@[^<>\s@]+)>", sender)
-        if address:
-            return address[1]
+    """Compare a single From mailbox independently of its display name."""
+    if not isinstance(sender, str) or len(sender) > _LOCAL_TEXT_LIMIT:
+        return sender
+    try:
+        header = mail_policy.header_factory("From", sender)
+        if (not header.defects and len(header.addresses) == 1
+                and header.groups[0].display_name is None):
+            return header.addresses[0].addr_spec
+    except (MessageError, ValueError, IndexError, RecursionError):
+        pass
+    # A missing, ambiguous or malformed field can match only its original value.
     return sender
 
 
 def _screened_sender(sender):
-    sender = _plain(_claimed_sender(sender))
-    return sender if len(sender) <= 254 and _EMAIL.fullmatch(sender) else "Unknown sender"
+    address = _claimed_sender(sender)
+    if isinstance(address, str) and len(address) <= 254 and _EMAIL.fullmatch(address):
+        return address
+    return "Unknown sender"
 
 
 def _item(ident, at, message, *, sender, text, private=_private, full=False):

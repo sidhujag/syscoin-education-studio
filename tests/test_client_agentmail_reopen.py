@@ -37,6 +37,25 @@ class Reopen(MailFixture):
         self.assertNotIn("_locator", public)
         self.assertNotIn("_content", public)
 
+    def test_sender_formatting_is_independent_of_the_mailbox_receipt(self):
+        address = "case+one@example.org"
+        raw = incoming(**{"from": address})
+        receipt = self.batch(raw)["_content"]
+        for form in (f' "Editor @ Studio, East" <{address}> ', f"{address} (Editor)",
+                     f"  {address}  ", f"Equipe <{address}>"):
+            row = dict(raw, **{"from": form})
+            with self.subTest(form=form):
+                item = self.batch(row)
+                self.assertEqual(item["_content"], receipt)
+                self.assertEqual(item["sender"], address)
+                self.assertEqual(self.read(raw, content=item["_content"], sender=address), raw["text"])
+                with self.assertRaises(mail.MessageWithheld):
+                    self.read(dict(row, extracted_code="held"), content=receipt, sender=address)
+        for form in (f"{address}, another@example.org", f"Team: {address};",
+                     f"Other <{address}", "case+two@example.org"):
+            with self.subTest(other=form), self.assertRaisesRegex(mail.MailError, "original correspondence changed"):
+                self.read(dict(raw, **{"from": form}), content=receipt, sender=address)
+
     def test_display_fallback_is_never_the_identity_of_a_retained_message(self):
         row = incoming(**{"from": "Reader <o'neil@example.org>"})
         original = self.batch(row)

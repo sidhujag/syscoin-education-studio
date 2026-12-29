@@ -36,3 +36,36 @@ test(`Stage current step ${width} ${scale}x ${variant} ${forcedColors} ${colorSc
   restoredRaster(await rasterChange(page,oldPixels,await panel.screenshot({animations:'disabled'})));
   assert.deepEqual(requests,[]);
 });
+
+// The expanded picture is larger than its scrolling viewport. A focus
+// outline on the picture alone can be entirely outside the visible region.
+for(const width of [320,500,800])for(const dir of ['ltr','rtl'])
+for(const forcedColors of ['none','active'])for(const expanded of [false,true])
+test(`Stage picture focus remains painted ${width} ${dir} ${forcedColors} expanded=${expanded}`,async t=>{
+  const page=await browser.newPage({viewport:{width:width+40,height:700},offline:true,serviceWorkers:'block'});t.after(()=>page.close());
+  const requests=[];await page.route('**/*',r=>{requests.push(r.request().url());return r.abort();});
+  await page.emulateMedia({forcedColors,reducedMotion:'reduce'});
+  await page.setContent(`<!doctype html><html dir="${dir}"><style>${css}\nbody{padding:12px}.fixture{width:${width}px}</style><body><div class="fixture"><button type="button" id="prior">Before</button><section class="studio-stage"><div class="stage-viewport"><button id="picture" type="button" aria-label="Picture view" aria-pressed="${expanded}"><img width="1280" height="720" alt="" src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%221280%22 height=%22720%22%3E%3Crect width=%221280%22 height=%22720%22 fill=%22%2317261f%22/%3E%3C/svg%3E"></button></div></section><button type="button" id="after">After</button></div></body></html>`);
+  const viewport=page.locator('.stage-viewport'),picture=page.locator('#picture');
+  await page.keyboard.press('Tab');await page.keyboard.press('Tab');
+  assert.ok(await picture.evaluate(e=>e===document.activeElement&&e.matches(':focus-visible')));
+  if(expanded)await viewport.evaluate((e,dir)=>e.scrollTo(dir==='rtl'?-320:320,180),dir);
+  const measure=()=>viewport.evaluate(e=>{
+    const r=e.getBoundingClientRect(),b=e.firstElementChild.getBoundingClientRect();
+    return {scroll:[e.scrollLeft,e.scrollTop],viewport:[r.left,r.top,r.width,r.height],picture:[b.left,b.top,b.width,b.height],focused:e.firstElementChild===document.activeElement,hit:e.firstElementChild.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};
+  });
+  const focused=await measure();
+  assert.ok(focused.focused&&focused.hit);
+  if(expanded)assert.ok(Math.abs(focused.scroll[0])>5&&focused.scroll[1]>5);
+  const ring=await viewport.screenshot({animations:'disabled'});
+  // Suppress just the outlines, not the focus or scroll position.
+  await viewport.evaluate(e=>[e,e.firstElementChild].forEach(x=>x.style.setProperty('outline-style','none','important')));
+  const noRing=await viewport.screenshot({animations:'disabled'});
+  assert.deepEqual(await measure(),focused);
+  const paint=await rasterChange(page,noRing,ring);
+  assert.ok(paint.sameSize&&paint.changed>3&&paint.maxRGB>2,'Visible picture focus ring: '+JSON.stringify(paint));
+  await viewport.evaluate(e=>[e,e.firstElementChild].forEach(x=>x.style.removeProperty('outline-style')));
+  await page.keyboard.press('Tab');
+  assert.ok(await page.locator('#after').evaluate(e=>e===document.activeElement));
+  assert.deepEqual(requests,[]);
+});

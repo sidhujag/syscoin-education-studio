@@ -2,6 +2,7 @@
 // not route activation, account data, app code, actions or network.
 const {before,after,test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {chromium}=require("playwright-core"),css=fs.readFileSync(path.resolve(__dirname,"../portal/style.css"),"utf8");
+const {rasterChange}=require("./support/static_raster.cjs");
 let browser;before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 for(const width of [320,1180])for(const selected of ["team","settings","channels"])for(const forcedColors of ["active","none"])test("Workspace current route marker "+width+" "+selected+" "+forcedColors,async t=>{
  const p=await browser.newPage({viewport:{width,height:340},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort()});
@@ -18,6 +19,11 @@ for(const width of [320,1180])for(const selected of ["team","settings","channels
  await target.evaluate(e=>e.setAttribute("aria-current","page"));await p.waitForTimeout(180);
  const chosen=await target.evaluate(details),chosenImage=await target.screenshot({animations:"disabled"});
  const samePixels=idleImage.equals(chosenImage);
+ await target.evaluate(e=>e.style.setProperty("text-decoration-line","none","important"));
+ const bare=await target.screenshot({animations:"disabled"});
+ await target.evaluate(e=>e.style.removeProperty("text-decoration-line"));
+ const marker=await rasterChange(p,bare,chosenImage);
+ assert.ok(marker.sameSize&&marker.changed>3&&marker.maxRGB>2,"Visible current-page underline: "+JSON.stringify(marker));
  assert.ok(idle.visible&&chosen.visible);assert.deepEqual(chosen.rect,idle.rect);
  // Reach another native control using real Tab. Nothing is activated.
  for(let i=0;i<5&&!await other.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
@@ -25,10 +31,9 @@ for(const width of [320,1180])for(const selected of ["team","settings","channels
  console.log("NAV",JSON.stringify({width,selected,forcedColors,idle,chosen,focused,still,samePixels}));
  assert.ok(focused.focus&&focused.outline==="solid"&&parseFloat(focused.outlineWidth)>=2);
  assert.equal(focused.line,"none");
- if(forcedColors==="active"){
-   assert.equal(samePixels,false,"A current route must have different native paint in forced colors");
-   assert.equal(chosen.line,"underline");assert.equal(still.line,"underline");
-   assert.ok(parseFloat(chosen.thickness)>=2);
- }else{assert.equal(chosen.line,"none");assert.notEqual(chosen.bg,idle.bg);assert.equal(samePixels,false);}
+ assert.equal(samePixels,false,"A current route must have different native paint");
+ assert.equal(chosen.line,"underline");assert.equal(still.line,"underline");
+ assert.ok(parseFloat(chosen.thickness)>=2);
+ if(forcedColors==="none")assert.notEqual(chosen.bg,idle.bg);
  assert.deepEqual(requests,[]);
 });

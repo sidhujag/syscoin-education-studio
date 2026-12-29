@@ -440,10 +440,12 @@ def _archive_search(query, speakers):
     spans = []
     for i, part in enumerate(parts):
         tokens = _archive_words(part)
-        if (len(speakers) > 1 and 0 < i < len(parts) - 1
-                and len(tokens) == 1 and tokens[0] in client_terms._STOP):
-            continue
-        spans.extend(_archive_segments(tokens))
+        if len(speakers) > 1 and 0 < i < len(parts) - 1 and len(tokens) == 1:
+            word, = tokens
+            if word not in client_terms._CONJUNCTIONS:
+                spans.append((org_conversation._ALIASES.get(word, word),))
+        else:
+            spans.extend(_archive_segments(tokens))
     terms = set().union(*spans)
     if len(parts) == 1 and not terms:
         terms = set(words)  # A literal-only query still requires a match.

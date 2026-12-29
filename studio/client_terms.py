@@ -3,11 +3,14 @@ import re
 import unicodedata
 
 
-_STOP = set("""
-    a an and are as at be by can could do does for from has have how i in is it me of on or our
+# A word omitted from ordinary topic ranking need not join a list.
+# Keep list conjunctions available to parsers without losing literal searches.
+_CONJUNCTIONS = {"and", "or", "y", "o"}
+_STOP = _CONJUNCTIONS | set("""
+    a an are as at be by can could do does for from has have how i in is it me of on our
     please show tell that the their this to us was we what when where which who why will with you
-    al como con cual cuales cuando de del donde el en es esta estas esto la las lo los me o para
-    por que se sobre son su sus un una y http https www com org
+    al como con cual cuales cuando de del donde el en es esta estas esto la las lo los me para
+    por que se sobre son su sus un una http https www com org
 """.split())
 
 

@@ -414,6 +414,19 @@ class Speech(TestCase):
                     row, = self.history(query, speakers=names)["speech"]
                     self.assertEqual((row["display_name"], row["text"]), (names[0], literal))
 
+    def test_words_between_selected_names_do_not_imply_a_list(self):
+        names = ["Adèle", "Kian"]
+        for name in names:
+            self.say(("user", "Guests arrived early."), meeting=True, label=name)
+        for term in ("http", "https", "it", "the", "org", "us", "de", "en", "how", "cuál"):
+            with self.subTest(term=term):
+                query = f"{names[0]} {term} {names[1]}"
+                self.assertNotIn("speech", self.history(query, speakers=names))
+                line = f"Recorded {term.upper()} yesterday."
+                self.say(("user", line), meeting=True, label=names[0])
+                row, = self.history(query, speakers=names)["speech"]
+                self.assertEqual((row["display_name"], row["text"]), (names[0], line))
+
     def test_quoted_subject_outranks_a_separate_mention_in_the_same_line(self):
         for name, title, other in (
             ("May", "budget for May", "budget for June"),

@@ -17,7 +17,8 @@ class HandoffHistory(TestCase):
         w=self.enterContext(peer_workspace())
         a,b=w.reopen(0),w.reopen(1)
         actor,recipient=w.members
-        index="org_handoff_recent"
+        index="org_arrival_mail_event"
+        retired="org_handoff_recent"
 
         def post(body,operation,subject="Release note"):
             return agent_messages.post(a,recipient,body,w.transport,
@@ -46,6 +47,32 @@ class HandoffHistory(TestCase):
         def has_index(db):
             return index_exists(db,index)
 
+        def read_pair():
+            # Inspect the actual live inbox/replay SQL with its exact current
+            # actor and requested reply predicates, not a synthetic query.
+            plans=[]
+            database=store.database
+            @contextmanager
+            def counted(path,write=False,**kwargs):
+                with database(path,write=write,**kwargs) as db:
+                    original=db.execute
+                    def execute(query,params=None):
+                        if query.lstrip().upper().startswith("SELECT") and "a.reply_to=e.id" in query and "a.kind='handoff'" in query:
+                            plan=original("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query,params).fetchone()[0][0]["Plan"]
+                            blocks=sum(plan.get(key,0) for key in ("Shared Hit Blocks","Shared Read Blocks","Local Hit Blocks",
+                                "Local Read Blocks","Temp Read Blocks","Temp Written Blocks"))
+                            plans.append(blocks)
+                        return original(query,params)
+                    with patch.object(db,"execute",side_effect=execute):
+                        yield db
+            with patch.object(store,"database",counted):
+                inbox=agent_messages.poll(b,w.transport)["result"]
+                events=agent_messages.events(b,w.transport,after=one["event"]-1)
+                from studio import agent_arrival, agent_history
+                history=agent_history.shared(agent_arrival.Connection(b,w.transport),agent_history.selector("",person=actor))
+            self.assertEqual(len(plans),2,plans)
+            return (inbox,events,history),plans
+
         def analyze_current_fixture(db):
             # Match planner statistics on both sides of the growth test.
             # A cold unanalyzed tiny roster and a mature analyzed one choose
@@ -55,6 +82,8 @@ class HandoffHistory(TestCase):
                 if kind=="r":
                     db.execute('ANALYZE "'+name.replace('"','""')+'"')
         with w.db(write=True) as db:
+            self.assertFalse(index_exists(db,retired))
+            self.assertTrue(index_exists(db,"org_event_reply"))
             analyze_current_fixture(db)
         first,small,_=measure("A genuine release note.","first")
         self.assertEqual(first["state"],"delivered")
@@ -72,6 +101,11 @@ class HandoffHistory(TestCase):
                 data=dict(to=recipient,body=body,operation=operation,subject="Release note",needs_reply=False)
                 db.execute("INSERT INTO org_arrival_mail VALUES(%s,%s,%s,%s)",
                            (applicant,"post:"+operation,digest(data),key))
+                if i%40==0:
+                    # Current exact reply parents coexist with the larger
+                    # retained ordinary handoff history in this real schema.
+                    store.event(db,when+1,recipient,"handoff","Independent reply",
+                                "Acknowledged sample.",peer=actor,notify=False,reply_to=key)
             w.now=when+300
             analyze_current_fixture(db)
             before_schema=schema(db)
@@ -141,6 +175,23 @@ class HandoffHistory(TestCase):
             self.assertEqual(db.execute("SELECT answer FROM org_chat_routes WHERE event=%s AND member=%s",(question,actor)).fetchone()[0],reply["event"])
         with self.assertRaises((HTTPStatusError,ValueError)):
             post("Still a new unsolicited note.","pending-still-full")
+        # Former composite only for an isolated comparison, never part of
+        # current startup or a product migration. Compare the actual signed
+        # unread/answer anti-join and forward replay with the generic exact
+        # reply index alone, retaining the same pair and source permissions.
+        with w.db(write=True) as db:
+            self.assertFalse(index_exists(db,retired))
+            db.execute(f"CREATE INDEX {retired} ON org_events(member_id,peer_id,reply_to,created_at) WHERE kind='handoff'")
+            db.execute("ANALYZE org_events")
+        with_old,old_blocks=read_pair()
+        with w.db(write=True) as db:
+            db.execute(f"DROP INDEX {retired}")
+            db.execute("ANALYZE org_events")
+        without_old,new_blocks=read_pair()
+        self.assertEqual(without_old,with_old)
+        print("Signed handoff inbox/replay blocks (former composite -> generic only):",old_blocks,new_blocks)
+        self.assertTrue(all(new<=old+20 for new,old in zip(new_blocks,old_blocks)),
+                        (old_blocks,new_blocks))
         for event in (one["event"],two["event"],reply["event"]):
             ack(b,event)
         # The archived matching body is still within the former one-hour

@@ -730,8 +730,6 @@ def install(db):
         applicant BIGINT REFERENCES org_arrivals(id), operation TEXT, checksum TEXT NOT NULL,
         event BIGINT NOT NULL REFERENCES org_events(id), PRIMARY KEY(applicant,operation))""")
     db.execute("CREATE INDEX IF NOT EXISTS org_arrival_mail_event ON org_arrival_mail(event)")
-    db.execute("""CREATE INDEX IF NOT EXISTS org_handoff_recent
-        ON org_events(member_id,peer_id,reply_to,created_at) WHERE kind='handoff'""")
 
 
 def preference(db, applicant, target, mode):
@@ -765,7 +763,6 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None, *, return_adm
     if not requested and db.execute("""SELECT count(*) FROM org_events WHERE member_id=%s AND peer_id=%s AND unread=1""",
                                    (actor, recipient)).fetchone()[0] >= 2:
         raise store.Conflict("Two messages are already waiting with this person.")
-    indexed = bool(db.execute("SELECT to_regclass('org_handoff_recent')").fetchone()[0])
     # The signed operation and exact checksum, not message wording, identify
     # a retry. A deliberately new operation may repeat previously read text.
     from . import org_founder
@@ -781,16 +778,10 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None, *, return_adm
             raise store.Conflict("This contact is unavailable for direct messages.")
         if return_admission and reply is None and db.scoped and db.in_transaction:
             admission=scope,sender,target
-    if not indexed:
-        # Only an admitted new handoff repairs the optional exact seek. Take
-        # the current event fence before DDL and before the first event row
-        # queues native deferred triggers; a failed receipt rolls back both.
-        db.lock_scope("events")
-        db.execute("""CREATE INDEX IF NOT EXISTS org_handoff_recent
-            ON org_events(member_id,peer_id,reply_to,created_at) WHERE kind='handoff'""")
-    # Optional index repair and any cross-source action keep the broad fence.
-    # Test both seeks before taking a shared publication gate; never upgrade it.
-    pair_publication=(scoped_pair and indexed and admission is not None
+    # Only the actual receipt-event seek is still needed for publication.
+    # A missing receipt index retains the existing broad event fence until
+    # this transaction repairs it; no handoff-prose index is required.
+    pair_publication=(scoped_pair and admission is not None
                       and not sender["sponsor"] and not target["sponsor"]
                       and bool(db.execute("SELECT to_regclass('org_arrival_mail_event')").fetchone()[0]))
     sent=store.event(db, now, actor, "handoff", subject, body, peer=recipient, notify=mode=="normal",

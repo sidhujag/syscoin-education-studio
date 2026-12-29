@@ -447,7 +447,7 @@ def _literal_window(text,terms,*,normalized=True):
 
 def _ranked_parts(source,fields,terms,identifiers,soft,meta,*,legacy_excerpt=False):
     parts=_snippets(source,fields,terms,identifiers,soft=soft,legacy_excerpt=legacy_excerpt)
-    attribution=meta.get("claimed_sender","") if terms else ""
+    attribution=_attribution(meta) if terms else ""
     if any(parts) and (not terms or _score(parts,terms,identifiers,soft=soft,attribution=attribution)):
         return parts,False
     # Preserve version 6 receipts when another word already yielded a

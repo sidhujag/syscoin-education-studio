@@ -5347,3 +5347,70 @@ test("Channel and discussion · later root read wins · "+change+(opened?" after
   assert.equal(await draft.inputValue(),"Unsent discussion reply");assert.deepEqual(writes,[]);
   assert.ok(requests.every(b=>["catalog","shared"].includes(b.action)));
 });
+
+for(const [width,target] of [[1320,320],[320,1180]])for(const dir of ["ltr","rtl"])
+test("Agent2 Apps pin · exact keyboard shortcut follows responsive navigation "+width+"→"+target+" "+dir,async t=>{
+  const {p,app,state,requests,writes}=await mount(t,{width,height:640});
+  await p.evaluate(value=>document.documentElement.dir=value,dir);
+  const items=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  state.hook=data=>data.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const index=6,pin=p.locator('#nav .apps-pin[data-app="pin-'+index+'"]'),old=await pin.elementHandle();
+  await p.locator('#nav .apps-pin[data-app="pin-'+(index-1)+'"]').focus();await nextAction(p);
+  const sample=()=>pin.evaluate(async el=>{const {elementPlacement}=await import('/ui.js'),r=el.getBoundingClientRect(),placement=elementPlacement(el),nav=el.closest('#nav');return {
+    focus:document.activeElement===el,focusVisible:el.matches(':focus-visible'),rect:[r.left,r.right,r.top,r.bottom],clip:placement?.clip,
+    full:placement?.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:nav.scrollLeft};});
+  const before=await sample();assert.ok(before.focus&&before.focusVisible&&before.full&&before.hit,JSON.stringify(before));
+  const count=requests.length;await resizeViewport(p,target,640);
+  const after=await sample();console.log("AGENT2_APPS_PIN_ROTATE",JSON.stringify({width,target,dir,before,after}));
+  assert.equal(requests.length,count);assert.ok(await old.evaluate(el=>el.isConnected&&el.dataset.app==="pin-6"));
+  assert.ok(after.focus&&after.focusVisible&&after.full&&after.hit,"The same current keyboard shortcut must stay visible on resize: "+JSON.stringify(after));
+  await p.keyboard.press("Enter");await p.locator(".apps-host[open] .ap-form").waitFor();
+  assert.deepEqual(requests.slice(count).filter(r=>r.action==="tools").map(r=>[r.app,r.revision]),[["pin-6",app.revision]]);
+  assert.ok(!requests.some(r=>["call","vote","respond","preferences"].includes(r.action)));assert.deepEqual(writes,[]);
+  await button(p,"Close Apps").click();assert.ok(await pin.evaluate(el=>document.activeElement===el));
+});
+
+for(const [dir,mode] of [["ltr","wheel"],["rtl","wheel"],["ltr","newer focus"],["rtl","remove"],["ltr","reorder"],["rtl","reorder"]])
+test("Agent2 Apps pin · responsive current reader ownership "+dir+" "+mode,async t=>{
+  const {p,app,state,channel,requests,writes}=await mount(t,{width:1320,height:640});
+  await p.evaluate(value=>document.documentElement.dir=value,dir);
+  let items=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  state.hook=data=>data.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const mast=p.locator("#nav"),pin=mast.locator('.apps-pin[data-app="pin-6"]'),old=await pin.elementHandle();
+  await mast.locator('.apps-pin[data-app="pin-5"]').focus();await nextAction(p);
+  const sample=()=>pin.evaluate(async el=>{const {elementPlacement}=await import('/ui.js'),r=el.getBoundingClientRect(),place=elementPlacement(el);return {
+    focus:document.activeElement===el,focusVisible:el.matches(':focus-visible'),rect:[r.left,r.right],clip:[place.clip.left,place.clip.right],full:place.full,
+    hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:el.closest('#nav').scrollLeft};});
+  const before=await sample();assert.ok(before.focus&&before.focusVisible&&before.full&&before.hit,JSON.stringify(before));
+  const directory=button(p,"Find & apps"),logout=p.locator("#logout");let scrolled;
+  if(mode==="wheel"){
+    assert.notEqual(before.scroll,0);const bounds=await mast.boundingBox();
+    await p.evaluate(()=>{window.pinWheel=[];document.getElementById('nav').addEventListener('wheel',e=>{if(e.isTrusted)pinWheel.push(e.deltaX);},{passive:true});});
+    await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(-before.scroll,0);
+    await p.waitForFunction(()=>document.getElementById('nav').scrollLeft===0);await p.waitForFunction(()=>pinWheel.length>0);
+    scrolled=await sample();assert.ok(scrolled.focus&&!scrolled.hit&&!scrolled.full,JSON.stringify(scrolled));
+  }else if(mode==="newer focus"){
+    await logout.focus();assert.ok(await logout.evaluate(el=>el===document.activeElement));
+  }else{
+    const first=items.find(item=>item.id==="pin-6");
+    items=items.filter(item=>item!==first);
+    if(mode==="reorder")items.push({...first,name:"Updated build status"});
+    const response=p.waitForResponse(r=>r.url().includes("op=snapshot"));channel.app_revision++;await p.clock.fastForward(6500);await response;
+    if(mode==="remove"){
+      await pin.waitFor({state:"detached"});assert.ok(await directory.evaluate(el=>el===document.activeElement));
+    }else{
+      await p.waitForFunction(()=>document.querySelector('#nav .apps-pin[data-app="pin-6"]')?.textContent==="Updated build status");
+      assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement));assert.ok((await sample()).full);
+    }
+  }
+  const count=requests.length;await resizeViewport(p,320,640);
+  const after=mode==="remove"?null:await sample();console.log("AGENT2_APPS_PIN_OWNERSHIP",JSON.stringify({dir,mode,before,scrolled,after,active:await p.evaluate(()=>document.activeElement.outerHTML.slice(0,180))}));
+  if(mode==="wheel"){
+    assert.ok(after.focus&&!after.hit&&!after.full);assert.equal(after.scroll,0,"Deliberate horizontal reading must not jump back on resize");
+  }else if(mode==="newer focus")assert.ok(await logout.evaluate(el=>el===document.activeElement));
+  else if(mode==="remove")assert.ok(await directory.evaluate(el=>el===document.activeElement));
+  else assert.ok(after.focus&&after.full&&after.hit);
+  assert.equal(requests.length,count);assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+});

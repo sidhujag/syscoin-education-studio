@@ -1530,6 +1530,7 @@ for(const [width,height,scale] of [[320,220,2],[320,240,2],[320,260,2],[320,261,
   },width===320);
   for(let i=0;i<10&&!await pane.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
   assert.ok(await pane.evaluate(el=>el===document.activeElement&&el.scrollHeight>el.clientHeight));
+  assert.equal(await pane.getAttribute("tabindex"),"0","The scrolling reference is explicitly keyboard reachable.");
   const settleScroll=async()=>assert.ok(await pane.evaluate(async el=>{
     let last=el.scrollTop,stable=0;
     for(let i=0;i<90&&stable<4;i++){await new Promise(requestAnimationFrame);const y=el.scrollTop;stable=y===last?stable+1:0;last=y;}
@@ -1547,9 +1548,10 @@ for(const [width,height,scale] of [[320,220,2],[320,240,2],[320,260,2],[320,261,
     return {top,bottom,scroll:pane.scrollTop,lines,visible:lines.length>0&&lines.every(g=>g.top>=top-.5&&g.bottom<=bottom+.5&&g.hit)};
   });
   const atEnd=await lineState();let checkpoint=atEnd;
-  if(!checkpoint.visible){
-    // The fixture still has a topic after the last paragraph. At the shortest
-    // viewport, End reaches the topic rather than the preceding body line.
+  for(let i=0;i<4&&!checkpoint.visible;i++){
+    // End reaches the topic after the last paragraph at the shortest viewport.
+    // Native ArrowUp increments differ by engine; the complete line, not a
+    // browser-specific displacement, is the strict reading oracle.
     await p.keyboard.press("ArrowUp");
     await p.waitForFunction(y=>document.querySelector(".apps-host .ap-scroll").scrollTop<y,checkpoint.scroll);
     await settleScroll();
@@ -1684,4 +1686,94 @@ for(const width of [320,1180])for(const mode of ["id suffix","role suffix","head
  const direct=button(selected.action);await direct.focus();await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
  assert.equal(await p.textContent("#person"),third.name);assert.equal(await p.textContent("#chat-member-key"),third.id);
  assert.deepEqual(calls.filter(d=>d.action==="discover"&&d.query===third.id).at(-1),{action:"discover",query:third.id,kinds:["person"],cursor:0});
+});
+
+for(const focus of ["footer","reader"])test("Find reference reader · focus only overflow and clear on Back and resize · "+focus,async t=>{
+  const {p,panel,directory,find,pick,button,state,calls}=await mount(t,1180,760);
+  const text="Verify the source before continuing.\n".repeat(4)+"Checkpoint.";
+  state.knowledgeDetails={"report:7":{body:text}};
+  await directory();await find();const row=pick("The first release");await row.waitFor();await row.focus();await p.keyboard.press("Enter");
+  const reading=panel.locator(".ap-reading"),pane=panel.locator(".ap-scroll"),open=button("Open in Knowledge");
+  await reading.waitFor();
+  const geometry=()=>pane.evaluate(el=>({tab:el.getAttribute("tabindex"),role:el.getAttribute("role"),label:el.getAttribute("aria-label"),client:el.clientHeight,scroll:el.scrollHeight,y:el.scrollTop,focus:document.activeElement===el}));
+  const wide=await geometry();assert.ok(wide.client>=wide.scroll&&!wide.tab,JSON.stringify(wide));
+  assert.equal(wide.role,"region");assert.equal(wide.label,"The first release");
+  await p.setViewportSize({width:320,height:220});
+  await p.waitForFunction(()=>{const el=document.querySelector(".apps-host .ap-scroll");return el.clientHeight>0&&el.scrollHeight>el.clientHeight});
+  await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").getAttribute("tabindex")==="0");
+  // From the stable heading/header sequence, a real Tab can reach the reader.
+  await panel.getByRole("button",{name:"Close Apps",exact:true}).focus();
+  await p.keyboard.press("Tab");assert.ok((await geometry()).focus,JSON.stringify(await geometry()));
+  await p.keyboard.press("End");
+  await p.waitForFunction(()=>{const e=document.querySelector(".apps-host .ap-scroll");return e.scrollTop>0&&Math.abs(e.scrollHeight-e.clientHeight-e.scrollTop)<=1});
+  if(focus==="footer"){
+    await p.keyboard.press("Tab");assert.ok(await open.evaluate(el=>el===document.activeElement));
+  }
+  const narrow=await geometry();assert.equal(narrow.focus,focus==="reader");
+  // Relayout a reference whose reader no longer overflows, without stealing focus.
+  await p.setViewportSize({width:1180,height:760});
+  await p.waitForFunction(focus=>{const e=document.querySelector(".apps-host .ap-scroll");return e.clientHeight>=e.scrollHeight&&e.getAttribute("tabindex")===(focus==="reader"?"-1":null)},focus);
+  const grown=await geometry();
+  if(focus==="reader"){
+    assert.ok(grown.focus,JSON.stringify(grown));
+    await p.keyboard.press("Tab");assert.equal(await pane.getAttribute("tabindex"),null);
+  }
+  assert.ok(await open.evaluate(el=>el===document.activeElement));
+  await button("Back").press("Enter");await row.waitFor();
+  const reset=await geometry();assert.equal(reset.tab,null);assert.equal(reset.role,null);assert.equal(reset.label,null);
+  assert.equal(await searchValue(), "release");
+  async function searchValue(){return panel.getByLabel("Find in Studio").inputValue();}
+  console.log("REFERENCE_READER_LIFECYCLE",JSON.stringify({wide,narrow,grown,reset}));
+  assert.deepEqual(calls.filter(c=>c.action==="knowledge").map(c=>c.key),["report:7"]);
+  assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
+for(const destination of ["reader","footer","draft"])test("Agent2 Find exact reference lifecycle · modal and dock retain the current "+destination,async t=>{
+  const {resizeViewport}=require("./support/draft_reader.cjs");
+  const {p,panel,find,pick,button,state,calls}=await mount(t,320,220);
+  state.knowledgeDetails={"report:7":{body:"Verify the source and compare its evidence.\n".repeat(5)+"Current report checkpoint."}};
+  await p.locator('#branches [data-member="sam"]').click();await p.locator("#messages article").waitFor();
+  const draft=p.locator("#draft");await draft.fill("Keep this private draft.");
+  await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+  await find();const row=pick("The first release");await row.waitFor();await row.focus();await p.keyboard.press("Enter");
+  const pane=panel.locator(".ap-scroll"),read=panel.locator(".ap-reading"),close=button("Close Apps"),open=button("Open in Knowledge");
+  await read.waitFor();const sample=()=>pane.evaluate(el=>({tab:el.getAttribute("tabindex"),role:el.getAttribute("role"),label:el.getAttribute("aria-label"),
+    client:el.clientHeight,scroll:el.scrollHeight,y:el.scrollTop,focus:document.activeElement===el,modal:el.closest(".apps-host").matches(":modal"),active:document.activeElement.textContent.trim().slice(0,90)}));
+  await p.waitForFunction(()=>document.querySelector(".ap-scroll").tabIndex===0);await close.focus();await p.keyboard.press("Tab");
+  const narrow=await sample();assert.ok(narrow.focus&&narrow.modal&&narrow.tab==="0",JSON.stringify(narrow));
+  await resizeViewport(p,1320,760);await p.waitForFunction(()=>{const el=document.querySelector(".ap-scroll");return el.clientHeight>0&&el.scrollHeight<=el.clientHeight&&!el.closest(".apps-host").matches(":modal");});
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const grown=await sample();console.log("AGENT2_REFERENCE_DOCK_GROW",JSON.stringify({narrow,grown}));
+  assert.ok(grown.focus&&grown.tab==="-1"&&!grown.modal,"Current reader survives modal-to-dock fit: "+JSON.stringify(grown));
+  if(destination==="draft"){
+    await draft.click();await p.keyboard.press("End");await p.keyboard.type(" Still here.");
+    const newer=await draft.evaluate(el=>({focus:el===document.activeElement,value:el.value,selection:[el.selectionStart,el.selectionEnd]}));
+    assert.ok(newer.focus);assert.equal(newer.value,"Keep this private draft. Still here.");
+    assert.equal((await sample()).tab,null);
+    const count=calls.length;await resizeViewport(p,1180,760);
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.deepEqual(await draft.evaluate(el=>({focus:el===document.activeElement,value:el.value,selection:[el.selectionStart,el.selectionEnd]})),newer);
+    assert.equal((await sample()).tab,null);assert.equal(calls.length,count);
+    await close.click();assert.equal(await draft.inputValue(),newer.value);
+    assert.deepEqual(calls.filter(c=>c.action==="knowledge").map(c=>c.key),["report:7"]);
+    assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+    const closed=await sample();assert.equal(closed.tab,null);assert.equal(closed.role,null);assert.equal(closed.label,null);
+    return;
+  }
+  if(destination==="footer"){
+    await p.keyboard.press("Tab");assert.ok(await open.evaluate(el=>el===document.activeElement));
+    assert.equal((await sample()).tab,null);
+  }
+  await resizeViewport(p,320,220);await p.waitForFunction(()=>{const el=document.querySelector(".ap-scroll");return el.clientHeight>0&&el.scrollHeight>el.clientHeight&&el.tabIndex===0&&el.closest(".apps-host").matches(":modal");});
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const shrunk=await sample();console.log("AGENT2_REFERENCE_DOCK_SHRINK",JSON.stringify({grown,shrunk}));
+  assert.ok(shrunk.modal&&shrunk.tab==="0","Current reader becomes reachable on dock-to-modal overflow: "+JSON.stringify(shrunk));
+  if(destination==="reader"){
+    assert.ok(shrunk.focus,"Current reader survives dock-to-modal overflow: "+JSON.stringify(shrunk));
+    await p.keyboard.press("Tab");
+  }
+  assert.ok(await open.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");
+  await p.locator("#knowledge-detail").getByText("The first release",{exact:true}).waitFor();
+  assert.equal(await draft.inputValue(),"Keep this private draft.");assert.deepEqual(calls.filter(c=>c.action==="knowledge").map(c=>c.key),["report:7","report:7","report:7"]);
+  assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));const closed=await sample();assert.equal(closed.tab,null);assert.equal(closed.role,null);assert.equal(closed.label,null);
 });

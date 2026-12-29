@@ -24252,7 +24252,7 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["repeat fa
  assert.deepEqual(posts,[]);
 });
 for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220,"failure"],[568,220,"failure"],[568,247,"boundary"],[568,231,"small motion"],[568,220,"compact motion"]])test("Pass26 Knowledge first-page Retry keyboard reader wheel "+mode+" at "+width,async t=>{
- const {p,open,handlers,user,posts}=await portal(t,{width:width===568?390:width});await p.setViewportSize({width,height});
+ const {p,open,handlers,user,posts}=await portal(t,{width:width===568?390:width,wheel:true});await p.setViewportSize({width,height});
  Object.assign(user,{conversations:true,briefing:true});handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
  const item={key:"method:2",kind:"method",title:"Updated release reference",byline:"Alex Reed",timestamp:now-40,summary:"Compare public evidence.",scope:"Studio",status:"reference",revision:1,task_key:"",body:"Current exact evidence.",checks:0,uses:0,evidence:[]};
  let calls=0;const held=Promise.withResolvers(),began=Promise.withResolvers();t.after(()=>held.resolve({items:[],before:"",total:0,disputed:0}));
@@ -24264,6 +24264,14 @@ for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220
    const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
    nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
  });
+ // Font metrics differ between the mobile layout and the Linux runners.
+ // Size the viewport before focusing Retry. Keep the original assertions on
+ // actual movement and let the browser do all the scrolling.
+ if(mode==="boundary"||mode==="small motion"){
+   const bottom=await retry.evaluate(el=>el.getBoundingClientRect().bottom+
+     el.closest(".kb-browser").scrollTop+(el.closest("#knowledge-results")?.scrollTop||0));
+   await p.setViewportSize({width,height:Math.ceil(bottom)-(mode==="small motion"?5:0)});
+ }
  await retry.evaluate(el=>{el.scrollIntoView({block:"nearest",behavior:"instant"});el.focus({preventScroll:true});});
  const viewport=()=>box.evaluate(el=>{const browser=el.querySelector(".kb-browser"),results=el.querySelector("#knowledge-results"),a=document.activeElement,r=a.getBoundingClientRect();return {browser:browser.scrollTop,results:results.scrollTop,limit:browser.scrollHeight-browser.clientHeight+results.scrollHeight-results.clientHeight,active:a.id||a.dataset.item||a.tagName,top:r.top,bottom:r.bottom,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
  const before=await viewport();await p.keyboard.press("Enter");await began.promise;await retry.waitFor({state:"detached"});const pending=await viewport();
@@ -24286,7 +24294,7 @@ for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220
  assert.ok(await target.evaluate(el=>el===document.activeElement));
  if(mode==="boundary"){
    assert.equal(chosen.browser+chosen.results,initial);
-   assert.ok(after.hit&&after.top>=0&&after.bottom<=height,JSON.stringify(after));
+   assert.ok(after.hit&&after.top>=0&&after.bottom<=p.viewportSize().height,JSON.stringify(after));
  }else{
    if(["small motion","compact motion"].includes(mode))assert.equal(chosen.browser+chosen.results,0);
    assert.notEqual(chosen.browser+chosen.results,initial);
@@ -41118,13 +41126,22 @@ test("Team Work · one snapshot per page turn supersedes an older poll",async t=
   await p.waitForSelector('#team-board:not([aria-busy="true"])');
   assert.deepEqual(requests,[[null,null],["ready:3",null]]);
   assert.ok(await selected.evaluate(el=>el===document.activeElement));
-  // The board is still idle while the next workspace snapshot is pending.
-  // Wait for the actual board read before checking the polling count.
-  const poll=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="team-board");
+  // A failed poll deliberately leaves the old card visible. Wait for the
+  // same page and verify that its new progress reached the existing task.
+  const progress="The test device is ready.";
+  tail.items[0].update=progress;
+  const poll=p.waitForResponse(r=>{
+    const q=new URL(r.url()).searchParams;
+    return q.get("op")==="team-board"&&q.get("ready")==="ready:3";
+  });
   await p.clock.fastForward(5200);
-  await (await poll).finished();
+  const response=await poll;
+  assert.ok(response.ok());await response.finished();
   await p.waitForSelector('#team-board:not([aria-busy="true"])');
-  assert.equal(requests.length,3);assert.ok(await selected.isVisible());
+  assert.deepEqual(requests,[[null,null],["ready:3",null],["ready:3",null]]);
+  assert.ok(await selected.isVisible());
+  assert.ok(await selected.getByText(progress,{exact:true}).isVisible());
+  assert.ok(await board.locator("#board-status").isHidden());
   assert.ok(posts.every(post=>post.op==="apps"));
 });
 

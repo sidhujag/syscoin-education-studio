@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from studio import agent_wasm, org_formation, org_peer_methods as review, org_store, org_tool_review
 from studio.agent_peers import Client
+from tests import peer_reviews
 from tests.peer_workspace import peer_workspace
 from tests.test_agent_peer_tools import echo
 from tests.test_agent_tools import module
@@ -58,9 +59,10 @@ class PeerReview(TestCase):
             self.assertEqual(read["manifest"],echo())
             with self.assertRaises((ValueError,org_store.Conflict)):
                 review.act(db,first,card,self.w.now,"approve",reason="Skipped test")
+            measured = peer_reviews.report(db,self.w.now,card,CASES)
             with self.assertRaises((ValueError,org_store.Conflict)):
-                review.act(db,self.line[-1],card,self.w.now,"evaluate",cases=CASES)
-            self.assertEqual(review.act(db,first,card,self.w.now,"evaluate",cases=CASES)["state"],"checked")
+                review.act(db,self.line[-1],card,self.w.now,"evaluate",report=measured)
+            self.assertEqual(review.act(db,first,card,self.w.now,"evaluate",report=measured)["state"],"checked")
             with self.assertRaises((ValueError,org_store.Conflict)):
                 review.act(db,first,card,self.w.now,"approve",reason="Old offer")
         for i,manager in enumerate(self.line):
@@ -87,7 +89,8 @@ class PeerReview(TestCase):
 
         self.start()
         with self.w.db(write=True) as db:
-            review.act(db,self.line[0],self.offer(db,self.line[0]),self.w.now,"evaluate",cases=CASES)
+            card = self.offer(db,self.line[0])
+            review.act(db,self.line[0],card,self.w.now,"evaluate",report=peer_reviews.report(db,self.w.now,card,CASES))
             for member in self.line:
                 review.act(db,member,self.offer(db,member),self.w.now,"approve",reason="Reviewed.")
         for i in range(16):
@@ -120,7 +123,8 @@ class PeerReview(TestCase):
         task("update")
         with self.w.db(write=True) as db:
             first = self.line[0]
-            review.act(db,first,self.offer(db,first),self.w.now,"evaluate",cases=CASES)
+            card = self.offer(db,first)
+            review.act(db,first,card,self.w.now,"evaluate",report=peer_reviews.report(db,self.w.now,card,CASES))
             for manager in self.line:
                 review.act(db,manager,self.offer(db,manager),self.w.now,"approve",reason="Reviewed.")
         board = records(self.a.sync())
@@ -149,8 +153,10 @@ class PeerReview(TestCase):
         with self.assertRaises(HTTPStatusError):
             self.a.review_source(card,grant=self.ga)
         def drop(packet):
-            self.w.transport(packet)
-            raise TimeoutError("Reply lost after check")
+            answer = self.w.transport(packet)
+            if packet["data"]["action"]=="review_tool":
+                raise TimeoutError("Reply lost after check")
+            return answer
         broken = Client(self.w.agents[1],drop)
         with self.assertRaises(TimeoutError):
             broken.review_tool(card,grant=self.gb,operation="check",decision="evaluate",cases=CASES)
@@ -202,13 +208,14 @@ class PeerReview(TestCase):
         first = self.line[0]
         with self.w.db() as db:
             card, = [row for row in review.reviews(db,first,self.w.now) if row["id"]==review.key(second)]
+            measured = peer_reviews.report(db,self.w.now,card,CASES)
         self.a.withdraw(self.key, grant=self.ga, operation="retire", reason="The input format changed.")
         self.assertEqual(records(self.b.sync())[self.key]["state"],"withdrawn")
         self.assertEqual(records(self.a.sync())[second]["state"],"held")
         with self.w.db(write=True) as db, patch.object(agent_wasm,"run",side_effect=AssertionError("Stale review")):
             self.assertNotIn(card["id"],[row["id"] for row in review.reviews(db,first,self.w.now)])
             with self.assertRaises((ValueError,org_store.Conflict)):
-                review.act(db,first,card,self.w.now,"evaluate",cases=CASES)
+                review.act(db,first,card,self.w.now,"evaluate",report=measured)
         self.a.withdraw(second,grant=self.ga,operation="cancel")
         self.assertNotIn(second,records(self.b.sync()))
 
@@ -216,7 +223,8 @@ class PeerReview(TestCase):
         self.start()
         with self.w.db(write=True) as db:
             first = self.line[0]
-            check = review.act(db,first,self.offer(db,first),self.w.now,"evaluate",
-                               cases=[CASES[0],dict(CASES[1],output="Another result")])
+            card = self.offer(db,first)
+            cases = [CASES[0],dict(CASES[1],output="Another result")]
+            check = review.act(db,first,card,self.w.now,"evaluate",report=peer_reviews.report(db,self.w.now,card,cases))
             self.assertEqual(check["state"],"rejected")
         self.denied()

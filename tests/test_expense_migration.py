@@ -15,6 +15,19 @@ from tests.native_pg_fixture import reopen_workspace
 NOW=scripted.NOW
 
 
+def voice_usage(db, at, *, opened=True):
+    """Record a synthetic call with its original native expense pin if it opened."""
+    remote="opaque" if opened else ""
+    call=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,
+        status,revision,remote,finished,deployment) VALUES(%s,'rpc','Studio call','engineering',%s,%s,
+        %s,1,%s,%s,'prior') RETURNING id""",(f"voice-{at}-{opened}",at,at+60,
+        "ended" if opened else "interrupted",remote,at+1)).fetchone()[0]
+    ref=f"voice:{call}"
+    if opened:
+        org_expenses.bind(db,at,ref,"voice","rpc")
+    return ref
+
+
 class RetainedUsage(TestCase):
     def fixture(self, cls):
         case=cls()
@@ -185,29 +198,16 @@ class RetainedUsage(TestCase):
                 with self.assertRaises(store.Conflict):
                     self.price(db,f"compute:{ident}")
 
-    def test_only_opened_voice_and_explicitly_pinned_tool_receipts_can_be_priced(self):
+    def test_only_opened_voice_receipts_can_be_priced(self):
         case=self.fixture(scripted.History)
         with store.database(case.path,write=True) as db:
-            db.executemany("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,
-                status,revision,remote,finished,deployment) VALUES(%s,'rpc','Studio call','engineering',%s,%s,
-                %s,1,%s,%s,'prior')""",(("voice-receipt-0123456789",NOW,NOW+60,"ended","opaque",NOW+1),
-                                      ("unopened-voice-0123456789",NOW,NOW+60,"interrupted","",NOW+1)))
-            voice=db.execute("SELECT id FROM org_calls WHERE remote='opaque'").fetchone()[0]
-            unopened=db.execute("SELECT id FROM org_calls WHERE remote=''").fetchone()[0]
-            voice_ref=f"voice:{voice}"
-            org_expenses.bind(db,NOW,voice_ref,"voice","rpc")
-            # Tool executions are reproducible local receipts, not invented model charges.
-            from tests.test_org_economy import tool, run
-            ident=tool(db,"auxpow","native_receipt",["max"])
-            trial=run(db,ident)
-            tool_ref=f"tool:{trial}"
-            self.assertIn(tool_ref,org_expenses.identities(db))
+            voice_ref=voice_usage(db,NOW)
+            unopened=voice_usage(db,NOW,opened=False)
+            self.assertIn(voice_ref,org_expenses.identities(db))
         self.cold(case)
         with store.database(case.path,write=True) as db:
-            expected={voice_ref,tool_ref}
-            self.assertTrue(expected <= set(org_expenses.identities(db)))
-            for ref in expected:
-                self.price(db,ref,2)
+            self.assertIn(voice_ref,org_expenses.identities(db))
+            self.price(db,voice_ref,2)
             with self.assertRaises(store.Conflict):
-                self.price(db,f"voice:{unopened}",2)
-            self.assertFalse(db.execute("SELECT 1 FROM org_cost_receipts WHERE charge_ref=%s",(f"voice:{unopened}",)).fetchone())
+                self.price(db,unopened,2)
+            self.assertFalse(db.execute("SELECT 1 FROM org_cost_receipts WHERE charge_ref=%s",(unopened,)).fetchone())

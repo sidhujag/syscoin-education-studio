@@ -147,11 +147,8 @@ def _prompt(db, row):
     return text("\n".join(lines), 64000)
 
 
-def _candidate(db, row, actor, agent=None, *, offer=False, scope=None):
-    try:
-        options = agent_discovery.ranked(db, actor, row, agent_discovery.argument(db, row), agent, scope=scope)
-    except WorkspaceOffline as exc:
-        raise _Wait("held", str(exc), catalog_offline=True) from None
+def _candidate(db, row, actor, *, offer=False, scope=None):
+    options = agent_discovery.ranked(db, actor, row, agent_discovery.argument(db, row), scope=scope)
     if not options or len(options) > 1 and (row["tool"] != "auto" or options[0][0] == options[1][0]):
         return None
     candidate = agent_discovery.pin(options[0][1])
@@ -170,30 +167,11 @@ def _candidate(db, row, actor, agent=None, *, offer=False, scope=None):
     return options[0][1] if offer else candidate
 
 
-def _reserved_exact(db, goal):
-    from . import agent_store
-    return (agent_store._reservations(db) and agent_discovery.exact(db, goal)
-            and db.execute("SELECT 1 FROM reserved_goals WHERE goal=?", (goal,)).fetchone())
-
-
 def _check_tool(db, row, agent, pin):
-    if pin and pin.get("shared"):
-        try:
-            checked = agent_discovery.current(db, agent, row, pin)
-        except WorkspaceOffline as exc:
-            # Only a coordinator can poll a reserved exact delivery. A fresh
-            # read there cannot call a model or run the tool a second time.
-            if row["phase"] == "summarize" and _reserved_exact(db, row["id"]):
-                raise _Wait("ready", str(exc)) from None
-            raise _Wait("held", str(exc), catalog_offline=True) from None
-        if not checked:
-            state = "held" if row["phase"] == "plan" and _reserved_exact(db, row["id"]) else "help"
-            raise _Wait(state, "This Studio method is no longer current or connected. Reconnect or replan.")
-        return checked
     card = pin and _candidate(db, row, agent.actor, offer=True)
     if not card or not pin or not agent_discovery.same_operation(card, pin):
         raise _Wait("help", "The source tool changed. Replan using the current version.")
-    return None, card
+    return card
 
 
 def _observation(db, row, agent):
@@ -204,7 +182,7 @@ def _observation(db, row, agent):
     if last is None:
         raise _Wait("help", "No tool observation is available. Inspect the history and replan.")
     usage = json.loads(last["receipt"])
-    pin, _, field, _ = _planned_input(db, row, last["step"] - 1, agent)
+    pin, _, field = _planned_input(db, row, last["step"] - 1, agent)
     if usage.get("tool") != pin or usage.get("input_ref") != field:
         raise _Wait("help", "The reader's input changed. Check the source and replan.")
     value = json.loads(last["value"])
@@ -234,7 +212,7 @@ def _planned_input(db, row, step, agent):
     # dispatch the whole document when the original slice is no longer known.
     scope = agent_discovery.selection(db, row)
     tool = plan["tool"]
-    connection, card = _check_tool(db, row, agent, tool)
+    card = _check_tool(db, row, agent, tool)
     binding = agent_discovery.bind_input(row, card, value, scope)
     if plan.get("select_record") or binding is None or binding.get("input_ref") != plan.get("input_ref"):
         raise _Wait("help", agent_discovery.RECORD_HELP)
@@ -243,54 +221,34 @@ def _planned_input(db, row, step, agent):
         if not chosen or chosen[1] != value:
             raise _Wait("help", agent_discovery.RECORD_HELP)
     ref = plan.get("input_ref")
-    return tool, source_ref.read(value, ref) if ref else value, ref, connection
+    return tool, source_ref.read(value, ref) if ref else value, ref
 
 
 class Personal:
-    def __init__(self, agent, row, lease, route, effort, selection=None, answer_note=None, assigned=None,
+    def __init__(self, agent, row, lease, route, effort, selection=None, answer_note=None,
                  local_preference=False):
         self.agent, self.goal, self.lease = agent, row["id"], lease
         self.objective = client_expenses.objective_id(row["objective"])
         self.route, self.effort = route, effort
         self.local_preference = local_preference
         self.selection = selection
-        self.assigned = assigned
         self.answer_note = answer_note
         self.candidate = None
         self.reply = None
-        self.plan_grant = None
         self.passage = None
 
     def _plan(self, db, row):
-        from . import agent_relay
-        # A temporary read failure does not reopen discovery. Keep even an
-        # unspent choice on this device, tied to its original grant and step.
-        if agent_relay._present(db, "goal_plan_checks"):
-            saved = db.execute("SELECT * FROM goal_plan_checks WHERE goal=? AND step=?",
-                               (self.goal, row["step"])).fetchone()
-            if saved:
-                self.plan_grant = (saved["route"], saved["effort"], saved["generation"])
-                if self.plan_grant[:2] != (self.route, self.effort):
-                    raise _Wait("held", "Use the original route and effort to recheck this plan.")
-                self.candidate = json.loads(saved["tool"])
-                _check_tool(db, row, self.agent, self.candidate)
-                return
-        card = _candidate(db, row, self.agent.actor, self.agent, offer=True)
+        card = _candidate(db, row, self.agent.actor, offer=True)
         if card is None:
             raise _Wait("help", "No matching method and source record. Choose a passage or ask the agent to decide.")
         self.candidate = agent_discovery.pin(card)
-        if self.route and self.candidate.get("shared") and _reserved_exact(db, self.goal):
-            grant = db.execute("SELECT generation FROM agent_model_grants WHERE actor=? AND route=?",
-                               (self.agent.actor, self.route)).fetchone()
-            if grant:
-                self.plan_grant = (self.route, self.effort, grant[0])
 
     def _verify_reply(self):
         # A connector can block or trigger another worker. Release this
         # device's transaction before asking Studio, then recheck the lease
         # and personal permission in _current before spending or saving.
         if self.reply is None:
-            return {}
+            return
         studio, binding, proof = self.reply
         if studio is not self.agent._studio or binding is not self.agent._binding:
             raise _Wait("help", "The original connection changed. Review the reply and replan.")
@@ -302,7 +260,6 @@ class Personal:
             raise _Wait("help", str(exc)) from None
         if studio is not self.agent._studio or binding is not self.agent._binding:
             raise _Wait("help", "The original connection changed. Review the reply and replan.")
-        return dict(reply=proof)
 
     def _current(self, db, step, receipt=None):
         row = db.execute("""SELECT g.* FROM goals g,person p WHERE g.id=? AND g.lease=?
@@ -326,10 +283,6 @@ class Personal:
         if row["phase"] == "summarize":
             self.observed = _observation(db, row, self.agent)
         elif self.candidate:
-            if self.plan_grant and not db.execute("""SELECT 1 FROM agent_model_grants
-                    WHERE actor=? AND route=? AND generation=?""",
-                    (self.agent.actor, self.plan_grant[0], self.plan_grant[2])).fetchone():
-                raise _Wait("held", "The original planning grant changed.")
             _check_tool(db, row, self.agent, self.candidate)
         return row
 
@@ -411,37 +364,20 @@ class Personal:
             return dict(tool=self.candidate, plan=result, **scope)
 
     def observe(self, step):
-        proof = self._verify_reply()
+        self._verify_reply()
         with self.agent.store(write=True) as db, agent_inference.tool_costs(db, self.agent.actor, self.goal):
             row = self._current(db, step)
-            tool, value, field, connection = _planned_input(db, row, row["step"] - 1, self.agent)
+            tool, value, field = _planned_input(db, row, row["step"] - 1, self.agent)
             if self.selection and not self.selection(db, row):
                 raise _Wait("held", "The original assignment is no longer active.")
-            if not connection:
-                try:
-                    record = agent_tools.execute(db, self.agent.actor, tool["id"], tool["version"], value,
-                                                 objective=self.objective, request_id=step.key, now=now(),
-                                                 defer_unavailable=True)
-                except agent_wasm.RunnerUnavailable as exc:
-                    raise _Wait("held", str(exc)) from None
-                except ValueError:
-                    raise _Wait("help", "Choose an active tool compatible with the input type and size.") from None
-        if connection:
-            # The workspace owns the receipt. A lost acknowledgement or a
-            # stopped worker reuses this same operation after reconnecting.
-            studio, binding = connection
-            if self.assigned:
-                binding = binding.during(self.assigned)
             try:
-                record = studio.use_shared(binding, tool, value, objective_ref=self.objective, operation=step.key,
-                                           **proof)
-            except (WorkspaceOffline, OSError, sqlite3.OperationalError):
-                raise _Wait("held", "Reconnect to Studio and run this goal to recover the tool receipt.") from None
+                record = agent_tools.execute(db, self.agent.actor, tool["id"], tool["version"], value,
+                                             objective=self.objective, request_id=step.key, now=now(),
+                                             defer_unavailable=True)
+            except agent_wasm.RunnerUnavailable as exc:
+                raise _Wait("held", str(exc)) from None
             except ValueError:
-                raise _Wait("help", "Check Studio permission, the approved version and the tool input.") from None
-            with self.agent.store(write=True) as db, agent_inference.tool_costs(db, self.agent.actor, self.goal):
-                client_expenses.record(db, now(), objective=self.objective, actor=self.agent.actor, kind="tools",
-                                    usage_ref=record["usage_ref"], state="completed" if record["ok"] else "failed")
+                raise _Wait("help", "Choose an active tool compatible with the input type and size.") from None
         usage = dict(tool=tool, **{k: record[k] for k in ("usage_ref", "fuel", "elapsed_ns", "module_sha256")
                                   if k in record})
         if field:
@@ -462,11 +398,6 @@ class Personal:
                 if binding is None:
                     raise _Wait("help", agent_discovery.RECORD_HELP)
                 value.update(binding)
-            if self.plan_grant:
-                from . import agent_relay
-                if agent_relay._present(db, "goal_plan_checks"):
-                    db.execute("DELETE FROM goal_plan_checks WHERE goal=?", (self.goal,))
-                self.plan_grant = None
             if following == "done" and row["phase"] == "answer":
                 from . import agent_memory
                 receipt = agent_memory.work_receipt(db, self.goal, row["step"], "answer", step.key, receipt)
@@ -631,7 +562,7 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
             return dict(state="held", goal=row["id"], reason="The original loop approval is unavailable.")
         db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?", (lease, now() + 300, row["id"]))
     driver = (agent_iterative.Iterative if iterative else Personal)(
-        agent, row, lease, route, effort, selection, answer_note, assigned, local_preference=local_preference)
+        agent, row, lease, route, effort, selection, answer_note, local_preference=local_preference)
     turn = Turn(_step(agent.identity, row))
     try:
         if resume_tool:
@@ -665,20 +596,7 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
         return turn.run(driver, limit=steps)
     except _Wait as wait:
         with agent.store(write=True) as db:
-            # Do not silently replace an unspent explicit route after an outage.
             state = wait.state
-            if wait.details.pop("catalog_offline", False):
-                if driver.plan_grant:
-                    db.execute("""CREATE TABLE IF NOT EXISTS goal_plan_checks(
-                        goal TEXT PRIMARY KEY REFERENCES goals(id), step INTEGER, tool TEXT,
-                        route TEXT, effort TEXT, generation TEXT)""")
-                    db.execute("""INSERT OR REPLACE INTO goal_plan_checks
-                        SELECT id,step,?,?,?,? FROM goals WHERE lease=? AND phase='plan'""",
-                        (encode(driver.candidate), *driver.plan_grant, lease))
-                    state = "route_check"
-                elif (driver.route or driver.effort) and (
-                        not driver.candidate or not agent_discovery.exact(db, driver.goal)):
-                    state = "route_check"
             retry_at=wait.details.pop("retry_at",0)
             if iterative and state=="ready" and type(retry_at) is int and retry_at>now():
                 # A bounded delayed observation of an exact idempotent operation.

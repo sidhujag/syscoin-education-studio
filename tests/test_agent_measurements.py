@@ -8,7 +8,7 @@ from unittest.mock import patch
 from studio import agent_inference as ai, agent_local, agent_models, agent_outcomes, client_expenses, model
 from studio import source_ref
 from studio.agent import Agent
-from studio.agent_cooperation import Challenge, Problem
+from tests.portable_challenge import Challenge, Problem
 from studio.agent_mission import Mission, Offer
 from studio.agent_volunteer import Volunteer
 from tests import test_agent_affordability as paid, test_agent_cooperation as team, test_agent_decisions as decisions
@@ -275,7 +275,7 @@ class Witness(TestCase):
         original = team.charter(self.root, workspace=self.workspace, include_update=False, **options)
         volunteer = Volunteer(original.people["auxpow"].agent, 1)
         return Challenge(original.board.coordinator, "direct", objective=QUESTION,
-                         problems={"one": Problem(TEXT, ANSWER, [])}, volunteers=[volunteer],
+                         problems={"one": Problem(TEXT, ANSWER)}, volunteers=[volunteer],
                          limit=1, witness=self.witness)
 
     def status(self, award, *, personal="passed", worker=None):

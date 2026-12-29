@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from studio import guide_sources, org_guides, org_knowledge, org_lineage
 from studio import org_sessions, org_store as store
-from tests import historical_workspace_fixture as historical, test_org_skills
+from tests import historical_workspace_fixture as historical
 
 URL="https://docs.example.invalid/reference/example#parameters"
 CARD=dict(title="Word counts",summary="Check the example with the documented arguments.",url=URL,
@@ -29,19 +29,17 @@ class Guides(TestCase):
     def search(self,db,query="@guides",actor="rpc",inputs=None):
         return dict(matches=[], **org_guides.discover(db,store.member(db,actor),query,inputs or org_lineage.Inputs(),self.f.now))
 
-    def test_current_card_alongside_tools_without_promotion_or_extra_work(self):
+    def test_guide_lookup_returns_only_visible_references_without_extra_work(self):
         f=self.f
-        with store.database(f.path,write=True) as db:
-            test_org_skills.approved(db)
         f.ask("auxpow","Please contribute this public example. Keep our private plan here.")
         with store.database(f.path,write=True) as db:
             self.assertIn("Shared",self.action(db))
         f.request.assert_not_called()
         f.restart()
         with store.database(f.path) as db:
-            for topic in ("word counts lookup speedup","@guides:word counts lookup speedup"):
+            for topic in ("word counts","@guides:word counts"):
                 found=self.search(db,topic)
-                self.assertEqual(found["approved_skills"][0]["name"],"speed_gap")
+                self.assertEqual(set(found),{"matches","guides"})
                 card,=found["guides"]
                 self.assertEqual((card["kind"],card["version"],card["checked"]),("member note","unknown","unknown"))
                 self.assertEqual(card["example"],CARD["example"])
@@ -49,7 +47,7 @@ class Guides(TestCase):
             self.assertFalse(self.search(db,actor="marketing").get("guides"))
             self.assertFalse(self.search(db,"unrelated topic").get("guides"))
             self.assertFalse(self.search(db,"@team").get("guides"))
-            self.assertEqual(db.execute("SELECT count(*) FROM org_skill_trials WHERE phase='run'").fetchone()[0],0)
+            self.assertFalse(db.table_exists("org_skills"))
             self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
 
     def assignment(self,db,inputs):
@@ -57,9 +55,6 @@ class Guides(TestCase):
         job,_=historical_sessions.seed_completed(db,self.f.now,"rpc","Compared both excerpts.",
                                                 title="Check references")
         org_guides.remember(db,job,inputs.guides)
-        if inputs.skills:
-            db.executemany("INSERT INTO org_skill_outputs(job,call,receipt) VALUES(%s,%s,%s)",
-                ((job,f"@brief:{i}",store.compact(receipt)) for i,(_,receipt) in enumerate(inputs.skills)))
         return db.execute("SELECT * FROM org_sessions WHERE id=%s",(job,)).fetchone()
 
     def test_guide_read_before_staging_is_required_until_collection(self):
@@ -72,19 +67,6 @@ class Guides(TestCase):
             current=lambda:org_sessions.sources_current(db,job,self.f.now,org_lineage.Inputs())
             self.assertTrue(current())
             self.action(db,action="withdraw",id=1,revision=1)
-            self.assertFalse(current())
-
-    def test_skill_result_used_in_brief_is_checked_after_rollback(self):
-        from studio import org_skills
-        with store.database(self.f.path,write=True) as db:
-            test_org_skills.approved(db)
-            inputs=org_lineage.Inputs()
-            receipt=org_skills.call(db,"rpc",self.f.now,1,1,test_org_skills.lookup_refs(db,"rpc"))
-            inputs.skills.append(("rpc",receipt))
-            job=self.assignment(db,inputs)
-            current=lambda:org_sessions.sources_current(db,job,self.f.now,org_lineage.Inputs())
-            self.assertTrue(current())
-            org_skills.adopt(db,"protocol",self.f.now,1,1,"rollback","Withdraw this tool.")
             self.assertFalse(current())
 
     def test_author_only_compare_and_swap_and_inflight_retraction(self):

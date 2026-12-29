@@ -53,8 +53,7 @@ class Choices:
             guide += " An ask option queues the owner's approved question locally for that contact."
         fields = dict(action={"type": "string", "enum": actions}, text={"type": "string"})
         if self.authoring:
-            private = {k: card for k, card in self.methods.items() if "operation" not in card}
-            guide += agent_authoring.describe(self.authoring, private, fields, actions)
+            guide += agent_authoring.describe(self.authoring, self.methods, fields, actions)
         if self.lines and self.methods and not self.practice:
             string = dict(type="string")
             excerpt = agent_authoring._object(quote=string, within=string)
@@ -83,8 +82,8 @@ class Choices:
         return text(body, 64000), proposal
 
 
-def _methods(db, actor, row, value, agent=None):
-    ranked = agent_discovery.ranked(db, actor, row, value, agent, choosing=True)
+def _methods(db, actor, row, value):
+    ranked = agent_discovery.ranked(db, actor, row, value, choosing=True)
     return {f"use:{n}": card for n, (_, card) in enumerate(ranked[:6], 1)}
 
 
@@ -121,7 +120,7 @@ def _offer(db, agent, row, route, contacts, allow_preference):
     peers, stamp = _contacts(agent, db, contacts, row["id"]) if current["delegate"] else ({}, ())
     value = agent_discovery.argument(db, row)
     lines = len(row["brief"].splitlines()) if value is None else 0
-    methods = _methods(db, agent.actor, row, value, agent) if lines or value is not None else {}
+    methods = _methods(db, agent.actor, row, value) if lines or value is not None else {}
     practice = (len(json.loads(row["arguments"])["examples"]) if row["phase"] == "learn"
                 and (lines or value is not None) else 0)
     # Include the exact local permissions in the replay digest, never in the model input.
@@ -146,16 +145,10 @@ def _prompt(row, choices):
         body["local_examples"] = choices.practice
     if choices.methods:
         body["methods"] = {}
-        shared = [c["name"] for c in choices.methods.values() if "operation" in c]
         for name, card in choices.methods.items():
             method = {k: card[k] for k in ("name", "purpose", "contract", "version")}
             if choices.lines and not choices.practice and (forms := card.get("reader", {}).get("forms")):
                 method["delimiters"] = forms
-            if "operation" in card:
-                method["shared"] = True
-                if shared.count(card["name"]) > 1:
-                    # Studio's permitted catalogue keys each title by its author.
-                    method["provider"] = card["actor"]
             action = name.replace("use:", "select:") if choices.lines and not choices.practice else name
             body["methods"][action] = method
     if choices.peers:

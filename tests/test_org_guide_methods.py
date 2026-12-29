@@ -4,9 +4,8 @@ import os
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import guide_sources, org_economy, org_guides, org_knowledge
+from studio import guide_sources, org_formation, org_guides, org_knowledge, org_standing
 from studio import org_learning as studies, org_lineage, org_store as store
-from tests import test_org_economy as economy
 from tests import independent_fixtures as guides, test_org_learning as fixtures
 from tests.native_pg_fixture import reopen_workspace
 from tests.app_pg_observe import measured_read
@@ -50,9 +49,7 @@ class GuideMethods(TestCase):
         return self.t.call(self.t.verify(self.measured(rev,**fields)),"decide",**fixtures.LEARN)
 
     def reputation(self):
-        score=org_economy.summary(self.db,"auxpow",self.t.now)
-        self.assertEqual((score["earned"],score["available"],score["allocated"]),(0,0,0))
-        return score["reputation"]
+        return org_standing.view(self.db,"auxpow",self.t.now)["reputation"]
 
     def test_one_volunteer_may_skip_no_simulation_unrelated_team_or_author_review(self):
         self.assertNotIn("verified_study",self.lookup()[0])
@@ -145,7 +142,7 @@ class GuideMethods(TestCase):
             previous.pool.close()
             self.db=self.t.start_write()
         def sample():
-            return (self.lookup(),self.lookup("@guides:1"),list(org_guides.adopters(self.db,self.t.now)))
+            return (self.lookup(),self.lookup("@guides:1"),org_guides.adopters(self.db,self.t.now))
         before,ticks=measured_read(self.db,sample)
         self.assertEqual(before[0][0]["verified_study"]["id"],second["id"])
         row=dict(self.db.execute("SELECT * FROM org_studies WHERE id=%s",(first["id"],)).fetchone())
@@ -223,15 +220,25 @@ class GuideMethods(TestCase):
         self.assertEqual(self.reputation(),0)
         self.assertEqual(self.t.read(first)["status"],"withdrawn")
 
-    def test_idempotent_reputation_across_tools_and_guides_empty_when_permission_lapses(self):
-        self.adopt(1)
-        tool=economy.tool(self.db,"auxpow","larger",["max"])
-        economy.adopt(self.db,tool,now=self.t.now)
-        score=org_economy.summary(self.db,"auxpow",self.t.now)
-        self.assertEqual((score["reputation"],score["earned"]),(1,1))
+    def test_one_volunteer_counts_once_across_guides_while_permission_is_current(self):
+        first=self.adopt(1)
+        self.card("share",0,title="A second network guide")
+        second=self.adopt(1,artifact="guide:2/v:1")
+        self.assertCountEqual([card["verified_study"]["id"] for card in self.lookup()],
+                              [first["id"],second["id"]])
+
+        def check(count):
+            self.assertEqual(self.reputation(),count)
+            facts=org_formation._evidence(self.db,self.t.now,["auxpow"])["auxpow"]
+            self.assertEqual(facts["reputation"],count)
+            self.assertNotIn("credits",facts)
+
+        check(1)
         self.db.execute("INSERT INTO org_reading(member_id) VALUES('rpc')")
         self.assertFalse(self.lookup())
-        self.assertEqual(self.reputation(),0)
+        check(0)
+        self.db.execute("DELETE FROM org_reading WHERE member_id='rpc'")
+        check(1)
 
     def test_discussion_and_reuse_lose_stale_approval_while_historical_record_survives(self):
         old=self.adopt(1)

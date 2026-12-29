@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -76,14 +76,15 @@ const timestamp=value=>Number.isSafeInteger(value)&&value>0&&value<8640000000000
 const receiptRef=r=>r.request_id?"#"+r.request_id.slice(-8):"";
 const logo=name=>node("span","ap-mark",displayMark(name.trim()||"A"));
 const stateName={succeeded:"Saved",unconfirmed:"Unconfirmed",withheld:"Withheld",failed:"Failed"};
-const findKind={person:"Person",method:"Method",tool:"Tool",guide:"Guide",note:"Note",
+const findKind={person:"Person",method:"Note",tool:"Tool",guide:"Guide",note:"Note",
   solution:"Lesson",app:"App",operation:"Operation"};
-const findKinds={people:["person"],methods:["method"],knowledge:["note","guide","tool"],
+const findKinds={people:["person"],tools:["tool"],knowledge:["note","guide","method"],
   lessons:["solution"],apps:["app"],operations:["operation"]};
+const findLabel=key=>key==="tools"?"Tools & skills":label(key);
+const sourceKind=item=>item.kind==="tool"&&item.skill?"Skill":findKind[item.kind];
 function sourceLabel(item,{exactKnowledge=false,opening=false}={}){
-  // Only the exact Knowledge detail includes release publication evidence.
-  const evidence=exactKnowledge?evidenceLabel(item):evidenceLabels[item.status];
-  return line(opening?"Open "+findKind[item.kind].toLowerCase():findKind[item.kind],item.kind==="solution"?"Unverified":evidence,
+  const evidence=exactKnowledge||item.kind==="tool"?evidenceLabel(item):evidenceLabels[item.status];
+  return line(opening?"Open "+sourceKind(item).toLowerCase():sourceKind(item),item.kind==="solution"?"Unverified":evidence,
     item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline,
     item.kind==="app"?appPreference(item):"");
 }
@@ -220,9 +221,10 @@ function resultBody(result,choose){
       const repeated=key==="byline"&&text===item.scope||
         key==="kind"&&typeof item.scope==="string"&&item.scope.toLowerCase().endsWith(" "+text.toLowerCase());
       if(repeated||key==="status"&&text==="reference")details[key]=text;
-      else if(text)note.push(key==="status"?(knownEvidence(item)||label(text)):key==="kind"?label(text):text);
+      else if(text)note.push(key==="status"?(knownEvidence(item)||label(text)):key==="kind"&&knowledgeReceipt?(sourceKind(item)||label(text)):key==="kind"?label(text):text);
       delete fields[key];
     }
+    if(knowledgeReceipt&&item.kind==="tool"&&item.skill===true)delete fields.skill;
     if(note.length)row.append(node("small",item.status==="contested"?"ap-contested":"",line(...note)));
     if(full){
       // A summary can be a clipped copy of the full text. Keep a distinct
@@ -434,11 +436,14 @@ function field(schema,required,native,textBytes=0){
   if(options?.length===1)schema={...schema,...options[0]};
   const type=Array.isArray(schema.type)?schema.type.filter(v=>v!=="null"): [schema.type];
   const kind=type.length===1?type[0]:null;
-  const choices=schema.enum??(Object.hasOwn(schema,"const")?[schema.const]:kind==="boolean"?[true,false]:null);
+  // Native forms may name each choice and keep older values valid for saved requests.
+  const named=native&&schema.oneOf?.length&&schema.oneOf.every(v=>typeof v.const==="string"&&typeof v.title==="string")?
+    schema.oneOf.filter(v=>!v.deprecated):null;
+  const choices=schema.enum??(named?named.map(v=>v.const):Object.hasOwn(schema,"const")?[schema.const]:kind==="boolean"?[true,false]:null);
   if(Array.isArray(choices)&&choices.length&&choices.every(v=>v===null||exact(v)||["string","boolean","number"].includes(typeof v))){
     const input=node("select");
     input.append(new Option(required?"Choose…":"Use default",""));
-    const labels=choices.map(v=>textBytes&&v===""?"Empty text":native&&kind==="boolean"?display(v):exact(v)?v.rawJSON:String(v));
+    const labels=choices.map((v,i)=>named&&!schema.enum?named[i].title:textBytes&&v===""?"Empty text":native&&kind==="boolean"?display(v):exact(v)?v.rawJSON:String(v));
     const distinct=new Set(labels).size===choices.length;
     choices.forEach((v,i)=>input.append(new Option(distinct?labels[i]:JSON.stringify(v),String(i))));
     const index=choices.length===1&&required?0:choices.findIndex(v=>v===schema.default||
@@ -1524,8 +1529,8 @@ export function createApps(host){
       if(filter.dataset.find===String(discovery))return;
       filter.dataset.find=String(discovery);
       const types=host.owner?Object.keys(findKinds):["people","apps","operations"];
-      const keys=v.author?["all","methods","knowledge"]:["all",...(discovery?types:[]),...options];
-      filter.replaceChildren(...keys.map(key=>new Option(label(key),key)));
+      const keys=v.author?["all","tools","knowledge"]:["all",...(discovery?types:[]),...options];
+      filter.replaceChildren(...keys.map(key=>new Option(findLabel(key),key)));
       if(!keys.includes(v.filter))v.filter="all";
       filter.value=v.filter;
       filter.ariaLabel=discovery?"Filter results":"Filter apps";
@@ -1546,7 +1551,7 @@ export function createApps(host){
       if(discovery&&!options.includes(filter)){
         if(query)return find(query,filter,cursor);
         if(filter!=="all"&&filter!=="apps")
-          return {items:[],next:null,prompt:"Type a word or name to search "+filter+"."};
+          return {items:[],next:null,prompt:"Type a word or name to search "+findLabel(filter).toLowerCase()+"."};
       }
       const result=await catalog({cursor,query,filter:options.includes(filter)?filter:"all"});
       // The first catalog may finish while someone is already typing.
@@ -1557,7 +1562,7 @@ export function createApps(host){
           enabled:"No enabled apps.",pinned:"No pinned apps.",subscribed:"No subscribed apps."
         }[filter]};
         if(discovery&&filter==="all")
-          return {...result,prompt:host.owner?"Find people, methods or lessons in Studio.":"Search for people in Studio."};
+          return {...result,prompt:host.owner?"Find people, tools, skills or notes in Studio.":"Search for people in Studio."};
         return {...result,prompt:"No apps available here."};
       }
       return result;
@@ -1572,11 +1577,12 @@ export function createApps(host){
       // still requires the separate deliberate Open on its source detail.
       const openNative=hit.native===true&&(kind==="app"||kind==="operation"&&hit.enabled===true);
       const result=row(hit.title,hit.kind==="operation"&&hit.description===hit.name?"":hit.description,
-        ()=>push({kind:"match",title:openNative?hit.title:findKind[kind],ref,openNative}));
+        ()=>push({kind:"match",title:openNative?hit.title:sourceKind(hit),ref,openNative}));
       result.dataset.returnKey=JSON.stringify([kind,id]);
       result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit,{opening:openNative})));
-      if(Number.isInteger(hit.checks)&&Number.isInteger(hit.uses))result.querySelector(".ap-copy").append(
-        node("small","",operatorGroupEvidence(hit.checks,hit.uses)));
+      const counts=hit.kind==="tool"&&hit.release?line(hit.version&&"Revision "+hit.version,releaseUsage(hit)):
+        Number.isInteger(hit.checks)&&Number.isInteger(hit.uses)&&operatorGroupEvidence(hit.checks,hit.uses);
+      if(counts)result.querySelector(".ap-copy").append(node("small","",counts));
       if(kind!=="person")return result;
       const contact=contactAction(id,token,{ref,labelNode:result.querySelector("strong")});
       return contact.length?div("person-result",result,...contact):result;
@@ -1819,6 +1825,7 @@ export function createApps(host){
       if(item?.key!==id||(id.startsWith("report:")?"solution":item.kind)!==kind)throw changed();
       main.append(node("span","ap-kind",sourceLabel({...item,kind},{exactKnowledge:true})),heading(item.title),
         node("p","ap-reading",item.body));
+      if(item.release)main.append(hint(line(item.release,reviewProgress(item)||releaseUsage(item))));
       if(item.example)main.append(node("p","ap-reading",item.example));
       if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
       const author=["method","tool","note"].includes(kind)&&contactMember(item.author);

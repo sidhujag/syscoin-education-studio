@@ -6,7 +6,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import org_knowledge, org_standing, org_store as store, org_worklog
-from tests import test_library_citations as composer, test_org_economy as economy
+from tests import test_library_citations as composer
 from tests import historical_award_fixture as historical_awards, seeded_roster, test_peer_tasks as tasks
 from tests import test_peer_records as records
 from tests.native_pg_fixture import reopen_workspace
@@ -71,7 +71,9 @@ class Standing(TestCase):
         self.assertEqual((work["contributions"], work["approved"], work["contested"]), (1, 1, 0))
         # These standalone stores have no operator attribution.
         self.assertEqual((work["checked"], work["used"]), (0, 0))
-        self.assertEqual((view["reputation"], view["credits"]), (0, 0))
+        self.assertEqual(view["reputation"], 0)
+        self.assertNotIn("credits", view)
+        self.assertNotIn("withdrawn_uses", view)
         c.post(c.bob, tasks.evidence(output, "fail", "third"))
         work = self.read(c, actor)["work"]
         self.assertEqual((work["approved"], work["checked"], work["used"], work["contested"]), (0, 0, 0, 1))
@@ -487,20 +489,6 @@ class Standing(TestCase):
         self.assertTrue(compare()["outputs"][0]["contested"])
         c.dan.withdraw(output, grant=c.dan.sync()["grant"], operation="remove")
         self.assertFalse(compare()["outputs"])
-
-    def test_workflow_adoption_and_withdrawal_follow_the_current_ledger(self):
-        c = self.fixture(economy.Economy)
-        with store.database(c.path, write=True) as db:
-            use = economy.adopt(db, c.old)
-            for expected in (1, 0):
-                stats = economy.eco.summary(db, "auxpow", economy.NOW)
-                view = org_standing.view(db, "auxpow", economy.NOW)
-                self.assertEqual((view["reputation"], view["credits"]), (expected, expected))
-                self.assertEqual(view["withdrawn_uses"], 1-expected)
-                self.assertEqual((view["reputation"], view["credits"]), (stats["reputation"], stats["earned"]))
-                self.assertNotIn("available", view)
-                if expected:
-                    economy.eco.withdraw(db, "rpc", economy.NOW, use["id"], "Replaced")
 
     def test_manager_review_withdrawn_proof_requires_reassessment(self):
         actor,manager,now="auxpow","protocol",1_800_000_000

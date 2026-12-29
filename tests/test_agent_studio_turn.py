@@ -1,12 +1,13 @@
 """Signed native capabilities chosen from an ordinary private continuation."""
 import json
 import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_inference, agent_local, agent_models, agent_studio_turn, app_native, org_apps, org_store
 from studio.agent import Agent
 from studio.agent_store import digest
+from tests.agent_fixture import operator_directory
 from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_apps
 
@@ -576,35 +577,28 @@ class MetadataRecovery(TestCase):
         self.assertFalse(self.turn.f.calls)
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresMetadataRecovery(MetadataRecovery):
+class HostedMetadataRecovery(MetadataRecovery):
     def setUp(self):
-        from studio.agent_postgres import Postgres
-        from tests.pg_fixture import pg_pool
-        self.pool=self.enterContext(pg_pool())
-        with self.pool.connection() as pg:
-            self.schema=pg.execute("SELECT current_schema()").fetchone()[0]
+        from studio.agent_store import Slot
+        self.directory=operator_directory(self)
         self.secret=os.urandom(32)
         original=Agent.create
         # The ordinary signed fixture creates its personal agent in the
-        # actual encrypted slot; its Studio server remains disposable.
+        # operator directory on disk. Studio uses a disposable shared database.
         with patch.object(Agent,"create",side_effect=lambda path,name,**kw:
-                          original(Postgres(self.pool,"read-backoff",self.secret),name,**kw)):
+                          original(Slot(self.directory,"read-backoff",self.secret),name,**kw)):
             super().setUp()
         # The signed Studio side already uses the native shared workspace;
-        # keep that authoritative placement separate from this encrypted slot.
+        # keep the authoritative placement separate from the operator’s slot.
 
     def test_model_selected_signed_catalog_and_tool_pages(self):
         self.turn._catalogue_menu()
 
     def cold(self):
-        from studio.agent_postgres import Postgres
-        from studio.pg_store import Pool
-        pool=Pool(self.pool.fixture_dsn,schema=self.schema)
-        self.addCleanup(pool.close)
+        from studio.agent_store import Slot
         from tests.activity_fixture import register_activity_drains
         register_activity_drains(self)
-        return Agent(Postgres(pool,"read-backoff",self.secret))
+        return Agent(Slot(self.directory,"read-backoff",self.secret))
 
 
 class ChannelCard(TestCase):
@@ -1164,7 +1158,7 @@ class AssignedStudio(TestCase):
 
 class ObservationStudio(TestCase):
     """The ordinary signed native read sequence within the original local source."""
-    postgres=False
+    hosted=False
 
     def setUp(self):
         from studio import agent_messages, agent_observation_turn as attention
@@ -1172,11 +1166,10 @@ class ObservationStudio(TestCase):
         self.enterContext(patch.object(test_peer_placement.Placement.exchange,"studio_origin",ORIGIN,create=True))
         f=self.f=test_reference_events.LocalObservations()
         self.addCleanup(f.doCleanups)
-        if self.postgres:
+        if self.hosted:
             import os
             from studio import agent_arrival, agent_cloud, org_arrivals
-            from tests.pg_fixture import pg_pool
-            fleet=agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32))
+            fleet=agent_cloud.Fleet(operator_directory(self),os.urandom(32))
             def submit(team,name):
                 with team.db() as db:
                     token=org_arrivals.invite(db,team.now,batch=team.batch)
@@ -1641,5 +1634,5 @@ class ObservationStudio(TestCase):
         self.assertEqual(attention.wake(self.agent),"idle")
 
 
-class PostgresObservationStudio(ObservationStudio):
-    postgres=True
+class HostedObservationStudio(ObservationStudio):
+    hosted=True

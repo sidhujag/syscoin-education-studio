@@ -5,9 +5,10 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
+from tests.agent_fixture import operator_directory
 from studio import agent_cli, agent_cloud
 from studio.agent import Agent
 
@@ -18,9 +19,8 @@ _PERSON = "SELECT actor,identity,name,paused,preferences FROM person"
 class PersonChecks:
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        if self.postgres:
-            from tests.pg_fixture import pg_pool
-            self.fleet = agent_cloud.Fleet(self.enterContext(pg_pool()), os.urandom(32))
+        if self.hosted:
+            self.fleet = agent_cloud.Fleet(operator_directory(self), os.urandom(32))
         else:
             self.fleet = None
 
@@ -96,9 +96,8 @@ class PersonChecks:
 
 
 class SQLitePerson(PersonChecks, TestCase):
-    postgres = False
+    hosted = False
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable loopback PostgreSQL")
-class PostgresPerson(PersonChecks, TestCase):
-    postgres = True
+class HostedPerson(PersonChecks, TestCase):
+    hosted = True

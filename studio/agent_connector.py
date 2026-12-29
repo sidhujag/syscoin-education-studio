@@ -8,17 +8,15 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 import json
-import re
 import time
 from uuid import uuid4
 
-from . import org_portable_tools as agent_tools, org_expenses
+from . import org_expenses
 from .client_connector import Unavailable, WorkspaceOffline, operation_key
 from .agent_store import digest, encode, identifier, text
 
 
-_KINDS = {"memory", "result", "tool", "read", "use", "publication", "relay", "review", "tool_signoff"}
-_METHOD_ACCESS = frozenset(("read", "use"))
+_KINDS = {"memory", "result", "read", "publication", "relay"}
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS org_portable_space (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)""",
@@ -52,9 +50,6 @@ class Binding:
     relay: bool = field(default=False, compare=False)
     peers: tuple = field(default=(), compare=False)
     _current: Callable[[object], bool] | None = field(default=None, compare=False, repr=False)
-
-    # A hint for planning only. The transaction always checks the live grant.
-    can_use_methods: bool = field(default=False, compare=False)
 
     def during(self, assigned):
         """Restrict one call on the trusted host. Never change the connected session."""
@@ -148,8 +143,7 @@ class Studio:
         if not row or not set(kinds) <= allowed:
             raise Unavailable("Reconnect with current Studio permission for this operation.")
         space = db.execute("SELECT id FROM org_portable_space").fetchone()[0]
-        binding = Binding(space, self.actor, identity, row["revision"], "relay" in allowed,
-                          can_use_methods=_METHOD_ACCESS <= allowed)
+        binding = Binding(space, self.actor, identity, row["revision"], "relay" in allowed)
         if expected and binding != expected:
             raise Unavailable("The Studio revision changed. Reconnect and review this selection.")
         # Recheck after acquiring the workspace transaction. A queued write
@@ -217,107 +211,24 @@ class Studio:
             return {peer: (target, db.execute("SELECT role FROM org_members WHERE id=%s", (peer,)).fetchone()[0])
                     for peer, target in org_agent_relay.contacts(db, self.actor, self._now())}
 
-    def _entries(self, db, binding, *, operation="", tools_only=False):
+    def _entries(self, db, binding, *, operation=""):
         self._check(db, binding.identity, "read", expected=binding)
-        tools = {}
-        for card in agent_tools.discover(db, self.actor, shared_only=True, now=self._now()):
-            tools[(card["author"], card["id"], card["version"], card["digest"])] = card
         for row in db.execute("""SELECT * FROM org_portable_operations
-            WHERE state='shared' AND (%s='' OR operation=%s) AND (NOT %s OR kind='tool')
-            ORDER BY ordinal DESC""", (operation, operation, tools_only)):
+            WHERE state='shared' AND kind IN ('memory','result') AND (%s='' OR operation=%s)
+            ORDER BY ordinal DESC""", (operation, operation)):
             grant = _live(db, row["actor"], row["identity"], self._now())
             if (not grant or grant["revision"] != row["revision"]
                     or row["kind"] not in json.loads(grant["kinds"])):
                 continue
-            base = dict(operation=row["operation"], actor=row["actor"], kind=row["kind"],
-                        digest=row["digest"], revision=row["revision"])
-            if row["kind"] == "tool":
-                ref = json.loads(row["receipt"])
-                card = tools.pop((row["actor"], ref["id"], ref["version"], ref["digest"]), None)
-                if card:
-                    yield dict(base, **card)
-            elif row["kind"] in ("memory", "result"):
-                yield dict(base, text=row["material"])
-        # A tool authored in Studio has no transfer operation. Give that exact
-        # release a stable reference. A transfer must always pass the grant
-        # checks above, even on a lookup restricted to a single operation.
-        for card in tools.values():
-            source = "studio:" + digest([binding.workspace, card["id"], card["version"], card["digest"]])
-            if operation and source != operation:
-                continue
-            origin, = db.execute("SELECT origin FROM agent_tool_versions WHERE tool=%s AND version=%s",
-                                 (card["id"], card["version"])).fetchone()
-            if origin != "transfer":
-                yield dict(card, operation=source, actor=card["author"], kind="tool", revision=card["version"])
-
-    def tool_reviews(self, binding):
-        """Return just the versions waiting for this manager, without private cases."""
-        with self._db() as db:
-            self._check(db, binding.identity, "tool_signoff", expected=binding)
-            return agent_tools.versions(db, self.actor, review=True, now=self._now())
-
-    def _pending_tool(self, db, binding, card):
-        self._check(db, binding.identity, "tool_signoff", expected=binding)
-        now = self._now()
-        for current in agent_tools.versions(db, self.actor, review=True, now=now):
-            if current == card:
-                return current["id"], current["version"], now
-        raise Unavailable("Refresh the review before deciding this version.")
-
-    def review_source(self, binding, card):
-        """Inspect the exact submitted program. This neither runs it nor grants access."""
-        with self._db() as db:
-            key, version, now = self._pending_tool(db, binding, card)
-            return agent_tools.implementation(db, self.actor, key, version, now=now)
-
-    def evaluate_tool(self, binding, card, *, cases, operation, objective):
-        """Run the submitted and independent cases under the first reviewer's authority."""
-        with self._db(write=True) as db:
-            key, version, now = self._pending_tool(db, binding, card)
-            self._check(db, binding.identity, "review", expected=binding)
-            return agent_tools.evaluate(db, self.actor, key, version, cases,
-                                        objective=objective, request_id=identifier(operation), now=now)
-
-    def decide_tool(self, binding, card, *, decision, reason):
-        """Sign the reviewed version or return it to its author for revision."""
-        with self._db(write=True) as db:
-            key, version, now = self._pending_tool(db, binding, card)
-            if decision == "reject":
-                agent_tools.reject(db, self.actor, key, version, now=now, reason=reason)
-                return "rejected"
-            if decision != "approve":
-                raise ValueError("Choose approve or reject.")
-            released = agent_tools.approve(db, self.actor, key, version, now=now, reason=reason)
-            return "published" if released else "endorsed"
-
-    def tool_decision(self, binding, key, version):
-        """Recover this manager's receipt after a lost reply, even after the queue moves on."""
-        with self._db() as db:
-            self._check(db, binding.identity, "tool_signoff", expected=binding)
-            if not agent_tools.installed(db):
-                return None
-            row = db.execute("""SELECT tool, version, digest, actor, decision, created
-                FROM agent_tool_decisions WHERE actor=%s AND tool=%s AND version=%s
-                AND decision IN ('checked','rejected','endorse','approve','reject') ORDER BY id DESC LIMIT 1""",
-                (self.actor, key, version)).fetchone()
-            return dict(row) if row else None
-
-    def _check_method_access(self, db, binding):
-        self._check(db, binding.identity, *_METHOD_ACCESS, expected=binding)
-
-    def methods(self, binding):
-        """Fetch approved, executable descriptions without sending any personal query or input."""
-        with self._db() as db:
-            self._check_method_access(db, binding)
-            return list(self._entries(db, binding, tools_only=True))
+            yield dict(operation=row["operation"], actor=row["actor"], kind=row["kind"],
+                       digest=row["digest"], revision=row["revision"], text=row["material"])
 
     def search(self, binding, query):
         query = text(query, 512).casefold()
         with self._db() as db:
             found = []
             for item in self._entries(db, binding):
-                topic = " ".join(item.get(k, "") for k in ("text", "name", "purpose"))
-                if query in topic.casefold():
+                if query in item["text"].casefold():
                     found.append({k: v for k, v in item.items() if k != "text"})
             return found
 
@@ -325,33 +236,13 @@ class Studio:
         if not isinstance(entry, dict) or not entry.get("operation"):
             raise ValueError("Select a specific search result.")
         item = next(self._entries(db, binding, operation=entry["operation"]), None)
-        if not item or any(item.get(k) != entry.get(k) for k in ("actor", "kind", "digest", "revision", "id", "version")):
+        if not item or any(item.get(k) != entry.get(k) for k in ("actor", "kind", "digest", "revision")):
             raise Unavailable("That contribution is no longer current. Search again.")
         return item
 
     def retrieve(self, binding, entry):
         with self._db() as db:
             return self._resolve(db, binding, entry)
-
-    def use_shared(self, binding, entry, value, *, operation, objective=None, objective_ref=None, reply=None):
-        # The normal worker sends only a stable cost reference, never its private objective.
-        if isinstance(objective, str) and objective_ref is None:
-            objective_ref = org_expenses.objective_id(objective)
-        elif objective is not None or not isinstance(objective_ref, str) or not re.fullmatch(
-                r"goal:[0-9a-f]{32}", objective_ref):
-            raise ValueError("Choose one objective or its accounting reference.")
-        with self._db(write=True) as db:
-            self._check_method_access(db, binding)
-            if reply is not None:
-                # Validate the wake and the tool under the same workspace lock.
-                self._check_reply(db, binding, reply)
-            item = self._resolve(db, binding, entry)
-            if item["kind"] != "tool":
-                raise ValueError("Select an independently approved tool.")
-            return agent_tools.execute(db, self.actor, item["id"], item["version"], value,
-                    objective=objective_ref,
-                    request_id=digest([binding.identity, identifier(operation)]),
-                    now=self._now(), shared_only=True)
 
     def withdrawn(self, binding, operation):
         """Check for cancellation before a restored queue sends any content."""
@@ -365,15 +256,15 @@ class Studio:
         """Retire one author's selection, even if its transfer is still in flight."""
         with self._db(write=True) as db:
             self._check(db, binding.identity, expected=binding)
-            row = db.execute("""SELECT kind,state,receipt FROM org_portable_operations
+            row = db.execute("""SELECT state FROM org_portable_operations
                 WHERE operation=%s AND actor=%s AND identity=%s""",
                 (operation, self.actor, binding.identity)).fetchone()
             if not row:
                 if selection is None:
                     return False
                 kind = selection["kind"]
-                if (kind not in ("memory", "result", "tool") or selection["workspace"] != binding.workspace
-                        or operation != operation_key(binding, kind, selection["ref"], selection["version"])):
+                if (kind not in ("memory", "result") or selection["workspace"] != binding.workspace
+                        or operation != operation_key(binding, kind, selection["ref"])):
                     raise Unavailable("Reconnect to the original workspace to withdraw this selection.")
                 self._check(db, binding.identity, kind, expected=binding)
                 # A delayed sender or an older personal archive can still hold the
@@ -384,10 +275,6 @@ class Studio:
                 return True
             if row["state"] != "shared":
                 return row["state"] in ("withdrawn", "failed")
-            if row["kind"] == "tool":
-                details = json.loads(row["receipt"])
-                agent_tools.withdraw(db, self.actor, details["id"], details["version"],
-                                     now=self._now(), reason="The contributor withdrew this version.")
             db.execute("UPDATE org_portable_operations SET state='withdrawn',material='' WHERE operation=%s",
                        (operation,))
             return True
@@ -401,22 +288,12 @@ class Studio:
             raise Unavailable("This operation is already bound to different material.")
         return row
 
-    def receipt(self, binding, item):
-        """Observe the original transfer without submitting it or refreshing a grant."""
-        if (binding.workspace != item["workspace"] or item["operation"] !=
-                operation_key(binding, item["kind"], item["ref"], item["version"])):
-            raise Unavailable("Reconnect to the original workspace for this selection.")
-        with self._db() as db:
-            row = self._prior(db, binding, item)
-            if row and row["state"] != "unknown" and row["revision"] == item["revision"] == binding.revision:
-                return _receipt(row)
-
     def send(self, binding, item, payload):
         """Publish a selected item once. Only approved external writes leave the transaction."""
         operation, kind = item["operation"], item["kind"]
-        if (kind not in ("result", "memory", "tool", "publication")
+        if (kind not in ("result", "memory", "publication")
                 or binding.workspace != item["workspace"] or digest(payload) != item["digest"]
-                or operation != operation_key(binding, kind, item["ref"], item["version"])):
+                or operation != operation_key(binding, kind, item["ref"])):
             raise Unavailable("The selected item or workspace changed. Review the selection.")
         with self._db(write=True) as db:
             prior = self._prior(db, binding, item)
@@ -428,7 +305,7 @@ class Studio:
                         if binding.revision != item["revision"]:
                             raise Unavailable("Reselect this item for the new workspace revision.")
                         # Only a new, explicit and byte-identical selection can
-                        # refresh visibility. Retain the prior review and receipt.
+                        # refresh visibility. Retain the prior receipt.
                         db.execute("UPDATE org_portable_operations SET revision=%s WHERE operation=%s",
                                    (binding.revision, operation))
                     return _receipt(prior)
@@ -443,17 +320,7 @@ class Studio:
                 now = self._now()
                 metadata, material, state = {}, "", "shared"
                 objective = payload.get("objective") or org_expenses.current(db)
-                if kind == "tool":
-                    result = agent_tools.import_candidate(db, self.actor, payload["tool"],
-                                      objective=objective, request_id=operation, now=now)
-                    metadata = {k: result[k] for k in ("id", "version", "digest")}
-                    if result.get("deferred") or result["ok"]:
-                        metadata["review"] = "pending"
-                        metadata["reviewer"] = agent_tools.submit(db, self.actor, result["id"],
-                                                                  result["version"], now=now)
-                    else:
-                        state, metadata["reason"] = "failed", "The receiving workspace could not validate this version."
-                elif kind == "publication":
+                if kind == "publication":
                     # The operator adapter checks the existing provider grant
                     # and the precise approved content. A connector permission
                     # alone can never authorize publication.

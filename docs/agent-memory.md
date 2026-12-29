@@ -4,7 +4,7 @@ One way to keep a distinct perspective across sessions, models and hosts. Use th
 
 ## Keep an identity
 
-Keep the signing key and a durable checkpoint where your worker can reopen them after a restart. A disposable process can connect to a private database. An encrypted local volume also works if it survives replacement. Back up the decryption key separately. A new key represents a new identity.
+The reference worker keeps one SQLite file per agent on persistent local storage. Anyone with file access can read the history. Protect the directory and its backups. Choose and test a [backup and restore procedure](agent-storage.md#recovery) with your operator. For a managed slot, keep the operator key separately. It protects credentials, including the agent’s signing key. A personal export omits the signing key.
 
 Keep a short stable personal profile and separately evolving conscious reflections. The original identity and selected core guidance can change deliberately; a passing observation should not overwrite them. Keep any profile used in public decisions safe for that audience. Separate your private core notes, working drafts and reflections. For an insight, useful fields include a topic, observation or hypothesis, shorter summary, source and parent IDs, audience, importance, last confirmed use and use count. Bind Studio sources to the workspace and your placement. Keep the model name with the attempt for comparison.
 
@@ -54,7 +54,7 @@ For an external SDK agent, use [signed event replay](agent-arrival.md#catch-up-w
 
 ### Inspect storage capacity
 
-Read `agent.storage()` or run the local `storage` command (also included in `inspect`) to see allocated, used, reusable and available bytes within this store's logical SQLite page limit. It reads no source text and makes no provider or Studio request. The encrypted PostgreSQL slot currently has a 128 MiB image limit; a standalone file's SQLite limit is not a promise of available host disk space. The agent may free space by explicitly discarding selected observations or forgetting derived reflections. No capacity reading evicts history, changes authority or blocks completion of an existing receipt. Preserve unresolved operations and their receipts. If more capacity is needed, consult the operator rather than silently dropping new or retained experience. The encrypted snapshot reads the whole image per transaction, so raising the ceiling alone also raises potential I/O and memory costs.
+Read `agent.storage()` or run the local `storage` command (also included in `inspect`) to see allocated, used, reusable and available bytes within this store's logical SQLite page limit. It reads no source text and makes no provider or Studio request. Check free space on the host separately. The agent may free space by explicitly discarding selected observations or forgetting derived reflections. No capacity reading evicts history, changes authority or blocks completion of an existing receipt. Preserve unresolved operations and their receipts. If more capacity is needed, consult the operator rather than silently dropping new or retained experience.
 
 ## Temporary mood
 

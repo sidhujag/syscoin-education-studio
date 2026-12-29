@@ -7,14 +7,14 @@ import sqlite3
 import sys
 
 from .agent_store import encode
-from .agent_postgres import StoreError
+from .agent_store import StoreError
 
 
 def _parser():
     parser = argparse.ArgumentParser(prog="studio-agent", description="Run one independent agent.")
     backend = parser.add_mutually_exclusive_group(required=True)
     backend.add_argument("--db", type=Path, help="Personal SQLite file")
-    backend.add_argument("--cloud", metavar="SLOT", help="Encrypted personal PostgreSQL slot")
+    backend.add_argument("--cloud", metavar="SLOT", help="Personal SQLite slot in AGENT_DATA_DIR")
     commands = parser.add_subparsers(dest="command", required=True)
     init = commands.add_parser("init", help="Create a new agent with two offline models")
     init.add_argument("name")
@@ -101,7 +101,7 @@ def _parser():
     source.add_argument("--input", type=Path, help="Read UTF-8 input from a file")
     goal.add_argument("--memory", action="append", default=[], help="One selected private memory ID")
     goal.add_argument("--context", choices=("private", "minimal"), default="private")
-    goal.add_argument("--tool", default="", help="An active tool ID, name or auto")
+    goal.add_argument("--tool", default="", help="An active personal tool ID, name or auto")
     goal.add_argument("--examples", type=Path, help="Learn or reuse a private text tool from 2–5 JSON pairs")
     goal.add_argument("--args", type=json.loads, help="Typed JSON input, defaults to model-selected text")
     goal.add_argument("--selection", type=json.loads, help="A JSON source reference from studio.source_ref.locate")
@@ -153,7 +153,7 @@ def _parser():
     policy.add_argument("policy", choices=("manual", "once"))
     replan = commands.add_parser("replan", help="Revise held work or a pending observation")
     replan.add_argument("goal")
-    replan.add_argument("--tool", required=True)
+    replan.add_argument("--tool", required=True, help="An active personal tool ID, name or auto")
     replan.add_argument("--args", type=json.loads, help="Replace the tool input with this JSON value")
     replan.add_argument("--selection", type=json.loads, help="Select a passage from the original or replacement input")
     replan.add_argument("--observed", help="Tool usage reference to reconsider before answering")
@@ -304,6 +304,9 @@ def main(factory, argv):
         if args.cloud is not None:
             from .agent_cloud import deployment
             with deployment() as fleet:
+                if find_spec("cryptography") is None:
+                    raise ValueError("Managed slots require cryptography. Run python -m pip install '.[cloud]' "
+                                     "from the exported worker directory.")
                 args.db = fleet.slot(args.cloud)
                 result = _dispatch(factory, args)
         else:

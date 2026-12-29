@@ -5,8 +5,8 @@ must not create schemas, grant access, run a tool, wake a worker or dispatch a c
 """
 import re
 
-from . import org_portable_tools as agent_tools, cloud_learning, org_decisions, org_dispatch, org_grants
-from . import org_expenses, org_outcome_costs, org_pods, org_reviews
+from . import cloud_learning, org_decisions, org_dispatch, org_grants
+from . import org_outcome_costs, org_pods, org_reviews
 from . import org_peer_methods, org_store
 
 
@@ -45,10 +45,10 @@ def _decisions(db, actor):
         decisions.extend(dict(row) for row in db.execute("""SELECT at,'model' kind,scope action,route
             FROM org_primary_preferences WHERE actor=%s AND scope IN ('next','objective','measured')
             ORDER BY id DESC LIMIT 6""", (actor,)))
-    if agent_tools.installed(db):
+    if db.table_exists("agent_tool_decisions"):
         decisions.extend(dict(row) for row in db.execute("""SELECT created at,'tool' kind,decision action,
-            substr(tool,1,8) tool,version FROM agent_tool_decisions WHERE actor=%s
-            AND decision IN ('submit','checked','rejected','reject','endorse','approve','rollback','withdraw')
+            tool,version FROM agent_tool_decisions WHERE actor=%s
+            AND decision IN ('checked','rejected','reject','endorse','approve')
             ORDER BY id DESC LIMIT 6""", (actor,)))
     if org_reviews.installed(db):
         decisions.extend(dict(row) for row in db.execute("""SELECT at,'assessment' kind,outcome action
@@ -58,48 +58,22 @@ def _decisions(db, actor):
 
 
 def _tools(db, actor, now):
-    """Keep an approved release distinct from author tests and a proposed fallback."""
+    """Only assigned reviews, without source, private cases or material from the author."""
+    rows = org_peer_methods.reviews(db, actor, now)
+    if not rows:
+        return []
+    reviewer = org_store.member(db, actor)["name"]
     cards = []
-    if not agent_tools.installed(db):
-        return cards
-    for reviewing, rows in ((False, agent_tools.versions(db, actor, now=now, reader_metadata=False)),
-                            (True, org_peer_methods.reviews(db, actor, now, reader_metadata=False))):
-        for row in rows:
-            item = {k: row[k] for k in ("id", "version", "name", "state", "tested", "passed", "shared") if k in row}
-            item["scope"] = "review" if reviewing else "author"
-            for key in ("awaiting", "reviews_left", "review_changed", "review_closed"):
-                if key in row:
-                    item[key] = row[key]
-            if "awaiting" in row:
-                item["reviewer_name"] = org_store.member(db, row["awaiting"])["name"]
-            item["personal"] = not reviewing and row["personal"]
-            if trial := row.get("evaluation"):
-                item["independent"] = dict(passed=trial["passed"], tested=trial["total"])
-            if prior := (trial or {}).get("regression", row.get("regression")):
-                item["regression"] = dict(passed=prior["passed"], tested=prior["total"])
-            if row["state"] == "rolled_back":
-                # A later withdrawal can change the set of usable predecessors.
-                # Report the actual rollback decision, not the proposal's fallback.
-                decision = db.execute("""SELECT fallback FROM agent_tool_decisions
-                    WHERE tool=%s AND version=%s AND digest=%s AND decision='rollback'
-                    ORDER BY id DESC LIMIT 1""", (row["id"], row["version"], row["digest"])).fetchone()
-                if decision:
-                    item["restored"] = decision[0]
-            cards.append(item)
-    for row in agent_tools.discover(db, actor, shared_only=True, now=now, reader_metadata=False):
-        if row["author"] != actor:
-            # discover already checked the exact current approval. Only read
-            # counts for that release, never another author's private versions.
-            metrics = db.execute("""SELECT (v.validation::jsonb->>'passed')::bigint,
-                (v.validation::jsonb->>'total')::bigint,(r.result::jsonb->>'passed')::bigint,
-                (r.result::jsonb->>'total')::bigint FROM agent_tool_versions v
-                JOIN agent_tool_runs r ON r.ref=v.evidence AND r.tool=v.tool AND r.version=v.version
-                WHERE v.tool=%s AND v.version=%s AND v.digest=%s""",
-                (row["id"], row["version"], row["digest"])).fetchone()
-            if metrics:
-                cards.append(dict(id=row["id"], version=row["version"], name=row["name"],
-                                  scope="shared", state="approved", shared=True, passed=metrics[0],
-                                  tested=metrics[1], independent=dict(passed=metrics[2], tested=metrics[3])))
+    for row in rows:
+        item = {k: row[k] for k in ("id", "version", "name", "state", "awaiting", "reviews_left", "skill")
+                if k in row}
+        item.update(scope="review", reviewer_name=reviewer)
+        trial = row.get("evaluation") or {}
+        if "passed" in trial and "total" in trial:
+            item["independent"] = dict(passed=trial["passed"], tested=trial["total"])
+            if trial.get("assessment") == "examples":
+                item["independent"]["assessment"] = "examples"
+        cards.append(item)
     return cards
 
 
@@ -189,8 +163,8 @@ def _attention(db, actor, now, view):
         yield "A permission needs a new approval. Review it in Learning."
     if any(p["status"] not in ("active","paused") for p in view["permissions"]):
         yield "A permission is limited. Check its target and remaining allowance in Learning."
-    if any(t["scope"] == "review" for t in view["tools"]):
-        yield "A tool needs review. Check its implementation and test results before signing off."
+    if view["tools"]:
+        yield "This member has a tool or skill awaiting review."
     requests = sum(item["lead_id"] == actor for item in org_decisions.owner_requests(db, now))
     if requests:
         yield f"Owner decisions · {requests}. Open Work to review and answer."

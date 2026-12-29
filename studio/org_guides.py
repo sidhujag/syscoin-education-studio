@@ -8,7 +8,7 @@ import json
 import re
 
 from . import org_reference_sources as origins
-from . import model, org_cases, org_guide_catalog, org_readers, org_skills, org_store as store
+from . import model, org_cases, org_guide_catalog, org_readers, org_store as store
 
 _FIELDS=dict(action={"type":"string","enum":["share","share_studio","replace","trial_revision","withdraw"]},
              id={"type":"integer"},revision={"type":"integer"},source_note={"type":"integer"},
@@ -25,6 +25,30 @@ fallback for a new peer trial. @guides:ID includes the candidate. References are
 
 def _installed(db,table):
     return db.table_exists(table)
+
+
+def _member(db, actor):
+    who = store.member(db, actor)
+    if org_readers.reading(who):
+        raise ValueError("Choose an active team member.")
+    return who
+
+
+def _allowed(db, who, row):
+    """A team guide remains visible to its team, coordinator and current reviewer."""
+    if who["sector"] == row["sector"]:
+        return True
+    coordinator = org_roster.coordinator(db)
+    if who["id"] == coordinator:
+        return True
+    if row["author"] == coordinator:
+        reviewer = db.execute("""SELECT id FROM org_members WHERE active=1 AND rank='manager'
+            AND parent_id=%s ORDER BY sector!='engineering',id LIMIT 1""",(coordinator,)).fetchone()
+    else:
+        # A fallback within the author's sector or the coordinator is already covered.
+        reviewer = db.execute("""SELECT m.id FROM org_members m JOIN org_members a ON a.parent_id=m.id
+            WHERE a.id=%s AND m.active=1 AND m.rank!='staff'""",(row["author"],)).fetchone()
+    return bool(reviewer and reviewer[0] == who["id"])
 
 
 def _card(data):
@@ -98,12 +122,12 @@ def trial_pin(db,now,actor,artifact,*,new=False):
     row=db.execute("SELECT * FROM org_guides WHERE id=%s AND withdrawn=0",(key,)).fetchone()
     if row and row["revision"]!=revision and not new:
         row=_bases(db,key).get(key)
-    person=org_skills._member(db,actor)
+    person=_member(db,actor)
     if (not row or row["revision"]!=revision or row["updated"]>now or row["author"]==actor
-            or (row["sector"]!="*" and not org_skills._allowed(db,person,row))
+            or (row["sector"]!="*" and not _allowed(db,person,row))
             or not _usable(db,row,(_pin(c) for c in _official(now,db)))):
         raise store.Conflict("Choose a current peer reference in your audience.")
-    author=org_skills._member(db,row["author"])
+    author=_member(db,row["author"])
     if row["sector"] not in ("*",author["sector"]):
         raise store.Conflict("The author's team changed.")
     return _pin(dict(row)),row["author"]
@@ -176,15 +200,17 @@ def _approved(row,methods,bases):
 
 
 def adopters(db,now):
-    """Distinct voluntary, measured use only. Never a spendable award."""
+    """Distinct voluntary users of each author's current, verified guides."""
+    people={}
     if not _installed(db,"org_guides"):
-        return
+        return people
     methods=_methods(db,now,adopters=True)
     if methods:
         bases=_bases(db)
         for row in db.execute("SELECT * FROM org_guides WHERE withdrawn=0"):
             if current:=_approved(row,methods,bases):
-                yield current["author"],methods[_artifact(current)][1]
+                people.setdefault(current["author"],set()).update(methods[_artifact(current)][1])
+    return people
 
 
 def apply(db,who,context,result,now):
@@ -195,7 +221,7 @@ def apply(db,who,context,result,now):
         if not model._matches(item,CHOICE):
             raise ValueError
         author=who["id"]
-        live=org_skills._member(db,author)
+        live=_member(db,author)
         if (live["sector"],live["parent_id"])!=(who["sector"],who["parent_id"]):
             raise ValueError
         sector=live["sector"]
@@ -271,7 +297,7 @@ def _visible(db,who,now,*,explicit=False,catalog=None,key=None):
     if key is not None:
         query += " AND id=%s"
     for head in db.execute(query+" ORDER BY updated DESC,id DESC", () if key is None else (key,)):
-        if head["sector"]!="*" and (who is None or not org_skills._allowed(db,who,head)):
+        if head["sector"]!="*" and (who is None or not _allowed(db,who,head)):
             continue
         active=_approved(head,methods,bases)
         staged=head["id"] in bases
@@ -313,7 +339,7 @@ def study_audience(db,actor):
             return True
         if person is None:
             try:
-                person=org_skills._member(db,actor)
+                person=_member(db,actor)
             except ValueError:
                 person=False
         match=_TRIAL.fullmatch(study["artifact"])
@@ -326,7 +352,7 @@ def study_audience(db,actor):
                 allowed[artifact]=None
                 return False
             row=db.execute("SELECT author,sector FROM org_guides WHERE id=%s AND withdrawn=0",(key,)).fetchone()
-            allowed[artifact]=row["author"] if row and (row["sector"]=="*" or org_skills._allowed(db,person,row)) else None
+            allowed[artifact]=row["author"] if row and (row["sector"]=="*" or _allowed(db,person,row)) else None
         return allowed[artifact]==study["guide_author"]
     return visible
 
@@ -344,7 +370,7 @@ def recommendations(db,now,actor):
         if study["decision"]!="adopt":
             return not repeat and study["decision"] in ("reject","revise") and bool(study.get("shared"))
         if current is None:
-            cards=_visible(db,org_skills._member(db,org_roster.coordinator(db) if actor=="owner" else actor),now)
+            cards=_visible(db,_member(db,org_roster.coordinator(db) if actor=="owner" else actor),now)
             current={c["verified_study"]["id"]:c for c in cards if "verified_study" in c}
         card=current.get(study["id"])
         if not card or not repeat:
@@ -362,17 +388,22 @@ _ROUTINE = {"agent", "call", "code", "message", "request", "result", "task", "te
 _SYMBOL = re.compile(r"(?<!\w)(?:/[a-z]\w*|[a-z][a-z0-9]*(?:[._][a-z0-9]+)+)\b")
 
 
+def _tokens(text):
+    return {t.rstrip("s") for t in re.findall(r"[^\W_]+",text.casefold()) if len(t)>2} - {
+        "help","the","and","our","this","use","how","has","for","should","with","please","can","from"}
+
+
 def _matches(cards,query,actor,limit,*,hosted=False,project=None):
     browse=query in ("@guides","@guides:mine")
     targeted=query.startswith("@guides:")
     topic=query.removeprefix("@guides:").strip()
     from . import org_agent_library as library, org_knowledge, guide_sources, client_terms
-    terms=org_skills._tokens(" ".join(client_terms._terms(topic)))
+    terms=_tokens(" ".join(client_terms._terms(topic)))
     series=next((name for name,aliases in guide_sources.SERIES if topic.casefold() in aliases),None)
     # Explicit words include short technical names and symbols. Inflection
     # is a ranking hint, not an exclusion or a provider-specific vocabulary.
     def search_words(value):
-        return set(client_terms._words(value)) | org_skills._tokens(value)
+        return set(client_terms._words(value)) | _tokens(value)
     explicit_words=search_words(topic) if targeted else set()
     literal=set(islice(dict.fromkeys(org_knowledge._terms(topic)),org_knowledge.MAX_TERMS))
     wanted = ""
@@ -415,9 +446,9 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
             if browse or score:
                 matches.append((score,card))
             continue
-        heading=org_skills._tokens(card["title"])
+        heading=_tokens(card["title"])
         title=terms & heading
-        details=terms & org_skills._tokens(card["summary"])
+        details=terms & _tokens(card["summary"])
         exact=any(key.search(card["title"]+" "+card["summary"]+" "+card["example"]) for key in symbols)
         score=4*len(title)+len(details-title)+8*exact
         # Ambient context is only a hint: a structured symbol or substantial
@@ -483,7 +514,7 @@ def references(db,now,actor,query,limit=4,*,shared=True,vector=None,citation="",
     if not seat or seat["state"]!="placed" or seat["sponsor"] or seat["placed"]>now:
         return []
     try:
-        who=org_skills._member(db,actor)
+        who=_member(db,actor)
     except ValueError:
         return []
     query=query.strip().casefold()
@@ -510,31 +541,20 @@ def references(db,now,actor,query,limit=4,*,shared=True,vector=None,citation="",
 
 
 def discover(db,who,query,inputs,now):
-    """Use the same scope and topic matching as the approved tool library."""
+    """Read only guide cards visible to this member and retain their exact sources."""
     if org_readers.reading(who):
         return {}
-    browse=query in ("@guides","@guides:mine")
     topic=query.removeprefix("@guides:").strip()
     visible=_visible(db,who,now,explicit=topic.isdecimal() or query=="@guides:mine",key=_target_key(query))
     cards=_matches(visible,query,who["id"],4,hosted=True)
-    result={}
-    if cards:
-        origins.observe(db,inputs,"guide",cards)
-        result["guides"]=cards
-        inputs.guides.update((who["id"],_pin(card)) for card in cards)
-        linked=[card["source_note"] for card in cards if card.get("source_note")]
-        if linked:
-            inputs.note_ids=tuple(dict.fromkeys((*inputs.note_ids,*linked)))
-    if not browse and (cards or query.startswith("@guides:")):
-        tools=org_skills.discover(db,who["id"],topic,now)
-        if tools:
-            # The managed lookup sees the author labels. Merely running a typed
-            # calculation or receiving a generated label creates no such pin.
-            for tool in tools:
-                if origins.observe(db,inputs,"skill",[tool]):
-                    inputs.guides.add((who["id"],f"skill:{tool['id']}:{tool['revision']}:{_pin(tool)}"))
-            result["approved_skills"]=[{k:tool[k] for k in ("id","revision","name","intent")} for tool in tools]
-    return result
+    if not cards:
+        return {}
+    origins.observe(db,inputs,"guide",cards)
+    inputs.guides.update((who["id"],_pin(card)) for card in cards)
+    linked=[card["source_note"] for card in cards if card.get("source_note")]
+    if linked:
+        inputs.note_ids=tuple(dict.fromkeys((*inputs.note_ids,*linked)))
+    return {"guides": cards}
 
 
 def current(db,refs,now,*,inputs=None):
@@ -543,20 +563,6 @@ def current(db,refs,now,*,inputs=None):
         if not who["active"] or org_readers.reading(who):
             return False
         expected={pin for member,pin in refs if member==actor}
-        for label in [pin for pin in expected if pin.startswith("skill:")]:
-            try:
-                _,key,revision,digest=label.split(":")
-                row=org_skills._executable(db,actor,int(key),int(revision))
-                card=org_skills._show(db,row,shared=row["studio"] and row["sector"]!=who["sector"])
-            except ValueError:
-                return False
-            if _pin(card)!=digest:
-                return False
-            if inputs is not None:
-                origins.observe(db,inputs,"skill",[card])
-            expected.remove(label)
-        if not expected:
-            continue
         matches={pin:card for card in _visible(db,who,now,explicit=True) if (pin:=_pin(card)) in expected}
         if matches.keys()!=expected:
             return False

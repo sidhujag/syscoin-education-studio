@@ -1,4 +1,4 @@
-"""Cold, local acceptance run. Supply problems and budgets, then tick normal personal workers.
+"""Historical local transfer diagnostic. Supply problems and budgets, then tick normal personal workers.
 
 No Studio account, paid endpoint, scripted model answer, hand-picked tool or offer list.
 Requires a disposable loopback STUDIO_TEST_PG_URL, GNU make, a C compiler and the optional tools extra.
@@ -16,10 +16,10 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 
-from studio import agent_inference, agent_models, client_expenses, org_expenses, org_portable_tools, org_store
+from studio import agent_inference, agent_models, client_expenses, org_expenses, org_store
 from studio.agent import Agent
 from studio.agent_connector import Studio
-from studio.agent_cooperation import Challenge, Problem
+from tests.portable_challenge import Challenge, Problem
 from studio.agent_store import digest
 from studio.agent_volunteer import Volunteer
 
@@ -103,22 +103,20 @@ def prepare(root,workspace):
             with agent.store(write=True) as db:
                 for route in agent_models.LOCAL:
                     agent_inference.grant(db, member, route=route, calls=LIMITS[member], private=True)
-            Studio(workspace, member).authorize(agent, kinds=["tool", "read", "use", "relay", "review"],
+            Studio(workspace, member).authorize(agent, kinds=["relay"],
                          peers=list(LIMITS.keys() - {member}), expires=int(time.time()) + 3600)
-    # Labels for historical and newer jobs are available to one contributor.
-    # Both get the same unseen inputs. The assessor retains separate holdouts.
+    # Each worker practices on its own examples, then tackles the same unseen inputs.
     earlier, later = _sample(), _sample(compound=True)
     context = ("Previous build. No rule to make target. The optional recovery check for an older "
                "dependency was skipped by the build tools.\n")
     from studio import source_ref
     fixture = dict(problems={
         "initial": dict(brief=context + earlier["input"], expected=earlier["output"],
-                        selection=source_ref.records(context + earlier["input"], by_format=True),
-                        holdouts=[_sample(compound=True), _sample()]),
+                        selection=source_ref.records(context + earlier["input"], by_format=True)),
         "update": dict(brief=later["input"], expected=later["output"],
-                       selection=source_ref.records(later["input"], by_format=True),
-                       holdouts=[_sample("custom"), _sample("preview")])},
-        examples={"auxpow": dict(initial=[_sample(), _sample()], update=[_sample("debug"), _sample("test")])})
+                       selection=source_ref.records(later["input"], by_format=True))},
+        examples={member: dict(initial=[_sample(), _sample(compound=True)], update=[_sample("debug"), _sample("test")])
+                  for member in LIMITS})
     _write(root / "fixture.json", fixture)
 
 
@@ -135,8 +133,7 @@ def workshop(root,workspace):
 
 
 def _ledger(root,workspace):
-    # These are fresh, dedicated stores. Report model tokens and every Wasm
-    # receipt, including transfer, independent evaluation and regression runs.
+    # Count every private practice and delivery receipt in these dedicated stores.
     portions = {}
     objective = org_expenses.objective_id(OBJECTIVE)
     with closing(sqlite3.connect(":memory:")) as merged:
@@ -146,23 +143,10 @@ def _ledger(root,workspace):
             with (org_store.database(workspace) if member == "studio" else Agent(path).store()) as db:
                 portions[member] = ledger.summary(db, objective)
                 for goal, kind, actor, ref, bill, price, state, inputs, outputs in ledger.portable(db):
-                    # The user of a shared method and its host both retain the
-                    # same receipt. The monetary projection must count it once.
                     client_expenses.record(merged, 0, objective=goal, kind=kind, actor=actor,
                                         usage_ref=ref, charge_ref=bill, cost_micros=price,
                                         state=state, inputs=inputs, outputs=outputs)
         return dict(stores=portions, combined=client_expenses.summary(merged, objective))
-
-
-def scripted_vote(root, workspace, event):
-    """One simulated management turn in the new, isolated demo workspace."""
-    actor, key, version = event["awaiting"], event["tool"], event["version"]
-    with org_store.database(workspace, write=True) as db:
-        now = int(time.time())
-        card, = org_portable_tools.versions(db, actor, review=True, now=now)
-        if (card["id"], card["version"]) != (key, version) or not card["evaluation"]["ok"]:
-            raise ValueError("The example review needs a checked candidate.")
-        org_portable_tools.approve(db, actor, key, version, reason="Demo holdouts match.", now=now)
 
 
 def run(root,workspace):
@@ -179,9 +163,6 @@ def run(root,workspace):
                                        str(root), "--tick"], text=True, timeout=90,env=env)
         wake = json.loads(raw)
         wakes.append(wake)
-        if wake["state"] == "review":
-            scripted_vote(root, workspace, wake)
-            continue
         if wake["state"] not in ("ready", "inconclusive", "verified", "rejected"):
             break
     return _report(root, workspace, wakes)
@@ -192,7 +173,7 @@ def _report(root, workspace, wakes):
     before = study.board.inspect()
     expenses = _ledger(root,workspace)
     # A worker can spend a call before the board receives its result. Count
-    # the original usage even on a hold. Only a committed review earns delivery.
+    # the original usage even on a hold. A delivery requires an acknowledged compile check.
     kinds = expenses["combined"]["kinds"]
     calls = kinds.get("ordinary", 0) + kinds.get("helper", 0)
     if not before["active"] and calls != sum(j.get("calls", 0) for j in before["jobs"]):
@@ -233,8 +214,7 @@ if __name__ == "__main__":
         with closing(Pool(dsn,schema=schema,shared=True)) as pool:
             workspace=pg_workspace.Workspace(pool)
             step = workshop(args.directory,workspace).tick()
-        print(json.dumps(dict(pid=os.getpid(), state=step["state"], operation=step.get("operation"),
-                              **{k: step[k] for k in ("awaiting", "tool", "version") if k in step})))
+        print(json.dumps(dict(pid=os.getpid(), state=step["state"], operation=step.get("operation"))))
     else:
         with native_workspace("demo") as workspace:
             print(json.dumps(run(args.directory.resolve(),workspace), indent=2))

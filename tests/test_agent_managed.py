@@ -24,7 +24,7 @@ class Sessions(TestCase):
     def setUp(self):
         f = self.f = fixture.ModelPool()
         self.addCleanup(f.doCleanups)
-        f.setUp()  # Encrypted slots, simulated operator keys and a socket/DNS ban.
+        f.setUp()  # Managed slots, simulated operator keys and a socket/DNS ban.
         self.agent = f.a
         self.now = 1800000000
         self.enterContext(patch.object(agent_local, "now", side_effect=lambda: self.now))

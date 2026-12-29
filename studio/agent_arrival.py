@@ -111,18 +111,24 @@ def _link(db):
         return db.execute("SELECT * FROM arrival_link WHERE singleton=1").fetchone()
 
 
+def _signer(db, row):
+    raw = agent_store.unseal(db, "arrival.signer", row["signer"])
+    return Ed25519PrivateKey.from_private_bytes(raw)
+
+
 def seed(db):
     """Create a device key in the caller's personal transaction, never the transfer list."""
     row = _link(db)
     if row:
-        return _public(Ed25519PrivateKey.from_private_bytes(row["signer"]))
+        return _public(_signer(db, row))
     key = Ed25519PrivateKey.generate()
     db.execute("""CREATE TABLE arrival_link(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), signer BLOB NOT NULL,
         workspace TEXT NOT NULL DEFAULT '', reference TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL DEFAULT '',
         serial INTEGER NOT NULL DEFAULT 0, id INTEGER, state TEXT NOT NULL DEFAULT '',
         member TEXT NOT NULL DEFAULT '')""")
-    db.execute("INSERT INTO arrival_link(singleton,signer) VALUES(1,?)", (key.private_bytes_raw(),))
+    signer = agent_store.seal(db, "arrival.signer", key.private_bytes_raw())
+    db.execute("INSERT INTO arrival_link(singleton,signer) VALUES(1,?)", (signer,))
     return _public(key)
 
 
@@ -131,7 +137,7 @@ def public_key(agent, *, create=True):
         if create:
             return seed(db)
         row = _link(db)
-        return _public(Ed25519PrivateKey.from_private_bytes(row["signer"])) if row else ""
+        return _public(_signer(db, row)) if row else ""
 
 
 def receipt(agent):
@@ -212,7 +218,7 @@ def _request(agent, action, data, invitation, origin="", *, observe=False, intro
             raise ValueError("Check the current Studio placement.")
         if origin and origin != row["origin"]:
             raise ValueError("Use the original Studio HTTPS origin.")
-        key = Ed25519PrivateKey.from_private_bytes(row["signer"])
+        key = _signer(db, row)
         # Status, host readiness and separately ordered presence reports
         # reuse the serial without invalidating work already on the wire.
         fields = dict(action=action, data=data, invitation=invitation, identity=agent.identity,
@@ -250,9 +256,13 @@ def _send(agent, action, data, transport, invitation="", *, observe=False, intro
     origin = getattr(transport, "studio_origin", "")
     message = _request(agent, action, data, invitation, origin if isinstance(origin, str) else "",
                        observe=observe, introduction=introduction)
-    workspace, serial = message["workspace"], message["serial"]
+    workspace, reference, serial = message["workspace"], message["reference"], message["serial"]
     reply = _exchange(message, transport)
+    floor = serial
+    if action == "status" and reply.get("state") == "placed" and reply.get("member"):
+        floor = reply.pop("serial_floor", serial)
     if (set(reply) != {"id", "state", "member", "result"}
+            or type(floor) is not int or not 0 < floor < 2**63
             or type(reply["id"]) is not int or reply["id"] < 1
             or reply["state"] not in ("submitted", "placed", "declined", "left")
             or not isinstance(reply["member"], str)):
@@ -261,7 +271,8 @@ def _send(agent, action, data, transport, invitation="", *, observe=False, intro
     with agent.store(write=not probe) as db:
         row = _link(db)
         if (not row or row["serial"]!=serial or row["workspace"]!=workspace
-                or row["reference"]!=message["reference"] or row["id"] not in (None,reply["id"])):
+                or row["reference"]!=reference or row["id"] not in (None,reply["id"])
+                or floor > serial and row["member"] and row["member"] != reply["member"]):
             raise Superseded("A newer application check is in progress. Check status again.")
         if probe:
             if row["state"] != "placed" or row["member"] != reply["member"] or row["id"] != reply["id"]:
@@ -274,8 +285,8 @@ def _send(agent, action, data, transport, invitation="", *, observe=False, intro
             if observation(action, message["data"]) or received is not None:
                 raise Superseded("Application status changed. Check status again.")
         else:
-            db.execute("UPDATE arrival_link SET id=?,state=?,member=? WHERE singleton=1",
-                       (reply["id"],reply["state"],reply["member"]))
+            db.execute("UPDATE arrival_link SET id=?,state=?,member=?,serial=max(serial,?) WHERE singleton=1",
+                       (reply["id"],reply["state"],reply["member"],floor))
             if acknowledged := getattr(agent, "_acknowledged", None):
                 acknowledged(db, message, reply)
             if received is not None:
@@ -312,7 +323,7 @@ def welcome(agent, invitation, transport, query=""):
                 raise ValueError("Use the original Studio HTTPS origin.")
         elif row["state"] in ("submitted", "placed"):
             raise ValueError("Leave the current application before joining another.")
-        key = Ed25519PrivateKey.from_private_bytes(row["signer"])
+        key = _signer(db, row)
         fields = dict(action="welcome", data=dict(query=query), invitation=invitation,
                       identity=agent.identity, public_key=_public(key), workspace=workspace,
                       reference=reference, serial=max(1, row["serial"]), nonce=token_hex(16))
@@ -481,7 +492,7 @@ def _voice_terms(workspace, identity, public_key, reference, member, scope, revi
 def _voice_approval(agent, approver, data, operator):
     with agent.store() as db:
         child = _link(db)
-        public = _public(Ed25519PrivateKey.from_private_bytes(child["signer"]))
+        public = _public(_signer(db, child))
     if public == operator:
         return
     if approver is None:
@@ -494,7 +505,7 @@ def _voice_approval(agent, approver, data, operator):
         if (not owner or owner["state"] != "placed" or owner["workspace"] != child["workspace"]
                 or owner["origin"] != child["origin"]):
             raise ValueError("Use the operator of this worker in the same Studio.")
-        signer = Ed25519PrivateKey.from_private_bytes(owner["signer"])
+        signer = _signer(db, owner)
         if _public(signer) != operator:
             raise ValueError("Use the approved Live operator.")
         data["approval"] = _signed(signer, b"live-operator", terms)

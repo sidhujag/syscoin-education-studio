@@ -530,10 +530,6 @@ def stage(db, who, key, now, context, choice, *, trace=(), inputs=None):
     if inputs:
         from studio import org_guides
         org_guides.remember(db,job,inputs.guides)
-        if inputs.skills:
-            db.executemany("INSERT INTO org_skill_outputs VALUES(%s,%s,%s)",
-                ((job,f"@brief:{i}",store.compact(value))
-                 for i,(_,value) in enumerate(inputs.skills)))
     if targets:
         org_quality.plan(db,job,targets,followup,binding)
         if grant:

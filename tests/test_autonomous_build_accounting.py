@@ -42,14 +42,14 @@ class BuildAccounting(TestCase):
         self.assertEqual(report["expenses"], pilot._ledger(self.root,self.workspace))
         return report["before"]
 
-    def test_review_permission_hold_counts_call_without_a_delivery(self):
-        authorize = pilot.Studio.authorize
-
-        def restrict(studio, agent, *, kinds, **options):
-            return authorize(studio, agent, kinds=set(kinds) - {"review"}, **options)
-
-        with patch.object(pilot.Studio, "authorize", restrict):
-            result = pilot.run(self.root,self.workspace)
+    def test_unavailable_witness_counts_call_without_a_delivery(self):
+        pilot.prepare(self.root, self.workspace)
+        with patch.object(pilot.CompileCheck, "verify", side_effect=OSError("Unavailable witness")):
+            for _ in range(20):
+                step = pilot.workshop(self.root, self.workspace).tick()
+                if step["state"] == "held":
+                    break
+        result = pilot._report(self.root, self.workspace, [step])
         before = self.check_report(result)
         self.assertEqual((result["state"], result["calls"], result["deliveries"]), ("held", 1, 0))
         self.assertEqual(before["active"]["state"], "running")
@@ -84,8 +84,6 @@ class BuildAccounting(TestCase):
         with patch.object(pilot.CompileCheck, "verify", lose):
             for _ in range(20):
                 step = pilot.workshop(self.root,self.workspace).tick()
-                if step["state"] == "review":
-                    pilot.scripted_vote(self.root,self.workspace,step)
                 if step["state"] == "held":
                     break
         self.assertEqual(step["state"], "held")
@@ -108,8 +106,6 @@ class BuildAccounting(TestCase):
         self.lose_compile_receipt(2)
         for _ in range(30):
             step = pilot.workshop(self.root,self.workspace).tick()
-            if step["state"] == "review":
-                pilot.scripted_vote(self.root,self.workspace,step)
             if step["state"] in ("held", "completed"):
                 break
         self.assertEqual(step["state"], "completed")

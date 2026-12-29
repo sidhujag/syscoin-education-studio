@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 from studio import agent_arrival_mail, agent_local, agent_recall, agent_store, agent_tools, source_ref
 from studio.agent import Agent
-from tests import test_agent_connector, test_agent_decisions, test_arrival_mail
+from tests.agent_fixture import operator_directory
+from tests import test_agent_decisions
 
 
 NOW = 1_800_000_000
@@ -380,6 +381,7 @@ class Recall(TestCase):
         self.assertNotIn(("goals","arguments"), reads)
 
     def test_signed_mail_and_coordinator_work_do_not_create_shadow_history(self):
+        from tests import test_arrival_mail
         mailbox = test_arrival_mail.Mail()
         self.addCleanup(mailbox.doCleanups)
         mailbox.setUp()
@@ -422,10 +424,13 @@ class Recall(TestCase):
         fixture.llama.request.assert_called_once()
 
     def test_connected_personal_work_survives_but_peer_scoped_work_does_not(self):
+        from tests import test_agent_connector
         f = test_agent_connector.Connector()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        self.complete("Saffron connected task.", agent=f.a, shared=True)
+        f.host.authorize(f.a, kinds=["relay"], hosted_peers=["protocol"], expires=f.now + 3600)
+        f.a.connect(f.host)
+        self.complete("Saffron connected task.", agent=f.a, contacts={"protocol":"Any update?"})
         own = self.complete("Saffron private task.", agent=f.a, operation="operator-case")
         self.assertEqual([i["id"] for i in self.lookup("Saffron", agent=f.a)["items"]], [own])
 
@@ -446,6 +451,7 @@ class Recall(TestCase):
         self.assertNotIn("input", str(items))
 
     def test_studio_selection_revocation_and_its_derived_answer_disappear(self):
+        from tests import test_agent_connector
         f = test_agent_connector.Connector()
         self.addCleanup(f.doCleanups)
         f.setUp()
@@ -560,12 +566,10 @@ if __name__ == "__main__":
     unittest.main()
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL.")
-class PostgresRecallUpgrade(TestCase):
+class HostedRecallUpgrade(TestCase):
     def setUp(self):
         from studio import agent_cloud
-        from tests.pg_fixture import pg_pool
-        self.agent=Agent.create(agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32)).slot("worker"),"Dan")
+        self.agent=Agent.create(agent_cloud.Fleet(operator_directory(self),os.urandom(32)).slot("worker"),"Dan")
 
     test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens=Recall.test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens
     test_exact_legacy_selection_does_not_repeat_live_alias_search=Recall.test_exact_legacy_selection_does_not_repeat_live_alias_search

@@ -3,8 +3,9 @@ import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 
+from tests.agent_fixture import operator_directory
 from studio import agent_recall, agent_store
 from studio.agent import Agent
 
@@ -20,13 +21,13 @@ class HistoryScale:
             db.executemany("INSERT INTO memories VALUES(?,?,?,?)", (
                 (f"note-{i}", f"Build review {i}: " + ("Amber compiler failed." if i % 7 == 0 else "Cedar documentation ready."),
                  "personal", NOW + i // 2) for i in range(N)))
-            db.executemany("INSERT INTO selected VALUES(?,?,?,?,?,?,?,?,?,?)", (
-                (f"operation-{i}", "memory", f"note-{i * 2}", 0, agent_store.digest([i]), "fixture", 1,
+            db.executemany("INSERT INTO selected VALUES(?,?,?,?,?,?,?,?,?)", (
+                (f"operation-{i}", "memory", f"note-{i * 2}", agent_store.digest([i]), "fixture", 1,
                  STATES[i % len(STATES)], "", NOW + i // 2) for i in range(N // 2)))
             # Any earlier withdrawal for this note must win even if another
             # operation is queued on a different workspace.
-            db.execute("INSERT INTO selected VALUES(?,?,?,?,?,?,?,?,?,?)", (
-                "second-workspace", "memory", "note-0", 0, agent_store.digest([0]), "other-fixture", 1,
+            db.execute("INSERT INTO selected VALUES(?,?,?,?,?,?,?,?,?)", (
+                "second-workspace", "memory", "note-0", agent_store.digest([0]), "other-fixture", 1,
                 "withdrawn", "", NOW))
 
     @staticmethod
@@ -69,8 +70,8 @@ class HistoryScale:
             self.assertEqual(agent_recall.restore_page(db, self.agent, selector, pin), page)
             key = page["items"][0]["id"]
         with self.agent.store(write=True) as db:
-            db.execute("INSERT INTO selected VALUES(?,?,?,?,?,?,?,?,?,?)", (
-                "withdraw-after-page", "memory", key, 0, agent_store.digest(key), "fixture", 1,
+            db.execute("INSERT INTO selected VALUES(?,?,?,?,?,?,?,?,?)", (
+                "withdraw-after-page", "memory", key, agent_store.digest(key), "fixture", 1,
                 "withdrawing", "", NOW))
         with self.agent.store() as db:
             with self.assertRaises(ValueError):
@@ -85,8 +86,8 @@ class HistoryScale:
             ref = next(row for row in db.execute("PRAGMA table_info(selected)") if row["name"] == "ref")
             self.assertTrue(ref["notnull"])
             with self.assertRaises(sqlite3.IntegrityError):
-                db.execute("INSERT INTO selected VALUES(?,?,?,?,?,?,?,?,?,?)", (
-                    "invalid", "memory", None, 0, agent_store.digest([]), "fixture", 1,
+                db.execute("INSERT INTO selected VALUES(?,?,?,?,?,?,?,?,?)", (
+                    "invalid", "memory", None, agent_store.digest([]), "fixture", 1,
                     "withdrawn", "", NOW))
         self.agent.export(archive)
         clone = Agent.restore(self.root / "restored", archive)
@@ -103,11 +104,9 @@ class SQLiteHistory(HistoryScale, TestCase):
         self.agent = Agent.create(self.root / "worker", "Memory review")
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use a disposable PostgreSQL server")
-class PostgresHistory(HistoryScale, TestCase):
+class HostedHistory(HistoryScale, TestCase):
     def setUp(self):
-        from studio.agent_postgres import Postgres
-        from tests.pg_fixture import pg_pool
+        from studio.agent_store import Slot
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.pool = self.enterContext(pg_pool())
-        self.agent = Agent.create(Postgres(self.pool, "worker", os.urandom(32)), "Memory review")
+        self.directory = operator_directory(self)
+        self.agent = Agent.create(Slot(self.directory, "worker", os.urandom(32)), "Memory review")

@@ -1,4 +1,4 @@
-"""Bounded call and meeting observations on the attending agent's own encrypted slot.
+"""Bounded call and meeting observations on the attending agent's local store.
 
 Not Studio dialogue, transferable memory, a tool result or a new model
 request. Preserve provider event IDs and distinguish unconfirmed speech drafts.

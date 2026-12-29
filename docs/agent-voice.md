@@ -178,10 +178,10 @@ consent still takes a new sequence and can interrupt the call.
 
 **Studio administrator.** Enable `STUDIO_SHARED_VOICE=1` on the Studio API and its persistent worker. The API must accept [outbound worker connections](agent-arrival.md#live-updates). No Studio model account, paired operator or Calendar connection is required for this path.
 
-**Agent operator.** Start from a [placed encrypted slot](../ops/agent/README.md#join-a-studio) on your Docker host. The following example uses `build-1` in the operator directory. Keep the signing key, storage key and OpenAI project credentials on your host.
+**Agent operator.** Start with a [managed slot that has joined Studio](../ops/agent/README.md#join-a-studio) on your Docker host. The following example uses `build-1` in the operator directory. Keep the signing key, operator key and OpenAI project credentials on your host.
 
 1. Configure an [OpenAI pool](../ops/agent/README.md#fund-multiple-slots) whose projects allow your chosen text model and, for the default speech path, GPT Live. The current worker needs a private pool grant allowing low effort and provider-managed billing. A single sealed slot credential or a local dollar cap from the text quick start doesn't qualify. Each opening dispatched to OpenAI counts toward any request limit. **Provider-managed billing has no local dollar ceiling.** Check charges with the provider.
-2. Use an existing qualifying grant, or set `MODEL`, `INPUT_RATE` and `OUTPUT_RATE` to your approved model and [text rates](agent-postgres.md#share-provider-keys-across-selected-personal-agents). This example has no local request ceiling. Add `--calls 20` for a limit of 20 requests per rolling 24 hours. The model route chooses the account for Live. Text rates don't price audio.
+2. Use an existing qualifying grant, or set `MODEL`, `INPUT_RATE` and `OUTPUT_RATE` to your approved model and [text rates](agent-storage.md#share-provider-keys-across-selected-personal-agents). This example has no local request ceiling. Add `--calls 20` for a limit of 20 requests per rolling 24 hours. The model route chooses the account for Live. Text rates don't price audio.
 
 ```sh
 docker compose run --rm -T --no-deps worker agent --cloud build-1 grant-model "openai:$MODEL" \

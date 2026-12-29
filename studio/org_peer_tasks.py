@@ -205,8 +205,9 @@ def _project(board,entry,*,actions=True):
             receipts[key,member] = ("task",row["id"]) if row["id"] else ("output",row["output"])
             board.task_steps[key,member] = order, row["step"]
 
-    def retire(member):
-        superseded_progress.pop(member,None)
+    def retire(member, *, superseded=False):
+        if not superseded:
+            superseded_progress.pop(member,None)
         work.pop(member,None)
         if receipts is not None:
             receipts.pop((key,member),None)
@@ -274,8 +275,9 @@ def _project(board,entry,*,actions=True):
         actor = row["actor"]
         if "kind" in row.keys():  # Board contribution, no duplicate entry in the task log.
             cancel_transfer(actor)
-            previous=superseded_progress.pop(actor,None)
-            previous_progress=previous[1] if previous and previous[0]==row.get("replaces") else None
+            # A contributor can publish several outputs before revising one.
+            # Consume only the report for the version being replaced.
+            previous_progress=superseded_progress.get(actor,{}).pop(row.get("replaces"),None)
             if row["state"]=="active":
                 last = dict(id=0,target=key,actor=actor,name=row["name"],step="submit",member="",
                             at=row["created"],body=row["body"][:300],output=row["id"],submission=0)
@@ -285,17 +287,19 @@ def _project(board,entry,*,actions=True):
                     receipts[key,actor] = ("task",row["_release_id"])
             else:
                 prior=work.get(actor,{})
-                retire(actor)
+                superseded=row["state"]=="superseded"
+                retire(actor,superseded=superseded)
                 # Retire old publication/review state, but carry an explicit
                 # current commitment report only to its actual replacement.
                 # A held/withdrawn output cannot revive the old commitment.
-                if row["state"]=="superseded":
+                if superseded:
                     report=prior if prior.get("progress_source") else previous_progress
                     if report and report.get("progress_source"):
-                        superseded_progress[actor]=(row["id"],{k:report[k] for k in ("progress","progress_source")})
+                        superseded_progress.setdefault(actor,{})[row["id"]]={
+                            k:report[k] for k in ("progress","progress_source")}
                 # Supersession changes the published version, not the
                 # acceptance. A withdrawal ends that continuity.
-                if actor==scope.actor and row["state"]!="superseded":
+                if actor==scope.actor and not superseded:
                     acceptance.clear()
                 last = None
             continue

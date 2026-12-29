@@ -101,6 +101,29 @@ class Progress(TestCase):
             self.assertFalse(previous["task"]["offers"])
             self.assertFalse(previous["task"]["commitments"])
 
+    def test_revising_an_earlier_output_keeps_only_the_current_commitment_report(self):
+        self.key=self.post(self.ada,fixture.need(audience="team"))
+        self.act(self.ada,"offer",self.bob)
+        accepted=self.act(self.bob,"accept")
+        progress=report(requested=True)
+        saved=self.update(self.bob,progress)
+        first=self.post(self.bob,fixture.recipe(self.key))
+        second=self.post(self.bob,dict(fixture.recipe(self.key),body="Check the dependencies."))
+        revised=self.post(self.bob,dict(fixture.recipe(self.key,replaces=first),body="Check the revised build."))
+        current=self.worker(self.bob)
+        self.assertEqual((current["accepted_id"],current["output"]),(accepted["id"],revised))
+        self.assertEqual(current["progress"],progress)
+        self.assertEqual(current["progress_source"]["id"],saved["id"])
+
+        # Replacing another output after a fresh acceptance cannot revive the old report.
+        self.bob.withdraw(revised,grant=self.bob.sync()["grant"],operation="withdraw-revision")
+        self.act(self.ada,"offer",self.bob)
+        self.act(self.bob,"accept")
+        self.post(self.bob,dict(fixture.recipe(self.key,replaces=second),body="Check new dependencies."))
+        current=self.worker(self.bob)
+        self.assertEqual(current["progress"],tasks.unknown_progress())
+        self.assertNotIn("progress_source",current)
+
     def test_replacing_a_current_contribution_keeps_the_accepted_report(self):
         self.key=self.post(self.ada,fixture.need(audience="team"))
         self.act(self.ada,"offer",self.bob)

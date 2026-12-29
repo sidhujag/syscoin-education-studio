@@ -1300,7 +1300,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 }
 .research-editor .research-evidence,#research-scopes .research-evidence,.initiative .research-evidence{color:var(--fg)}
 .research-hold{color:#ffccac}
-.learn-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+/* Keep at most two compact fields per row; enlarged numeric limits need
+   room for their whole value rather than an invisible decimal suffix. */
+.learn-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(7.5em,calc((100% - 12px)/2))),1fr));gap:12px}
 @media(max-width:520px){
   .learn-facts{display:block}
   .learn-facts dt{font-size:13px;margin-top:9px}

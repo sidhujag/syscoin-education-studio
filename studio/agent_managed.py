@@ -400,42 +400,44 @@ def _step(agent, job, *, brief=None, current=None):
                 def read_pages(resource,key,**kw):
                     return client_agents.pages(resource,key,current=result_current,**kw)
 
-                execution=None
-                if helpers or (usage["spent"] is not None and usage["spent"]>job["cents"]):
-                    # Parent idle can precede helper completion. These are
-                    # exact receipt metadata even after pause/cancellation,
-                    # not permission to retrieve report text or send input.
-                    execution=client_agents.terminal_execution(api,session,helpers,
-                        read_pages=lambda resource,key,**kw: client_agents.pages(resource,key,current=receipt_current,**kw))
-                    if execution is None or not receipt_current():
-                        return
-                    # Work may finish during those reads. Refresh the original
-                    # session meter before deciding whether a report qualifies.
-                    remote=api.retrieve(session)
-                    if client_agents._identity(remote,job)!=session:
-                        return
-                    latest=client_agents._usage(remote)
-                    if latest["spent"] is None or (usage["spent"] is not None and latest["spent"]<usage["spent"]):
-                        return  # Preserve the original observed high-water charge.
-                    usage=latest
-                    receipt.update(spent=usage["spent"],inputs=usage["inputs"],outputs=usage["outputs"])
-                    if remote.status in ("budget_reached","failed"):
+                def report_allowed():
+                    if result_current():
+                        return True
+                    if interrupted:
+                        receipt["delay"]=0  # A fresh lease can still collect an authorized report.
+                    else:
                         receipt["state"]="failed"
-                        return
-                    if remote.status!="idle":
-                        return
-                    if stop or not client_agents._capped(remote,job):
-                        receipt["state"]="failed"
-                        return
-                    if usage["spent"]<=job["cents"] and not result_current():
-                        if interrupted:
-                            receipt["delay"]=0  # A fresh lease can still collect an authorized report.
-                        else:
-                            receipt["state"]="failed"
-                        return
+                    return False
+
+                # The initial idle meter can change while turns finish, even
+                # without helpers. Only helper receipt recovery can survey
+                # execution after pause or cancellation.
+                survey_current=receipt_current if helpers else report_allowed
+                execution=client_agents.terminal_execution(api,session,helpers,
+                    read_pages=lambda resource,key,**kw: client_agents.pages(resource,key,current=survey_current,**kw))
+                if execution is None or not survey_current():
+                    return
+                remote=api.retrieve(session)
+                if client_agents._identity(remote,job)!=session:
+                    return
+                latest=client_agents._usage(remote)
+                if latest["spent"] is None or (usage["spent"] is not None and latest["spent"]<usage["spent"]):
+                    return  # Preserve the original observed high-water charge.
+                usage=latest
+                receipt.update(spent=usage["spent"],inputs=usage["inputs"],outputs=usage["outputs"])
+                if remote.status in ("budget_reached","failed"):
+                    receipt["state"]="failed"
+                    return
+                if remote.status!="idle":
+                    return
+                if stop or not client_agents._capped(remote,job):
+                    receipt["state"]="failed"
+                    return
+                if usage["spent"]<=job["cents"] and not report_allowed():
+                    return
 
                 expected = controls.expected(agent,job)
-                if usage["spent"] is not None and usage["spent"]>job["cents"]:
+                if usage["spent"]>job["cents"]:
                     # Known terminal charge is independent of report text.
                     receipt["state"]="failed"
                     if expected:

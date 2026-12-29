@@ -5390,6 +5390,17 @@ test("Agent2 Apps pin · responsive current reader ownership "+dir+" "+mode,asyn
     await p.evaluate(()=>{window.pinWheel=[];document.getElementById('nav').addEventListener('wheel',e=>{if(e.isTrusted)pinWheel.push(e.deltaX);},{passive:true});});
     await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(-before.scroll,0);
     await p.waitForFunction(()=>document.getElementById('nav').scrollLeft===0);await p.waitForFunction(()=>pinWheel.length>0);
+    // Reaching an RTL edge can precede native compositor settlement. A
+    // resize during that final scroll may preserve the old normalized
+    // coordinate instead of the raw edge. Measure the settled reader here.
+    assert.ok(await mast.evaluate(async el=>{
+      let stable=0;
+      for(let i=0;i<120&&stable<8;i++){
+        await new Promise(requestAnimationFrame);
+        stable=el.scrollLeft===0?stable+1:0;
+      }
+      return stable===8;
+    }),"Actual wheel settles at the selected edge before resizing");
     scrolled=await sample();assert.ok(scrolled.focus&&!scrolled.hit&&!scrolled.full,JSON.stringify(scrolled));
   }else if(mode==="newer focus"){
     await logout.focus();assert.ok(await logout.evaluate(el=>el===document.activeElement));
@@ -5408,9 +5419,67 @@ test("Agent2 Apps pin · responsive current reader ownership "+dir+" "+mode,asyn
   const count=requests.length;await resizeViewport(p,320,640);
   const after=mode==="remove"?null:await sample();console.log("AGENT2_APPS_PIN_OWNERSHIP",JSON.stringify({dir,mode,before,scrolled,after,active:await p.evaluate(()=>document.activeElement.outerHTML.slice(0,180))}));
   if(mode==="wheel"){
-    assert.ok(after.focus&&!after.hit&&!after.full);assert.equal(after.scroll,0,"Deliberate horizontal reading must not jump back on resize");
+    assert.ok(after.focus&&!after.hit&&!after.full);assert.equal(after.scroll,0,"Deliberate horizontal reading must not jump back on resize: "+JSON.stringify({before,scrolled,after}));
   }else if(mode==="newer focus")assert.ok(await logout.evaluate(el=>el===document.activeElement));
   else if(mode==="remove")assert.ok(await directory.evaluate(el=>el===document.activeElement));
   else assert.ok(after.focus&&after.full&&after.hit);
+  assert.equal(requests.length,count);assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+});
+
+test("Agent2 Apps pin · immediate RTL resize uses native reading position without revealing the pin",async t=>{
+  const {p,app,state,requests,writes}=await mount(t,{width:1320,height:640});
+  await p.evaluate(()=>document.documentElement.dir="rtl");
+  const items=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  state.hook=data=>data.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const mast=p.locator("#nav"),pin=mast.locator('.apps-pin[data-app="pin-6"]'),old=await pin.elementHandle();
+  await mast.locator('.apps-pin[data-app="pin-5"]').focus();await nextAction(p);
+  const sample=()=>pin.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),placement=elementPlacement(el),nav=el.closest("#nav");
+    return {focus:document.activeElement===el,keyboard:el.matches(":focus-visible"),full:placement.full,
+      hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),raw:nav.scrollLeft,limit:nav.scrollWidth-nav.clientWidth};});
+  const before=await sample();assert.ok(before.focus&&before.keyboard&&before.full&&before.hit&&before.raw<0,JSON.stringify(before));
+  const changed=Promise.withResolvers();let boundary;
+  await p.exposeFunction("resizeAtPinEdge",async value=>{
+    boundary=value;
+    try{await p.setViewportSize({width:320,height:640});changed.resolve();}
+    catch(error){changed.reject(error);}
+  });
+  await mast.evaluate(el=>{
+    const pin=el.querySelector('[data-app="pin-6"]'),desc=Object.getOwnPropertyDescriptor(Element.prototype,"scrollLeft"),reveal=pin.scrollIntoView;
+    window.pinEdgeSent=false;window.pinWheel=[];window.pinRevealWrites=[];window.pinViewportChanged=false;
+    Object.defineProperty(el,"scrollLeft",{configurable:true,get(){return desc.get.call(this);},
+      set(value){pinRevealWrites.push(["scrollLeft",value]);desc.set.call(this,value);}});
+    pin.scrollIntoView=function(...args){pinRevealWrites.push(["scrollIntoView",args]);return reveal.apply(this,args);};
+    el.addEventListener("wheel",e=>{if(e.isTrusted)pinWheel.push(e.deltaX);},{passive:true});
+    // Take the real native edge event, not an artificial scroll position.
+    // The compositor may still be settling when this resize reaches it.
+    el.addEventListener("scroll",()=>{
+      if(pinEdgeSent||el.scrollLeft!==0||!pinWheel.length)return;
+      pinEdgeSent=true;const r=pin.getBoundingClientRect(),b=el.getBoundingClientRect();
+      window.resizeAtPinEdge({raw:el.scrollLeft,limit:el.scrollWidth-el.clientWidth,focus:document.activeElement===pin,width:innerWidth,
+        hidden:r.right<=b.left+el.clientLeft});
+    },{passive:true});
+    window.addEventListener("resize",()=>{if(innerWidth===320)pinViewportChanged=true;});
+  });
+  const count=requests.length,bounds=await mast.boundingBox();
+  await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(-before.raw,0);
+  await p.waitForFunction(()=>window.pinEdgeSent);await changed.promise;await p.waitForFunction(()=>window.pinViewportChanged);
+  assert.deepEqual(await p.evaluate(()=>pinWheel),[-before.raw]);
+  assert.deepEqual(boundary,{raw:0,limit:before.limit,focus:true,width:1320,hidden:true});
+  assert.ok(await mast.evaluate(async el=>{
+    let last=el.scrollLeft,stable=0;
+    for(let i=0;i<120&&stable<8;i++){
+      await new Promise(requestAnimationFrame);const raw=el.scrollLeft;
+      stable=raw===last?stable+1:0;last=raw;
+    }
+    return stable===8;
+  }),"Native resized viewport settles");
+  const after=await sample(),explicit=await p.evaluate(()=>pinRevealWrites);
+  console.log("AGENT2_APPS_PIN_NATIVE_EDGE",JSON.stringify({before,boundary,after,explicit}));
+  assert.deepEqual(explicit,[],"No application reveal or scroll write may move a deliberately scrolled-away pin");
+  assert.ok(after.focus&&after.keyboard&&!after.hit&&!after.full&&await old.evaluate(el=>el.isConnected&&el===document.activeElement),JSON.stringify(after));
+  // A native in-flight RTL reflow can keep the exact raw edge or the old
+  // normalized coordinate. Neither can reveal the scrolled-away pin.
+  assert.ok(after.raw===0||after.raw+after.limit===boundary.limit,JSON.stringify({boundary,after}));
   assert.equal(requests.length,count);assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
 });

@@ -49738,3 +49738,57 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
     }
   }
 });
+
+for(const width of [320,1180])test("Research current keyboard action outranks an older text selection at "+width,async t=>{
+  const {p,user,open,handlers,reads,posts}=await portal(t,{width});user.briefing=true;
+  await p.setViewportSize({width,height:420});
+  const first={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",
+    brief:"A static educational reference passage.",criterion:"ExactAlpha remains the selected public criterion.",
+    subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
+  const second={...first,scope_id:8,author:"eng",title:"Second independent comparison",
+    criterion:"ExactBeta is another independent criterion."};
+  const third={...second,scope_id:9,title:"Third independent comparison"};
+  let scopes=[first,second,third];
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research:scopes,research_readers:["eng"]});
+  await open("/#activity");
+  const board=p.locator("#research-scopes");await board.waitFor();await board.locator(":scope > summary").press("Enter");
+  const row=id=>board.locator("article.initiative").filter({hasText:new RegExp("#"+id+" v")});
+  const criterion=row(7).getByText("Success criterion · "+first.criterion,{exact:true});
+  const action=row(8).getByRole("button",{name:"Amend scope",exact:true});
+  await criterion.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+  const word=await criterion.evaluate(e=>{
+    const r=document.createRange(),i=e.textContent.indexOf("ExactAlpha");
+    r.setStart(e.firstChild,i);r.setEnd(e.firstChild,i+10);
+    return r.getBoundingClientRect().toJSON();
+  });
+  assert.ok(word.width>0&&word.top>=0&&word.bottom<=420,JSON.stringify(word));
+  await p.mouse.dblclick(word.left+word.width/2,word.top+word.height/2);
+  assert.ok(await criterion.evaluate(e=>e.contains(getSelection().anchorNode)&&getSelection().toString().includes("ExactAlpha")));
+  for(let i=0;i<10&&!await action.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+  await action.evaluate(e=>{window.currentResearchAction=e;window.currentResearchRow=e.closest("article");});
+  const before=await action.evaluate(e=>{const r=e.getBoundingClientRect(),s=getSelection();return {
+    focused:e===document.activeElement,visible:e.matches(":focus-visible"),top:r.top,bottom:r.bottom,
+    selected:s.toString(),oldSelection:s.anchorNode?.parentElement?.closest("article")?.textContent.includes("#7 v"),
+    x:scrollX,y:scrollY};});
+  assert.ok(before.focused&&before.visible&&before.top>=0&&before.bottom<=420,JSON.stringify(before));
+  // WebKit may naturally clear the range as keyboard focus leaves its card.
+  const engine=p.context().browser().browserType().name();
+  assert.ok((before.oldSelection&&before.selected.includes("ExactAlpha"))||
+    (engine==="webkit"&&before.selected===""),JSON.stringify({engine,before}));
+  const changed={...third,scope_revision:3,criterion:"A changed third criterion."};
+  const count=reads.filter(op=>op==="briefing").length;
+  scopes=[second,first,changed];
+  await p.clock.fastForward(16000);
+  await row(9).getByText("Success criterion · "+changed.criterion,{exact:true}).waitFor();
+  const after=await action.evaluate(e=>{const r=e.getBoundingClientRect();return {
+    same:e===window.currentResearchAction&&e.closest("article")===window.currentResearchRow,
+    connected:window.currentResearchAction.isConnected,focused:e===document.activeElement,
+    visible:e.matches(":focus-visible"),top:r.top,bottom:r.bottom,
+    hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  console.log("RESEARCH_FOCUS_AFTER_SELECTION",JSON.stringify({width,before,after}));
+  assert.ok(after.same&&after.connected&&after.focused&&after.visible&&after.hit&&
+    Math.abs(after.top-before.top)<=1&&after.top>=0&&after.bottom<=420,JSON.stringify({before,after}));
+  assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+  assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));
+  assert.deepEqual(posts,[]);
+});

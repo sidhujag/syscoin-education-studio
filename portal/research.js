@@ -598,10 +598,11 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     const boardAction=focusedBoardAction()===active,readerMoved=boardAction&&boardMoved(active);
     const moved=readerMoved?boardIdentity(active):null;
     const prior=[...panel.children].filter(row=>rowKeys.has(row)),selection=document.getSelection();
-    // An unrelated assignment can change while a reader selects this exact
-    // card. Leave only that owned, unambiguous card physically connected.
-    const reading=(selection?.rangeCount===1&&!selection.isCollapsed&&prior.find(row=>
-      row.contains(selection.anchorNode)&&row.contains(selection.focusNode)))||prior.find(row=>row.contains(active));
+    // A genuine newer keyboard focus owns its exact card even when the
+    // browser retains an older text range. With no focused card, preserve
+    // the same unambiguous selection for the reader.
+    const reading=prior.find(row=>row.contains(active))||(selection?.rangeCount===1&&!selection.isCollapsed&&prior.find(row=>
+      row.contains(selection.anchorNode)&&row.contains(selection.focusNode)));
     const key=rowKeys.get(reading),anchor=renderedContext===context&&key&&
       prior.filter(row=>rowKeys.get(row)===key).length===1&&entries.filter(entry=>entry.key===key).length===1?reading:null;
     // Keep the exact visible keyboard action or selection at its reader-

@@ -295,7 +295,7 @@ def natural_authority(db,agent,route):
     This grants no autonomous turns, provider budget, source connection, or
     publication. Source availability remains the existing exact local ACL.
     """
-    from . import agent_inference as ai,agent_memory,agent_models,agent_observation_turn as attention
+    from . import agent_context,agent_inference as ai,agent_memory,agent_models,agent_observation_turn as attention
     mind=agent_memory.settings(db)
     if not mind:
         return None
@@ -303,7 +303,7 @@ def natural_authority(db,agent,route):
     if not row or not agent_models.capabilities(route)["structured"] or not ai._ready(db,row):
         return None
     allowed=tuple(source for source in attention.SOURCES if attention._source_scope(db,agent,source))
-    return (mind["revision"],row["generation"]),allowed
+    return (mind["revision"],row["generation"]),allowed+agent_context.PRIVATE
 
 
 def _own_replies(db,items):
@@ -409,10 +409,9 @@ class ContextPins(dict):
         pins.bodies=tuple(body for body in self.bodies if body.get("id") not in exclude)
         if len(pins.bodies)!=len(self.bodies):
             context=self.header+encode(pins.bodies) if pins.bodies else ""
-        sources={ident.partition(":")[0] for ident in self if ident not in exclude or self[ident]=="withdrawn"}
-        shared={ident:stamp for ident,stamp in pins.items()
-                if ident.partition(":")[0] in ("studio_chat","studio_callbacks")}
-        return context,sources,pins,shared
+        from . import agent_context
+        sources=agent_context.families({k:v for k,v in self.items() if k not in exclude or v=="withdrawn"})
+        return context,sources,pins,agent_context.shared(pins)
 
 
 def live_context(grant,query="",seen=None):
@@ -440,8 +439,8 @@ def live_context(grant,query="",seen=None):
         complete=True
         through=[]
         resuming=isinstance(seen,ContextPins) and seen.resuming is not None
-        transport=wire.https(grant._cfg.origin)
-        if any(s in approved for s in ("studio_chat","studio_callbacks")):
+        if any(s in approved for s in agent_context.SHARED):
+            transport=wire.https(grant._cfg.origin)
             # Ordinary signed event replay owns its cursor and persisted copy.
             # No separate queue, provider action, or event disposition.
             try:
@@ -468,14 +467,15 @@ def live_context(grant,query="",seen=None):
                 # Its untouched entries have never been exposed or withdrawn.
                 exclude.update(seen.resuming)
             recent,omitted=agent_context.recent(db,agent,approved,exclude_ticket=ticket,exclude=exclude)
-            relevant=attention.observations(db,agent,approved,query[:2000],limit=8,exclude_ticket=ticket,literal=False) if query else ()
+            ordinary=[s for s in approved if s in attention.SOURCES]
+            relevant=attention.observations(db,agent,ordinary,query[:2000],limit=8,exclude_ticket=ticket,literal=False) if query else ()
             rows={item["id"]:item for item in [*relevant,*recent]}
             # Rotate the oldest still-exposed keys, not just the newest.
             # Each native refresh rechecks a bounded slice; an exact older
             # discard must not remain in the provider context forever.
             from itertools import islice
             prior=list(islice((key for key in seen if seen[key]!="withdrawn"),16)) if isinstance(seen,dict) else []
-            prior_current={item["id"]:item for item in attention.open_ids(db,agent,prior)} if prior else {}
+            prior_current={item["id"]:item for item in agent_context.open_ids(db,agent,approved,prior)}
             # A previous exposed source disappearing from the actor's current
             # exact local compartment is itself a withdrawal, not an omission.
             withdrawn=[key for key in prior if key not in prior_current and (seen[key] is not None or complete)]
@@ -487,17 +487,20 @@ def live_context(grant,query="",seen=None):
         # Use the same signed snapshot as explicit recall and dispatch. Its
         # exact event IDs stay valid across unrelated traffic and pagination.
         # No transport reservation, send or receipt affects this selection.
-        shared={key:item["body_stamp"] for key,item in rows.items()
-                if item["source"] in ("studio_chat","studio_callbacks")
-                and not item["body"].get("withheld") and not attention.stale(item["body"])}
+        shared=agent_context.shared({key:item["body_stamp"] for key,item in rows.items()
+                                     if not item.get("body",{}).get("withheld")
+                                     and not attention.stale(item.get("body",{}))})
         visible,_=grant.source_snapshot(shared,[]) if shared else ({},set())
         selected=[]
         budget=3600-2
         for item in rows.values():
-            body=item["body"]
+            body=item.get("body",{})
             already=seen is not None and item["id"] in seen
+            # An old private result is reopened for validation only.
+            # A changed pin retires the excerpt originally shown.
             if (body.get("withheld") or attention.stale(body)
-                    or item["id"] in shared and visible.get(item["id"])!=item["body_stamp"]):
+                    or not agent_context.visible(item["id"],item["body_stamp"],visible)
+                    or not body and already and seen[item["id"]]!=item["body_stamp"]):
                 if already and isinstance(seen,dict) and seen[item["id"]]!="withdrawn":
                     withdrawn.append(item["id"])
                 continue
@@ -535,9 +538,11 @@ def live_context(grant,query="",seen=None):
         with agent.store() as db:
             if approval(db)!=allowed:
                 return ""
-            current={i["id"]:i for i in attention.open_ids(db,agent,[i["id"] for i,_ in selected])} if selected else {}
+            current={i["id"]:i for i in agent_context.open_ids(db,agent,approved,[i["id"] for i,_ in selected])}
+            def pin(item):
+                return item["body_stamp"] if item["source"] in agent_context.PRIVATE else attention.pin_item(item)
             accepted=[(item,body) for item,body in selected if item["id"] in current
-                    and attention.pin_item(current[item["id"]])==attention.pin_item(item)]
+                      and pin(current[item["id"]])==pin(item)]
             accepted.sort(key=lambda entry:attention._chronological(entry[0]))
             bodies=[body for item,body in accepted]
             if withdrawn:

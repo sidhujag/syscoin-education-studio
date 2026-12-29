@@ -959,8 +959,12 @@ class Context:
             return False
         if self.local_progress is not None and self.local_progress != progress(db, self.scope):
             return False
-        if self.recent_pins and not _valid(db,dict(local_records=self.recent_pins)):
-            return False
+        if self.recent_pins:
+            if not _valid(db,dict(local_records=self.recent_pins)):
+                return False
+            if any(agent_recall.work_pin(db,item["id"],authored=True)!=self.recent_pins.get(item["id"])
+                   for item in self.recent_observations if item["source"]=="work"):
+                return False
         return all(_valid(db, card["origins"]) and (
             not card.get("key") or db.execute(
                 "SELECT 1 FROM agent_insights WHERE id=? AND scope=?", (card["key"],card.get("scope",self.scope))).fetchone()
@@ -1042,7 +1046,12 @@ class Context:
         origins = json.loads(self.source)
         _add_origins(origins,self.cards)
         if self.recent_pins:
-            origins.setdefault("local_records",{}).update(self.recent_pins)
+            # Carry the original sources into the next reflection. Keeping
+            # every intervening draft would turn the window into a chain.
+            leaves=agent_recall.context_origins(db,self.recent_pins)
+            if leaves is None:
+                return draft
+            _add_origins(origins,[dict(origins=leaves)])
         # Retain the private source links even when the working text rolls
         # out of the notebook. Withdrawing a source retires its dependents.
         # Leave one reference for the next question. The size of one page

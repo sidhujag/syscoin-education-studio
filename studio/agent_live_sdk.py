@@ -16,7 +16,7 @@ from threading import Condition, Lock
 from types import SimpleNamespace
 from typing import NamedTuple
 
-from . import agent_arrival, agent_model_pool, agent_store, client_dialogue, client_live, client_media, agent_call_memory
+from . import agent_arrival, agent_context, agent_model_pool, agent_store, client_dialogue, client_live, client_media, agent_call_memory
 
 MAX_PACKET = 2**20
 _CONTEXT_INTERVAL = 5
@@ -1214,8 +1214,9 @@ class _Relay:
                                 continue
                             if admitted:
                                 self.recalled=True
-                                self.recall_sources.update(record["source"] for record in value["items"]
-                                                           if record["source"] in attention.SOURCES)
+                                private_pins={r["id"]:result["pins"][r["id"]] for r in value["items"]
+                                              if r["source"] in (*attention.SOURCES,*agent_context.PRIVATE)}
+                                self.recall_sources.update(agent_context.families(private_pins))
                                 # Anam sends fresh Responses requests. Retain only the exact
                                 # admitted source pins, so its raw prior result can be qualified.
                                 if send_current and self._can_deliver():
@@ -1282,8 +1283,9 @@ class _Relay:
     def remember_recall(self,call,value,result):
         page={"items":[{key:item[key] for key in ("id","source")} for item in value["items"]]}
         ids={item["id"] for item in page["items"]}
-        self.recall_results[call]=(page,{key:pin for key,pin in result["pins"].items() if key in ids},
-                                   {key:pin for key,pin in result["shared"].items() if key in ids},
+        pins={key:pin for key,pin in result["pins"].items() if key in ids}
+        required=agent_context.shared(pins).keys() | ids
+        self.recall_results[call]=(page,pins,{key:pin for key,pin in result["shared"].items() if key in required},
                                    agent_store.digest(value))
         # The renderer's bounded conversation holds at most 96 groups.
         if len(self.recall_results)>96:
@@ -1532,8 +1534,8 @@ class _Relay:
             return False
         # Direct visit inputs have their own call authority. Only actual
         # memory exposure requires continuing personal-memory access.
-        sources=self.recall_sources | {key.partition(":")[0] for key in self.context_seen
-                                       if key not in self._chat_inputs}
+        sources=self.recall_sources | agent_context.families(
+            {key:pin for key,pin in self.context_seen.items() if key not in self._chat_inputs})
         if self.recalled or sources:
             if not await asyncio.to_thread(self._current,self.grant.context_access,sources):
                 # This native provider run cannot forget previously exposed
@@ -1718,7 +1720,7 @@ class _Relay:
             return
         # New observations or withdrawals take precedence. Only an uninterrupted
         # call can continue an unattempted suffix on the next ordinary wake.
-        sources={ident.partition(":")[0] for ident in seen}
+        sources=agent_context.families(seen)
         resume=None
         if context:
             parts=tuple(seen.native_parts(context))
@@ -1730,13 +1732,12 @@ class _Relay:
                 return
             parts,pins,original=tail
             pending={key for _,updates in parts for key in updates}
-            sources.update(key.partition(":")[0] for key in pending)
+            sources.update(agent_context.families(pins))
             if not original<=sources or any(seen.get(k)!=stamp for k,stamp in pins.items() if k not in pending):
                 return
             resume=agent_call_memory.ContextPins(pins)
             resume.recent=seen.recent
-        shared={ident:stamp for ident,stamp in pins.items()
-                if ident.partition(":")[0] in ("studio_chat","studio_callbacks")}
+        shared=agent_context.shared(pins)
         def current():
             return self._current() and (resume is None or self.grant.context_access(sources,pins=resume))
         for index,(part,updates) in enumerate(parts):

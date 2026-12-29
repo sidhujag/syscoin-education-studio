@@ -1323,9 +1323,11 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   };
   editor.keepTabSelection($("detail"),()=>active);
   $("detail").addEventListener("keydown",e=>{
-    if(e.key==="Escape"&&e.target.closest("#chat-rail")){
-      if(e.defaultPrevented)return;
-      if(e.isComposing||e.keyCode===229||e.repeat){e.preventDefault();return;}
+    if(e.key!=="Escape"||e.defaultPrevented)return;
+    // Closing a layer can move focus. A held key must not dismiss the
+    // newly focused layer or remove the reply target underneath it.
+    if(e.isComposing||e.keyCode===229||e.repeat){e.preventDefault();return;}
+    if(e.target.closest("#chat-rail")){
       const search=$("rail-search");
       if(search.value){
         // Clear the filter before leaving Chats, even from a result that
@@ -1338,7 +1340,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       }
       return;
     }
-    if(e.key==="Escape"&&(!tray.hidden||target&&!$("detail").dataset.side&&!$("detail").classList.contains("maximized"))){
+    if(!tray.hidden||target&&!$("detail").dataset.side&&!$("detail").classList.contains("maximized")){
       e.preventDefault();
       if(!tray.hidden)closePicker(input);else reply(null);
     }

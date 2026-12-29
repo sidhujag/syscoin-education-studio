@@ -23764,6 +23764,27 @@ for(const width of [320,1180]){
     assert.deepEqual(posts.map(r=>[r.body.member_id,r.body.reply_to,r.body.body]),[["coordinator",78,"Confirm this."]]);
   });
 
+  for(const dismiss of [false,true])
+  test("Owner composer · a held Escape leaves the quote for "+(dismiss?"a new Escape":"sending")+" at "+width,async t=>{
+    const {p,start,aster,rail,handlers,posts}=await chatDesk(t,width);
+    handlers.snapshot().members.forEach(m=>m.independent=true);
+    handlers.message=()=>({event_id:79});
+    await start();await p.click(aster);await p.waitForSelector("#messages article");
+    await chooseMessageAction(p,78,"Quote in chat");await p.fill("#draft","Confirm this.");
+    await rail();await p.fill("#rail-search","alex");await p.keyboard.press("Escape");
+    assert.equal(await p.inputValue("#rail-search"),"");
+    await p.keyboard.down("Escape");await p.waitForSelector("#rail-toggle:focus");
+    await p.keyboard.down("Escape");await p.keyboard.up("Escape");
+    assert.ok(await p.isVisible("#quote"));assert.deepEqual(posts,[]);
+    if(dismiss){
+      await p.keyboard.press("Escape");await p.waitForSelector("#quote",{state:"hidden"});
+    }
+    assert.equal(await p.inputValue("#draft"),"Confirm this.");
+    await p.click("#post");await p.waitForSelector("#receipt:has-text('Message saved')");
+    assert.deepEqual(posts.map(r=>[r.body.member_id,r.body.reply_to??null,r.body.body]),
+      [["coordinator",dismiss?null:78,"Confirm this."]]);
+  });
+
   test("Owner composer · clear a refused draft and preserve an unknown delivery at "+width,async t=>{
     const {p,start,aster,rail,handlers,posts}=await chatDesk(t,width);
     const sam="#rail-dms [data-thread='dm:eng']";

@@ -49884,3 +49884,85 @@ test("Agent2 mounted portrait save feedback · "+mode+" "+width,async t=>{
    assert.equal(posts.length,1);
  }else assert.equal(after.text,"Change portrait");
 });
+
+for(const [width,height,scale] of [[320,240,1],[320,300,1],[320,340,2],[390,420,2],[1180,260,1],[1180,420,2]])
+test("Agent2 engineering modal passive changed disclosure · "+width+"x"+height+" text="+scale,async t=>{
+  const {p,open,job,extra,handlers,requests,posts}=await engineering(t,{width});
+  await p.setViewportSize({width,height});
+  await open("/#engineering");await p.locator("#job-list button").first().press("Enter");
+  await p.locator("#download:enabled").waitFor();await pauseAfterSetup(p);
+  if(scale>1)await p.evaluate(scale=>{const s=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));s.insertRule(`#job :is(h2,summary,p,strong,button){font-size:${16*scale}px!important;line-height:1.35!important}`,s.cssRules.length);},scale);
+  const target=p.locator("#job-content details > summary").first();
+  await target.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+  assert.ok(await target.evaluate(el=>el===document.activeElement));
+  await target.evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));
+  const geometry=()=>target.evaluate(el=>{
+    const d=el.closest("dialog"),r=el.getBoundingClientRect(),b=d.getBoundingClientRect();
+    const top=Math.max(0,b.top+d.clientTop),bottom=Math.min(innerHeight,b.top+d.clientTop+d.clientHeight);
+    const x=r.x+r.width/2,y=r.y+r.height/2;
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,clipTop:top,clipBottom:bottom,hit:el.contains(document.elementFromPoint(x,y)),dialogTop:d.scrollTop,dialogMax:d.scrollHeight-d.clientHeight,alert:document.querySelector("#job-alert").getBoundingClientRect().height};
+  });
+  const before=await geometry();
+  assert.ok(before.focus&&before.hit&&before.top>=before.clipTop-1&&before.bottom<=before.clipBottom+1,JSON.stringify(before));
+  job.head="9".repeat(40);job.status="failed";
+  await p.clock.fastForward(5100);await p.locator("#download:disabled").waitFor();
+  await p.clock.fastForward(80);await p.waitForTimeout(80);
+  const after=await geometry();
+  assert.deepEqual(requests.filter(r=>r.id).map(r=>r.id),["12"]);assert.deepEqual(posts,[]);
+  assert.ok(after.focus&&after.hit&&after.top>=after.clipTop-1&&after.bottom<=after.clipBottom+1,JSON.stringify({before,after}));
+});
+
+for(const [width,height] of [[320,240],[1180,260]])for(const mode of ["outage","wheel before","wheel pending","newer focus","fresh focus after wheel"])
+test("Agent2 engineering modal reader ownership · "+width+" "+mode,async t=>{
+  const {p,open,job,data,handlers,requests,posts}=await engineering(t,{width,wheel:mode.includes("wheel")});
+  await p.setViewportSize({width,height});await open("/#engineering");
+  await p.locator("#job-list button").first().press("Enter");await p.locator("#download:enabled").waitFor();await pauseAfterSetup(p);
+  const summary=p.locator("#job-content details > summary").first(),close=p.locator("#close-job");
+  await summary.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+  await summary.evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));
+  const measure=()=>summary.evaluate(el=>{
+    const dialog=el.closest("dialog"),r=el.getBoundingClientRect(),d=dialog.getBoundingClientRect(),top=Math.max(0,d.top+dialog.clientTop),bottom=Math.min(innerHeight,d.top+dialog.clientTop+dialog.clientHeight);
+    return {focused:el===document.activeElement,full:r.top>=top-1&&r.bottom<=bottom+1,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,clip:[top,bottom],scroll:dialog.scrollTop,max:dialog.scrollHeight-dialog.clientHeight};
+  });
+  const initial=await measure();assert.ok(initial.focused&&initial.full&&initial.hit,JSON.stringify(initial));
+  await p.evaluate(()=>{
+    window.modalReveals=[];window.modalTrustedWheel=null;
+    const origin=Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView=function(...args){if(this.matches("#job-content summary,#job-content pre"))window.modalReveals.push(this.tagName);return origin.apply(this,args);};
+    document.getElementById("job").addEventListener("wheel",e=>window.modalTrustedWheel=e.isTrusted,{once:true,passive:true});
+  });
+  const read=handlers.engineering,pending=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>pending.resolve(data));
+  const held=mode==="wheel pending"||mode==="newer focus";
+  if(held){
+    handlers.engineering=(...args)=>{const out=read(...args);if(args[2])return out;started.resolve();return pending.promise;};
+    await p.clock.fastForward(5100);await started.promise;
+  }
+  if(mode.includes("wheel")){
+    await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,25);
+    await p.waitForFunction(y=>document.getElementById("job").scrollTop>y,initial.scroll);
+    await p.waitForTimeout(80);assert.equal(await p.evaluate(()=>modalTrustedWheel),true);
+    const moved=await measure();assert.ok(moved.focused&&moved.full&&moved.hit&&moved.scroll>initial.scroll,JSON.stringify({initial,moved}));
+    if(mode==="fresh focus after wheel"){
+      await p.keyboard.press("Shift+Tab");assert.ok(await close.evaluate(el=>el===document.activeElement));
+      await p.keyboard.press("Tab");const refocused=await measure();assert.ok(refocused.focused&&refocused.full&&refocused.hit,JSON.stringify(refocused));
+      await p.evaluate(()=>modalReveals.length=0);
+    }
+  }else if(mode==="newer focus"){
+    await p.keyboard.press("Shift+Tab");assert.ok(await close.evaluate(el=>el===document.activeElement));
+  }
+  const before=await measure();
+  if(mode==="outage")handlers.engineering=(...args)=>args[2]?read(...args):"drop";
+  else job.head="9".repeat(40);
+  if(held){pending.resolve(data);}else await p.clock.fastForward(5100);
+  await p.locator("#download:disabled").waitFor();await p.clock.fastForward(80);await p.waitForTimeout(80);
+  const after=await measure(),reveals=await p.evaluate(()=>modalReveals);
+  if(mode==="newer focus"){assert.ok(await close.evaluate(el=>el===document.activeElement));assert.deepEqual(reveals,[]);}
+  else if(mode==="wheel before"||mode==="wheel pending"){assert.ok(after.focused);assert.deepEqual(reveals,[]);}
+  else assert.ok(after.focused&&after.full&&after.hit,JSON.stringify({before,after}));
+  if(mode==="outage"){
+    handlers.engineering=read;await p.clock.fastForward(5100);await p.locator("#download:enabled").waitFor();await p.clock.fastForward(80);
+    const recovered=await measure();assert.ok(recovered.focused&&recovered.full&&recovered.hit,JSON.stringify(recovered));
+  }
+  assert.deepEqual(requests.filter(r=>r.id).map(r=>r.id),["12"]);assert.deepEqual(posts,[]);
+});

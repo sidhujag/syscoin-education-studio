@@ -257,9 +257,9 @@ class SharedSkills(TestCase):
             self.assertFalse(eco.receipt(db,NOW+4,credit["id"])["earned"])
             self.assertFalse(skills.recent(db,"marketing",NOW+4))
 
-    def test_team_credit_rechecks_legacy_winners_without_rewriting_receipts(self):
-        # Reproduce the old, genuine six-check receipts on the same two inputs.
-        # Only one of these two claimed objectives is actually a largest gap.
+    def test_legacy_winners_missing_controls_remain_history_without_current_credit(self):
+        # Both old six-check records lack the evidence needed to distinguish
+        # these objectives. Reading history cannot execute either calculation.
         from studio import org_skill_comparison as checks
         with store.database(self.f.path,write=True) as db:
             self.assertIn("awaits",apply(db,"visual",**PROPOSE))
@@ -283,8 +283,8 @@ class SharedSkills(TestCase):
         self.f.restart()
         with store.database(self.f.path) as db:
             self.assertEqual(eco.receipt(db,NOW,1)["status"],"invalidated")
-            self.assertEqual(eco.receipt(db,NOW,2)["status"],"active")
-            self.assertEqual(eco.summary(db,"visual",NOW)["reputation"],1)
+            self.assertEqual(eco.receipt(db,NOW,2)["status"],"invalidated")
+            self.assertEqual(eco.summary(db,"visual",NOW)["reputation"],0)
             self.assertEqual(rows,[tuple(r) for r in db.execute("SELECT * FROM org_contributions ORDER BY id")])
 
     def test_cross_team_reviewer_and_changed_membership_keep_scoped_inventory(self):

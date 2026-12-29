@@ -175,6 +175,9 @@ class StoredEvidence(TestCase):
                 org_skills.team_usage(db, [row], NOW)
                 return row["runs"], row["reusers"]
             self.assertEqual(counts(), (1, 1))
+            overview = org_economy.overview(db, NOW)
+            self.assertEqual(overview["evidence"][0]["status"], "active")
+            self.assertTrue(org_economy.receipt(db, NOW, overview["evidence"][0]["id"])["earned"])
             db.execute("SAVEPOINT intact")
             db.execute("UPDATE org_contributions SET proof='stale'")
             self.assertEqual(counts(), (1, 0))

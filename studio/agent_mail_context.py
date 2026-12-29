@@ -252,17 +252,53 @@ def _question(msg):
     return question
 
 
-def price(db, actor, msg, seat, options, frame, *, mail_tools, resources, private_text, apps):
+def _draft(db, agent, msg, prompt, now):
+    """Use only observations already held by this worker, never an owner lookup."""
+    from dataclasses import replace
+    from . import agent_memory as memory, agent_messages, agent_observation_turn as attention, agent_recall
+    if msg["kind"] not in ("group", "handoff") or "media" in msg or not memory.settings(db):
+        return
+    scope = agent_messages._scope(db)
+    event = msg["id"]
+    if not scope or not agent_messages.captured(db, agent_arrival._link(db), event, msg["source"]):
+        return
+    ids = [attention.qualify("studio_chat", event, scope, {})]
+    if quote := prompt.get("quote"):
+        ids.append(attention.qualify("studio_chat", msg["reply_to"], scope, {}))
+    rows = attention.open_ids(db, agent, ids)
+    if len(rows) != len(ids) or any(r["body"].get("withheld") or attention.stale(r["body"]) for r in rows):
+        return
+    current = rows[0]["body"]
+    if current.get("sender") != msg["sender"] or current.get("text") != msg["body"]:
+        return
+    # Only the current delivery is a direct experience. A quoted message or
+    # a selected private history page contributes context, not another witness.
+    if quote and any(rows[1]["body"].get(k) != quote[k] for k in ("sender", "text")):
+        return
+    page = attention.pin(dict(source="mixed", scope=list(scope), items=rows[:1]))
+    origins = dict(observations={digest(page):page})
+    records = [*ids[1:], *(r["id"] for r in prompt.get("local_history", {}).get("items", ()))]
+    if records:
+        pins = {key:agent_recall.record_pin(db,key,agent) for key in records}
+        if not all(pins.values()):
+            return
+        origins["local_records"] = pins
+    frame = memory.conversation(db, prompt, now, exclude_events=(event,))
+    return replace(frame, scope=memory.owner(db), event=event, source=encode(origins))
+
+
+def price(db, agent, msg, seat, options, frame, *, mail_tools, resources, private_text, apps):
     """The same prompt and fields as the first structured text request."""
     methods = _methods(msg, seat, False, resources, private_text, apps, mail_tools=mail_tools)
     from . import agent_memory
     offer = _Mail(methods, {}, {}, 0, 0, "", channel=msg["kind"]=="group",
                   can_acknowledge=bool(msg.get("can_acknowledge")),local_memory=bool(agent_memory.settings(db)),event=msg["id"],
                   destination=msg.get("reply_audience",{}).get("reference",""),card=msg.get("reply_card",""))
-    prompt = encode(_question(msg))
+    prompt = _question(msg)
     now = agent_local.now()
-    bound = ai.message_bound(db, actor, now, prompt, offer, frame)
-    return ai.choose(db, actor, **options, match_structure=True, now=now, input_bound=bound,
+    frame = frame or _draft(db, agent, msg, prompt, now)
+    bound = ai.message_bound(db, agent.actor, now, encode(prompt), offer, frame)
+    return ai.choose(db, agent.actor, **options, match_structure=True, now=now, input_bound=bound,
                      output_limit=1024, steering="resources" in methods or "apps" in methods)
 
 
@@ -478,6 +514,7 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
 
         with agent.store() as db:
             local_memory=bool(memory.settings(db)) and (not check or local_check)
+            frame = frame or _draft(db, agent, msg, prompt, agent_local.now())
         offer = _Mail(methods,{},{},0,0,digest([key,check]),media="media" in msg,channel=channel,
                       can_acknowledge=bool(msg.get("can_acknowledge")),
                       message=msg["body"] if "apps" in methods else "",

@@ -904,6 +904,26 @@ class OwnerMemory(TestCase):
         self.assertEqual(self.f.runs()[0]["outputs"],15)
         self.assertFalse(self.c.requests("deliver"))
 
+    def test_signed_group_and_peer_can_leave_separate_private_lessons(self):
+        thread, group = self.f.group_question()
+        peer = inbox.post(self.p.agent, self.f.member, "Can you check the compiler?", self.p.exchange,
+                          operation="check", needs_reply=True)["result"]["event"]
+        self.model.side_effect = [offer("Yes.", lesson="Check the release archive."),
+                                  offer("Yes.", lesson="Confirm the build target.")]
+        self.wake()
+        self.wake()
+        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual(self.f.history(thread)[-1]["body"], "Yes.")
+        self.assertEqual(len(self.c.requests("deliver")), 2)
+        with self.c.actor.store() as db:
+            sources = []
+            for scope, insight, origins in db.execute("SELECT scope,insight,origins FROM agent_insights"):
+                self.assertEqual(scope, "personal")
+                self.assertNotIn(insight, str(self.p.sent))
+                source, = json.loads(origins)["direct_observations"]
+                sources.append(int(source.split(":")[1]))
+        self.assertCountEqual(sources, [group, peer])
+
     def test_group_and_peer_use_local_context_without_automatic_disclosure_or_memory_write(self):
         self.teach()
         self.f.group_question()

@@ -1889,9 +1889,24 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
     if not frame or not frame.current(db):
         return
     pin=_iteration_context_stage(db,iteration,request,frame)
+    views=frame.perspectives()
+    if frame.event and frame.source and learn:
+        candidate=frame.candidate(db,draft)
+        if learn=="remember" and not candidate.get("topic") and json.loads(frame.source).get("apps"):
+            candidate=dict(topic="Studio app",insight="Check the matching app again for current information.",
+                           summary="",used=[],importance=1,parents=[],
+                           terms=list(frame.source_terms),literal_terms=True,origins=json.loads(frame.source))
+        # The model settled under the current private grant/source; this
+        # local reflection neither asserts nor awaits an external delivery.
+        key=digest(["reflection",request])
+        _remember(db,key,frame.learning_scope,candidate,now)
+        compact(db,now)
+        if candidate.get("replaces") and db.execute(
+                "SELECT 1 FROM agent_insights WHERE id=?",(key,)).fetchone():
+            views=[k for k in views if k!=candidate["replaces"]]
     if frame.draft_context or not frame.source and (pin or bind_context):
         context=dict(scope="personal",revision=frame.revision,draft={},recall=(),check="",
-                     context_only=_exposure(frame),perspectives=frame.perspectives())
+                     context_only=_exposure(frame),perspectives=views)
         if pin:
             context["iteration_context"]=pin
         db.execute("INSERT OR IGNORE INTO agent_pending_insights(request,data,event) VALUES(?,?,0)",
@@ -1899,7 +1914,7 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
         return
     if not frame.source:
         return
-    candidate = frame.candidate(db,draft)
+    candidate = {} if frame.event else frame.candidate(db,draft)
     # A source can be discarded during a later inference. Its earlier
     # checkpoint is absent from the current frame, but still underlies the
     # proposed lesson. Preserve the settled receipt and pins, not new prose.
@@ -1918,20 +1933,10 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
         db.execute("INSERT OR IGNORE INTO agent_pending_insights(request,data,event) VALUES(?,?,0)",
                    (request,encode(context)))
         return
-    context = dict(scope=frame.scope, revision=frame.revision, draft={} if frame.event else candidate,
+    context = dict(scope=frame.scope, revision=frame.revision, draft=candidate,
                    recall=frame.recall, check=frame.check, exposure=_exposure(frame))
     if frame.event:
         context["source"]=json.loads(frame.source)
-    if frame.event and learn:
-        if learn=="remember" and not candidate.get("topic") and json.loads(frame.source).get("apps"):
-            candidate=dict(topic="Studio app",insight="Check the matching app again for current information.",
-                           summary="",used=[],importance=1,parents=[],
-                           terms=list(frame.source_terms),literal_terms=True,origins=json.loads(frame.source))
-        # The model settled under the current private grant/source; this
-        # local reflection neither asserts nor awaits an external delivery.
-        key=digest(["reflection",request])
-        _remember(db,key,frame.learning_scope,candidate,now)
-        compact(db,now)
     if frame.recent_pins:
         context["local_records"]=frame.recent_pins
     if pin:
@@ -1943,10 +1948,8 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
             context["performance"]=[encode(client_dialogue.automatic_performance(draft["performance"])),owner(db)]
         except ValueError:
             pass
-    if views := frame.perspectives():
-        replaced=(candidate.get("replaces") if frame.event and learn and db.execute(
-            "SELECT 1 FROM agent_insights WHERE id=?",(key,)).fetchone() else None)
-        context["perspectives"]=[k for k in views if k!=replaced]
+    if views:
+        context["perspectives"]=views
     if frame.event and app_lookup:
         # A tool pointer can be chosen only after the result. Keep the exact
         # source and locally matched fingerprints from this verified frame.

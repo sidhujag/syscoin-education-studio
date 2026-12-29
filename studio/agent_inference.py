@@ -1128,7 +1128,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             agent_memory.stage(db, request_id, frame, reflection, app_lookup=app_lookup,
                                iteration=goal if task=="decision" else "",bind_context=bind_context,
                                learn=selection["action"] if frame and frame.event and proposal
-                               and selection.get("action") in ("answer","remember") else "",now=now)
+                               and selection.get("action") in ("answer","remember","read") else "",now=now)
         receipt = _record(db, actor, request_id)
         # An operator can stop and explicitly recover a lease while this
         # original provider call is in flight. Settle its retired assignment

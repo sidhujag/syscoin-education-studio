@@ -183,7 +183,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             prompt=encode(body)
     if frame and frame.source or getattr(decision, "conversation", False):
         instructions += memory.delivery_hint(db, now)
-    if frame and frame.source and (style:=memory.performance(db)) is not None:
+    if frame and frame.source and not frame.draft_context and (style:=memory.performance(db)) is not None:
         instructions += "\nYour currently chosen public call delivery: " + encode(style)
     if frame is None and getattr(decision,"conversation",False):
         body=json.loads(prompt)
@@ -219,7 +219,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             frame=replace(frame,recent_observations=records,recent_pins=pins)
     if omitted or memory.clipped_reminders(frame.projection()["reminders"]):
         instructions+="\n"+agent_context.HISTORY_HINT
-    if frame.draft_context:
+    if frame.draft_context and not frame.event:
         body=json.loads(prompt)
         # Exact scope-labeled cards are model-only. The message action schema
         # still permits only the original audience and selected action.

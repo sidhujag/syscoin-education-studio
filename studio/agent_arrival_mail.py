@@ -451,7 +451,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 if pref != agent_inference.preference(db, agent.actor, options["objective"]):
                     return dict(state="held", event=event)
                 previous = choice
-                choice = agent_mail_context.price(db, agent.actor, msg, link["member"], options, frame,
+                choice = agent_mail_context.price(db, agent, msg, link["member"], options, frame,
                                                   mail_tools=mail_tools, resources=resources, private_text=private_text, apps=apps)
                 if not choice["available"]:
                     result = unavailable(db)

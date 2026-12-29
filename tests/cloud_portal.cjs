@@ -24531,8 +24531,8 @@ for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220
  assert.equal(calls,2);assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const mode of ["wheel","raw","stationary","clipped","wheel return","raw return","retry wheel","key","touch","slow stationary","resize stationary","resize wheel","failure wheel","failure raw","invalidated motion","newer","refocus"])test("Knowledge paging reader context · "+width+" "+mode,async t=>{
- const {p,item,handlers,posts}=await libraryDesk(t,width);await p.setViewportSize({width,height:340});
+for(const width of [320,1180])for(const mode of ["wheel","raw","stationary","clipped","wheel return","raw return","retry wheel","key","touch","slow stationary","slow raw","raw slow","slow wheel","wheel slow","resize stationary","resize wheel","failure wheel","failure raw","invalidated motion","newer","refocus"])test("Knowledge paging reader context · "+width+" "+mode,async t=>{
+ const {p,item,handlers,posts}=await libraryDesk(t,width,false,{wheel:["slow wheel","wheel slow"].includes(mode)});await p.setViewportSize({width,height:340});
  const held=Promise.withResolvers(),started=Promise.withResolvers(),pages=[];t.after(()=>held.resolve({items:[],before:"",total:0,disputed:0}));
  const previous=Array.from({length:12},(_,i)=>({...item,key:"tool:"+(i+1),kind:"tool",title:"Retained result "+(i+1),summary:"Read this prior result and its exact evidence."}));
  let attempt=0;
@@ -24551,8 +24551,9 @@ for(const width of [320,1180])for(const mode of ["wheel","raw","stationary","cli
  await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
  const parked=await geo();
  if(mode.startsWith("resize")){await p.setViewportSize({width:width===320?568:1100,height:320});await p.waitForTimeout(180);}
+ const slow=async()=>{await p.clock.fastForward(2200);await status.getByText("Still searching…",{exact:true}).waitFor();await p.waitForTimeout(120);};
+ if(mode.startsWith("slow "))await slow();
  const resized=await geo();
- if(mode==="slow stationary"){await p.clock.fastForward(2200);await p.waitForTimeout(120);}
  if(mode==="newer"||mode==="refocus"){
    await p.locator("#knowledge-search").focus();assert.ok(await p.locator("#knowledge-search").evaluate(el=>el===document.activeElement));
    if(mode==="refocus")await status.focus();
@@ -24573,6 +24574,7 @@ for(const width of [320,1180])for(const mode of ["wheel","raw","stationary","cli
    await send("touchStart",b.y+25);for(const y of [45,65,85,105,125]){await send("touchMove",b.y+y);await p.waitForTimeout(60);}await send("touchEnd");await cdp.detach();
    await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,resized.results);await p.waitForTimeout(300);
  }
+ if(mode.endsWith(" slow"))await slow();
  const chosen=await geo();
  const failure=mode.startsWith("failure"),invalidated=mode==="invalidated motion";
  held.resolve(invalidated?{status:409,error:"Library changed"}:failure?{status:503,error:"Synthetic unavailable"}:{items:[item],before:"",total:13,disputed:0});
@@ -24583,7 +24585,7 @@ for(const width of [320,1180])for(const mode of ["wheel","raw","stationary","cli
  if(mode==="newer")assert.ok(await p.locator("#knowledge-search").evaluate(el=>el===document.activeElement));
  else if(mode==="refocus")assert.ok(await status.evaluate(el=>el===document.activeElement));
  else assert.ok(await target.evaluate(el=>el===document.activeElement));
- if(["wheel","raw","clipped","retry wheel","wheel return","raw return","key","touch","resize wheel","failure wheel","failure raw"].includes(mode)){
+ if(["wheel","raw","clipped","retry wheel","wheel return","raw return","key","touch","slow raw","raw slow","slow wheel","wheel slow","resize wheel","failure wheel","failure raw"].includes(mode)){
    assert.equal(after.results,Math.min(chosen.results,after.max),JSON.stringify({chosen,after}));
    assert.equal(after.browser,chosen.browser);
  }else if(["stationary","slow stationary","resize stationary"].includes(mode))assert.ok(after.full,JSON.stringify(after));
@@ -50107,4 +50109,874 @@ for(const width of [320,1180])for(const count of [10,30])test("History modal · 
     await p.keyboard.press('Tab');assert.ok(await rows.nth(19).evaluate(e=>e===document.activeElement));
   }
   assert.equal(reads.length,before);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["untouched LF","reason only","untouched mixed","edit other","replace multiline","explicit split"])
+test("Research subjects · preserve each exact entry across line display "+mode+" at "+width,async t=>{
+ const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;
+ const mixed=["untouched mixed","edit other","replace multiline"].includes(mode);
+ const subjects=mixed?["Data\r\nretention","Quality\rchecks","Whitespace\t  detail","Next\u0085line","Unicode\u2028line","Paragraph\u2029line","Repeat\n\nline"]:
+   ["Data\nretention","Quality checks"];
+ let item={scope_id:1,scope_revision:2,author:"dev-1",title:"Source comparison",decision:"amend",reviewer:"owner",
+   brief:"Review the public sources.",criterion:"Document a supported finding for each required subject.",
+   subjects,trial_rule:null,trial_approved:false};
+ const original=structuredClone(item),expected=subjects.slice(),lines=subjects.map(s=>s.replace(/[\r\n\u0085\u2028\u2029]+/g," "));
+ handlers.briefing=()=>({items:[],threads:[],benchmarks:[],retired:[],research:[item]});
+ handlers["research-scope"]=body=>{
+   item={...item,...body,reviewer:"owner",scope_revision:3,decision:body.decision};
+   return {ok:true,scope_id:item.scope_id,scope_revision:3,decision:body.decision};
+ };
+ await open("/#activity");const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
+ await board.locator("summary").click();await board.getByRole("button",{name:"Amend scope"}).click();
+ const editor=form.getByLabel("Required subjects"),before=await editor.inputValue();
+ assert.deepEqual(before.split("\n"),lines,"Each accepted subject owns exactly one editor line");
+ if(mode==="edit other"){expected[1]=lines[1]="Release checks";await editor.fill(lines.join("\n"));}
+ else if(mode==="replace multiline"){expected[0]=lines[0]="Storage policy";await editor.fill(lines.join("\n"));}
+ else if(mode==="explicit split"){expected.splice(0,1,"Data","retention");lines.splice(0,1,"Data","retention");await editor.fill(lines.join("\n"));}
+ if(mode!=="reason only")await form.getByLabel("Public brief").fill("Review the public sources and clarify the reporting date.");
+ await form.getByLabel("Reason for this decision").fill("Retain the intended exact requirements.");
+ await form.getByRole("button",{name:"Save new version"}).click();await board.getByText(/#1 v3/).waitFor();
+ assert.equal(posts.length,1);assert.equal(posts[0].op,"research-scope");
+ assert.equal(posts[0].body.scope_revision,2);
+ assert.deepEqual(posts[0].body.subjects,expected,"Untouched entries are exact; only deliberate replacements change");
+ console.log("SUBJECT ENTRY",JSON.stringify({mode,width,old:original.subjects,display:before,posted:posts[0].body.subjects}));
+});
+
+for(const width of [320,1180])for(const mode of ["distinct edit","reason only","explicit new","explicit remove","reorder","duplicate"])
+test("Research subjects · exact format-control identity "+mode+" at "+width,async t=>{
+ const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;
+ const subjects=mode==="explicit new"?["Data\nretention","Quality checks"]:
+   mode==="explicit remove"?["\uFEFFData\nretention","Quality checks"]:
+   ["Data retention","\uFEFFData\nretention","Data\nretention\uFEFF","Quality checks"];
+ let item={scope_id:1,scope_revision:2,author:"dev-1",title:"Source comparison",decision:"amend",reviewer:"owner",
+   brief:"Review the public sources.",criterion:"Document a supported finding for each required subject.",
+   subjects,trial_rule:null,trial_approved:false};
+ const original=structuredClone(item),expected=subjects.slice(),lines=subjects.map(s=>s.replace(/[\r\n\u0085\u2028\u2029]+/g," "));
+ handlers.briefing=()=>({items:[],threads:[],benchmarks:[],retired:[],research:[item]});
+ handlers["research-scope"]=body=>{
+   item={...item,...body,reviewer:"owner",scope_revision:3,decision:body.decision};
+   return {ok:true,scope_id:item.scope_id,scope_revision:3,decision:body.decision};
+ };
+ await open("/#activity");const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
+ await board.locator("summary").click();await board.getByRole("button",{name:"Amend scope"}).click();
+ const editor=form.getByLabel("Required subjects"),before=await editor.inputValue();
+ assert.deepEqual(before.split("\n"),lines);
+ if(mode==="distinct edit"){expected[expected.length-1]=lines[lines.length-1]="Release checks";}
+ else if(mode==="explicit new"){expected[1]="\uFEFFRelease checks\uFEFF";lines[1]="  \uFEFFRelease checks\uFEFF \u0085";}
+ else if(mode==="explicit remove"){expected[0]=lines[0]="Data retention";}
+ else if(mode==="reorder"){expected.reverse();lines.reverse();}
+ else if(mode==="duplicate"){lines.push(lines[1]);}
+ if(mode!=="reason only")await editor.fill(lines.join("\n"));
+ if(!["reason only","reorder"].includes(mode))await form.getByLabel("Public brief").fill("Review the public sources and clarify the reporting date.");
+ await form.getByLabel("Reason for this decision").fill("Retain the intended exact requirements.");
+ await form.getByRole("button",{name:"Save new version"}).click();
+ if(mode==="duplicate"){
+   await form.getByText("Use 1–8 distinct subjects, up to 60 characters each.",{exact:true}).waitFor();
+   assert.deepEqual(posts,[]);assert.equal(await editor.inputValue(),lines.join("\n"));
+ }else{
+   await board.getByText(/#1 v3/).waitFor();assert.equal(posts.length,1);
+   assert.equal(posts[0].op,"research-scope");assert.equal(posts[0].body.scope_revision,2);
+   assert.deepEqual(posts[0].body.subjects,expected);
+ }
+ console.log("FORMAT SUBJECT",JSON.stringify({mode,width,before:original.subjects,display:before,posted:posts[0]?.body.subjects}));
+});
+
+for(const [width,height,move] of [[320,340,"stationary"],[1180,340,"stationary"],[320,340,"newer focus"],[1180,340,"newer focus"],
+  [320,220,"repeat failure"],[568,220,"repeat failure"],[320,340,"empty"],[1180,340,"invalidated"]])
+test("Independent Knowledge lost detail · explicit Refresh follows current result at "+width+" "+move,async t=>{
+  const {p,open,handlers,user,reads,posts}=await portal(t,{width,nativeClock:true});
+  await p.setViewportSize({width,height});
+  Object.assign(user,{conversations:true,briefing:true});handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const seed={kind:"guide",byline:"Starter library",timestamp:now-120,summary:"Verified public reference",scope:"Public guide",status:"reference",
+    version:"2026-12",body:"Read the current reference.",checks:0,uses:0,evidence:[]};
+  const lost={...seed,key:"starter:"+"1".repeat(24),title:"Withdrawn source"};
+  const current={...seed,key:"starter:"+"2".repeat(24),title:"Current source"};
+  const held=Promise.withResolvers(),started=Promise.withResolvers(),calls=[];let lists=0;
+  t.after(()=>held.resolve({items:[current],before:"",total:1,disputed:0}));
+  handlers.knowledge=(_m,_b,_c,q)=>{
+    const id=q.get("item");calls.push(id||"list");
+    if(id===lost.key)return {status:404,error:"This reference is no longer available."};
+    if(id===current.key)return {item:current};
+    if(++lists===1)return {items:[lost,current],before:"",total:2,disputed:0};
+    if(lists>2)return {items:[current],before:"",total:1,disputed:0};
+    started.resolve();return held.promise;
+  };
+  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),detail=box.locator("#knowledge-detail"),search=box.locator("#knowledge-search"),
+    status=box.locator("#knowledge-status"),row=box.locator('[data-item="'+current.key+'"]');
+  const dead=box.locator('[data-item="'+lost.key+'"]');await dead.waitFor();await dead.focus();await p.keyboard.press("Enter");
+  const refresh=detail.getByRole("button",{name:"Refresh results",exact:true});await refresh.waitFor();
+  assert.equal(await dead.count(),0);
+  assert.ok(await detail.evaluate(el=>el===document.activeElement));
+  for(let i=0;i<12&&!await refresh.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
+  assert.ok(await refresh.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+  const sample=()=>box.evaluate(el=>{const a=document.activeElement,r=a.getBoundingClientRect(),s=el.querySelector("#knowledge-status");return {
+    active:a.id||a.dataset.item||a.tagName,focusText:a.textContent.trim().slice(0,100),r:[r.top,r.bottom],status:s.textContent.trim(),tab:s.getAttribute("tabindex"),scroll:el.querySelector("#knowledge-results").scrollTop,
+    hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  const before=await sample();await p.keyboard.press("Enter");await started.promise;
+  const pending=await sample();if(move==="newer focus")await search.click();
+  held.resolve(move==="repeat failure"?{status:503,error:"Knowledge unavailable."}:
+    move==="invalidated"?{status:409,error:"The library changed."}:
+    {items:move==="empty"?[]:[current],before:"",total:move==="empty"?0:1,disputed:0});
+  if(move==="repeat failure"){
+    const retry=status.getByRole("button",{name:"Try again",exact:true});await retry.waitFor();
+    const error=await sample();
+    assert.equal(error.focusText,"Try again",JSON.stringify(error));assert.ok(error.hit,JSON.stringify(error));
+    assert.deepEqual(calls,["list",lost.key,"list"]);
+    await p.keyboard.press("Enter");await row.waitFor();
+  }else if(move==="invalidated"){
+    const header=box.locator("#knowledge-refresh");await status.filter({hasText:"The library changed."}).waitFor();
+    assert.ok(await header.evaluate(el=>el===document.activeElement));
+    assert.deepEqual(calls,["list",lost.key,"list"]);
+    await p.keyboard.press("Enter");await row.waitFor();
+  }else if(move==="empty")await status.filter({hasText:"Nothing shared here yet."}).waitFor();
+  else await row.waitFor();
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const after=await sample();console.log("AGENT2_KNOWLEDGE_LOST_DETAIL",JSON.stringify({width,height,move,before,pending,after,calls}));
+  assert.equal(pending.active,"knowledge-status","Explicit Refresh should park this current recovery action");
+  if(move==="stationary"||move==="repeat failure"){
+    assert.equal(after.active,current.key,"Exact first current result should own continuation");
+    assert.ok(after.hit,JSON.stringify(after));
+    await p.keyboard.press("Enter");await detail.getByText(current.title,{exact:true}).waitFor();
+    assert.deepEqual(calls,["list",lost.key,"list",...(move==="repeat failure"?["list"]:[]),current.key]);
+  }else if(move==="invalidated"){
+    assert.equal(after.active,"knowledge-refresh");
+    assert.deepEqual(calls,["list",lost.key,"list","list"]);
+  }else{
+    assert.equal(after.active,"knowledge-search","Current empty result or newer actual search focus must not be stolen");
+    assert.deepEqual(calls,["list",lost.key,"list"]);
+  }
+  assert.deepEqual(posts,[]);
+});
+
+
+for(const mode of ["dock to modal","stale search","refocused status","temporary same source","dock newer focus","dock refocused status","dock actual wheel"])
+test("Agent2 independent lost Knowledge detail · "+mode,async t=>{
+  const dock=mode.startsWith("dock "),wheel=mode==="dock actual wheel",wide=dock||mode==="refocused status",width=wide?1180:320,height=wheel?220:340;
+  const setup=dock?await libraryDesk(t,width,false,{nativeClock:true}):await portal(t,{width,nativeClock:true});
+  const {p,handlers,posts}=setup;
+  if(!dock){
+    Object.assign(setup.user,{conversations:true,briefing:true});
+    handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  }
+  await p.setViewportSize({width,height:340});
+  const seed={kind:"guide",byline:"Starter library",timestamp:now-120,summary:"Verified public reference",scope:"Public guide",
+    status:"reference",version:"2026-12",body:"Read the exact current reference.",checks:0,uses:0,evidence:[]};
+  const lost={...seed,key:"starter:"+"1".repeat(24),title:"Withdrawn source"};
+  const current={...seed,key:"starter:"+"2".repeat(24),title:"Current source"};
+  const newResult={...seed,key:"starter:"+"3".repeat(24),title:"Newly searched source"};
+  const hold=Promise.withResolvers(),started=Promise.withResolvers(),queries=[];
+  const page=(...items)=>({items,before:"",total:items.length,disputed:0});
+  t.after(()=>hold.resolve(page(current)));
+  let lostReads=0,lists=0;
+  handlers.knowledge=(_m,_b,_j,q)=>{
+    queries.push({id:q.get("item")||"",term:q.get("search")||"",before:q.get("before")||"",kind:q.get("kind")||""});
+    if(q.get("item")===lost.key){
+      if(mode==="temporary same source"){
+        if(++lostReads===1)return {status:503,error:"Temporary reference read unavailable"};
+        return {item:lost};
+      }
+      return {status:mode==="stale search"?409:404,error:"This reference was withdrawn"};
+    }
+    if(q.get("item")===current.key)return {item:current};
+    if(q.get("search")==="new")return page(newResult);
+    if(++lists===1)return page(lost,current);
+    started.resolve();return hold.promise;
+  };
+  if(dock){await p.fill("#draft","Keep exact unsent draft");await p.click("#top-knowledge");}
+  else{await setup.open("/#activity");await p.locator("#open-knowledge").press("Enter");}
+  const box=p.locator("#knowledge"),search=box.locator("#knowledge-search"),status=box.locator("#knowledge-status"),
+    detail=box.locator("#knowledge-detail"),dead=box.locator('[data-item="'+lost.key+'"]'),
+    row=box.locator('[data-item="'+current.key+'"]'),newRow=box.locator('[data-item="'+newResult.key+'"]');
+  await dead.waitFor();
+  if(dock)assert.ok(await box.evaluate(e=>!e.matches(":modal")&&e.parentElement.id==="side-knowledge"));
+  await dead.focus();await p.keyboard.press("Enter");
+  const retry=detail.getByRole("button",{name:mode==="temporary same source"?"Try again":"Refresh results",exact:true});
+  await retry.waitFor();
+  assert.equal(await dead.count(),mode==="temporary same source"?1:0);
+  assert.ok(await detail.evaluate(e=>e===document.activeElement));
+  for(let i=0;i<12&&!await retry.evaluate(e=>e===document.activeElement);i++)await nextAction(p);
+  assert.ok(await retry.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+  const sample=()=>box.evaluate(el=>{
+    const a=document.activeElement,r=a.getBoundingClientRect(),s=el.querySelector("#knowledge-status");
+    return {active:a.id||a.dataset.item||a.tagName,focusText:a.textContent.trim().slice(0,100),modal:el.matches(":modal"),
+      top:r.top,bottom:r.bottom,viewport:innerHeight,hit:!!r.width&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+      state:s.textContent.trim(),tab:s.getAttribute("tabindex"),search:el.querySelector("#knowledge-search").value,
+      browser:el.querySelector(".kb-browser").scrollTop,results:el.querySelector("#knowledge-results").scrollTop,
+      bmax:el.querySelector(".kb-browser").scrollHeight-el.querySelector(".kb-browser").clientHeight,
+      rmax:el.querySelector("#knowledge-results").scrollHeight-el.querySelector("#knowledge-results").clientHeight};
+  });
+  const before=await sample();
+  await p.keyboard.press("Enter");
+  if(mode==="temporary same source"){
+    await detail.getByText(lost.title,{exact:true}).waitFor();
+    const after=await sample();
+    console.log("AGENT2_LOST_KNOWLEDGE_CONTROL",JSON.stringify({mode,before,after,queries}));
+    assert.equal(after.active,"knowledge-detail");
+    assert.deepEqual(queries.map(q=>[q.id,q.term,q.before,q.kind]),[["","","",""],[lost.key,"","",""],[lost.key,"","",""]]);
+    assert.deepEqual(posts,[]);return;
+  }
+  await started.promise;
+  if(wheel){
+    await resizeViewport(p,width,height);
+    assert.ok(await box.evaluate(e=>!e.matches(":modal")&&e.parentElement.id==="side-knowledge"));
+    await box.evaluate(el=>{
+      const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+      nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+    });
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  }
+  const pending=await sample();
+  assert.equal(pending.active,"knowledge-status",JSON.stringify(pending));
+  if(!wheel)assert.ok(pending.hit,JSON.stringify(pending));
+  let relocated=null,chosen=pending;
+  if(dock){
+    if(mode==="dock newer focus")await search.click();
+    if(mode==="dock refocused status"){
+      await nextAction(p);assert.notEqual((await sample()).active,"knowledge-status");
+      await status.focus();
+    }
+    if(wheel){
+      const port=box.locator(".kb-browser"),bounds=await port.boundingBox();
+      assert.ok(pending.bmax+pending.rmax>0,JSON.stringify(pending));
+      const old=pending.browser+pending.results,amount=old>0?-100:100;
+      await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height*.75);
+      await p.mouse.wheel(0,amount);
+      await p.waitForFunction(({old,amount})=>{
+        const x=document.querySelector(".kb-browser").scrollTop+document.getElementById("knowledge-results").scrollTop;
+        return Math.sign(x-old)===Math.sign(amount);
+      },{old,amount});
+      await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      chosen=await sample();
+      assert.equal(Math.sign(chosen.browser+chosen.results-old),Math.sign(amount),JSON.stringify({pending,chosen}));
+      assert.equal(chosen.active,"knowledge-status");
+    }
+    await resizeViewport(p,320,height);
+    await p.waitForFunction(()=>document.querySelector("#knowledge").matches(":modal"));
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    relocated=await sample();
+    assert.equal(relocated.active,mode==="dock newer focus"?"knowledge-search":"knowledge-status",JSON.stringify(relocated));
+    if(wheel){
+      assert.ok(Math.abs(relocated.browser-Math.min(chosen.browser,relocated.bmax))<=1,JSON.stringify({chosen,relocated}));
+      assert.ok(Math.abs(relocated.results-Math.min(chosen.results,relocated.rmax))<=1,JSON.stringify({chosen,relocated}));
+    }
+  }else if(mode==="stale search"){
+    await search.click();await p.keyboard.type("new");
+    await newRow.waitFor();
+  }else{
+    await nextAction(p);
+    assert.notEqual((await sample()).active,"knowledge-status");
+    await status.focus(); // Simulate an explicit return to the readable status, not renewed retry ownership.
+    assert.equal((await sample()).active,"knowledge-status");
+  }
+  hold.resolve(page(current));
+  if(mode!=="stale search")await row.waitFor();
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const after=await sample();
+  console.log("AGENT2_LOST_KNOWLEDGE_CONTROL",JSON.stringify({mode,before,pending,chosen,relocated,after,queries}));
+  if(mode==="dock to modal"){
+    assert.equal(after.active,current.key,"Internal responsive relocation must preserve the exact owned recovery continuation");
+    assert.ok(after.hit,JSON.stringify(after));
+    await p.keyboard.press("Enter");await detail.getByText(current.title,{exact:true}).waitFor();
+    assert.equal(await p.inputValue("#draft"),"Keep exact unsent draft");
+  }else if(wheel){
+    assert.equal(after.active,current.key);
+    assert.equal(after.browser,Math.min(relocated.browser,after.bmax),JSON.stringify({relocated,after}));
+    assert.equal(after.results,Math.min(relocated.results,after.rmax),JSON.stringify({relocated,after}));
+    assert.equal(await p.inputValue("#draft"),"Keep exact unsent draft");
+  }else if(mode==="dock newer focus"){
+    assert.equal(after.active,"knowledge-search");
+    assert.equal(await p.inputValue("#draft"),"Keep exact unsent draft");
+  }else if(mode==="stale search"){
+    assert.equal(after.active,"knowledge-search");
+    assert.equal(after.search,"new");
+    assert.equal(await row.count(),0);
+    assert.equal(await newRow.count(),1);
+  }else{
+    assert.equal(after.active,"knowledge-status");
+    assert.equal(after.state,"Results loaded.");
+    assert.equal(await row.count(),1);
+  }
+  const expected=[["","","",""],[lost.key,"","",""],["","","",""]];
+  if(mode==="stale search")expected.push(["","new","",""]);
+  if(mode==="dock to modal")expected.push([current.key,"","",""]);
+  assert.deepEqual(queries.map(q=>[q.id,q.term,q.before,q.kind]),expected);
+  if(dock)assert.equal(await p.inputValue("#draft"),"Keep exact unsent draft");
+  assert.deepEqual(posts,[]);
+});
+
+// A nested reply may point to another reply in the same discussion.
+// Its exact source is the reader destination, whether already visible to
+// this page or fetched from the same root. Keep the unsent draft separate.
+for(const [width,height] of [[320,640],[1180,820]])for(const mode of ["keyboard","pointer","earlier"])test("Channel thread quote · "+mode+" destination at "+width,async t=>{
+  const {p,state,handlers,enter,posts,reads}=await channelFixture(t,width);
+  for(let id=13;id<=21;id++)state.replies.push({id,member_id:"eng",body:"Intermediate work report "+id+" "+("Detailed update on testing. ".repeat(10)),created_at:now+id});
+  if(mode==="earlier")state.limit=5;
+  const earlier=state.replies[0],sourceID=earlier.id;
+  const original=handlers.conversation,requested=[];
+  handlers.conversation=(...args)=>{
+    const data=original(...args);
+    requested.push({thread:args[0],before:args[1],root:args[3].get("root")});
+    // The server returns a nested reply's exact parent and common root.
+    for(const item of data.items)if(item.id===21)item.reply={id:sourceID,member_id:earlier.member_id,body:earlier.body};
+    return data;
+  };
+  await p.setViewportSize({width,height});await enter();
+  await p.locator("#messages .thread-summary").press("Enter");
+  const quote=p.locator('.discussion-list [data-message="21"] button.quote');
+  await quote.waitFor();await pauseAfterSetup(p);
+  await p.fill("#discussion-draft","Retain my unsent reply");
+  for(let i=0;i<8&&!await quote.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+  const inspect=()=>p.evaluate(async sourceID=>{
+    const log=document.querySelector(".discussion-list"),quote=log.querySelector('[data-message="21"] button.quote'),source=log.querySelector('[data-message="'+sourceID+'"]');
+    const {elementPlacement}=await import("/ui.js");
+    const pos=e=>{if(!e)return null;const r=e.getBoundingClientRect();return {top:r.top,bottom:r.bottom,full:elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}};
+    return {focus:document.activeElement.outerHTML.slice(0,200),top:log.scrollTop,log:pos(log),quote:pos(quote),source:pos(source),
+      focusQuote:document.activeElement===quote,focusSource:document.activeElement===source};
+  },sourceID);
+  const before=await inspect(),prior=requested.length,originalReads=reads.length;
+  assert.ok(before.focusQuote&&before.quote.full&&before.quote.hit&&!before.source?.hit,JSON.stringify(before));
+  if(mode==="pointer"){
+    const r=await quote.boundingBox(),x=r.x+r.width/2,y=r.y+r.height/2;
+    if(width===320)await p.touchscreen.tap(x,y);else await p.mouse.click(x,y);
+  }else await p.keyboard.press("Enter");
+  await p.waitForSelector('.discussion-list [data-message="'+sourceID+'"]');
+  await p.clock.runFor(48);
+  const after=await inspect();
+  assert.equal(await p.inputValue("#discussion-draft"),"Retain my unsent reply");
+  assert.deepEqual(posts,[]);
+  if(mode==="earlier")assert.deepEqual(requested.slice(prior),[{thread:"group:4",before:String(sourceID+1),root:"4"}]);
+  else{assert.equal(requested.length,prior);assert.equal(reads.length,originalReads);}
+  console.log("THREAD_QUOTE_DESTINATION",JSON.stringify({width,height,mode,before,after,requests:requested.slice(prior)}));
+  assert.ok(after.source.hit&&after.source.full,"Show the exact quoted source.");
+  assert.ok(after.focusSource,"Keep focus on the visible source, never on the now-offscreen quote.");
+  await p.keyboard.press("Tab");
+  assert.ok(await p.locator('.discussion-list [data-message="'+sourceID+'"] .message-more').evaluate(el=>el===document.activeElement),
+    "Continue keyboard reading from the source, not from the reply's former page position.");
+  assert.equal(await p.inputValue("#discussion-draft"),"Retain my unsent reply");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["accepted","cancelled"])
+test("Agent2 Storyboard same-pin review retains selected export "+mode+" "+width,async t=>{
+ const f=await storyboardPage(t,width),{p,open,posts,handlers,media}=f;
+ media.languages=["en","es"];
+ const original=handlers.briefing;
+ handlers.briefing=(...args)=>{
+   const result=original(...args);
+   if(result.work)result.work.story={...result.work.story,subtitles:{es:["Inicio · versión española"]}};
+   return result;
+ };
+ let exported,downloads=[];
+ p.on("download",file=>downloads.push(file.suggestedFilename()));
+ handlers.storyboard=body=>{
+   assert.equal(body.pin,media.pin);assert.equal(body.work_id,media.work_id);assert.equal(body.project_id,media.project_id);
+   assert.equal(body.review_id,media.review_id);
+   if(body.action==="approve"){
+     assert.equal(body.claims,true);assert.equal(body.rights,true);
+     Object.assign(media,{review:"owner",review_id:1});return {...media};
+   }
+   assert.equal(body.action,"export");exported=body;
+   // Observe the actual explicit request without synthesizing a real file.
+   return {status:503,error:"Stop after synthetic export selection."};
+ };
+ await open("/#activity");await p.click(".initiative summary");
+ const panel=p.locator(".storyboard"),language=panel.getByLabel("Caption language"),format=panel.getByLabel("Download format");
+ await language.selectOption("es");await format.selectOption("vtt");
+ await panel.getByText("Inicio · versión española",{exact:true}).waitFor();
+ const before={language:await language.inputValue(),format:await format.inputValue(),caption:await panel.locator("li p").textContent()};
+ assert.deepEqual(before,{language:"es",format:"vtt",caption:"Inicio · versión española"});assert.deepEqual(posts,[]);
+ const approval=panel.getByRole("button",{name:"Review rights and claims",exact:true});
+ await approval.focus();const prompt=p.waitForEvent("dialog"),press=p.keyboard.press("Enter");
+ const asked=await prompt;
+ assert.match(asked.message(),/every caption and claim stage in en, es/);
+ if(mode==="accepted")await asked.accept();else await asked.dismiss();await press;
+ if(mode==="accepted")await panel.getByText(/Owner reviewed/).waitFor();
+ else assert.equal(posts.length,0);
+ const after={language:await language.inputValue(),format:await format.inputValue(),caption:await panel.locator("li p").textContent()};
+ const save=panel.getByRole("button",{name:"Download",exact:true});await save.focus();await p.keyboard.press("Enter");
+ await panel.getByText("Stop after synthetic export selection.",{exact:true}).waitFor();
+ console.log("STORYBOARD_REVIEW_SELECTION",JSON.stringify({width,mode,before,after,exported,posts:posts.map(r=>r.body),downloads}));
+ assert.equal(posts.length,mode==="accepted"?2:1);assert.deepEqual(downloads,[]);
+ assert.equal(exported.review_id,mode==="accepted"?1:0);
+ assert.deepEqual(after,before,"Same work and content pin should retain the selected caption and format after a review-only change.");
+ assert.equal(exported.language,"es","The explicit next download must use the still-selected caption.");
+});
+
+for(const width of [320,1180])for(const mode of ["accepted"])
+test("Agent2 Storyboard same-pin review and fresh Work retain selected export "+mode+" "+width,async t=>{
+ const f=await storyboardPage(t,width),{p,open,posts,handlers,media}=f;
+ media.languages=["en","es"];
+ let detailReads=0;const original=handlers.briefing;
+ handlers.briefing=(...args)=>{
+   const result=original(...args);
+   if(result.work){detailReads++;result.work.story={...result.work.story,subtitles:{es:["Inicio · versión española"]}};}
+   return result;
+ };
+ let exported,downloads=[];
+ p.on("download",file=>downloads.push(file.suggestedFilename()));
+ handlers.storyboard=body=>{
+   assert.equal(body.pin,media.pin);assert.equal(body.work_id,media.work_id);assert.equal(body.project_id,media.project_id);
+   assert.equal(body.review_id,media.review_id);
+   if(body.action==="approve"){
+     assert.equal(body.claims,true);assert.equal(body.rights,true);
+     Object.assign(media,{review:"owner",review_id:1});return {...media};
+   }
+   assert.equal(body.action,"export");exported=body;
+   // Observe the actual explicit request without synthesizing a real file.
+   return {status:503,error:"Stop after synthetic export selection."};
+ };
+ await open("/#activity");await p.click(".initiative summary");
+ const panel=p.locator(".storyboard"),language=panel.getByLabel("Caption language"),format=panel.getByLabel("Download format");
+ const defaultFormat=await format.inputValue();
+ await language.selectOption("es");await format.selectOption("vtt");
+ await panel.getByText("Inicio · versión española",{exact:true}).waitFor();
+ const before={language:await language.inputValue(),format:await format.inputValue(),caption:await panel.locator("li p").textContent()};
+ assert.deepEqual(before,{language:"es",format:"vtt",caption:"Inicio · versión española"});assert.deepEqual(posts,[]);
+ const approval=panel.getByRole("button",{name:"Review rights and claims",exact:true});
+ await approval.focus();const prompt=p.waitForEvent("dialog"),press=p.keyboard.press("Enter");
+ const asked=await prompt;
+ assert.match(asked.message(),/every caption and claim stage in en, es/);
+ if(mode==="accepted")await asked.accept();else await asked.dismiss();await press;
+ if(mode==="accepted")await panel.getByText(/Owner reviewed/).waitFor();
+ else assert.equal(posts.length,0);
+ const immediate={language:await language.inputValue(),format:await format.inputValue(),caption:await panel.locator("li p").textContent()};
+ const prior=await panel.elementHandle(),oldReads=detailReads;
+ await p.clock.runFor(11000);
+ await p.waitForFunction(el=>!el.isConnected,prior,{timeout:4000});
+ await panel.getByText(/Owner reviewed/).waitFor();
+ assert.ok(detailReads>oldReads,"Fresh same-pin Work detail must actually have loaded.");
+ const after={language:await language.inputValue(),format:await format.inputValue(),caption:await panel.locator("li p").textContent()};
+ console.log("STORYBOARD_REVIEW_REFRESH",JSON.stringify({width,before,immediate,after,detailReads,oldReads}));
+ const save=panel.getByRole("button",{name:"Download",exact:true});await save.focus();await p.keyboard.press("Enter");
+ await panel.getByText("Stop after synthetic export selection.",{exact:true}).waitFor();
+ console.log("STORYBOARD_REVIEW_SELECTION",JSON.stringify({width,mode,before,after,exported,posts:posts.map(r=>r.body),downloads}));
+ assert.equal(posts.length,mode==="accepted"?2:1);assert.deepEqual(downloads,[]);
+ assert.equal(exported.review_id,mode==="accepted"?1:0);
+ assert.deepEqual(after,before,"Same work and content pin should retain the selected caption and format after a review-only change.");
+ assert.equal(exported.language,"es","The explicit next download must use the still-selected caption.");
+ const summary=p.locator('#initiatives article[data-key="Project-3"] > details > summary');
+ await summary.click();await panel.waitFor({state:"detached"});
+ await summary.click();await panel.getByText(/Owner reviewed/).waitFor();
+ assert.equal(await language.inputValue(),"en");assert.equal(await format.inputValue(),defaultFormat);
+ assert.equal(posts.length,2,"Explicit close/reopen must not replay any prior action.");
+
+});
+
+for(const mode of ["new pin same translations","new pin removed translation"])test("Agent2 Storyboard current source does not inherit export selection · "+mode,async t=>{
+ const f=await storyboardPage(t,320),{p,open,posts,handlers,media}=f;
+ media.languages=["en","es"];
+ const original=handlers.briefing;
+ let changed=false,exported,detailReads=0;
+ handlers.briefing=(...args)=>{
+   const result=original(...args);
+   if(result.work){
+     detailReads++;
+     result.work.story={...result.work.story,frames:[{scene:"studio",caption:changed?"New source text":"Start"}],
+       subtitles:changed&&mode.endsWith("removed translation")?{fr:["Nouvelle source"]}:{es:[changed?"Nuevo texto":"Inicio"]}};
+   }
+   return result;
+ };
+ handlers.storyboard=body=>{exported=body;return {status:503,error:"Synthetic new source checked."};};
+ await open("/#activity");await p.click(".initiative summary");
+ const panel=p.locator(".storyboard"),language=panel.getByLabel("Caption language"),format=panel.getByLabel("Download format");
+ const defaultFormat=await format.inputValue();
+ await language.selectOption("es");await format.selectOption("vtt");await panel.getByText("Inicio",{exact:true}).waitFor();
+ const old=await panel.elementHandle();
+ changed=true;media.pin="e".repeat(64);if(mode.endsWith("removed translation"))media.languages=["en","fr"];
+ await p.clock.runFor(11000);await p.waitForFunction(el=>!el.isConnected,old,{timeout:4000});
+ await panel.getByText("New source text",{exact:true}).waitFor();
+ assert.ok(detailReads>=2);assert.deepEqual(posts,[]);
+ assert.equal(await language.inputValue(),"en");assert.equal(await format.inputValue(),defaultFormat);
+ const choice=mode.endsWith("removed translation")?"fr":"es";
+ await language.selectOption(choice);await format.selectOption("vtt");
+ await panel.getByRole("button",{name:"Download",exact:true}).focus();await p.keyboard.press("Enter");
+ await panel.getByText("Synthetic new source checked.",{exact:true}).waitFor();
+ assert.deepEqual(exported,{project_id:3,work_id:19,pin:media.pin,review_id:0,action:"export",language:choice});
+ assert.equal(posts.length,1);
+});
+
+test("Agent2 Storyboard current same-pin hold and release retain reader choices",async t=>{
+ const {p,open,posts,handlers,media}=await storyboardPage(t,1180);
+ media.languages=["en","es"];const original=handlers.briefing;
+ handlers.briefing=(...args)=>{const result=original(...args);if(result.work)result.work.story.subtitles={es:["Inicio"]};return result;};
+ handlers.storyboard=body=>{
+   assert.equal(body.pin,media.pin);assert.equal(body.review_id,media.review_id);
+   if(body.action==="hold")Object.assign(media,{review_id:1,review:"held"});
+   else if(body.action==="release")Object.assign(media,{review_id:2,review:"pending"});
+   else assert.fail("No export from a review receipt.");
+   return {...media};
+ };
+ await open("/#activity");await p.click(".initiative summary");
+ const panel=p.locator(".storyboard"),language=panel.getByLabel("Caption language"),format=panel.getByLabel("Download format");
+ await language.selectOption("es");await format.selectOption("json");
+ for(const [action,label] of [["Hold for correction",/On hold/],["Clear hold",/Awaiting review/]]){
+   const trigger=panel.getByRole("button",{name:action,exact:true});await trigger.focus();
+   p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");await panel.getByText(label).waitFor();
+   assert.equal(await language.inputValue(),"es");assert.equal(await format.inputValue(),"json");
+   assert.ok(await panel.getByText("Inicio",{exact:true}).isVisible());
+ }
+ assert.deepEqual(posts.map(row=>[row.body.action,row.body.review_id]),[["hold",0],["release",1]]);
+});
+
+test("Agent2 Storyboard same-pin review drops only newly unavailable local format",async t=>{
+ const {p,open,posts,handlers,media}=await storyboardPage(t,320);
+ media.languages=["en","es"];const original=handlers.briefing;
+ handlers.briefing=(...args)=>{const result=original(...args);if(result.work)result.work.story.subtitles={es:["Inicio"]};return result;};
+ handlers.storyboard=body=>{
+   assert.equal(body.action,"approve");Object.assign(media,{review_id:1,review:"owner"});return {...media};
+ };
+ await open("/#activity");await p.click(".initiative summary");
+ const panel=p.locator(".storyboard"),language=panel.getByLabel("Caption language"),format=panel.getByLabel("Download format");
+ await format.waitFor();
+ if(!await format.locator('option[value="webm"]').count()){t.skip("Optional local video codec is unavailable");return;}
+ await language.selectOption("es");await format.selectOption("webm");await panel.getByText("Inicio",{exact:true}).waitFor();
+ // Synthetic browser capability withdrawal, not a provider setting or a real encode.
+ await p.evaluate(()=>Object.defineProperty(window,"VideoEncoder",{value:undefined,configurable:true}));
+ const approve=panel.getByRole("button",{name:"Review rights and claims",exact:true});await approve.focus();
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");await panel.getByText(/Owner reviewed/).waitFor();
+ assert.equal(await language.inputValue(),"es");assert.equal(await format.inputValue(),"svg");
+ assert.equal(await format.locator('option[value="webm"]').count(),0);
+ assert.equal(posts.length,1);
+});
+
+for(const width of [320,1180])for(const mode of ["same pin held then released","changed title and pin"])
+test("Agent2 independent Storyboard "+mode+" "+width,async t=>{
+ const {p,open,posts,handlers,media}=await storyboardPage(t,width);
+ media.languages=["en","es"];
+ const original=handlers.briefing,held=Promise.withResolvers(),started=Promise.withResolvers();
+ let reads=0,listReads=0,changed=false,holdNext=false,fresh;
+ t.after(()=>held.resolve());
+ handlers.briefing=async(...args)=>{
+   const response=structuredClone(original(...args));
+   if(changed){
+     if(response.work)response.work.title="Map · updated title";
+     else response.items[0].title="Drawing the route · updated";
+     if(response.work)response.title="Drawing the route · updated";
+   }
+   if(response.work){
+     reads++;
+     response.work.story.subtitles={es:["Inicio · traducción"]};
+     if(holdNext){holdNext=false;started.resolve(reads);await held.promise;}
+   }else listReads++;
+   return response;
+ };
+ handlers.storyboard=body=>{fresh=body;return {status:503,error:"Synthetic explicit export checked."};};
+ await open("/#activity");
+ await p.click(".initiative summary");
+ const panel=p.locator(".storyboard"),lang=panel.getByLabel("Caption language"),fmt=panel.getByLabel("Download format");
+ const originalFormat=await fmt.inputValue();
+ await lang.selectOption("es");await fmt.selectOption("vtt");
+ await panel.getByText("Inicio · traducción",{exact:true}).waitFor();
+ const previous=await panel.elementHandle();
+ const priorReads=reads;
+ if(mode==="same pin held then released"){
+   // An owner hold arrives while this other owner read is open; a valid release
+   // arrives while that refreshed detail read is still in flight.
+   Object.assign(media,{review:"held",review_id:1});holdNext=true;
+   await p.clock.runFor(11000);await started.promise;
+   await p.waitForFunction(el=>!el.isConnected,previous);
+   assert.equal(reads,priorReads+1);
+   assert.equal(await panel.count(),0);
+   Object.assign(media,{review:"pending",review_id:2});
+   await p.clock.runFor(11000);await panel.getByText(/Awaiting review/).waitFor();
+   assert.equal(reads,priorReads+2);assert.equal(posts.length,0);
+   held.resolve();
+   // A late response for review #1 must not replace the latest read.
+   await p.clock.runFor(100);
+   assert.equal(await panel.getByText(/Awaiting review/).count(),1);
+ }else{
+   changed=true;media.pin="e".repeat(64);
+   await p.clock.runFor(11000);await p.waitForFunction(el=>!el.isConnected,previous);
+   await p.getByText("Work #19 · Map · updated title",{exact:true}).waitFor();
+ }
+ const state={language:await lang.inputValue(),format:await fmt.inputValue(),review:media.review_id,reads,listReads};
+ console.log("STORYBOARD_INDEPENDENT",JSON.stringify({width,mode,state,priorReads}));
+ assert.deepEqual(posts,[]);
+ if(mode==="same pin held then released"){
+   const download=panel.getByRole("button",{name:"Download",exact:true});await download.focus();await p.keyboard.press("Enter");
+   await panel.getByText("Synthetic explicit export checked.",{exact:true}).waitFor();
+   assert.deepEqual(fresh,{project_id:3,work_id:19,pin:media.pin,review_id:2,action:"export",language:"es"});
+   assert.equal(state.language,"es");assert.equal(state.format,"vtt");
+   assert.equal(posts.length,1);
+ }else{
+   assert.equal(state.language,"en");assert.equal(state.format,originalFormat);assert.equal(posts.length,0);
+ }
+});
+
+for(const mode of ["explicit close","current refusal","new pin"])test("Agent2 Storyboard pending selection ends on "+mode,async t=>{
+ const {p,open,posts,handlers,media}=await storyboardPage(t,320);
+ media.languages=["en","es"];
+ const original=handlers.briefing,held=Promise.withResolvers(),started=Promise.withResolvers();
+ const priorPin=media.pin;
+ let reads=0,holdNext=false,refuse=false;
+ t.after(()=>held.resolve());
+ handlers.briefing=async(...args)=>{
+   const response=structuredClone(original(...args));
+   if(response.work){
+     reads++;
+     response.work.story.subtitles={es:["Inicio · traducción"]};
+     if(holdNext){holdNext=false;started.resolve();await held.promise;}
+     else if(refuse)return {status:503,error:"Current details unavailable."};
+   }
+   return response;
+ };
+ await open("/#activity");await p.click(".initiative summary");
+ const panel=p.locator(".storyboard"),lang=panel.getByLabel("Caption language"),fmt=panel.getByLabel("Download format");
+ const defaultFormat=await fmt.inputValue();
+ await lang.selectOption("es");await fmt.selectOption("vtt");await panel.getByText("Inicio · traducción",{exact:true}).waitFor();
+ const prior=await panel.elementHandle(),oldReads=reads;
+ Object.assign(media,{review:"held",review_id:1});holdNext=true;
+ await p.clock.runFor(11000);await started.promise;await p.waitForFunction(el=>!el.isConnected,prior);
+ assert.equal(reads,oldReads+1);assert.equal(await panel.count(),0);
+ const detail=p.locator('#initiatives article[data-key="Project-3"] > details'),summary=detail.locator("summary");
+ if(mode==="explicit close"){
+   await summary.click();
+   await p.waitForFunction(()=>{const d=document.querySelector('#initiatives article[data-key="Project-3"] > details');return !d.open&&!d.querySelector("div").hasChildNodes();});
+   await summary.click();await panel.getByText(/On hold/).waitFor();
+   assert.equal(reads,oldReads+2);
+ }else if(mode==="current refusal"){
+   Object.assign(media,{review:"pending",review_id:2});refuse=true;
+   await p.clock.runFor(11000);await detail.getByText("Current details unavailable.",{exact:true}).waitFor();
+   assert.equal(reads,oldReads+2);
+   Object.assign(media,{review:"held",review_id:3});refuse=false;
+   await p.clock.runFor(11000);await panel.getByText(/On hold/).waitFor();
+   assert.equal(reads,oldReads+3);
+ }else{
+   Object.assign(media,{pin:"e".repeat(64),review:"pending",review_id:0});
+   await p.clock.runFor(11000);await panel.getByText(/Awaiting review/).waitFor();
+   assert.equal(reads,oldReads+2);
+   assert.notEqual(media.pin,priorPin);
+ }
+ held.resolve();await p.clock.runFor(150);
+ assert.equal(await lang.inputValue(),"en");assert.equal(await fmt.inputValue(),defaultFormat);
+ assert.deepEqual(posts,[]);
+ let exported;handlers.storyboard=body=>{exported=body;return {status:503,error:"Synthetic explicit export checked."};};
+ await lang.selectOption("es");await fmt.selectOption("vtt");
+ await panel.getByRole("button",{name:"Download",exact:true}).focus();await p.keyboard.press("Enter");
+ await panel.getByText("Synthetic explicit export checked.",{exact:true}).waitFor();
+ assert.deepEqual(exported,{project_id:3,work_id:19,pin:media.pin,review_id:media.review_id,action:"export",language:"es"});
+ assert.equal(posts.length,1);
+});
+
+// Capture the actual synthetic Blob and anchor produced by a deliberate
+// Download. Call the native object URL and anchor methods; prevent only the
+// fixture's local file save, not the application action or its data.
+async function storyboardExportBlob(p){
+  await p.evaluate(()=>{
+    const create=URL.createObjectURL,click=HTMLAnchorElement.prototype.click,files=[];
+    window.storyboardExportFiles=files;
+    URL.createObjectURL=function(blob){
+      const url=create.call(this,blob);
+      if(blob instanceof Blob)files.push({url,type:blob.type,text:blob.text()});
+      return url;
+    };
+    HTMLAnchorElement.prototype.click=function(){
+      const file=files.find(item=>item.url===this.href);
+      if(file&&this.download){
+        file.filename=this.download;
+        this.addEventListener("click",event=>event.preventDefault(),{once:true});
+      }
+      return click.call(this);
+    };
+  });
+  return ()=>p.evaluate(async()=>Promise.all(window.storyboardExportFiles.filter(file=>file.filename)
+    .map(async file=>({type:file.type,text:await file.text,filename:file.filename}))));
+}
+
+for(const width of [320,1180])test("Agent2 Storyboard action expiry resets detached export choices before fresh Work "+width,async t=>{
+  const {p,open,posts,handlers,media}=await storyboardPage(t,width);
+  media.languages=["en","es"];
+  const pin=media.pin,caption="Inicio · versión española",vtt="WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n"+caption+"\n";
+  const original=handlers.briefing;
+  let reads=0;
+  handlers.briefing=(...args)=>{
+    const data=structuredClone(original(...args));
+    if(data.work){reads++;data.work.story.subtitles={es:[caption]};}
+    return data;
+  };
+  handlers.storyboard=body=>{
+    assert.deepEqual(body,{project_id:3,work_id:19,pin,review_id:media.review_id,action:"export",language:"es"});
+    if(media.review_id===0){
+      Object.assign(media,{review:"owner",review_id:1});
+      return {status:409,error:"The original review changed."};
+    }
+    return {pin,language:body.language,duration_ms:2000,vtt};
+  };
+  await open("/#activity");await p.click(".initiative summary");
+  const panel=p.locator(".storyboard"),language=panel.getByLabel("Caption language"),format=panel.getByLabel("Download format");
+  const defaultFormat=await format.inputValue();
+  await language.selectOption("es");await format.selectOption("vtt");await panel.getByText(caption,{exact:true}).waitFor();
+  const captured=await storyboardExportBlob(p);
+  const previous=await panel.elementHandle(),priorReads=reads;
+  await panel.getByRole("button",{name:"Preview",exact:true}).focus();await p.keyboard.press("Enter");
+  await panel.getByText("This preview expired. Refresh Work.",{exact:true}).waitFor();
+  assert.equal(await panel.locator("button,select").count(),0);
+  assert.equal(await language.count(),0);assert.equal(await format.count(),0);
+  assert.deepEqual(await captured(),[]);assert.equal(posts.length,1);
+  await p.clock.runFor(11000);await p.waitForFunction(el=>!el.isConnected,previous);
+  await panel.getByText(/Owner reviewed/).waitFor();
+  const choice={language:await language.inputValue(),format:await format.inputValue(),reads};
+  console.log("STORYBOARD_EXPIRED_ACTION",JSON.stringify({width,choice,defaultFormat,priorReads,posts:posts.map(row=>row.body)}));
+  assert.equal(reads,priorReads+1);
+  assert.deepEqual(choice,{language:"en",format:defaultFormat,reads:priorReads+1});
+  assert.equal(posts.length,1,"Ordinary Work refresh cannot replay an expired export.");
+  // A fresh explicit choice remains usable with the current review.
+  await language.selectOption("es");await format.selectOption("vtt");
+  await panel.getByRole("button",{name:"Download",exact:true}).focus();await p.keyboard.press("Enter");
+  await panel.getByText("Download requested. Nothing was posted.",{exact:true}).waitFor();
+  assert.deepEqual(await captured(),[{type:"text/vtt",text:vtt,filename:"lesson-19-v1-"+pin.slice(0,10)+"-es.vtt"}]);
+  assert.deepEqual(posts.map(row=>row.body),[
+    {project_id:3,work_id:19,pin,review_id:0,action:"export",language:"es"},
+    {project_id:3,work_id:19,pin,review_id:1,action:"export",language:"es"}
+  ]);
+});
+
+for(const width of [320,1180])for(const refresh of [false,true])
+test("Agent2 Storyboard actual caption Blob survives healthy "+(refresh?"fresh Work":"review")+" "+width,async t=>{
+  const {p,open,posts,handlers,media}=await storyboardPage(t,width);
+  media.languages=["en","es"];
+  const pin=media.pin,caption="Inicio · versión española",vtt="WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n"+caption+"\n";
+  const original=handlers.briefing;
+  let reads=0;
+  handlers.briefing=(...args)=>{
+    const data=structuredClone(original(...args));
+    if(data.work){reads++;data.work.story.subtitles={es:[caption]};}
+    return data;
+  };
+  handlers.storyboard=body=>{
+    if(body.action==="approve"){
+      assert.deepEqual(body,{project_id:3,work_id:19,pin,review_id:0,action:"approve",claims:true,rights:true});
+      Object.assign(media,{review:"owner",review_id:1});return {...media};
+    }
+    assert.deepEqual(body,{project_id:3,work_id:19,pin,review_id:1,action:"export",language:"es"});
+    return {pin,language:body.language,duration_ms:2000,vtt};
+  };
+  await open("/#activity");await p.click(".initiative summary");
+  const panel=p.locator(".storyboard"),language=panel.getByLabel("Caption language"),format=panel.getByLabel("Download format");
+  await language.selectOption("es");await format.selectOption("vtt");await panel.getByText(caption,{exact:true}).waitFor();
+  const captured=await storyboardExportBlob(p);
+  const approve=panel.getByRole("button",{name:"Review rights and claims",exact:true});await approve.focus();
+  p.once("dialog",dialog=>dialog.accept());await p.keyboard.press("Enter");
+  await panel.getByText(/Owner reviewed/).waitFor();
+  if(refresh){
+    const previous=await panel.elementHandle(),prior=reads;
+    await p.clock.runFor(11000);await p.waitForFunction(el=>!el.isConnected,previous);
+    await panel.getByText(/Owner reviewed/).waitFor();
+    assert.equal(reads,prior+1);
+  }
+  assert.deepEqual({language:await language.inputValue(),format:await format.inputValue(),caption:await panel.locator("li p").textContent()},
+    {language:"es",format:"vtt",caption});
+  assert.equal(posts.length,1);assert.deepEqual(await captured(),[]);
+  await panel.getByRole("button",{name:"Download",exact:true}).focus();await p.keyboard.press("Enter");
+  await panel.getByText("Download requested. Nothing was posted.",{exact:true}).waitFor();
+  const files=await captured();
+  console.log("STORYBOARD_CAPTION_BLOB",JSON.stringify({width,refresh,reads,files,posts:posts.map(row=>row.body)}));
+  assert.deepEqual(files,[{type:"text/vtt",text:vtt,filename:"lesson-19-v1-"+pin.slice(0,10)+"-es.vtt"}]);
+  assert.deepEqual(posts.map(row=>row.body),[
+    {project_id:3,work_id:19,pin,review_id:0,action:"approve",claims:true,rights:true},
+    {project_id:3,work_id:19,pin,review_id:1,action:"export",language:"es"}
+  ]);
+});
+
+for(const width of [320,1180])test("Research current keyboard action outranks an older text selection at "+width,async t=>{
+  const {p,user,open,handlers,reads,posts}=await portal(t,{width});user.briefing=true;
+  await p.setViewportSize({width,height:420});
+  const first={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",
+    brief:"A static educational reference passage.",criterion:"ExactAlpha remains the selected public criterion.",
+    subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
+  const second={...first,scope_id:8,author:"eng",title:"Second independent comparison",
+    criterion:"ExactBeta is another independent criterion."};
+  const third={...second,scope_id:9,title:"Third independent comparison"};
+  let scopes=[first,second,third];
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research:scopes,research_readers:["eng"]});
+  await open("/#activity");
+  const board=p.locator("#research-scopes");await board.waitFor();await board.locator(":scope > summary").press("Enter");
+  const row=id=>board.locator("article.initiative").filter({hasText:new RegExp("#"+id+" v")});
+  const criterion=row(7).getByText("Success criterion · "+first.criterion,{exact:true});
+  const action=row(8).getByRole("button",{name:"Amend scope",exact:true});
+  await criterion.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+  const word=await criterion.evaluate(e=>{
+    const r=document.createRange(),i=e.textContent.indexOf("ExactAlpha");
+    r.setStart(e.firstChild,i);r.setEnd(e.firstChild,i+10);
+    return r.getBoundingClientRect().toJSON();
+  });
+  assert.ok(word.width>0&&word.top>=0&&word.bottom<=420,JSON.stringify(word));
+  await p.mouse.dblclick(word.left+word.width/2,word.top+word.height/2);
+  assert.ok(await criterion.evaluate(e=>e.contains(getSelection().anchorNode)&&getSelection().toString().includes("ExactAlpha")));
+  for(let i=0;i<10&&!await action.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+  await action.evaluate(e=>{window.currentResearchAction=e;window.currentResearchRow=e.closest("article");});
+  const before=await action.evaluate(e=>{const r=e.getBoundingClientRect(),s=getSelection();return {
+    focused:e===document.activeElement,visible:e.matches(":focus-visible"),top:r.top,bottom:r.bottom,
+    selected:s.toString(),oldSelection:s.anchorNode?.parentElement?.closest("article")?.textContent.includes("#7 v"),
+    x:scrollX,y:scrollY};});
+  assert.ok(before.focused&&before.visible&&before.top>=0&&before.bottom<=420,JSON.stringify(before));
+  // WebKit may naturally clear the range as keyboard focus leaves its card.
+  const engine=p.context().browser().browserType().name();
+  assert.ok((before.oldSelection&&before.selected.includes("ExactAlpha"))||
+    (engine==="webkit"&&before.selected===""),JSON.stringify({engine,before}));
+  const changed={...third,scope_revision:3,criterion:"A changed third criterion."};
+  const count=reads.filter(op=>op==="briefing").length;
+  scopes=[second,first,changed];
+  await p.clock.fastForward(16000);
+  await row(9).getByText("Success criterion · "+changed.criterion,{exact:true}).waitFor();
+  const after=await action.evaluate(e=>{const r=e.getBoundingClientRect();return {
+    same:e===window.currentResearchAction&&e.closest("article")===window.currentResearchRow,
+    connected:window.currentResearchAction.isConnected,focused:e===document.activeElement,
+    visible:e.matches(":focus-visible"),top:r.top,bottom:r.bottom,
+    hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  console.log("RESEARCH_FOCUS_AFTER_SELECTION",JSON.stringify({width,before,after}));
+  assert.ok(after.same&&after.connected&&after.focused&&after.visible&&after.hit&&
+    Math.abs(after.top-before.top)<=1&&after.top>=0&&after.bottom<=420,JSON.stringify({before,after}));
+  assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+  assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["revision","wheel","pointer held","different job"])
+test("Research replacement action · "+mode+" at "+width,async t=>{
+  const {p,user,open,handlers,reads,posts}=await portal(t,{width,wheel:mode==="wheel"});user.briefing=true;
+  await p.setViewportSize({width,height:420});
+  const review=mode==="different job";
+  const scope=id=>({scope_id:id,scope_revision:2,author:"eng",reviewer:"owner",title:"Comparison "+id,
+    brief:"Compare the published results.",criterion:"Report the original dates.",subjects:["Public reports"],
+    trial_rule:null,...(review?{decision:"verify",job:id}:{decision:"assign"})});
+  const [other,current,last]=[7,8,9].map(scope);
+  let research=[other,current,last];
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research,research_readers:["eng"]});
+  await open("/#activity");
+  const board=p.locator("#research-scopes"),row=board.locator("article").filter({hasText:"#8 v"});
+  const action=row.getByRole("button",{name:review?"Review earlier evidence":"Amend scope",exact:true});
+  await board.locator(":scope > summary").press("Enter");
+  for(let i=0;i<6&&!await action.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+  const measure=()=>action.evaluate(e=>{
+    const r=e.getBoundingClientRect();
+    return {focused:e===document.activeElement,top:r.top,bottom:r.bottom,scroll:scrollY,
+      hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  });
+  const old=await action.elementHandle(),initial=await measure();
+  assert.ok(initial.focused&&initial.hit&&initial.top>=0&&initial.bottom<=420,JSON.stringify(initial));
+  if(mode==="wheel"){
+    await p.mouse.move(width/2,200);await p.mouse.wheel(0,24);
+    await p.waitForFunction(y=>scrollY===y+24,initial.scroll);
+  }else if(mode==="pointer held"){
+    await action.hover();await p.mouse.down();assert.ok(await action.evaluate(e=>e.matches(":active")));
+  }
+  const before=await measure(),count=reads.filter(op=>op==="briefing").length;
+  research=[{...current,scope_revision:3,criterion:"Use the revised dates.",...(review?{job:14}:{})},other,last];
+  await p.clock.fastForward(16000);await row.getByText(/#8 v3/).waitFor();
+  assert.ok(!await old.evaluate(e=>e.isConnected));
+  const after=await measure();
+  if(mode==="pointer held")await p.mouse.up();
+  assert.equal(await p.locator(".research-editor[open]").count(),0);
+  if(mode==="revision"){
+    assert.ok(after.focused&&after.hit&&Math.abs(after.top-before.top)<=1&&after.top>=0&&after.bottom<=420,JSON.stringify({before,after}));
+    await p.keyboard.press("Enter");
+    const editor=p.locator(".research-editor[open]");
+    assert.equal(await editor.locator('[name="criterion"]').inputValue(),"Use the revised dates.");
+    await editor.getByRole("button",{name:"Cancel"}).click();
+  }else assert.equal(after.scroll,before.scroll,JSON.stringify({before,after}));
+  assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+  assert.deepEqual(posts,[]);
 });

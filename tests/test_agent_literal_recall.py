@@ -44,6 +44,20 @@ class LiteralRecall(TestCase):
                              [exact,lower,budget])
         self.assertNotIn(unrelated,[row["id"] for row in a.recall("it budget")])
 
+    def test_oversized_note_preserves_a_readable_literal_match(self):
+        a=self.agent
+        short="IT budget approved."
+        long="IT budget details "+("review material "*95).strip()+"."
+        key=a.remember(short+" "+long)
+        a.remember("An unrelated topic.")
+        for query in ("budget", "it budget", "IT budget", "it_budget"):
+            with self.subTest(query=query), a.store() as db:
+                selector=dict(query=query,cursor="",open=[])
+                page,pin=agent_recall.capture_page(db,a,selector)
+                self.assertEqual([r["id"] for r in page["items"]],[key])
+                self.assertEqual(page["items"][0]["text"],short)
+                self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
+
     def test_pagination_and_exact_current_source_receipts(self):
         a=self.agent
         key=a.remember("IT budget line. "+"Neutral background sentence. "*70+"Budget later line.")

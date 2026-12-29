@@ -343,16 +343,22 @@ def _snippet(text, terms, identifiers=(), *, soft=(), direct_note=False, legacy_
         candidate = _excerpt(parts, terms, identifiers, soft)
         if not excerpt or (client_terms._match_score(candidate, terms, identifiers, soft)
                            > client_terms._match_score(excerpt, terms, identifiers, soft)):
+            excerpt = candidate
+    # A direct note may still contain readable, relevant complete sentences
+    # when its ordinary strongest sentence exceeds the field bound.
+    if not excerpt and direct_note and terms and not (identifiers or soft):
+        candidate = _excerpt(parts, terms, readable=True)
+        if client_terms._match_score(candidate, terms):
             return candidate
     return excerpt
 
 
-def _excerpt(parts, terms, identifiers=(), soft=()):
+def _excerpt(parts, terms, identifiers=(), soft=(), *, readable=False):
     if not parts:
         return ""
     # A spelling hint must not displace readable evidence with a sentence
     # that cannot fit. Older receipts keep their original sentence choice.
-    candidates=(n for n,part in enumerate(parts) if not (identifiers or soft) or len(part.encode())<=_FIELD)
+    candidates=(n for n,part in enumerate(parts) if not (identifiers or soft or readable) or len(part.encode())<=_FIELD)
     i = max(candidates, key=lambda n: (client_terms._match_score(parts[n],terms,identifiers,soft), n),default=None)
     if i is None:
         return ""

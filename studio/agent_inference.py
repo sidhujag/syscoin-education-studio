@@ -61,7 +61,7 @@ _DEFAULT = models.LOCAL[0]
 _POLICIES = ("fixed", "fast", "economy", "measured")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:.-]{0,99}")
 _UNSET = object()
-SOURCE_REFUSED = "Current source could not be confirmed before dispatch."
+SOURCE_REFUSED = agent_outcomes.SOURCE_REFUSED
 
 
 def install(db):
@@ -1113,7 +1113,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             return _grant_current(tx, row)
 
         if (sponsored is not None or before_send is not None or frame) and not authorized(db):
-            return _hold(target, "Authorization changed before dispatch.")
+            return _hold(target, agent_outcomes.AUTHORIZATION_CHANGED)
         if mail_turn is not None and not agent_outcomes.mail_parent(db,actor,objective,target,
                 decision["effort"],row["payer"],mail_turn):
             return _hold(target,"The original private mail turn changed.")
@@ -1177,7 +1177,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             except Exception:
                 current=False
             if not current:
-                raise pools.Refused("Authorization changed before dispatch.")
+                raise pools.Refused(agent_outcomes.AUTHORIZATION_CHANGED)
 
         def before_post():
             # A committed reservation is not proof that request bytes left the worker.

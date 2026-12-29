@@ -112,6 +112,13 @@ class SourceDispatch(TestCase):
         self.a = Agent(self.a.path)
         return mail.idle(self.a,self.send,mail_tools=True,distinguish_wait=True)
 
+    def assert_ranking(self, *, ranked, completed=0, charges=1):
+        with self.a.store() as db:
+            (objective,), = db.execute("SELECT DISTINCT objective FROM agent_model_runs")
+            row, = ai.measurements(db,self.a.actor,objective)
+        self.assertEqual((row["attempts"],row["completed"],row["charges"]),(1,completed,charges))
+        self.assertEqual((row["ranked_attempts"],row["ranked_completed"]),(ranked,completed))
+
     def assert_refused(self, paid_before=0):
         state = self.wake()
         self.assertEqual(self.http.request.call_count,paid_before)
@@ -129,6 +136,7 @@ class SourceDispatch(TestCase):
         self.assertEqual(self.wake(),"inactive")
         self.assertEqual(self.http.request.call_count,paid_before)
         self.assertFalse(self.delivered)
+        self.assert_ranking(ranked=0,charges=paid_before+1)
 
     def test_direct_partial_attachment_removed_at_connect(self):
         self.after_connection = lambda: self.previews.__setitem__(1,None)
@@ -200,6 +208,7 @@ class SourceDispatch(TestCase):
         self.assertEqual(len(self.delivered),1)
         self.assertEqual(self.wake(),"idle")
         self.http.request.assert_called_once()
+        self.assert_ranking(ranked=1,completed=1)
 
     def test_selected_shared_page_withdrawn_at_connect(self):
         self.previews = []
@@ -264,6 +273,7 @@ class SourceDispatch(TestCase):
         self.http.request.assert_called_once()
         self.assertEqual(self.wake(),"held")
         self.http.request.assert_called_once()
+        self.assert_ranking(ranked=1)
 
     def test_source_verifier_requires_explicit_true(self):
         # Test the generic gate as well as the SDK call site. No truthy
@@ -305,6 +315,7 @@ class SourceDispatch(TestCase):
         self.assertEqual((receipt["state"],receipt["cost_micros"]),("failed",0))
         self.assertEqual(receipt["reason"],"Authorization changed before dispatch.")
         self.http.request.assert_not_called()
+        self.assert_ranking(ranked=0)
 
     def test_non_callable_verifier_does_not_reserve(self):
         offer = agent_mail_context._Mail({}, {}, {}, 0, 0, "source-proof")

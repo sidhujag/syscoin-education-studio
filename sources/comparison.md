@@ -34,6 +34,8 @@ The upstream encoder needs `ceil(1,048,607 ÷ 126,976) = 9` blobs. Syscoin fits 
 
 ## How networks publish rollup data
 
+**Studio teaching note — deployment scope.** The Syscoin PoDA row below describes ordinary PoDA before native activation. In the native proof integration, the reference median time past (MTP) comes from the same branch for both ordinary data and proof publications. Missing historical bytes can leave synchronization pending until the node checks them or authenticates the exact finalized history covering that publication. The adjusted-time rule below does not establish readiness under the native rules. Follow the rules active at the carrier block's height. See Retention and replay in the data availability source and When a node can omit the bytes in the native proofs source.
+
 | Publication path | Commitment and availability check | History and settlement |
 | --- | --- | --- |
 | **Syscoin PoDA** | For a block whose median time is at most two hours behind the node’s adjusted time, Core requires the whole blob and checks its hash. Outside that window, a syncing node can validate the block with the commitment alone. A reader with the bytes can recompute the BLAKE2s-256 or Keccak-256 digest. | Core serves blobs within a bounded window. Archive operators can retain them for replay. AuxPoW and the active ChainLock policy establish Core ordering and finality. The rollup's configured verifier checks its execution proof. Core byte-presence rule · PoDA retention |

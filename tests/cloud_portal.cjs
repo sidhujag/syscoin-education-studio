@@ -49738,3 +49738,121 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
     }
   }
 });
+
+for(const width of [320,1180])for(const mode of ["unrelated delivery","reordered","same receipt changed","same revision edited","same receipt removed","duplicate identity","new batch","action available","failed read"])
+test("Agent2 Settings · read-only invitation receipt text selection "+mode+" "+width,async t=>{
+  const older={...pendingEmail,ref:"aabbccddeeff0011".repeat(2),revision:2,masked:"f•••@r•••.invalid",state:"claimed"};
+  const waiting={...pendingEmail,delivery:"queued"};
+  const f=await emailPage(t,{width,invites:[older,waiting]}),{p,email,posts,reads,handlers,team}=f;
+  await p.setViewportSize({width,height:480});
+  const selected=p.locator("#email-invitations article").filter({hasText:"aabbccdd"}),
+    label=selected.locator("strong"),another=p.locator("#email-invitations article").filter({hasText:"19876543"});
+  await label.waitFor();assert.equal(await selected.locator("button").count(),0);
+  await label.scrollIntoViewIfNeeded();
+  assert.equal(await label.textContent(),"f•••@r•••.invalid · aabbccdd");
+  // Select the exact masked receipt identifier with native pointer drag.
+  const point=await label.evaluate(el=>{
+    const n=el.firstChild,start=n.data.indexOf("aabbccdd"),r=document.createRange();r.setStart(n,start);r.setEnd(n,start+8);
+    const b=r.getBoundingClientRect();return {left:b.left,right:b.right,y:b.top+b.height/2};
+  });
+  await p.mouse.move(point.left+.1,point.y);await p.mouse.down();await p.mouse.move(point.right-.1,point.y,{steps:8});await p.mouse.up();
+  const prior=await label.evaluate(el=>{
+    window.agent2InviteLabel=el;window.agent2InviteRow=el.closest("article");
+    const s=getSelection();return {text:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode)};
+  });
+  assert.deepEqual(prior,{text:"aabbccdd",owned:true});
+  const before=reads.filter(op=>op==="assembly").length;
+  if(mode==="same receipt changed"){older.state="revoked";older.revision++;}
+  if(mode==="same revision edited")older.masked="g•••@r•••.invalid";
+  if(mode==="same receipt removed")email.invites.splice(0,1);
+  if(mode==="duplicate identity")email.invites.push({...older});
+  if(mode==="new batch")team.batch="synthetic-next-batch";
+  if(mode==="action available"){older.state="pending";older.delivery="sent";}
+  if(mode==="reordered")email.invites.reverse();
+  if(mode==="failed read")handlers.assembly=()=>({status:503,error:"Synthetic unavailable"});
+  waiting.delivery="sent";
+  const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="assembly");
+  await p.clock.fastForward(15100);await (await response).finished();
+  if(mode==="failed read")await p.locator("#email-invitations").waitFor({state:"hidden"});
+  else await another.getByText(/Invitation sent/).waitFor();
+  const observed=await p.evaluate(()=>{
+    const s=getSelection(),el=window.agent2InviteLabel;
+    return {text:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode),
+      connected:el.isConnected,rowConnected:window.agent2InviteRow.isConnected};
+  });
+  console.log("AGENT2 INVITE SELECTION",JSON.stringify({width,mode,prior,observed}));
+  assert.equal(reads.filter(op=>op==="assembly").length,before+1);
+  if(mode==="same receipt changed")assert.match(await selected.textContent(),/Revoked/);
+  if(["same receipt removed","failed read"].includes(mode))assert.equal(await selected.count(),0);
+  if(mode==="same revision edited")assert.match(await selected.textContent(),/g•••@r•••.invalid/);
+  if(mode==="duplicate identity")assert.equal(await selected.count(),2);
+  if(mode==="action available")assert.equal(await selected.locator("button").count(),2);
+  if(mode==="reordered")assert.match(await p.locator("#email-invitations article").first().textContent(),/19876543/);
+  assert.deepEqual(observed,["unrelated delivery","reordered"].includes(mode)?{text:"aabbccdd",owned:true,connected:true,rowConnected:true}:
+    {text:"",owned:false,connected:false,rowConnected:false});
+  assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])for(const mode of ["unrelated registry","unrelated measured registry","catalog expanded","selected registry","unrelated card"])test("Agent2 Research passive registry reader · "+mode+" at "+width,async t=>{
+ const {p,user,open,handlers,reads,posts}=await portal(t,{width});
+ await p.setViewportSize({width,height:420});user.briefing=true;
+ const selected={scope_id:7,scope_revision:2,author:"dev-1",title:"Selected historical reading",brief:"Complete original public context.",
+   criterion:"Distinct evidence remains readable throughout review.",subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
+ const adjacent={...selected,scope_id:8,title:"Adjacent measured comparison",criterion:"Separate evidence requirement.",
+   trial_rule:{minimum_executions:2,trial_check:"target",comparator:"gte",target:1},benchmark_minimums:{"Synthetic reference":1}};
+ if(mode==="selected registry")Object.assign(selected,{trial_rule:adjacent.trial_rule,benchmark_minimums:adjacent.benchmark_minimums});
+ if(mode==="unrelated measured registry")Object.assign(selected,{trial_rule:adjacent.trial_rule,benchmark_minimums:{"Own reference":1}});
+ let measurements={"Synthetic reference":{metric:"Recorded metric A",unit:"units"},"Own reference":{metric:"Own stable metric",unit:"items"}};
+ let benchmarks=["Synthetic reference","Own reference"];
+ const project={id:17,category:"Project",lead_id:"eng",title:"Reference project A",status:"active",updated_at:now};
+ let held=null;
+ handlers.briefing=()=>held?held():{items:[project],threads:[],retired:[],research:[selected,adjacent],research_readers:["eng"],benchmarks,measurements};
+ await open("/#activity");const panel=p.locator("#research-scopes");
+ await panel.waitFor();await panel.locator(":scope>summary").press("Enter");
+ const first=panel.locator("article.initiative").filter({hasText:selected.title});
+ const other=panel.locator("article.initiative").filter({hasText:adjacent.title});
+ const text=first.getByText("Success criterion · "+selected.criterion,{exact:true});
+ await text.waitFor();await other.getByText("Measures Recorded metric A (units).",{exact:true}).waitFor();
+ const count=reads.filter(op=>op==="briefing").length;
+ const started=Promise.withResolvers(),finish=Promise.withResolvers();
+ held=()=>{started.resolve();return finish.promise;};
+ t.after(()=>finish.resolve({items:[project],threads:[],retired:[],research:[selected,adjacent],research_readers:["eng"],benchmarks,measurements}));
+ await p.clock.fastForward(31000);await started.promise;
+ await text.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const coords=await text.evaluate(el=>{
+   const t=el.firstChild,r=new Range(),start=t.textContent.indexOf("Distinct");
+   r.setStart(t,start);r.setEnd(t,start+"Distinct".length);
+   const b=r.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2,hit:el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))};
+ });
+ assert.ok(coords.hit,JSON.stringify(coords));await p.mouse.dblclick(coords.x,coords.y);
+ const old=await first.elementHandle(),before=await text.evaluate(el=>{
+   const s=getSelection();return {selection:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode),text:el.closest("article").innerText,scroll:scrollY};
+ });
+ assert.ok(before.owned&&before.selection==="Distinct",JSON.stringify(before));
+ if(mode==="unrelated card"||mode==="catalog expanded"){
+   adjacent.title="Adjacent updated current comparison";
+   if(mode==="catalog expanded"){benchmarks=[...benchmarks,"Fresh independent benchmark"];measurements={...measurements,"Fresh independent benchmark":{metric:"Fresh metric",unit:"items"}};}
+ }else measurements={...measurements,"Synthetic reference":{metric:"Recorded metric B",unit:"units"}};
+ held=null;finish.resolve({items:[project],threads:[],retired:[],research:[selected,adjacent],research_readers:["eng"],benchmarks,measurements});
+ if(mode==="unrelated card"||mode==="catalog expanded")await panel.getByText(adjacent.title,{exact:true}).waitFor();
+ else await other.getByText("Measures Recorded metric B (units).",{exact:true}).waitFor();
+ const changed=mode==="selected registry";
+ if(changed)await first.getByText("Measures Recorded metric B (units).",{exact:true}).waitFor();
+ const after=await text.evaluate(el=>{const s=getSelection();return {selection:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode),text:el.closest("article").innerText,scroll:scrollY};});
+ after.connected=await old.evaluate(el=>el.isConnected);
+ console.log("AGENT2_RESEARCH_REGISTRY_READER",JSON.stringify({width,mode,before,after}));
+ assert.deepEqual(posts,[]);
+ assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+ if(changed){assert.notEqual(after.text,before.text);assert.equal(after.selection,"");assert.equal(after.connected,false);}
+ else{
+   assert.equal(after.text,before.text);
+   assert.ok(after.connected&&after.owned&&after.selection===before.selection,JSON.stringify({mode,before,after}));
+   if(mode==="catalog expanded"){
+     await first.getByRole("button",{name:"Amend scope",exact:true}).click();
+     const editor=p.locator(".research-editor[open]");
+     await editor.waitFor();
+     assert.equal(await editor.getByText("Fresh independent benchmark",{exact:true}).count(),1);
+     await editor.getByRole("button",{name:"Cancel",exact:true}).click();
+     await editor.waitFor({state:"hidden"});assert.deepEqual(posts,[]);
+   }
+ }
+});

@@ -13,7 +13,7 @@ import sys
 if __name__=="__main__":
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 
-from studio import org_benchmark, org_rpc_benchmark
+from studio import org_benchmark
 
 
 def replay(seed=42,target=2):
@@ -27,9 +27,6 @@ def replay_fixture(name,seed,setting):
             raise ValueError("Choose a target from 1 to 10000.")
         program=org_benchmark.source(seed)
         measure=lambda numbers:org_benchmark.measure(numbers,seed,setting)
-    elif name==org_rpc_benchmark.NAME:
-        program=org_rpc_benchmark.source(seed,setting)
-        measure=lambda numbers:org_rpc_benchmark.measure(numbers,seed,setting)
     else:
         raise ValueError("Choose a built-in benchmark.")
     runs=[]

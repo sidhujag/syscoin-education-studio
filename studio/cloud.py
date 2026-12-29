@@ -84,7 +84,7 @@ class Service:
         self.identity = cloud_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
         self.vault = cloud_vault.Vault(pool,config.encryption)
         self.swarm = SimpleNamespace(
-            db_path=Workspace(pool,None),
+            db_path=Workspace(pool),
             org_community_viewers=lambda:config.viewers,
             org_deployment=config.deployment,org_parallelism=config.workers,
             org_shutdown=threading.Event(),

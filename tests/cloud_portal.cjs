@@ -331,11 +331,11 @@ test("Portal fixture · late setup preserves an exact initial epoch and relative
   assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])test("Opt-in contributor can report a stop, ask and withdraw at "+width,async t=>{
+for(const width of [320,1180])test("Opt-in contributor can join, ask and withdraw at "+width,async t=>{
   const {p,open,user,handlers,reads,posts}=await portal(t,{role:"viewer",width});
   user.community=true;
   const person={id:9,revision:1,state:"invited",credit:"",posts:[]};
-  const project={id:"trial",label:"Primera prueba",brief:"Usa un bloque público.",kind:"es-zksys",
+  const project={id:"trial",label:"Primera prueba",brief:"Usa un bloque público.",kind:"general",
     start:now-5,initial_end:now+604795,end:now+1209595,members:[person]};
   let available=true,lost=true;
   handlers.community=()=>({owner:false,can_invite:false,now,projects:available?[project]:[]});
@@ -345,9 +345,7 @@ for(const width of [320,1180])test("Opt-in contributor can report a stop, ask an
     if(body.action==="join"){
       assert.equal(body.consent,true);
       person.state="active";person.credit=body.credit;
-    }else if(body.action==="attempt")person.attempted=person.first_action=now;
-    else if(body.action==="outcome")person.stopped=body.step;
-    else if(body.action==="question"){
+    }else if(body.action==="question"){
       if(lost){lost=false;return "drop";}
       person.posts.push({id:71,ticket:22,state:"pending",kind:"question",body:body.body});
     }else if(body.action==="withdraw")available=false;
@@ -361,59 +359,23 @@ for(const width of [320,1180])test("Opt-in contributor can report a stop, ask an
   assert.equal(posts.length,0);
   assert.equal(await area.locator("[name=email]").count(),0);
   await area.locator("[name=credit]").fill("Luna");
-  await area.getByRole("button",{name:"Quiero participar"}).click();
+  await area.getByRole("button",{name:"Join voluntarily"}).click();
   const body=area.locator("textarea[name=body]");
   await body.fill("¿Dónde está el explorador?");
-  await area.getByRole("button",{name:"Ya empecé la prueba"}).click();
-  await area.locator("[name=step]").selectOption("explorer");
-  await area.getByRole("button",{name:"Registrar resultado"}).click();
-  await area.getByText(/Primer obstáculo/).waitFor();
   assert.equal(await body.inputValue(),"¿Dónde está el explorador?");
-  await area.getByRole("button",{name:"Enviar al responsable"}).click();
+  await area.getByRole("button",{name:"Share with the owner"}).click();
   await area.getByText(/Could not confirm/).waitFor();
-  await area.getByRole("button",{name:"Enviar al responsable"}).click();
-  await area.getByText(/Pregunta · #22/).waitFor();
+  await area.getByRole("button",{name:"Share with the owner"}).click();
+  await area.getByText(/Question · #22/).waitFor();
   assert.equal(posts.at(-1).body.request_id,posts.at(-2).body.request_id);
   assert.equal(await body.inputValue(),"");
   assert.equal(await area.evaluate(e=>e.scrollWidth-e.clientWidth),0);
   p.once("dialog",d=>d.accept());
-  await area.getByRole("button",{name:"Retirarme del proyecto"}).click();
+  await area.getByRole("button",{name:"Withdraw"}).click();
   await p.locator("#community").waitFor({state:"hidden"});
   assert.ok(!reads.includes("briefing")&&!reads.includes("settings"));
   assert.ok(posts.every(q=>q.op==="contribute"));
   assert.doesNotMatch(await p.textContent("#community-panel"),/Luna|explorador/);
-});
-
-for(const width of [320,1180])test("Reading the Spanish tutorial is optional and separate from starting at "+width,async t=>{
-  const {p,open,user,handlers,posts}=await portal(t,{role:"viewer",width});
-  user.community=true;
-  const scope="a".repeat(64);
-  const person={id:9,revision:2,state:"active",credit:"",posts:[],tutorial:{scope,revisions:[3]}};
-  const project={id:"tutorial",label:"Prueba",brief:"Elige zkSYS Genesis (57057).",kind:"es-zksys",
-    start:now-5,initial_end:now+604795,end:now+1209595,members:[person]};
-  handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
-  handlers.contribute=body=>{
-    assert.equal(body.action,"confirm_tutorial");
-    assert.equal(body.scope,scope);assert.equal(body.confirmed,true);
-    assert.equal(body.member,9);assert.equal(body.revision,2);
-    person.tutorial={confirmed:true};
-    return posts.length===1?"drop":handlers.community();
-  };
-  await open("/#activity");await p.click("#community > summary");
-  const panel=p.locator("#community-panel"),read=panel.getByRole("button",{name:/Leí la guía de arriba · v3/});
-  await panel.getByText(project.brief).waitFor();
-  assert.ok(await panel.getByText("Ya empecé la prueba").isEnabled());
-  await panel.locator("textarea[name=body]").fill("¿Dónde está mi ejemplo?");
-  p.once("dialog",d=>d.dismiss());await read.click();
-  assert.equal(posts.length,0);
-  p.once("dialog",d=>d.accept());await read.click();
-  await panel.getByText(/Could not confirm/).waitFor();
-  p.once("dialog",d=>d.accept());await read.click();
-  await panel.getByText("Lectura confirmada.").waitFor();
-  assert.equal(posts.length,2);assert.deepEqual(posts[0].body,posts[1].body);
-  assert.ok(await panel.getByText("Ya empecé la prueba").isEnabled());
-  assert.equal(await panel.locator("textarea[name=body]").inputValue(),"¿Dónde está mi ejemplo?");
-  assert.equal(await panel.evaluate(e=>e.scrollWidth-e.clientWidth),0);
 });
 
 for(const width of [320,1180])test("Contributor current owner reply and private resolution at "+width,async t=>{
@@ -421,7 +383,7 @@ for(const width of [320,1180])test("Contributor current owner reply and private 
   owner.user.community=guest.user.community=true;
   const post={id:41,ticket:27,kind:"question",body:"Pregunta personal",state:"pending"};
   const person={id:9,revision:1,state:"active",posts:[post]};
-  const project={id:"trial",label:"Prueba",brief:"Usa la guía.",kind:"es-zksys",evidence:[],
+  const project={id:"trial",label:"Prueba",brief:"Usa la guía.",kind:"general",evidence:[],
     start:now-5,initial_end:now+604795,end:now+1209595,members:[person]};
   const view=isOwner=>({owner:isOwner,can_invite:false,now,projects:[structuredClone(project)]});
   owner.handlers.community=()=>view(true);guest.handlers.community=()=>view(false);
@@ -452,10 +414,10 @@ for(const width of [320,1180])test("Contributor current owner reply and private 
   owner.p.once("dialog",d=>d.accept());await submit.click();
   await op.getByText("Comprueba la etiqueta completa.",{exact:true}).waitFor();
   assert.equal(owner.posts.length,2);assert.deepEqual(owner.posts[0].body,owner.posts[1].body);
-  await gp.getByText("Actualizar proyectos").click();
+  await gp.getByText("Refresh projects").click();
   await gp.getByText("Comprueba la etiqueta completa.",{exact:true}).waitFor();
-  await gp.getByRole("button",{name:width===320?"Sigo con la duda":"Se resolvió",exact:true}).click();
-  await gp.getByText(width===320?"Sigue pendiente":"Confirmaste la solución",{exact:true}).waitFor();
+  await gp.getByRole("button",{name:width===320?"I still need help":"That resolved it",exact:true}).click();
+  await gp.getByText(width===320?"More help requested":"Confirmed by requester",{exact:true}).waitFor();
   for(const panel of [op,gp])assert.equal(await panel.evaluate(e=>e.scrollWidth-e.clientWidth),0);
 });
 
@@ -463,7 +425,7 @@ for(const width of [320,390])test("Contributor normal question drafts survive on
   const {p,open,user,handlers,posts,reads}=await portal(t,{role:"viewer",width});
   user.community=true;
   const person={id:9,revision:1,state:"active",posts:[]};
-  const project={id:"trial",label:"Prueba",brief:"Usa la guía.",kind:"es-zksys",
+  const project={id:"trial",label:"Prueba",brief:"Usa la guía.",kind:"general",
     start:now-5,initial_end:now+604795,end:now+1209595,members:[person]};
   const projects=[project];
   handlers.community=()=>({owner:false,can_invite:false,now,projects});
@@ -474,7 +436,7 @@ for(const width of [320,390])test("Contributor normal question drafts survive on
   const copy="El selector solo aparece cuando cierro la guía.";await note.fill(copy);
   const refresh=async()=>{
     const done=p.waitForResponse(r=>r.url().endsWith("op=community"));
-    await panel.getByText("Actualizar proyectos").click();await done;
+    await panel.getByText("Refresh projects").click();await done;
     await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
   };
   await refresh();assert.ok(await note.isVisible());assert.equal(await note.inputValue(),copy);
@@ -501,7 +463,7 @@ for(const width of [320,1180])test("New human contributor question and owner ans
   for(const x of [owner,guest,other])x.user.community=true;
   other.user.email="other@example.invalid";
   const member={id:9,revision:1,state:"active",posts:[]},elsewhere={id:10,revision:1,state:"active",posts:[]};
-  const project={id:"trial",kind:"es-zksys",label:"Prueba",brief:"Usa la guía.",evidence:[],
+  const project={id:"trial",kind:"general",label:"Prueba",brief:"Usa la guía.",evidence:[],
     start:now-1,initial_end:now+604799,end:now+1209599};
   const show=(own,members)=>({owner:own,can_invite:false,now,projects:[{...project,members}]});
   owner.handlers.community=()=>show(true,[member,elsewhere]);guest.handlers.community=()=>show(false,[member]);
@@ -528,19 +490,19 @@ for(const width of [320,1180])test("New human contributor question and owner ans
   const op=owner.p.locator("#community-panel"),gp=guest.p.locator("#community-panel"),xp=other.p.locator("#community-panel");
   await op.locator('[data-project="trial"] > summary').click();
   await gp.locator('[data-key="post-9"] [name=body]').fill(question);
-  await gp.getByRole("button",{name:"Enviar al responsable"}).click();await gp.getByText(question,{exact:true}).waitFor();
+  await gp.getByRole("button",{name:"Share with the owner"}).click();await gp.getByText(question,{exact:true}).waitFor();
   assert.equal(await gp.locator('[name=topic], [name=detail]').count(),0);
   assert.doesNotMatch(await gp.innerText(),/Consultar a la IA de Comunidad|Aportar o cuestionar/);
   await op.getByText("Refresh projects").click();await op.getByText(question,{exact:true}).waitFor();
   const reply=op.locator('[data-key="reply-61-pending"] [name=body]');await reply.fill(answer);
   owner.p.once("dialog",d=>d.accept());await op.getByRole("button",{name:"Share reply",exact:true}).click();
   await op.getByText(answer,{exact:true}).waitFor();
-  await gp.getByText("Actualizar proyectos").click();await gp.getByText(answer,{exact:true}).waitFor();
-  await xp.getByText("Actualizar proyectos").click();
+  await gp.getByText("Refresh projects").click();await gp.getByText(answer,{exact:true}).waitFor();
+  await xp.getByText("Refresh projects").click();
   await other.p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
   assert.equal(await xp.getByText(question,{exact:true}).count(),0);assert.equal(await xp.getByText(answer,{exact:true}).count(),0);
   assert.equal(await xp.getByRole("button",{name:"Share reply",exact:true}).count(),0);
-  await gp.getByText("Se resolvió",{exact:true}).click();await gp.getByText("Confirmaste la solución").waitFor();
+  await gp.getByText("That resolved it",{exact:true}).click();await gp.getByText("Confirmed by requester").waitFor();
   assert.deepEqual(owner.posts.map(r=>r.body.action),["answer"]);
   assert.deepEqual(guest.posts.map(r=>r.body.action),["question","resolve"]);
   assert.deepEqual(other.posts,[]);
@@ -550,11 +512,12 @@ for(const width of [320,1180])test("New human contributor question and owner ans
 test("Community owner confirms one invitation without exposing Studio management to the viewer",async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width:390});
   user.community=true;
-  const projects=[];
+  const prior={id:"control",label:"Earlier feedback",brief:"First feedback",kind:"general",start:now-1209600,initial_end:now-604800,end:now-10,evidence:[],members:[]};
+  const projects=[prior];
   handlers.community=()=>({owner:true,can_invite:true,now,projects});
   handlers.contribute=body=>{
     assert.equal(body.action,"invite");assert.equal(body.approved,true);
-    assert.equal(body.email,"viewer@example.invalid");
+    assert.equal(body.email,"viewer@example.invalid");assert.equal(body.kind,"general");assert.ok(!Object.hasOwn(body,"observer"));assert.equal(body.baseline,prior.id);
     projects.push({id:"one",label:body.label,brief:body.brief,kind:body.kind,
       start:now,initial_end:now+604800,end:now+1209600,evidence:[],
       members:[{id:8,state:"invited",revision:1,credit:"",posts:[]}]});
@@ -563,10 +526,13 @@ test("Community owner confirms one invitation without exposing Studio management
   await open("/#activity");await p.click("#community > summary");
   const area=p.locator("#community-panel");
   await area.getByText("Start an opt-in project").click();
-  await area.locator("[name=kind]").selectOption("es-zksys");
   await area.locator("[name=label]").fill("Prueba");
   await area.locator("[name=brief]").fill("Usa un bloque público.");
   await area.locator("[name=email]").fill("viewer@example.invalid");
+  await area.locator("[name=baseline]").selectOption(prior.id);
+  await area.getByText("Refresh projects").click();
+  await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+  assert.equal(await area.locator("[name=baseline]").inputValue(),prior.id);
   p.once("dialog",d=>d.dismiss());
   await area.getByRole("button",{name:"Invite in Studio"}).click();
   assert.equal(posts.length,0);
@@ -574,36 +540,43 @@ test("Community owner confirms one invitation without exposing Studio management
   await area.getByRole("button",{name:"Invite in Studio"}).click();
   await area.getByText("Invitation saved in Studio.").waitFor();
   assert.equal(posts.length,1);
-  await area.getByText("Prueba · zkSYS en español").click();
+  await area.getByText("Prueba").click();
   await area.getByText(/Contributor #8 · Invited/).waitFor();
   assert.doesNotMatch(await area.innerText(),/viewer@example.invalid/);
 });
 
-for(const width of [320,1180])test("Community invitations · generic default and explicit specialized guidance at "+width,async t=>{
+for(const width of [320,1180])test("Community generic follow-up records only explicit current contributor return at "+width,async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{role:"viewer",width});
+  user.community=true;
+  const person={id:9,revision:3,state:"active",credit:"Luna",first_action:now-2*86400,posts:[]};
+  const project={id:"feedback",kind:"general",label:"Feedback",brief:"Describe your experience.",
+    start:now-604900,initial_end:now-100,end:now+604700,members:[person]};
+  handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+  handlers.contribute=body=>{
+    assert.equal(body.action,"return");assert.equal(body.member,9);assert.equal(body.revision,3);
+    assert.equal(body.confirmed,true);person.returned=now;person.revision++;return handlers.community();
+  };
+  await open("/#activity");await p.click("#community > summary");
+  const panel=p.locator("#community-panel"),action=panel.getByRole("button",{name:"I returned to this project"});
+  await action.waitFor();assert.deepEqual(posts,[]);
+  assert.equal(await panel.locator("[name=step],[name=receipt]").count(),0);
+  await action.click();await panel.getByText("Return recorded",{exact:true}).waitFor();
+  assert.equal(posts.length,1);assert.equal(await action.count(),0);
+});
+
+for(const width of [320,1180])test("Community invitations · generic purpose and draft at "+width,async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width});
   user.community=true;handlers.community=()=>({owner:true,can_invite:true,now,projects:[]});
   await open("/#activity");await p.click("#community > summary");
   const area=p.locator("#community-panel");
   await area.getByText("Start an opt-in project").click();
-  const kind=area.locator("[name=kind]"),brief=area.locator("[name=brief]"),hint=area.locator("#community-brief-hint");
-  assert.equal(await kind.inputValue(),"general");
+  const brief=area.locator("[name=brief]"),hint=area.locator("#community-brief-hint");
   assert.match(await hint.innerText(),/purpose.*feedback/);
   assert.equal(await brief.getAttribute("aria-describedby"),"community-brief-hint");
-  assert.ok(await area.locator("[name=observer]").isDisabled());
+  assert.equal(await area.locator("[name=observer],[name=kind]").count(),0);
   await brief.fill("A draft for this group.");
-  await kind.selectOption("es-zksys");
-  assert.match(await hint.innerText(),/testnet guide in Spanish/);
   await area.getByText("Refresh projects").click();
   await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
-  assert.equal(await kind.inputValue(),"es-zksys");
-  assert.match(await hint.innerText(),/testnet guide in Spanish/);
-  assert.equal(await brief.inputValue(),"A draft for this group.");
-  await kind.selectOption("zksys-build");
-  assert.match(await hint.innerText(),/witnessed local build/);
-  assert.ok(await area.locator("[name=observer]").isVisible());
-  await kind.selectOption("general");
-  assert.match(await hint.innerText(),/purpose.*feedback/);
-  assert.ok(await area.locator("[name=observer]").isDisabled());
   assert.equal(await brief.inputValue(),"A draft for this group.");
   assert.deepEqual(posts,[]);
 });
@@ -616,8 +589,7 @@ for(const width of [320,1180])test("Pass29 passive Community evidence labels ide
   const project=(id,label,kind,start,evidence)=>({id,label,kind,start,initial_end:start+week,end:start+2*week,
     brief:"Read the educational aggregate, not individual activity.",members:[],evidence});
   const finished=now-10,projects=[
-    project("closed","Completed report","es-zksys",finished-2*week,[
-      metric("onboarding_completion",3,5,2,1,finished-week,null),
+    project("closed","Completed report","general",finished-2*week,[
       metric("return_7d",2,5,0,1,finished,.4,{initial:5,recorded:2}),
       metric("question_resolution",3,7,2,1,finished,null),
       metric("repeat_questions",1,7,2,1,finished,null)
@@ -639,13 +611,12 @@ for(const width of [320,1180])test("Pass29 passive Community evidence labels ide
     const box=p.locator('[data-project="'+item.id+'"]');
     await box.locator(":scope > summary").click();
     found[item.id]=(await box.locator(":scope > small").allInnerTexts()).filter(text=>
-      /^(Reported task completions|Task completed|Community follow-ups|Confirmed resolutions|Asked again) ·/.test(text));
+      /^(Community follow-ups|Confirmed resolutions|Asked again) ·/.test(text));
     assert.ok(await box.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   }
   assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="community").length,1);
   assert.deepEqual(found,{
     closed:[
-      "Reported task completions · 3 of 5 reported outcomes · 2 participants without a reported outcome · 1 participant withdrawn · Inconclusive",
       "Community follow-ups · 2 of 5 initial participants · 0 initial participants pending observation · 1 participant withdrawn",
       "Confirmed resolutions · 3 of 7 questions with requester feedback recorded in the measurement window · 2 questions without requester feedback recorded in the measurement window · 1 participant withdrawn · Inconclusive",
       "Asked again · 1 of 7 questions with requester feedback recorded in the measurement window · 2 questions without requester feedback recorded in the measurement window · 1 participant withdrawn · Inconclusive"
@@ -711,7 +682,8 @@ for(const width of [320,1180])test("Pass29 passive Community fixed-window questi
   });
 });
 
-for(const kind of ["general","es-zksys"])test("Community contributions · source guidance matches supported categories for "+kind,async t=>{
+test("Community contributions · source guidance matches supported categories",async t=>{
+  const kind="general";
   const {p,open,user,handlers,posts}=await portal(t,{role:"viewer",width:320});
   user.community=true;
   handlers.community=()=>({owner:false,can_invite:false,now,projects:[{id:"one",kind,label:"Feedback",brief:"Example",
@@ -741,13 +713,13 @@ for(const kind of ["general","es-zksys"])test("Community contributions · source
   const panel=p.locator("#community-panel"),form=panel.locator('[data-key="post-2"]');
   await form.locator("[name=body]").fill("My private question.");
   await source.fill(malformed);
-  const button=form.getByRole("button",{name:kind==="general"?"Share with the owner":"Enviar al responsable"});
+  const button=form.getByRole("button",{name:"Share with the owner"});
   let reply=p.waitForResponse(r=>r.url().endsWith("op=contribute"));
   await button.click();assert.equal((await reply).status(),400);
   await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
   const feedback=panel.locator('[role="status"]').filter({hasText:"GitHub"});
   await feedback.waitFor();
-  assert.match(await feedback.innerText(),kind==="general"?/public GitHub issue/:/incidencia o pull request de GitHub/);
+  assert.match(await feedback.innerText(),/public GitHub issue/);
   assert.doesNotMatch(await feedback.innerText(),/Syscoin/i);
   assert.equal(await form.locator("[name=body]").inputValue(),"My private question.");
   await source.fill(valid);
@@ -762,7 +734,7 @@ for(const width of [320,1180])test("Community read recovery clears stale error w
   const {p,open,user,handlers,reads,posts}=await portal(t,{role:"viewer",width});
   user.community=true;
   const person={id:9,revision:1,state:"active",posts:[]};
-  const project={id:"trial",label:"Prueba",brief:"Usa la guía.",kind:"es-zksys",
+  const project={id:"trial",label:"Prueba",brief:"Usa la guía.",kind:"general",
     start:now-5,initial_end:now+604795,end:now+1209595,members:[person]};
   let failed=false;
   handlers.community=()=>failed?{status:503,error:"Unavailable"}:{owner:false,can_invite:false,now,projects:[project]};
@@ -771,7 +743,7 @@ for(const width of [320,1180])test("Community read recovery clears stale error w
   await note.fill("Unsent read-only question");await note.focus();await pauseAfterSetup(p);
   failed=true;
   await p.clock.fastForward(23000);await status.waitFor();
-  const notice=await status.textContent();assert.equal(notice,"No se pudieron actualizar los proyectos. Inténtalo de nuevo.");
+  const notice=await status.textContent();assert.equal(notice,"Could not refresh projects. Try again.");
   failed=false;
   const response=p.waitForResponse(r=>r.url().endsWith("op=community"));
   await p.clock.fastForward(23000);assert.equal((await response).status(),200);
@@ -783,7 +755,7 @@ for(const width of [320,1180])test("Community read recovery clears stale error w
   // recovery must not erase the unconfirmed write receipt or invent a retry.
   handlers.contribute=()=>({status:503,error:"Unavailable"});
   await panel.locator('[data-key="post-9"] [name=action]').selectOption("question");
-  await panel.getByRole("button",{name:"Enviar al responsable"}).click();
+  await panel.getByRole("button",{name:"Share with the owner"}).click();
   const writeWarning=panel.getByText("Could not confirm the update. Try again or refresh.",{exact:true});
   await writeWarning.waitFor();
   await note.focus();const original=await note.elementHandle();
@@ -798,7 +770,7 @@ for(const width of [320,1180])test("Community read recovery clears stale error w
   assert.ok(await original.evaluate(el=>el.isConnected&&document.activeElement===el));
   // Manual refresh has the same read-only semantics even when it rebuilds
   // the view. The pending write warning and draft still belong to it.
-  await panel.getByText("Actualizar proyectos").click();
+  await panel.getByText("Refresh projects").click();
   await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
   assert.ok(await writeWarning.isVisible());
   assert.equal(await note.inputValue(),"Unsent read-only question");
@@ -969,22 +941,22 @@ for(const width of [320,1180])test("Community focus · generic selection keeps f
  const {p,open,user,handlers,posts}=await portal(t,{width});user.community=true;
  let projects=[];handlers.community=()=>({owner:true,can_invite:true,projects,now});
  await open("/#activity");await p.click("#community > summary");const area=p.locator("#community-panel");await area.getByText("Start an opt-in project").click();
- const kind=area.locator('[name="kind"]'),brief=area.locator('[name="brief"]'),hint=area.locator('#community-brief-hint');
- assert.equal(await kind.inputValue(),"general");await kind.selectOption("es-zksys");await brief.fill("An unsent generic lesson note.");await brief.focus();await brief.evaluate(el=>el.setSelectionRange(3,11,"backward"));
+ const brief=area.locator('[name="brief"]'),hint=area.locator('#community-brief-hint');
+ await brief.fill("An unsent generic lesson note.");await brief.focus();await brief.evaluate(el=>el.setSelectionRange(3,11,"backward"));
  projects=[{id:"other",kind:"general",label:"Unrelated cohort",brief:"Ordinary feedback.",start:now-300,initial_end:now+50,end:now+100,members:[],evidence:[]}];
  await pauseAfterSetup(p);await p.clock.fastForward(23000);await area.getByText("Unrelated cohort",{exact:true}).waitFor();
- assert.equal(await kind.inputValue(),"es-zksys");assert.match(await hint.innerText(),/testnet guide in Spanish/);
+ assert.match(await hint.innerText(),/purpose.*feedback/);
  assert.deepEqual(await brief.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection,el===document.activeElement]),["An unsent generic lesson note.",3,11,"backward",true]);assert.deepEqual(posts,[]);
 });
-for(const width of [320,1180])test("Community focus · invalidated cohort selection leaves keyboard focus on generic selector at "+width,async t=>{
+for(const width of [320,1180])test("Community focus · invalidated cohort selection leaves keyboard focus on invitation brief at "+width,async t=>{
  const {p,open,user,handlers,posts}=await portal(t,{width});user.community=true;
  let projects=[{id:"prior",kind:"general",label:"Completed feedback",brief:"Ordinary feedback.",start:now-1209600,initial_end:now-604800,end:now-10,members:[],evidence:[]}];
  handlers.community=()=>({owner:true,can_invite:true,projects,now});
  await open("/#activity");await p.click("#community > summary");const area=p.locator("#community-panel");await area.getByText("Start an opt-in project").click();
- const kind=area.locator('[name="kind"]'),baseline=area.locator('[name="baseline"]');await baseline.selectOption("prior");await baseline.focus();assert.ok(await baseline.evaluate(el=>el===document.activeElement));
+ const brief=area.locator('[name="brief"]'),baseline=area.locator('[name="baseline"]');await baseline.selectOption("prior");await baseline.focus();assert.ok(await baseline.evaluate(el=>el===document.activeElement));
  await pauseAfterSetup(p);projects=[];await p.clock.fastForward(23000);await area.getByText("Completed feedback",{exact:true}).waitFor({state:"detached"});
- assert.equal(await kind.inputValue(),"general");assert.equal(await baseline.inputValue(),"");assert.ok(await baseline.isHidden());assert.deepEqual(posts,[]);
- assert.ok(await kind.evaluate(el=>el===document.activeElement),await p.evaluate(()=>document.activeElement.tagName));
+ assert.equal(await baseline.inputValue(),"");assert.ok(await baseline.isHidden());assert.deepEqual(posts,[]);
+ assert.ok(await brief.evaluate(el=>el===document.activeElement),await p.evaluate(()=>document.activeElement.tagName));
 });
 for(const width of [320,1180])test("Community focus · recovered read warning hands removed confirmation focus to Refresh at "+width,async t=>{
  const {p,open,user,handlers,posts}=await portal(t,{role:"viewer",width});user.community=true;
@@ -1181,10 +1153,9 @@ for(const width of [320,1180])test("Public receipts · delayed final removal pre
  await p.waitForSelector("#project-accounts",{state:"hidden"});assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
 });
 
-async function passiveCommunityRead(t,width,single=false,kind="general"){
+async function passiveCommunityRead(t,width,single=false){
   const f=await portal(t,{role:"viewer",width}),{p,user,handlers,open}=f;user.community=true;
-  const project=(i)=>({id:"reading-"+i,label:"Educational project "+i,kind,brief:"Ordinary reading notes "+i,start:now-100,initial_end:now+604800,end:now+1209600,members:[],evidence:[],
-    ...(kind==="zksys-build"?{protocol:{sample:"Synthetic educational example"},enroll_until:now+200,observer:"Example observer"}:{})});
+  const project=(i)=>({id:"reading-"+i,label:"Educational project "+i,kind:"general",brief:"Ordinary reading notes "+i,start:now-100,initial_end:now+604800,end:now+1209600,members:[],evidence:[]});
   const projects=Array.from({length:single?1:16},(_,i)=>project(i));
   handlers.community=()=>({owner:false,can_invite:false,now,projects});
   await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
@@ -1193,9 +1164,9 @@ async function passiveCommunityRead(t,width,single=false,kind="general"){
   assert.equal(await panel.locator("form,input,textarea,select").count(),0);
   return {...f,projects,project,panel,summary};
 }
-for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const spanish of [false,true])test("Content52 passive archived project localized closure at "+width+"x"+height+" spanish="+spanish,async t=>{
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const spanish of [false,true])test("Content52 passive closed project multilingual authored reading at "+width+"x"+height+" spanish="+spanish,async t=>{
  const f=await portal(t,{role:"viewer",width}),{p,user,handlers,open,posts,reads}=f;user.community=true;
- const project={id:"reading-fixture",label:spanish?"Lectura pública":"Public reading",kind:spanish?"es-zksys":"general",brief:spanish?"Material de lectura histórica: unidades m² y observaciones.":"Historical reading material: units m² and observations.",start:now-1209600,initial_end:now-604800,end:now-10,members:[],evidence:[],archived:true};
+ const project={id:"reading-fixture",label:spanish?"Lectura pública":"Public reading",kind:"general",brief:spanish?"Material de lectura histórica: unidades m² y observaciones.":"Historical reading material: units m² and observations.",start:now-1209600,initial_end:now-604800,end:now-10,members:[],evidence:[]};
  handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
  await p.setViewportSize({width,height});await p.emulateMedia({forcedColors:"active"});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
  const panel=p.locator("#community-panel"),box=panel.locator('[data-project="reading-fixture"]'),summary=box.locator(":scope > summary");
@@ -1203,12 +1174,12 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const spanish o
  await box.evaluate(root=>{const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");});
  await panel.locator("[data-community-refresh]").focus();await p.keyboard.press("Tab");
  assert.ok(await summary.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
- assert.equal(await p.locator("#community > summary").textContent(),spanish?"Proyectos comunitarios":"Community projects");
- assert.equal(await summary.textContent(),project.label+(spanish?" · zkSYS en español":""));
+ assert.equal(await p.locator("#community > summary").textContent(),"Community projects");
+ assert.equal(await summary.textContent(),project.label);
  assert.equal(await box.locator(":scope > p.answer").textContent(),project.brief);
  const labels=await box.locator(":scope > small").allTextContents();
- assert.ok(labels[0].startsWith(spanish?"Primera semana · ":"Initial week · "));
- assert.ok(labels[1].startsWith(spanish?"Seguimiento · ":"Follow-up · "));
+ assert.ok(labels[0].startsWith("Initial week · "));
+ assert.ok(labels[1].startsWith("Follow-up · "));
  const read=await box.evaluate(el=>{
   for(const n of el.querySelectorAll(":scope > summary,:scope > p.answer,:scope > small")){
    const range=document.createRange();range.selectNodeContents(n);
@@ -1225,7 +1196,7 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const spanish o
  assert.equal(read,null,JSON.stringify(read));assert.ok(await summary.evaluate(el=>el===document.activeElement));assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width);
  assert.equal(reads.filter(x=>x==="community").length,1);assert.deepEqual(posts,[]);
  console.log("CONTENT52_CLOSURE",JSON.stringify({width,height,spanish,labels}));
- assert.equal(labels[2],spanish?"Esta muestra o invitación cambió. Ya no se aceptan nuevos envíos.":"This sample or invitation changed. New submissions are closed.");
+ assert.equal(labels.length,2);
 });
 
 async function passiveCommunityPulse(p){
@@ -1344,81 +1315,11 @@ for(const width of [320,1180])for(const mode of ["wheel","key"])test("Community 
   assert.ok(after.focus&&after.open&&after.top>=0&&after.bottom<=600,JSON.stringify({before,after}));
   assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
 });
-for(const width of [320,1180])for(const mixed of [false,true])test("Pass60 passive archived Community semantic language "+width+" mixed="+mixed,async t=>{
-  const {p,user,handlers,open,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
-  const spanish={id:"reading-es",label:"Lectura pública",kind:"es-zksys",brief:"Material de lectura histórica.",start:now-1209600,initial_end:now-604800,end:now-10,members:[],evidence:[],archived:true};
-  const english={...spanish,id:"reading-en",label:"Public reading",kind:"general",brief:"Historical reading material."};
-  handlers.community=()=>({owner:false,can_invite:false,now,projects:mixed?[spanish,english]:[spanish]});
-  await p.emulateMedia({forcedColors:"active"});await pauseBeforeOpen(p,2);await open("/#activity");
-  const outer=p.locator("#community > summary");await outer.waitFor({state:"visible"});await outer.focus();
-  assert.ok(await outer.evaluate(e=>document.activeElement===e));await p.keyboard.press("Enter");
-  await p.waitForFunction(()=>document.querySelector("#community").open);
-  const panel=p.locator("#community-panel"),box=panel.locator('[data-project="reading-es"]'),summary=box.locator(":scope>summary");
-  await summary.waitFor();if(mixed){await summary.focus();await p.keyboard.press("Enter");}
-  const notice=box.getByText("Esta muestra o invitación cambió. Ya no se aceptan nuevos envíos.",{exact:true});await notice.waitFor();
-  assert.equal(await panel.locator("form,input,textarea,select").count(),0);
-  const tree=await box.ariaSnapshot();
-  assert.match(tree,/Lectura pública · zkSYS en español/);
-  assert.match(tree,/Esta muestra o invitación cambió\. Ya no se aceptan nuevos envíos\./);
-  const semantics=await notice.evaluate(e=>({es:e.matches(":lang(es)"),en:e.matches(":lang(en)"),
-    inherited:e.closest("[lang]")?.getAttribute("lang"),visible:e.getClientRects().length>0}));
-  const parts=await box.evaluate(el=>{
-    const summary=el.querySelector("summary"),suffix=summary.querySelector("span"),body=el.querySelector("p.answer"),phases=[...el.querySelectorAll(":scope>small")].slice(0,2);
-    return {title:summary.firstChild.nodeValue,summaryLang:summary.matches(":lang(en)"),suffix:suffix.textContent,
-      suffixLang:suffix.matches(":lang(es)"),bodyLang:body.matches(":lang(en)"),phases:phases.map(row=>({
-        fixed:row.firstElementChild.textContent,known:row.firstElementChild.matches(":lang(es)"),
-        datesUnmarked:row.matches(":lang(en)")&&row.lastChild.nodeType===Node.TEXT_NODE
-      }))};
-  });
-  assert.deepEqual(parts,{title:spanish.label,summaryLang:true,suffix:" · zkSYS en español",suffixLang:true,bodyLang:true,
-    phases:[{fixed:"Primera semana · ",known:true,datesUnmarked:true},{fixed:"Seguimiento · ",known:true,datesUnmarked:true}]});
-  const titleLang=await outer.evaluate(e=>e.matches(":lang(es)"));
-  const englishLang=mixed?await panel.locator('[data-project="reading-en"] > summary').evaluate(e=>e.matches(":lang(en)")):true;
-  assert.equal(reads.filter(x=>x==="community").length,1);assert.deepEqual(posts,[]);
-  assert.ok(semantics.visible&&semantics.es&&!semantics.en&&titleLang===!mixed&&englishLang,JSON.stringify({mixed,semantics,titleLang,englishLang,tree}));
-});
-
-for(const width of [320,1180])for(const owner of [false,true])test("Pass60 passive Community fixed warning language reset "+width+" owner="+owner,async t=>{
-  const f=await portal(t,{width,...(owner?{}:{role:"viewer"})}),{p,user,handlers,open,posts,reads}=f;user.community=true;
-  const project={id:"reading-language",label:"Lectura pública",kind:"es-zksys",brief:"Material histórico.",archived:true,start:now-1209600,initial_end:now-604800,end:now-10,members:[],evidence:[]};
-  let projects=[project];const response=()=>({owner,can_invite:false,now,projects});handlers.community=response;
-  await p.emulateMedia({forcedColors:"active"});await pauseBeforeOpen(p,2);await open("/#activity");
-  const outer=p.locator("#community > summary");await outer.waitFor({state:"visible"});await outer.focus();
-  assert.ok(await outer.evaluate(e=>document.activeElement===e));await p.keyboard.press("Enter");
-  await p.waitForFunction(()=>document.querySelector("#community").open);
-  const panel=p.locator("#community-panel"),box=panel.locator('[data-project="reading-language"]'),refresh=panel.locator("[data-community-refresh]");
-  await box.waitFor();if(owner){await box.locator(":scope>summary").focus();await p.keyboard.press("Enter");}
-  const original=owner?"This sample or invitation changed. New submissions are closed.":"Esta muestra o invitación cambió. Ya no se aceptan nuevos envíos.";
-  const notice=box.getByText(original,{exact:true});await notice.waitFor();
-  assert.ok(await box.evaluate(el=>{
-    const summary=el.querySelector("summary"),suffix=summary.querySelector("span"),body=el.querySelector("p.answer");
-    return summary.firstChild.nodeValue==="Lectura pública"&&summary.matches(":lang(en)")&&suffix.matches(":lang(es)")&&body.matches(":lang(en)");
-  }));
-  const initial={title:await outer.evaluate(e=>({es:e.matches(":lang(es)"),lang:e.getAttribute("lang")})),refresh:await refresh.evaluate(e=>({es:e.matches(":lang(es)"),lang:e.getAttribute("lang")})),notice:await notice.evaluate(e=>({es:e.matches(":lang(es)"),lang:e.getAttribute("lang")}))};
-  handlers.community=()=>({status:503,error:"Synthetic read unavailable"});await passiveCommunityPulse(p);
-  const status=panel.locator("[data-community-read]");await status.waitFor();
-  const message=owner?"Could not refresh projects. Try again.":"No se pudieron actualizar los proyectos. Inténtalo de nuevo.";
-  assert.equal(await status.textContent(),message);assert.match(await status.ariaSnapshot(),/status:/);
-  const warning=await status.evaluate(e=>({es:e.matches(":lang(es)"),lang:e.getAttribute("lang")}));
-  projects=[{...project,kind:"general",label:"Public reading",brief:"Historical material."}];
-  handlers.community=response;await passiveCommunityPulse(p);await status.waitFor({state:"detached"});
-  await panel.getByText("Public reading",{exact:true}).waitFor();
-  assert.equal(await outer.textContent(),"Community projects");assert.equal(await refresh.textContent(),"Refresh projects");
-  assert.equal(await outer.getAttribute("lang"),null);assert.equal(await refresh.getAttribute("lang"),null);
-  handlers.community=()=>({status:503,error:"Synthetic read unavailable"});await passiveCommunityPulse(p);await status.waitFor();
-  assert.equal(await status.textContent(),"Could not refresh projects. Try again.");assert.equal(await status.getAttribute("lang"),null);
-  assert.ok(await status.evaluate(e=>e.matches(":lang(en)")));
-  assert.equal(await panel.locator("form,input,textarea,select").count(),0);
-  assert.equal(reads.filter(x=>x==="community").length,4);assert.deepEqual(posts,[]);
-  assert.ok(Object.values(initial).every(x=>x.es===!owner&&x.lang===(owner?null:"es"))&&warning.es===!owner&&warning.lang===(owner?null:"es"),
-    JSON.stringify({owner,initial,warning}));
-});
-
-for(const width of [320,568,1180])for(const spanish of [false,true])test("Content60 passive public heading accessible language at "+width+" spanish="+spanish,async t=>{
- const {p,panel,summary,reads,posts}=await passiveCommunityRead(t,width,true,spanish?"es-zksys":"general");
+for(const width of [320,568,1180])test("Content60 passive public heading accessible language at "+width,async t=>{
+ const {p,panel,summary,reads,posts}=await passiveCommunityRead(t,width,true);
  await p.emulateMedia({forcedColors:"active"});
  const title=p.locator("#community > summary"),refresh=panel.locator("[data-community-refresh]");
- const names=spanish?["Proyectos comunitarios","Actualizar proyectos"]:["Community projects","Refresh projects"];
+ const names=["Community projects","Refresh projects"];
  const observed=[];for(const [i,control] of [title,refresh].entries()){
    await control.evaluate(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important"));
    await control.scrollIntoViewIfNeeded();
@@ -1428,7 +1329,7 @@ for(const width of [320,568,1180])for(const spanish of [false,true])test("Conten
       forced:matchMedia("(forced-colors: active)").matches,hit:lines.every(x=>x.left>=0&&x.right<=innerWidth&&x.top>=0&&x.bottom<=innerHeight&&el.contains(document.elementFromPoint(x.x+x.width/2,x.y+x.height/2)))};
    });
    const ax=await control.ariaSnapshot();
-   console.log("CONTENT60_LANGUAGE",JSON.stringify({width,spanish,actual,ax}));
+   console.log("CONTENT60_LANGUAGE",JSON.stringify({width,actual,ax}));
    assert.equal(actual.text,names[i]);assert.ok(actual.forced&&actual.hit);assert.ok(ax.includes(names[i]));
    // Only generated UI controls have a known language. Do not infer
    // language of any member or user-supplied reading material.
@@ -1436,14 +1337,14 @@ for(const width of [320,568,1180])for(const spanish of [false,true])test("Conten
  }
  assert.equal(reads.filter(op=>op==="community").length,1);assert.deepEqual(posts,[]);
  assert.equal(await panel.locator("form,input,textarea,select").count(),0);
- assert.ok(observed.every(actual=>spanish?actual.spanish&&!actual.english:actual.english&&!actual.spanish),JSON.stringify(observed));
+ assert.ok(observed.every(actual=>actual.english&&!actual.spanish),JSON.stringify(observed));
 });
 
-for(const width of [320,1180])for(const spanish of [false,true])test("Content60 passive phase label generated language at "+width+" spanish="+spanish,async t=>{
- const {p,panel,summary,reads,posts}=await passiveCommunityRead(t,width,true,spanish?"es-zksys":"general");
+for(const width of [320,1180])test("Content60 passive phase label generated language at "+width,async t=>{
+ const {p,panel,summary,reads,posts}=await passiveCommunityRead(t,width,true);
  await p.emulateMedia({forcedColors:"active"});
  const box=panel.locator('[data-project="reading-0"]');assert.ok(await box.evaluate(e=>e.open));
- const labels=spanish?["zkSYS en español","Primera semana","Seguimiento"]:["Initial week","Follow-up"];
+ const labels=["Initial week","Follow-up"];
  const found=await box.evaluate((el,labels)=>labels.map(label=>{
   const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
   let text;while(text=walker.nextNode()){const i=text.data.indexOf(label);if(i<0)continue;
@@ -1452,19 +1353,19 @@ for(const width of [320,1180])for(const spanish of [false,true])test("Content60 
   }return {label,missing:true};
  }),labels);
  const tree=await box.ariaSnapshot();
- console.log("CONTENT60_PHASE",JSON.stringify({width,spanish,found,tree}));
+ console.log("CONTENT60_PHASE",JSON.stringify({width,found,tree}));
  assert.ok(found.every(x=>!x.missing&&x.rects>0&&tree.includes(x.label)));
- assert.ok(found.every(x=>spanish?x.es&&!x.en:x.en&&!x.es),JSON.stringify(found));
+ assert.ok(found.every(x=>x.en&&!x.es),JSON.stringify(found));
  assert.equal(await panel.locator("form,input,textarea,select").count(),0);
  assert.equal(reads.filter(op=>op==="community").length,1);assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,568,1180])for(const spanish of [false,true])test("Content53 passive Community read warning localized at "+width+" spanish="+spanish,async t=>{
- const {p,panel,summary,projects,handlers,reads,posts}=await passiveCommunityRead(t,width,true,spanish?"es-zksys":"general");
+for(const width of [320,568,1180])test("Content53 passive Community read warning at "+width,async t=>{
+ const {p,panel,summary,projects,handlers,reads,posts}=await passiveCommunityRead(t,width,true);
  await p.emulateMedia({forcedColors:"active"});
  const title=p.locator("#community > summary"),refresh=panel.locator("[data-community-refresh]");
- assert.equal(await title.textContent(),spanish?"Proyectos comunitarios":"Community projects");
- assert.equal(await refresh.textContent(),spanish?"Actualizar proyectos":"Refresh projects");
+ assert.equal(await title.textContent(),"Community projects");
+ assert.equal(await refresh.textContent(),"Refresh projects");
  await refresh.focus();await p.keyboard.press("Tab");assert.ok(await summary(0).evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
  const prior=reads.filter(x=>x==="community").length;
  handlers.community=()=>({status:503,error:"Synthetic unavailable"});await passiveCommunityPulse(p);
@@ -1489,37 +1390,9 @@ for(const width of [320,568,1180])for(const spanish of [false,true])test("Conten
  await status.waitFor({state:"detached"});
  assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.deepEqual(posts,[]);
  assert.equal(await panel.locator("form,input,textarea,select").count(),0);
- console.log("CONTENT53_WARNING",JSON.stringify({width,spanish,observed}));
- assert.equal(observed,spanish?"No se pudieron actualizar los proyectos. Inténtalo de nuevo.":"Could not refresh projects. Try again.");
+ console.log("CONTENT53_WARNING",JSON.stringify({width,observed}));
+ assert.equal(observed,"Could not refresh projects. Try again.");
 });
-
-for(const width of [320,1180])for(const mode of ["locale reset","owner English"])test("Content53 passive Community warning locale control · "+mode+" at "+width,async t=>{
- let f,projects,owner=mode==="owner English";
- if(owner){
-   f=await portal(t,{width});const {p,user,handlers,open}=f;user.community=true;
-   projects=[{id:"reading-fixture",label:"Lectura pública",kind:"es-zksys",brief:"Texto de lectura.",start:now-100,initial_end:now+604800,end:now+1209600,members:[],evidence:[]}];
-   handlers.community=()=>({owner:true,can_invite:false,now,projects});
-   await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
-   await p.locator("#community-panel [data-project]").waitFor();
- }else{
-   f=await passiveCommunityRead(t,width,true,"es-zksys");projects=f.projects;
-   assert.equal(await f.p.locator("#community > summary").textContent(),"Proyectos comunitarios");
-   projects[0].kind="general";projects[0].label="Public reading";
-   await passiveCommunityPulse(f.p);
- }
- const {p,handlers,reads,posts}=f,panel=p.locator("#community-panel");
- assert.equal(await p.locator("#community > summary").textContent(),"Community projects");
- assert.equal(await panel.locator("[data-community-refresh]").textContent(),"Refresh projects");
- const prior=reads.filter(x=>x==="community").length;
- handlers.community=()=>({status:503,error:"Synthetic unavailable"});await passiveCommunityPulse(p);
- const status=panel.locator("[data-community-read]");await status.waitFor();
- assert.equal(await status.textContent(),"Could not refresh projects. Try again.");
- handlers.community=()=>({owner,can_invite:false,now,projects});await passiveCommunityPulse(p);
- await status.waitFor({state:"detached"});
- assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.deepEqual(posts,[]);
- assert.equal(await panel.locator("form,input,textarea,select").count(),0);
-});
-
 
 for(const width of [320,1180])test("Community passive selection · unrelated update keeps exact reading node at "+width,async t=>{
   const {p,projects,panel,summary,posts,reads}=await passiveCommunityRead(t,width);
@@ -1585,47 +1458,6 @@ for(const width of [320,1180])for(const mode of ["changed","removed","duplicate"
   assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
   assert.equal(await panel.locator("form,input,textarea,select").count(),0);
 });
-for(const width of [320,1180])for(const kind of ["es-zksys","zksys-build"])for(const mode of ["unrelated","changed","removed","duplicate","reordered","newer selection"])test("Community passive selection · "+kind+" "+mode+" retains only exact reading DOM at "+width,async t=>{
-  const {p,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width,false,kind);
-  await summary(5).press("Enter");await summary(8).press("Enter");
-  const select=async i=>{
-    const passage=panel.locator('[data-project="reading-'+i+'"] > .answer').first();await passage.waitFor();
-    const selected=await passage.evaluate(el=>{const text=el.firstChild;getSelection().setBaseAndExtent(text,0,text,el.textContent.length);return getSelection().toString();});
-    return {passage,selected,original:await passage.elementHandle()};
-  };
-  const first=await select(5),count=reads.filter(op=>op==="community").length;
-  if(mode==="newer selection"){
-    const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.community=()=>{started.resolve();return pending.promise;};
-    const tick=p.clock.fastForward(23000);await started.promise;const newer=await select(8);
-    projects[5].brief="Changed former reading";pending.resolve({owner:false,can_invite:false,now,projects});await tick;
-    await panel.getByText("Changed former reading",{exact:true}).waitFor({state:"attached"});
-    assert.equal(await first.original.evaluate(el=>el.isConnected),false);
-    assert.ok(await newer.original.evaluate(el=>el.isConnected&&getSelection().anchorNode===el.firstChild));
-    assert.equal(await p.evaluate(()=>getSelection().toString()),newer.selected);
-  }else{
-    if(mode==="unrelated")projects[0].brief="Unrelated updated reading";
-    else if(mode==="changed")projects[5].brief="Changed current reading";
-    else if(mode==="removed")projects.splice(5,1);
-    else if(mode==="duplicate")projects.splice(5,0,{...projects[5]});
-    else projects.push(projects.splice(5,1)[0]);
-    await passiveCommunityPulse(p);
-    if(mode==="unrelated")await panel.getByText("Unrelated updated reading",{exact:true}).waitFor({state:"attached"});
-    else if(mode==="removed")await first.passage.waitFor({state:"detached"});
-    else if(mode==="changed")await panel.getByText("Changed current reading",{exact:true}).waitFor({state:"attached"});
-    else if(mode==="duplicate")assert.equal(await panel.locator('[data-project="reading-5"]').count(),2);
-    else assert.equal(await panel.locator(":scope > [data-project]").last().getAttribute("data-project"),"reading-5");
-    if(mode==="unrelated"||mode==="reordered"){
-      assert.ok(await first.original.evaluate(el=>el.isConnected&&getSelection().anchorNode===el.firstChild));
-      assert.equal(await p.evaluate(()=>getSelection().toString()),first.selected);
-    }else{
-      assert.equal(await first.original.evaluate(el=>el.isConnected),false);
-      assert.notEqual(await p.evaluate(()=>getSelection().toString()),first.selected);
-    }
-  }
-  assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
-  assert.equal(await panel.locator("form,input,textarea,select").count(),0);
-});
-
 for(const width of [320,1180])for(const mode of ["removed clipped","removed offscreen","duplicate focused ID","duplicate visible anchor"])test("Community passive reading · "+mode+" preserves safe context at "+width,async t=>{
   const {p,project,projects,panel,summary,posts,reads}=await passiveCommunityRead(t,width);
   const target=summary(5),marker=summary(12);
@@ -1716,97 +1548,6 @@ for(const width of [320,1180])for(const target of ["manual summary","passive sum
  const heading=p.locator("#heading"),state=await heading.evaluate(el=>({focus:el===document.activeElement,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,height:innerHeight}));
  assert.ok(state.focus&&state.top>=0&&state.bottom<=state.height,JSON.stringify(state));
  assert.equal(reads.filter(x=>x==="community").length,calls+1);assert.deepEqual(posts,[]);
-});
-
-for(const width of [320,1180])test("zkSYS developer exercise · consent and signed observation at "+width,async t=>{
-  const {p,open,user,handlers,posts}=await portal(t,{role:"viewer",width});
-  user.community=true;
-  const member={id:8,state:"invited",revision:1,credit:"",posts:[]};
-  const challenge="zk1."+"1".repeat(64);
-  const project={id:"pilot",kind:"zksys-build",label:"Genesis",protocol:{sample:"zksys-genesis-1.0.0"},
-    observer:"ed25519:"+"a".repeat(64),start:now,enroll_until:now+86400,
-    initial_end:now+604800,end:now+1209600,brief:"Try Genesis offline.",members:[member]};
-  handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
-  const receipt={challenge,signature:"synthetic-browser-example"};
-  handlers.contribute=body=>{
-    assert.equal(body.member,member.id);assert.equal(body.revision,member.revision);
-    if(body.action==="join"){
-      assert.ok(body.consent&&body.developer_consent);
-      member.state="active";member.developer={state:"build",challenge,closes:project.initial_end};
-    }else{
-      assert.equal(body.action,"developer_result");assert.deepEqual(body.receipt,receipt);
-      member.developer={state:"built",opens:now+86400,closes:project.initial_end};
-    }
-    member.revision++;return handlers.community();
-  };
-  await open("/#activity");await p.click("#community > summary");
-  const area=p.locator("#community-panel"),join=area.getByText("Consent and join the exercise");
-  p.once("dialog",d=>d.dismiss());await join.click();assert.equal(posts.length,0);
-  p.once("dialog",d=>d.accept());await join.click();
-  await area.getByText(challenge,{exact:true}).waitFor();
-  assert.equal(await area.evaluate(e=>e.scrollWidth-e.clientWidth),0);
-  const input=area.locator("[name=receipt]"),verify=area.getByText("Verify observation");
-  await input.fill("incomplete");await verify.click();await area.getByText(/complete JSON/).waitFor();
-  assert.equal(posts.length,1);
-  await input.fill(JSON.stringify(receipt));await verify.click();
-  await area.getByText(/First build verified/).waitFor();
-  assert.equal(await input.count(),0);
-  assert.ok(!(await area.innerText()).includes(challenge));
-  assert.deepEqual(posts.map(row=>row.body.action),["join","developer_result"]);
-});
-
-test("zkSYS developer exercise · owner pins observer and prior cohort",async t=>{
-  const {p,open,user,handlers,posts}=await portal(t,{width:320});
-  user.community=true;
-  const key="ed25519:"+"a".repeat(64),prior={id:"control",kind:"zksys-build",label:"Earlier Genesis",
-    protocol:{sample:"zksys-genesis-1.0.0"},observer:key,start:now-1209600,enroll_until:now-1123200,
-    initial_end:now-604800,end:now,brief:"First guide",members:[],evidence:[]};
-  handlers.community=()=>({owner:true,can_invite:true,now,projects:[prior]});
-  handlers.contribute=body=>{
-    assert.equal(body.action,"invite");assert.equal(body.approved,true);
-    assert.equal(body.kind,"zksys-build");assert.equal(body.observer,key);
-    assert.equal(body.baseline,prior.id);assert.equal(body.brief,"Select Genesis.");
-    return handlers.community();
-  };
-  await open("/#activity");await p.click("#community > summary");
-  const area=p.locator("#community-panel");
-  await area.getByText("Start an opt-in project").click();
-  const observer=area.locator("[name=observer]");
-  assert.ok(await observer.isDisabled());
-  await area.locator("[name=kind]").selectOption("zksys-build");
-  assert.ok(await observer.isVisible());
-  await area.locator("[name=label]").fill("Second guide");
-  await area.locator("[name=brief]").fill("Select Genesis.");
-  await area.locator("[name=email]").fill("viewer@example.invalid");
-  await area.locator("[name=baseline]").selectOption(prior.id);
-  const submit=area.getByRole("button",{name:"Invite in Studio"});
-  await observer.fill("not a public key");await submit.click();
-  assert.equal(posts.length,0);
-  await observer.fill(key);
-  await area.getByText("Refresh projects").click();
-  await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
-  assert.equal(await observer.inputValue(),key);
-  assert.equal(await area.locator("[name=baseline]").inputValue(),prior.id);
-  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  p.once("dialog",d=>d.accept());await submit.click();
-  await area.getByText("Invitation saved in Studio.").waitFor();
-  assert.equal(posts.length,1);
-  assert.ok(await observer.isDisabled());
-});
-
-test("zkSYS developer exercise · owner sees aggregate return task and retired recommendation",async t=>{
-  const {p,inspect,posts}=await learningPage(t,320,"activity",board=>{
-    Object.assign(board.studies[3],{source:"community",metric:"developer_retention_7d",minimum:5,developer:{
-      protocol:{sample:"zksys-genesis-1.0.0",coverage_percent:100,completion_floor_percent:60},
-      baseline:{attempts:6,enrolled:6,builds:5,recorded:2},observed:{attempts:6,enrolled:6,builds:6,recorded:5},
-      elapsed_seconds:1209600,owner_study_actions:1,retired:true}});
-  });
-  await inspect("Saved method");
-  const text=await p.innerText("#experiments");
-  for(const value of ["Verified local exercises","5 built · 2 returned","6 built · 5 returned","336 hours",
-      "100% observed","at least 60% built","same build","offline data","retired this recommendation"])assert.ok(text.includes(value),value);
-  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  assert.equal(posts.length,0);
 });
 
 async function inboxFixture(t,width){
@@ -6649,12 +6390,12 @@ test("Compute details distinguish a near miss and retain large input integers",a
   assert.deepEqual(posts,[]);
 });
 
-test("Synthetic zkSYS results show fixture matches and the wrong-chain setting",async t=>{
+test("Synthetic results show fixture matches and the supplied settings",async t=>{
   const {p,inventory,posts}=await resourcesPage(t,{width:320});
-  const item={id:1,device:"cpu",state:"completed",purpose:"Check offline RPC",benchmark:"zksys-rpc-v1",
-    unit:"cases",value:10,target:16,outcome:"negative",inputs:[5700],artifact_sha256:"c".repeat(64),
-    fixture:{scope:"synthetic",configured_chain_id:5700,expected_chain_id:57057},
-    failed_cases:["ordered","reversed","idle","zero","exact-limit","other-testnet"]};
+  const item={id:1,device:"cpu",state:"completed",purpose:"Check numerical sample",benchmark:"numeric-test-v1",
+    unit:"cases",value:10,target:16,outcome:"negative",inputs:[5],artifact_sha256:"c".repeat(64),
+    fixture:{scope:"synthetic",configured_size:5,expected_size:7},
+    failed_cases:["ordered","reversed","idle","zero","exact-limit","other-size"]};
   inventory.compute={jobs:[item]};
   await p.click("#resource-refresh");
   await p.click("#compute-receipts>summary");
@@ -11672,15 +11413,6 @@ for(const width of [320,1180])test("Learning · exact threshold misses explain r
     ["up",0,10,102500000,10.25,true,"+10.25 percentage points · target met",10.25],
     ["down",200000000,1000000000,97500001,-10.25,false,"-10.25 percentage points (rounded) · target missed",10.25],
     ["down",200000000,1000000000,97500000,-10.25,true,"-10.25 percentage points · target met",10.25],
-    // A real exact gain can still fail the independent developer completion
-    // safeguard. Its distinct explanation must not be labeled rounding.
-    ["up",10,100,10,10,false,"+10 percentage points · target missed",10,{
-      source:"community",metric:"developer_retention_7d",completion_regressed:true,
-      observed:{numerator:10,denominator:50,missing:0},developer:{
-        protocol:{sample:"Fictional exercise",coverage_percent:100,completion_floor_percent:50},
-        baseline:{enrolled:100,attempts:100,builds:100,recorded:10},
-        observed:{enrolled:100,attempts:100,builds:50,recorded:10},elapsed_seconds:604800,owner_study_actions:0}
-    }],
     // Current owner projections omit the change until the verdict is assessed.
     ["up",0,10,100000000,undefined,undefined,undefined,10,{status:"running"}]
   ];
@@ -11698,7 +11430,6 @@ for(const width of [320,1180])test("Learning · exact threshold misses explain r
     const facts=await card.evaluate(el=>Object.fromEntries([...el.querySelectorAll("dt")].map(dt=>[dt.textContent,dt.nextElementSibling.textContent])));
     assert.equal(facts.Target,(row[0]==="up"?"Increase":"Decrease")+" by "+(row[7]??10)+" percentage points");
     changes.push(facts.Change);
-    if(row[8]?.completion_regressed)assert.ok((await card.innerText()).includes("The number or share of successful builders fell."));
   }
   assert.deepEqual(changes,cases.map(row=>row[6]));
   assert.deepEqual(posts,[]);
@@ -11711,9 +11442,7 @@ for(const width of [320,1180])test("Pass27 passive Learning · rounded rate endp
     const study=board.studies[1],rare=sample(1,1000000),nearlyAll=sample(999999,1000000);
     board.actions=[];board.targets=[];board.grants=[];board.outcomes=[];
     board.studies=[
-      {...study,id:70,title:"Rare and nearly complete",baseline:rare,observed:nearlyAll,
-        comparison:{baseline_study:69,baseline:{attempts:1000000,onboarding_completion:rare,repeat_questions:null,return_7d:sample(0,0,1),cost_micros:0},
-          observed:{attempts:1000000,onboarding_completion:nearlyAll,repeat_questions:null,return_7d:sample(1,3),cost_micros:null},differences:[]}},
+      {...study,id:70,title:"Rare and nearly complete",baseline:rare,observed:nearlyAll},
       {...study,id:71,title:"Exact endpoints",baseline:sample(0,100),observed:sample(100,100)},
       {...study,id:72,title:"Ordinary rates",baseline:sample(1,3),observed:sample(2,3)},
       {...study,id:73,title:"Display boundaries",baseline:sample(1,10000),observed:sample(9999,10000)},
@@ -11733,8 +11462,6 @@ for(const width of [320,1180])test("Pass27 passive Learning · rounded rate endp
   for(const [id,baseline,observed] of expected){
     assert.equal(await fact(id,"Baseline"),baseline);assert.equal(await fact(id,"Observed"),observed);
   }
-  assert.equal(await fact(70,"Completed setup"),"1 of 1000000 (<0.01%) → 999999 of 1000000 (>99.99%)");
-  assert.equal(await fact(70,"Returned in week two"),"0 of 0 · 1 missing · inconclusive → 1 of 3 (33.33%)");
   assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,1);
 });
 
@@ -13650,40 +13377,6 @@ for(const width of [320,1180])test("Owner surface · separate project channel re
   assert.equal(posts.length,0);
 });
 
-for(const width of [320,1180])test("Paired cohort review distinguishes missing denominators and unknown cost "+width,async t=>{
-  const count=n=>({numerator:n,denominator:6,missing:0});
-  const {p,inspect,posts}=await learningPage(t,width,"activity",board=>{
-    Object.assign(board.studies[3],{source:"community",metric:"return_7d",minimum:5,baseline:count(1),
-      observed:count(3),spend_micros:0,comparison:{baseline_study:4,differences:["tutorial text","tools"],
-        baseline:{attempts:6,onboarding_completion:count(2),repeat_questions:null,return_7d:count(1),cost_micros:null},
-        observed:{attempts:6,onboarding_completion:{numerator:5,denominator:5,missing:1},
-          repeat_questions:count(0),return_7d:count(3),cost_micros:0}}});
-  });
-  await inspect("Saved method");
-  const text=await p.innerText("#experiments");
-  for(const value of ["Baseline study #4","6 → 6","2 of 6 (33.33%) → 5 of 5 · 1 missing · inconclusive",
-      "Reopened questions","Inconclusive → 0 of 6 (0%)",
-      "1 of 6 (16.67%) → 3 of 6 (50%)","Unknown → $0.00","tutorial text, tools","cannot isolate their effects"])
-    assert.ok(text.includes(value),value);
-  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  assert.equal(posts.length,0);
-});
-
-test("Owner sees only paired optional reading results, separate from overall participation",async t=>{
-  const {p,inspect,posts}=await learningPage(t,320,"activity",board=>{
-    Object.assign(board.studies[3],{source:"community",method_version:2,metric:"return_7d",exposure:{
-      status:"observed",revision:3,metric:"return_7d",kind:"es-zksys",confirmed:6,denominator:5,numerator:2,
-      prior:{study:12,method_version:2,denominator:7,numerator:5},rpc:{head:1841,checked_at:now-60}}});
-  });
-  await inspect("Saved method");
-  const text=await p.innerText("#experiments");
-  assert.match(text,/Tutorial v3/);assert.match(text,/2 of 5 readers who started returned in week two/);
-  assert.match(text,/Earlier experiment #12 · method v2 · 5 of 7/);
-  assert.match(text,/zkSYS testnet block 1841/);assert.match(text,/cannot establish cause/);
-  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  assert.equal(posts.length,0);
-});
-
 test("Owner surface · saved methods and provider outcomes stay separate from simulations",async t=>{
   const {p,inspect,posts}=await learningPage(t,320,"activity",board=>{
     Object.assign(board.studies[0],{baseline_source:"previous_study",evidence_verified:true,method_version:4,
@@ -15421,7 +15114,7 @@ for(const width of [320,1180])test("Earlier research amendment · explicit evide
 async function researchPreviewReaderFixture(t,width,height){
  const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;
  const item={scope_id:12,scope_revision:1,author:"dev-1",title:"Compare",brief:"Initial report",criterion:"All runs must meet their targets.",subjects:["Benchmarks"],trial_rule:null,decision:"assign",reviewer:"owner"};
- const rule={trial_check:"meet_target",minimum_executions:4},split={"lookup-v1":3,"zksys-rpc-v1":1};
+ const rule={trial_check:"meet_target",minimum_executions:4},split={"lookup-v1":3,"numeric-test-v1":1};
  handlers.briefing=()=>({items:[],threads:[],benchmarks:Object.keys(split),retired:[],research:[item]});
  const pending=Promise.withResolvers(),started=Promise.withResolvers();
  handlers["research-preview"]=body=>{started.resolve(body);return pending.promise;};
@@ -15431,7 +15124,7 @@ async function researchPreviewReaderFixture(t,width,height){
  const brief=form.getByLabel("Public brief"),reason=form.getByLabel("Reason"),check=form.getByRole("button",{name:"Check required runs"}),busy=form.getByRole("button",{name:"Checking…"});
  await brief.fill("Compare current public records");await reason.fill("Private review note");
  await form.getByLabel("Compute evidence").selectOption("meet_target");
- await form.getByLabel("lookup-v1",{exact:true}).selectOption("3");await form.getByLabel("zksys-rpc-v1",{exact:true}).selectOption("1");
+ await form.getByLabel("lookup-v1",{exact:true}).selectOption("3");await form.getByLabel("numeric-test-v1",{exact:true}).selectOption("1");
  const geometry=()=>pane.evaluate(el=>{const a=document.activeElement,r=a.getBoundingClientRect(),b=el.getBoundingClientRect();
    return {y:el.scrollTop,max:el.scrollHeight-el.clientHeight,active:a.name||a.textContent.trim().slice(0,50),top:r.top,bottom:r.bottom,paneTop:b.top,paneBottom:b.bottom,
      hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),full:r.top>=b.top&&r.bottom<=b.bottom};});
@@ -15628,7 +15321,7 @@ for(const width of [320,1180])test("Earlier research amendment · check required
     brief:"Initial report",criterion:"All runs must meet their targets.",subjects:["Benchmarks"],
     trial_rule:null,decision:"assign",reviewer:"owner"},release;
   const rule={trial_check:"meet_target",minimum_executions:4};
-  const split={"lookup-v1":3,"zksys-rpc-v1":1};
+  const split={"lookup-v1":3,"numeric-test-v1":1};
   handlers.briefing=()=>({items:[],threads:[],benchmarks:Object.keys(split),retired:[],research:item?[item]:[]});
   handlers["research-preview"]=async body=>{
     if(body.trial_rule?.minimum_executions<4)
@@ -15651,7 +15344,7 @@ for(const width of [320,1180])test("Earlier research amendment · check required
   await criterion.fill("All runs must meet their targets.");
   const chooseRuns=async(a,b)=>{
     await form.getByLabel("lookup-v1",{exact:true}).selectOption(String(a));
-    await form.getByLabel("zksys-rpc-v1",{exact:true}).selectOption(String(b));
+    await form.getByLabel("numeric-test-v1",{exact:true}).selectOption(String(b));
   };
   await form.getByLabel("Compute evidence").selectOption("meet_target");
   await chooseRuns(3,1);
@@ -15667,12 +15360,12 @@ for(const width of [320,1180])test("Earlier research amendment · check required
   assert.ok(await busy.evaluate(el=>el===document.activeElement));
   await p.keyboard.press("Enter");
   assert.equal(posts.length,1);
-  await brief.fill("Run three trials of lookup-v1 and one of zksys-rpc-v1.");
+  await brief.fill("Run three trials of lookup-v1 and one of numeric-test-v1.");
   release();
   await check.waitFor();
   await check.click();
   await breakdown.waitFor();
-  assert.match(await breakdown.innerText(),/lookup-v1 × 3, zksys-rpc-v1 × 1/);
+  assert.match(await breakdown.innerText(),/lookup-v1 × 3, numeric-test-v1 × 1/);
   assert.deepEqual(posts.map(r=>r.op),["research-preview","research-preview"]);
   assert.deepEqual(Object.keys(posts[1].body).sort(),["brief","criterion","decision","member_id","scope_id","scope_revision","trial_rule"]);
   await form.getByLabel("Minimum distinct runs").selectOption("3");
@@ -15711,7 +15404,7 @@ for(const width of [320,1180])test("Earlier research amendment · check required
   await criterion.fill("Run two trials of each benchmark locally.");
   await form.getByLabel("Reason").fill("Private review note");
   await check.click();
-  await form.getByText(/lookup-v1 × 2, zksys-rpc-v1 × 2/).waitFor();
+  await form.getByText(/lookup-v1 × 2, numeric-test-v1 × 2/).waitFor();
   const last=posts.at(-1);
   assert.equal(last.op,"research-preview");
   assert.equal(last.body.scope_revision,2);
@@ -15913,16 +15606,16 @@ for(const width of [320,1180])test("Research shows the required split before rev
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;
   const item={scope_id:2,scope_revision:1,author:"dev-1",decision:"assign",reviewer:"owner",
-    title:"Compare fixtures",brief:"Run lookup-v1 twice. Run zksys-rpc-v1 twice.",
+    title:"Compare fixtures",brief:"Run lookup-v1 twice. Run numeric-test-v1 twice.",
     criterion:"All runs must meet their targets.",subjects:["Replication"],trial_approved:true,
     trial_rule:{trial_check:"meet_target",minimum_executions:4},
-    benchmark_minimums:{"lookup-v1":2,"zksys-rpc-v1":2}};
+    benchmark_minimums:{"lookup-v1":2,"numeric-test-v1":2}};
   handlers.briefing=()=>({items:[],threads:[],retired:[],research:[item]});
   await open("/#activity");
   const board=p.locator("#research-scopes");
   await board.locator("summary").click();
   await board.getByText(/Minimum distinct executions · 4/).waitFor();
-  const split="Required runs by benchmark · lookup-v1 × 2, zksys-rpc-v1 × 2";
+  const split="Required runs by benchmark · lookup-v1 × 2, numeric-test-v1 × 2";
   const row=board.getByText(split,{exact:true});
   await row.waitFor({timeout:1800});
   assert.ok(await row.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
@@ -49853,75 +49546,6 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
       assert.equal(await card.getByRole("button",{name:"Ask lead"}).count(),1);
     }
   }
-});
-
-for(const width of [320,1180])for(const mode of ["unrelated","lost reply","same member revision","completion","changed stop"])
-test("Agent2 Community Spanish outcome draft · "+mode+" at "+width,async t=>{
-  const {p,user,open,handlers,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
-  const person={id:9,revision:7,state:"active",credit:"Luna",attempted:now-1,first_action:now-1,
-    posts:[{id:31,ticket:11,state:"pending",kind:"question",body:"Una pregunta."}]};
-  if(mode==="completion")person.stopped="network";
-  const peer={id:10,revision:2,state:"active",posts:[{id:32,ticket:12,state:"pending",kind:"question",body:"Otra pregunta."}]};
-  const project=(id,member)=>({id,label:"Tutorial "+id,kind:"es-zksys",brief:"Usa un bloque público.",
-    start:now-100,initial_end:now+604800,end:now+1209600,members:[member]});
-  const projects=[project("primary",person),project("other",peer)];
-  handlers.community=()=>({owner:false,can_invite:false,now,projects});
-  let lost=mode==="lost reply";
-  const choice=mode==="completion"?"completed":"explorer";
-  handlers.contribute=body=>{
-    assert.equal(body.action,"outcome");assert.equal(body.member,person.id);
-    assert.equal(body.revision,person.revision);assert.equal(body.step,choice);
-    if(lost){lost=false;return "drop";}
-    if(body.step==="completed")person.completed=now;else person.stopped=body.step;
-    person.revision++;return handlers.community();
-  };
-  await open("/#activity");await p.click("#community > summary");
-  const panel=p.locator("#community-panel"),own=panel.locator('[data-project="primary"]');
-  await own.locator(":scope > summary").click();
-  const select=own.locator("[name=step]"),note=own.locator("textarea[name=body]"),submit=own.getByRole("button",{name:"Registrar resultado",exact:true});
-  await select.waitFor();await note.fill("Mi otra pregunta.");
-  await select.selectOption(choice);await select.focus();
-  const sample=()=>select.evaluate(el=>({value:el.value,focused:el===document.activeElement}));
-  assert.deepEqual(await sample(),{value:choice,focused:true});
-  await pauseAfterSetup(p);
-  const readCount=reads.filter(op=>op==="community").length;
-  await passiveCommunityPulse(p);assert.deepEqual(await sample(),{value:choice,focused:true});
-  assert.equal(reads.filter(op=>op==="community").length,readCount+1);assert.deepEqual(posts,[]);
-  if(mode==="lost reply"){
-    await submit.click();await panel.getByText("Could not confirm the update. Try again or refresh.",{exact:true}).waitFor();
-    assert.equal(posts.length,1);assert.equal(await select.inputValue(),choice);await select.focus();
-  }
-  const original=await select.elementHandle(),beforeWrites=posts.length;
-  if(mode==="same member revision"){
-    person.posts[0].state="replied";person.posts[0].reply="Respuesta actual";person.revision++;
-  }else if(mode==="changed stop"){
-    person.stopped="network";person.revision++;
-  }else{
-    peer.posts[0].state="replied";peer.posts[0].reply="Respuesta no relacionada";peer.revision++;
-  }
-  await passiveCommunityPulse(p);
-  const marker=mode==="same member revision"?"Respuesta actual":mode==="changed stop"?"Primer obstáculo · Identificar la red de prueba":"Respuesta no relacionada";
-  await panel.getByText(marker,{exact:true}).waitFor({state:"attached"});
-  assert.equal(await original.evaluate(el=>el.isConnected),false,"The passive read really rebuilt the form");
-  assert.equal(posts.length,beforeWrites,"Passive read must not submit a draft");
-  assert.equal(await note.inputValue(),"Mi otra pregunta.");
-  const after=await sample();
-  console.log("AGENT2_COMMUNITY_OUTCOME",JSON.stringify({width,mode,after,revision:person.revision,posts:posts.map(x=>x.body)}));
-  if(mode==="changed stop"){
-    assert.equal(after.value,"");assert.deepEqual(await select.locator("option").evaluateAll(rows=>rows.map(o=>o.value)),["","completed"]);
-    assert.deepEqual(posts,[]);return;
-  }
-  assert.deepEqual(after,{value:choice,focused:true});
-  await submit.click();
-  if(mode==="completion")await own.getByText("Prueba completada según tu informe.",{exact:true}).waitFor();
-  else await own.getByText("Primer obstáculo · Consultar el explorador",{exact:true}).waitFor();
-  assert.equal(posts.length,beforeWrites+1);
-  const sent=posts.at(-1).body;assert.equal(sent.member,9);assert.equal(sent.step,choice);
-  assert.equal(sent.revision,mode==="same member revision"?8:7);
-  if(mode==="lost reply")assert.deepEqual(posts[0].body,sent);
-  if(mode==="completion")assert.equal(await select.count(),0);
-  else assert.equal(await select.inputValue(),"","The completion form is a new choice");
-  assert.equal(await note.inputValue(),"Mi otra pregunta.");
 });
 
 for(const [width,height,mode] of [...[[320,180],[320,240],[1180,340]].flatMap(([w,h])=>["saved","stale refusal"].map(mode=>[w,h,mode])),[320,240,"reader scrolled"],[1180,340,"reader scrolled"]])

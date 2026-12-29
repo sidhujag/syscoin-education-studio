@@ -57,11 +57,11 @@ class Requests(TestCase):
         # Existing receipt-reader fixtures can select a fresh native pool;
         # no serialized state is copied.
         with seeded_roster.workspace("demo"):
-            self.path=self.swarm.db_path=pg_workspace.Workspace(pool,None)
+            self.path=self.swarm.db_path=pg_workspace.Workspace(pool)
         self.update("UPDATE org_control SET enabled=1")
 
     def restart(self,now=None):
-        self.path=self.swarm.db_path=pg_workspace.Workspace(self.path.pool,None)
+        self.path=self.swarm.db_path=pg_workspace.Workspace(self.path.pool)
 
     def exchange(self,*_):
         self.calls+=1

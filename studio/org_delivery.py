@@ -25,8 +25,6 @@ def _item(db, actor, key):
     if item["story"] and not item["simulated"]:
         from . import org_storyboard
         item.update(org_storyboard.review_flags(db,key))
-        if actor!=item["member_id"] and (excerpts:=org_storyboard.evidence(item["sources"])):
-            item["media_evidence"]=excerpts
     return item
 
 

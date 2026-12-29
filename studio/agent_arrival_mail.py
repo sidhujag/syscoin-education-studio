@@ -115,6 +115,15 @@ def _peer_prompt(msg, contacts, pending):
     return objective, material
 
 
+def _source_refused(receipt):
+    # The model was definitively not sent because the exact signed source
+    # could not be confirmed. Retire this turn without monopolizing later
+    # automatic work. Keep all ordinary failed/unknown receipts visible.
+    return (receipt["state"]=="failed" and receipt["reason"]==agent_inference.SOURCE_REFUSED
+            and receipt["cost_micros"]==0 and receipt["tokens"]==dict(input_tokens=0,output_tokens=0)
+            and receipt["proposal"] is None and not receipt["text"])
+
+
 def _settled(db, stamp):
     """A blocked read may still have an unknown or failed provider receipt."""
     actor = db.execute("SELECT actor FROM person").fetchone()[0]
@@ -124,13 +133,13 @@ def _settled(db, stamp):
     if not first:
         return True
     if first["state"] != "completed":
-        return False
+        return _source_refused(first)
     request = "mail-answer:" + stamp
     answer = agent_inference.receipt(db, actor, request)
     if not answer:
         return True
     if answer["state"] != "completed":
-        return False
+        return _source_refused(answer)
     if (answer["proposal"] or {}).get("lookup") == {"action":"resources"}:
         request = "mail-tool:" + stamp
         answer = agent_inference.receipt(db, actor, request)

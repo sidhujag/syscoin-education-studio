@@ -27,7 +27,9 @@ class ChannelStateUpdates(TestCase):
         p = f.team
         room = f.create()
         f.join(room, f.ada, f.bob)
-        actors = [f"fanout-{i:03d}" for i in range(100)]
+        # A native signed accept permits at most 64 active agent members.
+        # Ada and Bob occupy two of those seats, so seed the remaining 62.
+        actors = [f"fanout-{i:03d}" for i in range(62)]
         # Bulk equivalent of occupied independent seats, with their actual
         # membership marker. Only Ada and Bob need personal signed clients.
         with p.db() as db:
@@ -61,12 +63,15 @@ class ChannelStateUpdates(TestCase):
             self.assertCountEqual(actual,scalar)
             self.assertEqual(set(actual),expected)
             self.assertLess(len(new)*3,len(old))
+            print("signed callback recipient queries:", len(actual), len(old), len(new))
             assert_read_only(old)
             assert_read_only(new)
             observed.append(event)
             return actual
 
         view = f.ada.chat.get(room)
+        self.assertEqual({m["id"] for m in view["members"]},expected)
+        self.assertEqual(len(view["members"]),64)
         with patch.object(coord,"recipients",side_effect=paired), patch.object(cloud_updates,"publish") as publish:
             f.ada.chat.conclude(view,operation="fanout-agreement")
         self.assertEqual(len(observed),1)
@@ -79,10 +84,12 @@ class ChannelStateUpdates(TestCase):
         # A new transaction must not reuse prior room or placement facts.
         f.ada.chat.remove(f.ada.chat.get(room),f.ids["Bob"],operation="fanout-remove")
         self.assertEqual(f.bob.event_stamps([event]),{})
+        self.assertEqual(len(f.ada.chat.get(room)["members"]),63)
         contact,=f.ada.chat.contacts(ids=[f.ids["Bob"]])["items"]
         invited=f.ada.chat.invite(f.ada.chat.get(room),contact,operation="fanout-rejoin")
         invitation=next(x for x in f.bob.chat.invitations()["items"] if x["id"]==invited["invitation"])
         f.bob.chat.accept(invitation,operation="fanout-rejoin-accept")
+        self.assertEqual({m["id"] for m in f.bob.chat.get(room)["members"]},expected)
         self.assertEqual(f.bob.event_stamps([event]),{})
         with p.db() as db:
             db.execute("UPDATE org_members SET active=0 WHERE id=%s",(actors[0],))

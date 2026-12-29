@@ -1,11 +1,33 @@
 """One approval snapshot for a Team overview, including expanded release pages."""
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from studio import agent_skill, org_peer_access, org_peer_methods as methods, org_store, org_team_board
+from studio import agent_skill, org_peer_access, org_peer_methods as methods, org_portable_tools, org_skills
+from studio import org_store, org_team_board
 from tests import peer_reviews, test_peer_signoffs
 from tests.borrowed_fixture import borrow_fixture
 from tests.test_peer_records import need, recipe
+
+
+class RegistryReferences(TestCase):
+    def test_each_exact_registry_pin_is_checked_once_per_board(self):
+        scope = MagicMock()
+        for registry, pin in ((org_skills, "skill:1:2"), (org_portable_tools, "wasm:" + "a"*32 + ":2")):
+            def releases(*args, **kwargs):
+                yield dict(key=pin, state=state)
+            with patch.object(registry, "team_versions", side_effect=releases) as read:
+                for state in ("approved", "pending", "approved"):
+                    batch = methods.ReviewBatch(scope, {})
+                    read.reset_mock()
+                    for _ in range(2):
+                        if state == "approved":
+                            methods.references(scope, [pin], batch=batch)
+                        else:
+                            with self.assertRaises(org_store.Conflict):
+                                methods.references(scope, [pin], batch=batch)
+                        with self.assertRaises(org_store.Conflict):
+                            methods.references(scope, [pin[:-1] + "1"], batch=batch)
+                    self.assertEqual(read.call_count, 2)
 
 
 class PeerProjection(TestCase):

@@ -58,6 +58,7 @@ class ReviewBatch:
     def __init__(self, scope, tools, *, complete=False):
         self.members = scope._members
         self.paths = {}
+        self.approved_pins = {}
         self.requests = org_tool_review.requests(scope.db, "peer", tools)
         self.votes, self.trials, self.published = {}, {}, set()
         # A decision is bound to the exact digest and proof. A former
@@ -201,15 +202,18 @@ def references(scope, keys, board=None, *, batch=None):
     """Check each exact pin and return its peer projection, without loading code."""
     from . import org_portable_tools, org_skills
     peers = []
+    approved = batch.approved_pins if batch else {}
     for key in keys:
         family, ident, version = release_parts(key)
         if family == "peer":
             peers.append((ident, version))
             continue
-        registry = org_skills if family == "skill" else org_portable_tools
-        with closing(registry.team_versions(scope.db, scope.now, selection=(ident, version), shared=True)) as rows:
-            if not any(row["key"] == key and row["state"] == "approved" for row in rows):
-                raise store.Conflict("Refresh the referenced release.")
+        if key not in approved:
+            registry = org_skills if family == "skill" else org_portable_tools
+            with closing(registry.team_versions(scope.db, scope.now, selection=(ident, version), shared=True)) as rows:
+                approved[key] = any(row["key"] == key and row["state"] == "approved" for row in rows)
+        if not approved[key]:
+            raise store.Conflict("Refresh the referenced release.")
     if not peers:
         return None
     ids = {ident for ident, _ in peers}

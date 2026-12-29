@@ -303,7 +303,7 @@ class Directory:
             ctx = self.context if self.local(actor) else None
             identity = _identity(db, now, actor, self.owner, ctx=ctx)
             rows = {}
-            if (identity or self.local(actor)) and self.installations(db).preferences:
+            if identity or self.local(actor):
                 rows = _preferences(db, actor)
             self._principals[actor] = identity, rows
         return self._principals[actor]
@@ -461,7 +461,6 @@ class Directory:
                    enabled=excluded.enabled,pinned=excluded.pinned,subscribed=excluded.subscribed,floor=excluded.floor""",
                    (actor, data["app"], item.binding, epoch, int(state["enabled"]), int(state["pinned"]),
                     int(state["subscribed"]), state["floor"]))
-        self.installations(db).preferences = True
         del self._principals[actor]
         return dict(item=self.viewer(db, now, actor, data["app"]))
 

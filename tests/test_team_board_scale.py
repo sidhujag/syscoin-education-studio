@@ -9,6 +9,44 @@ from tests.borrowed_fixture import setup_fixture
 
 
 class TeamBoardScale(TestCase):
+    def test_short_histories_use_one_raw_read_and_overflow_includes_the_last_update(self):
+        team = setup_fixture(self, bench.Placement())
+        day = (team.now // bench.DAY + 2) * bench.DAY
+        tasks = bench.seed(team, bench.roster(team, 5), day)
+        target, = tasks["working"]
+        key = f"peer:{target[0]}"
+
+        def measure():
+            with org_store.database(team.path) as db:
+                read = db.execute
+                counts = []
+
+                def record(sql, *args, **kwargs):
+                    rows = read(sql, *args, **kwargs)
+                    if "org_peer_task_events" in sql:
+                        counts.append(rows.rowcount)
+                    return rows
+
+                with patch.object(db, "execute", record):
+                    result = bench.read(db, day)
+            item, = [card for lane in result["lanes"] for card in lane["items"] if card["key"] == key]
+            return counts, item["update"]
+
+        # Five different histories, including a reviewed task with three receipts.
+        self.assertEqual(measure(), ([10], "Checking."))
+        with team.db() as db:
+            for i in range(1, 6):
+                bench.update(db, [target], day + i, i)
+        self.assertEqual(measure(), ([15], "Round 5"))
+        with team.db() as db:
+            for i in range(6, 21):
+                bench.update(db, [target], day + i, i)
+        counts, text = measure()
+        self.assertEqual(text, "Round 20")
+        self.assertEqual(len(counts), 2)
+        self.assertEqual(counts[0], 16)
+        self.assertLess(sum(counts), 30)
+
     def test_standalone_measurement_reports_cleanup_failure_after_partial_setup(self):
         def fail_cleanup():
             raise RuntimeError("cleanup failed")

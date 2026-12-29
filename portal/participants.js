@@ -277,6 +277,40 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const notice=status(),filter=node("label","ph-search"),input=node("input");
   const list=node("div","ph-list"),base=node("div","ph-main"),side=node("div","ph-side");
   const space=node("div","ph-space"),directoryReader=watchDirectoryReader(list);
+  // A text-only public detail can itself overflow inside the outer panel.
+  // WebKit needs an explicit keyboard stop for that otherwise inert reader.
+  const infoReaders=new Map(),infoSize=new ResizeObserver(entries=>{
+    // Observe intrinsic text blocks too: a capped pane can keep the same
+    // border box when a larger font makes its text start overflowing.
+    for(const {target} of entries){
+      const pane=target.matches(".ph-content")?target:target.parentElement;
+      if(infoReaders.has(pane))fitInfoReader(pane);
+    }
+  });
+  const hasInfoActions=pane=>pane.querySelector("button,a[href],input,select,textarea,[tabindex='0']");
+  function fitInfoReader(pane){
+    const scroll=pane.clientHeight&&pane.scrollHeight>pane.clientHeight&&!hasInfoActions(pane);
+    if(scroll||document.activeElement===pane){
+      pane.setAttribute("role","region");pane.setAttribute("aria-label","Public details");
+      pane.tabIndex=scroll?0:-1;
+    }else for(const attribute of ["role","aria-label","tabindex"])pane.removeAttribute(attribute);
+  }
+  function watchInfoReaders(){
+    const mounted=new Set([base,side].map(box=>box.querySelector(":scope > .ph-panel > .ph-content"))
+      .filter(pane=>pane&&(!hasInfoActions(pane)||document.activeElement===pane)));
+    for(const [pane,targets] of infoReaders)if(!mounted.has(pane)){
+      fitInfoReader(pane);for(const target of targets)infoSize.unobserve(target);
+      infoReaders.delete(pane);pane.onblur=null;
+    }
+    for(const pane of mounted){
+      const previous=infoReaders.get(pane)||new Set();
+      const targets=new Set([pane,...(hasInfoActions(pane)?[]:pane.children)]);
+      for(const target of previous)if(!targets.has(target))infoSize.unobserve(target);
+      for(const target of targets)if(!previous.has(target))infoSize.observe(target);
+      if(!infoReaders.has(pane))pane.onblur=()=>queueMicrotask(()=>{if(infoReaders.has(pane))watchInfoReaders();});
+      infoReaders.set(pane,targets);fitInfoReader(pane);
+    }
+  }
   base.tabIndex=-1;base.setAttribute("role","region");base.setAttribute("aria-labelledby","ph-current");
   input.type="search";input.placeholder="Search workspace";
   input.setAttribute("aria-label","Search channels, members and tasks");
@@ -453,7 +487,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     window.removeEventListener("resize",fitBox);
     window.visualViewport?.removeEventListener("resize",fitField);
     activeBox=null;
-    watchComposers();mast.disconnect();directoryReader.close();
+    watchComposers();mast.disconnect();directoryReader.close();infoSize.disconnect();infoReaders.clear();
   }
   // On short screens the page can scroll independently of each pane.
   // Reveal a new destination, even when its opener was below the fold.
@@ -559,6 +593,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     checkPreview();
     directory();
     const pending=Promise.all([main.update(),detail?.update()]);
+    watchInfoReaders();
     // Crossing the phone breakpoint can reveal a pending review without
     // a new channel read. Leave unrelated editors alone.
     if(event)for(const pane of [main,detail])
@@ -752,6 +787,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       content.append(node("p","ph-empty","This item is no longer available."));
     }
     const previousContent=el.querySelector(":scope > .ph-content"),activeBefore=document.activeElement;
+    const focusedReader=previousContent===activeBefore;
     const focusedRow=previousContent?.contains(activeBefore)&&activeBefore.dataset.anchor;
     const focusedPager=el.querySelector(":scope > .ph-pages")?.contains(activeBefore)&&activeBefore.matches("button");
     const focusedHeading=el.querySelector(".ph-heading h2")===activeBefore;
@@ -802,13 +838,18 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           }
         }
       }
-      restoreHeading();
+      restoreHeading();watchInfoReaders();
       return;
     }
     el.replaceChildren(head,content);
     if(paged)el.append(taskPager());
     content.scrollTop=offset||0;
-    if(focusedRow&&[activeBefore,document.body].includes(document.activeElement)){
+    if(focusedReader&&[activeBefore,document.body].includes(document.activeElement)){
+      // A passive update may replace the exact reader with a shorter
+      // record or new actions. Preserve its focus, not a neighboring action.
+      content.tabIndex=-1;content.focus({preventScroll:true});
+      fitInfoReader(content);
+    }else if(focusedRow&&[activeBefore,document.body].includes(document.activeElement)){
       const row=[...content.children].find(row=>row.dataset.anchor===focusedRow);
       const target=row||head.querySelector("h2");
       if(!row)target.tabIndex=-1;
@@ -821,6 +862,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           window.scrollBy({top:r.top<0?Math.floor(r.top):Math.ceil(r.bottom-innerHeight),behavior:"instant"});
       }
     }else restoreHeading();
+    watchInfoReaders();
   }
   function portrait(id,room){
     if(id==="owner")return overview.owner_portrait;

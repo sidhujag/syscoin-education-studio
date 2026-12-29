@@ -10,6 +10,11 @@ from . import agent_store, client_terms
 
 
 _BUDGET = 9000
+_MODEL_PAGE_LIMIT = 6
+# The immutable content budget is unchanged. Give current bounded presentation
+# fields a separate, finite envelope (one boolean byte plus the status field).
+_PAGE_PRESENTATION = _MODEL_PAGE_LIMIT * len(agent_store.encode(
+    {"source_status": "reclassified"}).encode())
 _FIELD = 1000
 _RANKING = 6
 _IDENTIFIER_RANKING = 5
@@ -502,11 +507,31 @@ def record_source(db,ident,expected,memo=None):
         return memo.get(("local-record-source",ident))
 
 
+def _page_fits(page):
+    """Bound both original content and current small additive presentation."""
+    size=len(agent_store.encode(page).encode())
+    if size<=_BUDGET:
+        return True
+    if size>_BUDGET+_PAGE_PRESENTATION:
+        return False
+    # Canonicalize only the bounded, generated labels. Unknown values and
+    # all ordinary presentation (including claimed sender) count as content.
+    rows=[]
+    for record in page["items"]:
+        row=dict(record)
+        if type(row.get("pending")) is bool:
+            row["pending"]=True  # The shorter of the two JSON spellings.
+        if row.get("source_status")=="reclassified":
+            row.pop("source_status")
+        rows.append(row)
+    return len(agent_store.encode(dict(page,items=rows)).encode())<=_BUDGET
+
+
 def model_page(db,agent,selector):
     """The selected page/open uses the same SDK history and current sources."""
     selector=selection(selector)
     if not selector["open"]:
-        return page(db,selector["query"],limit=6,agent=agent,cursor=selector["cursor"])
+        return page(db,selector["query"],limit=_MODEL_PAGE_LIMIT,agent=agent,cursor=selector["cursor"])
     result=dict(items=[],truncated=False)
     for ident in selector["open"]:
         try:
@@ -515,7 +540,7 @@ def model_page(db,agent,selector):
             record=None
         if record:
             candidate=dict(result,items=[*result["items"],record])
-            if len(agent_store.encode(candidate).encode())>_BUDGET:
+            if not _page_fits(candidate):
                 result["truncated"]=True
                 break
             result=candidate
@@ -558,7 +583,7 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
                                      or pin["ranking"] not in (4,_IDENTIFIER_RANKING,_RANKING) or "view" not in pin)
             or pin["binding"]!=_history_binding(db,selector["query"],"")
             or type(pin["truncated"])is not bool or type(pin["cursor"])is not str
-            or not isinstance(pin["rows"],list) or len(pin["rows"])>6):
+            or not isinstance(pin["rows"],list) or len(pin["rows"])>_MODEL_PAGE_LIMIT):
         raise ValueError("Check the original local history selection.")
     # Receipts before the presentation set had only the direction label.
     # Do not add later derived metadata to an already chosen projection,
@@ -618,7 +643,7 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
     if pin["cursor"]:
         _before(pin["binding"],pin["cursor"],legacy=True)
         result["cursor"]=pin["cursor"]
-    if len(agent_store.encode(result).encode())>_BUDGET or ("view" in pin and
+    if not _page_fits(result) or ("view" in pin and
             agent_store.digest([_record_stamp(row) for row in result["items"]])!=pin["view"]):
         raise ValueError("A selected local memory changed.")
     return result
@@ -730,7 +755,7 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
         result["items"].append(item)
         # Reserve cursor bytes when more candidates are available.
         trial=dict(result,cursor=_cursor(binding,rank,version=version))
-        if len(agent_store.encode(trial).encode()) > _BUDGET:
+        if not _page_fits(trial):
             result["items"].pop()
             result["truncated"] = more = True
             break

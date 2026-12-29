@@ -11647,6 +11647,55 @@ for(const width of [320,1180]){
 }
 
 
+for(const width of [320,1180])test("Learning · exact threshold misses explain rounded change at "+width,async t=>{
+  // These are the same exact rounded API values as the backend's
+  // test_threshold_uses_exact_counts_even_when_display_rounds_up.
+  const cases=[
+    ["up",0,10,99999999,10,false,"+10 percentage points (rounded) · target missed"],
+    ["up",0,10,100000000,10,true,"+10 percentage points · target met"],
+    ["up",0,10,100000001,10,true,"+10 percentage points · target met"],
+    ["up",0,10,90000000,9,false,"+9 percentage points · target missed"],
+    ["down",200000000,1000000000,100000001,-10,false,"-10 percentage points (rounded) · target missed"],
+    ["down",200000000,1000000000,100000000,-10,true,"-10 percentage points · target met"],
+    ["down",200000000,1000000000,99999999,-10,true,"-10 percentage points · target met"],
+    ["down",200000000,1000000000,110000000,-9,false,"-9 percentage points · target missed"],
+    ["up",0,10,102499999,10.25,false,"+10.25 percentage points (rounded) · target missed",10.25],
+    ["up",0,10,102500000,10.25,true,"+10.25 percentage points · target met",10.25],
+    ["down",200000000,1000000000,97500001,-10.25,false,"-10.25 percentage points (rounded) · target missed",10.25],
+    ["down",200000000,1000000000,97500000,-10.25,true,"-10.25 percentage points · target met",10.25],
+    // A real exact gain can still fail the independent developer completion
+    // safeguard. Its distinct explanation must not be labeled rounding.
+    ["up",10,100,10,10,false,"+10 percentage points · target missed",10,{
+      source:"community",metric:"developer_retention_7d",completion_regressed:true,
+      observed:{numerator:10,denominator:50,missing:0},developer:{
+        protocol:{sample:"Fictional exercise",coverage_percent:100,completion_floor_percent:50},
+        baseline:{enrolled:100,attempts:100,builds:100,recorded:10},
+        observed:{enrolled:100,attempts:100,builds:50,recorded:10},elapsed_seconds:604800,owner_study_actions:0}
+    }],
+    // Current owner projections omit the change until the verdict is assessed.
+    ["up",0,10,100000000,undefined,undefined,undefined,10,{status:"running"}]
+  ];
+  const {p,posts,reads}=await learningPage(t,width,"activity",board=>{
+    const base=board.studies[1];
+    board.studies=cases.map(([direction,numerator,denominator,n,change_pp,meets_threshold,_expected,threshold=10,extra],i)=>({
+      ...base,id:70+i,title:"Measured cohort "+(i+1),status:"review",direction,threshold,change_pp,meets_threshold,
+      baseline:{numerator,denominator,missing:0},observed:{numerator:n,denominator:1000000000,missing:0},...extra}));
+    board.actions=[];board.targets=[];board.grants=[];board.outcomes=[];
+  });
+  const changes=[];
+  for(const [i,row] of cases.entries()){
+    const card=p.locator('#experiments [data-study-id="'+(70+i)+'"]');
+    await card.locator(":scope > summary").press("Enter");
+    const facts=await card.evaluate(el=>Object.fromEntries([...el.querySelectorAll("dt")].map(dt=>[dt.textContent,dt.nextElementSibling.textContent])));
+    assert.equal(facts.Target,(row[0]==="up"?"Increase":"Decrease")+" by "+(row[7]??10)+" percentage points");
+    changes.push(facts.Change);
+    if(row[8]?.completion_regressed)assert.ok((await card.innerText()).includes("The number or share of successful builders fell."));
+  }
+  assert.deepEqual(changes,cases.map(row=>row[6]));
+  assert.deepEqual(posts,[]);
+  assert.equal(reads.filter(op=>op==="learning").length,1);
+});
+
 for(const width of [320,1180])test("Pass27 passive Learning · rounded rate endpoints remain truthful at "+width,async t=>{
   const sample=(numerator,denominator,missing=0)=>({numerator,denominator,missing});
   const {p,posts,reads}=await learningPage(t,width,"activity",board=>{
@@ -49258,3 +49307,92 @@ for(const width of [320,1180])for(const control of [".shelf-jump",".shelf-save",
   else if(change==="newer")assert.equal(after.id,"side-close");
   else assert.ok(after.category==="media"&&after.full&&after.hit,JSON.stringify({before,after}));
  });
+
+// Independent actual native ordinary reader during an outstanding refresh.
+for (const width of [320,1180])for(const mode of ["focus","selection","adjacent focus","adjacent selection","changed","rename","removed"]) test("Learning exact cost report reader · "+mode+" at "+width, async t=>{
+  const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+    const row={attempts:2,outcomes:1,failed:0,unknown:0,reported_micros:750000,per_outcome_micros:750000};
+    const adjacent=mode.startsWith("adjacent");
+    Object.assign(board,{studies:adjacent?[board.studies[0]]:[],objectives:[],
+      outcomes:adjacent?[{title:"Before adjacent result",source:"receipt",status:"verified",detail:"Before"}]:[],
+      progress:adjacent?{owner_wait:{open:1,oldest_seconds:90,answered_30d:4}}:undefined,
+      costs:{studies:{...row,members:[{...row,member:"eng"}]}}});
+  });
+  await p.setViewportSize({width,height:420});
+  const section=p.locator("#experiments"),refresh=section.getByRole("button",{name:"Refresh",exact:true});
+  const outer=section.locator("summary").filter({hasText:"Cost per outcome"}).first(),
+        category=section.locator("summary").filter({hasText:"Study findings"}).first(),
+        member=section.locator("summary").filter({hasText:/Lead · (Sam|Samantha) \(eng\)/}).first();
+  const study=section.locator('[data-study-id="7"]');
+  if(mode.startsWith("adjacent")){
+    await study.locator(":scope > summary").press("Enter");
+    await study.evaluate(e=>window.agent2StudyReader=e);
+  }
+  const held=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return held.promise;};t.after(()=>held.resolve(data));
+  const count=reads.filter(op=>op==="learning").length;
+  await refresh.press("Enter");await started.promise;
+  await outer.press("Enter");await category.press("Enter");await member.press("Enter");
+  const card=member.locator("..");assert.ok(await card.evaluate(e=>e.open));
+  assert.ok(await member.evaluate(e=>e===document.activeElement));
+  const label=card.locator("dt").filter({hasText:"Per outcome"});
+  await label.waitFor();
+  let selected="";
+  if(mode.endsWith("selection")){
+    await label.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+    const b=await label.evaluate(e=>{const r=document.createRange();r.setStart(e.firstChild,0);r.setEnd(e.firstChild,3);return r.getBoundingClientRect().toJSON();});
+    assert.ok(b.width>0&&b.top>=0&&b.bottom<=420,JSON.stringify(b));
+    await p.mouse.dblclick(b.left+b.width/2,b.top+b.height/2);
+    const s=await card.evaluate(e=>({text:getSelection().toString(),owns:e.contains(getSelection().anchorNode)&&e.contains(getSelection().focusNode)}));
+    assert.ok(s.owns&&s.text.includes("Per"),JSON.stringify(s));selected=s.text;
+  }
+  await card.evaluate(e=>{window.agent2CostReader=e;});
+  const state=()=>member.evaluate(e=>({same:e.parentElement===window.agent2CostReader,
+      priorConnected:window.agent2CostReader.isConnected,open:e.parentElement.open,
+      allOpen:[...document.querySelectorAll("#experiments details")].filter(x=>x.contains(e)).every(x=>x.open),
+      focus:e===document.activeElement,active:document.activeElement.tagName,selected:getSelection().toString(),
+      text:e.parentElement.textContent,visible:e.getBoundingClientRect().height>0,scrollY}));
+  const before=await state();assert.ok(before.allOpen&&before.open);
+  let next={...data,now:data.now+1};
+  if(mode==="changed"){
+    const c=data.costs.studies;
+    next={...next,costs:{studies:{...c,reported_micros:1250000,per_outcome_micros:1250000,
+      members:c.members.map(m=>({...m,reported_micros:1250000,per_outcome_micros:1250000}))}}};
+  }else if(mode==="rename"){
+    next={...next,roster:data.roster.map(m=>m.id==="eng"?{...m,name:"Samantha"}:m)};
+  }else if(mode==="removed"){
+    next={...next,costs:{}};
+  }else if(mode.startsWith("adjacent")){
+    next={...next,studies:data.studies.map(s=>({...s,revision:s.revision+1,hypothesis:"Updated hypothesis"})),
+      outcomes:[{...data.outcomes[0],title:"After adjacent result"}],
+      progress:{owner_wait:{...data.progress.owner_wait,open:2,oldest_seconds:120}}};
+  }
+  held.resolve(next);await waitPassiveLearningRefresh(p);
+  assert.equal(reads.filter(op=>op==="learning").length,count+1);assert.deepEqual(posts,[]);
+  if(mode==="removed"){
+    assert.equal(await outer.count(),0);
+    assert.ok(await p.evaluate(()=>!window.agent2CostReader.isConnected));
+    return;
+  }
+  const after=await state();
+  console.log("AGENT2_COST_READER",JSON.stringify({width,mode,before,after}));
+  if(mode==="changed"){
+    assert.ok(!after.same&&!after.priorConnected);
+    assert.ok(!after.text.includes("$0.75"));assert.ok(after.text.includes("$1.25"));
+  }else if(mode==="rename"){
+    assert.ok(!after.same&&!after.priorConnected);
+    assert.ok(after.text.includes("Lead · Samantha (eng)"));
+  }else{
+    assert.equal(after.text,before.text);assert.ok(after.same&&after.priorConnected&&after.allOpen&&after.open&&after.visible,
+      "Unchanged nested read-only report should stay attached and open");
+    if(mode.endsWith("focus"))assert.ok(after.focus,"Reader must retain the exact current summary focus");
+    else assert.equal(after.selected,selected,"Exact native selected text must remain selected");
+    if(mode.startsWith("adjacent")){
+      await section.getByText("After adjacent result",{exact:true}).waitFor();
+      await section.getByText("2 waiting on you",{exact:true}).waitFor();
+      assert.ok(await study.evaluate(e=>e!==window.agent2StudyReader&&!window.agent2StudyReader.isConnected),
+        "Interactive Study row must remain fresh rather than being reused");
+      assert.match(await study.textContent(),/Updated hypothesis/);
+    }
+  }
+});

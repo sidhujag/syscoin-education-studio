@@ -1374,7 +1374,8 @@ function viewerSharedControl(){
 function sharingLauncher(){
   const focused=document.activeElement;
   return owner()&&(view==="team"||view==="activity")&&
-    focused?.matches("#work-paused a,#workspace-goal-link")?focused:null;
+    (focused?.matches("#work-paused a,#workspace-goal-link")||
+      view==="team"&&focused?.id==="setup-coordinator")?focused:null;
 }
 // While an ordinary read is pending, deliberate reader scrolling releases
 // automatic reveal for the actual focused row, even if it is still visible.
@@ -1384,6 +1385,16 @@ function watchSharedScroll(){
   if(owned?view!=="team"&&view!=="activity":view!=="activity"||$("shared-activity").hidden)return;
   return watchReaderScroll({events:document,scrollEvents:window,focused:owned?sharingLauncher:viewerSharedControl,
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+}
+// Another client can change the available entry to the same Settings
+// destination. Retire only the now-hidden exact launcher.
+function restoreSharingLauncher(previous,next,reveal){
+  if(previous&&!previous.getClientRects().length&&
+     [previous,document.body].includes(document.activeElement)&&next.getClientRects().length){
+    next.focus({preventScroll:true});
+    if(reveal&&document.activeElement===next&&!elementPlacement(next)?.full)
+      next.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
 }
 function viewerSharedFocus(scrollFocus){
   const focused=viewerSharedControl();if(!focused)return;
@@ -1422,7 +1433,8 @@ function render(scrollFocus=null){
   // focus. Capture the link before hiding or moving its parent.
   const pauseLink=pause.querySelector("a"),goalLink=$("workspace-goal-link");
   const sharingFocus=sharingLauncher();
-  const keepPause=sharingFocus===pauseLink,revealSharing=sharingFocus&&sharingFocus!==scrollFocus&&elementPlacement(sharingFocus)?.full;
+  const keepPause=sharingFocus===pauseLink,keepWelcome=sharingFocus===$("setup-coordinator");
+  const revealSharing=sharingFocus&&sharingFocus!==scrollFocus&&elementPlacement(sharingFocus)?.full;
   const enabled=!!operatingRoster();
   teamLayout(enabled);
   const savedGoal=owner()&&!onboarding&&(outside||enabled)&&(view==="team"||compact)&&typeof state.shared_work?.goal==="string"
@@ -1444,17 +1456,7 @@ function render(scrollFocus=null){
     if(keepPause&&document.activeElement===document.body&&pauseLink.getClientRects().length)
       pauseLink.focus({preventScroll:true});
   }
-  // Another client can open or pause work while the reader owns the same
-  // Settings destination. Retire only the now-hidden exact launcher.
-  if(sharingFocus&&!sharingFocus.getClientRects().length&&
-     [sharingFocus,document.body].includes(document.activeElement)){
-    const next=keepPause?goalLink:pauseLink;
-    if(next.getClientRects().length){
-      next.focus({preventScroll:true});
-      if(revealSharing&&document.activeElement===next&&!elementPlacement(next)?.full)
-        next.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-    }
-  }
+  if(!keepWelcome)restoreSharingLauncher(sharingFocus,keepPause?goalLink:pauseLink,revealSharing);
   if($("working-label").textContent!=="Working now")text("working-label","Working now");
   const activeMembers=state.members.filter(workingNow);
   if($("working").textContent!==String(activeMembers.length))text("working",activeMembers.length);
@@ -1524,6 +1526,9 @@ function render(scrollFocus=null){
     if(directoryFocus)restoreTeamDirectoryFocus(directoryFocus);
     else restoreMemberFocus(active);
   }
+  // The first coordinator may join in another client. The current goal
+  // launcher is only available after the welcome and roster have changed.
+  if(keepWelcome)restoreSharingLauncher(sharingFocus,$("team-sharing"),revealSharing);
 }
 function waitForSettings(){
   delete $("settings").dataset.ready;

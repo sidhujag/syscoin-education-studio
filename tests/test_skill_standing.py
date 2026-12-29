@@ -29,12 +29,15 @@ class SkillStanding(TestCase):
         self.assertNotEqual(self.author.agent.identity, self.reader.agent.identity)
 
     def review(self, key, managers, cases):
-        for reviewer, decision in [(managers[0], "evaluate"), *((m, "approve") for m in managers)]:
+        def decide(reviewer, decision):
             page = reviewer.sync()
             card = records(page)[key]
             reviewer.review_tool(card, grant=page["grant"], operation=f"{key}-{decision}",
                                  decision=decision, cases=cases if decision=="evaluate" else None,
                                  reason="Matches the two public examples.")
+        decide(managers[0], "evaluate")
+        for reviewer in managers:
+            decide(reviewer, "approve")
 
     def primitive(self):
         self.manager_grant = self.manager.sync()["grant"]
@@ -94,6 +97,11 @@ class SkillStanding(TestCase):
         self.assertEqual(self.local(agent_peer_tools.run, label, label), receipt)
         return self.report(key, "used", label, receipt)
 
+    def needs_check(self, key, old, sample):
+        self.assertRaises(ValueError, self.local, agent_peer_tools.run, sample, sample)
+        self.assertRaises(org_store.Conflict, self.app.call, 1, "report_evidence", f"unchecked-{sample}",
+                          grant=self.gb, item=evidence(key, "used", sample, validation=old))
+
     def board(self):
         with self.w.db() as db:
             return org_team_board.read(db, self.w.now, day_start=self.w.now-org_store.DAY, day_end=self.w.now)
@@ -124,6 +132,8 @@ class SkillStanding(TestCase):
         for entry in (team, found):
             self.assertEqual((entry["version"], entry["checks"], entry["uses"], entry["contested"]),
                              (version, checks, uses, contested))
+            if not local:
+                self.assertEqual(entry["recommended"], bool(uses and not contested))
         for entry in (placement, profile):
             self.assertEqual((entry["checked"], entry["used"], entry["contested"], entry["adopters"]),
                              (int(bool(checks)), int(bool(uses)), int(contested), 0 if contested else uses))
@@ -135,18 +145,19 @@ class SkillStanding(TestCase):
         self.review(key, [self.manager, self.founder], CASES)
         self.assertFalse(self.acquire(key)["validation"])
         self.signals(key, 0, 0)
-        self.assertRaises(ValueError, self.local, agent_peer_tools.run, "unverified", "premature")
-        self.assertRaises(org_store.Conflict, self.app.call, 1, "report_evidence", "early-use-00001",
-                          grant=self.gb, item=evidence(key, "used", "early", validation=digest("unknown")))
+        self.needs_check(key, digest("unknown"), "premature")
         self.check(key, "first")
         self.signals(key, 1, 0)
         self.use(key, "Release A")
         self.use(key, "Release B")
         self.signals(key, 1, 1)
+        previous = self.reader.fetch(key, grant=self.gb)["validation"]
+        self.assertTrue(previous)
         disputed = self.check(key, "correction", valid=False)
         self.signals(key, 0, 0, contested=True)
         self.reader.withdraw(disputed["id"], grant=self.gb, operation="remove-objection")
         self.signals(key, 0, 0, contested=True)
+        self.needs_check(key, previous, "disputed")
         self.check(key, "second")
         self.signals(key, 1, 0)
         self.use(key, "Release C")
@@ -171,12 +182,15 @@ class SkillStanding(TestCase):
         self.acquire(key)
         self.check(key, "original")
         self.use(key, "First release")
+        previous = self.reader.fetch(key, grant=self.gb)["validation"]
+        self.assertTrue(previous)
         newer = self.propose([part, part], replaces=key)
         self.signals(key, 1, 1)
         self.review(newer, [self.manager, self.founder], CASES)
         self.assertRaises(HTTPStatusError, self.reader.fetch, key, grant=self.gb)
         self.signals(newer, 0, 0, version=2)
-        self.acquire(newer)
+        self.assertFalse(self.acquire(newer)["validation"])
+        self.needs_check(newer, previous, "replacement")
         self.check(newer, "successor")
         self.use(newer, "Next release")
         self.signals(newer, 1, 1, version=2)
@@ -195,7 +209,8 @@ class SkillStanding(TestCase):
             self.acquire(key)
             samples = [dict(input=s, output=s, observed=s) for s in ("Atlas", "Birch")]
             receipt = self.local(agent_peer_tools.evaluate, samples, "worked")
-            self.assertEqual(receipt["assessment"], "examples")
+            self.assertEqual((receipt["assessment"], receipt["calls"], receipt["executions"]), ("examples", 0, 0))
+            self.assertNotIn("module_sha256", receipt)
             self.report(key, "pass", samples, receipt)
             self.assertRaises(ValueError, self.local, agent_peer_tools.run, "Merlin", "manual-run")
             self.signals(key, 1, 0)

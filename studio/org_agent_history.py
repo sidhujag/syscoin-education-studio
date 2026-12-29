@@ -1,8 +1,7 @@
 """Private, read-only Studio history for the authenticated independent member."""
 from heapq import merge
-from itertools import islice, pairwise
+from itertools import islice
 import json
-import re
 
 from . import agent_history, org_chat, org_chat_cleanup, org_chat_sources, org_dialogue, org_group_sources
 from . import org_peer_access, org_peer_dialogue as dialogue, org_people, org_review_links
@@ -366,114 +365,6 @@ def _adjacent_speech(db, row, candidates):
             return other
 
 
-_ARCHIVE_TOKEN = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
-
-
-def _archive_tokens(text):
-    """Keep internal apostrophes in names and never index a grammatical
-    ending after an apostrophe as an independent word."""
-    from . import client_roster, client_terms, org_conversation
-    text = client_terms._unmarked(text).translate(client_roster._APOSTROPHES)
-    for match in _ARCHIVE_TOKEN.finditer(text):
-        stem, _, ending = match[0].rpartition("'")
-        yield stem if stem and ending.casefold() in org_conversation._FILLER else match[0]
-
-
-def _subject_parts(query, speakers):
-    """Keep topic phrases on either side of a complete selected label separate."""
-    tokens = list(_archive_tokens(query))
-    words = [token.casefold() for token in tokens]
-    labels = [[word.casefold() for word in _archive_tokens(name)] for name in speakers]
-    i = start = 0
-    while i < len(words):
-        size = max((len(label) for label in labels if words[i:i+len(label)] == label), default=0)
-        if size:
-            yield " ".join(tokens[start:i])
-            i += size
-            start = i
-        else:
-            i += 1
-    yield " ".join(tokens[start:])
-
-
-def _archive_words(text):
-    """Every literal word, including short words and lowercase identifiers."""
-    return tuple(token.casefold() for token in _archive_tokens(text))
-
-
-def _archive_segments(words):
-    """Retain phrase boundaries when comparing normalized topics."""
-    from . import client_terms, org_conversation, org_episodes
-    segment = []
-    for word in words:
-        if word in org_conversation._FILLER and (org_conversation._ASK.fullmatch(word) or
-                word in org_episodes._CONNECTIVES and word not in client_terms._STOP):
-            if segment:
-                yield segment
-                segment = []
-        else:
-            segment.append(org_conversation._ALIASES.get(word, word))
-    if segment:
-        yield segment
-
-
-def _archive_evidence(segments, topics, filler):
-    """Compare adjacent words only within phrases containing a subject."""
-    from . import org_conversation
-    terms, adjacent, phrases = set(), set(), set()
-    for segment in segments:
-        if topics.isdisjoint(segment):
-            continue
-        terms.update(segment)
-        adjacent.update(pairwise(segment))
-        phrases.update(pairwise(word for word in segment if word not in filler))
-    return terms - org_conversation._EXCHANGE, adjacent, phrases
-
-
-def _archive_search(query, speakers):
-    """Rank literal matches inside the already selected archive."""
-    from . import client_terms, org_conversation, org_episodes
-    words = _archive_words(query)
-    parts = list(_subject_parts(query, speakers))
-    # Only a gap between complete labels can join a list of speakers.
-    # The same word alone, before the list or after it is a literal query.
-    spans = []
-    for i, part in enumerate(parts):
-        tokens = _archive_words(part)
-        if len(speakers) > 1 and 0 < i < len(parts) - 1 and len(tokens) == 1:
-            word, = tokens
-            if word not in client_terms._CONJUNCTIONS:
-                spans.append((org_conversation._ALIASES.get(word, word),))
-        else:
-            spans.extend(_archive_segments(tokens))
-    terms = set().union(*spans)
-    if len(parts) == 1 and not terms:
-        terms = set(words)  # A literal-only query still requires a match.
-    # Keep connective words within titles. Ignore shared grammatical
-    # filler only when there is some other evidence to match.
-    filler = (client_terms._STOP & org_conversation._FILLER) - org_episodes._CONNECTIVES
-    topics = terms - client_terms._STOP or terms - filler or terms
-    literal, adjacent, phrases = _archive_evidence(_archive_segments(words), topics, filler)
-    identifiers = set(client_terms._identifier_words(query))
-
-    def rank(text):
-        if not topics:
-            return ()
-        body = _archive_words(text)
-        overlap = topics.intersection(org_conversation._ALIASES.get(w, w) for w in body)
-        if not overlap:
-            return None
-        matched, pairs, normalized = _archive_evidence(_archive_segments(body), topics, filler)
-        # Words on opposite sides of a selected label cannot make one
-        # subject. Compare the original wording, including names, on ties.
-        coverage = max((len(overlap.intersection(span)) for span in spans), default=0)
-        return (coverage, len(overlap), len((literal & matched) - client_terms._STOP),
-                len(adjacent & pairs) + len(phrases & normalized),
-                client_terms._match_score(text, topics, identifiers))
-
-    return topics, rank
-
-
 def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, visit_call=None, speakers=None):
     """Earlier speech, privately, after the participant history gate.
 
@@ -481,13 +372,10 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     cannot inherit another person's calls, even if it has the same name.
     """
     from . import client_terms, org_conversation, org_episodes, org_knowledge, org_voice_recall
+    channel = org_conversation.reference_source(query)
+    scope = org_episodes.scope(query)
     if speakers:
-        labels = {agent_history.speaker_label(label) for label in speakers}
-        topics, archive_rank = _archive_search(query, speakers)
-        channel = scope = ""
-    else:
-        channel = org_conversation.reference_source(query)
-        scope = org_episodes.scope(query)
+        labels={agent_history.speaker_label(label) for label in speakers}
     if (not org_peer_access.installed(db, "org_voice_call_grants")
             or channel == "Studio" or scope == "current"):
         return []
@@ -495,10 +383,9 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     rows = org_voice_recall.rows(db, actor, now, question=question)
     if not rows:
         return []
-
-    if not speakers:
-        topics = org_episodes._topics(query) - org_conversation._REFERENCE_FILLER
-        words = client_terms._words(query)
+    # The private call archive supplies only exact, presently visible fragments.
+    topics = org_episodes._topics(query) - org_conversation._REFERENCE_FILLER
+    words=client_terms._words(query)
     ids=set()
     if topics:
         sector = store.member(db, actor)["sector"]
@@ -546,18 +433,12 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             delayed = row["via"] == "Meet" and row["at"] < question["at"]
             if row["at"] > question["at"] or row["after_event"] >= question["id"] and not delayed:
                 continue
-        if speakers:
-            rank = archive_rank(row["text"])
-            if rank is not None:
-                ranked.append((rank, row))
-            continue
-        body_topics = org_episodes._topics(row["text"])
-        name_topics = org_episodes._topics(name)
-        score = len(topics & (body_topics | name_topics))
+        score = len(topics & org_episodes._topics(row["text"] + " " + name))
         # Treat the actual displayed speaker's name as literal text, even
         # if a word elsewhere would have little lexical weight.
         label=client_terms._words(name)
         exact=bool(label and any(words[i:i+len(label)]==label for i in range(len(words))))
+        name_topics=org_episodes._topics(name)
         if exact:
             speaker_terms.update(name_topics)
         speaker=(int(exact),len(topics & name_topics))
@@ -568,14 +449,13 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             if question and row["via"] == "Studio call":
                 adjacent[key] = row
             continue
-        ranked.append(((*speaker,score), row, body_topics))
+        ranked.append(((*speaker,score), row, org_episodes._topics(row["text"])))
 
     # A displayed name can also be a subject word. Do not erase literal
     # body evidence because an eligible label happens to contain that word.
     # Only an all-label query retains the names-only fallback.
-    if not speakers:
-        subject=topics if topics-speaker_terms else set()
-        ranked=[((len(subject & body),*rank),row) for rank,row,body in ranked]
+    subject=topics if topics-speaker_terms else set()
+    ranked=[((len(subject & body),*rank),row) for rank,row,body in ranked]
     result, private = [], []
 
     def projection(row):

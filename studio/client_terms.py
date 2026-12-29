@@ -3,27 +3,19 @@ import re
 import unicodedata
 
 
-# A word omitted from ordinary topic ranking need not join a list.
-# Keep list conjunctions available to parsers without losing literal searches.
-_CONJUNCTIONS = {"and", "or", "y", "o"}
-_STOP = _CONJUNCTIONS | set("""
-    a an are as at be by can could do does for from has have how i in is it me of on our
+_STOP = set("""
+    a an and are as at be by can could do does for from has have how i in is it me of on or our
     please show tell that the their this to us was we what when where which who why will with you
-    al como con cual cuales cuando de del donde el en es esta estas esto la las lo los me para
-    por que se sobre son su sus un una http https www com org
+    al como con cual cuales cuando de del donde el en es esta estas esto la las lo los me o para
+    por que se sobre son su sus un una y http https www com org
 """.split())
 
 
-def _unmarked(text):
-    """Normalize before tokenizing, retaining the spelling of identifiers."""
-    normalized = unicodedata.normalize("NFKD", text)
+def _normalized(text):
+    normalized = unicodedata.normalize("NFKD", text.casefold())
     if not normalized.isascii():
         normalized = "".join(c for c in normalized if not unicodedata.combining(c))
     return normalized
-
-
-def _normalized(text):
-    return _unmarked(text.casefold())
 
 
 _WORD = re.compile(r"[^\W_]+")

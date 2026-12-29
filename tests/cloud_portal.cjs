@@ -49890,11 +49890,11 @@ for(const width of [320,1180])test("Research current keyboard action outranks an
   assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const mode of ["revision","wheel","pointer held","different job"])
+for(const width of [320,1180])for(const mode of ["revision","wheel","pointer held","different job","different author"])
 test("Research replacement action · "+mode+" at "+width,async t=>{
   const {p,user,open,handlers,reads,posts}=await portal(t,{width,wheel:mode==="wheel"});user.briefing=true;
   await p.setViewportSize({width,height:420});
-  const review=mode==="different job";
+  const review=mode.startsWith("different");
   const scope=id=>({scope_id:id,scope_revision:2,author:"eng",reviewer:"owner",title:"Comparison "+id,
     brief:"Compare the published results.",criterion:"Report the original dates.",subjects:["Public reports"],
     trial_rule:null,...(review?{decision:"verify",job:id}:{decision:"assign"})});
@@ -49920,7 +49920,7 @@ test("Research replacement action · "+mode+" at "+width,async t=>{
     await action.hover();await p.mouse.down();assert.ok(await action.evaluate(e=>e.matches(":active")));
   }
   const before=await measure(),count=reads.filter(op=>op==="briefing").length;
-  research=[{...current,scope_revision:3,criterion:"Use the revised dates.",...(review?{job:14}:{})},other,last];
+  research=[{...current,scope_revision:3,criterion:"Use the revised dates.",...(mode==="different job"?{job:14}:mode==="different author"?{author:"dev-1"}:{})},other,last];
   await p.clock.fastForward(16000);await row.getByText(/#8 v3/).waitFor();
   assert.ok(!await old.evaluate(e=>e.isConnected));
   const after=await measure();
@@ -49932,7 +49932,10 @@ test("Research replacement action · "+mode+" at "+width,async t=>{
     const editor=p.locator(".research-editor[open]");
     assert.equal(await editor.locator('[name="criterion"]').inputValue(),"Use the revised dates.");
     await editor.getByRole("button",{name:"Cancel"}).click();
-  }else assert.equal(after.scroll,before.scroll,JSON.stringify({before,after}));
+  }else{
+    assert.equal(after.scroll,before.scroll,JSON.stringify({before,after}));
+    if(review){assert.equal(after.focused,false,JSON.stringify(after));assert.ok(await board.locator(":scope > summary").evaluate(e=>e===document.activeElement));}
+  }
   assert.equal(reads.filter(op=>op==="briefing").length,count+1);
   assert.deepEqual(posts,[]);
 });

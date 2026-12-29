@@ -87,6 +87,17 @@ def private_pin(db,agent,approved,ident,*,authored=False,origins=None):
     return LocalPin(stamp,tuple(active),tuple(sorted(reads.items())),tuple(retained))
 
 
+def recall_pin(db,agent,approved,item):
+    """Direct records keep their exact stamp. A private result or a retained
+    citation outside the active sources must also prove its local evidence.
+    """
+    from . import agent_recall
+    kind=item["source"]
+    if kind in PRIVATE or (kind in attention.SOURCES and kind not in approved):
+        return private_pin(db,agent,approved,item["id"])
+    return agent_recall.record_pin(db,item["id"],agent)
+
+
 def open_ids(db,agent,approved,ids):
     """Only revalidate prior private results. Never attach the original brief or inputs."""
     ordinary=[key for key in ids if source(key) not in PRIVATE]

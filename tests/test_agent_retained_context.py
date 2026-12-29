@@ -77,6 +77,19 @@ class RetainedContext(TestCase):
             self.agent.mailbox.open(self.source,purpose=mail.PURPOSE)
         self.assertEqual(calls.live_context(self.grant("public")),"")
 
+    def test_a_queued_live_source_cannot_become_a_retained_lookup(self):
+        from studio import agent_recall
+        grant=self.grant("meet")
+        request=json.dumps(dict(query="",cursor="",open=[self.source]))
+        offered=grant.local_recall(request)
+        with self.agent.store() as db:
+            self.assertEqual(offered["pins"],{self.source:agent_recall.record_pin(db,self.source,self.agent)})
+        self.agent.mailbox.stop()
+        self.assertFalse(grant.recall_current(offered["result"],offered["pins"],{})["items"])
+        fresh=grant.local_recall(request)
+        self.assertEqual([i["id"] for i in fresh["result"]["items"]],[self.source])
+        self.assertNotIn("personal_mail",agent_context.families(fresh["pins"]))
+
     def test_exact_link_has_the_same_local_lifetime_as_the_note(self):
         self.agent.mailbox.stop()
         lesson,=[row for row in self.agent.reflections() if row["insight"]==mail.LEARNED]

@@ -323,9 +323,8 @@ def _project(board,entry,*,actions=True):
         elif step=="interest":
             interests[actor] = order, row
         elif step in ("offer","transfer"):
-            if step=="transfer" and entry["audience"]!="team":
-                work.get(actor,{}).pop("start_id",None)
-                work.get(actor,{}).pop("progress_id",None)
+            # An invitation suspends the sender's assignment stamp below.
+            # Only acceptance retires the sender's current work event.
             put(member,"offered",row,offer_id=row["id"],
                 **({"from_member":actor} if step=="transfer" else {}))
         elif step in ("approve","changes"):

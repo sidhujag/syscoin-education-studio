@@ -1160,15 +1160,28 @@ def reconcile(db, actor, request_id, *, now, evidence, spent_micros, text="", in
     state, reason = row["state"], row["reason"]
     if state == "unknown":
         state, reason = ("completed", "") if text else ("failed", agent_outcomes.NO_ANSWER)
-    db.execute("""UPDATE agent_model_runs SET cost=?,state=?,reason=?,text=?,ended=max(?,coalesce(ended,started)),
-               inputs=coalesce(inputs,?),outputs=coalesce(outputs,?),reconciled=?
-               WHERE actor=? AND request_id=?""",
-               (spent_micros, state, reason, text or row["text"],
-                now, inputs, outputs, ref, actor, request_id))
-    receipt = _record(db, actor, request_id)
-    if row["state"]=="unknown":
-        _retire_settled_assignment(db,actor,row["usage_ref"])
-    return receipt
+    # Preserve SQLite's implicit outer write transaction when called with
+    # a legacy-mode connection outside Agent.store's explicit transaction.
+    if not db.in_transaction and db.isolation_level is not None and getattr(db,"autocommit",None) is not True:
+        db.execute("BEGIN "+(db.isolation_level or "DEFERRED"))
+    # The caller may catch a rejected expense or assignment effect inside
+    # its own transaction. Never leave a partially reconciled model receipt.
+    db.execute("SAVEPOINT reconcile_receipt")
+    try:
+        db.execute("""UPDATE agent_model_runs SET cost=?,state=?,reason=?,text=?,ended=max(?,coalesce(ended,started)),
+                   inputs=coalesce(inputs,?),outputs=coalesce(outputs,?),reconciled=?
+                   WHERE actor=? AND request_id=?""",
+                   (spent_micros, state, reason, text or row["text"],
+                    now, inputs, outputs, ref, actor, request_id))
+        receipt = _record(db, actor, request_id)
+        if row["state"]=="unknown":
+            _retire_settled_assignment(db,actor,row["usage_ref"])
+        return receipt
+    except BaseException:
+        db.execute("ROLLBACK TO reconcile_receipt")
+        raise
+    finally:
+        db.execute("RELEASE reconcile_receipt")
 
 
 _PORTABLE = ("agent_model_preferences", "agent_model_checks", "agent_model_runs")

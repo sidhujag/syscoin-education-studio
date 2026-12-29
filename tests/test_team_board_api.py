@@ -177,6 +177,44 @@ class TeamBoardAPI(TestCase):
             self.assertEqual(self.owner.get(self.url+"&review="+cursor).status_code,400)
         self.assertEqual(self.path.revision(),revision)
 
+    def test_team_lists_current_versions_once_and_work_keeps_records_and_history(self):
+        from tests.test_agent_peer_tools import echo
+        from tests.test_peer_records import need, recipe, records
+        from tests.test_peer_signoffs import CASES
+
+        author = self.web.fixture.agents["engineering"].work
+        lead = self.web.fixture.agents["coordinator"].work
+        grant = author.sync()["grant"]
+        roots = [author.publish(need(), grant=grant, operation=f"step-{i}")["id"] for i in range(16)]
+        method = author.publish(recipe(roots[0]), grant=grant, operation="guide")["id"]
+        def share(i):
+            tool = dict(recipe(roots[i]), title=f"Read log {i}", format="tool", artifact=echo())
+            return author.publish(tool, grant=grant, operation=f"reader-{i}")["id"]
+        def review(entry, step):
+            snapshot = lead.sync()
+            args = dict(cases=CASES) if step=="evaluate" else dict(reason="Reviewed the signed version.")
+            lead.review_tool(records(snapshot)[entry], grant=snapshot["grant"], decision=step,
+                             operation=f"review-{entry}-{step}", **args)
+
+        current, pending, refused = share(1), share(2), share(3)
+        review(current,"evaluate")
+        review(current,"approve")
+        review(refused,"reject")
+        snapshot = self.board()
+        self.assertEqual([i["key"] for i in snapshot["approved_tools"]["items"]], [f"peer:{current}:1"])
+        self.assertEqual([i["key"] for i in snapshot["tool_reviews"]["items"]], [f"peer:{pending}:1"])
+        # The owner Work filter cannot change the signed reviewer's board.
+        self.assertIn(pending,records(lead.sync()))
+        first = self.web.ok(self.owner.get(API+"peers"))
+        self.assertEqual(len(first["records"]),16)
+        self.assertEqual(first["before"],first["records"][-1]["id"])
+        rest = self.web.ok(self.owner.get(API+"peers&before="+str(first["before"])))
+        self.assertFalse(rest["before"])
+        self.assertEqual([r["id"] for r in first["records"]+rest["records"]],
+                         [refused,method,*reversed(roots)])
+        self.assertEqual(first["counts"],rest["counts"])
+        self.assertEqual(first["counts"]["open"],len(roots))
+
     def test_snapshot_and_exact_session_recheck_after_mid_read_logout(self):
         from studio import org_team_board
         original = org_team_board.read

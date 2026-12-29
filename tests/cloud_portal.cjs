@@ -11294,8 +11294,8 @@ for(const [width,height] of [[320,340],[1180,280]])test("Peer work keyboard · d
  const after=await refresh.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:el===document.activeElement}));
  assert.ok(after.focus&&Math.abs(after.y-before.y)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
 });
-async function learningPage(t,width,view,configure=()=>{}){
-  const page=await portal(t,{width}),{p,user,posts,handlers,open,reads,config}=page;
+async function learningPage(t,width,view,configure=()=>{},{wheel=false}={}){
+  const page=await portal(t,{width,wheel}),{p,user,posts,handlers,open,reads,config}=page;
   await pauseBeforeOpen(p,2);
   const shared_work={enabled:true,explicit:true};
   Object.assign(config,{independent:true,founder_pending:false,shared_work});
@@ -50005,7 +50005,7 @@ for(const width of [320,1180]) for(const mode of ["selection","static selection"
         reported_micros:701,outcomes:0,per_outcome_micros:null,kinds:{ordinary:1}}],
       confirmed_usage:[{objective,member:"eng",usage_ref:"turn:12",cost_micros:701,started:now}],
       unpriced:mode==="existing price editor"?[{objective,member:"eng",usage_ref:"turn:14",kind:"ordinary"}]:[]});
-  });
+  },{wheel:mode==="nested wheel"});
   await p.setViewportSize({width,height:420});
   const section=p.locator("#experiments"),refresh=section.getByRole("button",{name:"Refresh",exact:true}),
     outer=section.locator("summary").filter({hasText:"Cost by objective"}).first(),

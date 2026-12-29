@@ -352,7 +352,11 @@ async function run(){
     await p.locator("#show-chats").click();
     await p.locator('#rail-dms [data-thread="'+dm+'"]').click();
     await visible(p.locator("#messages"),data.answer);
+    // Narrow Chats preserves the focused pane. Start composing in the
+    // selected conversation before switching to a phone-sized layout.
+    await draft.click();
     await p.setViewportSize({width:320,height:640});
+    assert.ok(await draft.evaluate(el=>document.activeElement===el));
     await draft.fill(data.direct);
     await p.locator("#post").tap();
     await visible(mine,data.direct);

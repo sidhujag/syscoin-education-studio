@@ -2900,8 +2900,7 @@ export function createApps(host){
       else if(next)card(slot,next);
       else slot.replaceChildren();
       // An unchanged projection keeps its existing editor and caret.
-      const render=cards.get(slot);
-      if(render)render.confirmed=scope;
+      cards.get(slot)?.confirmQuestion?.(scope);
     }
   }
   function ownsQuestionFocus(){
@@ -3268,10 +3267,16 @@ export function createApps(host){
     // its Retry button beside a replacement that reused the event number.
     const previous=votes.get(c.event);
     if(previous?.question&&previous.question!==projection)votes.delete(c.event);
-    render.confirmed=questions.get(c.event);
+    render.confirmQuestion=scope=>{
+      render.confirmed=scope;
+      // A refusal can arrive in a background tab. Recover it only after a
+      // fresh read confirms the same question in a visible, authorized row.
+      if(answer?.refusal&&!editing&&mounted()){restoreAnswer(answer);render();}
+    };
+    render.confirmQuestion(questions.get(c.event));
     render.question=()=>sent&&!c.sent?{...c,sent:true}:c;
     if(!full){
-      render.hasDraft=()=>editing?.fields.form.isConnected&&responseDirty(answer);
+      render.hasDraft=()=>slot.isConnected&&responseDirty(answer);
       render.discardDraft=clearEditor;
       render.answer=()=>(answer?.sending||render.hasDraft())?answer:null;
       render.restoreAnswer=restored=>{if(!answer)restoreAnswer(restored);};
@@ -3280,7 +3285,7 @@ export function createApps(host){
       if(!mounted()||projection!==responseProjection(next))return false;
       // The full reader may outlive its inline launcher. A successful
       // read also confirms a reused editor, including receipt-only changes.
-      render.confirmed=questions.get(c.event);
+      render.confirmQuestion(questions.get(c.event));
       // This flag confirms a prior answer, never a particular pending
       // request. Preserve its Retry, the editor, selection and launcher.
       if(next.sent===true&&!sent){
@@ -3365,11 +3370,9 @@ export function createApps(host){
       const own=answer&&attempt?.response===answer;
       const parked=receiptReader?.notice===notice&&receiptReader.job===attempt?receiptReader:null;
       function draw(){
-        if(own&&(!job||job.done)){
-          if(answer.draft)restoreAnswer(answer);
-          else{answer=null;dropResponse(view);}
-        }
-        const blocked=!!job&&!job.done;
+        if(own&&!answer.draft){answer=null;dropResponse(view);}
+        if(own&&answer?.refusal&&!document.hidden)restoreAnswer(answer);
+        const blocked=!!job&&!job.done||!!answer?.refusal&&!editing;
         buttons.forEach(b=>{
           setButtonDestination(b,blocked);
           b.disabled=!c.can_respond||blocked;
@@ -3383,7 +3386,7 @@ export function createApps(host){
           // notice so the reader sees the final layout.
           const other=editing&&attempt&&!own;
           notice.textContent=other?"Your draft is unsent. The other response was declined.":
-            (own&&editing?answer.refusal:error)||(sent?"You already sent a response.":"");
+            (editing&&answer.refusal||error)||(sent?"You already sent a response.":"");
           return notice;
         }
         if(!editing)editor.replaceChildren();

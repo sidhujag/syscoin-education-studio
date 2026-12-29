@@ -3191,7 +3191,10 @@ test("Private response · cleared default · thread retry and undo",async t=>{
 
 for(const [width,mode] of [[390,"while offline"],[1180,"after reload"],[390,"retry from chat"]])
 test("Private response · thread delayed refusal · "+mode,async t=>{
-  const {p,log,source,state,choice,field,warnings,posts,writes}=await ownerPrivateThread(t,width,"Monday");
+  // A narrow thread occupies the whole chat. Use the wide layout when
+  // interacting with its sibling, and the target width for the thread.
+  const {p,log,source,state,choice,field,warnings,posts,writes}=await ownerPrivateThread(t,1180,"Monday");
+  const resize=width=>p.setViewportSize({width,height:760});
   const root=log.locator('[data-message="39"]'),other=source.getByLabel("Build",{exact:true});
   const attempts=[],started=Promise.withResolvers(),release=Promise.withResolvers(),retry=mode==="retry from chat";
   t.after(()=>release.resolve());
@@ -3205,6 +3208,7 @@ test("Private response · thread delayed refusal · "+mode,async t=>{
     return route.fulfill({status,json:{error:"Check this answer."}});
   });
   await button(source,"Choose build").click();await other.fill("Independent answer");
+  await resize(width);
   await choice.click();await field.fill("");
   await button(root,"Send privately").press("Enter");await started.promise;
   state.fail=true;await p.clock.fastForward(9000);
@@ -3214,14 +3218,16 @@ test("Private response · thread delayed refusal · "+mode,async t=>{
     assert.equal(await field.count(),0);
   }
   release.resolve();
+  if(retry||mode==="while offline")await resize(1180);
   if(retry){
     await button(source,"Retry same response").press("Enter");
     assert.deepEqual(attempts[1],attempts[0]);
   }
   if(mode==="while offline"){
     await source.getByText(/other response was declined/).waitFor();
-    await reload.press("Enter");
   }
+  await resize(width);
+  if(mode==="while offline")await reload.press("Enter");
   await field.waitFor();assert.equal(await field.inputValue(),"");
   await root.getByText("Check this answer.",{exact:true}).waitFor();
   assert.equal(await source.getByText("Check this answer.",{exact:true}).count(),0);
@@ -3233,6 +3239,42 @@ test("Private response · thread delayed refusal · "+mode,async t=>{
   assert.deepEqual(attempts.at(-1).values,{build:"Tuesday"});
   assert.notEqual(attempts[0].request_id,attempts.at(-1).request_id);
   assert.equal(await other.inputValue(),"Independent answer");assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
+});
+
+for(const change of ["same","replaced"])
+test("Private response · background refusal · "+change,async t=>{
+  const {p,dm,card,history,writes}=await mount(t,{width:390});
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  const row=p.locator('#messages [data-message="39"]'),field=row.getByLabel("Build",{exact:true});
+  const release=Promise.withResolvers(),attempts=[];t.after(()=>release.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="respond")return route.fallback();
+    attempts.push(data);await release.promise;
+    return route.fulfill({status:422,json:{error:"Check this answer."}});
+  });
+  await dm();await button(row,"Choose build").click();await field.fill("Monday");
+  await button(row,"Send privately").press("Enter");
+  const sending=row.getByText("Sending privately…",{exact:true});await sending.waitFor();
+  await p.evaluate(()=>{
+    Object.defineProperty(document,"hidden",{configurable:true,value:true});
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  release.resolve();await sending.waitFor({state:"detached"});
+  assert.equal(await field.count(),0);
+  if(change==="replaced")card.stamp="replacement";
+  const read=p.waitForResponse(r=>r.url().includes("op=messages"));
+  await p.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event("visibilitychange"));});
+  await (await read).finished();
+  if(change==="same"){
+    await field.waitFor();assert.equal(await field.inputValue(),"Monday");
+    await row.getByText("Check this answer.",{exact:true}).waitFor();
+  }else{
+    await row.locator('[data-app-stamp="replacement"]').waitFor();
+    assert.equal(await field.count(),0);
+    await button(row,"Choose build").click();assert.equal(await field.inputValue(),"");
+  }
+  assert.deepEqual(attempts.map(a=>a.values),[{build:"Monday"}]);assert.deepEqual(writes,[]);
 });
 
 for(const [width,fail] of [[1180,false],[390,true]])test("Private response · thread page discard and recovery at "+width,async t=>{

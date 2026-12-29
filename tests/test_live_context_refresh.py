@@ -10,9 +10,16 @@ from studio import agent_live_sdk, agent_messages, agent_observation_turn as att
 
 class ContextRefresh(IsolatedAsyncioTestCase):
     async def test_explicit_chat_and_shared_input_keep_other_sources_and_retryable_content(self):
+        from contextlib import closing
+        import sqlite3
         from unittest.mock import AsyncMock
         seat=dict(workspace="workspace",reference="reference",member="member")
-        grant=SimpleNamespace(context="meet",api_key="fixture-key",current=lambda:True,_record=seat)
+        # The visit precedes its local history copy. Exercise the real native
+        # source check on an empty store using the fixture's current placement.
+        agent=SimpleNamespace(store=lambda:closing(sqlite3.connect(":memory:")))
+        self.enterContext(patch.object(attention,"_source_scope",return_value=tuple(seat.values())))
+        grant=SimpleNamespace(context="meet",media=None,api_key="fixture-key",
+                              current=lambda db=None:True,_record=seat,_agent=agent)
         provider=SimpleNamespace(send=AsyncMock(return_value=False))
         relay=agent_live_sdk._Relay(grant,provider,None,set(),"session")
         def ident(key):
@@ -33,6 +40,10 @@ class ContextRefresh(IsolatedAsyncioTestCase):
         await send(3)
         await send(3)
         self.assertIn(ident(3),relay._chat_inputs)
+        self.assertEqual(provider.send.await_count,2)
+        # An unrepresentable id cannot pass as an early history copy.
+        await send(2**63)
+        self.assertNotIn(ident(2**63),relay._chat_inputs)
         self.assertEqual(provider.send.await_count,2)
 
     async def check(self, obstacle, *, newer=True):

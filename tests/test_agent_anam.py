@@ -935,6 +935,65 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("_chat_event",str(self.requests[0]))
         proof.assert_not_called()
 
+    async def _amendment_before_original(self,order):
+        from tests.test_live_context_private import Context, accounts
+        from studio import agent_live, agent_messages, cloud_live_chat
+        from unittest.mock import AsyncMock
+        f=setup_fixture(self,Context())
+        first="The orchard workshop is on Tuesday."
+        sibling="Park in the east lot."
+        key=f.f.dm(first)
+        other=f.f.dm(sibling)
+        new=f.f.act("message",member_id=f.f.actor,body="The new day is Friday.",supersedes=key)["event_id"]
+        page=agent_messages.events(f.agent,f.f.team.exchange,after=key)["events"]
+        rows={row["id"]:row for row in page}
+        with f.agent.store(write=True) as db:
+            seat=agent_live._seat(db,f.agent)
+            scope=agent_messages._scope(db)
+            agent_messages._store_observations(db,scope,[rows[other]])
+        def amend():
+            with f.agent.store(write=True) as db:
+                agent_messages._store_observations(db,scope,[rows[new]])
+                self.assertEqual(agent_messages._amendment(db,scope,key)[0],new)
+                self.assertIsNone(db.execute("SELECT 1 FROM arrival_observations WHERE event=?",(key,)).fetchone())
+        grant=agent_live.Grant(accounts.KEYS[0],"model","","private","ticket",f.agent,f.agent,
+                               f.grant._cfg,seat,_media_json=json.dumps(MEDIA))
+        self.enterContext(patch.object(agent_live.Grant,"current",return_value=True))
+        self.enterContext(patch.object(agent_live.Grant,"settle"))
+        def proof(pins,native):
+            result=f.grant.source_snapshot(pins,native)
+            if order=="during":
+                amend()
+            return result
+        self.enterContext(patch.object(agent_live.Grant,"source_snapshot",side_effect=proof))
+        await self.start()
+        self.replies.append([])
+        relay=agent_live_sdk._Relay(grant,self.live,AsyncMock(),set(),self.session.session_id)
+        self.live.private_input_context=relay.current_renderer_context
+        frames=[dict(type="session.thinking.append",delegation_id=None,event_id=f"chat-{k}-end-"+"a"*32,
+                     content=cloud_live_chat._parts(text,"",owner=True)[0]) for k,text in ((key,first),(other,sibling))]
+        with self.assertRaises(StopAsyncIteration):
+            await relay.incoming(AsyncMock(side_effect=[*frames,StopAsyncIteration()]))
+        if order!="during":
+            amend()
+        if order=="replay":
+            agent_messages.catch_up(f.agent,f.f.team.exchange)
+        self.assertFalse(self.requests)
+        await self.hear("Is there any news?")
+        await until(lambda:self.live.reply and self.live.reply.done())
+        self.assertEqual(len(self.requests),1)
+        self.assertNotIn(first,str(self.requests[0]))
+        self.assertEqual(str(self.requests[0]).count(sibling),1)
+
+    async def test_amendment_only_blocks_an_unseen_original(self):
+        await self._amendment_before_original("before")
+
+    async def test_amendment_arrives_during_sibling_read(self):
+        await self._amendment_before_original("during")
+
+    async def test_amendment_persists_after_historical_copy_arrives(self):
+        await self._amendment_before_original("replay")
+
     async def test_direct_discard_before_first_prompt(self):
         await self._direct_after_cache(denial="discard")
 

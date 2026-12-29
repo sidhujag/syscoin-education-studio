@@ -85,6 +85,71 @@ class Context(TestCase):
             with self.subTest(order=order):
                 asyncio.run(replay(order))
 
+    def test_direct_native_parts_preserve_only_current_input_and_a_valid_sibling(self):
+        import asyncio
+        from types import MethodType
+        from unittest.mock import AsyncMock
+        from studio import agent_live_sdk,agent_observation_turn as attention,cloud_live_chat
+        self.grant.media=None
+        self.grant.context="meet"
+        self.grant.context_fresh=MethodType(agent_live.Grant.context_fresh,self.grant)
+        with self.agent.store() as db:
+            self.grant._record=agent_live._seat(db,self.agent)
+
+        async def check(case):
+            text="The library "+("区"*160)+" opens at noon."
+            first=self.f.dm(text)
+            other="Use the side entrance."
+            second=self.f.dm(other)
+            parts=cloud_live_chat._parts(text,"",owner=True)
+            self.assertEqual(len(parts),2)
+            def frame(key,kind,part):
+                return dict(type="session.thinking.append",delegation_id=None,
+                            event_id=f"chat-{key}-{kind}-"+"a"*32,content=part)
+            sent=[]
+            async def append(part):
+                sent.append(part["content"])
+                if case=="between" and len(sent)==1:
+                    self.agent.consume_observations([ident],retain=False)
+            live=SimpleNamespace(send=AsyncMock(side_effect=append))
+            relay=agent_live_sdk._Relay(self.grant,live,None,set(),"synthetic-session")
+            ident=attention.qualify("studio_chat",first,
+                [self.grant._record[k] for k in ("workspace","reference","member")],{})
+            signed=self.grant.source_snapshot
+            def proof(pins,native):
+                visible,valid=signed(pins,native)
+                if ident in pins:
+                    if case=="during":
+                        self.agent.consume_observations([ident],retain=False)
+                    if case=="denied":
+                        visible.pop(ident,None)
+                return visible,valid
+            async def events():
+                yield frame(first,"more",parts[0])
+                self.assertFalse(sent)
+                if case=="amendment":
+                    new=self.f.act("message",member_id=self.f.actor,body="Open at ten.",supersedes=first)["event_id"]
+                    page=agent_messages.events(self.agent,self.f.team.exchange,after=second)
+                    with self.agent.store(write=True) as db:
+                        scope=agent_messages._scope(db)
+                        agent_messages._store_observations(db,scope,[r for r in page["events"] if r["id"]==new])
+                        self.assertEqual(agent_messages._amendment(db,scope,first)[0],new)
+                elif case!="before_copy":
+                    agent_messages.catch_up(self.agent,self.f.team.exchange)
+                if case=="discard":
+                    self.agent.consume_observations([ident],retain=False)
+                yield frame(first,"end",parts[1])
+                yield frame(second,"end",cloud_live_chat._parts(other,"",owner=True)[0])
+            with patch.object(self.grant,"source_snapshot",side_effect=proof), self.assertRaises(StopAsyncIteration):
+                await relay.incoming(events().__anext__)
+            attempted=case in ("current","before_copy","between")
+            self.assertEqual(ident in relay._chat_inputs,attempted)
+            self.assertEqual(sent[:-1],parts[:1] if case=="between" else parts if attempted else [])
+            self.assertEqual(sent[-1],cloud_live_chat._parts(other,"",owner=True)[0])
+        for case in ("before_copy","current","discard","denied","during","between","amendment"):
+            with self.subTest(case=case):
+                asyncio.run(check(case))
+
     def test_native_append_rechecks_exact_fresh_source_after_context_read(self):
         import asyncio
         from types import MethodType

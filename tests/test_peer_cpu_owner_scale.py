@@ -8,7 +8,7 @@ from unittest.mock import patch
 from studio import org_peer_compute as cpu, org_store as store
 from studio.agent_peer_compute import Client
 from tests import test_peer_compute as fixture
-from tests.native_pg_metrics import measure_reads,index_exists
+from tests.native_pg_metrics import measure_reads,index_exists,trace_statements
 
 
 class OwnerCPUInventory(TestCase):
@@ -46,9 +46,31 @@ class OwnerCPUInventory(TestCase):
         return self.worker.submit(grant=token,purpose=fixture.PURPOSE,
                                   program=fixture.PROGRAM,operation=operation)["id"]
 
+    @staticmethod
+    def counts_queries(statements):
+        return [q for q in statements if "org_peer_cpu_jobs" in q and "GROUP BY state" in q]
+
+    def assert_counts(self, grants):
+        # Independent set aggregate checks all returned counts, including
+        # no-job historical grants and the original claimed→queued display.
+        states=("queued","claimed","running","completed","failed","unknown","cancelled")
+        expected={g["id"]:dict.fromkeys(states,0) for g in grants}
+        with self.i.db() as db:
+            for key,state,n in db.execute("""SELECT grant_id,state,count(*) FROM org_peer_cpu_jobs
+                WHERE grant_id = ANY(%s::bigint[]) GROUP BY grant_id,state""",(list(expected),)):
+                expected[key][state]=n
+        for grant in grants:
+            counts=expected[grant["id"]]
+            counts["queued"]+=counts.pop("claimed")
+            self.assertEqual({k:grant[k] for k in counts},counts)
+
     def owner(self):
         with measure_reads() as work:
             packet=self.i.api()
+        counts=self.counts_queries(work.statements)
+        self.assertEqual(len(counts),1)
+        self.assertIn("CROSS JOIN LATERAL",counts[0])
+        self.assert_counts(packet["compute"]["grants"])
         self.assertTrue(any("UNION ALL SELECT id FROM org_peer_cpu_grants" in q
                             for q in work.statements))
         self.assertFalse(any(q.lstrip().upper().startswith(("INSERT ","UPDATE ","DELETE ","CREATE ","DROP "))
@@ -152,7 +174,10 @@ class OwnerCPUInventory(TestCase):
 
         # Ordinary existing signed status/overview owns the existing legacy
         # migration. Manager authority and job records are still exact.
-        manager=self.manager.overview()
+        with trace_statements() as statements:
+            manager=self.manager.overview()
+        self.assertEqual(len(self.counts_queries(statements)),1)
+        self.assert_counts(manager["grants"])
         self.assertIn(self.active,[r["id"] for r in manager["grants"]])
         self.assertTrue(all(r["actor"]==self.f.member for r in manager["grants"]))
         self.assertEqual([r["id"] for r in manager["jobs"]],[self.current_job])

@@ -288,8 +288,7 @@ Use calculation_repairs only for the matching work ID. Compare expected and actu
 input and controls. Check the requirement. Require independent expected results; never infer them from the revised code or task wording.
 A description alone is never a checked result. Historical automatic evidence is superseded by independent owner examples; missing fields are withheld.
 A corrected repair offered again can restore its previous level only. Check the intended meaning separately.
-Only checked examples support a repair. If evidence is missing,
-the owner can supply examples in the member profile. Never invent an expectation to award credit."""
+Only saved, checked examples support a historical repair. Never invent an expectation to award credit."""
     return guide
 
 

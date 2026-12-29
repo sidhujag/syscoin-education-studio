@@ -1,13 +1,12 @@
-"""Separate a local execution from a repair supported by checked examples."""
+"""Read historical calculation evidence for the exact revisions still in scope."""
 
 import json
 
-from . import org_repair_cases as checks, org_review_links, org_store as store
+from . import org_review_links
 
 
 # Freeze the first failure with saved input. A parse error has no executable
 # fixture and can only document an input correction until a real run fails.
-# The anchor w is the parent during preparation and the successful work at commit.
 _FIRST = """SELECT id FROM org_work WHERE root=w.root AND ok=0
             AND version<=w.version ORDER BY input_data='',version LIMIT 1"""
 _PAIR = f"""FROM org_work w JOIN org_work f ON f.id=({_FIRST})
@@ -23,11 +22,6 @@ _CHECKS = """CREATE TABLE IF NOT EXISTS org_calculation_checks(
     status TEXT NOT NULL CHECK(status IN ('checked','mismatch','unconfirmed')),
     cases TEXT NOT NULL CHECK(cases IS JSON ARRAY),
     CHECK(status!='checked' OR (method!='none' AND jsonb_array_length(cases::jsonb) BETWEEN 3 AND 5)))"""
-UNPREPARED = object()
-
-
-def installed(db):
-    return db.table_exists("org_calculation_checks")
 
 
 def install(db):
@@ -58,11 +52,6 @@ def _visibility(db, work_ids, *, reviews, briefs):
             WHERE l.family='work' AND l.ref IN ({work_ids})
             AND (b.phase='archived' OR b.source_id IS NOT NULL))""")
     return " AND ".join(clauses) or "TRUE"
-
-
-def _failure(db, work, actor):
-    return db.execute(f"""SELECT f.*, {_visible(db,'f.id')} AS available
-        {_PAIR}""",(work,actor)).fetchone()
 
 
 def _eligible(db, tables):
@@ -164,65 +153,11 @@ def proof(db, work, actor):
     return dict(row) if row else None
 
 
-def _save(db, work, now, replay):
-    if replay.method not in ("owner","none"):
-        raise ValueError("New checks require independently supplied examples.")
-    if replay.fixture != replay.supplied:
-        db.execute("INSERT INTO org_calculation_replays VALUES(%s,%s,%s) ON CONFLICT(work) DO NOTHING",
-                   (work,replay.failed,int(replay.executed)))
-    db.execute("""INSERT INTO org_calculation_checks(work,failed,at,method,status,cases)
-        VALUES(%s,%s,%s,%s,%s,%s)""",(work,replay.failed,now,replay.method,replay.status,replay.cases))
-
-
-def prepare(path, actor, spec):
-    """Run local controls before taking the workspace writer lock."""
-    if spec and spec["ok"] and spec["revision_of"]:
-        with store.database(path) as db:
-            failed = _failure(db,spec["revision_of"],actor)
-            if not failed or not failed["available"]:
-                return
-        spec["_replay"] = checks.evaluate(failed,spec)
-
-
-def _credit(db, actor, work, failed):
-    from .org_growth import _record
-    ident, root = work["id"], work["root"]
-    # Always record the exact revision. A later source withdrawal can make
-    # a different revision the only eligible one after the original vote.
-    prior = db.execute("""SELECT work_id FROM org_milestones
-        WHERE member_id=%s AND kind='repair' AND reference=%s""",(actor,str(root))).fetchone()
-    reference = f"{root}/repair/{ident}" if prior and prior[0] != ident else root
-    return _record(db,work["created_at"],actor,"repair",reference,"Repaired a calculation",
-                   f"{work['title']} · v{work['version']} matched the checks for Work #{failed['id']}.",ident)
-
-
-def capture(db, actor, now, work, replay):
-    from .org_growth import _record
-    ident, root = work["id"], work["root"]
-    label = f"{work['title']} · v{work['version']}"
-    failed = _failure(db,ident,actor)
-    if not failed:
-        return _record(db,now,actor,"experiment",root,"Ran a calculation",
-                       label+" ran locally. The result still needs interpretation.",ident)
-    if not failed["available"]:
-        return
-    if not installed(db):
-        install(db)
-    if db.execute("SELECT 1 FROM org_calculation_checks WHERE work=%s",(ident,)).fetchone():
-        return
-    # Internal callers may have prepared work directly. The ordinary worker
-    # always passes its preflight, including an explicit missing check.
-    if replay is UNPREPARED:
-        replay = checks.evaluate(failed,work)
-    if isinstance(replay, checks.Replay) and replay.matches(failed,work):
-        _save(db, ident, now, replay)
-    if proof(db,ident,actor):
-        return _credit(db, actor, work, failed)
-    corrected = (not failed["input_data"] or
-                 (failed["input_data"]!=work["input_data"] and failed["source_code"]==work["source_code"]))
-    return _record(db,now,actor,"input_correction" if corrected else "unconfirmed",
-                   root,"Ran with revised input" if corrected else "Revised a calculation",
-                   label+f" ran locally. A repair of Work #{failed['id']} is unconfirmed.",ident)
+_REQUIREMENT = {
+    "owner": "Owner examples defined the required result on the failed input and the controls.",
+    "arithmetic": "Historical automatic check.",
+    "none": "No independent check was recorded for this revision.",
+}
 
 
 def cards(db, actor, *, work=None, limit=6, before=None):
@@ -250,54 +185,15 @@ def cards(db, actor, *, work=None, limit=6, before=None):
                          (ident,)).fetchone() if ready else None
         status = "checked" if checked else "mismatch" if row and row["status"]=="mismatch" else "unconfirmed"
         method = row["method"] if row else "none"
-        requirement = checks.requirement(method)
+        requirement = _REQUIREMENT[method]
         cases = json.loads(row["cases"]) if row else []
         receipt = row["id"] if row else 0
         if method == "arithmetic":
             choice = db.execute(f"SELECT id FROM org_calculation_checks WHERE id=({_owner_result('%s')})",(failed,)).fetchone()
             if choice:
                 receipt = max(receipt, choice[0])
-                requirement = "Historical automatic check superseded by owner examples. Check this exact revision."
+                requirement = "Owner examples superseded this automatic check."
                 status = "unconfirmed"
         result.append(dict(work=ident,failed_work=failed,repaired_version=version,failed_version=prior,
-            status=status,revision=receipt,method=method,requirement=requirement,cases=cases,
-            can_check=ready and not checked,can_recheck=ready and bool(checked)))
+            status=status,revision=receipt,method=method,requirement=requirement,cases=cases))
     return result
-
-
-def _selection(db, data):
-    if (set(data)!={"action","request_id","version","revision","work","failed_work","expected","controls"}
-            or any(type(data[k]) is not int or not low <= data[k] < 2**63
-                   for k,low in (("work",1),("failed_work",1),("revision",0),("version",1)))):
-        raise ValueError("Choose a calculation and supply the expected result and fresh examples.")
-    work = db.execute("""SELECT w.* FROM org_work w JOIN org_members m ON m.id=w.member_id
-        WHERE w.id=%s AND m.active=1 AND NOT EXISTS(
-            SELECT 1 FROM org_reading r WHERE r.member_id=w.member_id)""",(data["work"],)).fetchone()
-    if work and store.settings(db)["version"] == data["version"]:
-        actor = work["member_id"]
-        rows = cards(db, actor, work=work["id"])
-        if (rows and (rows[0]["can_check"] or rows[0]["can_recheck"]) and rows[0]["revision"] == data["revision"]
-                and rows[0]["failed_work"] == data["failed_work"]):
-            return work, _failure(db, work["id"], actor)
-    raise store.Conflict("Review the current calculation and its checks.")
-
-
-def prepare_owner(path, data):
-    with store.database(path) as db:
-        if db.execute("SELECT 1 FROM org_receipts WHERE request_id=%s",(data["request_id"],)).fetchone():
-            return
-        work, failed = _selection(db, data)
-    examples = checks.owner_examples(data["expected"], data["controls"], failed, work)
-    return checks.evaluate(failed, work, owner=examples)
-
-
-def owner(db, now, data, replay):
-    """Commit only the exact owner's offer while both sources are current."""
-    work, failed = _selection(db, data)
-    if not replay or not replay.matches(failed, work):
-        raise store.Conflict("Review the current calculation.")
-    _save(db, work["id"], now, replay)
-    passed = bool(proof(db,work["id"],work["member_id"]))
-    if passed:
-        _credit(db,work["member_id"],work,failed)
-    return dict(work=work["id"],passed=passed)

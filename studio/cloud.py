@@ -32,7 +32,7 @@ READS = {"meet-host","session", "snapshot", "settings", "messages", "engineering
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","storyboard", "nonce", "login", "logout",    "message",  "decision",  "seen", "cleanup",
           "resource", "heartbeat", "batch", "group", "group-message", "upload", "media", "remove-media",  "voice", "contribute", "learning_action","public",
-           "role-brief", "research-scope","research-preview","assembly","task-link","calculation-check","apps","portrait"}
+           "role-brief", "research-scope","research-preview","assembly","task-link","apps","portrait"}
 
 
 @dataclass(frozen=True)
@@ -170,10 +170,6 @@ class Service:
                     shared_work=shared_work,independent=True,founder_pending=founder_pending)
 
     def owner_action(self, op, data, member, *, session_end=None, session_scope=None, authorize=None):
-        if op=="calculation-check":
-            if "action" in data:
-                raise ValueError("Choose the calculation to check.")
-            return response(organization.act(self.swarm, dict(data, action="calculation_check")))
         if op=="thread_files":
             from . import cloud_thread_files
             before=organization._cursor(data,"before") or 0

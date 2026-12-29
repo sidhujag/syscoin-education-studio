@@ -6,10 +6,9 @@ import math
 from .org_store import clean, compact, event, integer
 
 
-KINDS = ("brief", "proposal", "design", "program", "chart", "storyboard", "funding")
+KINDS = ("brief", "proposal", "design", "storyboard", "funding")
 TITLE_LIMIT = 125
 BODY_LIMIT = 4500
-MAX_WORK_BYTES = 32768
 
 
 def chart(data):
@@ -82,17 +81,8 @@ def _required_text(value, limit, label):
     return text
 
 
-def calculation(kind, source, payload):
-    """Validate a local run, including the requested output format."""
-    from . import org_lab
-    checked = org_lab.run(source,payload)
-    output = clean(checked["output"],3000,"computed result")
-    ok = checked["ok"] is True
-    return dict(output=output, ok=ok, chart=chart(json.loads(output)) if ok and kind=="chart" else None)
-
-
 def prepare(spec, observation):
-    """Test an agent's own data program. No SQL writer lock while the child runs."""
+    """Validate a new document. Saved calculations are historical records only."""
     kind = spec["kind"]
     if not kind:
         return None
@@ -107,20 +97,6 @@ def prepare(spec, observation):
         raise ValueError("Use plain text for a funding plan.")
     if kind == "storyboard":
         result["story"],result["citation_source"] = _story(spec["fixture"])
-    if kind in ("program", "chart"):
-        if not result["source_code"]:
-            raise ValueError("A program or chart needs source code.")
-        payload = observation
-        try:
-            if not payload:
-                payload = json.loads(clean(spec["fixture"] or "{}", 4000, "example data"))
-            encoded = compact(payload)
-            if len(encoded.encode()) > MAX_WORK_BYTES:
-                raise ValueError("Data exceeds 32 KiB.")
-            result["input_data"] = encoded
-            result.update(calculation(kind,result["source_code"],payload))
-        except (ValueError, TypeError, RecursionError, OverflowError):
-            result.update(ok=False, output="Check the input JSON, program limits and chart format.")
     return result
 
 

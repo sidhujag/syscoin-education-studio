@@ -1553,7 +1553,7 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
   for(const item of data.calculation_repairs||[]){
     const review=button(repairLabel(item),()=>openRepair(item),"task-action repair-link");
     review.dataset.key="repair:"+item.work;
-    review.dataset.scope=repairScope(item,data.version);
+    review.dataset.scope=repairScope(item);
     box.append(review);
   }
   function navigate(caption,cursor){
@@ -1581,16 +1581,13 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const current=()=>!!session()&&!document.hidden&&Date.now()<session().expires_at*1000;
   const inside=()=>current()&&identity===thread()&&modal.open;
   const standing=$("profile-standing");
-  let pendingReview,repair,nextReview=0,saved,repairBefore=null;
-  // Memory only. The profile, account and session teardown paths discard it.
-  function closeReview(temporary){
-    if(!temporary)saved=null;
-    else if(repair)saved=repair.draft();
+  let pendingReview,repair,nextReview=0,repairBefore=null;
+  function closeReview(){
     repair?.close();repair=null;
   }
   function clearStanding(temporary=false){
     pendingReview?.abort();pendingReview=null;nextReview=0;
-    closeReview(temporary);
+    closeReview();
     if(!temporary)repairBefore=null;
     standing.hidden=true;standing.replaceChildren();
   }
@@ -1598,10 +1595,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     const title=node("h3","","Reviews and credit");
     title.tabIndex=-1;
     const next=document.createDocumentFragment();
-    next.append(title);
-    if(saved)next.append(node("small","","Calculation #"+saved.work+
-      (saved.pending?" · Check unconfirmed":" · Draft kept")));
-    next.append(report);
+    next.append(title,report);
     // An unchanged read must not disturb a selection or a focused task.
     if(next.children.length===standing.children.length&&
         [...next.children].every((el,i)=>el.isEqualNode(standing.children[i])))return;
@@ -1627,21 +1621,16 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     try{
       const data=await api("member-standing",null,query({member:actor,before}),false,cycle.signal);
       if(!valid())return;
-      if(data.member!==actor){closeReview(false);throw Error();}
+      if(data.member!==actor)throw Error();
       // New calculations may have pushed the active review onto an older page.
-      const target=repair?.work||saved?.work;
+      const target=repair?.work;
       if(target&&target<data.repair_before&&before!==target+1)return loadStanding(actor,true,target+1);
-      if(saved&&!data.calculation_repairs?.some(row=>repairScope(row,data.version)===saved.scope))saved=null;
       repair?.update(data);
       showStanding(standingReport(data,name,assignment?.(actor)?.key,
         key=>{if(active())setPanel("work",key);},item=>{
           if(!active()||repair)return;
-          const resume=saved?.work===item.work?saved:null;
-          if(resume)saved=null;
-          const review=repair=reviewRepair({api,item,version:data.version,active,saved:resume,
-            refresh:()=>loadStanding(actor,true),closed:unconfirmed=>{
+          const review=repair=reviewRepair({item,closed:()=>{
               if(repair!==review)return;
-              if(unconfirmed)saved=unconfirmed;
               repair=null;
               // A refreshed result may have replaced the button that opened this dialog.
               if(active()&&(document.activeElement===document.body||document.activeElement===modal)){
@@ -1651,11 +1640,11 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
             }});
         },before,cursor=>{
           if(!active()||repair)return;
-          saved=null;loadStanding(actor,false,cursor);
+          loadStanding(actor,false,cursor);
         }));
     }catch(error){
       if(valid()){
-        closeReview(!error.status||error.status>=500||error.status===429);
+        repair?.close();
         showStanding(button("Retry reviews",()=>loadStanding(actor)));
       }
     }finally{

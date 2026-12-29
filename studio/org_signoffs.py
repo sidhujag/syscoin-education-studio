@@ -228,7 +228,7 @@ def next_action(db, card, work):
     from . import org_repairs
     if not db.execute(f"SELECT {org_repairs.supported_work(db)} FROM org_work w WHERE w.id=%s",
                       (work["id"],)).fetchone()[0]:
-        return dict(stage="blocked",notice="Check the calculation in the member profile or ask for a new revision.")
+        return dict(stage="blocked",notice="Review the saved calculation in the member profile or ask for a new submission.")
     target = f"Work #{work['id']} (v{work['version']})"
     project = f"Project #{key}"
     if submit or card["status"]=="done":

@@ -60,7 +60,7 @@ class RecentReflections(TestCase):
         card, = memory.recent_reflections(self.db)
         view = card["view"]
         self.assertEqual((view["source_id"], view["audience"], view["recalled_provenance"]),
-                         ("reflection:revised", "agent_private", ["note", "reflection"]))
+                         ("reflection:revised", "agent_private", ["note"]))
         self.assertNotIn("origins", view)
         self.assertTrue(agent_recall.record_pin(self.db, view["source_id"]))
         original = memory.open_reflection(self.db, "reflection:initial")

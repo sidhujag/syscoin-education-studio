@@ -123,8 +123,16 @@ def _normalize(raw, size):
                 or picture.mode not in ("RGB","RGBA")):
             raise ValueError("Invalid image response.")
         picture.load()
-        if picture.mode=="RGBA" and picture.getchannel("A").getextrema()!=(255,255):
-            raise ValueError("Expected opaque image.")
+        # RGB PNGs can also encode transparent pixels via a tRNS chunk.
+        if picture.mode=="RGBA" or "transparency" in picture.info:
+            # Pillow reduces 16-bit RGB/RGBA samples to 8 bits. Neither a
+            # color-key comparison nor alpha extrema prove source opacity
+            # after that reduction. Use the PNG IHDR sample depth instead.
+            if raw[8:16]!=b"\0\0\0\rIHDR" or raw[24]!=8:
+                raise ValueError("Expected verifiably opaque image.")
+            rgba=picture if picture.mode=="RGBA" else picture.convert("RGBA")
+            if rgba.getchannel("A").getextrema()!=(255,255):
+                raise ValueError("Expected opaque image.")
         # Construct a fresh raster rather than retaining an EXIF/ICC/info dictionary.
         clean=Image.frombytes("RGB",picture.size,picture.convert("RGB").tobytes())
         encoded=BytesIO()

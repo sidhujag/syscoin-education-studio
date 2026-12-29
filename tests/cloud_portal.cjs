@@ -17987,6 +17987,25 @@ for(const width of [320,1180])test("Agent hosting requires explicit Meet confirm
   ]);
 });
 
+// Keep the host read pending until the whole native wheel gesture lands.
+async function scrollMeetReader(p,start){
+  const delta=-170,target=start+delta;
+  await p.mouse.move(5,180);
+  const motion=await p.evaluateHandle(target=>{
+    const state={target,done:!("onscrollend" in document)};
+    if(!state.done)document.addEventListener("scrollend",function finish(event){
+      if(!event.isTrusted||scrollY!==target)return;
+      document.removeEventListener("scrollend",finish);
+      state.done=true;
+    });
+    return state;
+  },target);
+  await p.mouse.wheel(0,delta);
+  await p.waitForFunction(state=>state.done&&scrollY===state.target,motion);
+  await motion.dispose();
+  return target;
+}
+
 for(const width of [320,1180])for(const mode of ["same disconnect","same connect","same picker","changed revision","changed proof","failed read","newer Tab","newer wheel"])test("Meet passive pulse · "+mode+" keyboard context at "+width,async t=>{
  const {p,open,user,config,handlers,reads,posts}=await portal(t,{width,wheel:mode==="newer wheel"});await pauseBeforeOpen(p,2);
  const {host}=hostingFixture(handlers),unassigned=mode==="same connect"||mode==="same picker";
@@ -18016,7 +18035,7 @@ for(const width of [320,1180])for(const mode of ["same disconnect","same connect
  const parked=await geo();assert.ok(parked.disabled);
  let newer,wheel;
  if(mode==="newer Tab"){await p.keyboard.press("Tab");newer=await p.evaluateHandle(()=>document.activeElement);assert.ok(await newer.evaluate(el=>el.id!=="meet-toggle"&&el!==document.body));}
- if(mode==="newer wheel"){await p.mouse.move(5,180);await p.mouse.wheel(0,-170);await p.waitForFunction(y=>scrollY<y,parked.y);await p.waitForTimeout(150);wheel=await p.evaluate(()=>scrollY);}
+ if(mode==="newer wheel")wheel=await scrollMeetReader(p,parked.y);
  const result=unassigned?team:mode==="changed revision"?{...host,revision:2}:mode==="changed proof"?{...host,options:[{...host.options[0],proof:"operator-2"}]}:
   mode==="failed read"?{status:503,error:"Temporary host check unavailable."}:{...host};
  pending.resolve(result);await tick;await p.waitForFunction(()=>!document.getElementById("hosting-refresh").disabled);
@@ -18068,12 +18087,7 @@ test("Meet changed action · "+input+" during a revision change at "+width,async
   else if(input==="newer Tab"){
     await p.keyboard.press("Tab");newer=await p.evaluateHandle(()=>document.activeElement);
     assert.ok(await newer.evaluate(el=>el!==document.body&&el.id!=="meet-toggle"));
-  }else{
-    const y=await p.evaluate(()=>scrollY);
-    await p.mouse.move(5,180);await p.mouse.wheel(0,-170);
-    await p.waitForFunction(y=>scrollY<y,y);await p.waitForTimeout(150);
-    position=await p.evaluate(()=>scrollY);
-  }
+  }else position=await scrollMeetReader(p,await p.evaluate(()=>scrollY));
   pending.resolve({...host,revision:2});await tick;
   await p.waitForFunction(()=>!document.getElementById("meet-toggle").disabled);
   if(input==="held Enter"){await p.keyboard.down("Enter");await p.keyboard.up("Enter");}

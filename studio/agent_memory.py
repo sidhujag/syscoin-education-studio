@@ -850,7 +850,7 @@ def _observation_witnesses(db, card):
         if body.get("withheld") or attention.stale(body):
             return None
         if body.get("direction")=="incoming":
-            content=_substance(body.get("text"))
+            content=item.get("substance") or _substance(body.get("text"))
         elif item["source"]=="studio_callbacks" and body.get("direction")=="observed":
             values=body.get("coordination",{}).get("facts",{}).get("values",{})
             # Actual typed form values can assign meaning to whitespace.

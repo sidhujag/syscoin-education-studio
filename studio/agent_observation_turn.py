@@ -203,6 +203,8 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,exc
             return
         for row in rows:
             original=dict(json.loads(row["payload"]),id=row["id"])
+            if pending is not True:
+                original.pop("preview",None)
             yield row["id"],original,original.get("observed",original["at"]),bool(row["pending"])
     elif source in _CALL_CHANNELS:
         from . import agent_call_memory as calls
@@ -286,6 +288,8 @@ def _direction(original,source,scope):
 
 
 def _item(source,scope,key,original,observed):
+    # Bind mail to the stable reference, never to a second body in memory.
+    preview=original.pop("preview",None) if source=="personal_mail" else None
     ident=qualify(source,key,scope,original)
     body=_projection(original,source)
     at=original.get("at",observed)
@@ -313,6 +317,12 @@ def _item(source,scope,key,original,observed):
         body["supersedes"]=qualify(source,original["supersedes"],scope,{})
     body["direction"]=_direction(original,source,scope)
     if source=="personal_mail" and body["direction"]=="incoming" and not body.get("withheld"):
+        if original.get("substance"):
+            item["substance"]=original["substance"]
+        if preview is not None:
+            if agent_store.digest(preview)!=original["preview_stamp"] or not _safe_prose([preview]):
+                raise ValueError("The screened mailbox excerpt changed.")
+            body["text"]=preview
         # The screened From address is a claim, never an authenticated person
         # or reply authorization. The original immutable mail stamp already
         # binds it; this is additive presentation metadata like direction.
@@ -559,6 +569,8 @@ def open_observation(db,agent,item,*,retained=False,pending=False):
     original=(agent_messages._observation(db,item["scope"],row["payload"])
               if item["source"]=="studio_chat" else json.loads(row["payload"]))
     observed=row["observed"] if "observed" in row.keys() else original.get("observed",original.get("at"))
+    if item["source"]=="personal_mail" and row["pending"]:
+        original["preview"]=row["preview"]
     fresh=_item(item["source"],item["scope"],item["source_id"],original,observed)
     if pin_item(fresh)!=pin_item(item):
         return None
@@ -981,7 +993,7 @@ def reflection_pin(db,goal,prompt):
 
 
 def origins_current(db,pages,*,retained=False):
-    """Validate source lineage using only the current encrypted local store."""
+    """Validate source lineage in the current private local store."""
     from types import SimpleNamespace
     from . import agent_messages as events
     if not isinstance(pages,dict) or not 1<=len(pages)<=4:

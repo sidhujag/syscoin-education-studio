@@ -148,7 +148,8 @@ def _observe_sent(db,p,key,remote,to,subject,text,at):
     # Preserve the original permission generation, even if a provider receipt
     # completes after local policy changes. An existing tombstone stays final.
     source=org_outbound._hash(p["inbox"],"sent",remote)
-    body=dict(at=at,redacted=False,sender=p["address"],recipient=to,title=subject,text=text,direction="outgoing")
+    body=dict(at=at,redacted=False,sender=p["address"],recipient=to,title=subject,text="",direction="outgoing",
+              locator=remote,content=org_mail.content_digest(text))
     db.execute("""INSERT OR IGNORE INTO personal_mail_observations
         (mailbox,source,generation,payload,stamp,pending) VALUES(?,?,?,?,?,0)""",
         (_mailbox(p),source,p["permission"],store.encode(dict(body,observed=agent_local.now())),store.digest(body)))
@@ -191,14 +192,18 @@ def pending(db,agent):
 
 def observation(db,agent,event):
     for row in _observations(db,agent,event=event):
-        return dict(payload=store.encode(dict(json.loads(row["payload"]),id=row["id"])),pending=row["pending"])
+        card=dict(json.loads(row["payload"]),id=row["id"])
+        preview=card.pop("preview",None)
+        return dict(payload=store.encode(card),pending=row["pending"],preview=preview)
 
 
 def consider(db,agent,event,retain,*,discard_retained=False):
     if row:=observation(db,agent,event):
         if row["pending"] or discard_retained and not retain:
-            db.execute("UPDATE personal_mail_observations SET pending=0"+
-                       ("" if retain else ",payload=NULL")+" WHERE id=?",(event,))
+            # Keep the same reference used by the decision and its learned note.
+            # The intake excerpt is needed only while this message is pending.
+            db.execute("""UPDATE personal_mail_observations SET pending=0,
+                payload=CASE WHEN ? THEN json_remove(payload,'$.preview') END WHERE id=?""",(retain,event))
             if not retain:
                 db.execute("UPDATE personal_mail_replies SET state='held',body=NULL WHERE observation=? AND state IN ('draft','ready')",(event,))
 
@@ -329,7 +334,7 @@ def _settle_reply_claim(db,agent,reply,*,stale=False,admitted=None,scope=None,re
 
 
 def stage_reply(db,actor,request_id,goal,selected):
-    """Store text only in the encrypted device, atomically with model receipt."""
+    """Keep the private draft locally until its original operation settles."""
     from types import SimpleNamespace
     from . import agent_iterative as loop, agent_observation_turn as attention
     agent=SimpleNamespace(identity=db.execute("SELECT identity FROM person WHERE actor=?",(actor,)).fetchone()[0],actor=actor,path=None)
@@ -529,7 +534,12 @@ class Tools:
 
     @staticmethod
     def _projection(p,item):
-        body={k:item[k] for k in ("at","redacted","sender","title","text")}
+        from . import agent_memory
+        body={k:item[k] for k in ("at","redacted","sender","title")}
+        body["text"]=""
+        if not item["redacted"]:
+            body.update(locator=item.get("_locator"),content=item.get("_content"),
+                        preview_stamp=store.digest(item["text"]),substance=agent_memory._substance(item["text"]))
         if item.get("_origin") and (p["reply_inbound"] or item["sender"].lower() in p["recipients"]):
             body["origin"]=item["_origin"]
             body["reply_purpose"]=p["purpose"]
@@ -567,6 +577,41 @@ class Tools:
         # Do not pass native routing proofs, links or untrusted private code to models.
         return {"source":"untrusted_mail","items":[{k:item[k] for k in ("id","at","redacted","sender","title","text")}
                                                 for item in items]}
+
+    def open(self,ident,*,purpose,offset=0):
+        """Read a page of the original screened message by its private observation ID."""
+        from . import agent_observation_turn as attention, agent_recall
+        agent_cloud._sealed(self.agent)
+        _require(type(ident) is str and ident.startswith("personal_mail:") and type(offset) is int and offset>=0)
+
+        def reference(db):
+            items=attention.open_ids(db,self.agent,[ident])
+            _require(items and not items[0]["body"].get("withheld"))
+            row=observation(db,self.agent,items[0]["source_id"])
+            _require(row)
+            card=json.loads(row["payload"])
+            _require(card.get("locator") and card.get("content"))
+            return card
+
+        with self.agent.store() as db:
+            p,key,epoch=_current(db,self.agent)
+            _require(p["purpose"]==purpose)
+            card=reference(db)
+        def current():
+            with self.agent.store() as db:
+                self._guard(db,p,key,epoch)
+                _require(reference(db)==card)
+        _verify(p,key,check=current)
+        direction=card.get("direction","incoming")
+        text=org_mail.read_message(key,p["inbox"],expected=p["address"],locator=card["locator"],
+            content=card["content"],direction=direction,sender=card["sender"],at=card["at"],
+            recipient=card.get("recipient"),check=current)
+        current()
+        _require(offset<len(text) and key not in text and agent_recall._safe("mail",text))
+        end=min(offset+2000,len(text))
+        peer={"recipient":card["recipient"]} if direction=="outgoing" else {"claimed_sender":card["sender"]}
+        return dict(id=ident,source="personal_mail",direction=direction,title=card["title"],at=card["at"],
+                    text=text[offset:end],offset=offset,next_offset=end if end<len(text) else None,**peer)
 
     def poll(self,*,hint=False):
         """One due local inbox check, no inference or Studio event.
@@ -608,6 +653,8 @@ class Tools:
                     # _suppress has already invalidated changed projections.
                     # A source tombstone is permanent; never expose it anew.
                     continue
+                if not item["redacted"]:
+                    body["preview"]=item["text"]
                 fresh.append((mailbox,source,p["permission"],store.encode(dict(body,observed=now)),stamp))
             db.executemany("""INSERT INTO personal_mail_observations(mailbox,source,generation,payload,stamp,pending)
                 VALUES(?,?,?,?,?,1)""",fresh)

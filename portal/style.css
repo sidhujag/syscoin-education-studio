@@ -2781,6 +2781,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 }
 @media(any-pointer:coarse){
  #chat-rail :is(.rail-link,#rail-shortcuts button,#rail-expand,#rail-contacts,#rail-pages button,#rail-retry,#rail-home,#rail-search,.rail-label button){min-height:44px}
+ #detail #rail-new{min-width:44px}
 }
 
 #work-tools #open-inbox{min-width:min(7rem,100%)}

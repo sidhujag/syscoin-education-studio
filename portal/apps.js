@@ -539,11 +539,17 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
       input.addEventListener("input",()=>input.setCustomValidity(
         entry.value()===false?"Choose Yes to continue, or go back to leave this unchanged.":""));
     }
+    // Capture the control's rendered default before restoring a response.
+    // Clearing a preset can be a valid answer, and restoring it undoes the edit.
+    const initial=input.value;
     if(draft.has(key)){
       input.value=draft.get(key);
       input.dispatchEvent(new Event("input"));
     }
-    input.oninput=()=>draft.set(key,input.value);
+    input.oninput=()=>{
+      if(interaction&&input.value===initial)draft.delete(key);
+      else draft.set(key,input.value);
+    };
     // Only the native Studio operation path receives a roster callback.
     const picker=app?.native&&tool.native&&members&&s["x-studio-picker"]==="member"&&input.type==="text"?
       memberLookup(input,members):null;
@@ -2216,7 +2222,7 @@ export function createApps(host){
   function hasDraft(scope){
     if(!scope&&[...drafts.values()].some(({key,id,fields,edited})=>
       (edited||calls.get(key)?.formId===id)&&filled(fields)))return true;
-    if((!scope||scope.contains(host.root))&&stack.some(v=>filled(v.responseDraft?.draft)))return true;
+    if((!scope||scope.contains(host.root))&&stack.some(v=>v.responseDraft?.draft.size))return true;
     for(const [slot,render] of cards)
       if(render?.hasDraft?.()&&(!scope||scope.contains(slot)))return true;
     return false;
@@ -3256,7 +3262,7 @@ export function createApps(host){
     render.confirmed=questions.get(c.event);
     render.question=()=>sent&&!c.sent?{...c,sent:true}:c;
     if(!full){
-      render.hasDraft=()=>editing?.fields.form.isConnected&&filled(editing.draft);
+      render.hasDraft=()=>editing?.fields.form.isConnected&&editing.draft.size>0;
       render.discardDraft=clearEditor;
       render.answer=()=>({action:editing.action,draft:editing.draft,revision:bound.revision,projection});
       render.restoreAnswer=answer=>{

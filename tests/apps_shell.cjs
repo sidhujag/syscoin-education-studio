@@ -3116,9 +3116,37 @@ test("Private response · navigation protects the owner log before paging",async
   assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
 });
 
-async function ownerPrivateThread(t,width){
+for(const [full,width] of [[false,320],[true,1180]])
+test("Private response · cleared default · "+(full?"Apps":"inline")+" at "+width,async t=>{
+  const {p,dm,card,history,state,requests,writes}=await mount(t,{width});
+  signedPrivateCard(card,history);
+  card.actions[0].inputSchema.properties.build={type:"string",title:"Build",default:"Monday"};
+  await dm();
+  const row=p.locator('#messages [data-message="39"]'),scope=full?p.locator(".apps-host"):row;
+  const field=scope.getByLabel("Build",{exact:true}),warnings=[];
+  const close=()=>full?button(scope,"Close Apps").press("Enter"):p.locator("#close").press("Enter");
+  p.on("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  if(full)await button(row,"Open").press("Enter");
+  await button(scope,"Choose build").press("Enter");assert.equal(await field.inputValue(),"Monday");
+  await field.fill("");await close();
+  assert.equal(warnings.length,1);assert.equal(await field.inputValue(),"");
+  if(full){
+    state.hook=body=>body.action==="respond"?{event:card.event,submitted:true}:undefined;
+    await button(scope,"Send privately").press("Enter");await scope.getByText("Sent privately.",{exact:true}).waitFor();
+    assert.deepEqual(requests.filter(r=>r.action==="respond").map(r=>r.values),[{build:""}]);
+  }else{
+    await button(scope,"Cancel").press("Enter");
+    await button(scope,"Choose build").press("Enter");assert.equal(await field.inputValue(),"Monday");
+    assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+  }
+  await close();await (full?scope:p.locator("#detail")).waitFor({state:"hidden"});
+  assert.equal(warnings.length,1);assert.deepEqual(writes,[]);
+});
+
+async function ownerPrivateThread(t,width,preset){
   const data=await mount(t,{width,height:760}),{p,dm,history,channel,human,card}=data;
   signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  if(preset!==undefined)card.actions[0].inputSchema.properties.build.default=preset;
   card.destination={thread:"group:8",root:0};card.audience="#Infrastructure · 3 people";
   const reads=[],warnings=[],posts=[],state={};
   p.on("dialog",d=>{warnings.push(d.message());return state.accept?d.accept():d.dismiss();});
@@ -3146,6 +3174,20 @@ async function ownerPrivateThread(t,width){
   await choice.waitFor();
   return {...data,source,state,reads,warnings,posts,log,field,choice,reply:p.locator("#discussion-draft")};
 }
+
+test("Private response · cleared default · thread retry and undo",async t=>{
+  const {p,log,state,field,choice,reads,warnings,posts,requests,writes}=await ownerPrivateThread(t,390,"Monday");
+  const earlier=button(log,"Earlier replies");
+  await choice.click();assert.equal(await field.inputValue(),"Monday");await field.fill("");
+  state.fail=true;await p.clock.fastForward(9000);
+  await button(log,"Reload thread").press("Enter");await choice.waitFor();
+  assert.equal(await field.inputValue(),"");assert.deepEqual(warnings,[]);
+  const count=reads.length;await earlier.press("Enter");
+  assert.equal(reads.length,count);assert.equal(await field.inputValue(),"");assert.equal(warnings.length,1);
+  await field.fill("Monday");await earlier.press("Enter");await log.locator('[data-message="40"]').waitFor();
+  assert.equal(warnings.length,1);assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+});
 
 for(const [width,fail] of [[1180,false],[390,true]])test("Private response · thread page discard and recovery at "+width,async t=>{
   const {p,log,state,field,choice,reply,reads,warnings,posts,requests,writes}=await ownerPrivateThread(t,width);

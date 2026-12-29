@@ -578,12 +578,6 @@ def superseded(records,index):
     return False
 
 
-def private_results(records):
-    """Only a verified complete, empty service catalogue carries no private result."""
-    return any(r["kind"]!="services" or set(r["value"])!={"grant","services","after"}
-               or r["value"]["services"]!=[] or r["value"]["after"]!="" for r in records)
-
-
 def projection(records):
     def visible(record):
         value=record["value"]
@@ -592,7 +586,8 @@ def projection(records):
         if record["kind"]=="service_preview":
             return {k:v for k,v in value.items() if k!="request"}
         return value
-    return [dict(kind=r["kind"],result={"state":"historical_source"} if superseded(records,i) else visible(r))
+    return [dict(source="studio_tool",audience="agent_private",kind=r["kind"],
+                 result={"state":"historical_source"} if superseded(records,i) else visible(r))
             for i,r in enumerate(records) if i>=len(records)-2]
 
 

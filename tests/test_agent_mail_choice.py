@@ -225,7 +225,7 @@ class Recipient(TestCase):
             return self.transport(message)
         lose.studio_origin = self.transport.studio_origin
         self.assertEqual(self.f.wake(send=lose, mail_policy=self.policy), "check slot")
-        self.f.fleet = agent_cloud.Fleet(self.f.fleet._pool,self.f.fleet._key)
+        self.f.fleet = agent_cloud.Fleet(self.f.fleet.directory,self.f.fleet._key)
         self.assertEqual(self.f.wake(mail_policy=self.policy), "completed")
         self.assertEqual(self.f.wake(mail_policy=self.policy), "idle")
         self.policy.assert_called_once()
@@ -248,7 +248,7 @@ class Recipient(TestCase):
         with patch.object(agent_local.Personal, "infer", side_effect=OSError):
             self.assertEqual(self.f.wake(mail_policy=self.policy), "check slot")
         self.assertFalse(self.f.runs())
-        self.f.fleet = agent_cloud.Fleet(self.f.fleet._pool, self.f.fleet._key)
+        self.f.fleet = agent_cloud.Fleet(self.f.fleet.directory, self.f.fleet._key)
 
     def test_interrupted_choice_survives_a_cold_worker_with_no_hook(self):
         self.interrupt()
@@ -273,7 +273,7 @@ class Recipient(TestCase):
         self.ask()
         self.model.side_effect = TimeoutError
         self.assertEqual(self.f.wake(mail_policy=self.policy), "unknown")
-        self.f.fleet = agent_cloud.Fleet(self.f.fleet._pool, self.f.fleet._key)
+        self.f.fleet = agent_cloud.Fleet(self.f.fleet.directory, self.f.fleet._key)
         response = mail.run_one(self.f.a,self.transport,route=BASE[0])
         self.assertEqual(response["state"], "unknown")
         self.assertEqual(self.f.wake(mail_policy=self.policy), "unknown")

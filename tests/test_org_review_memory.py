@@ -1,7 +1,7 @@
 """Historical reviewed results and explicit dependency chains, no hosted turn."""
 from unittest import TestCase
 
-from studio import org_capacity, org_knowledge, org_perspective, org_review_links, org_store as store
+from studio import org_capacity, org_knowledge, org_review_links, org_store as store
 from tests import org_quality_fixture as q, historical_workspace_fixture as historical
 
 

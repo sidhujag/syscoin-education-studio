@@ -1,14 +1,33 @@
 """Exact Git artifact recovery; execute only the trusted in-tree synthetic regression."""
 from hashlib import sha256
 from pathlib import Path
-from shutil import rmtree
+from shutil import copytree, rmtree
+import os
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_engineering as eng, org_patch
+# Trusted fixture only: no user repository or provider. The retired hosted
+# patch planner is not needed to exercise exact recovery of a Git artifact.
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath="+os.devnull,
+        "-c", "core.fsmonitor=false", *args], stdin=subprocess.DEVNULL,
+        capture_output=True, check=True, timeout=60,
+        env={"PATH":os.defpath,"LANG":"C","LC_ALL":"C",
+             "GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":os.devnull,
+             "GIT_ALLOW_PROTOCOL":"","GIT_TERMINAL_PROMPT":"0",
+             "GIT_NO_LAZY_FETCH":"1","GIT_NO_REPLACE_OBJECTS":"1"}).stdout
+
+
+def head(repo):
+    return git(repo,"rev-parse","--verify","HEAD^{commit}").decode().strip()
+
+
+def diff(repo,base,tip):
+    return git(repo,"diff","--no-ext-diff","--no-textconv","--no-color",
+               "--binary","--full-index",base,tip,"--")
 
 
 REGRESSION = """import unittest
@@ -32,43 +51,52 @@ class GitEvidence(TestCase):
             self.enterContext(patch(endpoint,side_effect=AssertionError("No network")))
         source=root/"source"
         source.mkdir()
-        eng._git(source,"init","--quiet","--template=")
+        git(source,"init","--quiet","--template=")
         (source/"example.py").write_text("def normalize(value): return value\n")
-        eng._git(source,"add","example.py")
-        eng._git(source,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","Base")
-        base=eng._head(source)
+        git(source,"add","example.py")
+        git(source,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","Base")
+        base=head(source)
         work=root/"work"
-        org_patch.checkout(source,base,work)
-        head=org_patch.commit(work,base,[
-            dict(path="example.py",before="return value",content="return value.strip().lower()"),
-            dict(path="test_normalize.py",content=REGRESSION)],subject="Normalize text")
+        copytree(source,work)
+        (work/"example.py").write_text("def normalize(value): return value.strip().lower()\n")
+        (work/"test_normalize.py").write_text(REGRESSION)
+        git(work,"add","example.py","test_normalize.py")
+        git(work,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","Normalize text")
+        tip=head(work)
+        self.assertEqual(git(work,"rev-parse",tip+"^").decode().strip(),base)
+        self.assertEqual(head(source),base)
         base_work=root/"baseline"
-        org_patch.checkout(source,base,base_work)
+        copytree(source,base_work)
         (base_work/"test_normalize.py").write_text(REGRESSION)
         original=verify(base_work)
         self.assertEqual(original.returncode,1)
         self.assertIn("AssertionError: ' A ' != 'a'",original.stderr)
         self.assertEqual(verify(work).returncode,0)
-        expected=eng._diff(work,base,head)
-        sample=org_patch._git(work,"show",head+":example.py")
+        expected=diff(work,base,tip)
+        self.assertTrue(expected)
+        sample=git(work,"show",tip+":example.py")
         bundle=root/"verified.bundle"
-        eng._git(work,"bundle","create",str(bundle),"HEAD")
+        git(work,"bundle","create",str(bundle),"HEAD")
         bundle_digest=sha256(bundle.read_bytes()).hexdigest()
         rmtree(source)
         rmtree(work)
         restored=root/"restored"
         restored.mkdir()
-        eng._git(restored,"init","--quiet","--template=")
-        eng._git(restored,"bundle","verify",str(bundle))
-        loaded=eng._git(restored,"bundle","unbundle",str(bundle)).decode().split()[0]
-        self.assertEqual(loaded,head)
-        self.assertEqual(eng._git(restored,"rev-parse",head+"^").decode().strip(),base)
-        eng._git(restored,"update-ref","--no-deref","HEAD",head)
-        self.assertEqual(eng._diff(restored,base,head),expected)
-        self.assertEqual(sha256(org_patch._git(restored,"show",head+":example.py")).hexdigest(),
+        git(restored,"init","--quiet","--template=")
+        git(restored,"bundle","verify",str(bundle))
+        loaded=git(restored,"bundle","unbundle",str(bundle)).decode().split()[0]
+        self.assertEqual(loaded,tip)
+        self.assertEqual(git(restored,"rev-parse",tip+"^").decode().strip(),base)
+        git(restored,"update-ref","--no-deref","HEAD",tip)
+        self.assertEqual(diff(restored,base,tip),expected)
+        self.assertEqual(sha256(git(restored,"show",tip+":example.py")).hexdigest(),
                          sha256(sample).hexdigest())
         self.assertEqual(sha256(bundle.read_bytes()).hexdigest(),bundle_digest)
         exact=root/"recovered"
-        org_patch.checkout(restored,head,exact)
+        copytree(restored,exact)
+        git(exact,"checkout","--detach",tip)
+        rmtree(restored)
+        self.assertEqual(head(exact),tip)
+        self.assertEqual((exact/"example.py").read_bytes(),sample)
         self.assertEqual((exact/"test_normalize.py").read_text(),REGRESSION)
         self.assertEqual(verify(exact).returncode,0)

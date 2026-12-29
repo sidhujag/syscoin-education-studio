@@ -430,7 +430,6 @@ def _worker(directory, stage):
         from psycopg.conninfo import conninfo_to_dict
         from studio import pg_workspace, org_store
         from studio.pg_store import Pool
-        from tests.native_pg_fixture import SOURCES
         dsn=os.environ["STUDIO_TEST_PG_URL"]
         schema=os.environ["STUDIO_INDEPENDENCE_TEST_SCHEMA"]
         params=conninfo_to_dict(dsn)
@@ -440,7 +439,7 @@ def _worker(directory, stage):
             with pool.connection() as pg:
                 _check(pg.execute("SELECT to_regclass('org_members')").fetchone()[0],
                        "The reviewed native workspace must already exist.")
-            workspace=pg_workspace.Workspace(pool,SOURCES)
+            workspace=pg_workspace.Workspace(pool)
             result=_ONLINE[stage](root,workspace)
             with org_store.database(workspace) as db:
                 remains=db.table_exists("org_members")

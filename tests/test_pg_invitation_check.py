@@ -377,3 +377,40 @@ class InvitationCheck(TestCase):
                     tool="invitations",version=tool["version"],arguments=dict(member=actor),request_id=uuid4().hex))
         self.assertEqual(self.fetch.call_count,1)
         self.assertFalse(self.f.rows(service,"SELECT 1 FROM org_turns"))
+
+    def test_member_cache_read_projects_only_the_requested_calendar(self):
+        from hashlib import sha256
+        from psycopg.types.json import Jsonb
+        self.tick()
+        seen=self.status("checked")["seen"]
+        with store.database(self.f.owner.swarm.db_path) as db:
+            roster=reader._roster(db,self.f.config)
+        accounts={**roster,**{f"fixture-{i}":(f"fixture-{i}@example.org",sha256(f"fixture-{i}".encode()).hexdigest())
+                              for i in range(62)}}
+        events=reader._Events();events.zone="UTC"
+        for actor,(email,_) in accounts.items():
+            for i in range(9):
+                start=seen+100+i*50
+                events.append(dict(id=f"fixture-{actor}-{i}",summary=f"Ordinary meeting {actor} {i}",status="confirmed",
+                    organizer=dict(email=self.f.config.owner),start=dict(dateTime=reader._stamp(start)),
+                    end=dict(dateTime=reader._stamp(start+30)),attendees=[dict(email=email,responseStatus="accepted")]))
+        previous=reader._matches(events,self.f.config.owner,accounts,seen,track=True)
+        current=reader._Events(e for e in events if not e["id"].endswith("-8"));current.zone=events.zone
+        snapshot=reader._matches(current,self.f.config.owner,accounts,seen,track=True)
+        reader._changes(current,previous,snapshot,seen)
+        calendar=self.f.owner.calendar_reader
+        with self.f.pool.connection() as pg:
+            pg.execute("UPDATE studio_invitation_check SET matches=%s WHERE binding=%s",(Jsonb(snapshot),calendar.binding))
+        full_status,full=calendar._read(seen,following=True)
+        self.assertEqual(full,snapshot)  # The all-member aggregate still uses the same cache.
+        for account in roster.values():
+            key=account[1]
+            status,projected=calendar._read(seen,key,following=True)
+            self.assertEqual(status,full_status)
+            self.assertEqual(set(projected),{key,"_local","_changes","_changes_limited"})
+            for family in ("_local","_changes","_changes_limited"):
+                self.assertEqual(set(projected[family]),{key})
+            for following in (False,True):
+                self.assertEqual(calendar._member(account,seen,status,projected,following=following),
+                                 calendar._member(account,seen,full_status,full,following=following))
+            self.assertLess(len(store.compact(projected)),len(store.compact(full))//10)

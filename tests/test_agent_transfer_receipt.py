@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from studio import agent_tools
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import seeded_roster
 from tests.test_agent_cooperation import charter, OBJECTIVE
 from tests.test_agent_connector import EXAMPLES
@@ -131,9 +132,7 @@ class TransferReceipt(TestCase):
         self.assertFalse(cold.sync())
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
-class PostgresTransferReceipt(TransferReceipt):
+class HostedTransferReceipt(TransferReceipt):
     def prepare(self):
         from studio.agent_cloud import Fleet
-        from tests.pg_fixture import pg_pool
-        self.terms.update(slots=Fleet(self.enterContext(pg_pool()), os.urandom(32)))
+        self.terms.update(slots=Fleet(operator_directory(self), os.urandom(32)))

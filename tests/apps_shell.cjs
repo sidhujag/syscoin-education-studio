@@ -5366,19 +5366,24 @@ async function discussionReturnDesk(t,width){
   return {...data,log,state,posts,reply:p.locator("#discussion-draft")};
 }
 
-for(const width of [390,1180])for(const repaint of [false,true])test('Agent2 owner discussion launcher return '+width+' repaint='+repaint,async t=>{
-  const {p,log,state,posts,writes,requests,reply}=await discussionReturnDesk(t,width);
+for(const width of [390,1180])for(const repaint of [false,"row","card"])test('Agent2 owner discussion launcher return '+width+' repaint='+repaint,async t=>{
+  const {p,log,state,posts,writes,requests,reply,card,channel}=await discussionReturnDesk(t,width);
   await reply.fill('Separate discussion draft');
   const row=log.locator('[data-message="39"]'),open=button(row,'Open'),old=await open.elementHandle();
+  const slot=await row.locator('.apps-inline').elementHandle();
   await open.press('Enter');const panel=p.locator('.apps-host');await button(panel,'Choose build').waitFor();
-  if(repaint){state.names={eng:'Sam Rivera'};await p.clock.fastForward(9000);await p.waitForFunction(el=>!el.isConnected,old);await open.waitFor();}
+  if(repaint){
+    if(repaint==='row')state.names={eng:'Sam Rivera'};else{card.author='Sam Rivera';channel.app_revision++;}
+    await p.clock.fastForward(9000);await p.waitForFunction(el=>!el.isConnected,old);await open.waitFor();
+    assert.equal(await slot.evaluate(el=>el.isConnected),repaint==='card');
+  }
   assert.ok(await panel.isVisible());await button(panel,'Close Apps').press('Enter');await panel.waitFor({state:'hidden'});
   const actual=await p.evaluate(()=>{const el=document.activeElement,r=el.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {tag:el.tagName,id:el.id,text:el.textContent.slice(0,100),side:!!el.closest('#side-discussion'),full:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,hit:h===el||el.contains(h)}});
   console.log('AGENT2_APPS_DISCUSSION_RETURN',JSON.stringify({width,repaint,actual}));
   assert.equal(await reply.inputValue(),'Separate discussion draft');assert.equal(await p.locator('#draft').inputValue(),'Channel draft');assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);assert.ok(requests.every(r=>['catalog','shared'].includes(r.action)));
   assert.ok(actual.side&&actual.full&&actual.hit&&actual.tag==="BUTTON"&&actual.text==="Open",JSON.stringify(actual));
 });
-for(const width of [390,1180])for(const repaint of [false,true])test('Agent2 participant discussion launcher return '+width+' repaint='+repaint,async t=>{
+for(const width of [390,1180])for(const repaint of [false,"row","card"])test('Agent2 participant discussion launcher return '+width+' repaint='+repaint,async t=>{
   const {p,history,channel,human,card,requests,writes}=await mount(t,{role:'participant',width,height:760});
   const main=p.locator('.ph-main'),side=p.locator('.ph-side'),panel=p.locator('.apps-host');
   const row=main.locator('[data-message="39"]'),root=side.locator('[data-message="39"]');
@@ -5386,9 +5391,14 @@ for(const width of [390,1180])for(const repaint of [false,true])test('Agent2 par
   channel.app_revision++;await p.clock.fastForward(6100);await button(row,'Choose build').waitFor();
   await main.locator('textarea').fill('Keep the channel draft.');await row.locator('.ph-reply').click();
   const reply=side.locator('textarea');await reply.fill('Keep the discussion draft.');
-  const open=button(root,'Open');await open.waitFor();const prior=await open.elementHandle();
+  const open=button(root,'Open');await open.waitFor();const prior=await open.elementHandle(),slot=await root.locator('.apps-inline').elementHandle();
   await open.press('Enter');await button(panel,'Choose build').waitFor();
-  if(repaint){human.name='Sam Rivera';history.at(-1).discussion={root:39,count:1,latest:40,participants:['eng'],member_id:'eng',body:history.at(-1).body};channel.app_revision++;await p.clock.fastForward(6100);await p.waitForFunction(el=>!el.isConnected,prior);await open.waitFor();}
+  if(repaint){
+    if(repaint==='row'){human.name='Sam Rivera';history.at(-1).discussion={root:39,count:1,latest:40,participants:['eng'],member_id:'eng',body:history.at(-1).body};}
+    else card.author='Sam Rivera';
+    channel.app_revision++;await p.clock.fastForward(6100);await p.waitForFunction(el=>!el.isConnected,prior);await open.waitFor();
+    assert.equal(await slot.evaluate(el=>el.isConnected),repaint==='card');
+  }
   await button(panel,'Close Apps').press('Enter');await panel.waitFor({state:'hidden'});
   const state=await open.evaluate(el=>{const r=el.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {owned:el===document.activeElement,full:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,hit:h===el||el.contains(h),actual:document.activeElement.outerHTML.slice(0,180)}});
   console.log('AGENT2_PARTICIPANT_DISCUSSION_RETURN',JSON.stringify({width,repaint,state}));assert.ok(state.owned&&state.full&&state.hit,JSON.stringify(state));

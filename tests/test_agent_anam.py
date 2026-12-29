@@ -60,6 +60,35 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         for n in range(count):
             self.session.sound.put_nowait((bytes(960), pts + n*.02))
 
+    async def test_history_pressure_preserves_earlier_words_and_current_question(self):
+        await self.start()
+        self.replies.append(["I will follow up."])
+        queries=[]
+        def context(query,ids):
+            queries.append(query)
+            return "",set(),lambda:("",set())
+        self.live.private_input_context=context
+        original=[]
+        for n in range(10):
+            text=f"Constraint {n} is active. "+("Fact. "*1190)+f" Deadline {n} is Monday."
+            row=dict(role="user",content=text)
+            original.append(row.copy())
+            self.live.history.append([row])
+        await self.live._user_complete("next","When should we meet?")
+        await self.live.reply
+        self.assertEqual(len(self.requests),1)
+        self.assertEqual(queries,["When should we meet?"])
+        request=self.requests[0]
+        items=request["input"]
+        self.assertLessEqual(len(json.dumps(items,ensure_ascii=False,separators=(",",":")).encode()),64000)
+        self.assertIn("earlier",request["instructions"].lower())
+        for i in range(10):
+            self.assertEqual(str(items).count(f"Constraint {i} is active."),1)
+            self.assertEqual(str(items).count(f"Deadline {i} is Monday."),1)
+        self.assertEqual(items[-2],original[-1])
+        self.assertEqual(items[-1],dict(role="user",content="When should we meet?"))
+        self.assertEqual([group[0] for group in list(self.live.history)[:10]],original)
+
     async def test_terminal_drains_full_admitted_queue_without_dropping_input(self):
         await self.start()
         await self.session.data("speechText",message_id="admitted",role="user",

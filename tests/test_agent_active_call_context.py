@@ -73,3 +73,48 @@ class ActiveCallContext(TestCase):
         self.assertFalse(any(s in str(self.f.team.sent) for s in (phrase,draft,sid)))
         call.settle({"seconds":3},final=True)
         call.end_observer(sid,closed=True)
+
+    def test_full_window_carries_a_private_cross_source_reflection_on_the_same_paid_turn(self):
+        from studio import agent_context, agent_observation_turn, agent_store
+        from studio.agent import Agent
+        from tests.test_agent_personal_reflections import lesson
+        call=self.meeting()
+        sid="active-meeting"
+        call.begin_observer(sid)
+        phrases=[f"Request {i}. "+"Résumé. "*135+f" Deadline {i}." for i in range(3)]
+        call.remember_captions(sid,[dict(type=calls.INPUT_COMPLETE,event_id=f"hint{i}",
+            start_ms=i*10+1,end_ms=i*10+5,delta=text) for i,text in enumerate(phrases)])
+        self.f.owner("message",member_id="coordinator",body="Please check shipping by Friday.")
+        self.f.catch()
+        goal=self.agent.goal("Review this order.")
+        insight="Check the three delivery dates before the Friday dispatch."
+        def decide(route,prompt,**kwargs):
+            self.assertIn(agent_context.CONTINUATION,kwargs["instructions"])
+            rows=json.loads(prompt)["your_memory"]["recent_observations"]
+            self.assertLessEqual(len(agent_store.encode(rows).encode()),3600)
+            self.assertIn("Please check shipping by Friday.",str(rows))
+            meeting=[r for r in rows if r["source"]=="meet_calls"]
+            self.assertEqual(len(meeting),3)
+            self.assertTrue(any(r.get("excerpt") for r in meeting))
+            for i,row in enumerate(meeting):
+                self.assertTrue(row["text"].startswith(f"Request {i}."))
+                self.assertTrue(row["text"].endswith(f"Deadline {i}."))
+            return json.dumps(dict(text="Order reviewed.",reflection=lesson("Dispatch",insight))),(40,12)
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            result=self.agent.run(goal=goal,route=experience.ROUTE)
+            self.assertEqual(result["state"],"completed")
+            self.assertNotIn(insight,str(result))
+            self.assertEqual(model.call_count,1)
+        fresh=Agent(self.agent.path)
+        with fresh.store() as db:
+            history=agent_observation_turn.observations(db,fresh,["meet_calls"],limit=8)
+        self.assertCountEqual([item["body"]["text"] for item in history],phrases)
+        def reply(route,prompt,**kwargs):
+            self.assertIn(insight,prompt)
+            return json.dumps(dict(action="answer",text="I will check.")),(40,12)
+        with patch.object(agent_models,"complete",side_effect=reply) as model:
+            self.assertEqual(agent_arrival_mail.idle(fresh,self.f.transport,mail_tools=True),"completed")
+            self.assertEqual(model.call_count,1)
+        self.assertNotIn(insight,str(self.f.team.sent))
+        call.settle({"seconds":3},final=True)
+        call.end_observer(sid,closed=True)

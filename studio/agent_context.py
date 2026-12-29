@@ -3,10 +3,14 @@ from collections import Counter
 from typing import NamedTuple
 
 from . import agent_observation_turn as attention
+from .agent_store import encode
 
 
 HISTORY_HINT = ("This view may be incomplete. If you need more context, "
-                "page back in local history when available.")
+                "page back in local history when available. An ellipsis may mark a gap in an earlier passage.")
+CONTINUATION = ("The working context is full. In your private reflection, summarize what matters "
+                "for the next turn across sources, including open questions and constraints. "
+                "Use only what you actually saw. Leave it empty if nothing needs carrying forward.")
 
 
 PRIVATE=("work","reflection")
@@ -104,6 +108,70 @@ def projected_ids(cards):
 def payload(item):
     """Keep the original source labels and evidence, without reply controls."""
     return {k:v for k,v in item["body"].items() if k not in ("reply_allowed","reply_purpose")}
+
+
+def _excerpt(text):
+    """Keep both ends of long prose with a visible gap. Never cut a word or a byte."""
+    from . import client_terms
+    if not isinstance(text,str) or len(text.encode())<=512:
+        return None
+    def edge(part,first):
+        lines=list(client_terms._sentences(part))
+        if len(lines)>1:
+            return part.removesuffix(lines[-1]).rstrip() if first else part.removeprefix(lines[0]).lstrip()
+        words=part.rsplit(None,1) if first else part.split(None,1)
+        return (words[0] if first else words[1]) if len(words)==2 else ""
+    raw=text.encode()
+    start=edge(raw[:256].decode(errors="ignore"),True)
+    end=edge(raw[-256:].decode(errors="ignore"),False)
+    if start and end:
+        return start+" … "+end
+
+
+def _short(value):
+    if isinstance(value,dict):
+        # Keep sender, audience, timing and the exact reference together.
+        if excerpt:=_excerpt(value.get("text")):
+            return dict(value,text=excerpt,excerpt=True)
+    elif isinstance(value,(tuple,list)) and len(value)==1:
+        row=value[0]
+        # History exchanges are atomic. No tool inputs, private results,
+        # screen frames or pending direct messages become ordinary prose.
+        if (isinstance(row,dict) and row.keys()=={"role","content"} and row["role"] in ("user","assistant")
+                and (excerpt:=_excerpt(row["content"]))):
+            return [dict(row,content=excerpt)]
+
+
+def pack(entries,*,budget=3600,keep_first=False):
+    """Pack in selection order. Return original handles and model-only representations."""
+    entries=list(entries)
+    sizes=[len(encode(value).encode())+1 for _,value in entries]
+    # The first byte and the per-entry separator also cover both array brackets.
+    if sum(sizes)+1<=budget:
+        return entries,False
+    # Reserve readable sources before expanding the newest ones. An active
+    # question / tool continuation always stays intact. Nothing is rewritten
+    # in history and an excerpt never counts as a model-authored reflection.
+    available=budget-1
+    selected={}
+    for index,(_,value) in enumerate(entries):
+        if index==0 and keep_first:
+            available-=sizes[index]
+            selected[index]=value
+            continue
+        short=_short(value)
+        size=len(encode(short).encode())+1 if short else sizes[index]
+        if size<=available:
+            selected[index]=short or value
+            available-=size
+    for index,value in selected.items():
+        original=entries[index][1]
+        if value is not original:
+            extra=sizes[index]-len(encode(value).encode())-1
+            if extra<=available:
+                selected[index]=original
+                available-=extra
+    return [(entries[i][0],value) for i,value in selected.items()],True
 
 
 def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_events=(),

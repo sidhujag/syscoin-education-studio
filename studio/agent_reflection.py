@@ -86,22 +86,18 @@ def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False):
     sources=tuple(s for s in approval[1] if not profile_only or s in attention.SOURCES)
     rows,omitted=agent_context.recent(db,agent,sources,limit=memory.RECENT_OBSERVATIONS,
                                      exclude_events=exclude_events,prompt_ids=exclude)
-    remaining=3600-2  # JSON array brackets and one comma per additional item.
-    for item in rows:
-        size=len(encode(agent_context.payload(item)).encode())+int(bool(selected))
-        if size>remaining:
-            omitted=True
-            continue
+    packed,reduced=agent_context.pack((item,agent_context.payload(item)) for item in rows)
+    omitted|=reduced
+    for item,body in packed:
         ident=item["id"]
         linked=item.get("body_stamp")
         pin=linked.stamp if isinstance(linked,agent_context.LocalPin) else agent_recall.record_pin(db,ident,agent)
         if not pin:
             continue
-        remaining-=size
-        selected.append(item)
+        selected.append((item,body))
         pins[ident]=pin
     if selected or omitted:
-        records=tuple(agent_context.payload(item) for item in sorted(selected,key=attention._chronological))
+        records=tuple(body for item,body in sorted(selected,key=lambda pair:attention._chronological(pair[0])))
         return records,pins,omitted
 
 
@@ -201,6 +197,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             frame=replace(frame,cards=frame.cards[:7])
     if not frame:
         return prompt, instructions, schema, None
+    omitted=False
     if recent:=recent_context(frame):
         records,pins,omitted=recent
         if records:
@@ -248,6 +245,8 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         frame = replace(frame, cards=frame.cards[:-1])
     fields = dict(schema["properties"]) if schema else dict(text=_TEXT)
     advice, fields["reflection"] = _contract(db,frame.cards,frame.scope)
+    if omitted and (frame.recent_observations or frame.cards):
+        advice+="\n"+agent_context.CONTINUATION
     if getattr(decision,"conversation",False):
         advice+=DISCLOSURE
     if getattr(decision,"local_ids",()):

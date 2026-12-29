@@ -489,8 +489,7 @@ def live_context(grant,query="",seen=None):
                                      if not item.get("body",{}).get("withheld")
                                      and not attention.stale(item.get("body",{}))})
         visible,_=grant.source_snapshot(shared,[]) if shared else ({},set())
-        selected=[]
-        budget=3600-2
+        eligible=[]
         for item in rows.values():
             body=item.get("body",{})
             already=seen is not None and item["id"] in seen
@@ -504,14 +503,11 @@ def live_context(grant,query="",seen=None):
                 continue
             if already and (not isinstance(seen,dict) or seen[item["id"]] in (None,item["body_stamp"])):
                 continue
-            payload=agent_context.payload(item)
-            size=len(encode(payload).encode())+int(bool(selected))
-            if len(selected)>=8 or size>budget:
-                omitted=True
-                complete=False
-                continue
-            selected.append((item,payload))
-            budget-=size
+            eligible.append((item,agent_context.payload(item)))
+        selected,reduced=agent_context.pack(eligible[:8])
+        if reduced or len(eligible)>8:
+            omitted=True
+            complete=False
         withdrawn=list(dict.fromkeys(withdrawn))
         if isinstance(seen,dict):
             # Ordering is maintenance only, not a provider acknowledgement.

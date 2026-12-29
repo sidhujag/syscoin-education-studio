@@ -148,6 +148,23 @@ class AgentContextTests(TestCase):
         self.assertNotIn(agent_context.HISTORY_HINT,instructions)
         self.assertEqual(self.rows.call_args.kwargs["limit"],27)
 
+    def test_shared_packer_keeps_complete_sources_and_linked_earlier_excerpts(self):
+        self.rows.return_value=[observation(i,text=f"Start {i}. "+("Résumé. "*500)+f" Final {i}.",
+            sender="Zoe",audience="private") for i in range(1,5)]+[observation(5,text="Next step.")]
+        with patch.object(agent_call_memory,"natural_authority",return_value=(1,self.sources)), \
+             patch.object(agent_recall,"record_pin",side_effect=lambda db,key,agent: ("pin",key)):
+            records,pins,omitted=agent_reflection._recent(self.db,"approved")
+        self.assertTrue(omitted)
+        self.assertEqual([r["at"] for r in records],[1,2,3,4,5])
+        self.assertLessEqual(len(encode(records).encode()),3600)
+        self.assertEqual(records[-1],self.rows.return_value[-1]["body"])
+        for row in records[:-1]:
+            self.assertTrue(row["excerpt"])
+            self.assertIn(f"Start {row['at']}.",row["text"])
+            self.assertIn(f"Final {row['at']}.",row["text"])
+            self.assertEqual(row["sender"],"Zoe")
+        self.assertEqual(pins,{r["id"]:("pin",r["id"]) for r in records})
+
     def test_oversized_observation_gives_only_a_history_hint(self):
         self.rows.return_value=[observation(1,text="é"*2000)]
         with patch.object(agent_call_memory,"natural_authority",return_value=(1,self.sources)), \

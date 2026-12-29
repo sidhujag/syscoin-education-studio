@@ -407,6 +407,7 @@ class Grant:
 
     def turn_reminders(self,query,exclude):
         """Select the same local context as a text question, on the approved worker."""
+        from dataclasses import replace
         from . import agent_call_memory,agent_context
         if self.context not in ("private","meet") or not query:
             return None

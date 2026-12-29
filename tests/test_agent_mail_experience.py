@@ -1,0 +1,106 @@
+"""A learned lesson and its source link do not grant live mailbox access."""
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_mailbox, client_agentmail
+from studio.agent import Agent
+from tests import test_agent_mail_one_brain as mail
+from tests.borrowed_fixture import setup_fixture
+
+
+class MailExperience(TestCase):
+    def setUp(self):
+        self.box=setup_fixture(self,mail.MailOneBrain())
+        self.agent=self.box.agent
+        self.ident=self.agent.observations()["items"][0]["id"]
+        self.box.consider(reply=True)
+        self.lesson,=[r["id"] for r in self.agent.reflections() if r["insight"]==mail.LEARNED]
+
+    def assert_held(self,agent):
+        self.assertIn(agent.mailbox.dispatch_reply(),("idle","held"))
+        with agent.store() as db:
+            row,=db.execute("SELECT state,body FROM personal_mail_replies")
+            self.assertEqual(tuple(row),("held",None))
+        self.assertFalse(self.box.sent)
+
+    def assert_remembered(self):
+        agent=Agent(self.agent.path)
+        with patch.object(client_agentmail,"_request",side_effect=AssertionError("Offline recall")):
+            self.assert_held(agent)
+            self.assertEqual({r["insight"] for r in agent.reflections()},{mail.PRIOR,mail.LEARNED})
+            hit,=agent.history("correspondence")["personal"]["items"]
+            self.assertEqual(hit["id"],"reflection:"+self.lesson)
+            self.assertIn("personal_mail",hit["provenance"])
+            note,=agent.open_observations([hit["id"]])["items"]
+            self.assertIn(mail.LEARNED,note["text"])
+            self.assertIn(dict(id=self.ident,relation="source"),note["links"])
+            source,=agent.open_observations([self.ident])["items"]
+            self.assertEqual((source["source"],source["direction"],source["claimed_sender"]),
+                             ("personal_mail","incoming",mail.CONTACT))
+            self.assertFalse(source["pending"])
+            self.assertFalse(source.get("reply_allowed"))
+            self.assertNotIn(mail.BODY,str((note,source)))
+        return agent
+
+    def assert_withdrawn(self):
+        agent=Agent(self.agent.path)
+        with patch.object(client_agentmail,"_request",side_effect=AssertionError("Withdrawn source")):
+            self.assert_held(agent)
+            self.assertEqual([r["id"] for r in agent.reflections()],[self.box.prior["id"]])
+            self.assertFalse(agent.history("correspondence")["personal"]["items"])
+            self.assertFalse(agent.open_observations([self.ident])["items"])
+            with self.assertRaises(ValueError):
+                agent.mailbox.open(self.ident,purpose=mail.PURPOSE)
+
+    def replace_key(self,inbox):
+        self.enterContext(patch.object(mail,"KEY",mail.KEY+"-renewed"))
+        self.enterContext(patch.object(mail,"KEY_ID","key-2"))
+        self.enterContext(patch.object(mail,"INBOX",inbox))
+        purpose="Read approved build history"
+        agent_mailbox.configure(self.agent,"mail",inbox=inbox,key_id=mail.KEY_ID,address=inbox,
+            value=mail.KEY,purpose=purpose,recipients=[],daily=0,confirmed=True,included=True,
+            history_reviewed=True,replace=True)
+        return purpose
+
+    def test_renewed_same_inbox_reopens_with_current_purpose_only(self):
+        purpose=self.replace_key(mail.INBOX)
+        item,=self.agent.mailbox.read(purpose=purpose)["items"]
+        self.assertEqual(item["text"],mail.BODY)
+        agent=self.assert_remembered()
+        with self.assertRaises(ValueError):
+            agent.mailbox.open(self.ident,purpose=mail.PURPOSE)
+        self.assertEqual(agent.mailbox.open(self.ident,purpose=purpose)["text"],mail.BODY)
+
+    def test_replacement_inbox_cannot_open_another_inbox_message(self):
+        purpose=self.replace_key("second@agentmail.to")
+        agent=self.assert_remembered()
+        with patch.object(client_agentmail,"_request",side_effect=AssertionError("Different inbox")):
+            with self.assertRaises(ValueError):
+                agent.mailbox.open(self.ident,purpose=purpose)
+
+    def test_bulk_label_holds_reply_but_keeps_unchanged_source(self):
+        self.box.native["labels"].append("bulk")
+        item,=self.agent.mailbox.read(purpose=mail.PURPOSE)["items"]
+        self.assertEqual(item["text"],mail.BODY)
+        agent=self.assert_remembered()
+        self.assertEqual(agent.mailbox.open(self.ident,purpose=mail.PURPOSE)["text"],mail.BODY)
+
+    def test_stop_blocks_access_but_allows_offline_recall_and_discard(self):
+        self.agent.mailbox.stop()
+        agent=self.assert_remembered()
+        with self.assertRaises(ValueError):
+            agent.mailbox.open(self.ident,purpose=mail.PURPOSE)
+        agent.consume_observations([self.ident],retain=False)
+        self.assert_withdrawn()
+
+    def test_explicit_discard_removes_the_dependent_lesson(self):
+        self.agent.consume_observations([self.ident],retain=False)
+        self.assert_withdrawn()
+
+    def test_newly_withheld_source_does_not_return_with_a_clean_copy(self):
+        with patch.dict(self.box.native,extracted_code="123456"):
+            hidden,=self.agent.mailbox.read(purpose=mail.PURPOSE)["items"]
+            self.assertTrue(hidden["redacted"])
+            self.assert_withdrawn()
+        self.agent.mailbox.read(purpose=mail.PURPOSE)
+        self.assert_withdrawn()

@@ -5001,6 +5001,49 @@ for(const [width,height,title] of [[320,310,"Release planning · cross-team curr
  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
 });
 
+for(const width of [320,1180])for(const literal of ["# Channel #1","# · Channel #1"])
+test("Participant channel labels · blank title stays distinct from "+literal+" at "+width,async t=>{
+  const p=await mount(t,width);
+  await p.evaluate(async literal=>{
+    fixture.info.channels[0].title="\u200B";fixture.info.channels[1].title=literal;await home.refresh();
+  },literal);
+  const draft=p.locator(".ph-main textarea");
+  for(const [id,label,expected] of [[1,"Channel #1",""],[2,literal,""],[1,"Channel #1","First draft"]]){
+    await menu(p,width);
+    const row=button(p,label);
+    assert.equal(await row.getAttribute("data-anchor"),"channel:"+id);
+    await row.press("Enter");
+    await p.locator(".ph-main").getByRole("heading",{name:label,exact:true}).waitFor();
+    await draft.waitFor();
+    assert.equal(await draft.inputValue(),expected);
+    if(!expected)await draft.fill(id===1?"First draft":"Second draft");
+  }
+  assert.deepEqual(await p.evaluate(()=>fixture.info.channels.map(g=>g.title)),["\u200B",literal]);
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});
+
+for(const width of [320,1180])test("Participant channel labels · People keeps the exact contact through marker changes at "+width,async t=>{
+  const p=await mount(t,width),side=p.locator(".ph-side"),draft=p.locator(".ph-main textarea");
+  await draft.fill("Keep this channel draft");await p.locator(".ph-main .ph-people").click();
+  const contact=side.locator('[data-anchor="member:ana"]'),caption=side.locator(".ph-heading small");
+  for(const [title,key] of [["#Release planning","Space"],["Design","Space"],["#Release planning","Enter"]]){
+    await caption.evaluate(el=>el.style.fontSize="24px");
+    await contact.focus();const original=await contact.elementHandle();
+    if(key==="Space")await p.keyboard.down(key);
+    await p.evaluate(async title=>{
+      const other=fixture.info.channels[1];other.title=title;other.revision++;await home.refresh();
+    },title);
+    assert.equal(await caption.textContent(),title==="Design"?"#Release planning":"#Release planning · Channel #1");
+    assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+    if(key==="Space")await p.keyboard.up(key);else await p.keyboard.press(key);
+    await side.getByRole("heading",{name:"Ana Cruz",exact:true}).waitFor();
+    await button(side,"Back").press("Enter");
+  }
+  await button(side,"Back").press("Enter");
+  assert.equal(await draft.inputValue(),"Keep this channel draft");
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});
+
 test("Participant channel labels · one prefix and the current marker across People and Tasks",async t=>{
   const p=await mount(t,320),main=p.locator(".ph-main"),side=p.locator(".ph-side");
   await p.evaluate(async()=>{

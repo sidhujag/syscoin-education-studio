@@ -668,7 +668,10 @@ export function recipientList(labels){
   }
   return list;
 }
-export const channelPrefix=(title,prefix="#")=>title&&!visibleName(title).startsWith("#")?prefix:"";
+export const channelPrefix=(title,prefix="#")=>{
+  const name=title&&visibleName(title);
+  return name&&!name.startsWith("#")?prefix:"";
+};
 export const channelLabel=(title,prefix)=>title&&channelPrefix(title,prefix)+title;
 // Only the currently authorized title list is available, not its hidden or
 // off-page channels. A visible collision gets the exact existing room ID.

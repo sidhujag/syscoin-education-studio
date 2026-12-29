@@ -683,11 +683,24 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // All channel titles can affect the labels of linked discussions.
     const signature=JSON.stringify(type==="person"?
       [person,directoryNames.get(id),visible.map(t=>[t,workerNames(t)]),pages,overview.before]:
-      type==="people"?[group,channelLabels.get(group?.id),group?.members.map(member),group&&[owner,...group.people,...group.members.map(member)]
+      type==="people"?[group,group?.members.map(member),group&&[owner,...group.people,...group.members.map(member)]
         .map(p=>channelNames.get(p?.id)),overview.owner_portrait,overview.portrait]:
       type==="task"?[item,item?.workers.map(member),item&&workerNames(item),overview.channels.map(g=>[g.id,g.title])]:
       [visible,overview.members,pages,overview.before]);
-    if(this.version===signature)return;
+    if(this.version===signature){
+      // Another channel can change this caption without changing a single
+      // contact. Keep the actual buttons through a held key or pointer press.
+      if(group){
+        const caption=el.querySelector(".ph-heading small"),label=channelName(group);
+        if(caption.textContent!==label){
+          const pane=el.querySelector(".ph-content"),active=document.activeElement;
+          const reveal=pane.contains(active)&&fullyVisible(active,pane);
+          caption.textContent=label;
+          if(reveal)restoreRowFocus(active,true,pane);
+        }
+      }
+      return;
+    }
     this.version=signature;
     const content=node("div","ph-content"),append=(rows,empty)=>{
       if(rows.length)content.append(...rows);
@@ -865,7 +878,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         else if(!caption)title.after(node("small","",label));
         else if(caption.textContent!==label)caption.textContent=label;
       }
-      if(identity)title.ariaLabel=title.textContent+" · "+identity;
+      if(identity)title.ariaLabel=line(authoredDisplayName(title.textContent),identity);
       else title.removeAttribute("aria-label");
       if(thread){
         // The secondary channel title in a thread is also a chat heading.

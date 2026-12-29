@@ -382,15 +382,30 @@ def _snippets(source, fields, terms, identifiers=(), *, soft=(), legacy_excerpt=
                           legacy_excerpt=legacy_excerpt) for field in fields)
 
 
-def _literal_window(text,terms):
+def _literal_window(text,terms,*,normalized=True):
     # An indivisible long sentence is still a memory. When sentence selection
     # cannot return usable evidence, keep a bounded literal window, labelled
     # as an excerpt; exact source continuation can recover the rest.
-    for match in client_terms._WORD.finditer(text):
-        if terms.intersection(client_terms._words(match.group())):
-            left=text[:match.start()].encode()[-_FIELD//3:].decode(errors="ignore")
-            return (left+text[match.start():]).encode()[:_FIELD].decode(errors="ignore")
-    return text[:_FIELD].encode()[:_FIELD].decode(errors="ignore") if not terms else ""
+    if not terms:
+        return text[:_FIELD].encode()[:_FIELD].decode(errors="ignore")
+    words=client_terms._normalized(text) if normalized else text
+    for match in client_terms._WORD.finditer(words):
+        tokens=(match.group(),) if normalized else client_terms._words(match.group())
+        if not terms.intersection(tokens):
+            continue
+        start=match.start()
+        if normalized and not text.isascii():
+            # Folding can expand a character or remove a combining mark.
+            # Count the same projection to locate the original source span.
+            offset=0
+            for i,char in enumerate(text):
+                offset+=len(client_terms._normalized(char))
+                if offset>start:
+                    start=i
+                    break
+        left=text[:start].encode()[-_FIELD//3:].decode(errors="ignore")
+        return (left+text[start:]).encode()[:_FIELD].decode(errors="ignore")
+    return ""
 
 
 def _ranked_parts(source,fields,terms,identifiers,soft,meta,*,legacy_excerpt=False):
@@ -398,7 +413,12 @@ def _ranked_parts(source,fields,terms,identifiers,soft,meta,*,legacy_excerpt=Fal
     attribution=meta.get("claimed_sender","") if terms else ""
     if any(parts) and (not terms or _score(parts,terms,identifiers,soft=soft,attribution=attribution)):
         return parts,False
-    return tuple(_literal_window(field,terms) for field in fields),True
+    # Preserve version 6 receipts when another word already yielded a
+    # readable window. Recover a missing match using the scorer's tokens.
+    windows=tuple(_literal_window(field,terms,normalized=False) for field in fields)
+    if terms and (not any(windows) or not _score(windows,terms,identifiers,soft=soft,attribution=attribution)):
+        windows=tuple(_literal_window(field,terms) for field in fields)
+    return windows,True
 
 
 def _record(key, source, at, parts, meta):

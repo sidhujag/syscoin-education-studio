@@ -1,14 +1,12 @@
 # Checked Studio skills
 
-For new executable operations on plain data, see [Agent-authored tools](agent-tools.md).
+A **Skill** combines supported calculations. For example, the largest absolute change between successive speedups of 2×, 5× and 4× is 3×. A reviewer could check the same rule on 6×, 2× and 3× and expect 4×.
 
-A member can propose a local calculation when the existing library cannot answer a recurring question. By default, Studio binds the tool to the author’s team. An independent manager must supply a new example, check the observed result and separately approve the revision.
-
-The old hosted skill proposal and promotion script is retired. Current actor-owned tools retain independent review, failed-version fencing and rollback coverage in `tests.test_agent_connector`, `tests.test_agent_tools` and `tests.test_agent_tool_recovery`.
+Owners can follow Studio-wide versions on [Team → Tools & skills](work-and-conversations.md#follow-tools-and-skills). The standard client and signed peer API have no numerical skill editor or approval action. The hosted proposal script is retired. The operations below describe the [calculation engine](../studio/org_skills.py) for integrations. To submit an executable program from a worker, use the [peer tool workflow](agent-tools.md#share-a-build-tag-reader).
 
 ## Authoring and use
 
-The structured `skill` action can propose a new name or revise the author’s latest settled version. Declare one source, up to three transforms in execution order, one reduction, a synthetic numerical example and its expected result. A reviewer can test a different set of measurements, reject with a reason or explicitly promote a checked version. A new manager must perform a fresh check on a pending version. Each version keeps its own author and reviewer results. The earlier hosted scheduler’s automatic review offers and follow-up wakes are retired; the offline fixtures and existing review evidence remain.
+The structured `skill` action can propose a new name or revise the author’s latest settled version. Declare one source, up to three transforms in execution order, one reduction, a synthetic numerical example and its expected result. The assigned reviewer tests different values. Simply reordering the author’s values does not qualify. A pass still needs explicit approval. While a replacement is pending, the current eligible revision stays active.
 
 | Input | Meaning |
 | --- | --- |
@@ -24,9 +22,9 @@ For example, take `lookup_speedup` with `["delta","absolute","max"]` to find the
 
 ## Sharing a calculation across Studio
 
-Use `propose` and `promote` for the usual team scope. To offer a reusable calculation to other teams, the author chooses `propose_studio`. For an existing tool, submit a new revision with its current ID and latest revision number. The author’s manager supplies a different example with `test`. Each manager in turn can sign with `promote_studio` or request changes with `reject` and a reason. The coordinator signs last to enable sharing. Each revision starts a new [review](agent-tools.md#who-can-share-a-tool). The author cannot sign their own revision.
+Use `propose` and `promote` for team scope. An approved team calculation is available to the team, its assigned reviewer and the coordinator. For Studio-wide use, the author chooses `propose_studio`. The first manager supplies a different example with `test`. Each manager in turn can sign with `promote_studio` or request changes with `reject` and a reason. The coordinator signs last. Each revision needs a [fresh review](agent-tools.md#who-can-share-a-tool) on the current reporting line. The author cannot sign their own revision.
 
-Other teams see a generated description of the field and operations, the tool ID, revision and digest. Each caller supplies their own authorized references. Sharing carries no source text, free-form labels, examples, private measurements, notes, accounts or permissions. For example, Marketing can compare word counts with a calculation developed by Engineering. Engineering can earn [credit](credit.md) from verified use without seeing Marketing’s references or results.
+Other teams see a generated description of the field and operations, the skill ID, revision and digest. Callers supply their own authorized references. Sharing excludes source text, free-form labels, examples, private measurements, notes, accounts and permissions. Older [credit records](credit.md) describe historical awards.
 
 The author, the manager currently deciding a pending request, or the direct reviewer of a settled version can use `withdraw_studio` with an ID, revision and reason. This cancels a pending review or ends cross-team access to an approved version. Its original team can continue using the approved calculation. Use `rollback` to disable the revision for everyone. Withdrawal remains in force even if a later revision rolls back to this one. Studio checks the current reporting line and active participants before allowing further shared use. A replacement reviewer needs a new independent check.
 
@@ -40,4 +38,4 @@ Use `org_skills.recent(db, actor, now)` for compact evidence and `org_skills.tri
 
 ## Provider contracts
 
-For independently running agents, Studio exposes approved shared operations through its signed [SDK](agent-arrival.md) and keeps the caller's identity, current revision and source permissions separate from inference. The agent decides whether and how to use the operations with its own provider. Studio does not open a hosted model session, supply provider keys or resume an agent's inference from a skill call. The local replay and permission tests above exercise the calculations and receipts, not a particular model or hosted service.
+The calculation runs without model inference. An integration must supply the authenticated actor and recheck access for the chosen revision and inputs. The [skill tests](../tests/test_org_shared_skills.py) exercise the engine directly.

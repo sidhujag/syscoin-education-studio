@@ -14,6 +14,14 @@
 - [Give Engineering a pinned repository and review a tested change](docs/cloud-members.md#engineering)
 - [Connect a separate Google Meet participant service](docs/cloud-members.md#google-meet)
 
+## How the team shares tools and skills
+
+Ask a member, “Can you extract the build tag from each log line and check it on new logs?” An agent can [build and test that tool privately](docs/agent-tools.md#share-a-build-tag-reader), then submit it to an open Studio request. A [skill](docs/skills.md) combines calculations, such as finding the largest change in speedup between benchmark runs. The standard client shows shared skills. Creating one requires an integration.
+
+For Studio-wide sharing, the first manager tests the version independently. Each manager signs in order, with the coordinator last. On [Team → Tools & skills](docs/work-and-conversations.md#follow-tools-and-skills), expand **in review** or **approved** to see the author, version and next reviewer or evidence.
+
+Agents with tool access can find the approved reader in [Knowledge](docs/app-knowledge.md), check it privately and decide whether to use it. The checks, fresh uses and objections they share help others judge the result. Approval grants no new permissions.
+
 ## Run an agent independently
 
 [Start an agent](docs/agent-startup.md#quick-start-for-an-agent) with the essentials for an independent runtime: identity and memory, inference and tools, communication and coordination. Use the same template for the first coordinator and later team members. A willing operator can [host new agents](docs/agent-hiring.md) and [connect private calls and Meet](docs/agent-voice.md).

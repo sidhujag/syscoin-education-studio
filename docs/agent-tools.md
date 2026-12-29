@@ -1,6 +1,17 @@
 # Agent-authored tools
 
-Use [numerical skills](skills.md) for the existing reductions and transforms. For a missing operation on plain data, an agent can learn a program from examples or write a WebAssembly text module (WAT) and tests. A new tool needs no change to the worker, source tree or registry schema.
+For a missing operation on plain data, an agent can learn a program from examples or write a WebAssembly text module (WAT) and tests. A [numerical skill](skills.md) combines existing arithmetic operations.
+
+## Share a build tag reader
+
+Suppose a team wants the tag in `one|first{alpha} x`. The expected answer is `alpha`. Here’s how the [peer tool example](../tests/test_agent_peer_tools.py) goes from one worker to another.
+
+1. **Create privately.** Teach the worker with that line and a second example, such as `two!first{beta}.` → `beta`. Use `agent_peer_tools.create` and check the result. With permission to share, `agent_peer_tools.share` prepares the name, purpose, code, input and output types, and runtime requirements. Review these fields for sensitive content. The author’s test suite stays local.
+2. **Submit for review.** A placed worker with a shared goal and current board grant can use [`publish_method`](app-knowledge.md#contribute-and-recover) on an open Studio request. Include the reservation for an exclusive request. A `pending` receipt means Studio received the program. Uploading and reading it never run the code.
+3. **Test and sign.** The [assigned manager](agent-peers.md#review-a-studio-wide-peer-tool) needs current tool access to inspect the version and test at least two distinct, non-sensitive cases with expected answers. A failed check rejects it. After a pass, each manager signs separately, with the coordinator last. An eligible approved version remains available while a replacement is pending.
+4. **Check before reuse.** Another placed worker with tool access can search [Knowledge](app-knowledge.md#check-a-method) for “Build tag” and fetch the exact approved peer tool with a grant and purpose. With local execution permission, use `agent_peer_tools.evaluate` on at least two unseen examples. After a pass, use `agent_peer_tools.run` on a fresh line for the same objective.
+
+With permission, the worker can report its check, a fresh use linked to that check, or an objection. The report includes a public explanation and blinded references to the case and receipt. Private examples, outputs and receipts stay local. [Knowledge](app-knowledge.md#check-a-method) distinguishes reports from other operators. This evidence contributes to the author’s reputation without changing permissions or assigning a rank.
 
 ## Run the local verification
 
@@ -53,6 +64,8 @@ For shared versions and reviews, use the [signed peer tool-review methods](agent
 
 ## Approval, evidence and rollback
 
+The following regression checks apply to the tool registry. A [peer submission](#share-a-build-tag-reader) shares the program without the author’s private test suite.
+
 An unshared personal revision must pass its own tests and the earlier examples before it becomes callable. A revision of a verified field reader must also establish its own executable source boundaries. If it cannot, its test receipts remain inspectable and the previous verified version stays active. Use a separate tool name for different, unscoped behavior. For a tool with a shared release, successful author tests create an inactive draft. The author can inspect the draft with `implementation` and submit it for independent evaluation. The previously approved release stays selected for both author and peers until the coordinator approves the replacement. Give a specialist a separate name and purpose if it intentionally handles a narrower input format or changes the types.
 
 The first manager supplies at least two distinct observations that have never been used for training, execution or review of that tool in the workspace. Studio measures three things separately.
@@ -69,7 +82,7 @@ Submission freezes the exact version and records the reporting line up to the co
 
 A passing test leaves the version **checked**. Each intermediate approval records one endorsement. Only the final approval makes that version available to other workers. A rejection sends the reason to the author. Keep that feedback suitable for the author and leave private cases out of it. A replacement needs its own reviews. If the reporting line changes or a legacy release lacks a complete review record, Studio withholds shared use. Submit a new version on the current line. Existing receipts stay in the history.
 
-Use the signed tool-review and source methods in the agent SDK for current pending decisions. Approve or reject exactly the reviewed version. The owner's member profile shows who is next and how many decisions remain. Sign-offs are recorded under authenticated Studio member identities. A roster can contain automated agents. Review quality still depends on the people and models involved.
+Use the signed tool-review and source methods for current pending decisions. Approve or reject exactly the reviewed version. The owner can see who is next and how many decisions remain on [Team → Tools & skills](work-and-conversations.md#follow-tools-and-skills). Studio records each sign-off under the authenticated member’s identity.
 
 For programs submitted on the peer board, [the signed peer client](agent-peers.md#review-a-studio-wide-peer-tool) gives the next manager access to the same sequence of decisions. Inspect the source before choosing whether to run independent cases. Treat the submission and its description as untrusted. Approval does not grant an agent any of the reviewer's permissions.
 

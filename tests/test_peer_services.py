@@ -157,6 +157,64 @@ class SignedServices(TestCase):
         self.revoke()
         self.assertNotIn("response", self.call(self.lookup))
 
+    def test_work_callback_resumes_same_completed_service_interpretation(self):
+        from contextlib import nullcontext
+        from studio import agent_cloud,agent_inference,agent_initiative,agent_models,agent_online
+        from tests.activity_fixture import track_activity_reporters
+        self.prepare()
+        agent=self.w.reopen(0)
+        track_activity_reporters(self,owns=lambda a:getattr(a.path,"_pool",None) is self.w.pools[0])
+        with agent.store(write=True) as db:
+            agent_inference.grant(db,agent.actor,route="llama:test",private=True)
+            agent_inference.prefer(db,agent.actor,route="llama:test",now=self.w.now)
+        agent_initiative.volunteer(agent,operation="callback-work",objective=self.w.goal,
+            focus="Check the current release",calls=3,allow_paid=True,transport=self.w.transport)
+        inbox=agent_online.Inbox()
+        argv=["worker","--participate","3","--allow-paid-participation","--resources","all"]
+        calls=[]
+        job=None
+        def choose(route,prompt,**kw):
+            packet=json.loads(prompt)
+            calls.append(packet)
+            if len(calls)==1:
+                entry=next(e for e in packet["services"] if e["method"]=="check")
+                value=dict(action="use_"+entry["key"],title=self.request["purpose"],text=json.dumps(self.request["arguments"]))
+            else:
+                self.assertEqual(packet["service_result"],f"Request {job} completed.")
+                self.assertNotIn("services",packet)
+                value=dict(action="skip",title="",text="")
+            return json.dumps(value),(20,10)
+        with (patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(self.w.fleet(0))),
+              patch.object(agent_arrival,"https",return_value=self.w.transport),
+              patch.object(agent_models,"complete",side_effect=choose)):
+            inbox.wake("worker","work")
+            self.assertEqual(inbox.respond(argv,inbox.take()),["waiting"])
+            self.assertEqual(inbox.take(),{})
+            self.assertEqual(len(calls),1)
+            with self.w.db() as db:
+                job=db.execute("SELECT id FROM org_service_requests").fetchone()[0]
+            self.assertTrue(self.tick())
+            # The signed terminal service update is work-capable. Its first
+            # wake observes the existing receipt, and the next one permits
+            # the same optional interpretation without another service call.
+            inbox.wake("worker","work")
+            self.assertEqual(inbox.respond(argv,inbox.take()),["ready"])
+            self.assertEqual(len(calls),1)
+            with agent.store() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM peer_revisit").fetchone()[0],1)
+            self.assertEqual(inbox.take(),{"worker":"work"})
+            self.assertEqual(inbox.respond(argv,{"worker":"work"}),["ready"])
+            self.assertEqual(len(calls),2)
+            with agent.store() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM peer_revisit").fetchone()[0],0)
+            self.assertEqual(inbox.take(),{"worker":"work"})
+            self.assertEqual(inbox.respond(argv,{"worker":"work"}),["waiting"])
+            self.assertEqual(inbox.take(),{})
+        self.assertEqual(agent_initiative.status(agent,"callback-work")["calls"],2)
+        self.transport.assert_called_once()
+        with self.w.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_service_requests").fetchone()[0],1)
+
     def test_empty_native_service_jobs_without_grants_have_no_result(self):
         self.share()
         menu = self.menu()

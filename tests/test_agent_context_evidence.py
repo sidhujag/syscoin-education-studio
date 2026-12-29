@@ -355,6 +355,57 @@ class ContextEvidence(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM agent_insights WHERE id=?", (child["id"],)).fetchone())
             self.assertTrue(agent_recall.record_pin(db, first))
 
+    def test_forget_only_the_iterations_that_received_a_recent_source(self):
+        from studio import agent_iterative, agent_local
+        from tests.test_agent_personal_reflections import lesson
+
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=5)
+
+        def interrupt(goal, name, step):
+            result = dict(action="answer", text="Complete.", next="keep", reflection=lesson(name, name+" insight."))
+            with patch.object(agent_models, "complete", return_value=(json.dumps(result), (20, 8))) as model, \
+                    patch.object(agent_iterative.Iterative, "_commit", side_effect=OSError("Lost checkpoint")):
+                with self.assertRaises(OSError):
+                    self.agent.run(goal=goal)
+            request = agent_local.decision_key(self.agent.identity, goal, step)
+            with self.agent.store() as db:
+                return request, agent_memory.pending(db, request), model.call_args.args[1]
+
+        loop = dict(route=practice.ROUTE, effort="low", steps=2, budget_micros=0)
+        independent, original, first = interrupt(self.agent.goal("Garden", loop=loop), "Garden", 0)
+        with self.agent.store(write=True) as db:
+            source = self.save(db, "riverside", {})
+        self.assertNotIn(source, first)
+
+        # Both decisions see this source only on their first paid step.
+        reply = practice.response("reconsider", dict(query="", cursor="", open=[self.received]))
+        goals = [self.agent.goal(name, loop=loop) for name in ("Travel", "Timetable")]
+        for goal in goals:
+            with patch.object(agent_models, "complete", return_value=reply) as model:
+                self.assertEqual(self.agent.run(goal=goal, steps=1)["state"], "ready")
+                self.assertIn(source, model.call_args.args[1])
+        with self.agent.store(write=True) as db:
+            for name in ("north", "south"):
+                self.save(db, name, {})
+            db.execute("UPDATE agent_insights SET created=created+1 WHERE id IN ('north','south')")
+
+        exposed, draft, second = interrupt(goals[1], "Timetable", 1)
+        self.assertNotIn(source, second)
+        self.assertIn("insight", draft["draft"])
+        result = dict(action="answer", text="Complete.", next="keep", reflection=lesson("Travel", "Arrive early."))
+        with patch.object(agent_models, "complete", return_value=(json.dumps(result), (20, 8))) as model:
+            self.assertEqual(self.agent.run(goal=goals[0])["state"], "completed")
+            self.assertNotIn(source, model.call_args.args[1])
+        cold = Agent(self.agent.path)
+        self.assertEqual(cold.forget_reflection("riverside"), 2)
+        with cold.store() as db:
+            self.assertEqual(agent_memory.pending(db, independent), original)
+            self.assertNotIn("insight", agent_memory.pending(db, exposed)["draft"])
+            self.assertCountEqual([row[0] for row in db.execute("SELECT id FROM agent_insights")], ["north", "south"])
+        with patch.object(agent_models, "complete", side_effect=AssertionError("Repurchase")):
+            self.assertEqual(cold.run(goal=goals[1])["state"], "held")
+
     def test_recent_work_forwards_leaves_without_chaining_every_previous_answer(self):
         with self.agent.store(write=True) as db:
             agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=8)

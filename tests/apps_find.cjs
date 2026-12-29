@@ -473,6 +473,73 @@ test("New input wins over a delayed query, an opaque cursor and a ranking reset"
   assert.equal(await panel.getByLabel("Filter results").inputValue(),"lessons");
 });
 
+for(const width of [320,1180])for(const outcome of ["success","failure","newer focus"])
+test("Find ranking restart · held first page keeps "+outcome+" keyboard context at "+width,async t=>{
+  const {p,panel,directory,find,pick,button,search,rows,calls,state}=await mount(t,width,width===320?640:420);
+  const cursor=2**52+12,nextCursor=cursor+4096,page={items:rows.slice(0,1),next:cursor,truncated:true},
+    changed={items:rows.slice(1,2),next:nextCursor,truncated:true};
+  const held=Promise.withResolvers(),started=Promise.withResolvers(),requested=[];
+  let restarting=false,settled=false;
+  t.after(()=>held.resolve(page));
+  state.hook=data=>{
+    if(data.action!=="discover"||data.query!=="release"||data.kinds)return;
+    requested.push(data.cursor);
+    if(data.cursor===cursor||data.cursor===nextCursor){restarting=true;return {restart:"Order changed",items:[],next:null};}
+    if(!restarting)return page;
+    if(settled)return changed;
+    started.resolve();return held.promise;
+  };
+  await directory();await find();await button("Show more").press("Enter");
+  const restart=button("Start from the first page");await restart.waitFor();
+  assert.equal(await panel.locator(".ap-row").count(),0);
+  assert.ok(await restart.evaluate(el=>el===document.activeElement));
+  await p.evaluate(()=>{
+    window.findRestartEnter=null;
+    document.addEventListener("keydown",e=>{
+      if(e.key==="Enter")window.findRestartEnter={trusted:e.isTrusted,key:e.key};
+    },{once:true,capture:true});
+  });
+  const focus=()=>p.evaluate(()=>{
+    const e=document.activeElement,r=e.getBoundingClientRect();
+    return {tag:e.tagName,role:e.getAttribute("role"),text:e.textContent?.slice(0,100),inside:!!e.closest(".apps-host"),visible:r.width>0&&r.height>0};
+  });
+  await p.keyboard.press("Enter");await started.promise;
+  assert.deepEqual(await p.evaluate(()=>window.findRestartEnter),{trusted:true,key:"Enter"});
+  const during=await focus();
+  if(outcome==="newer focus"){await search.focus();await search.evaluate(el=>el.setSelectionRange(2,5));}
+  settled=true;held.resolve(outcome==="failure"?{syntheticReadFailure:true}:changed);
+  const target=outcome==="failure"?button("Try again"):pick(rows[1].title);
+  await target.waitFor();
+  // Let the read finish before checking the ownership of its final control.
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const after=await focus();
+  const owned=await (outcome==="newer focus"?search:target).evaluate(el=>el===document.activeElement);
+  if(outcome==="newer focus")assert.deepEqual(await search.evaluate(el=>[el.selectionStart,el.selectionEnd]),[2,5]);
+  console.log("FIND_RANKING_RESTART",JSON.stringify({width,outcome,during,after,owned,requested}));
+  assert.equal(await search.inputValue(),"release");
+  assert.equal(await panel.getByLabel("Filter results").inputValue(),"all");
+  assert.deepEqual(requested,[0,cursor,0]);
+  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+  assert.ok(during.role==="status"&&during.inside&&during.visible&&/Loading|Still loading/.test(during.text),JSON.stringify(during));
+  assert.ok(owned&&after.inside&&after.visible,JSON.stringify(after));
+  if(outcome==="failure"){
+    await p.keyboard.press("Enter");await pick(rows[1].title).waitFor();
+    assert.ok(await pick(rows[1].title).evaluate(el=>el===document.activeElement));
+    assert.deepEqual(requested,[0,cursor,0,0]);
+    assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+  }
+  if(outcome==="success"){
+    // The new ranking gives a different continuation. That order may also
+    // change before Show more; restart again rather than combining rankings.
+    await button("Show more").press("Enter");await restart.waitFor();
+    assert.ok(await restart.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");await pick(rows[1].title).waitFor();
+    assert.ok(await pick(rows[1].title).evaluate(el=>el===document.activeElement));
+    assert.deepEqual(requested,[0,cursor,0,nextCursor,0]);
+    assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+  }
+});
+
 test("Empty categories and overlong input send no universal request",async t=>{
   const {panel,find,pick,directory,calls,search}=await mount(t);
   await directory();await panel.getByLabel("Filter results").selectOption({label:"Tools & skills"});

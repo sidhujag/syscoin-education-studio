@@ -21,6 +21,9 @@ CAPTION="Birch observed call detail."
 UNKNOWN="Alder unqualified call detail."
 EMAIL="Spruce screened correspondence."
 EMAIL2="Willow unrelated correspondence."
+# Two distinct, related messages can be recalled through their common project.
+SUBJECT="Spruce release review for Project Atlas"
+SUBJECT2="Willow release review for Project Atlas"
 NOTE="Maple unrelated private notebook."
 CALLBACK="Cedar callback complete."
 LESSON="Separate provisional sources from confirmed receipts."
@@ -118,14 +121,14 @@ class UnifiedExperience(TestCase):
         self.mail.configure(recipients=[],reply_inbound=reply,daily=2 if reply else 0)
         self.live.now+=1
         self.mail.native=dict(inbox_id=mail.INBOX,message_id="native",thread_id="thread-1",timestamp=self.live.now,
-                     labels=["received"],to=[mail.INBOX],subject="Review complete",text=EMAIL,
+                     labels=["received"],to=[mail.INBOX],subject=SUBJECT,text=EMAIL,
                      authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":mail.CONTACT})
         self.assertEqual(self.agent.mailbox.poll(),"observed")
         if not second_message:
             return
         # Two independently sourced native messages, same timestamp; inbox
         # source ID must remain distinct across provider and Studio counters.
-        second=dict(self.mail.native,message_id="native-two",thread_id="thread-two",text=EMAIL2,
+        second=dict(self.mail.native,message_id="native-two",thread_id="thread-two",subject=SUBJECT2,text=EMAIL2,
                     authentication_results={"dmarc":"pass","dmarc_domain":"different.example"},**{"from":"other@different.example"})
         real=self.mail.provider
         def provider(host,key,path,**kw):
@@ -157,6 +160,9 @@ class UnifiedExperience(TestCase):
             self.assertNotIn("origin",first["body"])
             expected={k:v for k,v in first["body"].items() if k not in ("claimed_sender","direction")}
             self.assertEqual(first["body_stamp"],agent_store.digest(expected))
+            # The pending consideration can see the screened preview. Local
+            # search and later retention keep the exact same reference.
+            self.assertEqual((first["body"]["title"],first["body"]["text"]),(SUBJECT,""))
             self.assertEqual(attention.open_observation(db,self.agent,attention.pin_item(first))["body"],first["body"])
             self.assertEqual([i["id"] for i in attention.observations(db,self.agent,["personal_mail"],query="maintainer")],[first["id"]])
             selector=dict(query="Spruce",cursor="",open=[])
@@ -166,6 +172,8 @@ class UnifiedExperience(TestCase):
             old_view=[{k:v for k,v in r.items() if k!="claimed_sender"} for r in found["items"]]
             self.assertEqual(pin["view"],agent_store.digest([agent_recall._record_stamp(r) for r in old_view]))
             self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin),found)
+        preview,=[row for row in self.agent.observations()["items"] if row["id"]==first["id"]]
+        self.assertEqual(preview,dict(first["body"],text=EMAIL))
         result=self.agent.history("maintainer")["personal"]["items"]
         self.assertEqual([(r["id"],r["claimed_sender"]) for r in result],[(first["id"],mail.CONTACT)])
         self.assertEqual(self.agent.open_observations([first["id"]])["items"][0]["claimed_sender"],mail.CONTACT)
@@ -176,13 +184,21 @@ class UnifiedExperience(TestCase):
         self.agent.continuation(dict(route=ROUTE,effort="low",steps=2,budget_micros=0,
                                       observation_sources=["personal_mail"]))
         with self.agent.store() as db:
+            retained=attention.open_observation(db,self.agent,attention.pin_item(first),retained=True)
+            self.assertEqual(retained["body"],first["body"])
+            self.assertNotIn(EMAIL,"\n".join(db.iterdump()))
             terms={"maintainer"}
             card,=agent_memory._matched_sources(db,"maintainer",terms,set(),terms,{},2)
             self.assertEqual(card["view"]["who"],"claimed sender: "+mail.CONTACT)
             self.assertEqual(card["view"]["source_id"],first["id"])
             detail,=agent_memory._observation_detail(db,card["origins"],terms,set(),terms)
             self.assertEqual((detail["id"],detail["who"]),(first["id"],"claimed sender: "+mail.CONTACT))
+            self.assertEqual(detail["text"],SUBJECT)
+        original=self.agent.mailbox.open(first["id"],purpose=mail.PURPOSE)
+        self.assertEqual((original["text"],original["claimed_sender"]),(EMAIL,mail.CONTACT))
         self.agent.consume_observations([first["id"]],retain=False)
+        with self.assertRaises(ValueError):
+            self.agent.mailbox.open(first["id"],purpose=mail.PURPOSE)
         self.assertFalse(self.agent.history("maintainer")["personal"]["items"])
         with self.agent.store() as db,self.assertRaises(ValueError):
             agent_recall.restore_page(db,self.agent,selector,pin)
@@ -264,7 +280,7 @@ class UnifiedExperience(TestCase):
         self.seed_mail(second_message=False)
         for i in range(7):
             self.agent.remember(f"Spruce reference {i}.")
-        selector=dict(query="Spruce screened",cursor="",open=[])
+        selector=dict(query="Spruce release",cursor="",open=[])
         sources=recall._sources
         def old_sources(*args,**kwargs):
             for key,source,at,order,fields,meta in sources(*args,**kwargs):
@@ -277,7 +293,9 @@ class UnifiedExperience(TestCase):
                 old["cursor"]="mem2_"+old["cursor"][5:]
                 pin["cursor"]=old["cursor"]
             pin.pop("labels")
-        self.assertTrue(any(r["source"]=="personal_mail" for r in old["items"]))
+        reference,=[r for r in old["items"] if r["source"]=="personal_mail"]
+        self.assertEqual(reference["text"],SUBJECT)
+        self.assertNotIn(EMAIL,str(old))
         self.assertTrue(old.get("cursor"))
         with self.agent.store() as db:
             fresh,fresh_pin=recall.capture_page(db,self.agent,selector)
@@ -1090,6 +1108,15 @@ class UnifiedExperience(TestCase):
     def test_lost_isolated_own_reply_receipt_reopens_without_resending(self):
         self._isolated_own_reply(lost=True)
 
+    def assert_recent_mail_reference(self,recent):
+        item,=[row for row in recent if row["source"]=="personal_mail"]
+        self.assertTrue(item["id"].startswith("personal_mail:"))
+        self.assertEqual((item["title"],item["text"],item["claimed_sender"]),(SUBJECT,"",mail.CONTACT))
+        self.assertEqual((item["direction"],item["audience"]),("incoming","mailbox"))
+        self.assertNotIn(EMAIL,str(recent))
+        self.assertNotIn("reply_allowed",item)
+        self.assertNotIn("reply_purpose",item)
+
     def test_natural_private_turn_receives_recent_authorized_sources_without_standing(self):
         from studio import agent_iterative,agent_store
         self.seed_shared()
@@ -1109,7 +1136,8 @@ class UnifiedExperience(TestCase):
             experience=json.loads(prompt)["your_memory"]["recent_observations"]
             texts={item["source"] for item in experience}
             self.assertEqual(texts,{"studio_chat","studio_callbacks","personal_mail","studio_calls"})
-            for text in (CORRECTION,CALLBACK,EMAIL,CAPTION,DM):
+            self.assert_recent_mail_reference(experience)
+            for text in (CORRECTION,CALLBACK,CAPTION,DM):
                 self.assertIn(text,str(experience))
             self.assertNotIn(GROUP,str(experience)) # The superseded earlier content isn't a current observation.
             self.assertEqual(len({item["id"] for item in experience}),len(experience))
@@ -1120,7 +1148,7 @@ class UnifiedExperience(TestCase):
             self.assertEqual(attention.wake(self.agent),"idle")
             self.assertEqual(model.call_count,1)
         self.assertFalse(self.mail.sent)
-        self.assertFalse(any(x in str(self.team.sent) for x in (CAPTION,EMAIL)))
+        self.assertFalse(any(x in str(self.team.sent) for x in (CAPTION,EMAIL,SUBJECT,mail.CONTACT)))
 
     def test_natural_addressed_reply_has_one_current_event_and_other_recent_sources(self):
         from studio import agent_arrival_mail
@@ -1136,7 +1164,8 @@ class UnifiedExperience(TestCase):
             self.assertFalse(any(item["id"].startswith(f"studio_chat:{current}:") for item in recent))
             self.assertFalse(any(c.get("source_id","").startswith(f"studio_chat:{current}:")
                                  for c in body["your_memory"]["reminders"]))
-            for text in (CORRECTION,CALLBACK,EMAIL,CAPTION):
+            self.assert_recent_mail_reference(recent)
+            for text in (CORRECTION,CALLBACK,CAPTION):
                 self.assertIn(text,str(recent))
             return json.dumps(dict(action="answer",text=reply)),(40,12)
         with patch.object(agent_models,"complete",side_effect=decide) as model:
@@ -1146,7 +1175,7 @@ class UnifiedExperience(TestCase):
         deliveries=[m for m in self.team.sent if m["action"]=="deliver"]
         self.assertEqual(len(deliveries),1)
         self.assertIn(reply,str(deliveries[0]))
-        self.assertFalse(any(x in str(deliveries) for x in (CORRECTION,CALLBACK,EMAIL,CAPTION)))
+        self.assertFalse(any(x in str(deliveries) for x in (CORRECTION,CALLBACK,EMAIL,SUBJECT,mail.CONTACT,CAPTION)))
         self.assertFalse(self.mail.sent)
 
     def test_forget_is_scoped_to_exact_selected_private_memory_lineage(self):
@@ -1573,16 +1602,25 @@ class UnifiedExperience(TestCase):
         self.assertEqual(len(exact),len(seen))
         self.assertFalse(any(row["pending"] for row in exact))
         self.assertTrue(any(CAPTION in str(row) for row in exact))
-        self.assertTrue(any(EMAIL in str(row) for row in exact))
-        for query,text in (("Birch",CAPTION),("Spruce",EMAIL),("Cedar",CALLBACK),("Quartz",CORRECTION)):
-            self.assertIn(text,str(self.agent.history(query)))
+        reference,=[row for row in exact if row["source"]=="personal_mail"]
+        self.assertEqual((reference["title"],reference["text"]),(SUBJECT,""))
+        self.assertNotIn(EMAIL,str(exact))
+        reflection,=self.agent.open_observations(["reflection:"+item["id"]])["items"]
+        self.assertIn(LESSON,reflection["text"])
+        self.assertIn(dict(id=reference["id"],relation="source"),reflection["links"])
+        with patch.object(client_agentmail,"_request",side_effect=AssertionError("History is local.")):
+            for query,text in (("Birch",CAPTION),("Spruce",SUBJECT),("Cedar",CALLBACK),("Quartz",CORRECTION)):
+                history=self.agent.history(query)
+                self.assertIn(text,str(history))
+                self.assertNotIn(EMAIL,str(history))
+        self.assertEqual(self.agent.mailbox.open(reference["id"],purpose=mail.PURPOSE)["text"],EMAIL)
         with self.agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs WHERE route=?",(ROUTE,)).fetchone()[0],1)
             self.assertEqual({r[0] for r in db.execute("SELECT payer FROM agent_model_runs WHERE route=?",(ROUTE,))},{"own"})
         with TemporaryDirectory() as folder:
             archive=Path(folder)/"archive"
             self.agent.export(archive)
-            for text in (CAPTION,UNKNOWN,EMAIL,EMAIL2,LESSON):
+            for text in (CAPTION,UNKNOWN,EMAIL,EMAIL2,SUBJECT,mail.CONTACT,LESSON):
                 self.assertNotIn(text,archive.read_text())
         # Withdraw the source of the internally labelled conclusion; another
         # unrelated private note and the independently sourced mail survive.
@@ -1596,7 +1634,9 @@ class UnifiedExperience(TestCase):
         signed=agent_messages.events(self.agent,self.transport,after=dm-1)
         self.assertTrue(any(row["id"]==dm and row["text"]==DM for row in signed["events"]))
         self.assertIn(NOTE,str(self.agent.recall("Maple")))
-        self.assertIn(EMAIL,str(self.agent.history("Spruce")))
+        surviving,=[r for r in self.agent.history("Spruce")["personal"]["items"] if r["source"]=="personal_mail"]
+        self.assertEqual((surviving["id"],surviving["text"]),(reference["id"],SUBJECT))
+        self.assertEqual(self.agent.mailbox.open(surviving["id"],purpose=mail.PURPOSE)["text"],EMAIL)
         self.assertNotIn(DM,str(self.agent.history("Juniper")))
         self.assertFalse(any(x in str(self.team.sent) for x in (CAPTION,UNKNOWN,EMAIL,EMAIL2,NOTE,LESSON)))
 
@@ -1738,6 +1778,7 @@ class UnifiedExperience(TestCase):
             item,=attention.observations(db,self.agent,["personal_mail"])
         source=item["id"]
         self.agent.consume_observations([source],retain=True)
+        self.assertEqual(self.agent.mailbox.open(source,purpose=mail.PURPOSE)["text"],EMAIL)
         independent=self.agent.remember("An independent notebook work item.")
         goal=self.agent.goal("Review an earlier source with a separate note.",loop=dict(route=ROUTE,effort="low",steps=3,budget_micros=0))
         def choice(action,body,reflection=None):
@@ -1748,8 +1789,10 @@ class UnifiedExperience(TestCase):
             model.return_value=choice("reconsider",dict(query="",cursor="",open=[source]))
             self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
             def step2(route,prompt,**kw):
-                self.assertIn(source,prompt)
-                self.assertIn(EMAIL,prompt)
+                card,=[r for r in json.loads(prompt)["your_memory"]["reminders"] if r["kind"]=="history"]
+                self.assertEqual((card["source_id"],card["source_kind"]),(source,"personal_mail"))
+                self.assertEqual((card["record"]["title"],card["record"]["text"]),(SUBJECT,""))
+                self.assertNotIn(EMAIL,prompt)
                 return choice("reconsider",dict(query="",cursor="",open=[independent]))
             model.side_effect=step2
             self.assertEqual(Agent(self.slot).run(goal=goal,steps=1)["state"],"ready")
@@ -1776,6 +1819,7 @@ class UnifiedExperience(TestCase):
                 self.assertEqual(json.loads(unrelated_raw)["draft"]["insight"],"An unrelated retained conclusion.")
             def step3(route,prompt,**kw):
                 self.assertNotIn(source,prompt)
+                self.assertNotIn(SUBJECT,prompt)
                 self.assertNotIn(EMAIL,prompt)
                 self.assertIn(independent,prompt)
                 if during_inference:
@@ -1855,6 +1899,7 @@ class UnifiedExperience(TestCase):
         self.assertEqual(len(isolated),2)
         ids={p["items"][0]["body"]["text"]:p["items"][0]["id"] for p in isolated}
         senders={EMAIL:mail.CONTACT,EMAIL2:"other@different.example"}
+        titles={EMAIL:SUBJECT,EMAIL2:SUBJECT2}
         self.assertEqual(set(ids),set(senders))
         self.assertNotEqual(ids[EMAIL],ids[EMAIL2])
         for p in isolated:
@@ -1881,14 +1926,15 @@ class UnifiedExperience(TestCase):
             recalled,=[r for r in memory["reminders"] if r.get("source_kind")=="personal_mail"]
             self.assertEqual((recalled["source_id"],recalled["audience"],recalled["direction"]),
                              (ids[other],"mailbox","incoming"))
-            self.assertIn(other,recalled["thought"])
+            self.assertEqual(recalled["thought"],titles[other])
+            self.assertNotIn(other,prompt)
             self.assertEqual(recalled["who"],"claimed sender: "+senders[other])
             for private in (DM,CAPTION,GROUP,CORRECTION,NOTE,LESSON):
                 self.assertNotIn(private,prompt)
             fields=kw["schema"]["properties"]
             self.assertEqual(fields["mail_reply"]["properties"]["id"]["enum"],["",row["id"]])
             self.assertEqual(fields["consider"]["items"]["properties"]["id"]["enum"],[row["id"]])
-            for private in (other,ids[other],*senders.values()):
+            for private in (other,titles[other],ids[other],*senders.values()):
                 self.assertNotIn(private,str((packet,fields)))
             answer="Use the Spruce example." if current==EMAIL else "Use the Willow example."
             seen.append(answer)
@@ -1911,6 +1957,11 @@ class UnifiedExperience(TestCase):
             dict(to=[senders[EMAIL]],text="Use the Spruce example.",track_opens=False,reply_all=False),
             dict(to=[senders[EMAIL2]],text="Use the Willow example.",track_opens=False,reply_all=False)])
         self.assertTrue(all(text not in str(self.team.sent) for text in seen))
+        for text,ident in ids.items():
+            original=self.agent.mailbox.open(ident,purpose=mail.PURPOSE)
+            self.assertEqual((original["text"],original["claimed_sender"]),(text,senders[text]))
+            self.assertNotIn("reply_allowed",original)
+        self.assertEqual(len(self.mail.sent),2)
 
     def authored_channel(self):
         from studio import agent_arrival,agent_chat

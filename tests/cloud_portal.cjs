@@ -39183,30 +39183,53 @@ async function teamToolsDesk(t,width){
   members.find(m=>m.id==="dev-1").name=data.names["dev-1"]=author;
   const pending={key:"wasm:"+"ab".repeat(16)+":2",kind:"tool",version:2,state:"pending",
     title:"Compare signed release manifests across operating systems",updated:now-30,
-    author:"dev-1",reviewer:"eng",reviews_left:2,reference:"",checks:null,uses:null,contested:null,recommended:null,runs:null,reusers:null};
+    author:"dev-1",reviewer:"eng",reviews_left:2,checks:null,uses:null,contested:null,recommended:null,runs:null,reusers:null};
   const checked={...pending,key:"skill:28:1",kind:"skill",version:1,state:"checked",title:"Triage installation reports",
     updated:now-60,author:"dev-2",reviewer:"coordinator",reviews_left:1};
   const approved={...pending,key:"peer:23:1",version:1,state:"approved",title:"Inspect package metadata",
-    author:"com1",reviewer:"",reviews_left:0,reference:"tool:23",checks:4,uses:2,contested:false,recommended:true};
+    author:"com1",reviewer:"",reviews_left:0,checks:4,uses:2,contested:false,recommended:true};
   data.tool_reviews={count:2,items:[pending,checked],before:""};
   data.approved_tools={count:1,items:[approved],before:""};
   const tools=board.locator("#board-tools"),action=id=>tools.locator('[data-board-action="'+id+'"]');
   const row=item=>tools.locator('article.board-tool[data-tool-key="'+item.key+'"]');
   const reviews=action("tool_reviews-toggle"),published=action("approved_tools-toggle");
+  const details=entry=>row(entry).getByRole("button",{name:/^View details/});
+  const lookups=[],releases=[pending,checked,approved];
+  const record=entry=>({key:entry.key,kind:"tool",skill:entry.kind==="skill",title:entry.title,version:entry.version,
+    scope:"Studio",author:entry.author,byline:data.names[entry.author],timestamp:entry.updated,
+    status:entry.state==="approved"?"checked":"untested",body:"Evidence for "+entry.key,
+    checks:entry.checks??0,uses:entry.uses??0,evidence:[]});
+  f.handlers.knowledge=(_m,_b,_j,q)=>{
+    if(!q.has("item"))return {items:releases.map(record),before:"",total:releases.length,disputed:0};
+    const key=q.get("item");lookups.push(key);
+    const entry=releases.find(entry=>entry.key===key);
+    return entry?{item:record(entry)}:{status:404,error:"Unavailable"};
+  };
+  const back=async(entry,viaList=false)=>{
+    if(viaList){
+      await p.keyboard.press("Escape");await p.locator("#knowledge-detail").waitFor({state:"hidden"});
+      await p.locator("#knowledge-list").waitFor();await p.keyboard.press("Escape");
+    }else await p.locator("#knowledge-close").press("Enter");
+    await p.locator("#knowledge").waitFor({state:"hidden"});
+    await ownedResizeTarget(p,'#board-tools [data-tool-key="'+entry.key+'"] button');
+  };
+  const inspect=async entry=>{
+    const b=details(entry);
+    assert.equal(await row(entry).getByRole("button").count(),1);
+    assert.ok(await b.evaluate(el=>el.offsetWidth>=44&&el.offsetHeight>=44));
+    await b.scrollIntoViewIfNeeded();await b.press("Enter");
+    await p.locator("#knowledge-detail").getByText(record(entry).body,{exact:true}).waitFor();
+    assert.equal(lookups.at(-1),entry.key);
+    assert.ok(!await p.locator("#detail").isVisible());
+    await back(entry,true);
+  };
   await pauseBeforeOpen(p,2);
-  return {...f,tools,action,row,reviews,published,pending,checked,approved,author};
+  return {...f,tools,action,row,reviews,published,pending,checked,approved,author,details,lookups,releases,inspect,back};
 }
 
 for(const [width,height] of [[320,640],[390,844],[1180,800]])
-test("Team tools & skills · read reviews, visit a profile and return from evidence at "+width,async t=>{
-  const {p,ready,tools,reviews,published,row,pending,checked,approved,author,handlers,reads,posts}=await teamToolsDesk(t,width);
-  const item={key:approved.reference,kind:"tool",title:approved.title,version:1,scope:"Studio",author:approved.author,byline:"Kit",
-    timestamp:now-30,status:"checked",body:"Compare the package manifest with its signed copy.",checks:4,uses:2,evidence:[]};
-  const lookups=[];
-  handlers.knowledge=(_m,_b,_j,q)=>{
-    if(q.has("item")){lookups.push(q.get("item"));return {item};}
-    return {items:[item],before:"",total:1,disputed:0};
-  };
+test("Team tools & skills · open exact review and approved details and return at "+width,async t=>{
+  const {p,ready,tools,reviews,published,row,pending,checked,approved,author,reads,posts,inspect,lookups}=await teamToolsDesk(t,width);
   await p.setViewportSize({width,height});await ready();
   await tools.getByRole("heading",{name:"Tools & skills",exact:true}).waitFor();
   assert.equal(await reviews.innerText(),"2 in review");assert.equal(await published.innerText(),"1 approved");
@@ -39233,74 +39256,115 @@ test("Team tools & skills · read reviews, visit a profile and return from evide
     const r=document.createRange();r.selectNodeContents(e);const b=e.getBoundingClientRect();
     return r.getClientRects().length===1&&r.getBoundingClientRect().height<=b.height+1&&e.scrollWidth<=e.clientWidth+1;
   }),"Portrait initials fit without breaking above or below the image");
-  assert.equal(await row(pending).getByRole("button",{name:/evidence/i}).count(),0);
-  assert.ok(await row(checked).getByRole("button",{name:/Aster/}).isVisible());
   assert.ok(await tools.evaluate(el=>document.documentElement.scrollWidth<=innerWidth&&
     [el,...el.querySelectorAll("[data-tool-key],button")].every(e=>e.scrollWidth<=e.clientWidth+1)));
   await captureTeam(p,"team-tools-reviews-"+width);
-  const profile=row(pending).getByRole("button",{name:/View reviewer.*Sam/i});
-  await profile.press("Enter");await p.locator('#detail[data-side="profile"] #person-more').waitFor();
-  assert.equal(await p.innerText("#person"),"Sam");
-  assert.deepEqual(lookups,[]);
-  await p.locator("#side-close").press("Enter");await p.locator("#close").press("Enter");
-  await p.locator("#detail").waitFor({state:"hidden"});
-  await ownedResizeTarget(p,'#board-tools [data-tool-key="'+pending.key+'"] button');
+  await inspect(pending);await inspect(checked);
+  assert.deepEqual(lookups,[pending.key,checked.key]);
   await p.waitForSelector('#team-board:not([aria-busy="true"])');
-  const afterProfile=[reads.slice(),posts.slice()];
+  const afterReview=[reads.slice(),posts.slice()];
   await reviews.press("Enter");await row(pending).waitFor({state:"hidden"});
   await published.press("Enter");await row(approved).waitFor();
-  assert.deepEqual([reads,posts],afterProfile);
+  assert.deepEqual([reads,posts],afterReview);
   assert.equal(await published.getAttribute("aria-expanded"),"true");
   assert.match(await row(approved).locator(".tool-author").textContent(),/Tool by Kit$/);
   assert.match(await row(approved).innerText(),/Recommended/);
   assert.match(await row(approved).innerText(),/4 checked · 2 used/);
   await captureTeam(p,"team-tools-approved-"+width);
-  const evidence=row(approved).getByRole("button",{name:/View evidence/i});
-  await evidence.press("Enter");await p.locator("#knowledge-detail").getByText(item.body,{exact:true}).waitFor();
-  assert.deepEqual(lookups,[item.key]);
-  await p.keyboard.press("Escape");await p.locator("#knowledge-detail").waitFor({state:"hidden"});
-  await p.locator("#knowledge-list").waitFor();
-  await p.keyboard.press("Escape");await p.locator("#knowledge").waitFor({state:"hidden"});
-  await ownedResizeTarget(p,'#board-tools [data-tool-key="'+approved.key+'"] button');
+  await inspect(approved);
+  assert.deepEqual(lookups,[pending.key,checked.key,approved.key]);
   assert.ok(posts.every(({op,body})=>op==="apps"&&body.action==="catalog"));
 });
 
 test("Team tools & skills · a refreshed group preserves a focused action until it disappears",async t=>{
-  const {p,ready,data,tools,reviews,published,row,pending,posts}=await teamToolsDesk(t,320);
+  const {p,ready,data,tools,reviews,published,row,pending,approved,details,posts}=await teamToolsDesk(t,320);
   await ready();await reviews.press("Enter");
-  await row(pending).getByRole("button",{name:/Sam/}).focus();
+  await details(pending).focus();
   pending.title="Review the newly signed manifests";
   await p.clock.fastForward(5200);await row(pending).filter({hasText:pending.title}).waitFor();
   await ownedResizeTarget(p,'#board-tools [data-tool-key="'+pending.key+'"] button');
   data.tool_reviews={count:0,items:[],before:""};
   await p.clock.fastForward(5200);await reviews.waitFor({state:"detached"});
   await ownedResizeTarget(p,'#board-tools [data-board-action="approved_tools-toggle"]');
-  await published.press("Enter");await tools.getByRole("button",{name:/View evidence/i}).focus();
+  await published.press("Enter");await details(approved).focus();
   delete data.approved_tools;
-  await p.clock.fastForward(5200);await tools.waitFor({state:"hidden"});
-  await ownedResizeTarget(p,"#team-work");
+  await p.clock.fastForward(5200);await tools.getByRole("button",{name:"How it works"}).waitFor();
+  await ownedResizeTarget(p,'#board-tools [data-board-action="about-toggle"]');
   assert.ok(posts.every(({op})=>op==="apps"));
 });
 
-test("Team tools & skills · a workspace with omitted or empty groups stays quiet",async t=>{
-  const {p,ready,board,data,reads,posts}=await boardDesk(t,390);
-  await pauseBeforeOpen(p,2);await ready();
-  const tools=board.locator("#board-tools");
-  assert.ok(!await tools.isVisible());assert.equal(await board.locator("[data-tool-key]").count(),0);
+for(const [width,scheme] of [[320,"light"],[390,"dark"]])
+test("Team tools & skills · one discoverable entry for an empty workspace at "+width,async t=>{
+  const {p,ready,board,data,reads,posts}=await boardDesk(t,width);
+  await p.emulateMedia({colorScheme:scheme});await pauseBeforeOpen(p,2);await ready();
+  const tools=board.getByRole("region",{name:"Tools & skills"}),about=tools.getByRole("button",{name:"How it works"});
+  await about.waitFor();
+  assert.equal(await tools.getByRole("button").count(),1);
+  assert.ok(await about.evaluate(el=>{
+    const b=el.getBoundingClientRect(),title=el.parentElement.querySelector("h2").getBoundingClientRect();
+    return b.width>=44&&b.height>=44&&title.top>=b.top&&title.bottom<=b.bottom&&document.documentElement.scrollWidth<=innerWidth;
+  }));
+  await captureTeam(p,"team-tools-empty-"+width);
+  assert.equal(await about.getAttribute("aria-expanded"),"false");
+  const initial=reads.slice();await about.press("Enter");
+  assert.equal(await about.getAttribute("aria-expanded"),"true");
+  assert.match(await tools.innerText(),/No tools or skills yet/);
+  assert.match(await tools.innerText(),/Agents build tools.*write skills.*Managers independently check and sign.*coordinator gives final approval.*reuse approved versions locally.*permissions still apply/s);
+  assert.deepEqual(reads,initial);
+  await captureTeam(p,"team-tools-about-"+width);
   for(const group of [...data.lanes,data.decisions])Object.assign(group,{count:0,items:[],before:""});
   data.tool_reviews={count:0,items:[],before:""};data.approved_tools={count:0,items:[],before:""};
   await p.clock.fastForward(5200);await board.locator(".empty-board").waitFor();
-  assert.ok(!await tools.isVisible());assert.equal(await board.locator(".board-retry").count(),0);
+  assert.equal(await about.getAttribute("aria-expanded"),"true");assert.equal(await board.locator(".board-retry").count(),0);
+  await p.keyboard.press("Escape");await ownedResizeTarget(p,'#board-tools [data-board-action="about-toggle"]');
+  assert.equal(await about.getAttribute("aria-expanded"),"false");
   assert.ok(!reads.some(op=>["knowledge","messages","worklog"].includes(op)));
   assert.ok(posts.every(({op})=>op==="apps"));
 });
 
+test("Team tools & skills · reject a mismatched version and recover on a valid board read",async t=>{
+  const {p,ready,board,pending,reviews,row,lookups}=await teamToolsDesk(t,320);
+  await ready();await reviews.press("Enter");
+  const title=pending.title;
+  pending.version++;pending.title="Mismatched release";
+  await p.clock.fastForward(5200);const retry=board.locator(".board-retry");await retry.waitFor();
+  assert.equal(await row(pending).locator("h3 bdi").innerText(),title);
+  pending.version--;pending.title="Current release";
+  await retry.press("Enter");await row(pending).filter({hasText:pending.title}).waitFor();
+  await retry.waitFor({state:"hidden"});assert.deepEqual(lookups,[]);
+});
+
+test("Team tools & skills · retry the requested review version and respect a withdrawn item",async t=>{
+  const {p,ready,reviews,details,approved,pending,data,handlers,releases,lookups,back,posts}=await teamToolsDesk(t,320);
+  const revision={...pending,key:"peer:23:2",title:approved.title,author:approved.author};
+  data.tool_reviews.items.push(revision);data.tool_reviews.count++;releases.push(revision);
+  const original=handlers.knowledge;
+  handlers.knowledge=(...args)=>{
+    const reply=original(...args);
+    // Even a familiar title and author cannot stand in for the selected revision.
+    if(reply.item&&lookups.length===1)return {item:{...reply.item,key:approved.key,version:1,body:"Earlier version"}};
+    return reply;
+  };
+  await ready();await reviews.press("Enter");
+  const open=details(revision),detail=p.locator("#knowledge-detail");
+  await open.scrollIntoViewIfNeeded();await open.press("Enter");
+  await detail.getByRole("button",{name:"Try again"}).press("Enter");
+  await detail.getByText("Evidence for "+revision.key,{exact:true}).waitFor();
+  await back(revision);
+  releases.pop();await open.press("Enter");
+  await detail.getByText("This reference is no longer available.",{exact:true}).waitFor();
+  assert.doesNotMatch(await detail.innerText(),/Evidence for|Earlier version/);
+  assert.deepEqual(lookups,[revision.key,revision.key,revision.key]);
+  await back(revision);
+  assert.ok(posts.every(({op})=>op==="apps"));
+});
+
 test("Team tools & skills · retry a failed approved page and keep its exact keyboard position",async t=>{
-  const {p,ready,board,data,handlers,tools,published,row,action,approved,checked,reads,posts}=await teamToolsDesk(t,390);
+  const {p,ready,board,data,handlers,tools,published,row,action,approved,checked,reads,posts,releases,inspect,lookups}=await teamToolsDesk(t,390);
   const portable={...approved,key:"wasm:"+"cd".repeat(16)+":1",title:"Inspect release logs",updated:now-90,
-    reference:"",checks:null,uses:null,contested:null,recommended:null,runs:5,reusers:2};
+    checks:null,uses:null,contested:null,recommended:null,runs:5,reusers:2};
   const disputed={...approved,key:"peer:24:1",title:"Measure archive size",updated:now-120,
-    reference:"tool:24",contested:true,recommended:false};
+    contested:true,recommended:false};
   const skill={...checked,key:"skill:42:1",state:"approved",title:"Check archive paths",updated:now-150,
     reviewer:"",reviews_left:0,runs:7,reusers:3};
   const cursor="a".repeat(64)+":"+disputed.updated+":"+disputed.key;
@@ -39315,7 +39379,7 @@ test("Team tools & skills · retry a failed approved page and keep its exact key
     return {...snapshot,expanded:{approved_tools:{count:4,items:[skill],before:"",offset:3}}};
   };
   await ready();await published.press("Enter");
-  assert.ok(await row(portable).getByRole("button",{name:/View author.*Kit/i}).isVisible());
+  releases.push(portable,disputed,skill);
   assert.match(await row(disputed).innerText(),/Disputed/);
   assert.doesNotMatch(await row(disputed).innerText(),/Recommended/);
   const next=action("approved_tools-next"),previous=action("approved_tools-previous");
@@ -39326,12 +39390,13 @@ test("Team tools & skills · retry a failed approved page and keep its exact key
   assert.deepEqual(pages,[cursor,cursor]);
   await ownedResizeTarget(p,'#board-tools [data-tool-key="'+skill.key+'"] button');
   assert.match(await row(skill).innerText(),/7 runs · 3 adopters/);
-  assert.ok(await row(skill).getByRole("button",{name:/View author.*Mina/i}).isVisible());
-  assert.equal(await row(skill).getByRole("button",{name:/evidence/i}).count(),0);
+  assert.ok(!reads.includes("knowledge"));
+  await inspect(skill);
   assert.equal(await tools.locator("[data-tool-key]:visible").count(),4);
   await previous.press("Enter");await row(skill).waitFor({state:"detached"});
   await ownedResizeTarget(p,'#board-tools [data-tool-key="'+approved.key+'"] button');
-  assert.deepEqual(pages,[cursor,cursor]);assert.ok(!reads.includes("knowledge"));
+  assert.deepEqual(pages,[cursor,cursor]);
+  await inspect(portable);assert.deepEqual(lookups,[skill.key,portable.key]);
   assert.ok(posts.every(({op})=>op==="apps"));
 });
 

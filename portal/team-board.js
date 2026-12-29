@@ -10,6 +10,7 @@ const lanes={
   done:["Done today","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6"],
 };
 const toolGroups={tool_reviews:"in review",approved_tools:"approved"};
+const toolVersion=/^(?:(?:peer|skill):[1-9]\d{0,18}|wasm:[0-9a-f]{32}):([1-9]\d{0,18})$/;
 const groups=[...Object.keys(lanes),"decisions",...Object.keys(toolGroups)];
 const groupFor=(overview,key)=>lanes[key]?overview.lanes.find(g=>g.id===key):overview[key];
 const unassigned="M15 8a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM5 20a7 7 0 0 1 14 0";
@@ -58,7 +59,7 @@ function reason(item,name){
   return taskLabel(state);
 }
 
-export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,decision,evidence,profile}){
+export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,decision,evidence}){
   const root=$("team-board"),status=$("board-status"),questions=$("board-questions"),columns=$("board-lanes");
   const catalog=$("board-tools");
   let latest,day,flight,again=false,showQuestions=false,questionPage=0,openTools=null,toolPage=0;
@@ -286,17 +287,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       facts.append(node("span","",line(countLabel(item.runs,"run"),
         item.reusers!=null&&countLabel(item.reusers,item.kind==="skill"?"adopter":"other user"))));
     }
-    row.append(main,facts);
-    const id=item.reviewer||item.author,ref=item.reference;
-    if(ref||person(id)){
-      const label=ref?"View evidence":item.reviewer?"View reviewer":"View author";
-      const identity=key+"-open-"+item.key+"-"+(ref||id);
-      const restore=()=>toolFocus(key,identity);
-      const b=action(label,()=>ref?evidence(ref,restore):profile(id,restore),"quiet tool-open");
-      b.ariaLabel=line(label,!ref&&name(id),item.title,"v"+item.version);
-      b.dataset.boardAction=identity;b.setAttribute("aria-haspopup","dialog");
-      row.append(b);
-    }
+    const identity=key+"-open-"+item.key;
+    const b=action("View details",()=>evidence(item.key,()=>toolFocus(key,identity)),"quiet tool-open");
+    b.ariaLabel=line("View details",item.title,"v"+item.version,name(item.author));
+    b.dataset.boardAction=identity;b.setAttribute("aria-haspopup","dialog");
+    row.append(main,facts,b);
     return row;
   }
   function toggleTools(key){
@@ -312,11 +307,8 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   }
   function drawTools(overview,extra){
     const keys=Object.keys(toolGroups).filter(key=>overview[key]?.count);
+    if(!keys.length)keys.push("about");
     if(!keys.includes(openTools))openTools=null;
-    if(!keys.length){
-      if(catalog.firstChild)catalog.replaceChildren();
-      return;
-    }
     const section=node("section","team-tools"),bar=node("div","tools-summary");
     const heading=node("h2","","Tools & skills");
     heading.id="team-tools-title";section.setAttribute("aria-labelledby",heading.id);
@@ -325,17 +317,19 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const list=node("div","tool-list");
     list.id="team-versions";list.hidden=!openTools;
     for(const key of keys){
-      const title=overview[key].count+" "+toolGroups[key];
+      const title=key==="about"?"How it works":overview[key].count+" "+toolGroups[key];
       const b=action(title,()=>toggleTools(key),"quiet tool-toggle");
       b.dataset.boardAction=key+"-toggle";
       b.setAttribute("aria-expanded",String(openTools===key));b.setAttribute("aria-controls",list.id);
       b.append(pathIcon("m6 9 6 6 6-6"));bar.append(b);
     }
-    if(!openTools){
+    if(openTools==="about"){
+      list.append(node("p","tools-empty","No tools or skills yet."));
+    }else if(!openTools&&keys[0]!=="about"){
       const first=overview[keys[0]].items[0],preview=node("span","tool-preview");
       preview.append(copy("bdi","",first.title)," v"+first.version+" · ",copy("bdi","",nextStep(first,name)));
       bar.append(preview);
-    }else{
+    }else if(openTools){
       const key=openTools,group=overview[key],more=extra.get(key)?.page;
       list.dataset.lane=key;
       const entries=node("div","lane-items");
@@ -347,8 +341,8 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       }
       list.append(entries);
       if(group.before||more)list.append(controls(key,group,more));
-      list.append(node("p","tools-note","Agents build tools and write skills that can combine them. Managers review each version. The coordinator gives final approval. Existing permissions still apply."));
     }
+    if(openTools)list.append(node("p","tools-note","Agents build tools and write skills that can combine them. Managers independently check and sign each version. The coordinator gives final approval. Agents reuse approved versions locally in the runtime they choose. Existing permissions still apply."));
     section.append(bar,list);
     if(!catalog.firstChild?.isEqualNode(section))catalog.replaceChildren(section);
   }
@@ -619,7 +613,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
           if(toolGroups[key]&&(!["tool","skill"].includes(item.kind)||!item.title||!item.author||
             !Number.isSafeInteger(item.version)||item.version<1||
             !(key==="approved_tools"?item.state==="approved":["pending","checked"].includes(item.state))||
-            item.reference&&!(item.state==="approved"&&/^tool:[1-9]\d*$/.test(item.reference))))throw Error();
+            typeof id!=="string"||toolVersion.exec(id)?.[1]!==String(item.version)))throw Error();
           identities.add(id);
         }
       }

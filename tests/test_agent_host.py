@@ -218,6 +218,94 @@ class Host(TestCase):
         self.assertEqual(self.result(ref)["response"]["remaining"], 2)
         self.assertEqual([m["data"] for m in self.f.sent if m["data"].get("action") == "host_finish"], original)
 
+    def _revoked_host_receipt(self, committed):
+        from studio import org_store
+        self.second_host()
+        self.assertEqual(self.sweep(), "idle")
+        ref = self.request(method="capacity", args={})
+        original = []
+
+        def interrupt(packet):
+            data=packet["data"]
+            if data.get("action") == "host_finish":
+                original.append(data)
+                if committed:
+                    self.send(packet)
+                raise TimeoutError()
+            return self.send(packet)
+
+        interrupt.studio_origin=self.cfg.origin
+        self.assertEqual(self.sweep(send=interrupt), "held")
+        [finish]=original
+        self.assertEqual(set(finish),{"action","host","id","state","response"})
+        provider=agent_resources.Client(self.provider,self.send)
+        # A real, unchecked second request supplies the provider's own use
+        # receipt. The founder restricts its current services permission.
+        self.request(op="provider-use",method="capacity",args={},client=provider)
+        with self.f.db() as db:
+            event,=db.execute("""SELECT u.id FROM org_peer_use u JOIN org_peer_host_jobs j
+                ON u.reference=-j.id WHERE j.operation='provider-use'""").fetchone()
+            unchecked=db.execute("SELECT id FROM org_peer_host_jobs WHERE operation='provider-use'").fetchone()[0]
+            self.assertEqual(tuple(db.execute("SELECT checked,state FROM org_peer_host_jobs WHERE id=%s",
+                (unchecked,)).fetchone()),(0,"queued"))
+            # Coordinator's authenticated decision below uses the exact receipt.
+        self.client.restrict(event,reason="Review provider usage",operation="restrict-provider")
+        wire.call(self.provider,"status",{},self.send)
+        self.assertFalse(self.hosts())
+        attempts=[]
+        def rejected(packet):
+            attempts.append(packet["data"])
+            try:
+                return self.send(packet)
+            except org_store.Conflict as error:
+                # The real HTTPS transport reports a definitive 409 refusal.
+                raise wire.ResponseRejected("Rejected.") from error
+        rejected.studio_origin=self.cfg.origin
+
+        def unavailable(packet):
+            attempts.append(packet["data"])
+            raise TimeoutError()
+        unavailable.studio_origin=self.cfg.origin
+        self.assertEqual(self.sweep(send=unavailable),"check host")
+        self.assertEqual([a["action"] for a in attempts],["host_offer"])
+        attempts.clear()
+        self.provider.pause()
+        self.assertEqual(self.sweep(send=rejected),"paused")
+        self.assertFalse(attempts)
+        self.provider.resume()
+        self.assertEqual(self.sweep(send=rejected),"completed" if committed else "withheld")
+        self.assertEqual([a["action"] for a in attempts],["host_offer","host_finish"])
+        proof=dict(action="host_finish",host=finish["host"],id=finish["id"],state=finish["state"],
+                   outcome=agent_resources.digest([finish["state"],finish["response"]]))
+        self.assertEqual(attempts[1],proof)
+        with self.provider.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM operator_jobs").fetchone())
+        with self.f.db() as db:
+            row=db.execute("SELECT state,response,outcome FROM org_peer_host_jobs WHERE id=%s",(finish["id"],)).fetchone()
+            self.assertEqual((row["state"],row["outcome"]),("succeeded",proof["outcome"]))
+            import json
+            self.assertEqual(json.loads(row["response"]) if row["response"] else None,
+                             finish["response"] if committed else None)
+            self.assertEqual(tuple(db.execute("SELECT checked,state,outcome FROM org_peer_host_jobs WHERE id=%s",
+                (unchecked,)).fetchone()),(0,"queued",None))
+        # Neither another account nor an unchecked job can use this path.
+        with self.assertRaises(org_store.Conflict):
+            self.client.resource(proof)
+        provider=agent_resources.Client(self.provider,self.send)
+        with self.assertRaises(org_store.Conflict):
+            provider.resource(dict(proof,id=unchecked))
+        attempts.clear()
+        self.assertEqual(self.sweep(send=rejected),"check host")
+        self.assertEqual([a["action"] for a in attempts],["host_offer"])
+        self.assertEqual(hiring.summary(self.provider,self.cfg)["used"],0)
+        self.f.request.assert_not_called()
+
+    def test_revoked_offer_settles_checked_saved_outcome(self):
+        self._revoked_host_receipt(False)
+
+    def test_revoked_offer_recovers_already_committed_receipt(self):
+        self._revoked_host_receipt(True)
+
     def test_inbox_timeout_after_acceptance_recovers_without_creating_another(self):
         self.cfg = self.f.load(fixture.EMAIL)
         self.assertEqual(self.sweep(), "idle")

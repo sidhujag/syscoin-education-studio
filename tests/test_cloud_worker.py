@@ -19,6 +19,16 @@ def bundle(vault, operator=None):
 
 
 class Pair(TestCase):
+    def test_retired_rollout_setting_does_not_affect_pairing(self):
+        with patch.dict(os.environ, clear=True):
+            expected = worker._environment()
+            os.environ["STUDIO_RPC_ROLLOUTS"] = '{"enabled": true}'
+            self.assertEqual(worker._environment(), expected)
+            for name in ("CLOUD_VIEWERS", "CLOUD_REPOSITORIES", "CLOUD_ENGINEERING_PROFILES",
+                         "CLOUD_SERVICE_CONNECTIONS", "STUDIO_PUBLIC_READINGS", "STUDIO_PGVECTOR"):
+                with self.subTest(name=name), patch.dict(os.environ, {name: "1"}):
+                    self.assertNotEqual(worker._environment(), expected)
+
     def test_explicit_invalid_never_selects_rollback(self):
         key = secrets.token_urlsafe(32)
         for bad in ("", "not a pair", bundle("bad"), bundle(key, {})):

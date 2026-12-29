@@ -5,7 +5,7 @@ import gc
 from threading import Barrier, Event
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from weakref import ref
 
 from studio import cloud_daemon, cloud_voice, org_semantic
@@ -51,6 +51,33 @@ class VoiceLoading(TestCase):
 
 
 class IdleWorker(TestCase):
+    def test_queue_poll_and_heartbeat_need_no_workspace_revision_reads(self):
+        from studio import cloud_email_invites, cloud_readings
+        now = 0
+        polls, pulses = [], []
+        stop = Event()
+        path = SimpleNamespace(revision=Mock(side_effect=lambda: now))
+        swarm = SimpleNamespace(org_shutdown=stop, db_path=path)
+        service = SimpleNamespace(swarm=swarm, heartbeat=lambda: pulses.append(now))
+
+        def advance(delay):
+            nonlocal now
+            now += delay
+            if now >= 14:
+                stop.set()
+            return stop.is_set()
+
+        with (patch.object(stop, "wait", advance),
+              patch.object(cloud_daemon, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now)),
+              patch.object(cloud_daemon.org_store, "database", return_value=nullcontext(None)),
+              patch.object(cloud_daemon, "_external", side_effect=lambda db, swarm, at: polls.append(at) or ()),
+              patch.object(cloud_email_invites, "due", return_value=False),
+              patch.object(cloud_readings, "enabled", return_value=False)):
+            cloud_daemon._schedule(service, interval=5, heartbeat=7)
+        self.assertEqual(polls, [0, 5, 7, 12])
+        self.assertEqual(pulses, [0, 7])
+        path.revision.assert_not_called()
+
     def test_idle_service_scheduler_releases_failed_callback_without_replaying_it(self):
         stop=Event()
         swarm=SimpleNamespace(org_shutdown=stop,db_path=None)

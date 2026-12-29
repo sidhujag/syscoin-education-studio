@@ -2781,6 +2781,11 @@ function calendarTag(value=""){
   };
 }
 function clearSchedule(){
+  const focus=document.activeElement,close=$("side-close");
+  // A retired member's private history stays open, but their Meet
+  // disclosure disappears. Keep its focused reader on a safe exit.
+  const retiring=owner()&&!retired&&selected&&!thread&&!roster.has(selected)&&
+    $("detail").open&&$("meet-video").contains(focus);
   memberDetails=null;
   meetVideo.show(null);
   chat.previews(false);
@@ -2789,6 +2794,8 @@ function clearSchedule(){
     $(id).hidden=true;
     text(id,"");
   }
+  if(retiring&&[focus,document.body].includes(document.activeElement))
+    (elementPlacement(close)?.full?close:$("close")).focus({preventScroll:true});
 }
 function invitationTime(item,instant,stamp){
   // Calendar supplies the offset in effect on this date. A browser may still

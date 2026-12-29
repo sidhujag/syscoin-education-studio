@@ -4910,6 +4910,23 @@ async function resourcesPage(t,options={}){
 }
 
 
+for(const width of [320,1180])test("Shared resources · start with configured server labels in supplied order at "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width});
+  const server={revision:0,configured:false},info={revision:0,configured:false};
+  // A supplied identifier may coincide with an old seed; that must not choose
+  // the initial server or leak an unrelated default label into the editor.
+  handlers.resources=()=>({servers:{analysis:{...server,label:"Analysis workspace"},sequencer:{...server,label:"Shared build VM"}},
+    providers:{clore:{...info},runpod:{...info},agentmail:{...info},botsinbox:{...info}}});
+  handlers.resource=()=>{throw Error("Unexpected resource mutation");};
+  await open("/#settings");await p.click("#resources summary");await p.waitForSelector("#resource-body");
+  const selector=p.locator("#server");
+  assert.deepEqual(await selector.locator("option").allTextContents(),["Analysis workspace","Shared build VM","+ Add a server"]);
+  assert.equal(await selector.inputValue(),"analysis");
+  await selector.selectOption("new");await p.waitForSelector("#ssh");
+  assert.equal(await p.locator("#ssh-label").getAttribute("placeholder"),"Shared build server");
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Resources · read without response identifies read-only retry at "+width,async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
   const before=reads.filter(x=>x==="resources").length;
@@ -50491,4 +50508,307 @@ for(const mode of ["wheel during resize","newer focus"])test("Agent2 Task pager 
     assert.ok(after.focus&&!after.hit,"The real newer reading gesture owns its deliberately clipped section");
   }else assert.ok(await close.evaluate(el=>el===document.activeElement),"A deliberate newer control owns focus after rotation");
   assert.deepEqual(queries.slice(count),[{item:"peer:31",outputs:"60",links:null,events:null}]);assert.deepEqual(posts,[]);await f.kept();
+});
+
+for(const width of [320,1180])for(const mode of ["choice","newer draft","reader motion","pending save"])test("Agent2 Meet retirement reader focus "+width+" "+mode,async t=>{
+ const {p,handlers,posts,settings}=await meetProfile(t,{width,independent:true,wheel:mode==="reader motion"});
+ await p.setViewportSize({width,height:width===320||mode==="reader motion"?340:800});
+ const panel=p.locator("#meet-video"),summary=panel.locator("summary"),choice=p.locator("#meet-present"),draft=p.locator("#draft");
+ await draft.fill("Keep my exact former member draft.");
+ await summary.press("Enter");await choice.waitFor();await choice.press("Space");
+ assert.ok(await choice.isChecked());
+ await choice.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const sample=()=>p.evaluate(async()=>{
+   const {elementPlacement}=await import("/ui.js");
+   const focus=document.activeElement,position=elementPlacement(focus),rect=focus.getBoundingClientRect();
+   const pane=document.querySelector("#person-more");
+   return {id:focus.id,tag:focus.tagName,focusVisible:focus.matches(":focus-visible"),
+     hit:focus.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)),full:position?.full??false,visible:position?.visible??false,detail:document.querySelector("#detail").contains(focus),
+     top:focus.getBoundingClientRect().top,bottom:focus.getBoundingClientRect().bottom,scroll:pane.scrollTop};
+ });
+ let before=await sample();assert.ok(before.id==="meet-present"&&before.full&&before.hit,JSON.stringify(before));
+ const expected=[{action:"visuals",member:"eng"}];
+ let held;
+ if(mode==="pending save"){
+   const started=Promise.withResolvers();held=Promise.withResolvers();
+   t.after(()=>held.resolve({...settings,revision:1,present:true}));
+   handlers.voice=body=>{assert.ok("revision" in body);started.resolve(body);return held.promise;};
+   await p.locator("#meet-video-save").press("Enter");
+   const submitted=await started.promise;expected.push({action:"visuals",member:"eng",revision:0,binding:settings.binding,camera:false,present:true});
+   assert.deepEqual(submitted,expected[1]);before=await sample();
+   assert.ok(before.id==="meet-video-status"&&before.visible&&before.hit,JSON.stringify(before));
+ }
+ if(mode==="newer draft")await draft.focus();
+ if(mode==="reader motion"){
+   assert.ok(before.scroll>0,JSON.stringify(before));
+   const r=await p.locator("#person-more").boundingBox();
+   await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-5000);
+   await p.waitForFunction(()=>document.querySelector("#person-more").scrollTop===0);
+   assert.equal((await sample()).id,"meet-present");
+ }
+ const snapshot=handlers.snapshot();
+ handlers.snapshot=()=>({...snapshot,members:snapshot.members.map(m=>m.id==="eng"?{...m,id:"replacement-eng"}:m)});
+ handlers.messages=member=>({member,items:[]});
+ await p.clock.fastForward(5100);await p.waitForSelector("#former-note");
+ await panel.waitFor({state:"hidden"});
+ const after=await sample();
+ console.log("MEET_RETIREMENT_FOCUS",JSON.stringify({width,mode,before,after,posts:posts.map(x=>x.body)}));
+ assert.equal(await draft.inputValue(),"Keep my exact former member draft.");
+ assert.ok(!await draft.isEditable()&&await p.isDisabled("#post")&&!await choice.isChecked());
+ if(held){
+   const receipt=p.waitForResponse(r=>r.url().endsWith("op=voice"));
+   held.resolve({...settings,revision:1,present:true});await receipt;await p.clock.fastForward(100);
+   assert.ok(await panel.isHidden()&&!await choice.isChecked());
+   assert.deepEqual(await sample(),after,"A late receipt must not move the historical reader.");
+ }
+ assert.deepEqual(posts.map(x=>x.body),expected);
+ if(mode==="newer draft")assert.equal(after.id,"draft");
+ else{
+   assert.ok(after.id==="side-close"&&after.detail&&after.full&&after.hit,"Retiring a focused Meet choice must leave a reachable current Profile exit.");
+   if(mode==="reader motion")assert.equal(after.scroll,0,"Do not reveal an old offscreen choice.");
+   await p.keyboard.press("Tab");
+   const next=await sample();console.log("MEET_RETIREMENT_NEXT",JSON.stringify({width,mode,next}));
+   assert.equal(next.id,"person-more");
+ }
+ assert.deepEqual(posts.map(x=>x.body),expected);
+});
+
+for(const width of [320,1180])for(const mode of ["owned stale field","newer refresh","offscreen stale field"])
+test("Agent2 Permission draft stale reader · "+width+" "+mode,async t=>{
+ const {p,inspect,data,posts,reads}=await learningPage(t,width,"settings");await p.setViewportSize({width,height:340});
+ await inspect("New permission");await selectGrantMember(p,"eng");
+ const evidence=p.locator(grantForm+"[name=evidence]"),actor=p.locator(grantForm+"[name=actor]");
+ const refresh=p.locator('#permissions button:text-is("Refresh")'),message=p.locator("#permissions .learn-message");
+ await evidence.fill("Keep this unsaved exact evidence.");await evidence.scrollIntoViewIfNeeded();await evidence.focus();
+ const sample=()=>p.evaluate(async()=>{const {elementPlacement}=await import("/ui.js"),active=document.activeElement,msg=document.querySelector("#permissions .learn-message"),r=active.getBoundingClientRect(),m=msg.getBoundingClientRect();return {active:active.tagName,name:active.name||active.textContent.trim().slice(0,80),full:elementPlacement(active)?.full,disabled:active.matches(":disabled"),top:r.top,bottom:r.bottom,msg:msg.textContent,msgTop:m.top,msgBottom:m.bottom,bodyScroll:scrollY};});
+ const before=await sample();assert.ok(before.active!=="BODY"&&before.name==="evidence"&&before.full&&!before.disabled,JSON.stringify(before));
+ if(mode==="newer refresh"){await refresh.focus();assert.ok(await refresh.evaluate(el=>el===document.activeElement));}
+ if(mode==="offscreen stale field"){
+   if(width===1180){
+     await p.mouse.move(width/2,170);await p.mouse.wheel(0,-420);
+     await p.waitForFunction(y=>scrollY<y-350,before.bodyScroll);await p.waitForTimeout(160);
+   }else await p.evaluate(()=>scrollBy({top:-420,behavior:"instant"}));
+   const offscreen=await sample();assert.ok(offscreen.name==="evidence"&&!offscreen.full&&offscreen.top>=340,JSON.stringify(offscreen));
+ }
+ const parked=await sample();
+ const count=reads.filter(r=>r==="learning").length;
+ data.roster.push({id:"new-hire",name:"River",role:"Tester",rank:"staff",manager_id:"eng",simulated:false});data.scope="roster updated";
+ await p.clock.fastForward(5200);await message.filter({hasText:"team changed"}).waitFor();
+ const after=await sample();
+ assert.equal(await evidence.inputValue(),"Keep this unsaved exact evidence.");assert.equal(await actor.inputValue(),"eng");
+ assert.ok(await evidence.isDisabled()&&await actor.isDisabled());assert.deepEqual(posts,[]);assert.equal(reads.filter(r=>r==="learning").length,count);
+ console.log("PERMISSION_STALE_FOCUS",JSON.stringify({width,mode,before,parked,after,posts,learningReads:reads.filter(r=>r==="learning").length-count}));
+ if(mode==="newer refresh")assert.deepEqual([after.active,after.name,after.disabled],["BUTTON","Refresh",false]);
+ else if(mode==="offscreen stale field"){
+   assert.notEqual(after.name,"Refresh");assert.equal(after.bodyScroll,parked.bodyScroll);
+ }else{
+   assert.deepEqual([after.active,after.name,after.disabled],["BUTTON","Refresh",false]);
+   const recovery=await refresh.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),status=document.getElementById(el.getAttribute("aria-describedby")),r=el.getBoundingClientRect(),s=status.getBoundingClientRect();const hit=n=>{const r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));};return {control:elementPlacement(el)?.full,status:elementPlacement(status)?.full,controlHit:hit(el),statusHit:hit(status),message:status.textContent,top:r.top,bottom:r.bottom,reasonTop:s.top,reasonBottom:s.bottom};});
+   console.log("PERMISSION_VISIBLE_RECOVERY",JSON.stringify({width,recovery}));
+   assert.ok(recovery.control&&recovery.status&&recovery.controlHit&&recovery.statusHit&&recovery.message.includes("team changed"),JSON.stringify(recovery));
+   // This is a deliberate recovery, not an automatic reread or submission.
+   p.once("dialog",d=>d.dismiss());await p.keyboard.press("Enter");
+   assert.equal(reads.filter(r=>r==="learning").length,count);assert.equal(await evidence.inputValue(),"Keep this unsaved exact evidence.");
+   assert.ok(await refresh.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+   p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");
+   await message.filter({hasText:"team changed"}).waitFor({state:"hidden"});await p.waitForSelector('#permissions button:text-is("Refresh"):enabled');
+   assert.equal(reads.filter(r=>r==="learning").length,count+1);assert.deepEqual(posts,[]);
+   assert.equal(await refresh.getAttribute("aria-describedby"),null);
+ }
+});
+
+// A cleanup focus change can leave an earlier scrollend in flight. Arm on
+// the real Page key, require its directional motion, then sample the native
+// settled offset before allowing a held response to replace the reader.
+async function cleanupReaderPage(p,key,before){
+ const direction=key==="PageUp"?-1:1;
+ const motion=await p.evaluateHandle(({key,direction})=>{
+   const d=document.querySelector("#chat-inbox"),guard=new AbortController();
+   let start=null,end=null,version=0;
+   const options={capture:true,signal:guard.signal};
+   document.addEventListener("keydown",event=>{
+     if(event.isTrusted&&event.key===key&&d.contains(document.activeElement))start=d.scrollTop;
+   },options);
+   d.addEventListener("scroll",()=>{if(start!==null){end=null;version++;}},options);
+   d.addEventListener("scrollend",()=>{
+     if(start!==null&&(d.scrollTop-start)*direction>40)end=d.scrollTop;
+   },options);
+   return {settled:()=>end!==null&&d.scrollTop===end?{end,version}:null,clear:()=>guard.abort()};
+ },{key,direction});
+ try{
+   await p.keyboard.press(key);
+   await p.clock.runFor(400);
+   // Host timers sample real compositor motion even with the app clock paused.
+   for(let attempt=0;attempt<4;attempt++){
+     await p.waitForFunction(state=>state.settled()!==null,motion);
+     const at=await motion.evaluate(state=>state.settled());
+     await new Promise(resolve=>setTimeout(resolve,100));
+     const next=await motion.evaluate(state=>state.settled());
+     if(at&&next&&at.end===next.end&&at.version===next.version){
+       assert.ok((next.end-before)*direction>40,JSON.stringify({key,before,settled:next.end}));
+       return;
+     }
+   }
+   assert.fail("The native cleanup reader did not settle after "+key);
+ }finally{
+   await motion.evaluate(state=>state.clear());await motion.dispose();
+ }
+}
+
+for(const width of [320,1180])for(const mode of ["restored","refused","newer focus","reader scroll"])
+test("Agent2 cleanup actual keyboard restore "+mode+" "+width,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width);
+ const n=16;let listReads=0,rows=Array.from({length:n},(_,i)=>({id:"batch-"+i,rooms:1,posts:1,first_message:100+i}));
+ const started=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.inbox=()=>({unread:0,latest:[]});
+ handlers.cleanup=async data=>{
+   if(!data){listReads++;return {deleted:structuredClone(rows),quiet:[]};}
+   assert.deepEqual(data,{restore:"batch-15"});started.resolve();await held.promise;
+   if(mode==="refused")return {status:409,error:"Stop work and let current turns finish first."};
+   rows=rows.filter(row=>row.id!=="batch-15");
+   return {restored:true};
+ };
+ await p.setViewportSize({width,height:300});await open("/#activity");await p.click("#open-inbox");await p.click("#organize>summary");
+ const chosen=p.getByRole("button",{name:/Restore 1 channel.*#115/});
+ await chosen.waitFor();
+ const section=p.locator("#cleanup-results"),dialog=p.locator("#chat-inbox");
+ // Genuine keyboard progression from the preceding row.
+ await p.getByRole("button",{name:/Restore 1 channel.*#114/}).focus();await p.keyboard.press("Tab");
+ assert.ok(await chosen.evaluate(e=>e===document.activeElement));
+ const read=()=>p.evaluate(()=>{
+  const d=document.querySelector("#chat-inbox"),a=document.activeElement,r=a.getBoundingClientRect(),b=d.getBoundingClientRect();
+  const top=Math.max(0,b.top+d.clientTop),bottom=Math.min(innerHeight,b.top+d.clientTop+d.clientHeight);
+  const x=r.left+r.width/2,y=r.top+r.height/2;
+  return {tag:a.tagName,id:a.id,text:a===document.body?"BODY":a.textContent.slice(0,120),role:a.getAttribute("role"),full:r.height>0&&r.top>=top-1&&r.bottom<=bottom+1,hit:a!==document.body&&a.contains(document.elementFromPoint(x,y)),scroll:d.scrollTop,
+    status:[...document.querySelectorAll("#cleanup-results > [role=status]")].map(e=>e.textContent),clip:[top,bottom],rect:[r.top,r.bottom]};
+ });
+ const before=await read();assert.ok(before.full&&before.hit,JSON.stringify(before));
+ await p.keyboard.press("Enter");await started.promise;await p.clock.runFor(100);const during=await read();
+ if(mode==="newer focus"){
+   await p.locator("#inbox-close").focus();assert.equal((await read()).id,"inbox-close");
+ }else if(mode==="reader scroll"){
+   // The focused busy receipt is not a command. A deliberate native reader
+   // gesture must win over its pending focus reveal.
+   await cleanupReaderPage(p,during.scroll>200?"PageUp":"PageDown",during.scroll);
+ }
+ const reader=await read();
+ held.resolve();
+ if(mode==="refused")await section.getByRole("button",{name:"Refresh list",exact:true}).waitFor();
+ else await p.waitForFunction(()=>document.querySelectorAll("#cleanup-results > button").length===15);
+ const after=await read();await p.keyboard.press("Tab");const next=await read();
+ console.log("CLEANUP_RESTORE_KEYBOARD",JSON.stringify({width,mode,before,during,reader,after,next,listReads,posts:posts.map(r=>r.body)}));
+ assert.deepEqual(posts,[{op:"cleanup",body:{restore:"batch-15"}}]);
+ assert.equal(listReads,mode==="refused"?1:2);
+ if(mode==="newer focus")assert.equal(after.id,"inbox-close");
+ else{
+   assert.equal(during.role,"status","Accepted keyboard activation parks a real busy status.");
+   assert.equal(during.text,"Restoring this batch…");assert.ok(during.full&&during.hit,JSON.stringify(during));
+   assert.equal(after.role,"status");
+   assert.equal(after.text,mode==="refused"?"Stop work and let current turns finish first.":"Restored this batch.");
+   if(mode==="reader scroll"){assert.ok(Math.abs(after.scroll-reader.scroll)<=1,JSON.stringify({reader,after}));}
+   else assert.ok(after.full&&after.hit,JSON.stringify(after));
+   if(mode==="refused")assert.equal(next.text,"Refresh list");
+ }
+});
+
+for(const width of [320,1180])test("Agent2 independent cleanup newer archive summary during held refresh "+width,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width);
+ await p.setViewportSize({width,height:300});
+ const first=emptyArchivePage(3),current=emptyArchivePage(2,true,"b".repeat(64));
+ const request=Promise.withResolvers(),finish=Promise.withResolvers();let gets=0;
+ t.after(()=>finish.resolve());
+ handlers.inbox=()=>({unread:0,latest:[]});
+ handlers.cleanup=async data=>{
+   if(data){assert.deepEqual(data,{archives:first.digest,selected:[first.rows[0].key]});return {deleted:"batch",count:1};}
+   if(++gets===1)return {deleted:[],empty_archives:first};
+   request.resolve();await finish.promise;
+   return {deleted:[{id:"batch",rooms:1,posts:1,first_message:41}],empty_archives:current};
+ };
+ const panel=await openEmptyArchives(p,open);
+ await panel.locator("input").first().check();
+ const remove=panel.getByRole("button",{name:"Delete selected (1)",exact:true});
+ await remove.focus();p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");await request.promise;
+ const pending=p.locator('#cleanup-results [role="status"]').filter({hasText:"Checking recent chats…"});
+ await pending.waitFor();assert.ok(await pending.evaluate(el=>el===document.activeElement));
+ const old=panel.locator(":scope > summary"),original=await old.elementHandle();
+ // This reader uses a newer, genuine Tab to the retained disclosure.
+ await p.keyboard.press("Tab");
+ assert.ok(await old.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().height>0&&el.matches(":focus-visible")));
+ const before=await old.evaluate(el=>({text:el.textContent,active:el===document.activeElement}));
+ finish.resolve();
+ const next=panel.locator(":scope > summary").filter({hasText:"Empty archives (2)"});
+ await next.waitFor();
+ await p.waitForFunction(el=>!el.isConnected,original);
+ const after=await p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect(),d=document.querySelector("#chat-inbox"),b=d.getBoundingClientRect();
+   return {tag:a.tagName,text:a===document.body?"BODY":a.textContent.slice(0,100),activeInside:d.contains(a),
+     visible:r.bottom<=Math.min(innerHeight,b.bottom-d.clientTop)+1&&r.top>=Math.max(0,b.top+d.clientTop)-1};});
+ console.log("CLEANUP_NEWER_SUMMARY",JSON.stringify({width,before,after,gets,posts:posts.map(x=>x.op)}));
+ assert.equal(gets,2);assert.deepEqual(posts,[{op:"cleanup",body:{archives:first.digest,selected:[first.rows[0].key]}}]);
+ assert.ok(after.activeInside,"Newer deliberate current reader must remain in open Inbox when its retained summary refreshes.");
+ assert.ok(after.text.includes("Empty archives (2)")||after.text==="Moved 1 empty archive to Trash."||after.text==="Clean up conversations",JSON.stringify(after));
+});
+
+for(const width of [320,1180])for(const mode of ["quiet","removed","read refusal","reader scroll"])
+test("Agent2 cleanup newer disclosure "+mode+" "+width,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width);
+ await p.setViewportSize({width,height:300});
+ const quiet=mode==="quiet",first=emptyArchivePage(mode==="removed"?1:3),
+   current=emptyArchivePage(2,true,"b".repeat(64));
+ const quietRows=Array.from({length:3},(_,i)=>({title:"Quiet room "+i,group_id:40+i,sender:"eng",preview:"Quiet synthetic post",key:"room-"+i}));
+ const trash=Array.from({length:16},(_,i)=>({id:"batch-"+i,rooms:1,posts:1,first_message:100+i}));
+ const request=Promise.withResolvers(),finish=Promise.withResolvers();let gets=0;
+ t.after(()=>finish.resolve());
+ handlers.inbox=()=>({unread:0,latest:[]});
+ const expected=quiet?{restore:"batch-15"}:{archives:first.digest,selected:[first.rows[0].key]};
+ handlers.cleanup=async data=>{
+   if(data){assert.deepEqual(data,expected);return quiet?{restored:true}:{deleted:"batch",count:1};}
+   if(++gets===1)return quiet?{deleted:trash,quiet:quietRows}:{deleted:trash,empty_archives:first};
+   request.resolve();await finish.promise;
+   if(mode==="read refusal")return {status:503,error:"Current archive read unavailable."};
+   return quiet?{deleted:trash.slice(0,-1),quiet:quietRows.slice(1)}:
+     {deleted:[{id:"batch",rooms:1,posts:1,first_message:41},...trash],
+       ...(mode==="removed"?{}:{empty_archives:current})};
+ };
+ if(quiet){
+   await open("/#activity");await p.click("#open-inbox");await p.click("#organize>summary");
+   await p.getByRole("button",{name:/Restore 1 channel.*#115/}).focus();await p.keyboard.press("Enter");
+ }else{
+   const panel=await openEmptyArchives(p,open);
+   await panel.locator("input").first().check();
+   await panel.getByRole("button",{name:"Delete selected (1)",exact:true}).focus();
+   p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");
+ }
+ await request.promise;
+ const pending=p.locator('#cleanup-results [role="status"]').filter({hasText:"Checking recent chats…"});
+ await pending.waitFor();assert.ok(await pending.evaluate(el=>el===document.activeElement));
+ const kind=quiet?"quiet":"archives";
+ const old=p.locator('#cleanup-results > details[data-cleanup-kind="'+kind+'"] > summary'),original=await old.elementHandle();
+ await p.keyboard.press("Tab");assert.ok(await old.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ const geometry=()=>p.evaluate(()=>{
+   const a=document.activeElement,d=document.querySelector("#chat-inbox"),r=a.getBoundingClientRect(),b=d.getBoundingClientRect();
+   const top=Math.max(0,b.top+d.clientTop),bottom=Math.min(innerHeight,b.top+d.clientTop+d.clientHeight);
+   return {tag:a.tagName,text:a===document.body?"BODY":a.textContent.slice(0,120),open:a.tagName==="SUMMARY"?a.parentElement.open:null,
+     inside:d.contains(a),role:a.getAttribute("role"),full:r.height>0&&r.top>=top-1&&r.bottom<=bottom+1,
+     hit:a!==document.body&&a.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),scroll:d.scrollTop,max:d.scrollHeight-d.clientHeight};
+ });
+ const before=await geometry();assert.ok(before.full&&before.hit,JSON.stringify(before));
+ if(mode==="reader scroll"){
+   await cleanupReaderPage(p,"PageDown",before.scroll);
+ }
+ const chosen=await geometry();
+ finish.resolve();await p.waitForFunction(el=>!el.isConnected,original);
+ if(mode==="removed")await p.getByText("Moved 1 empty archive to Trash.",{exact:true}).waitFor();
+ else if(mode==="read refusal")await p.getByText("Current archive read unavailable.",{exact:true}).waitFor();
+ else await p.locator('#cleanup-results > details[data-cleanup-kind="'+kind+'"] > summary').filter({hasText:quiet?"Quiet channels (2)":"Empty archives (2)"}).waitFor();
+ const after=await geometry();console.log("CLEANUP_NEWER_DISCLOSURE",JSON.stringify({width,mode,before,chosen,after,gets,posts:posts.map(x=>x.body)}));
+ assert.equal(gets,2);assert.deepEqual(posts,[{op:"cleanup",body:expected}]);assert.ok(after.inside);
+ if(mode==="removed"||mode==="read refusal"){
+   assert.equal(after.role,"status");assert.equal(after.text,mode==="removed"?"Moved 1 empty archive to Trash.":"Current archive read unavailable.");
+ }else{
+   assert.equal(after.tag,"SUMMARY");assert.equal(after.text,quiet?"Quiet channels (2)":"Empty archives (2)");
+   assert.equal(after.open,before.open);
+ }
+ if(mode==="reader scroll")assert.ok(Math.abs(after.scroll-Math.min(chosen.scroll,after.max))<=1,JSON.stringify({chosen,after}));
+ else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ if(mode==="read refusal"){await p.keyboard.press("Tab");assert.equal((await geometry()).text,"Refresh list");}
 });

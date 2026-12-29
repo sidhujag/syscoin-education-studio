@@ -399,8 +399,9 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .search{width:100%}
 main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #workspace:has(>:is(#team,#activity):not([hidden]))>.intro{gap:6px;align-items:stretch;margin-bottom:10px}
-#workspace:has(>:is(#team,#activity):not([hidden])) .stats{justify-content:flex-start;gap:18px;container:workspace-stats / inline-size}
-#workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:flex;align-items:baseline;gap:7px;padding-left:8px}
+#workspace:has(>:is(#team,#activity):not([hidden])) .stats{justify-content:flex-start;gap:18px;container:workspace-stats / inline-size;flex-wrap:wrap}
+#workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:flex;align-items:baseline;gap:7px;padding-left:8px;flex-wrap:wrap}
+#workspace:has(>:is(#team,#activity):not([hidden])) .stats span{overflow-wrap:break-word}
 /* Keep the next inline statistic fixed when the initial dash becomes a count. */
 #workspace:has(>:is(#team,#activity):not([hidden])) .stats strong{font-size:22px;min-inline-size:3ch}
 #workspace:has(>:is(#team,#activity):not([hidden])) h1#heading{font-size:36px}
@@ -410,10 +411,11 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #directory .team-chat{margin-bottom:6px}
 #directory .map{padding:10px}
 }
-/* Enlarged text in a compact header needs the label's column rather than
-   the remaining sliver beside its reserved count. Keep two statistics. */
+/* Keep equal columns where whole labels fit; allow another row when
+   enlarged reading text needs more space beside its reserved count. */
 @container workspace-stats (max-width:14em){
- #workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:grid;flex:1 1 0;align-self:stretch;align-items:start;grid-template-rows:1fr auto;gap:4px}
+ #workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:grid;flex:1 1 0;align-self:stretch;align-items:start;grid-template-rows:1fr auto;gap:4px;min-width:min-content}
+ #workspace:has(>:is(#team,#activity):not([hidden])) .stats span{min-width:min-content}
 }
 /* Preserve reading styles for static notes without loading private reflections in Chats. */
 .learning{margin:.6rem 0 1rem}
@@ -1300,7 +1302,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 }
 .research-editor .research-evidence,#research-scopes .research-evidence,.initiative .research-evidence{color:var(--fg)}
 .research-hold{color:#ffccac}
-.learn-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+/* Keep at most two compact fields per row; enlarged numeric limits need
+   room for their whole value rather than an invisible decimal suffix. */
+.learn-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(7.5em,calc((100% - 12px)/2))),1fr));gap:12px}
+/* Let the insets yield to ten digit widths in a compact pair. */
+.learn-fields input:is([type=number],[inputmode=decimal]){padding-inline:clamp(6px,50% - 5ch,15px)}
 @media(max-width:520px){
   .learn-facts{display:block}
   .learn-facts dt{font-size:13px;margin-top:9px}
@@ -2037,11 +2043,12 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  margin:0 auto 8px;width:100%;max-width:740px;padding:9px 0 9px 44px;scroll-margin:12px}
 .message-post .post-face{position:absolute;left:0;top:9px}
 .message-post>:not(.post-face){grid-column:1/-1}
-.message-post .message-head{flex-wrap:nowrap;column-gap:8px;min-height:22px}
+/* Let passive byline text use another row when enlarged or localized. */
+.message-post .message-head{flex-wrap:wrap;column-gap:8px;min-height:22px}
 .message-post .message-byline{margin-right:auto}
 .message-post .message-head strong{color:var(--fg);font-weight:600;font-size:14px}
 .message-post .message-head time{font-size:12px}
-.message-post .message-head time:not(.routed){white-space:nowrap;flex:none}
+.message-post .message-head time:not(.routed){white-space:normal;flex:none;max-width:100%;overflow-wrap:anywhere}
 .message-post .message-head small{white-space:nowrap}
 .message-post .message-more{margin-block:-4px}
 #detail #messages .message-post :is(.thread-summary,.linked-task){margin-left:0;justify-self:start}

@@ -210,7 +210,7 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
         for row in rows:
             if pending is None or (row["retained"] is None)==pending:
                 yield row["id"],calls._original(row),row["observed"],row["retained"] is None
-    elif events._has_observations(db):
+    elif schema:=events._observation_schema(db):
         args=list(scope)
         where=" AND payload IS NOT NULL"
         if pending is not None:
@@ -224,11 +224,10 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
         # The mixed-status recent view can seek the source/time expression
         # index. Keep the existing pending index plan for status-specific
         # reads, including a large pending archive with very few retained rows.
-        indexed = (recent is not None and pending is None and exact is None and
-                   db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observations_recent'").fetchone())
+        indexed = recent is not None and pending is None and exact is None and "arrival_observations_recent" in schema
         if source!=_STUDIO_PENDING:
             where+=" AND "+_shared_source(source,recent=bool(indexed))
-        where=" FROM arrival_observations WHERE workspace=? AND reference=? AND member=?"+where
+        where=" FROM arrival_observations o WHERE workspace=? AND reference=? AND member=?"+where
         if exists_only:
             yield bool(db.execute("SELECT 1"+where+" LIMIT 1",args).fetchone())
             return
@@ -245,8 +244,7 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
             order=f" ORDER BY {chronological},observed{partition},event"
         else:
             order=" ORDER BY event"
-        for row in db.execute("SELECT event,payload,observed,pending"+where+order,args):
-            original=events._observation(db,scope,row["payload"])
+        for row,original in events._observation_rows(db,scope,schema,where+order,args):
             yield row["event"],original,row["observed"],bool(row["pending"])
 
 
@@ -302,6 +300,9 @@ def _item(source,scope,key,original,observed):
         item.update(body=body,body_stamp=agent_store.digest(body))
     # Direction is derived entirely from the authenticated original and scope
     # above, not additional evidence. Keep valid older content/source pins.
+    # The link, like direction, is derived from the original signed event.
+    if source=="studio_chat" and type(original.get("supersedes")) is int and not body.get("withheld"):
+        body["supersedes"]=qualify(source,original["supersedes"],scope,{})
     body["direction"]=_direction(original,source,scope)
     if source=="personal_mail" and body["direction"]=="incoming" and not body.get("withheld"):
         # The screened From address is a claim, never an authenticated person

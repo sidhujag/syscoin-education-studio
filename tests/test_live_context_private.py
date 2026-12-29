@@ -42,6 +42,49 @@ class Context(TestCase):
             return visible,set()
         self.grant.source_snapshot=source_snapshot
 
+    def test_multipart_chat_and_signed_history_present_one_whole_message(self):
+        import asyncio
+        from types import MethodType
+        from unittest.mock import AsyncMock
+        from studio import agent_live_sdk,cloud_live_chat
+        self.grant.media=None
+        self.grant.worker_media=True
+        self.grant.context="meet"
+        self.grant.context_access=MethodType(agent_live.Grant.context_access,self.grant)
+        self.grant.context_fresh=MethodType(agent_live.Grant.context_fresh,self.grant)
+        self.grant.live_context=MethodType(agent_live.Grant.live_context,self.grant)
+        with self.agent.store() as db:
+            self.grant._record=agent_live._seat(db,self.agent)
+        body="First section "+"ABC"*158+" last section."
+        key=self.f.dm(body)
+        parts=cloud_live_chat._parts(body,"",owner=True)
+        self.assertEqual(len(parts),2)
+        frames=[dict(type="session.thinking.append",delegation_id=None,content=part,
+                     event_id=f"chat-{key}-{kind}-"+"a"*32) for kind,part in zip(("more","end"),parts)]
+
+        async def replay(order):
+            live=SimpleNamespace(send=AsyncMock(return_value=None))
+            relay=agent_live_sdk._Relay(self.grant,live,None,set(),"synthetic-session")
+            async def events():
+                if order=="shared":
+                    await relay.refresh_context()
+                yield frames[0]
+                if order=="between":
+                    await relay.refresh_context()
+                if order!="incomplete":
+                    yield frames[1]
+            incoming=events()
+            with self.assertRaises(StopAsyncIteration):
+                await relay.incoming(incoming.__anext__)
+            await relay.refresh_context()
+            sent="".join(call.args[0]["content"] for call in live.send.await_args_list)
+            self.assertEqual(sent.count("First section"),1)
+            self.assertEqual(sent.count(" last section."),1)
+            self.assertIn("".join(parts) if order=="direct" else body,sent)
+        for order in ("direct","between","incomplete","shared"):
+            with self.subTest(order=order):
+                asyncio.run(replay(order))
+
     def test_native_append_rechecks_exact_fresh_source_after_context_read(self):
         import asyncio
         from types import MethodType
@@ -303,7 +346,8 @@ class Context(TestCase):
             self.assertEqual(set(items),{"fragment","playback_unconfirmed"})
             item=items["fragment"]
             draft=items["playback_unconfirmed"]["id"]
-            self.assertTrue(agent_recall.record_pin(db,draft,self.agent))
+            draft_pin=agent_recall.record_pin(db,draft,self.agent)
+            self.assertTrue(draft_pin)
             self.assertIn("Real received input",str(item))
             key=item["id"]
             pin=agent_recall.record_pin(db,key,self.agent)
@@ -317,7 +361,9 @@ class Context(TestCase):
             self.assertEqual(agent_recall.record_pin(db,key,self.agent),pin)
             agent_call_memory.end_direct(db,record,session,closed=False)
             self.assertEqual(agent_recall.record_pin(db,key,self.agent),pin)
-            self.assertFalse(db.execute("SELECT 1 FROM agent_private_captions WHERE role='draft'").fetchone())
+            self.assertEqual(agent_recall.record_pin(db,draft,self.agent),draft_pin)
+            agent_call_memory.consider(db,self.agent,"Studio call",items["playback_unconfirmed"]["source_id"],False)
+            self.assertFalse(db.execute("SELECT 1 FROM agent_private_captions WHERE role='draft' AND body!=''").fetchone())
             self.assertIsNone(agent_recall.record_pin(db,draft,self.agent))
             agent_call_memory.consider(db,self.agent,"Studio call",item["source_id"],False,discard_retained=True)
             self.assertIsNone(agent_recall.record_pin(db,key,self.agent))

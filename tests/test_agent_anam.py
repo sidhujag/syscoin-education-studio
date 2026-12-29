@@ -836,6 +836,56 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Check the native catalog.",str(self.requests[2]["input"]))
         self.assertEqual(checked,[{"t0"},{"t0"}])
 
+    async def _direct_after_cache(self,discard):
+        from tests.test_live_context_private import Context, accounts
+        from studio import agent_live, agent_messages, agent_observation_turn as attention, cloud_live_chat
+        from unittest.mock import AsyncMock
+        f=setup_fixture(self,Context())
+        first="The Aspen panel begins at five."
+        other="Cedar workshop opens in June."
+        event=f.f.dm(first)
+        sibling=f.f.dm(other)
+        agent_messages.catch_up(f.agent,f.f.team.exchange)
+        with f.agent.store() as db:
+            items={i["source_id"]:i for i in attention.observations(db,f.agent,["studio_chat"])}
+        record=dict(zip(("workspace","reference","member"),items[event]["scope"]))
+        grant=agent_live.Grant(accounts.KEYS[0],"model","","private","ticket",f.agent,f.agent,
+                               f.grant._cfg,record,_media_json=json.dumps(MEDIA))
+        self.enterContext(patch.object(agent_live.Grant,"observer_current",return_value=True))
+        self.enterContext(patch.object(agent_live.Grant,"current",return_value=True))
+        self.enterContext(patch.object(agent_live.Grant,"settle"))
+        self.enterContext(patch.object(agent_live.Grant,"source_snapshot",side_effect=f.grant.source_snapshot))
+        await self.start()
+        self.replies.extend([[],[]])
+        relay=agent_live_sdk._Relay(grant,self.live,AsyncMock(),set(),self.session.session_id)
+        await relay.refresh_context()
+        for text in (first,other):
+            self.assertIn(text,relay.renderer_context[0])
+        direct=dict(type="session.thinking.append",delegation_id=None,
+                    content=cloud_live_chat._parts(first,"",owner=True)[0],event_id=f"chat-{event}-end-"+"a"*32)
+        with self.assertRaises(StopAsyncIteration):
+            await relay.incoming(AsyncMock(side_effect=[direct,StopAsyncIteration()]))
+        if discard:
+            f.agent.consume_observations([items[sibling]["id"]],retain=False)
+        self.assertFalse(self.requests)
+        await self.hear("Any updates?")
+        await until(lambda:len(self.requests)==1 and self.live.reply.done())
+        self.assertEqual(str(self.requests[0]).count(first),1)
+        self.assertEqual(str(self.requests[0]).count(other),int(not discard))
+        updated="The Aspen panel begins at seven."
+        f.f.act("message",member_id=f.f.actor,body=updated,supersedes=event)
+        await relay.refresh_context()
+        await self.hear("What time?",key="second")
+        await until(lambda:len(self.requests)==2 and self.live.reply.done())
+        self.assertEqual(str(self.requests[1]).count(updated),1)
+        self.assertIn("corrected or withdrawn",self.requests[1]["instructions"])
+
+    async def test_direct_after_cache_keeps_both_messages_once(self):
+        await self._direct_after_cache(False)
+
+    async def test_discarded_sibling_cannot_drop_a_direct_frame(self):
+        await self._direct_after_cache(True)
+
     async def test_signed_recall_reopens_source_before_each_fresh_renderer_request(self):
         from tests.test_live_context_private import Context, accounts
         from studio import agent_live, agent_messages

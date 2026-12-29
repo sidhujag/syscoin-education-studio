@@ -458,6 +458,11 @@ class _Relay:
                 return
 
     async def incoming(self,receive):
+        # The sender serializes each DM, but signed history can catch up
+        # between its fragments. Admit one complete message on one path.
+        pending=None
+        parts=[]
+        size=0
         while not self.draining:
             event = await receive()
             _bounded(event,_keys(self.grant))
@@ -511,13 +516,28 @@ class _Relay:
                     from . import agent_observation_turn as attention
                     seat=[self.grant._record[k] for k in ("workspace","reference","member")]
                     ident=attention.qualify("studio_chat",int(chat[1]),seat,{})
-                    if (ident in self.context_seen or ident in self._chat_inputs or
-                            self.renderer_context and ident in self.renderer_context[2]):
+                    if pending!=ident:
+                        pending,parts,size=ident,[],0
+                    if ident in self.context_seen or ident in self._chat_inputs:
+                        parts.clear()
                         continue
-                    if chat[2]=="end":
-                        self._chat_inputs.add(ident)
-                    if await self.live.send(event) is False:
-                        self._chat_inputs.discard(ident)
+                    size+=len(event["content"].encode())
+                    _require(size<=client_live.MAX_BACKGROUND)
+                    parts.append(event)
+                    if chat[2]=="more":
+                        continue
+                    pending=None
+                    self._chat_inputs.add(ident)
+                    for index,part in enumerate(parts):
+                        if index:
+                            _require(await asyncio.to_thread(self.grant.current))
+                        if self.draining:
+                            return
+                        if await self.live.send(part) is False:
+                            if not index:
+                                self._chat_inputs.discard(ident)
+                            break
+                    parts.clear()
                     continue
                 sent=await self.live.send(event)
                 if (sent is not False and self.captions is not None and self.grant.context=="meet"
@@ -1278,6 +1298,11 @@ class _Relay:
     def _renderer_context(self,_query,ids):
         from .agent_studio_turn import read_current
         context,sources,ambient,shared=self.renderer_context or ("",set(),{}, {})
+        # A direct DM can arrive after the cache was built. Only that
+        # entry is already in the conversation. Keep its siblings and
+        # qualify their exact sources at the normal dispatch boundary.
+        if self._chat_inputs.intersection(ambient):
+            context,sources,ambient,shared=ambient.renderer_view(context,self._chat_inputs.copy())
         # Even a new response with no private lookup/context is an actual
         # provider request under this call's current local consent.
         if not self._can_deliver() or not self._current():
@@ -1634,20 +1659,13 @@ class _Relay:
         if not self._can_deliver() or not await asyncio.to_thread(self._current) or not self._can_deliver():
             self._context_read=None
             return
-        if self._chat_inputs.intersection(seen):
-            self._context_read=None
-            return
         if renderer:
-            sources={ident.partition(":")[0] for ident in seen}
-            # Unlike an ongoing native provider, the renderer's next model
-            # request can omit a withdrawn cache without ending media.
-            shared={ident:stamp for ident,stamp in seen.items()
-                    if ident.partition(":")[0] in ("studio_chat","studio_callbacks") and stamp!="withdrawn"}
-            # Cache only the one existing context and its exact source pins;
-            # the actual renderer request qualifies it alongside tool results.
-            self.renderer_context=(context,sources,seen,shared)
+            self.renderer_context=seen.renderer_view(context,self._chat_inputs)
             if not getattr(self.live,"private_input_context",None):
                 self.live.private_input_context=self.current_renderer_context
+            self._context_read=None
+            return
+        if (self._chat_inputs-seen.presented).intersection(seen):
             self._context_read=None
             return
         # Keep the independently rechecked key order even when there was
@@ -1703,7 +1721,7 @@ class _Relay:
                 self._context_read=None
                 return
             if not attempted:
-                if self._chat_inputs.intersection(pins):
+                if (self._chat_inputs-seen.presented).intersection(pins):
                     self._context_read=None
                     return
                 # Commit only at the first actual attempt (even if a later

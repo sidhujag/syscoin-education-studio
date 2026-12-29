@@ -2,6 +2,7 @@
 const {before,after,test}=require('node:test');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const {chromium}=require('playwright-core');
+const {rasterChange,restoredRaster}=require('./support/static_raster.cjs');
 const css=['style','apps'].map(f=>fs.readFileSync(path.resolve(__dirname,'../portal',f+'.css'),'utf8')).join('\n');
 let browser;
 before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));
@@ -28,5 +29,33 @@ test(`Static ${variant} paragraphs ${width}px ${scale}x ${sample.text}`,async t=
     assert.equal(expected.order,i===1&&sample.rtl?-1:1,'explicit native direction control');
     assert.equal(actual.order,expected.order,'non-mirrored terminal punctuation follows each authored paragraph');
   }
+  // The direction and Range checks do not prove glyphs are painted.
+  // Suppress just the ink, retaining the paragraph's geometry and background.
+  const prose=page.locator('#prose');
+  const witness=await prose.evaluate(e=>{
+    const box=e.getBoundingClientRect(),node=e.firstChild,lines=node.data.split('\n');
+    const clip={x:Math.floor(box.left),y:Math.floor(box.top),
+      width:Math.ceil(box.right)-Math.floor(box.left),height:Math.ceil(box.bottom)-Math.floor(box.top)};
+    let offset=0;
+    const regions=lines.map(line=>{
+      const r=new Range();r.setStart(node,offset);r.setEnd(node,offset+line.length);offset+=line.length+1;
+      const g=r.getBoundingClientRect();
+      return {left:Math.max(0,Math.floor(g.left)-clip.x),right:Math.min(clip.width,Math.ceil(g.right)-clip.x),
+        top:Math.max(0,Math.floor(g.top)-clip.y),bottom:Math.min(clip.height,Math.ceil(g.bottom)-clip.y)};
+    });
+    return {clip,regions};
+  });
+  const shot=()=>page.screenshot({clip:witness.clip,animations:'disabled',scale:'css'});
+  const painted=await shot();
+  await prose.evaluate(e=>{e.style.setProperty('color','transparent','important');e.style.setProperty('text-shadow','none','important');});
+  const unpainted=await shot();
+  await prose.evaluate(e=>{e.style.removeProperty('color');e.style.removeProperty('text-shadow');});
+  for(const region of witness.regions){
+    assert.ok(region.right>region.left&&region.bottom>region.top,JSON.stringify(region));
+    const change=await rasterChange(page,unpainted,painted,region);
+    assert.ok(change.sameSize&&!change.alphaChanged&&change.changed>3&&change.insideMaxRGB>32,
+      'Authored line has visible ink: '+JSON.stringify({region,change}));
+  }
+  restoredRaster(await rasterChange(page,painted,await shot()));
   assert.deepEqual(requests,[]);
 });

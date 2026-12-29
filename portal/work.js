@@ -332,6 +332,16 @@ export function drawWork(items,actions,previous=expandedWork()){
   const uniqueAction=action&&prior&&[...root.children].filter(card=>card.dataset.key===prior.dataset.key).length===1;
   const moved=carriedActionMotion.has(active)||action&&initiativeReader.focused()===action;
   const reveal=prior&&visibleWorkRead(active)&&!moved;
+  const selection=document.getSelection(),reader=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
+    root.contains(selection.anchorNode)&&root.contains(selection.focusNode)&&[...root.children].find(row=>{
+      const detail=row.querySelector(":scope > details[open]");
+      return detail&&detail.contains(selection.anchorNode)&&detail.contains(selection.focusNode)&&
+        (active===document.body||detail.contains(active));
+    });
+  const readerKey=reader?.dataset?.key;
+  const uniqueReader=readerKey&&[...root.children].filter(card=>card.dataset.key===readerKey).length===1&&
+    items.filter(item=>item.category+"-"+item.id===readerKey).length===1;
+  let anchor;
   const cards=items.map(item=>{
     const card=initiative(item,actions),detail=card.querySelector("details"),old=previous.get(card.dataset.key);
     if(detail){
@@ -341,13 +351,31 @@ export function drawWork(items,actions,previous=expandedWork()){
         // Returning Work can retain the exact historical detail off-DOM.
         // Recheck its current contacts before putting it back on the page.
         if(!old.isConnected)reconcileWorkContacts(actions.available,old);
+        if(item.category==="Project"&&uniqueReader&&reader.dataset.key===card.dataset.key&&old.parentElement===reader){
+          // Moving a selected brief through a detached card clears native
+          // selection even if its original text and nodes are reused. Leave
+          // that exact current brief attached and replace its surrounding
+          // labels and action controls with the fresh card's children.
+          reconcileWorkContacts(actions.available,old);
+          if(selection.rangeCount===1&&!selection.isCollapsed&&old.contains(selection.anchorNode)&&old.contains(selection.focusNode)){
+            const children=[...card.children],at=children.indexOf(detail);
+            for(const child of [...reader.children])if(child!==old)child.remove();
+            children.forEach((child,i)=>{if(child!==detail)reader.insertBefore(child,i<at?old:null);});
+            anchor=reader;
+            return reader;
+          }
+        }
         detail.replaceWith(old);
       }
       else if(old)detail.open=true;
     }
     return card;
   });
-  root.replaceChildren(...(cards.length?cards:[node("p","empty","Team initiatives will appear here.")]));
+  if(anchor){
+    for(const child of [...root.children])if(child!==anchor)child.remove();
+    const at=cards.indexOf(anchor);
+    cards.forEach((card,i)=>{if(card!==anchor)root.insertBefore(card,i<at?anchor:null);});
+  }else root.replaceChildren(...(cards.length?cards:[node("p","empty","Team initiatives will appear here.")]));
   if(prior&&(document.activeElement===document.body||document.activeElement===active)){
     const matches=cards.filter(item=>item.dataset.key===prior.dataset.key),card=matches[0];
     const equivalent=uniqueAction&&matches.length===1?[...card.querySelectorAll(":scope > .buttons > button")]

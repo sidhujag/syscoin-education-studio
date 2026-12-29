@@ -246,6 +246,44 @@ class Wake(TestCase):
         self.assertCountEqual([m["identity"] for m in self.t.f.sent if m["action"] == "deliver"],
                               [a.identity for a in self.t.workers[:2]])
 
+    def test_managed_group_listening_matches_cold_sweep_and_keeps_cli_choice(self):
+        from studio import org_chat
+        slot = self.t.slots[0]
+        member = wire.receipt(self.t.workers[0])["member"]
+        self.assertFalse(self.t.cfg.memory)
+        with self.t.f.db() as db:
+            room = org_chat.change(db, hiring.NOW, dict(action="create_group",
+                title="Build notes", members=[member]))["group_id"]
+
+        # The same optional mention can be read silently or answered. A slot
+        # named explicitly on the CLI still follows its own --decide option.
+        for source, body in (("sweep", ""), ("chat", ""), ("all", "I can check."), ("cli", "Noted.")):
+            with self.subTest(source=source):
+                with self.t.f.db() as db:
+                    event = org_chat.post(db, hiring.NOW, dict(group_id=room, revision=1,
+                        body=f"Build update {source}.", mentions=[member]))["event_id"]
+                self.t.f.sent.clear()
+                self.model.reset_mock()
+                decision = json.dumps(dict(action="answer" if body else "read", text=body))
+                self.model.return_value = (body if source == "cli" else decision), (8, 2)
+                if source == "sweep":
+                    states = self.t.sweep(exclude=self.t.slots[1:])
+                elif source == "cli":
+                    states = online.Inbox().respond([*self.argv, slot, "--mail"], {slot: "chat"})
+                else:
+                    states = online.Inbox().respond(self.argv, {slot: source})
+                self.assertEqual(states, ["completed"])
+                self.model.assert_called_once()
+                schema = self.model.call_args.kwargs.get("schema")
+                if source == "cli":
+                    self.assertIsNone(schema)
+                else:
+                    self.assertIsNotNone(schema)
+                    self.assertIn("read", schema["properties"]["action"]["enum"])
+                self.assertEqual([(m["data"]["event"], m["data"]["body"]) for m in self.t.f.sent
+                                  if m["action"] == "deliver"], [(event, body)])
+        self.assertEqual(self.t.sweep(exclude=self.t.slots[1:]), ["idle"])
+
     def test_no_message_does_not_run_personal_goals_or_advance_another_slot(self):
         worker = self.t.workers[0]
         goal = worker.goal("Which build failed?", text="Build 17 failed.")

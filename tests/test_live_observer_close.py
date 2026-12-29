@@ -58,9 +58,9 @@ class ObserverClose(IsolatedAsyncioTestCase):
     async def test_new_operation_retries_the_observer_only(self):
         self.assertEqual(await self.close_call(conflicts=1), ("closed", ["user", "draft"], 2))
 
-    async def test_withdrawal_keeps_only_received_input(self):
+    async def test_withdrawal_prevents_qualified_close_and_keeps_observed_speech(self):
         state, roles, _ = await self.close_call(withdraw=True)
-        self.assertEqual((state, roles), ("unknown", ["user"]))
+        self.assertEqual((state, roles), ("unknown", ["user", "draft"]))
 
     async def test_continuous_conflicts_leave_the_observer_unknown(self):
-        self.assertEqual(await self.close_call(conflicts=4), ("unknown", ["user"], 3))
+        self.assertEqual(await self.close_call(conflicts=4), ("unknown", ["user", "draft"], 3))

@@ -397,6 +397,15 @@ class CrossProvider(TestCase):
         cloud_meet._name(service, invite)
         cloud_meet._bot(service, invite.ticket, "bot_synthetic")
         identity = cloud_voice.credential(service, invite.ticket, address=invite.address)
+        # session.started confirms the connection. The signed history
+        # read can still be in flight and hangup cancels further appends.
+        from threading import Event
+        opened=Event()
+        refresh=agent_live_sdk._Relay.refresh_context
+        async def observe(relay):
+            await refresh(relay)
+            opened.set()
+        self.enterContext(patch.object(agent_live_sdk._Relay,"refresh_context",observe))
         async with cloud_operator_live.meeting(identity) as stream:
             profile = cloud_voice.preflight(service, invite.ticket, address=invite.address,
                                              admitted=True, expected=identity)
@@ -404,6 +413,7 @@ class CrossProvider(TestCase):
             first = await stream.recv()
             self.assertEqual(first.type, "session.started")
             cloud_voice.mark_live(service, invite.ticket, first.session.id)
+            self.assertTrue(await asyncio.to_thread(opened.wait,10), "opening context did not finish")
             await stream.send(dict(type="session.close"))
             terminal = await stream.recv()
             self.assertEqual((terminal.type, terminal.usage.seconds), ("session.closed",9))

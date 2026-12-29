@@ -352,7 +352,48 @@ def corrected_sources(item):
     return sources
 
 
-def _observation(db,scope,payload):
+def _observation_schema(db):
+    """Inspect optional tables and the recent index once for this read."""
+    names={row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE name IN
+        ('arrival_observations','arrival_observations_recent','arrival_observation_receipts',
+         'arrival_observation_amendments')""")}
+    return names if "arrival_observations" in names else None
+
+
+def _answer_correction(db,schema):
+    """One indexed parent check inside the observation query, including old stores."""
+    # A retained parent is authoritative even if unmarked. Only a missing
+    # or discarded parent can fall back to the immutable amendment receipt.
+    fallback="0"
+    if "arrival_observation_amendments" in schema:
+        fallback="""(SELECT a.replacement=0 OR a.replacement>o.event
+            FROM arrival_observation_amendments a WHERE a.workspace=o.workspace AND a.reference=o.reference
+            AND a.member=o.member AND a.target=json_extract(o.payload,'$.reply_to')
+            AND a.thread=json_extract(o.payload,'$.thread'))"""
+    # A room quote alone does not prove a reply. Older receipts may have no parent.
+    reply="0"
+    if "arrival_observation_receipts" in schema and any(
+            r[1]=="parent" for r in db.execute("PRAGMA table_info(arrival_observation_receipts)")):
+        reply="""EXISTS (SELECT 1 FROM arrival_observation_receipts r
+            WHERE r.workspace=o.workspace AND r.reference=o.reference AND r.member=o.member
+            AND r.event=o.event AND r.parent=json_extract(o.payload,'$.reply_to'))"""
+    return f"""CASE WHEN json_type(o.payload,'$.reply_to')='integer' AND
+        coalesce((SELECT coalesce(json_extract(p.payload,'$.superseded')
+                    OR json_extract(p.payload,'$.superseded_by')>o.event,0)
+                FROM arrival_observations p WHERE p.workspace=o.workspace AND p.reference=o.reference
+                AND p.member=o.member AND p.event=json_extract(o.payload,'$.reply_to')
+                AND json_extract(p.payload,'$.thread')=json_extract(o.payload,'$.thread')),
+            {fallback},0) AND (json_extract(o.payload,'$.kind')!='group' OR {reply})
+        THEN 1 ELSE 0 END"""
+
+
+def _observation_rows(db,scope,schema,clause,args):
+    sql=f"SELECT event,payload,observed,pending,{_answer_correction(db,schema)} AS corrected"
+    for row in db.execute(sql+clause,args):
+        yield row,_observation(db,scope,row["payload"],corrected=row["corrected"])
+
+
+def _observation(db,scope,payload,*,corrected=None):
     """Project a retained answer against this placement's exact amendment receipts.
 
     A later page may contain just the correction. Resolve its link on read so
@@ -364,27 +405,13 @@ def _observation(db,scope,payload):
     if (type(parent) is not int or not 0<parent<item["id"] or item.get("supersedes")==parent
             or parent in corrected_sources(item) or item["kind"] not in ("progress","handoff","group")):
         return item
-    # The parent's own marker can be opaque. For a missing or discarded
-    # parent the immutable correction receipt still survives.
-    target=db.execute("""SELECT json_extract(payload,'$.superseded') OR json_extract(payload,'$.superseded_by')>?
-        FROM arrival_observations WHERE workspace=? AND reference=? AND member=? AND event=?
-        AND payload IS NOT NULL AND json_extract(payload,'$.thread')=?""",(item["id"],*scope,parent,item["thread"])).fetchone()
-    if target is None:
-        change=_amendment(db,scope,parent)
-        if (not change or change["thread"]!=item["thread"]
-                or change["replacement"] and change["replacement"]<=item["id"]):
-            return item
-    elif not target[0]:
-        return item
-    # A passive room post can quote a message without answering it. Only
-    # the original reply receipt or a signed history marker proves that link.
-    if item["kind"]=="group" and (
-            not any(r[1]=="parent" for r in db.execute("PRAGMA table_info(arrival_observation_receipts)"))
-            or not db.execute("""SELECT 1 FROM arrival_observation_receipts
-                WHERE workspace=? AND reference=? AND member=? AND event=? AND parent=?""",
-                (*scope,item["id"],parent)).fetchone()):
-        return item
-    item["superseded_sources"]=sorted([*item.get("superseded_sources",()),parent])
+    if corrected is None:
+        # An exact reopen uses the same projection as a ranked history page.
+        corrected=db.execute(f"""SELECT {_answer_correction(db,_observation_schema(db))}
+            FROM (SELECT ? workspace,? reference,? member,? event,? payload) o""",
+            (*scope,item["id"],payload)).fetchone()[0]
+    if corrected:
+        item["superseded_sources"]=sorted([*item.get("superseded_sources",()),parent])
     return item
 
 
@@ -856,13 +883,12 @@ def observations(agent,*,after=0,limit=20,pending=True):
         count=_pending(db,scope)
         result=dict(items=[],pending=count,
                     acknowledged=_acknowledged(db,*scope[:2]) if scope else 0)
-        if scope and _has_observations(db):
-            rows=db.execute("""SELECT payload,pending,observed FROM arrival_observations
+        if scope and (schema:=_observation_schema(db)):
+            rows=_observation_rows(db,scope,schema,""" FROM arrival_observations o
                 WHERE workspace=? AND reference=? AND member=? AND event>? AND payload IS NOT NULL
                 AND (?=0 OR pending=1) ORDER BY event LIMIT ?""",(*scope,after,int(pending),limit))
-            for row in rows:
-                result["items"].append(dict(_observation(db,scope,row["payload"]),
-                                           pending=bool(row["pending"]),observed=row["observed"]))
+            for row,original in rows:
+                result["items"].append(dict(original,pending=bool(row["pending"]),observed=row["observed"]))
         return result
 
 

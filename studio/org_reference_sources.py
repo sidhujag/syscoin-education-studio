@@ -1,19 +1,9 @@
 """Private dependencies of visible guide text and skill labels, independent of tool execution."""
-from . import org_review_links, org_store as store
+from . import org_review_links
 
 
 def installed(db):
     return db.table_exists("org_reference_sources")
-
-
-def install(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS org_reference_sources(
-        kind TEXT,entry TEXT,revision BIGINT,part TEXT,job BIGINT REFERENCES org_sessions(id),
-        source BIGINT NOT NULL REFERENCES org_notes(id),
-        PRIMARY KEY(kind,entry,revision,part,job))""")
-    db.execute("""CREATE TABLE IF NOT EXISTS org_public_excerpts(
-        post BIGINT REFERENCES org_public_posts(id),part TEXT,job BIGINT REFERENCES org_sessions(id),
-        "start" BIGINT,"end" BIGINT,PRIMARY KEY(post,part,job,"start","end"))""")
 
 
 def _entry(key):
@@ -66,41 +56,6 @@ def _checked(db,matches,previous):
     if len(notes)!=len(ids) or any(not valid and job in notes for _,job,_,valid in previous):
         raise ValueError("Reviewed text changed. Check the current evidence.")
     return [(field,job,notes[job]) for field,job in matches]
-
-
-def _public_excerpts(db,post):
-    from . import org_evidence
-    if db.table_exists("org_public_excerpts"):
-        for part,job,start,end in db.execute("""SELECT part,job,"start","end" FROM org_public_excerpts
-                                              WHERE post=%s""",(post["id"],)):
-            yield part,job,org_evidence.key(post[part])[start:end]
-
-
-def quotations(db,context,prior,**fields):
-    """Carry only the cited words from an earlier public post into a correction."""
-    from . import org_evidence
-    if not db.table_exists("org_sessions"):
-        return [],set()
-    previous=list(_links(db,"public",prior))
-    inherited={(job,phrase) for _,job,phrase in _public_excerpts(db,prior)} if previous else set()
-    spans=set()
-    for field,text in fields.items():
-        normalized=org_evidence.key(text)
-        for job,phrase in inherited.union(org_review_links.excerpts(db,context,text)):
-            if phrase and (match:=org_review_links.match_excerpt(normalized,phrase)):
-                spans.add((field,job,*match.span()))
-    matches={(field,job) for field,job,_,_ in spans}
-    return _checked(db,matches,previous),spans
-
-
-def bind_public(db,post,revision,citations):
-    links,spans=citations
-    if not links:
-        return
-    bind(db,"public",post,revision,links)
-    # Posts are immutable. Offsets into the normalized fields keep private
-    # evidence out of copy, exports and correction receipts.
-    db.executemany("INSERT INTO org_public_excerpts VALUES(%s,%s,%s,%s,%s)",((post,*span) for span in spans))
 
 
 def bind(db,kind,key,revision,links):

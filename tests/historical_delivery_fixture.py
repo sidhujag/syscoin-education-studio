@@ -275,8 +275,4 @@ def acknowledge(db, actor, context, report, *, decision=None, now=None, held=Fal
             continue
         db.execute("UPDATE org_events SET unread=0 WHERE id=%s AND peer_id=%s", (msg["id"],actor))
         db.execute("DELETE FROM org_delivery WHERE event_id=%s", (msg["id"],))
-        if (msg.get("kind")=="handoff" and msg.get("reply_to") and msg.get("body")
-                and not msg.get("held_event") and now is not None):
-            from studio import org_replies
-            org_replies.coaching_read(db,msg["id"],at=now)
     return retry

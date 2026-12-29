@@ -136,7 +136,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       if(searchBar.parentElement!==root)root.prepend(searchBar);
       for(const child of [...root.children])if(child!==searchBar)child.remove();
       root.append(...children);
-    }else root.replaceChildren(...children);
+    }else if(children.length!==1||root.childNodes.length!==1||root.firstChild!==children[0])
+      root.replaceChildren(...children);
     if(team)showTaskList(!!page?.item&&!page.message&&!!root.querySelector(".task-context"));
   }
   const outputKeys=new WeakMap();
@@ -199,6 +200,25 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       return true;
     }
     return false;
+  }
+  // Retain the current native selection only on a uniquely identified,
+  // completely unchanged output. Rebuild the rest from the fresh page.
+  function selectedOutputPage(box){
+    const old=root.childNodes.length===1&&root.firstElementChild;
+    const selection=document.getSelection();
+    if(!old||!old.matches(".task-page")||selection?.rangeCount!==1||selection.isCollapsed)return box;
+    const rows=[...old.children].filter(row=>outputKeys.has(row));
+    const prior=rows.find(row=>row.contains(selection.anchorNode)&&row.contains(selection.focusNode));
+    if(!prior)return box;
+    const key=outputKeys.get(prior);
+    const same=row=>outputKeys.get(row)===key;
+    const fresh=[...box.children].filter(same);
+    if(rows.filter(same).length!==1||fresh.length!==1||!prior.isEqualNode(fresh[0]))return box;
+    const children=[...box.children],at=children.indexOf(fresh[0]);
+    for(const row of [...old.children])if(row!==prior)row.remove();
+    prior.before(...children.slice(0,at));
+    prior.after(...children.slice(at+1));
+    return old;
   }
   function anchor(el){
     const action=el.dataset.workControl,at={key:el.dataset.key,source:el.dataset.source,action,y:offset(el)};
@@ -851,7 +871,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         }
         return;
       }
-      const box=node("div","task-page");
+      let box=node("div","task-page");
       let grid;
       if(m)discussion(box,data);
       else if(page.item)detail(box,data,contacts);
@@ -866,6 +886,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       // focus from the failed view. Explicit navigation keeps its usual reveal.
       const restore=quiet||ownsFocus(focus);
       const reveal=!active||!signature.startsWith("error:")||inView(focus);
+      if(quiet&&previous===page&&page.item&&!m&&!warning)box=selectedOutputPage(box);
       render(...(warning?[node("p","task-warning",warning)]:[]),box);
       if(!m&&!page.item)resultNotice=data.items.length?count(data.items.length,"matching task")+" on this page.":
         "No tasks matched this search.";

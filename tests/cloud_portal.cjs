@@ -49738,3 +49738,80 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
     }
   }
 });
+
+for(const [width,height,mode] of [...[[320,180],[320,240],[1180,340]].flatMap(([w,h])=>["saved","stale refusal"].map(mode=>[w,h,mode])),[320,240,"reader scrolled"],[1180,340,"reader scrolled"]])
+test("Agent2 mounted portrait save feedback · "+mode+" "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});
+ let current="p02";
+ const original=handlers.snapshot,started=Promise.withResolvers(),release=Promise.withResolvers();
+ t.after(()=>release.resolve());
+ handlers.snapshot=(...args)=>({...original(...args),owner_portrait:current});
+ handlers.portrait=async data=>{
+   assert.deepEqual(data,{member_id:"owner",portrait:"p01",previous:"p02"});
+   started.resolve();await release.promise;
+   if(mode!=="saved"){
+     current="p03";return {status:409,error:"The portrait changed."};
+   }
+   current="p01";return {member_id:"owner",portrait:"p01"};
+ };
+ await p.setViewportSize({width,height});await open("/#settings");
+ await p.click("#portraits summary");
+ const opener=p.locator("#portraits").getByRole("button",{name:"Change portrait",exact:true});
+ await opener.focus();await p.keyboard.press("Enter");
+ const dialog=p.locator(".portrait-picker");await dialog.waitFor();
+ await dialog.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ await p.clock.runFor(150);
+ const radio=()=>p.evaluate(()=>{
+    const el=document.activeElement,d=document.querySelector(".portrait-picker"),port=d.querySelector(".portrait-options"),proxy=el.nextElementSibling||el.parentElement;
+    const a=d.getBoundingClientRect(),b=port.getBoundingClientRect(),r=proxy.getBoundingClientRect(),s=getComputedStyle(proxy);
+    const top=Math.max(0,a.top+d.clientTop,b.top+port.clientTop),bottom=Math.min(innerHeight,a.top+d.clientTop+d.clientHeight,b.top+port.clientTop+port.clientHeight);
+    const ring=(parseFloat(s.outlineWidth)||0)+(parseFloat(s.outlineOffset)||0);
+    return {tag:el.tagName,value:el.value,label:el.getAttribute("aria-label"),focus:el.matches(":focus-visible"),checked:el.checked,proxy:[r.top,r.bottom],clip:[top,bottom],
+      full:r.top-ring>=top-1&&r.bottom+ring<=bottom+1,hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),outer:d.scrollTop,inner:port.scrollTop};
+ });
+ const before=await radio();assert.equal(before.value,"p02");assert.equal(before.label.startsWith("Portrait 2,"),true);
+ await p.keyboard.press("ArrowLeft");await p.clock.runFor(100);await p.waitForTimeout(150);
+ const chosen=await radio();assert.equal(chosen.value,"p01");assert.equal(chosen.label.startsWith("Portrait 1,"),true);
+ const geometry=()=>p.evaluate(async()=>{
+   const {elementPlacement}=await import("/ui.js");
+   const el=document.activeElement,d=document.querySelector(".portrait-picker"),r=el.getBoundingClientRect(),a=d.getBoundingClientRect();
+   const top=Math.max(0,a.top+d.clientTop),bottom=Math.min(innerHeight,a.top+d.clientTop+d.clientHeight);
+   const range=document.createRange();range.selectNodeContents(el);const parts=[...range.getClientRects()].filter(r=>r.width&&r.height);
+   return {tag:el.tagName,text:el.textContent,role:el.getAttribute("role"),full:r.height>0&&r.top>=top-1&&r.bottom<=bottom+1,
+    textFull:parts.every(r=>r.top>=top-1&&r.bottom<=bottom+1&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))),
+    hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),clip:[top,bottom],rect:[r.top,r.bottom],outer:d.scrollTop,placement:elementPlacement(el)};
+ });
+ await p.keyboard.press("Tab");const cancel=await geometry();assert.equal(cancel.text,"Cancel");
+ await p.keyboard.press("Tab");const save=await geometry();assert.equal(save.text,"Save portrait");
+ await p.keyboard.press("Enter");await started.promise;await p.clock.runFor(200);await p.waitForTimeout(150);const during=await geometry();
+ let reader,reveals;
+ if(mode==="reader scrolled"){
+   await p.evaluate(()=>{const d=document.querySelector(".portrait-picker");window.portraitScrollEnded=false;d.addEventListener("scrollend",()=>window.portraitScrollEnded=true,{once:true});});
+   await p.keyboard.press("PageUp");await p.clock.runFor(300);
+   await p.waitForFunction(y=>document.querySelector(".portrait-picker").scrollTop<y-30&&window.portraitScrollEnded,during.outer);
+   reader=await geometry();assert.equal(reader.role,"status");assert.ok(reader.outer<during.outer);
+ }
+ await p.evaluate(()=>{window.portraitReveals=[];const old=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.closest(".portrait-picker"))portraitReveals.push(this.textContent);return old.apply(this,args);};});
+ release.resolve();let after;
+ if(mode!=="saved"){
+   await dialog.getByText("The profile changed. Close and reopen to review.",{exact:true}).waitFor();
+   await p.clock.runFor(200);await p.waitForTimeout(150);after=await geometry();assert.equal(after.text,"Close");
+ }else{
+   await dialog.waitFor({state:"detached"});await p.locator("#portraits").getByRole("button",{name:"Change portrait",exact:true}).waitFor();
+   after=await p.evaluate(()=>({tag:document.activeElement.tagName,text:document.activeElement.textContent}));
+ }
+ reveals=await p.evaluate(()=>portraitReveals);console.log("PORTRAIT_CURRENT_READER",JSON.stringify({width,height,mode,before,chosen,cancel,save,during,reader,after,reveals,posts:posts.map(r=>r.body)}));
+ assert.deepEqual(posts,[{op:"portrait",body:{member_id:"owner",portrait:"p01",previous:"p02"}}]);
+ assert.ok(chosen.checked&&chosen.hit,JSON.stringify(chosen));
+ assert.ok(cancel.full&&cancel.textFull&&cancel.hit,JSON.stringify(cancel));
+ assert.ok(save.full&&save.textFull&&save.hit,JSON.stringify(save));
+ assert.equal(during.role,"status");assert.ok(during.full&&during.textFull&&during.hit,JSON.stringify(during));
+ if(mode!=="saved"){
+   assert.equal(await dialog.locator(".portrait-note").getAttribute("tabindex"),null);
+   if(mode==="reader scrolled")assert.deepEqual(reveals.filter(text=>text==="Close"),[],"Actual newer reader motion prevents explicit reveal.");
+   else assert.ok(after.full&&after.textFull&&after.hit,JSON.stringify(after));
+   await p.keyboard.press("Enter");await dialog.waitFor({state:"detached"});
+   assert.equal(await p.locator("#portraits .avatar").getAttribute("data-portrait"),"p03");
+   assert.equal(posts.length,1);
+ }else assert.equal(after.text,"Change portrait");
+});

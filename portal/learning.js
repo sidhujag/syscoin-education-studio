@@ -81,7 +81,7 @@ function editor(title,save,commit,build){
     submit.disabled=!collect();
   }
   form.oninput=form.onchange=valid;
-  form.onkeydown=e=>{if(e.key==="Enter"&&e.target.tagName==="INPUT")e.preventDefault();};
+  form.onkeydown=e=>{if(!e.isComposing&&e.keyCode!==229&&e.key==="Enter"&&e.target.tagName==="INPUT")e.preventDefault();};
   form.onsubmit=e=>{
     e.preventDefault();
     const request=collect();

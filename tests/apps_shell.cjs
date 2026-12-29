@@ -1315,6 +1315,30 @@ test("Apps chooser · scrolling to "+(end?"footer":"search")+" before rotation"+
   assert.deepEqual(writes,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
 });
 
+for(const width of [320,1180])test("Member tool picker · composing Escape leaves the app open at "+width,async t=>{
+  const {p,dm,state,pick,requests}=await mount(t,{width,builtinsOnly:true});
+  const tool={name:"check",version:"v1",title:"Check a build",native:true,effect:"read",present:false,inputSchema:{type:"object",required:["recipient"],properties:{recipient:{type:"string",title:"Recipient","x-studio-picker":"member"}}}};
+  state.hook=d=>d.action==="describe"?{item:tool}:d.action==="tools"?{items:[tool],next:null}:null;
+  await dm();await pick();
+  if(width>=600)await button(p,"Expand app").click();
+  const input=p.getByRole("combobox",{name:"Recipient"}),list=p.getByRole("listbox");
+  await input.fill("Sam");await list.waitFor();await input.press("Escape");await list.waitFor({state:"hidden"});
+  const panel=p.locator(".apps-host[open]");assert.ok(await panel.isVisible());
+  const expanded=()=>panel.evaluate(e=>e.classList.contains("apps-expanded"));
+  assert.equal(await expanded(),width>=600);
+  for(const mode of ["flag","229"]){
+    const prevented=await input.evaluate((e,mode)=>{const event=new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true,isComposing:mode==="flag"});if(mode==="229")Object.defineProperty(event,"keyCode",{value:229});e.dispatchEvent(event);return event.defaultPrevented;},mode);
+    // The enclosing chat deliberately cancels native dialog Escape during
+    // composition; it must not navigate the Apps panel or alter the field.
+    assert.ok(await input.isVisible(),JSON.stringify({mode,prevented}));assert.equal(await input.inputValue(),"Sam");
+    assert.equal(await expanded(),width>=600,mode);
+  }
+  await input.press("Escape");
+  if(width>=600)await p.waitForSelector(".apps-host[open]:not(.apps-expanded)");
+  else await p.locator(".ap-form").waitFor({state:"hidden"});
+  assert.equal(requests.some(d=>d.action==="call"),false);
+});
+
 // Test real JSON on both sides of the browser boundary. Parsing either body
 // as a JS number in the harness would hide a request for the wrong build.
 for(const [first,second] of [["9007199254740992","9007199254740993"],

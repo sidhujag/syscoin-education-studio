@@ -33421,6 +33421,68 @@ for(const width of [320,1180])test("Team hierarchy · direct long assignment rem
  assert.match(await task.innerText(),/研究方法の検証/);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Shared member lookup · modified vertical arrows preserve native input editing at "+width,async t=>{
+ const {p,inspect,posts,reads}=await learningPage(t,width,"settings",data=>{
+   data.roster.push(...["target-a","target-b"].map(id=>({id,name:"Cora Rivera",role:"Researcher",rank:"staff",manager_id:"eng",simulated:false})));
+   data.service_members.push("target-a","target-b");
+ });
+ await inspect("New permission");
+ const actor=p.locator(grantForm+"[name=actor]"),picker=p.locator("#permissions [role=listbox]"),text="rivera researcher";
+ const selection=()=>actor.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]);
+ async function reopen(){
+   await actor.fill("");await actor.fill(text);await picker.waitFor();
+   await actor.evaluate(e=>e.setSelectionRange(7,7));
+   assert.deepEqual((await selection()).slice(0,3),[text,7,7]);
+ }
+ const count=reads.filter(r=>r==="learning").length;
+ for(const key of ["Shift+ArrowUp","Shift+ArrowDown","Control+ArrowUp"]){
+   await reopen();await actor.press("Escape");await picker.waitFor({state:"hidden"});
+   // Compare with the exact mounted input's native default, bypassing only
+   // its popup key handler for the single comparison arrow.
+   await actor.evaluate(e=>{function native(event){if(event.key==="ArrowUp"||event.key==="ArrowDown"){event.stopImmediatePropagation();e.removeEventListener("keydown",native,true);}}e.addEventListener("keydown",native,true);});
+   await actor.press(key);const native=await selection();
+   if(key.startsWith("Shift"))assert.ok(native[1]!==native[2],JSON.stringify({key,native}));
+   await reopen();await actor.press(key);assert.deepEqual(await selection(),native,JSON.stringify({key,native}));
+   await picker.waitFor({state:"hidden"});
+   assert.equal(await actor.getAttribute("aria-expanded"),"false");
+   assert.equal(await actor.getAttribute("aria-activedescendant"),null);
+   await reopen();await actor.press("Escape");await picker.waitFor({state:"hidden"});
+   await actor.press(key);assert.deepEqual(await selection(),native);
+   await picker.waitFor({state:"hidden"});
+ }
+ // Modified paging belongs to native editing/scroll, not the popup.
+ for(const key of ["Shift+PageUp","Control+PageDown","Alt+PageUp","Meta+PageDown"]){
+   await reopen();
+   await actor.evaluate(e=>{e.addEventListener("keydown",function capture(event){
+     if(event.key!=="PageUp"&&event.key!=="PageDown")return;
+     e.removeEventListener("keydown",capture,true);e.pagingEvent=event;
+   },true);});
+   await actor.press(key);
+   const prevented=await actor.evaluate(e=>{const event=e.pagingEvent;delete e.pagingEvent;return event?.isTrusted?event.defaultPrevented:null;});
+   assert.equal(prevented,false,key);await picker.waitFor({state:"hidden"});
+ }
+ // A synthetic composing sequence models the browser key contract, not
+ // an actual OS IME. Neither arrow nor Enter belongs to member selection.
+ for(const composing of ["flag","229"])for(const open of [true,false]){
+   await reopen();if(!open)await actor.press("Escape");
+   const before=await selection(),expanded=await actor.getAttribute("aria-expanded"),active=await actor.getAttribute("aria-activedescendant");
+   const result=await actor.evaluate((e,mode)=>["ArrowDown","Enter"].map(key=>{
+     const event=new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true,isComposing:mode==="flag"});
+     if(mode==="229")Object.defineProperty(event,"keyCode",{value:229});
+     e.dispatchEvent(event);return event.defaultPrevented;
+   }),composing);
+   assert.deepEqual(result,[false,false]);
+   assert.deepEqual(await selection(),before);
+   assert.equal(await actor.getAttribute("aria-expanded"),expanded);
+   assert.equal(await actor.getAttribute("aria-activedescendant"),active);
+ }
+ await reopen();const before=await selection();
+ await actor.press("ArrowDown");const first=await actor.getAttribute("aria-activedescendant");
+ await actor.press("ArrowDown");const next=await actor.getAttribute("aria-activedescendant");
+ assert.ok(first&&next&&first!==next);assert.deepEqual(await selection(),before);
+ assert.equal(await picker.getByRole("option").count(),2);
+ assert.equal(reads.filter(r=>r==="learning").length,count);assert.deepEqual(posts,[]);
+});
 for(const width of [320,1180])test("Agent permissions · shared member lookup searches the exact eligible roster at "+width,async t=>{
  const page=await learningPage(t,width,"settings",data=>{
    for(let i=0;i<93;i++)data.roster.push({id:"agent-"+i,name:"Member "+String(i).padStart(2,"0"),role:"Contributor",rank:"staff",manager_id:"eng",simulated:false});

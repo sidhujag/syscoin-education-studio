@@ -1211,12 +1211,18 @@ export function memberLookup(input,members){
       input.scrollIntoView({block:"nearest",inline:"nearest"});
   }
   input.addEventListener("keydown",e=>{
+    // IME navigation/confirmation belongs to the composing input, never
+    // to the member suggestion list (including legacy keyCode 229).
+    if(e.defaultPrevented||e.isComposing||e.keyCode===229)return;
     if(e.key==="Escape"&&!list.hidden){e.preventDefault();e.stopPropagation();close();revealField();}
     else if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+      // Modified arrows belong to native input editing, not member choice.
+      if(e.shiftKey||e.ctrlKey||e.altKey||e.metaKey){if(!list.hidden)close();return;}
       e.preventDefault();if(list.hidden)show();
       if(options.length)highlight(index<0?(e.key==="ArrowDown"?0:options.length-1):
         (index+(e.key==="ArrowDown"?1:-1)+options.length)%options.length);
     }else if((e.key==="PageDown"||e.key==="PageUp")&&!list.hidden){
+      if(e.shiftKey||e.ctrlKey||e.altKey||e.metaKey){close();return;}
       // A single wrapped result may be taller than the popup; read it
       // without changing the highlighted member or sending the form.
       e.preventDefault();fitPopup();list.scrollIntoView({block:"nearest",inline:"nearest"});

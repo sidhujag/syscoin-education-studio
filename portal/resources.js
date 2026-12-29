@@ -11,9 +11,11 @@ export function resourcePanel({api,visible,expires,members}){
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
   const projects=projectAccounts({members,visible:resourceVisible});
   const serviceSlot=()=>$("provider").value;
-  function placeStatus(inForm=false){
-    if(inForm)$("compute").append(status);
+  function placeStatus(inForm=false,keepFocus=false){
+    const focused=keepFocus&&document.activeElement===status;
+    if(inForm)$("compute").querySelector(".buttons").before(status);
     else if(status.nextElementSibling!==refresh)refresh.before(status);
+    if(focused&&document.activeElement!==status)status.focus({preventScroll:true});
   }
   const selectedProvider=()=>inventory?.providers[serviceSlot()]||{revision:0,configured:false};
   const providerIdentity=()=>JSON.stringify([serviceSlot(),selectedProvider().revision]);
@@ -468,7 +470,7 @@ export function resourcePanel({api,visible,expires,members}){
     const prev=retired?inventory.providers[slot]:server?inventory?.servers[slot]:selectedProvider();
     const name=target.selectedOptions[0].textContent;
     const token=action==="save"?tokenFile():undefined;
-    const origin=action==="remove"?retired?.button||removeKey:!action&&!poll?refresh:null;
+    const origin=action==="remove"?retired?.button||removeKey:action==="check"?$("compute-check"):!action&&!poll?refresh:null;
     if(action==="remove"){
       const ready=()=>prev?.configured&&inventory?.providers[slot]===prev&&!requesting&&resourceVisible()&&fresh()&&
         !keyEditing()&&!origin.disabled&&(retired?retiredList.contains(origin)&&prev.retired&&prev.revision===retired.revision:current()===slot);
@@ -487,17 +489,18 @@ export function resourcePanel({api,visible,expires,members}){
     clearTimeout(resourceTimer);hideResources();
     const parked=captureSelectorFocus(poll,epoch);
     const busy=()=>{requesting=true;resourceControls();};
-    if(!poll){placeStatus();text("resource-status",action?"Checking…":"Refreshing…");}
+    if(!poll){placeStatus(action==="check");text("resource-status",action?"Checking…":"Refreshing…");}
     if(readFocus){
       readingRefresh=readFocus;readFocus.park(status,busy);
     }else if(parked)parked.reader.park(parked.label,busy);
     else busy();
-    let helpFocus,selectorFocused;
+    let helpFocus,selectorFocused,revealCheck=false;
     // Sample the reader's actual viewport before the response changes the
     // status or collapses/restores the resource body.
     const captureViewport=()=>{
       captureProjectMotion();
-      readFocus?.beforeApply();parked?.reader.beforeApply();
+      if(readFocus?.beforeApply()&&action==="check")revealCheck=true;
+      parked?.reader.beforeApply();
       selectorFocused??=parked&&document.activeElement===parked.label;
       if(poll)helpFocus??=captureHelpFocus();
     };
@@ -554,6 +557,12 @@ export function resourcePanel({api,visible,expires,members}){
       if(!poll)text("resource-status",message);
     }catch(e){
       if(epoch!==resourceEpoch||!resourceVisible())return;
+      // A failed check hides its form. Move its existing status outside while
+      // retaining only the current reader, before sampling the final handoff.
+      if(action==="check"){
+        if(readFocus)readFocus.relocate(()=>placeStatus(false,true));
+        else placeStatus(false,true);
+      }
       captureViewport();
       placeStatus();
       const pendingImage=!action&&preparation()?.state==="unconfirmed";
@@ -578,7 +587,23 @@ export function resourcePanel({api,visible,expires,members}){
              !next.disabled&&next.getClientRects().length)next.focus({preventScroll:true});
           clearSelectorFocus();
         }
-        if(readingRefresh===readFocus)readFocus?.handoff(refresh);
+        if(readingRefresh===readFocus){
+          const same=action==="check"&&inventory&&current()===slot&&selectedProvider().revision===prev.revision&&
+            !origin.hidden&&!origin.disabled;
+          const next=same?origin:refresh;
+          readFocus?.handoff(next);
+          // When the reader still owns a Check, keep its result and the
+          // current action together whenever both fit in this viewport.
+          const place=revealCheck&&document.activeElement===next&&elementPlacement(next);
+          if(place){
+            const {rect,clip}=place,feedback=status.getBoundingClientRect();
+            const top=Math.min(rect.top,feedback.top),bottom=Math.max(rect.bottom,feedback.bottom);
+            if(bottom-top<=clip.bottom-clip.top){
+              const delta=top<clip.top?Math.floor(top-clip.top):bottom>clip.bottom?Math.ceil(bottom-clip.bottom):0;
+              if(delta)scrollBy({top:delta,behavior:"instant"});
+            }
+          }
+        }
         restoreHelpFocus(helpFocus);
         if(poll)helpScroll.snapshot(); // Rebase an ongoing gesture after the report layout.
         nextReport();

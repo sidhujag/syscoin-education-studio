@@ -70,7 +70,7 @@ export function projectAccounts({members,visible}){
       block.append(node("summary","",title+" · "+(delivery==="verified"?(local?"local file verified":"status verified"):delivery)));
       // Use the read-only account/job identity, not a human-readable label or
       // destination. Account revisions and other jobs cannot inherit focus.
-      const key=JSON.stringify([r.provider,r.account_id||null,r.account_id?null:r.handle,r.revision,r.id??null,r.mode??null]);
+      const key=JSON.stringify([r.binding,r.provider,r.account_id||null,r.account_id?null:r.handle,r.revision,r.id??null,r.mode??null]);
       block.dataset.channelReceipt=key;
       // Historical revisions can share a display label. Only the exact
       // channel receipt identity owns its disclosure.

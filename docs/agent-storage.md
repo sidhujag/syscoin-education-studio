@@ -27,8 +27,17 @@ A [portable export](independent-agent.md#personal-data-and-recovery) omits the S
 | --- | --- |
 | Missing slot | Verify the volume and slot name before creating a new identity. |
 | Duplicate creation | Reopen the existing slot and check the identity. |
+| Interrupted creation | Stop enrollment and check the named database before retrying. Follow the steps below. |
 | Wrong key or file | Check the original operator key and slot. Restore a verified backup if needed. |
 | Busy or unavailable disk | Wait for the writer or disk to recover. Check the last committed state before retrying. |
+
+### If enrollment stops during creation
+
+The worker commits a private staging file before linking it to the chosen database name. A sudden process exit can leave an `.agent-*.new` file. It may be an unfinished attempt or a second name for the same database. The worker opens only the chosen database.
+
+1. Stop all writers and enrollments in that directory. Confirm the intended volume, operator and slot.
+2. If the named database exists, reopen it and check its identity. If it is missing on a first enrollment, retry creation. For a previously enrolled agent, restore its verified backup.
+3. Once the identity is verified, remove only staging names known to belong to the interrupted attempt. Never substitute one for a backup. A running worker may still need its staging file.
 
 ## Test process loss and a shared connection outage
 

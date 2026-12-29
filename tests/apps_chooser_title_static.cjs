@@ -38,7 +38,7 @@ test(`Chooser full app titles ${width}px, ${scale}x, ${forcedColors}`,async t=>{
     return {rows,menuHorizontal:menu.scrollWidth<=menu.clientWidth+1,listHorizontal:list.scrollWidth<=list.clientWidth+1};
   },{names,scale});
   assert.deepEqual(result.rows.map(r=>r.name),names);
-  for(const row of result.rows)assert.ok(row.full&&row.horizontal,JSON.stringify(row));
+  for(const row of result.rows)assert.ok(row.lines>0&&row.full&&row.horizontal,JSON.stringify(row));
   assert.equal(result.rows.at(-1).lines,1,'A short name still uses one line');
   assert.ok(result.menuHorizontal&&result.listHorizontal,JSON.stringify(result));
   // No request or activation; the list itself retains native keyboard focus.

@@ -14,7 +14,7 @@ def payload(item):
 
 
 def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_events=(),
-           prompt_ids=(),speech_only=False):
+           prompt_ids=()):
     """Return original rows in packing priority and whether this view may be incomplete.
 
     Look back one extra page per source so a busy thread cannot consume the
@@ -26,8 +26,7 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
     # Reserve space for bounded evidence already in the prompt. A live
     # session's seen IDs may grow throughout the call and only filter rows.
     depth=min(128,2*limit+len(exclude_events)+len(prompt_ids))
-    rows=attention.observations(db,agent,approved,limit=depth,per_source=True,speech_only=speech_only,
-                                exclude_ticket=exclude_ticket)
+    rows=attention.observations(db,agent,approved,limit=depth,per_source=True,exclude_ticket=exclude_ticket)
     # Each adapter reads its own bounded page. A full page can hide older
     # observations even when none of its rows can enter the current prompt.
     counts=Counter(item["source"] for item in rows)

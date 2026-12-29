@@ -58,11 +58,8 @@ def end_direct(db,record,session,*,closed):
     if (not call or call["binding"]!=digest(record) or call["session"]!=digest(session)
             or closed and call["state"]!="ended"):
         raise ValueError("Check the original local call receipt.")
-    changed=db.execute("""UPDATE agent_direct_observers SET state=? WHERE ticket=? AND session=? AND state='attached'""",
-               ("closed" if closed else "unknown",record["ticket"],digest(session))).rowcount
-    if changed and not closed and db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_private_captions'").fetchone():
-        # Only forwarded meeting context still needs a qualified close.
-        db.execute("DELETE FROM agent_private_captions WHERE ticket=? AND role='context'",(record["ticket"],))
+    db.execute("""UPDATE agent_direct_observers SET state=? WHERE ticket=? AND session=? AND state='attached'""",
+               ("closed" if closed else "unknown",record["ticket"],digest(session)))
 
 
 def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=None):
@@ -108,8 +105,6 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
             raise ValueError("Renderer stream fragments have no provider timing.")
         if kind=="session.input_transcript.delta" and start==end:
             continue  # A zero-duration native provider echo is not received audio.
-        if late and forwarded:
-            continue
         try:
             body=text(event["delta"],2000 if forwarded else 8192)
         except ValueError:
@@ -190,16 +185,18 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
 
 def _receipt_filter(db):
     """The original relay qualifies received input and own drafts at capture."""
-    received="(o.role IN ('user_complete','user_partial') OR (o.role='user' AND o.end>o.start))"
+    # An admitted room update is received context even when the other tile's
+    # audio was suppressed. Its zero timestamps never qualify it as speech.
+    received="(o.role IN ('user_complete','user_partial','context') OR (o.role='user' AND o.end>o.start))"
     valid=" AND (o.role!='user' OR o.end>o.start)"
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_direct_observers'").fetchone():
         # A worker can stop before writing a terminal. Expiry and voice
-        # withdrawal govern new captures, not the agent's existing speech.
+        # withdrawal govern new captures, not existing observations.
         observed=f"""EXISTS (SELECT 1 FROM agent_direct_observers d
             WHERE d.ticket=c.ticket AND d.session=c.session AND
-            ({received} OR o.role IN {OUTPUT_ROLES} OR (d.state='closed' AND c.state='ended')))"""
-        # Meet rows written before local observer attachment keep their
-        # previous receipt rule; no retroactive active-output authorization.
+            ({received} OR o.role IN {OUTPUT_ROLES}))"""
+        # Older Meet captures without an observer still require an ended
+        # call for the agent's own drafts.
         prior_meet="(c.channel='Meet' AND NOT EXISTS (SELECT 1 FROM agent_direct_observers d WHERE d.ticket=c.ticket))"
         return valid+f" AND ({observed} OR ({prior_meet} AND ({received} OR c.state='ended')))"
     return valid+f" AND c.channel!='Studio call' AND ({received} OR c.state='ended')"
@@ -218,7 +215,7 @@ def _has_dispositions(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_caption_dispositions'").fetchone()
 
 
-def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_only=False,speech_only=False,exclude_ticket=None,all_pending=False,count_only=False,exists_only=False):
+def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_only=False,exclude_ticket=None,all_pending=False,count_only=False,exists_only=False):
     """Reopen exact receipt-backed local observations, including received input."""
     from . import agent_live, agent_messages
     placement=agent_messages._scope(db)
@@ -234,9 +231,6 @@ def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_
         return False if exists_only else 0 if count_only else ()
     conditions=(" AND d.retained IS NULL" if disposition and pending_only else
                 " AND d.retained=1" if retained_only else "")
-    if speech_only:
-        # Forwarded meeting context is separate from both sides of speech.
-        conditions+=" AND o.role!='context'"
     args=[channel,scope(seat)]
     if exclude_ticket is not None:
         conditions+=" AND o.ticket!=?"

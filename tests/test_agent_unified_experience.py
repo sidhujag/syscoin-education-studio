@@ -936,7 +936,9 @@ class UnifiedExperience(TestCase):
         goal=self.agent.goal("Consider recent conversation and speech.",loop=dict(route=ROUTE,effort="low",steps=2,budget_micros=0))
         def decide(route,prompt,**kw):
             recent=json.loads(prompt)["your_memory"]["recent_observations"]
-            self.assertNotIn(forwarded,str(recent))
+            context,=[item for item in recent if item.get("text")==forwarded]
+            self.assertEqual((context["direction"],context["audience"],context["speech"]),
+                             ("context","meeting","context_sent"))
             for text in (own_dm,own_group,own_voice,own_meet,unknown):
                 row,=[item for item in recent if item.get("text")==text]
                 self.assertEqual(row["direction"],"outgoing")
@@ -946,7 +948,7 @@ class UnifiedExperience(TestCase):
         with patch.object(agent_models,"complete",side_effect=decide) as model:
             self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
             self.assertEqual(model.call_count,1)
-        self.assertFalse(any(speech in str(self.team.sent) for speech in (CAPTION,own_voice,heard_meet,own_meet,unknown)))
+        self.assertFalse(any(text in str(self.team.sent) for text in (CAPTION,own_voice,heard_meet,own_meet,unknown,forwarded)))
         # Retained source cards and reflections reopening exact original
         # observations use the same direction and unconfirmed speech labels.
         self.agent.consume_observations([by_text[own_voice]["id"]],retain=True)

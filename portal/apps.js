@@ -544,11 +544,17 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
       input.addEventListener("input",()=>input.setCustomValidity(
         entry.value()===false?"Choose Yes to continue, or go back to leave this unchanged.":""));
     }
+    // Capture the control's rendered default before restoring an edit.
+    // Clearing a preset can be a valid answer, and restoring it undoes the edit.
+    const initial=input.value;
     if(draft.has(key)){
       input.value=draft.get(key);
       input.dispatchEvent(new Event("input"));
     }
-    input.oninput=()=>draft.set(key,input.value);
+    input.oninput=()=>{
+      if(input.value===initial)draft.delete(key);
+      else draft.set(key,input.value);
+    };
     // Only the native Studio operation path receives a roster callback.
     const picker=app?.native&&tool.native&&members&&s["x-studio-picker"]==="member"&&input.type==="text"?
       memberLookup(input,members):null;
@@ -748,7 +754,8 @@ export function createApps(host){
   let discovery=false,reloadSearch,settingsChange=0,checking,providerView,matchFocus;
   const installs=new Map();
   const current=()=>stack.at(-1);
-  const valid=o=>!document.hidden&&(!host.current||host.current(o));
+  const currentSource=o=>!host.current||host.current(o);
+  const valid=o=>!document.hidden&&currentSource(o);
   const live=token=>token===serial&&!!current()&&valid(origin);
   const message=e=>e?.status>=400&&e.status<500?e.message:"Couldn’t load this right now. Check your connection and try again.";
   const definite=e=>e?.status>=400&&e.status<500&&e.status!==408;
@@ -766,8 +773,12 @@ export function createApps(host){
     if(rect.top<top||rect.height>pane.clientHeight)pane.scrollTop+=Math.floor(rect.top-top);
     else if(rect.bottom>bottom)pane.scrollTop+=Math.ceil(rect.bottom-bottom);
   }
+  const responseDirty=answer=>!!(answer?.draft?.size&&!answer.sending);
+  function retireResponse(answer){
+    if(answer){answer.draft?.clear();delete answer.draft;delete answer.refusal;}
+  }
   function dropResponse(view){
-    view?.responseDraft?.draft.clear();
+    retireResponse(view?.responseDraft);
     if(view)delete view.responseDraft;
   }
   function stopMatchFocus(){matchFocus?.finish();}
@@ -811,8 +822,9 @@ export function createApps(host){
     b.replaceChildren(icon(expanded?"restore":"expand"));
   }
   function launch(view,launcher,previous=null){
-    origin=host.origin(launcher);
-    if(!valid(origin))return;
+    const next=host.origin(launcher);
+    if(!valid(next)||!canDiscard())return;
+    origin=next;
     finishCheck(true);
     stack.forEach(dropResponse);stack.length=0;expanded=false;frame.classList.remove("ap-wide");
     host.show(false,launcher);
@@ -836,6 +848,7 @@ export function createApps(host){
     stack.push(view);paint(Boolean(view.scroll),focus??(stack.length===1||host.root.contains(document.activeElement)||document.activeElement===document.body));
   }
   function back(){
+    if(!canDiscard())return;
     if(stack.length<2)return close();
     const from=stack.pop();dropResponse(from);
     // A provider view checks its own operation. Its prior page can still
@@ -1297,7 +1310,7 @@ export function createApps(host){
     const size=toolButton(expanded?"restore":"expand",expanded?"Return to panel":"Expand app",resize);
     size.classList.add("ap-size");size.dataset.panelControl="size";
     const previous=toolButton("back","Back",back);previous.dataset.panelControl="back";
-    const dismiss=toolButton("close","Close Apps",close);dismiss.dataset.panelControl="close";
+    const dismiss=toolButton("close","Close Apps",()=>{if(canDiscard())close();});dismiss.dataset.panelControl="close";
     top.replaceChildren(previous,title,size,dismiss);
     if(v.checkReturn){
       delete v.checkReturn;
@@ -1443,7 +1456,7 @@ export function createApps(host){
       notice.textContent=Array.from(out.children).some(el=>!el.hidden)?"":term?"No matching updates on this page.":empty;
     }
     function retryRead(append,event){
-      if(!["directory","shared","updates"].includes(v.kind)||document.activeElement!==event.currentTarget)return load(append);
+      if(document.activeElement!==event.currentTarget)return load(append);
       const r=event.currentTarget.getBoundingClientRect(),b=body.getBoundingClientRect();
       const park={scroll:body.scrollTop,reveal:r.top>=Math.max(0,b.top+body.clientTop)&&
         r.bottom<=Math.min(innerHeight,b.top+body.clientTop+body.clientHeight),guard:new AbortController()};
@@ -2275,6 +2288,59 @@ export function createApps(host){
     if(!drafts.has(name))drafts.set(name,{app:app.id,fields:new Map(),id:Symbol()});
     return drafts.get(name);
   }
+  function draftForm(app,tool,draft,submit,choice){
+    const controls=operationForm(app,tool,draft.fields,submit,choice,null,host.owner?host.members:null);
+    controls.form.oninput=()=>{draft.edited=true;};
+    return controls;
+  }
+  // Tool inputs survive navigation within this workspace. A response lives
+  // only in its own reader, even if another copy shows the same question.
+  function hasDraft(scope){
+    // A request can still need its receipt even when it used only defaults.
+    if(!scope&&(calls.size||[...drafts.values()].some(({fields,edited})=>edited&&fields.size)))return true;
+    if((!scope||scope.contains(host.root))&&stack.some(v=>responseDirty(v.responseDraft)))return true;
+    for(const [slot,render] of cards)
+      if(render?.hasDraft?.()&&(!scope||scope.contains(slot)))return true;
+    return false;
+  }
+  // A fresh row can replace an editor even when only a byline or reply
+  // count changed. Hand off the existing inputs once, within this reader.
+  // Recheck permission on the newly mounted row before showing any answer.
+  function rememberResponses(scope){
+    const held=new Map(),entry=session;
+    for(const [slot,render] of cards){
+      const answer=scope.contains(slot)&&render?.answer?.();
+      if(answer)held.set(slot.dataset.appEvent,answer);
+    }
+    if(!held.size)return;
+    const restore=()=>{
+      if(entry===session)for(const [slot,render] of cards){
+        const answer=held.get(slot.dataset.appEvent);
+        if(answer&&slot.isConnected&&scope.contains(slot))render?.restoreAnswer?.(answer);
+      }
+      held.clear();
+    };
+    restore.hasDraft=()=>entry===session&&[...held.values()].some(responseDirty);
+    return restore;
+  }
+  function needsResponseCheck(scope){
+    for(const [slot,render] of cards)
+      if(render?.deferred?.()&&scope.contains(slot))return true;
+    return false;
+  }
+  // Only explicit navigation can ask. Session and access changes still
+  // retire the editor immediately.
+  function canReplace(scope,other=false){
+    return !other&&!hasDraft(scope)||confirm("Discard unsent private responses?");
+  }
+  function canDiscard(scope){
+    if(!canReplace(host.root,scope&&hasDraft(scope)))return false;
+    // A participant's Back stack can reattach this very pane. Honor the
+    // discard while its editors are still mounted, including on an unchanged read.
+    if(scope)for(const [slot,render] of cards)
+      if(scope.contains(slot)&&render?.hasDraft?.())render.discardDraft();
+    return true;
+  }
   const sameReceipt=(r,app,source)=>r.native===true&&r.present===false&&
     r.app===app.id&&r.revision===app.revision&&r.request_id===source;
   async function toolPage(view,token,inlineArgs,loading){
@@ -2314,9 +2380,9 @@ export function createApps(host){
     }
     // A draft belongs to the particular target. Outstanding requests stay
     // visible even if the original form was reached by a different route.
-    const {fields:draft,id:formId}=draftFor(app,key,choice,invite);
+    const draft=draftFor(app,key,choice,invite),formId=draft.id;
     const note=status(),{form,run,actions}=review?changeReview(app,item,review,submit,back,retry,choice):
-      operationForm(app,item,draft,submit,choice,null,host.owner?host.members:null);
+      draftForm(app,item,draft,submit,choice);
     const action=run?.textContent;
     if(!review)current().hasInputs=!!form.querySelector("input,select,textarea");
     async function submit(args,run){
@@ -2342,6 +2408,7 @@ export function createApps(host){
       if(change)view.submission=record;
       if(app.native)record.again={body,tool,choice};
       calls.set(key,record);
+      if(!retry)draft.edited=false;
       for(const entry of form.elements)entry.disabled=true;
       run.textContent=change?"Submitting…":app.native?"Loading…":"Running privately…";
       progressInStatus(note,app.native?"You can check My receipts for status.":"You can come back to My results.",
@@ -2375,7 +2442,7 @@ export function createApps(host){
       }catch(e){
         if(calls.get(key)!==record)return;
         const denied=!retry&&definite(e)&&(app.native||e.status!==409);
-        if(denied)calls.delete(key);
+        if(denied){calls.delete(key);draft.edited=true;}
         settle(record,denied?e:null);
         if(!live(token))return;
         if(denied)rejected(e);
@@ -2452,7 +2519,7 @@ export function createApps(host){
       note.append(check);
       if(held&&!previous.pending&&!app.native)note.append(button("Start a new request",()=>{
         if(!live(token)||calls.get(key)!==previous)return;
-        calls.delete(key);draft.clear();paint();
+        calls.delete(key);draft.fields.clear();paint();
       },"ap-link"));
       if(!previous.pending)recoverFocus(note.querySelector("button"));
     }
@@ -2910,8 +2977,7 @@ export function createApps(host){
       else if(next)card(slot,next);
       else slot.replaceChildren();
       // An unchanged projection keeps its existing editor and caret.
-      const render=cards.get(slot);
-      if(render)render.confirmed=scope;
+      cards.get(slot)?.confirmQuestion?.(scope);
     }
   }
   function ownsQuestionFocus(){
@@ -3072,7 +3138,7 @@ export function createApps(host){
         }
         if(calls.has(key)||Object.keys(item.inputSchema?.properties||{}).length>4)return fullForm();
         const draft=draftFor(app,key,null,c);
-        const {form,run}=operationForm(app,item,draft.fields,args=>{
+        const {form,run}=draftForm(app,item,draft,args=>{
           if(!form.isConnected)return;
           hide();
           if(!valid(context)||draftFor(app,key,null,c)!==draft){
@@ -3259,7 +3325,7 @@ export function createApps(host){
     const actions=div("choices"),editor=div("inline"),notice=status(),buttons=[];
     const readerPort=()=>notice.closest(".ap-scroll,#messages,.discussion-list,.ph-feed");
     const receiptOwner=Symbol();
-    let sent=c.sent===true,editing=null,submitted=null;
+    let sent=c.sent===true,editing=null,answer=null;
     if(interactive)box.append(actions,editor,notice);
     if(!full){
       const open=button("Open",e=>openCard(c,false,e.currentTarget),"ap-open");
@@ -3267,8 +3333,9 @@ export function createApps(host){
     }
     slot.replaceChildren(box);
     const bound=host.origin(slot);
-    const mounted=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&
-      (valid(bound)||sameInlineSource(slot,bound));
+    const attached=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&
+      (currentSource(bound)||sameInlineSource(slot,bound));
+    const mounted=()=>!document.hidden&&attached();
     for(const action of choices){
       const b=button(action.label,()=>choose(action,b),"ap-choice");labelAction(b,action);
       b.dataset.returnKey="response:"+action.id;buttons.push(b);actions.append(b);
@@ -3278,13 +3345,28 @@ export function createApps(host){
     // its Retry button beside a replacement that reused the event number.
     const previous=votes.get(c.event);
     if(previous?.question&&previous.question!==projection)votes.delete(c.event);
-    render.confirmed=questions.get(c.event);
+    render.deferred=()=>!!answer?.draft&&!answer.sending&&!editing;
+    render.confirmQuestion=scope=>{
+      render.confirmed=scope;
+      // A background redraw can replace the row. Show retained inputs only
+      // after a fresh read confirms the same question in a visible reader.
+      if(render.deferred()&&mounted()){restoreAnswer(answer);render();}
+    };
+    render.confirmQuestion(questions.get(c.event));
     render.question=()=>sent&&!c.sent?{...c,sent:true}:c;
+    if(!full){
+      render.hasDraft=()=>slot.isConnected&&responseDirty(answer);
+      render.discardDraft=clearEditor;
+      // A refused answer still needs its explanation after a redraw,
+      // even when its values match the defaults and need no discard prompt.
+      render.answer=()=>(answer?.sending||answer?.refusal||render.hasDraft())?answer:null;
+      render.restoreAnswer=restored=>{if(!answer)restoreAnswer(restored);};
+    }
     render.refresh=next=>{
-      if(!mounted()||projection!==responseProjection(next))return false;
+      if(!attached()||projection!==responseProjection(next))return false;
       // The full reader may outlive its inline launcher. A successful
       // read also confirms a reused editor, including receipt-only changes.
-      render.confirmed=questions.get(c.event);
+      render.confirmQuestion(questions.get(c.event));
       // This flag confirms a prior answer, never a particular pending
       // request. Preserve its Retry, the editor, selection and launcher.
       if(next.sent===true&&!sent){
@@ -3297,14 +3379,22 @@ export function createApps(host){
     };
     cards.set(slot,render);
     render();
-    const restored=view?.responseDraft;
-    if(restored){
-      const index=c.actions?.findIndex(action=>action.id===restored.action);
-      // A submitted draft leaves the view before dispatch. An exact
-      // reauthorization may still restore an independent, unsent one.
-      if(index>=0&&mounted()&&!bound.readOnly&&c.can_respond)
-        choose(c.actions[index],buttons[index],restored.draft);
-      else dropResponse(view);
+    if(view?.responseDraft)restoreAnswer(view.responseDraft);
+    function restoreAnswer(restored){
+      const index=choices.findIndex(action=>action.id===restored.action),context=host.origin(slot);
+      // A passive repaint can replace the row while its send is in flight.
+      // The exact reader keeps the answer but displays no submitted fields.
+      if(!restored.draft||index<0||!attached()||bound.readOnly||context.readOnly||!c.can_respond||
+         restored.revision!==context.revision||restored.revision!==bound.revision||restored.projection!==projection){
+        if(answer===restored)answer=null;
+        dropResponse(view);return;
+      }
+      if(restored.sending){
+        if(votes.get(c.event)?.response===restored)answer=restored;
+        else dropResponse(view);
+      }else if(document.hidden){
+        answer=restored;render();
+      }else choose(c.actions[index],buttons[index],restored);
     }
     function focus(control,reveal=true){
       if(mounted()&&control?.getClientRects().length){
@@ -3312,14 +3402,14 @@ export function createApps(host){
         if(reveal)control.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
       }
     }
-    function choose(action,trigger,restoredDraft){
+    function choose(action,trigger,restored){
       const job=votes.get(c.event),context=host.origin(slot);
-      if(!mounted()||context.readOnly||!c.can_respond||job&&!job.done&&!restoredDraft)return;
-      if(editing?.action===action.id&&editing.fields.form.isConnected){
+      if(!mounted()||context.readOnly||!c.can_respond||job&&!job.done&&!restored)return;
+      if(editing&&answer.action===action.id&&editing.fields.form.isConnected){
         focus(editing.fields.form.querySelector("input,select,textarea")||editing.fields.run);
         return;
       }
-      if(editing?.draft.size&&editing.fields.form.isConnected){
+      if(editing?.fields.form.isConnected&&responseDirty(answer)){
         notice.textContent="Finish or cancel this response before choosing another.";
         // Reveal the warning and its action together. If both cannot fit,
         // keep Cancel in reach. A tap need not focus the choice in WebKit.
@@ -3327,11 +3417,13 @@ export function createApps(host){
         focus(editing.cancel);
         return;
       }
-      if(job?.done&&!restoredDraft)votes.delete(c.event);
-      notice.style.minHeight="";notice.textContent="";
-      if(!restoredDraft)dropResponse(view);
-      const draft=restoredDraft||new Map(),fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
-        draft,(values,run)=>{
+      if(job?.done&&!restored)votes.delete(c.event);
+      notice.style.minHeight="";notice.textContent=restored?.refusal||"";
+      if(!restored)dropResponse(view);
+      answer=restored||{action:action.id,draft:new Map(),revision:bound.revision,projection};
+      if(view)view.responseDraft=answer;
+      const fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
+        answer.draft,(values,run)=>{
           if(!fields.form.isConnected||!mounted()||run.disabled)return;
           // Match the signed response bound before removing the editable form.
           if(new TextEncoder().encode(JSON.stringify(values)).length>2000){
@@ -3342,32 +3434,28 @@ export function createApps(host){
       labelAction(fields.form.firstElementChild,action);
       const cancel=button("Cancel",()=>{
         if(editing?.cancel!==cancel||!cancel.isConnected)return;
-        const owned=editor.contains(document.activeElement);dropResponse(view);editing=null;editor.replaceChildren();render();if(owned)focus(trigger);
+        const owned=editor.contains(document.activeElement);clearEditor();if(owned)focus(trigger);
       },"ap-link");
-      editing={action:action.id,draft,fields,cancel};
-      showEditor();
-      if(restoredDraft&&job)render();
-      if(document.activeElement===trigger)focus(fields.form.querySelector("input,select,textarea")||fields.run);
-    }
-    function showEditor(){
-      const {action,draft,fields,cancel}=editing;
-      if(view)view.responseDraft={action,draft};
+      editing={fields,cancel};
       editor.replaceChildren(fields.form);
       if(fields.run)editor.append(fields.run);
       editor.append(cancel);
+      if(restored&&job)render();
+      if(!restored&&document.activeElement===trigger)focus(fields.form.querySelector("input,select,textarea")||fields.run);
+    }
+    function clearEditor(){
+      retireResponse(answer);answer=editing=null;dropResponse(view);editor.replaceChildren();render();
     }
     function render(attempt,item,error){
       const job=votes.get(c.event),prior=document.activeElement;
       // A retry can come from either copy of the card. Only the original
       // editor may recover a rejected answer, and only for this request.
-      if(submitted&&submitted.body===attempt?.body&&(!job||job.done)){
-        if(attempt.correctable&&mounted()&&c.can_respond&&!host.origin(slot).readOnly&&c.stamp===attempt.body.stamp)
-          editing=submitted.editor;
-        submitted=null;
-      }
+      const own=answer&&attempt?.response===answer;
       const parked=receiptReader?.notice===notice&&receiptReader.job===attempt?receiptReader:null;
       function draw(){
-        const blocked=!!job&&!job.done;
+        if(own&&!answer.draft){answer=null;dropResponse(view);}
+        if(own&&answer?.refusal&&!document.hidden)restoreAnswer(answer);
+        const blocked=!!job&&!job.done||render.deferred();
         buttons.forEach(b=>{
           setButtonDestination(b,blocked);
           b.disabled=!c.can_respond||blocked;
@@ -3379,10 +3467,9 @@ export function createApps(host){
         if(!job){
           // Reattach a refused answer before handing off focus to its
           // notice so the reader sees the final layout.
-          const other=editing&&attempt&&editing.fields.form.isConnected;
-          if(editing&&!other)showEditor();
+          const other=editing&&attempt&&!own;
           notice.textContent=other?"Your draft is unsent. The other response was declined.":
-            error|| (sent?"You already sent a response.":"");
+            (editing&&answer.refusal||error)||(sent?"You already sent a response.":"");
           return notice;
         }
         if(!editing)editor.replaceChildren();
@@ -3451,27 +3538,31 @@ export function createApps(host){
       const focused=document.activeElement;
       if(focused===notice||focused===readerPort()||focused===control.closest("dialog"))
         control.focus({preventScroll:true});
-      // Keep the detached editor local until the original request settles.
-      // A replacement panel cannot hydrate fields from an unresolved send.
-      if(!retry&&editing){
-        submitted={body,editor:editing};
-        if(view)delete view.responseDraft;
-        editing=null;
-      }
-      const job={pending:true,body,owner:receiptOwner,question:projection};
+      // A retry can be launched elsewhere. It still belongs to the original
+      // answer, never to an independent edit of the same question.
+      if(!retry){answer.sending=true;delete answer.refusal;editing=null;}
+      const job={pending:true,body,owner:receiptOwner,question:projection,response:retry?retry.response:answer};
       votes.set(c.event,job);updateVotes(job);
       try{
         const result=await host.api(body);
         if(votes.get(c.event)!==job||entry!==session)return;
         if(result.event!==c.event||result.submitted!==true)throw Error("Check the original receipt.");
         // Receipt contains no answer. Do not leave submitted values in DOM.
+        retireResponse(job.response);
         votes.set(c.event,{body:{event:c.event},done:true});
         updateVotes(job);
       }catch(e){
         if(votes.get(c.event)!==job||entry!==session)return;
         job.pending=false;
-        if(definite(e))votes.delete(c.event);
-        job.correctable=[400,422].includes(e?.status);
+        if(definite(e)){
+          votes.delete(c.event);
+          if([400,422].includes(e.status)&&job.response.draft){
+            // The submitting row can be temporarily absent. Keep the reason
+            // with its answer for the next authorized render of this reader.
+            job.response.sending=false;
+            job.response.refusal=message(e)||"Check your answer and try again.";
+          }else retireResponse(job.response);
+        }
         updateVotes(job,null,definite(e)&&mounted()?message(e):"");
       }finally{releaseReceiptReader(job);}
     }
@@ -3482,7 +3573,7 @@ export function createApps(host){
       if(slot.dataset.appEvent===String(job.body.event))render?.(job,item,error);
     }
   }
-  return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,
+  return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,hasDraft,rememberResponses,needsResponseCheck,canReplace,canDiscard,
     tracksSettings:field=>!!settingsReader&&body.contains(field)&&field===document.activeElement,
     relocateFocus(focus,setup){
       // The dialog briefly blurs on a dock change. Preserve the current

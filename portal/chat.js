@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, mentionChoices, mentionButton, mentionPreview, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
+import { buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelLabel, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -476,6 +476,24 @@ export function messageSize(value){
   return {over:left<0,hint:left<0?"Shorten your message to "+limit.toLocaleString("en")+" characters.":
     left<100?left+(left===1?" character left":" characters left"):""};
 }
+const mentionName=value=>memberSearchText(value).replace(/\s+/gu," ");
+const continuesName=text=>/^[\p{L}\p{M}\p{N}_'‘’‛ʼʻ-]/u.test(text);
+// Equivalent spellings can occupy different numbers of code units. Measure
+// the span in the draft and replace only a complete matching name.
+function mentionSuffix(typed,rest,name){
+  if(!typed)return 0;
+  const full=mentionName(name);
+  let end=0;
+  for(const ch of rest){
+    if(ch==="\n")break;
+    end+=ch.length;
+    if(/\s/u.test(ch)||continuesName(rest.slice(end)))continue;
+    const candidate=mentionName(typed+rest.slice(0,end));
+    if(candidate===full)return end;
+    if(!full.startsWith(candidate))break;
+  }
+  return 0;
+}
 // The display token is ordinary text; only an explicitly selected span
 // carries an identity. Do not infer identities from edits or pasted text.
 export function mentionDraft(input,members,author){
@@ -513,10 +531,37 @@ export function mentionDraft(input,members,author){
   function replace(value,start,end){
     before();edit={start,end};input.setRangeText(value,start,end,"end");update();
   }
+  function target(){
+    const end=input.selectionStart;
+    if(input.disabled||end!==input.selectionEnd)return;
+    const typed=input.value.slice(0,end).match(/(?:^|[\s(,¿¡«“])@([\p{L}\p{N}\p{M}'‘’‛ʼʻ._-]*(?: [\p{L}\p{M}'‘’‛ʼʻ.-]+)?)$/u)?.[1];
+    return {end,typed,start:typed===undefined?end:end-typed.length-1,query:mentionName(typed||"")};
+  }
+  // Typed suggestions own their original token. An explicit picker follows
+  // the current caret, but cannot replace a selection or a different name.
+  const ownsCaret=(origin,current=target())=>!origin||current&&origin.end===current.end&&origin.typed===current.typed;
+  const matches=(name,query)=>name.startsWith(query)||name.split(" ").some(word=>word.startsWith(query));
+  function choices({query}){
+    // Reserve ambiguous labels against the whole channel before filtering.
+    return mentionChoices(members().map(id=>({id,name:author(id)}))).filter(p=>matches(mentionName(p.name),query));
+  }
+  function choose({id,name},origin){
+    const current=target();
+    if(!current||!ownsCaret(origin,current)||!matches(mentionName(name),current.query)||
+       !members().includes(id)||author(id)!==name)return false;
+    const {start,end,typed}=current,rest=input.value.slice(end);
+    const prefix=start===end&&end&&!/\s/.test(input.value[end-1])?" ":"";
+    const suffix=mentionSuffix(typed,rest,name);
+    const space=/^[\s,.:;!?)]/u.test(rest.slice(suffix))?"":" ";
+    replace(prefix+"@"+name+space,start,end+suffix);
+    const offset=start+prefix.length;
+    slots.push({id,start:offset,end:offset+1+name.length,text:"@"+name});clean();
+    return true;
+  }
   function selected(report){
     sync();
     slots=slots.filter(t=>(!t.start||/[\s(,¿¡«“]/u.test(input.value[t.start-1]))&&
-      !/^[\p{L}\p{M}\p{N}_'’-]/u.test(input.value.slice(t.end)));
+      !continuesName(input.value.slice(t.end)));
     if(!slots.length)return [];
     if(slots.some(t=>!members().includes(t.id)||"@"+author(t.id)!==t.text)){
       report("A selected mention is no longer current. Edit or select it again.");return null;
@@ -530,12 +575,7 @@ export function mentionDraft(input,members,author){
     }
     return [...new Set(slots.map(t=>t.id))];
   }
-  return {before,update,replace,clear,selected,
-    bind(id,start,label){
-      sync();const end=start+label.length+1;
-      slots=slots.filter(t=>t.end<=start||t.start>=end);
-      slots.push({id,start,end,text:"@"+label});clean();
-    },
+  return {before,update,replace,clear,selected,target,ownsCaret,choices,choose,
     snapshot(){sync();return slots.map(t=>({...t}));},
     restore(next){slots=next.map(t=>({...t}));previous=input.value;edit=null;clean();}};
 }
@@ -550,9 +590,8 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
   }
   const draft=mentionDraft(input,members,author);
   let choice=0,prefix;
-  const normalized=s=>s.normalize("NFKD").replace(/\p{M}/gu,"").replace(/[‘’‛ʼʻ]/gu,"'").toLowerCase().replace(/\s+/gu," ");
   let placementEvents=null,shift=0,lost=null;
-  const preview=mentionPreview(menu),fitting=new ResizeObserver(fit);
+  const preview=mentionPreview(menu,input),fitting=new ResizeObserver(fit);
   function unplaced(){
     const pending=document.activeElement===input&&menu.children.length?
       {value:input.value,start:input.selectionStart,end:input.selectionEnd}:null;
@@ -587,54 +626,38 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
     placementEvents?.abort();placementEvents=null;fitting.disconnect();shift=0;lost=null;
     warning.remove();inline.remove();
     menu.hidden=true;menu.replaceChildren();menu.style.removeProperty("--mention-clip");menu.style.removeProperty("margin-bottom");
-    input.removeAttribute("aria-activedescendant");input.removeAttribute("aria-controls");
   }
   function highlight(i){
     preview.clear();
     choice=(i+menu.children.length)%menu.children.length;
     [...menu.children].forEach((b,index)=>b.setAttribute("aria-selected",String(index===choice)));
     const button=menu.children[choice];
-    input.setAttribute("aria-activedescendant",button.id);
     if(!fit())return false;
     preview.show(button,prefix);return true;
   }
   function suggest(){
     dismiss();const slots=draft.snapshot();
-    const current=members();
-    if(!ready()||!current.length||input.selectionStart!==input.selectionEnd)return;
-    const end=input.selectionStart,match=input.value.slice(0,end).match(/(?:^|[\s(,¿¡«“])@([\p{L}\p{M}\d'’.-]*(?: [\p{L}\p{M}'’.-]+)?)$/u);
-    if(!match)return;
-    const query=normalized(match[1]),start=end-match[1].length;
+    if(!ready())return;
+    const origin=draft.target();
+    if(origin?.typed===undefined||slots.some(t=>t.start===origin.start&&t.end===origin.end))return;
     // Limit the height of the menu, not the recipients. Typing more of a
     // shared name cannot bring a later match into a truncated list.
-    for(const option of mentionChoices(current.map(id=>({id,name:author(id)})))){
-      const {id,name:label}=option;
-      const name=normalized(label);
-      if(!name.startsWith(query)&&!name.split(" ").some(word=>word.startsWith(query)))continue;
-      if(name===query&&!option.marked&&!slots.length)continue;
-      if(slots.some(t=>t.start===start-1&&t.end===end))continue;
+    for(const option of draft.choices(origin)){
+      if(mentionName(option.name)===origin.query&&!option.marked&&!slots.length)continue;
       const button=mentionButton(option);
       button.id=menu.id+"-option-"+menu.children.length;
       button.setAttribute("role","option");
-      button.onmousedown=e=>e.preventDefault();
       button.onclick=()=>{
         if(menu.hidden||button.parentElement!==menu)return;
         if(!elementPlacement(input)?.visible||!preview.place(button,false)){unplaced();warn();return;}
-        if(!ready()||!members().includes(id)||author(id)!==label||input.selectionStart!==end||input.selectionEnd!==end)return dismiss();
-        const rest=input.value.slice(end);
-        const length=label.length-match[1].length;
-        const suffix=query&&length>0&&normalized(match[1]+rest.slice(0,length))===normalized(label)&&
-          !/^[\p{L}\p{M}\p{N}_'’-]/u.test(rest.slice(length))?length:0;
-        const tail=rest.slice(suffix);
-        const space=tail&&/^[\s,.:;!?)]/u.test(tail)?"":" ";
-        draft.replace(label+space,start,end+suffix);
-        draft.bind(id,start-1,label);dismiss();changed();input.focus();
+        if(!ready()||!draft.choose(option,origin))return dismiss();
+        dismiss();changed();input.focus();
       };
       menu.append(button);
     }
     if(!menu.children.length)return;
-    prefix=query;beforeShow();menu.hidden=false;
-    input.setAttribute("aria-controls",menu.id);if(highlight(0))watchPlacement();
+    prefix=origin.query;beforeShow();menu.hidden=false;
+    if(highlight(0))watchPlacement();
   }
   function key(e){
     if(!menu.hidden&&input.selectionStart!==input.selectionEnd)dismiss();
@@ -965,14 +988,13 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   question.onclick=accept;
   const menu=$("mentions");
   let members=[];
-  const normalized=s=>s.normalize("NFKD").replace(/\p{M}/gu,"").replace(/[‘’‛ʼʻ]/gu,"'").toLowerCase().replace(/\s+/gu," ");
   function validTags(raw,report){
     for(const match of raw.matchAll(/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/gu)){
-      const tail=normalized(raw.slice(match.index+match[0].length));
+      const tail=mentionName(raw.slice(match.index+match[0].length));
       const exact=label=>tail.startsWith(label)&&!/^[\p{L}\p{N}_'-]/u.test(tail.slice(label.length));
-      const names=members.map(id=>normalized(author(id)));
+      const names=members.map(id=>mentionName(author(id)));
       if(!names.some(exact)&&(names.filter(label=>exact(label.split(" ")[0])).length!==1||
-        directory().some(n=>exact(normalized(n))))){
+        directory().some(n=>exact(mentionName(n))))){
         (report||hint)("Check the @mention. Pick a current channel member or edit the name.");
         if(!report)input.focus();
         return false;
@@ -1021,7 +1043,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     input.classList.toggle("in-scroll-pane",pane.scrollHeight>pane.clientHeight);
     const width=input.offsetWidth,padding=style.paddingTop;
     const font=style.fontSize+" "+style.fontFamily,wrap=style.whiteSpace;
-    const placeholder=active.group?"Message #"+active.title:"Message "+memberDisplayName(active.title.split(" ")[0])+"…";
+    const placeholder=active.group?"Message "+channelLabel(active.title):"Message "+memberDisplayName(active.title.split(" ")[0])+"…";
     if(measured&&measured.width===width&&measured.padding===padding&&measured.font===font&&measured.wrap===wrap&&
        measured.placeholder===placeholder&&measured.value===input.value)return;
     measured={width,padding,font,wrap,placeholder,value:input.value};
@@ -1510,9 +1532,10 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const names=new Set([...next,...list.items.map(i=>i.member_id),...changes.flatMap(c=>[c.actor,...c.members])]);
     const shell=apps();
     shell?.updateQuestion(list);
-    const key=JSON.stringify([list.items,list.directions,allowReply,changes,list.names,Array.from(names,author),!!shell]);
+    const key=JSON.stringify([list.items,list.directions,allowReply,changes,list.names,Array.from(names,author),!!shell,list.group?.revision]);
     if(key===signature)return repaintFaces();
     const restore=rememberPosition(box);
+    const answers=shell?.rememberResponses(box);
     const action=document.activeElement;
     const origin=box.contains(action)&&action.matches(".message-more,.edit-history")&&action.closest("article");
     const summary=box.contains(action)&&action.matches(".thread-summary");
@@ -1549,7 +1572,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         return excerpt;
       }
       const id=JSON.stringify([item.id||i,content,shell?!!app_card:app_card?.summary,list.directions?.[item.id],author(item.member_id),
-        item.reply&&author(item.reply.member_id),allowReply,!!list.group?.status?.restore_required]);
+        item.reply&&author(item.reply.member_id),allowReply,!!list.group?.status?.restore_required,app_card&&list.group?.revision]);
       const article=previous.get(id)||renderPost(item,list,box,viewer,allowReply);
       if(app_card&&previous.has(id))shell?.updateCard(article,app_card);
       article.key=id;
@@ -1596,6 +1619,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       old.remove();
     }
     entries.forEach((article,i)=>{if(box.children[i]!==article)box.insertBefore(article,box.children[i]||null);});
+    answers?.();
     if(!entries.length)box.append(node("p","empty",active?.group?"No messages yet.":"Your private conversation will appear here."));
     // Task chips affect row height. Finish the row before restoring the
     // anchor or the latest lines can be pushed below the composer.

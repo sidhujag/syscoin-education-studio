@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionChoices,mentionButton,mentionPreview,pageListOption,line,node,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -289,11 +289,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   let overview,main,detail,readNumber=0,epoch=0,menu=false,stack=[],directoryVersion;
   const owner={id:"owner",name:"Owner"};
   const channel=id=>overview?.channels.find(g=>g.id===id);
-  const channelKey=id=>channelDisambiguators(overview?.channels||[]).get(id);
-  const channelName=(g,labels=channelDisambiguators(overview?.channels||[]))=>{
-    const identity=labels.get(g.id);
-    return identity?[authoredDisplayName(g.title),identity].filter(Boolean).join(" · "):g.title;
-  };
+  let channelLabels=new Map();
+  const channelName=g=>line(channelLabel(authoredDisplayName(g.title)),channelLabels.get(g.id));
   const member=id=>overview?.members.find(m=>m.id===id);
   // Use the whole authorized directory for collisions, even in a filtered
   // list or a channel with only one of two equally named members.
@@ -444,7 +441,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     apps()?.workspace(null);
     ++epoch;++readNumber;
     closePreview();document.removeEventListener("visibilitychange",checkPreview);
-    main=detail=overview=directoryVersion=null;directoryNames.clear();stack=[];menu=false;pages=[];wanted=[];
+    main=detail=overview=directoryVersion=null;directoryNames.clear();channelLabels.clear();stack=[];menu=false;pages=[];wanted=[];
     drafts.clear();checkingDrafts=false;input.value="";
     for(const el of [root,base,side,identity,list,notice])el.replaceChildren();
     window.removeEventListener("beforeunload",warning);
@@ -485,23 +482,27 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     return h;
   }
   function choose(next,event){
-    apps()?.leave();
+    if(apps()?.leave(next===main?side:space)===false)return false;
     menu=false;stack=[];detail=null;
     main=next;directoryVersion=null;layout();
     // Keyboard activation should skip the rest of a long directory. Pointer
     // selection and passive updates leave the reader's focus alone.
     if(event?.detail===0)focusNavigation(base);
+    return true;
   }
   function inspect(next){
     const same=detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread;
     if(same&&!menu)return;
-    apps()?.leave();
-    if(!same){if(detail)stack.push(detail);detail=next;}
+    if(!same){
+      if(apps()?.leave(side)===false)return;
+      if(detail)stack.push(detail);
+      detail=next;
+    }
     menu=false;layout();
     focusNavigation(side.querySelector(".ph-head button"));
   }
   function back(){
-    apps()?.leave();
+    if(apps()?.leave(side)===false)return;
     detail=stack.pop()||null;layout();
     // While membership is being checked, People is absent and the
     // composer's controls are hidden. The channel heading survives the read.
@@ -637,11 +638,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   function directory(){
     const term=input.value.trim(),q=normalize(term),match=(...texts)=>normalize(texts.join(" ")).includes(q);
     const channels=overview.channels.filter(g=>match(g.title)),members=overview.members.filter(p=>matchesMember(p,term));
-    const channelLabels=channelDisambiguators(overview.channels);
     const tasks=q?(overview.tasks||[]).filter(t=>match(t.title,t.state,taskState(t.state))):[];
     // A filtered-out namesake can affect a visible label. Include names of
     // workers on matching tasks even when those members are themselves hidden.
-    const current=JSON.stringify([overview.name,overview.portrait,channels.map(g=>[g.id,channelName(g,channelLabels)]),members.map(p=>[p,directoryNames.get(p.id)]),
+    const current=JSON.stringify([overview.name,overview.portrait,channels.map(g=>[g.id,g.title,channelLabels.get(g.id)]),members.map(p=>[p,directoryNames.get(p.id)]),
       q?tasks.map(t=>[t,workerNames(t)]):overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
     if(current===directoryVersion)return;
     directoryVersion=current;
@@ -666,7 +666,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         marker.dir="ltr";
         name.replaceChildren(...(authored?[node("bdi","",authored)," · "]:[]),marker);
       }
-      b.prepend(node("span","ph-hash","#"),name);
+      b.prepend(node("span","ph-hash",channelPrefix(g.title)),name);
       if(main.id===g.id)b.setAttribute("aria-current","page");
       return b;
     }));
@@ -695,7 +695,20 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         .map(p=>channelNames.get(p?.id)),overview.owner_portrait,overview.portrait]:
       type==="task"?[item,item?.workers.map(member),item&&workerNames(item),overview.channels.map(g=>[g.id,g.title])]:
       [visible,overview.members,pages,overview.before]);
-    if(this.version===signature)return;
+    if(this.version===signature){
+      // Another channel can change this caption without changing a single
+      // contact. Keep the actual buttons through a held key or pointer press.
+      if(group){
+        const caption=el.querySelector(".ph-heading small"),label=channelName(group);
+        if(caption.textContent!==label){
+          const pane=el.querySelector(".ph-content"),active=document.activeElement;
+          const reveal=pane.contains(active)&&fullyVisible(active,pane);
+          caption.textContent=label;
+          if(reveal)restoreRowFocus(active,true,pane);
+        }
+      }
+      return;
+    }
     this.version=signature;
     const content=node("div","ph-content"),append=(rows,empty)=>{
       if(rows.length)content.append(...rows);
@@ -719,20 +732,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       head=heading("Task",taskState(item.state),true);
       content.append(node("h3","ph-title",item.title),node("h3","ph-label","Task members"));
       append(item.workers.map(member).filter(Boolean).map(p=>memberButton(p)),noListedMembers);
-      const labels=channelDisambiguators(overview.channels),discussions=[];
+      const discussions=[];
       for(const link of item.links||[]){
         const room=overview.channels.find(g=>link.thread==="group:"+g.id);
-        if(room)discussions.push({id:link.id,room,name:channelName(room,labels)});
+        if(room)discussions.push({id:link.id,room,name:channelName(room)});
       }
       const markers=identitySuffixes(discussions,d=>d.name,d=>"Message #"+d.id);
       for(const {id,room,name} of discussions){
-        const label=markers.has(id)?[authoredDisplayName(name),markers.get(id)].filter(Boolean).join(" · "):name;
-        const link=button("ph-link","Discussion in #"+label,()=>inspect(chat(room.id,id)),"reply");
+        const link=button("ph-link","Discussion in "+line(name,markers.get(id)),()=>inspect(chat(room.id,id)),"reply");
         link.dataset.anchor="discussion:"+room.id+":"+id;
         content.append(link);
       }
     }else if(group){
-      head=heading("People","#"+group.title,true);
+      head=heading("People",channelName(group),true);
       for(const p of [owner,...group.people])content.append(humanRow(p,channelNames));
       for(const who of group.members)if(member(who))content.append(memberButton(member(who),channelNames));
     }else{
@@ -863,10 +875,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
     const memberCount=()=>1+entry.room.members.length+entry.room.people.length;
     function identifyHeading(header){
-      const title=header.querySelector("h2"),identity=channelKey(id);
+      const title=header.querySelector("h2"),identity=channelLabels.get(id);
       const caption=header.querySelector("small");
       if(!thread){
-        const name="# "+channel(id).title,room=entry.room;
+        const name=channelLabel(channel(id).title,"# "),room=entry.room;
         if(title.textContent!==name)title.textContent=name;
         const members=room&&count(memberCount(),"member")+" · Studio channel";
         const label=[identity,members].filter(Boolean).join(" · ");
@@ -874,31 +886,31 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         else if(!caption)title.after(node("small","",label));
         else if(caption.textContent!==label)caption.textContent=label;
       }
-      if(identity)title.ariaLabel=title.textContent+" · "+identity;
+      if(identity)title.ariaLabel=line(authoredDisplayName(title.textContent),identity);
       else title.removeAttribute("aria-label");
       if(thread){
         // The secondary channel title in a thread is also a chat heading.
         // Isolate the exact ID from its long authored title, without making
         // either one a new control or a reason for another read.
-        const name=identity?authoredDisplayName(channel(id).title):channel(id).title;
+        const name=channelLabel(authoredDisplayName(channel(id).title),"# ");
         let context=caption.querySelector(".ph-thread-title"),marker=caption.querySelector(".ph-thread-key");
         if(!context){
           caption.classList.add("ph-thread-context");
           context=node("span","ph-thread-title");context.dir="auto";marker=node("span","ph-thread-key");marker.dir="ltr";caption.replaceChildren(context,marker);
         }
-        if(context.textContent!=="# "+name)context.textContent="# "+name;
+        if(context.textContent!==name)context.textContent=name;
         if(marker.textContent!==(identity||""))marker.textContent=identity||"";
         marker.hidden=!identity;
       }
       return header;
     }
-    const newHeader=()=>heading(thread?"Thread":"",thread?"# "+channel(id).title:"",!!thread);
+    const newHeader=()=>heading(thread?"Thread":"",thread?channelLabel(channel(id).title,"# "):"",!!thread);
     el.append(identifyHeading(newHeader()),note,feed,write.el);
     write.el.hidden=true;
     function appTarget(){
       if((entry!==main&&entry!==detail)||!entry.room||channel(id)?.revision!==entry.room.revision)return null;
       return {destination:{thread:"group:"+id,root:entry.root||0},revision:entry.room.revision,
-        label:(thread?"Thread in ":"")+"#"+entry.room.title};
+        label:(thread?"Thread in ":"")+channelName(entry.room)};
     }
     function sync(){
       if(entry.room)write.sync();
@@ -1061,6 +1073,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         items=page.items;before=page.before;
       }
       apps()?.updateQuestion(page,items);
+      const answers=apps()?.rememberResponses(feed);
       const rows=thread||items.length?[write.skip]:[],next=new Map();
       function keep(key,version,create){
         const prior=drawn.get(key);
@@ -1101,6 +1114,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(!items.length&&!thread)rows.push(node("p","ph-empty",entry.room.members.some(member)?
         "No messages yet. Type @ to ask an agent for a reply.":"No messages yet. Start the conversation."));
       updateRows(feed,rows);drawn=next;
+      answers?.();
       if(open?.panel===entry&&checkPreview()&&
          (page.root?.id===open.event||page.items.some(item=>item.id===open.event)))open.verified=version;
       write.el.hidden=false;write.sync();
@@ -1144,6 +1158,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(entry.room?.title===current.title)identifyHeading(el.firstChild);
       const stamp=JSON.stringify([current.title,current.latest,current.updated_at,current.revision,current.app_revision,
         current.portrait_revision,overview.portrait,overview.owner_portrait,overview.members.map(m=>[m.id,m.name,m.portrait])]);
+      // Recheck a deferred answer on return even if the question and
+      // channel revision stayed the same while this tab was hidden.
+      if(!loading&&!document.hidden&&apps()?.needsResponseCheck(feed))retryEarlier=true;
       if(stamp!==snapshot||retryEarlier&&!loading)return read(0,stamp);
     }
     async function read(cursor=0,stamp=snapshot){
@@ -1212,7 +1229,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   function composer(panel){
     const el=node("div","ph-compose"),box=node("div","ph-box"),draft=node("textarea");
     const note=status(),choices=node("div","ph-choices"),counter=node("small","ph-counter");
-    const preview=mentionPreview(choices);
+    const preview=mentionPreview(choices,draft);
+    choices.id="ph-mentions-"+panel.id+"-"+panel.thread;choices.role="group";choices.ariaLabel="Mention an agent";
     const send=control("Send message",()=>submit(),"send"),mention=control("Mention an agent",()=>offer(true),"mention");
     mention.classList.add("ph-mention");
     choices.hidden=true;draft.rows=1;
@@ -1409,41 +1427,18 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       clearReview();
       dismiss();reader.reset();discarding=undefined;draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();el.hidden=true;
     }
-    function target(){
-      const end=draft.selectionStart;
-      if(draft.disabled||end!==draft.selectionEnd)return;
-      const match=draft.value.slice(0,end).match(/(?:^|[\s(,¿¡«“])@([\p{L}\p{N}\p{M}'’._-]*(?: [\p{L}\p{M}'’.-]+)?)$/u);
-      return {end,typed:match?.[1],query:normalize(match?.[1]||"")};
-    }
-    // Typed suggestions own their original collapsed caret and token. The
-    // explicit mention button deliberately follows the current caret.
-    const ownsCaret=(origin,current=target())=>!origin||current&&origin.end===current.end&&origin.typed===current.typed;
-    const recheck=()=>{if(implicit&&!ownsCaret(implicit))dismiss();};
-    const matches=(name,query)=>name.startsWith(query)||name.split(" ").some(s=>s.startsWith(query));
+    const recheck=()=>{if(implicit&&!mentions.ownsCaret(implicit))dismiss();};
     function offer(explicit=false){
       dismiss();
-      const offered=target();
+      const offered=mentions.target();
       if(!offered||(!explicit&&offered.typed===undefined))return;
       const origin=explicit?null:offered;
-      for(const agent of mentionChoices(agents())){
-        const name=normalize(agent.name);
-        if(!matches(name,offered.query))continue;
+      for(const agent of mentions.choices(offered)){
         const pick=mentionButton(agent,()=>{
-          // The caret can move without an input event while the picker is open.
-          const current=target();
-          if(!current||!ownsCaret(origin,current)||!matches(name,current.query)||!agents().some(a=>a.id===agent.id&&a.name===agent.name))return dismiss();
-          const {end,typed}=current,rest=draft.value.slice(end);
-          const start=typed===undefined?end:end-typed.length-1;
-          const prefix=start===end&&end&&!/\s/.test(draft.value[end-1])?" ":"";
-          const remaining=agent.name.length-(typed?.length||0);
-          const suffix=typed&&remaining>0&&normalize(typed+rest.slice(0,remaining))===name&&
-            !/^[\p{L}\p{M}\p{N}_'’-]/u.test(rest.slice(remaining))?remaining:0;
-          const space=/^[\s,.:;!?)]/u.test(rest.slice(suffix))?"":" ";
-          mentions.replace(prefix+"@"+agent.name+space,start,end+suffix);
-          mentions.bind(agent.id,start+prefix.length,agent.name);
+          if(!mentions.choose(agent,origin))return dismiss();
           dismiss();save();draft.focus();
         },"ph-pick");
-        pick.onmousedown=e=>e.preventDefault();
+        pick.id=choices.id+"-option-"+choices.childElementCount;
         choices.append(pick);
       }
       choices.hidden=!choices.childElementCount;
@@ -1489,7 +1484,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           option=(option+(e.key==="ArrowUp"?-1:1)+choices.childElementCount)%choices.childElementCount;
           const selected=choices.children[option];selected.classList.add("ph-selected");
           selected.scrollIntoView({block:"nearest"});
-          preview.show(selected,target()?.query||"");return;
+          preview.show(selected,mentions.target()?.query||"");return;
         }
         const pick=choices.querySelector(".ph-selected");
         if(pick&&!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&["PageDown","PageUp"].includes(e.key)&&
@@ -1508,7 +1503,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           // before a fresh press commits that recipient.
           if(!preview.place(pick,false)){
             pick.scrollIntoView({block:"nearest"});
-            preview.show(pick,target()?.query||"");return;
+            preview.show(pick,mentions.target()?.query||"");return;
           }
           pick.click();return;
         }
@@ -1527,7 +1522,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const size=[...body.trim()].length;
       const pending=item?.request,changed=item&&(item.revision!==group.revision||item.review);
       const stale=item?.staleAudience&&item.revision===group.revision;
-      const label=panel.thread?"Reply in thread":"Message #"+group.title;
+      const label=panel.thread?"Reply in thread":"Message "+channelLabel(group.title);
       const destination=pending?"Skip to delivery status":changed?"Review recipients":
         item?.standalone?"Review draft":panel.thread?"Skip to reply":"Skip to message box";
       if(skip.textContent!==destination)skip.textContent=destination;
@@ -1613,9 +1608,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
             note.textContent=item.error+" Finish your existing channel draft first.";
             return;
           }
+          // The destination changes only after the reader accepts leaving the thread.
+          if(!choose(main.id===panel.id?main:chat(panel.id),e))return;
           drafts.set(target,{body:item.body,revision:item.revision,mentions:item.mentions,audience:item.audience});
           forget(key);
-          choose(main.id===panel.id?main:chat(panel.id),e);
           main.sync();
         }));
       }else if(size>1200)note.textContent="Shorten your message to 1,200 characters.";
@@ -1718,7 +1714,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const retryFocused=notice.contains(document.activeElement);
     const revealRetry=retryFocused&&elementPlacement(document.activeElement)?.full;
     notice.replaceChildren();space.hidden=false;
-    overview=next;pages=path;directoryNames=memberLabels();
+    overview=next;pages=path;directoryNames=memberLabels();channelLabels=channelDisambiguators(overview.channels);
     apps()?.workspace({space,sidebar,side,list});
     // If a channel disappears, no stale posts, queued sends or thread previews survive.
     for(const key of drafts.keys())if(!channel(Number(key.split(":")[0])))forget(key);

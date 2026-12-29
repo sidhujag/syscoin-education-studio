@@ -20,7 +20,7 @@ const shot=async(p,name)=>{
   if(process.env.STUDIO_TEST_SHOTS)
     await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
 };
-async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=true,paged=false,styleGate,summary,builtinsOnly=false,team=false}={}){
+async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=true,paged=false,styleGate,summary,builtinsOnly=false,team=false,channelTitles=["Infrastructure"]}={}){
   const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
   p.setDefaultTimeout(3500);
   const errors=[],assets=[],requests=[],writes=[],now=Math.floor(Date.now()/1000);
@@ -28,7 +28,8 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
   p.on("pageerror",e=>errors.push(e.message));
   p.on("console",m=>{if(m.text().includes("Content Security Policy"))errors.push(m.text());});
   t.after(async()=>{await p.close();assert.deepEqual(errors,[]);});
-  const channel={id:8,title:"Infrastructure",latest:39,revision:7,updated_at:now,app_revision:1};
+  const channels=channelTitles.map((title,i)=>({id:8+i,title,latest:39,revision:7,updated_at:now,app_revision:1}));
+  const [channel]=channels;
   const human={id:"human-"+"7".repeat(32),name:"Janet Li"};
   const user={role,apps,email:role+"@example.invalid",expires_at:now+3600,channels:role!=="owner",conversations:true,...(team?{team_board:true}:{})};
   const members=[{id:"coordinator",rank:"coordinator",name:"Aster",role:"Coordinator",sector:"studio",independent:true},
@@ -102,10 +103,10 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
       case "session":json=user;break;
       case "snapshot":json={now,members,version:1,usage:{calls:0,budget:1},enabled:false,projects:[],activity:[],cases:[],
         app_revision:channel.app_revision};break;
-      case "conversations":json={channels:[channel]};break;
+      case "conversations":json={channels};break;
       case "team-board":assert.ok(team);json={now,day_start:+u.searchParams.get("start"),day_end:+u.searchParams.get("end"),names:{},decisions:{items:[],count:0,before:""},lanes:["ready","working","attention","review","done"].map(id=>({id,items:[],count:0,before:""}))};break;
       case "messages":json={member,items:history,media_previews:previews};break;
-      case "channel-list":json={...human,channels:[channel],members,tasks:[]};break;
+      case "channel-list":json={...human,channels,members,tasks:[]};break;
       case "channel-read":case "conversation":
         json={thread:"group:8",group:{...channel,members:["eng"],people:[human]},names:{[human.id]:human.name},
           ...(root?{root:history.find(m=>m.id===root),items:[]}:!paged?{items:history}:
@@ -137,7 +138,7 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
     await p.locator(".ap-form input").first().fill("735");
     await button(p,"Run privately").click();await p.getByText("Only you in Studio",{exact:true}).waitFor();
   };
-  return {p,dm,pick,run,requests,writes,assets,app,card,state,channel,user,history,human};
+  return {p,dm,pick,run,requests,writes,assets,app,card,state,channel,user,history,human,tool};
 }
 function fits(p){
   return p.evaluate(()=>[document.documentElement,...document.querySelectorAll(
@@ -1406,6 +1407,133 @@ for(const [limitation,name] of [
   assert.equal(requests.filter(d=>d.action==="call").length,1);
 });
 
+for(const [role,width] of [["owner",320],["participant",1180],["viewer",320]])
+test("Apps inputs · declining exit keeps a closed form for "+role,async t=>{
+  const {p,pick,requests,writes}=await mount(t,{role,width});
+  const field=p.locator(".apps-host").getByLabel("Build",{exact:true}),warnings=[];
+  async function open(){
+    if(role==="owner"){
+      await button(p,"Find & apps").click();await p.locator(".ap-row").first().click();
+    }else await pick(".ph-main");
+    await field.waitFor();
+  }
+  let approve=false;
+  p.on("dialog",d=>{warnings.push(d.message());return approve?d.accept():d.dismiss();});
+  await p.route("**/api/studio?op=logout",route=>{
+    writes.push("logout");return route.fulfill({status:503,json:{error:"Sign-out unavailable"}});
+  });
+  await open();await field.fill("Keep this private");await button(p,"Close Apps").press("Enter");
+  await p.locator("header .brand").press("Enter");await p.locator("#logout").press("Enter");
+  assert.equal(warnings.length,2);assert.match(warnings[0],/reload Studio/);assert.match(warnings[1],/sign out/);
+  if(role==="viewer"){
+    const warning=p.waitForEvent("dialog");await p.locator('#nav [data-view="team"]').press("Enter");await warning;
+    assert.match(warnings[2],/leave this section/);await p.waitForURL("**/#channels");
+  }
+  await open();assert.equal(await field.inputValue(),"Keep this private");
+  await button(p,"Close Apps").press("Enter");assert.deepEqual(writes,[]);
+  assert.doesNotMatch(JSON.stringify(requests),/Keep this private/);
+  const before=warnings.length;approve=true;await p.locator("#logout").press("Enter");
+  await p.getByText("Sign-out unconfirmed",{exact:true}).waitFor();
+  assert.equal(warnings.length,before+1);assert.equal(warnings.at(-1),warnings[1]);
+  assert.equal(await p.locator(".apps-host").count(),0);assert.deepEqual(writes,["logout"]);
+});
+
+async function presetTool(t,width=1180){
+  const {p,tool,state,requests,writes}=await mount(t,{width}),warnings=[];
+  tool.inputSchema.required=[];
+  tool.inputSchema.properties.build.default="Monday";
+  const field=p.locator(".apps-host").getByLabel("Build",{exact:true});
+  p.on("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  await p.route("**/api/studio?op=logout",route=>{
+    writes.push("logout");return route.fulfill({status:503,json:{error:"Sign-out unavailable"}});
+  });
+  async function open(){
+    await button(p,"Find & apps").click();await p.locator(".ap-row").first().click();
+    await field.waitFor();
+  }
+  async function exit(warn){
+    await button(p,"Close Apps").press("Enter");
+    const before=warnings.length;
+    await p.locator("#logout").press("Enter");
+    if(warn){
+      assert.equal(warnings.length,before+1);assert.match(warnings.at(-1),/sign out/);
+      assert.deepEqual(writes,[]);
+    }else{
+      await p.getByText("Sign-out unconfirmed",{exact:true}).waitFor();
+      assert.equal(warnings.length,before);assert.deepEqual(writes,["logout"]);
+    }
+  }
+  await open();assert.equal(await field.inputValue(),"Monday");
+  return {p,field,open,exit,state,requests};
+}
+
+for(const mode of ["untouched","cleared","restored"])
+test("Apps inputs · signing out with an optional preset "+mode,async t=>{
+  const {field,open,exit,requests}=await presetTool(t,mode==="cleared"?320:1180);
+  if(mode!=="untouched")await field.fill("");
+  if(mode==="restored")await field.fill("Monday");
+  await exit(mode==="cleared");
+  if(mode==="cleared"){
+    await open();assert.equal(await field.inputValue(),"");
+    await field.fill("Monday");await exit(false);
+  }
+  assert.deepEqual(requests.filter(r=>r.action==="call"),[]);
+});
+
+test("Apps inputs · a default-only request protects its exact receipt until recovery",async t=>{
+  const {p,field,open,exit,state,requests}=await presetTool(t);
+  state.hook=body=>{
+    if(body.action==="call")return {item:{state:"unconfirmed"}};
+    if(body.action==="receipt")return {item:{state:"succeeded",summary:"Build checked.",request_id:body.request_id}};
+  };
+  await button(p,"Run privately").press("Enter");await button(p,"Check receipt").waitFor();
+  await exit(true);await open();assert.equal(await field.inputValue(),"Monday");
+  await button(p,"Check receipt").press("Enter");await p.getByText("Build checked.",{exact:true}).waitFor();
+  await exit(false);
+  const actions=requests.filter(r=>["call","receipt"].includes(r.action));
+  assert.deepEqual(actions.map(r=>r.action),["call","receipt"]);
+  assert.deepEqual(actions[0].arguments,{build:"Monday"});
+  assert.ok(actions[0].request_id);assert.equal(actions[0].request_id,actions[1].request_id);
+});
+
+for(const clear of [false,true])
+test("Apps inputs · definite refusal with an optional preset "+(clear?"cleared":"unchanged"),async t=>{
+  const {p,field,open,exit}=await presetTool(t),sent=[];
+  await p.route("**/api/studio?op=apps",route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="call")return route.fallback();
+    sent.push(data.arguments);return route.fulfill({status:422,json:{error:"Check this build."}});
+  });
+  if(clear)await field.fill("");
+  await button(p,"Run privately").press("Enter");await p.getByText("Check this build.",{exact:true}).waitFor();
+  await exit(clear);
+  if(clear){await open();assert.equal(await field.inputValue(),"");assert.ok(await button(p,"Run privately").isEnabled());}
+  assert.deepEqual(sent,[clear?{}:{build:"Monday"}]);
+});
+
+test("Apps inputs · a recovered receipt releases only its own exit warning",async t=>{
+  const {p,state,requests,writes}=await mount(t),warnings=[];
+  const open=async()=>{
+    await button(p,"Find & apps").click();await p.locator(".ap-row").first().click();
+    await p.locator(".ap-form input").first().waitFor();
+  };
+  state.hook=body=>{
+    if(body.action==="call")return {item:{state:"unconfirmed"}};
+    if(body.action==="receipt")return {item:{state:"succeeded",summary:"Build checked.",request_id:body.request_id}};
+  };
+  p.on("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  await open();await p.locator(".ap-form input").first().fill("735");
+  await button(p,"Run privately").click();await button(p,"Check receipt").waitFor();
+  await button(p,"Close Apps").click();await p.locator("#logout").press("Enter");
+  assert.equal(warnings.length,1);assert.match(warnings[0],/sign out/);assert.deepEqual(writes,[]);
+  await open();await button(p,"Check receipt").click();await p.getByText("Build checked.",{exact:true}).waitFor();
+  await button(p,"Close Apps").click();
+  const loaded=p.waitForEvent("domcontentloaded");await p.locator("header .brand").press("Enter");await loaded;
+  assert.equal(warnings.length,1);assert.deepEqual(writes,[]);
+  const actions=requests.filter(r=>["call","receipt"].includes(r.action));
+  assert.deepEqual(actions.map(r=>r.action),["call","receipt"]);assert.equal(actions[0].request_id,actions[1].request_id);
+});
+
 test("Directory has no implied destination and only explicit pins add a shortcut",async t=>{
   const {p,dm,run,writes,requests}=await mount(t);
   await shot(p,"owner-directory-entry");
@@ -2207,6 +2335,36 @@ test("A human author label stays on one line in a narrow channel",async t=>{
   assert.equal(await fits(p),true);
 });
 
+for(const role of ["owner","participant"])
+test("Shared apps · one channel prefix with an exact destination in "+role+" chat and thread",async t=>{
+  const owner=role==="owner";
+  const {p,dm,requests,writes}=await mount(t,{role,width:owner?1180:320,channelTitles:["#Launch","Launch"]});
+  if(owner){
+    await dm();
+    const room=p.locator('#chat-rail [data-thread="group:8"]');
+    if(!await room.isVisible())await p.locator("#rail-toggle").click();
+    await room.click();
+  }
+  const main=p.locator(owner?"#send":".ph-main");
+  await main.locator("textarea").waitFor();
+  assert.equal(await main.locator("textarea").getAttribute("placeholder"),"Message #Launch");
+  for(const root of [0,38]){
+    if(root){
+      if(owner)await chooseMessageAction(p.locator('#messages [data-message="38"]'),"Reply in thread");
+      else await main.locator('[data-message="38"] .ph-reply').click();
+    }
+    const pane=root?p.locator(owner?".discussion-compose":".ph-side"):main;
+    await pane.locator("textarea:enabled").waitFor();
+    await pane.locator(".apps-add").click();await p.locator(".apps-shared").click();
+    const title=(root?"Thread in ":"")+"#Launch · Channel #8";
+    await p.locator(".apps-host").getByText("Shared in this chat · "+title,{exact:true}).waitFor();
+    await p.locator(".apps-host .ap-row").first().waitFor();
+    assert.deepEqual(requests.filter(r=>r.action==="shared").at(-1).destination,{thread:"group:8",root});
+    await button(p,"Close Apps").click();
+  }
+  assert.deepEqual(writes,[]);
+});
+
 test("An independent text-only DM keeps Apps separate from media and owner controls",async t=>{
   const {p,dm,writes,requests}=await mount(t,{previews:false});
   await dm();await p.locator("#send .apps-add").click();
@@ -2254,6 +2412,10 @@ test("Thread cards · first read and private retry from the "+place+" at "+width
   if(width===320)await choice.tap();else await choice.press("Enter");
   const field=row.getByLabel("Build",{exact:true});
   assert.equal(await field.count(),1);await field.selectOption({label:"B"});
+  const warnings=[];
+  p.once("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  await p.locator("#side-close").press("Enter");assert.equal(warnings.length,1);
+  assert.equal(await field.evaluate(el=>el.selectedOptions[0].label),"B");
   assert.equal(responses().length,0);
   await button(row,"Send privately").click();
   await button(row,"Retry same response").press("Enter");
@@ -3024,6 +3186,523 @@ function signedPrivateCard(card,history){
       build:{type:"string",title:"Build",enum:["A","B"]}},required:["build"],additionalProperties:false}}]});
   history.at(-1).body="Shared an interactive message.";
 }
+for(const [role,width,other] of [["owner",1180,false],["owner",320,true],["participant",1180,false],["participant",390,true]])
+test("Private response · exit with an inline answer and "+(other?"a chat draft":"no chat draft")+" · "+role+" "+width,async t=>{
+  const {p,dm,card,history,channel,writes,requests}=await mount(t,{role,width});
+  const owner=role==="owner",row=p.locator((owner?"#messages":".ph-main .ph-feed")+' [data-message="39"]');
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),answer=row.getByLabel("Build",{exact:true});
+  if(!owner)await row.locator(".ap-card").waitFor();
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  if(owner)await dm();
+  else{card.audience="#Infrastructure · 3 people";channel.app_revision++;await p.clock.fastForward(6100);}
+  if(other)await draft.fill("Separate message");
+  await button(row,"Choose build").press("Enter");await answer.fill("Review on Monday");
+  const warnings=[];let discard=false;
+  p.on("dialog",d=>{warnings.push(d.message());return discard?d.accept():d.dismiss();});
+  await p.route("**/api/studio?op=logout",route=>{
+    writes.push("logout");return route.fulfill({status:503,json:{error:"Sign-out unavailable"}});
+  });
+  async function exit(){
+    if(owner)return p.keyboard.press("Escape");
+    const logout=button(p,"Sign out"),back=button(p,"Back to workspace");
+    if(!await logout.isVisible())await button(p,"Workspace").press("Enter");
+    await logout.focus();assert.ok(await logout.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");
+    if(await back.isVisible())await back.press("Enter");
+  }
+  await Promise.all([p.waitForEvent("dialog"),exit()]);
+  assert.equal(warnings.length,1);assert.match(warnings[0],owner?/private response/:/sign out/);
+  assert.equal(await answer.inputValue(),"Review on Monday");
+  assert.equal(await draft.inputValue(),other?"Separate message":"");assert.deepEqual(writes,[]);
+  if(owner){
+    discard=true;
+    await p.locator("#close").press("Enter");await p.locator("#detail").waitFor({state:"hidden"});
+    assert.equal(warnings.length,2);await dm();await button(row,"Choose build").press("Enter");
+    assert.equal(await answer.inputValue(),"");assert.equal(await draft.inputValue(),other?"Separate message":"");
+    await exit();await p.locator("#detail").waitFor({state:"hidden"});assert.equal(warnings.length,2);
+  }else{
+    await button(row,"Cancel").press("Enter");
+    if(other){
+      await exit();assert.equal(warnings.length,2);assert.deepEqual(writes,[]);
+      await draft.fill("");
+    }
+    await exit();await p.getByText("Sign-out unconfirmed",{exact:true}).waitFor();
+    assert.equal(warnings.length,other?2:1);assert.deepEqual(writes,["logout"]);
+  }
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+});
+
+for(const width of [320,1180])test("Private response · exit protects each copy until canceled or sent at "+width,async t=>{
+  const {p,dm,card,history,state,requests,writes}=await mount(t,{width});
+  signedPrivateCard(card,history);await dm();
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host"),warnings=[];
+  const field=scope=>scope.getByLabel("Build",{exact:true});
+  await button(row,"Choose build").press("Enter");await field(row).selectOption({label:"A"});
+  await button(row,"Open").press("Enter");await button(panel,"Choose build").press("Enter");
+  await field(panel).selectOption({label:"B"});
+  p.on("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  await button(panel,"Close Apps").press("Enter");
+  assert.equal(warnings.length,1);assert.equal(await field(panel).evaluate(el=>el.selectedOptions[0].label),"B");
+  state.hook=body=>body.action==="respond"?{event:card.event,submitted:true}:undefined;
+  await button(panel,"Send privately").press("Enter");await panel.getByText("Sent privately.",{exact:true}).waitFor();
+  await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});assert.equal(warnings.length,1);
+  await p.locator("#close").press("Enter");assert.equal(warnings.length,2);
+  assert.equal(await field(row).evaluate(el=>el.selectedOptions[0].label),"A");
+  await button(row,"Cancel").press("Enter");await p.locator("#close").press("Enter");
+  await p.locator("#detail").waitFor({state:"hidden"});assert.equal(warnings.length,2);
+  assert.deepEqual(requests.filter(r=>r.action==="respond").map(r=>r.values),[{build:"B"}]);assert.deepEqual(writes,[]);
+});
+
+test("Private response · navigation protects the owner log before paging",async t=>{
+  const {p,dm,card,history,requests,writes}=await mount(t,{width:1180,paged:true});
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  card.destination={thread:"group:8",root:0};card.audience="#Infrastructure · 3 people";
+  await dm();
+  const channel=p.locator('#chat-rail [data-thread="group:8"]');
+  if(!await channel.isVisible())await p.locator("#rail-toggle").click();
+  await channel.click();
+  const row=p.locator('#messages [data-message="39"]'),field=row.getByLabel("Build",{exact:true});
+  const earlier=p.locator("#older"),latest=p.locator("#latest"),warnings=[];
+  let accept=false;
+  p.on("dialog",d=>{warnings.push(d.message());return accept?d.accept():d.dismiss();});
+  await button(row,"Choose build").click();await field.fill("Monday");
+  await earlier.click();
+  assert.deepEqual(warnings,["Discard unsent private responses?"]);
+  assert.equal(await field.inputValue(),"Monday");assert.equal(await latest.isVisible(),false);
+  accept=true;await earlier.click();await p.locator('#messages [data-message="8"]').waitFor();
+  await latest.click();await button(row,"Choose build").click();
+  assert.equal(await field.inputValue(),"");
+  await earlier.click();await p.locator('#messages [data-message="8"]').waitFor();
+  assert.equal(warnings.length,2);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
+for(const [full,width] of [[false,320],[true,1180]])
+test("Private response · cleared default · "+(full?"Apps":"inline")+" at "+width,async t=>{
+  const {p,dm,card,history,state,requests,writes}=await mount(t,{width});
+  signedPrivateCard(card,history);
+  card.actions[0].inputSchema.properties.build={type:"string",title:"Build",default:"Monday"};
+  await dm();
+  const row=p.locator('#messages [data-message="39"]'),scope=full?p.locator(".apps-host"):row;
+  const field=scope.getByLabel("Build",{exact:true}),warnings=[];
+  const close=()=>full?button(scope,"Close Apps").press("Enter"):p.locator("#close").press("Enter");
+  p.on("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  if(full)await button(row,"Open").press("Enter");
+  await button(scope,"Choose build").press("Enter");assert.equal(await field.inputValue(),"Monday");
+  await field.fill("");await close();
+  assert.equal(warnings.length,1);assert.equal(await field.inputValue(),"");
+  if(full){
+    state.hook=body=>body.action==="respond"?{event:card.event,submitted:true}:undefined;
+    await button(scope,"Send privately").press("Enter");await scope.getByText("Sent privately.",{exact:true}).waitFor();
+    assert.deepEqual(requests.filter(r=>r.action==="respond").map(r=>r.values),[{build:""}]);
+  }else{
+    await button(scope,"Cancel").press("Enter");
+    await button(scope,"Choose build").press("Enter");assert.equal(await field.inputValue(),"Monday");
+    assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+  }
+  await close();await (full?scope:p.locator("#detail")).waitFor({state:"hidden"});
+  assert.equal(warnings.length,1);assert.deepEqual(writes,[]);
+});
+
+async function ownerPrivateThread(t,width,preset,{beforeChat,channelDraft="Channel draft"}={}){
+  const data=await mount(t,{width,height:760}),{p,dm,history,channel,human,card}=data;
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  if(preset!==undefined)card.actions[0].inputSchema.properties.build.default=preset;
+  card.destination={thread:"group:8",root:0};card.audience="#Infrastructure · 3 people";
+  const reads=[],warnings=[],posts=[],state={};
+  p.on("dialog",d=>{warnings.push(d.message());return state.accept?d.accept():d.dismiss();});
+  await p.route("**/api/studio?op=conversation**",route=>{
+    const q=new URL(route.request().url()).searchParams;
+    if(!q.has("root"))return route.fallback();
+    const before=q.get("before");reads.push(before);
+    if(state.fail){state.fail=false;return route.fulfill({status:503,json:{error:"Unavailable"}});}
+    const root=history.at(-1),item={...history[16],id:before?40:41,body:before?"Earlier":"Latest",
+      reply:{id:root.id,member_id:root.member_id,body:root.body}};
+    return route.fulfill({json:{thread:"group:8",group:{...channel,members:["eng"],people:[human]},
+      names:{[human.id]:human.name,...state.names},root,items:[item],before:before?null:41}});
+  });
+  await p.route("**/api/studio?op=group-message",route=>{
+    posts.push(route.request().postDataJSON());return route.fulfill({json:{event_id:42}});
+  });
+  await beforeChat?.(data);
+  await dm();
+  const room=p.locator('#chat-rail [data-thread="group:8"]');
+  if(!await room.isVisible())await p.locator("#rail-toggle").click();
+  await room.click();if(channelDraft)await p.fill("#draft",channelDraft);
+  const source=p.locator('#messages [data-message="39"]');
+  await chooseMessageAction(source,"Reply in thread");
+  const log=p.locator(".discussion-list"),row=log.locator('[data-message="39"]');
+  const choice=button(row,"Choose build"),field=row.getByLabel("Build",{exact:true});
+  await choice.waitFor();
+  return {...data,source,state,reads,warnings,posts,log,field,choice,reply:p.locator("#discussion-draft")};
+}
+
+for(const [width,reload] of [[1180,false],[390,true]])
+test("Private response · unchanged answer refusal · "+(reload?"thread reload":"byline redraw"),async t=>{
+  const {p,log,state,choice,field,warnings,posts,writes}=await ownerPrivateThread(t,width);
+  const root=log.locator('[data-message="39"]'),reason=root.getByText("Check this answer.",{exact:true});
+  const attempts=[];
+  await p.route("**/api/studio?op=apps",route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="respond")return route.fallback();
+    attempts.push(data);
+    return attempts.length===1?route.fulfill({status:reload?400:422,json:{error:"Check this answer."}}):
+      route.fulfill({json:{event:data.event,submitted:true}});
+  });
+  await choice.click();assert.equal(await field.inputValue(),"");
+  if(reload){await field.fill("Friday");await field.fill("");}
+  await button(root,"Send privately").press("Enter");await reason.waitFor();
+  const prior=await root.elementHandle();
+  if(reload)state.fail=true;
+  else state.names={eng:"Sam Rivera"};
+  await p.clock.fastForward(9000);
+  await p.waitForFunction(el=>!el.isConnected,prior);
+  if(reload)await button(log,"Reload thread").press("Enter");
+  await reason.waitFor();assert.equal(await field.inputValue(),"");
+  assert.equal(attempts.length,1);assert.deepEqual(attempts[0].values,{build:""});
+  if(reload){
+    await button(log,"Earlier replies").press("Enter");await log.locator('[data-message="40"]').waitFor();
+    assert.equal(await field.count(),0);assert.equal(await reason.count(),0);
+  }else{
+    await field.fill("Tuesday");await button(root,"Send privately").press("Enter");
+    await root.getByText("Sent privately.",{exact:true}).waitFor();
+    assert.equal(attempts.length,2);assert.notEqual(attempts[0].request_id,attempts[1].request_id);
+    assert.deepEqual(attempts[1].values,{build:"Tuesday"});assert.equal(await reason.count(),0);
+  }
+  assert.deepEqual(warnings,[]);assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
+});
+
+test("Private response · cleared default · thread retry and undo",async t=>{
+  const {p,log,state,field,choice,reads,warnings,posts,requests,writes}=await ownerPrivateThread(t,390,"Monday");
+  const earlier=button(log,"Earlier replies");
+  await choice.click();assert.equal(await field.inputValue(),"Monday");await field.fill("");
+  state.fail=true;await p.clock.fastForward(9000);
+  await button(log,"Reload thread").press("Enter");await choice.waitFor();
+  assert.equal(await field.inputValue(),"");assert.deepEqual(warnings,[]);
+  const count=reads.length;await earlier.press("Enter");
+  assert.equal(reads.length,count);assert.equal(await field.inputValue(),"");assert.equal(warnings.length,1);
+  await field.fill("Monday");await earlier.press("Enter");await log.locator('[data-message="40"]').waitFor();
+  assert.equal(warnings.length,1);assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+});
+
+for(const [width,mode] of [[390,"while offline"],[1180,"after reload"],[390,"retry from chat"]])
+test("Private response · thread delayed refusal · "+mode,async t=>{
+  // A narrow thread occupies the whole chat. Use the wide layout when
+  // interacting with its sibling, and the target width for the thread.
+  const {p,log,source,state,choice,field,warnings,posts,writes}=await ownerPrivateThread(t,1180,"Monday");
+  const resize=width=>p.setViewportSize({width,height:760});
+  const root=log.locator('[data-message="39"]'),other=source.getByLabel("Build",{exact:true});
+  const attempts=[],started=Promise.withResolvers(),release=Promise.withResolvers(),retry=mode==="retry from chat";
+  t.after(()=>release.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="respond")return route.fallback();
+    attempts.push(data);
+    if(attempts.length===1){started.resolve();await release.promise;}
+    if(attempts.length===(retry?3:2))return route.fulfill({json:{event:data.event,submitted:true}});
+    const status=retry&&attempts.length===1?503:mode==="while offline"?400:422;
+    return route.fulfill({status,json:{error:"Check this answer."}});
+  });
+  await button(source,"Choose build").click();await other.fill("Independent answer");
+  await resize(width);
+  await choice.click();await field.fill("");
+  await button(root,"Send privately").press("Enter");await started.promise;
+  state.fail=true;await p.clock.fastForward(9000);
+  const reload=button(log,"Reload thread");await reload.waitFor();assert.equal(await root.count(),0);
+  if(mode!=="while offline"){
+    await reload.press("Enter");await root.getByText("Sending privately…",{exact:true}).waitFor();
+    assert.equal(await field.count(),0);
+  }
+  release.resolve();
+  if(retry||mode==="while offline")await resize(1180);
+  if(retry){
+    await button(source,"Retry same response").press("Enter");
+    assert.deepEqual(attempts[1],attempts[0]);
+  }
+  if(mode==="while offline"){
+    await source.getByText(/other response was declined/).waitFor();
+  }
+  await resize(width);
+  if(mode==="while offline")await reload.press("Enter");
+  await field.waitFor();assert.equal(await field.inputValue(),"");
+  await root.getByText("Check this answer.",{exact:true}).waitFor();
+  assert.equal(await source.getByText("Check this answer.",{exact:true}).count(),0);
+  assert.equal(await other.inputValue(),"Independent answer");assert.deepEqual(warnings,[]);
+  await button(log,"Earlier replies").press("Enter");assert.equal(warnings.length,1);
+  await field.fill("Tuesday");await button(root,"Send privately").press("Enter");
+  await root.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.equal(attempts.length,retry?3:2);assert.deepEqual(attempts[0].values,{build:""});
+  assert.deepEqual(attempts.at(-1).values,{build:"Tuesday"});
+  assert.notEqual(attempts[0].request_id,attempts.at(-1).request_id);
+  assert.equal(await other.inputValue(),"Independent answer");assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
+});
+
+for(const [hidden,redraw] of [[false,true],[true,true],[true,false]])
+test("Private response · participant "+(redraw?"remount after "+(hidden?"hidden":"visible")+" refusal":
+  "returns to an unchanged channel after a hidden refusal"),async t=>{
+  const {p,card,history,channel,writes}=await mount(t,{role:"participant",width:390});
+  const row=p.locator('.ph-main .ph-feed [data-message="39"]'),field=row.getByLabel("Build",{exact:true});
+  await row.locator(".ap-card").waitFor();
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  card.audience="#Infrastructure · 3 people";channel.app_revision++;await p.clock.fastForward(6100);
+  const answer=Promise.withResolvers(),page=Promise.withResolvers(),attempts=[];
+  t.after(()=>{answer.resolve();page.resolve();});
+  await p.route("**/api/studio?op=apps",async route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="respond")return route.fallback();
+    attempts.push(data);await answer.promise;
+    return route.fulfill({status:422,json:{error:"Check this answer."}});
+  });
+  await button(row,"Choose build").click();await field.fill("Monday");
+  const prior=await row.elementHandle(),reads=[];
+  p.on("request",r=>{if(r.url().includes("op=channel-read"))reads.push(r.url());});
+  await button(row,"Send privately").press("Enter");
+  const sending=row.getByText("Sending privately…",{exact:true});await sending.waitFor();
+  if(redraw){
+    await p.route("**/api/studio?op=channel-read**",async route=>{await page.promise;return route.fallback();});
+    const started=p.waitForRequest(r=>r.url().includes("op=channel-read"));
+    history.at(-1).discussion={root:39,count:1,latest:40,participants:["eng"],member_id:"eng",body:history.at(-1).body};
+    channel.app_revision++;await p.clock.fastForward(6100);await started;
+  }
+  if(hidden)await p.evaluate(()=>{
+    Object.defineProperty(document,"hidden",{configurable:true,value:true});
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  answer.resolve();await sending.waitFor({state:"detached"});
+  if(redraw){page.resolve();await row.getByText("1 reply",{exact:true}).waitFor();}
+  assert.equal(await prior.evaluate(n=>n.isConnected),!redraw);
+  if(hidden){
+    assert.equal(await field.count(),0);
+    // No further channel change. A fresh read must still confirm this card.
+    const read=p.waitForResponse(r=>r.url().includes("op=channel-read"));
+    await p.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event("visibilitychange"));});
+    await (await read).finished();
+  }
+  await field.waitFor();assert.equal(await field.inputValue(),"Monday");
+  await row.getByText("Check this answer.",{exact:true}).waitFor();
+  if(!redraw){await p.clock.fastForward(6100);assert.equal(reads.length,1);}
+  assert.deepEqual(attempts.map(a=>a.values),[{build:"Monday"}]);assert.deepEqual(writes,[]);
+});
+
+for(const change of ["same","replaced"])
+test("Private response · background refusal · "+change,async t=>{
+  const {p,dm,card,history,writes}=await mount(t,{width:390});
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  const row=p.locator('#messages [data-message="39"]'),field=row.getByLabel("Build",{exact:true});
+  const release=Promise.withResolvers(),attempts=[];t.after(()=>release.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="respond")return route.fallback();
+    attempts.push(data);await release.promise;
+    return route.fulfill({status:422,json:{error:"Check this answer."}});
+  });
+  await dm();await button(row,"Choose build").click();await field.fill("Monday");
+  await button(row,"Send privately").press("Enter");
+  const sending=row.getByText("Sending privately…",{exact:true});await sending.waitFor();
+  await p.evaluate(()=>{
+    Object.defineProperty(document,"hidden",{configurable:true,value:true});
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  release.resolve();await sending.waitFor({state:"detached"});
+  assert.equal(await field.count(),0);
+  if(change==="replaced")card.stamp="replacement";
+  const read=p.waitForResponse(r=>r.url().includes("op=messages"));
+  await p.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event("visibilitychange"));});
+  await (await read).finished();
+  if(change==="same"){
+    await field.waitFor();assert.equal(await field.inputValue(),"Monday");
+    await row.getByText("Check this answer.",{exact:true}).waitFor();
+  }else{
+    await row.locator('[data-app-stamp="replacement"]').waitFor();
+    assert.equal(await field.count(),0);
+    await button(row,"Choose build").click();assert.equal(await field.inputValue(),"");
+  }
+  assert.deepEqual(attempts.map(a=>a.values),[{build:"Monday"}]);assert.deepEqual(writes,[]);
+});
+
+for(const [width,fail] of [[1180,false],[390,true]])test("Private response · thread page discard and recovery at "+width,async t=>{
+  const {p,log,state,field,choice,reply,reads,warnings,posts,requests,writes}=await ownerPrivateThread(t,width);
+  const earlier=button(log,"Earlier replies"),latest=button(log,"Back to latest");
+  await choice.click();await field.fill("Monday");await reply.fill("Reply draft");
+  state.fail=fail;await earlier.press("Enter");
+  assert.deepEqual(reads,[null]);assert.equal(await field.inputValue(),"Monday");
+  state.accept=true;await earlier.press("Enter");
+  if(fail)await button(log,"Reload thread").press("Enter");
+  await log.locator('[data-message="40"]').waitFor();
+  await choice.click();assert.equal(await field.inputValue(),"");await field.fill("Tuesday");
+  state.accept=false;await latest.press("Enter");
+  assert.deepEqual(reads,fail?[null,"41","41"]:[null,"41"]);assert.equal(await field.inputValue(),"Tuesday");
+  assert.equal(await reply.inputValue(),"Reply draft");assert.equal(await p.inputValue("#draft"),"Channel draft");
+  // Saving plain text while reading an older page must not replace its editor.
+  await p.locator("#discussion-send").press("Enter");
+  await p.waitForFunction(()=>!document.querySelector("#discussion-draft").value);
+  assert.equal(await field.inputValue(),"Tuesday");assert.ok(await latest.isVisible());
+  assert.deepEqual(posts.map(r=>[r.reply_to,r.body]),[[39,"Reply draft"]]);
+  state.accept=true;await latest.press("Enter");await log.locator('[data-message="41"]').waitFor();
+  await choice.click();assert.equal(await field.inputValue(),"");
+  assert.deepEqual(warnings,Array(4).fill("Discard unsent private responses?"));
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
+async function visitWorkAndReturn({p,history}){
+  await p.route("**/api/studio?op=worklog**",route=>{
+    assert.equal(route.request().method(),"GET");
+    return route.fulfill({json:{now:history.at(-1).created_at,member:"",items:[],before:0,names:{}}});
+  });
+  await p.locator("#workspace-work").click();
+  await p.locator("#work-back").click();
+  await p.locator("#workspace-work").waitFor();
+  assert.equal(new URL(p.url()).hash,"#team");
+}
+
+for(const scope of ["thread","channel","reply","replaced","retry"])
+test("Private response · browser Back beneath chat · "+scope,async t=>{
+  const {p,source,field,reply,choice,log,reads,state,card,warnings,posts,requests,writes}=await ownerPrivateThread(
+    t,1180,undefined,{beforeChat:visitWorkAndReturn,channelDraft:""});
+  const target=scope==="reply"?reply:scope==="channel"?source.getByLabel("Build",{exact:true}):field;
+  if(scope==="channel")await button(source,"Choose build").click();
+  else if(scope!=="reply")await choice.click();
+  const draft="Unsent "+scope;
+  await target.fill(draft);
+  const count=reads.length;
+  if(scope==="replaced")card.stamp="new projection";
+  if(scope==="retry")state.fail=true;
+  await p.goBack();
+  await p.waitForFunction(()=>!document.getElementById("work-back").hidden);
+  if(scope==="retry"){
+    const reload=button(log,"Reload thread");await reload.waitFor();
+    assert.equal(await field.count(),0);
+    await reload.press("Enter");
+  }
+  await log.locator('[data-message="41"]').waitFor();await choice.waitFor();
+  assert.equal(new URL(p.url()).hash,"#activity");
+  assert.ok(await p.locator("#detail").evaluate(el=>el.open));
+  assert.ok(reads.length>count);
+  if(scope==="replaced"){
+    assert.equal(await field.count(),0);await choice.click();
+    assert.equal(await field.inputValue(),"");
+  }else assert.equal(await target.inputValue(),draft);
+  assert.equal(await p.inputValue("#draft"),"");
+  assert.deepEqual(warnings,[]);assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+});
+
+for(const change of ["unchanged","replaced","membership"])
+test("Private response · thread passive read and retry · "+change,async t=>{
+  const {p,log,state,field,choice,source,card,channel,warnings,posts,requests,writes}=await ownerPrivateThread(t,1180);
+  await button(source,"Choose build").click();const other=source.getByLabel("Build",{exact:true});await other.fill("Channel only");
+  await choice.click();await field.fill("Thread only");
+  state.fail=true;await p.clock.fastForward(9000);
+  const reload=button(log,"Reload thread");await reload.waitFor();assert.equal(await field.count(),0);
+  assert.equal(await other.inputValue(),"Channel only");
+  if(change==="membership"){
+    channel.revision++;await p.clock.fastForward(9000);
+  }else{
+    if(change==="replaced")card.stamp="new projection";
+    await reload.press("Enter");
+  }
+  await choice.waitFor();
+  if(change==="unchanged"){
+    assert.equal(await field.inputValue(),"Thread only");assert.equal(await other.inputValue(),"Channel only");
+  }else{
+    assert.equal(await field.count(),0);assert.equal(await other.count(),0);
+    await choice.click();assert.equal(await field.inputValue(),"");
+  }
+  assert.deepEqual(warnings,[]);assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+});
+
+test("Private response · thread metadata and older participant rows keep separate answers",async t=>{
+  const {p,card,history,channel,requests,writes}=await mount(t,{role:"participant",width:390,paged:true});
+  const main=p.locator(".ph-main"),current=main.locator('[data-message="39"]'),old=main.locator('[data-message="8"]');
+  await current.locator(".ap-card").waitFor();signedPrivateCard(card,history);
+  card.audience="#Infrastructure · 3 people";history[7].app_card={...card,event:8,stamp:"another question"};
+  channel.app_revision++;await p.clock.fastForward(6100);
+  const field=row=>row.getByLabel("Build",{exact:true});
+  const answer=row=>field(row).evaluate(el=>el.selectedOptions[0].label);
+  await button(current,"Choose build").click();await field(current).selectOption({label:"A"});
+  await button(main,"Earlier messages").click();
+  await button(old,"Choose build").click();await field(old).selectOption({label:"B"});
+  history.at(-1).discussion={root:39,count:1,latest:40,participants:["eng"],member_id:"eng",body:history.at(-1).body};
+  channel.app_revision++;await p.clock.fastForward(6100);
+  await current.getByText("1 reply",{exact:true}).waitFor();
+  assert.equal(await answer(current),"A");assert.equal(await answer(old),"B");
+  channel.revision++;await p.clock.fastForward(6100);
+  await field(current).waitFor({state:"detached"});assert.equal(await field(old).count(),0);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
+async function privateReply(t,width){
+  const data=await mount(t,{role:"participant",width,height:760});
+  const {p,history,card,human,channel}=data,main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  await main.locator('[data-message="39"] .ap-card').waitFor();
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  card.destination={thread:"group:8",root:38};card.audience="#Infrastructure · 3 people";
+  const root=history[37],reply=history[38];
+  root.discussion=reply.discussion={root:root.id,count:1,latest:reply.id,participants:["eng"],
+    member_id:root.member_id,body:root.body,updated_at:reply.created_at};
+  reply.reply={id:root.id,member_id:root.member_id,body:root.body};
+  await p.route("**/api/studio?op=channel-read**",route=>{
+    if(!new URL(route.request().url()).searchParams.has("root"))return route.fallback();
+    return route.fulfill({json:{thread:"group:8",group:{...channel,members:["eng"],people:[human]},
+      names:{[human.id]:human.name},root,items:[reply]}});
+  });
+  channel.app_revision++;await p.clock.fastForward(6100);
+  await main.locator('[data-message="38"] .ph-reply').click();
+  const row=side.locator('[data-message="39"]'),choice=button(row,"Choose build");
+  await choice.waitFor();
+  return {...data,main,side,row,choice,field:row.getByLabel("Build",{exact:true})};
+}
+
+for(const width of [390,1180])for(const transfer of [false,true])
+test("Private response · navigation "+(transfer?"reviews a refused reply":"inspects the thread author")+" at "+width,async t=>{
+  const {p,main,side,row,choice,field,writes,requests}=await privateReply(t,width);
+  const reply=side.locator("textarea"),channel=main.locator("textarea"),sends=[],warnings=[];
+  await p.route("**/api/studio?op=channel-post",route=>{
+    sends.push(route.request().postDataJSON());
+    return route.fulfill({status:409,json:{error:"Reply unavailable",code:"thread_unavailable"}});
+  });
+  const leave=transfer?button(side,"Review as channel post"):row.locator("button.ph-author");
+  await reply.fill("Thread only");
+  if(transfer){await button(side,"Send message").click();await leave.waitFor();}
+  await choice.click();await field.fill("Monday");
+  let accept=false;
+  p.on("dialog",d=>{warnings.push(d.message());return accept?d.accept():d.dismiss();});
+  await leave.click();await p.clock.fastForward(6100);
+  assert.deepEqual(warnings,["Discard unsent private responses?"]);
+  assert.equal(await field.inputValue(),"Monday");assert.equal(await reply.inputValue(),"Thread only");
+  assert.equal(await channel.inputValue(),"");
+  accept=true;await leave.click();await row.waitFor({state:"detached"});
+  if(transfer){
+    await side.waitFor({state:"hidden"});assert.equal(await channel.inputValue(),"Thread only");
+  }else{
+    await button(side,"Back").click();await choice.click();
+    assert.equal(await field.inputValue(),"");assert.equal(await reply.inputValue(),"Thread only");
+    await leave.click();await row.waitFor({state:"detached"});
+  }
+  assert.equal(warnings.length,2);assert.deepEqual(sends.map(r=>r.reply_to),transfer?[38]:[]);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
+test("Private response · changing the guest workspace protects only a current answer",async t=>{
+  const {p,card,history,channel,requests,writes}=await mount(t,{role:"participant",width:1180});
+  const main=p.locator(".ph-main"),row=main.locator('[data-message="39"]'),warnings=[];
+  const field=row.getByLabel("Build",{exact:true}),tasks=p.locator('.ph-list [data-anchor="tasks"]');
+  await row.locator(".ap-card").waitFor();signedPrivateCard(card,history);
+  card.audience="#Infrastructure · 3 people";channel.app_revision++;await p.clock.fastForward(6100);
+  await button(row,"Choose build").press("Enter");await field.selectOption({label:"A"});
+  p.on("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  await main.locator(".ph-head .ph-people").press("Enter");await button(p.locator(".ph-side"),"Back").press("Enter");
+  assert.deepEqual(warnings,[]);
+  await tasks.press("Enter");assert.equal(warnings.length,1);
+  assert.equal(await field.evaluate(el=>el.selectedOptions[0].label),"A");
+  card.can_respond=false;card.actions=[];channel.app_revision++;await p.clock.fastForward(6100);
+  await field.waitFor({state:"detached"});await tasks.press("Enter");
+  await main.locator(".ph-feed").waitFor({state:"detached"});assert.equal(warnings.length,1);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
 for(const [role,width,inline=false] of [["owner",1180],["owner",1180,true],["owner",320],["participant",390]])
 test("Private response · a refusal "+(inline?"in chat":"in Apps")+" keeps both answers · "+role+" "+width,async t=>{
   const {p,dm,card,channel,history,requests,writes}=await mount(t,{role,width,height:width>500?760:640});
@@ -3058,7 +3737,10 @@ test("Private response · a refusal "+(inline?"in chat":"in Apps")+" keeps both 
   held.resolve();await source.getByText(refusal,{exact:true}).waitFor();
   assert.equal(await note(panel).inputValue(),"Check on Friday");
   if(inline)await note(panel).focus();
+  const warnings=[];
+  p.once("dialog",d=>{warnings.push(d.message());return d.accept();});
   await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});
+  assert.deepEqual(warnings,["Discard unsent private responses?"]);
   assert.ok(await open.evaluate(el=>el===document.activeElement));
   assert.equal(await note(row).inputValue(),"Review on Monday");
   assert.ok(await note(row).isEditable());
@@ -3257,9 +3939,13 @@ for(const [older,change] of [
     if(change==="503")return route.fulfill({status:503,json:{error:"Unavailable"}});
     return route.fulfill({json:chat?{member:"eng",items:page,media_previews:true}:{items:change==="empty"?[]:[old],next:null}});
   });
-  const pending=p.waitForRequest(match);
-  if(chat)await p.clock.fastForward(6600);else await open();
-  const request=await pending;
+  if(!chat){
+    // Let the real Open become actionable before timing the shared read.
+    await button(row,"Open").click({trial:true});
+    assert.ok(!seen&&!requests.some(r=>r.action==="shared"));
+  }
+  const [request]=await Promise.all([p.waitForRequest(match),chat?p.clock.fastForward(6600):open()]);
+  if(!chat)assert.deepEqual(request.postDataJSON().events,[card.event]);
   if(change==="other page")history.pop();
   else if(change==="withdrawal"){card.actions=[];card.can_respond=false;}
   else{
@@ -3278,6 +3964,10 @@ for(const [older,change] of [
   else if(change!=="other page"){
     await button(source,"Publish replacement").click();await field.fill(answer);
   }
+  const shared=r=>r.url().endsWith("?op=apps")&&r.request().postDataJSON().action==="shared";
+  // Finish the old chat page’s passive recheck against the replacement.
+  // Otherwise it can see the next server state and mask a cancelled Open.
+  const recheck=chat&&change==="replacement"&&p.waitForResponse(shared);
   first.resolve();await (await request.response()).finished();
   await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
   if(change==="other page"){
@@ -3296,8 +3986,21 @@ for(const [older,change] of [
   for(const r of queued)await (await r.response()).finished();
   if(change==="replacement"){
     // A genuinely newer read may return to the original question.
-    Object.assign(card,old);
-    await open();await button(panel,"Choose build").waitFor();await button(row,"Choose build").waitFor();
+    if(recheck){
+      await (await recheck).finished();
+      const warnings=[],reads=()=>requests.filter(r=>r.action==="shared"),before=reads().length;
+      p.once("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+      await Promise.all([p.waitForEvent("dialog"),open()]);
+      assert.deepEqual(warnings,["Discard unsent private responses?"]);
+      assert.equal(await field.inputValue(),answer);assert.ok(await field.isEditable());
+      assert.equal(reads().length,before);
+      Object.assign(card,old);
+      p.once("dialog",d=>{warnings.push(d.message());return d.accept();});
+      await Promise.all([p.waitForResponse(shared),open()]);
+      assert.deepEqual(warnings,Array(2).fill("Discard unsent private responses?"));
+      assert.deepEqual(reads().slice(before).map(r=>r.events),[[39]]);
+    }else{Object.assign(card,old);await open();}
+    await button(panel,"Choose build").waitFor();await button(row,"Choose build").waitFor();
     assert.equal(await field.count(),0);
   }
   assert.equal(await p.inputValue("#draft"),"Separate chat draft");assert.deepEqual(writes,[]);

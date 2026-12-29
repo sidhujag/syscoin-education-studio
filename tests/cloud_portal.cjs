@@ -9469,6 +9469,144 @@ async function storyboardPage(t,width,existing){
   return {...page,media};
 }
 
+for(const width of [320,1180])for(const source of ["experiments","community"])
+test("Work sign out protects an unsaved draft in "+source+" at "+width,async t=>{
+  const study=source==="experiments";
+  const page=study?await learningPage(t,width,"activity"):await communityRefreshFixture(t,width);
+  const {p,posts,handlers}=page;
+  if(study){
+    await page.inspect("Faster first transfer");await page.inspect("Add observation");
+  }else await p.getByText("Start an opt-in project").click();
+  const draft=p.locator(study?"#experiments [name=source_ref]":"#community-panel [name=label]");
+  await draft.fill("Unsent project draft");
+  const signOut=p.locator("#logout"),warnings=[],logout=handlers.logout;
+  handlers.logout=()=>"drop";
+  p.on("dialog",d=>{
+    warnings.push(d.message());
+    return warnings.length===1?d.dismiss():d.accept();
+  });
+  await signOut.press("Enter");
+  assert.equal(warnings.length,1);assert.match(warnings[0],/draft.*sign out/i);
+  assert.equal(await draft.inputValue(),"Unsent project draft");
+  assert.deepEqual(posts,[]);
+  await signOut.press("Enter");
+  await p.getByText("Sign-out unconfirmed",{exact:true}).waitFor();
+  assert.equal(await draft.count(),0);assert.ok(await p.isHidden("#workspace"));
+  assert.deepEqual(posts.map(r=>r.op),["logout"]);
+  handlers.logout=logout;
+  await signOut.press("Enter");await p.waitForSelector("#google button");
+  assert.equal(p.url(),origin+"/signin.html");
+  assert.deepEqual(warnings,[warnings[0],warnings[0]]);
+  assert.deepEqual(posts.map(r=>r.op),["logout","logout","nonce"]);
+});
+
+test("Work sign out warns before losing a pending request retained across sections",async t=>{
+  const {p,inspect,handlers,posts,click}=await learningPage(t,320,"activity");
+  await inspect("Faster first transfer");await inspect("Add observation");
+  await p.fill("#experiments [name=numerator]","2");await p.fill("#experiments [name=denominator]","10");
+  await p.fill("#experiments [name=source_ref]","trial-09");
+  handlers.learning_action=()=>"drop";
+  p.once("dialog",d=>d.accept());await click('#experiments button:text-is("Record observation")');
+  await p.waitForSelector('#experiments button:text-is("Retry same request")');
+  const warnings=[];
+  p.on("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  await p.locator("#work-back").press("Enter");await p.waitForSelector("#team");
+  assert.deepEqual(warnings,[]);
+  await p.locator("#logout").press("Enter");
+  assert.equal(warnings.length,1);assert.match(warnings[0],/draft.*sign out/i);
+  await p.locator("#workspace-work").press("Enter");await click("#experiments > summary");
+  await p.waitForSelector('#experiments button:enabled:text-is("Retry same request")');
+  assert.deepEqual(posts.map(r=>r.op),["learning_action"]);
+});
+
+test("Workspace renewal protects edits behind a call and only prompts when leaving the page",async t=>{
+  const {p,inspect,user,posts,handlers}=await learningPage(t,390,"activity");
+  user.voice=true;user.expires_at=now+60;
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",items:[]});
+  await p.clock.fastForward(5100);
+  await inspect("Faster first transfer");await inspect("Add observation");
+  const draft=p.locator("#experiments [name=source_ref]"),renew=p.locator("#call-renew");
+  await draft.fill("trial-09");
+  const ask=p.locator("#experiments").getByRole("button",{name:"Ask Aster",exact:true}).first();
+  const warnings=[];
+  p.on("dialog",d=>{warnings.push(d.message());return warnings.length===1?d.dismiss():d.accept();});
+  await ask.click();await p.fill("#draft","");await p.click("#call");await renew.click();
+  assert.equal(warnings.length,1);assert.match(warnings[0],/unsaved edits/);
+  assert.equal(await p.inputValue("#draft"),"");assert.equal(await draft.inputValue(),"trial-09");
+  assert.equal(p.url(),origin+"/#activity");assert.deepEqual(posts,[]);
+  await p.click("#close");await p.waitForSelector("#detail",{state:"hidden"});
+  assert.equal(warnings.length,1);assert.equal(await draft.inputValue(),"trial-09");
+  await ask.click();await p.fill("#draft","Unsent question");await p.click("#call");await renew.press("Enter");
+  await p.waitForSelector("#google button");
+  assert.deepEqual(warnings,[warnings[0],warnings[0]]);
+  assert.equal(p.url(),origin+"/signin.html?confirm=1#member=coordinator");
+  assert.deepEqual(posts.map(r=>r.op),["nonce"]);
+});
+
+test("Workspace renewal protects a lost Learning receipt across all Settings links",async t=>{
+  const {p,inspect,handlers,posts,click,user}=await learningPage(t,320,"activity");
+  await inspect("Faster first transfer");await inspect("Add observation");
+  await p.fill("#experiments [name=numerator]","2");await p.fill("#experiments [name=denominator]","10");
+  await p.fill("#experiments [name=source_ref]","trial-09");
+  handlers.learning_action=()=>"drop";
+  p.once("dialog",d=>d.accept());await click('#experiments button:text-is("Record observation")');
+  await p.waitForSelector('#experiments button:text-is("Retry same request")');
+  hostingFixture(handlers);user.fresh_until=now-1;
+  handlers.login=()=>{user.fresh_until=now+300;return user;};
+  const warnings=[];let leave=false;
+  p.on("dialog",d=>{warnings.push(d.message());return leave?d.accept():d.dismiss();});
+  await p.locator("#prefs").press("Enter");await p.waitForSelector("#reauth");
+  await click("#hosting > summary");await click("#permissions > summary");
+  assert.deepEqual(warnings,[]);
+  for(const selector of ["#reauth a","#hosting-confirm a","#permissions a[href*='confirm=1']"]){
+    await p.locator(selector).press("Enter");
+    assert.match(warnings.shift(),/unsaved edits/);
+    assert.equal(p.url(),origin+"/#settings");
+  }
+  assert.deepEqual(warnings,[]);assert.deepEqual(posts.map(r=>r.op),["learning_action"]);
+  await p.locator("#workspace-work").press("Enter");await click("#experiments > summary");
+  await p.waitForSelector('#experiments button:text-is("Retry same request")');
+  leave=true;
+  await p.locator("#prefs").press("Enter");await p.click("#reauth a");
+  await p.waitForSelector("#google button");assert.equal(warnings.length,1);
+  assert.equal(p.url(),origin+"/signin.html?confirm=1");
+  await p.click("#google button");await p.waitForSelector('#settings[data-ready="true"]');
+  assert.equal(p.url(),origin+"/#settings");
+  assert.deepEqual(posts.map(r=>r.op),["learning_action","nonce","login"]);
+});
+
+test("Workspace renewal keeps channel access fields until one intentional confirmation",async t=>{
+  const {p,enter,posts,handlers}=await channelFixture(t,1180);
+  handlers["channel-people"]=()=>({status:428,error:"Confirm account"});
+  await enter();await p.click("#manage-group");await p.click("#group-humans");
+  await p.fill("#people-name","Morgan");await p.fill("#people-email","morgan@example.invalid");
+  await p.click("#people-add");await p.waitForSelector("#people-confirm");
+  const warnings=[];
+  p.on("dialog",d=>{warnings.push(d.message());return warnings.length===1?d.dismiss():d.accept();});
+  await p.click("#people-confirm");assert.equal(warnings.length,1);
+  assert.equal(await p.inputValue("#people-name"),"Morgan");
+  assert.equal(await p.inputValue("#people-email"),"morgan@example.invalid");
+  assert.deepEqual(posts.map(r=>r.op),["channel-people"]);
+  await p.click("#people-confirm");await p.waitForSelector("#google button");
+  assert.deepEqual(warnings,[warnings[0],warnings[0]]);
+  assert.equal(p.url(),origin+"/signin.html?confirm=1#channel=4");
+  assert.deepEqual(posts.map(r=>r.op),["channel-people","nonce"]);
+});
+
+test("Workspace renewal and home navigation only ask once for parked drafts",async t=>{
+  const {p,open,user,posts}=await portal(t,{width:1180});
+  user.fresh_until=now-1;
+  await open();await p.locator('[data-member="eng"]').first().click();
+  await p.fill("#draft","Keep this conversation");await p.click("#close");
+  const warnings=[];
+  p.on("dialog",d=>{warnings.push(d.type());return warnings.length===1?d.dismiss():d.accept();});
+  await p.locator(".brand").press("Enter");assert.deepEqual(warnings,["confirm"]);
+  await p.click("#prefs");await p.click("#reauth a");await p.waitForSelector("#google button");
+  assert.deepEqual(warnings,["confirm","confirm"]);
+  assert.equal(p.url(),origin+"/signin.html?confirm=1");
+  assert.deepEqual(posts.map(r=>r.op),["nonce"]);
+});
+
 for(const source of ["experiments","community"])test("Work renewal warns before discarding edits in "+source,async t=>{
   const page=await learningPage(t,390,"activity");
   const {p,handlers,user,posts}=await storyboardPage(t,390,page);
@@ -22689,6 +22827,21 @@ test("Owner mentions · identical names beyond the first screen at "+width+(thre
   await p.click(thread?"#discussion-send":"#post");
   await p.waitForFunction(selector=>!document.querySelector(selector).value,thread?"#discussion-draft":"#draft");
   assert.deepEqual(posts.map(({body})=>[body.body,body.mentions,body.reply_to]),[["@Kim Please check.",["human-10"],thread?4:undefined]]);
+});
+
+test("Owner mentions · apostrophe variants keep the exact thread recipient",async t=>{
+  const {p,state,posts,enter}=await channelFixture(t,1180);
+  state.group.people=[{id:"human-1",name:"Dára O’Connor"},{id:"human-2",name:"Dara O'Connor"}];
+  await enter();await p.click("#messages .thread-summary");
+  await p.waitForSelector(".discussion-list [data-message='12']");
+  const draft=p.locator("#discussion-draft"),choices=p.locator("#discussion-mentions [role=option]");
+  await draft.fill("@O‘Co");
+  assert.deepEqual(await choices.allTextContents(),["@Dára O’Connor · human-1","@Dara O'Connor · human-2"]);
+  await draft.press("ArrowDown");await draft.press("Tab");
+  assert.equal(await draft.inputValue(),"@Dara O'Connor ");assert.deepEqual(posts,[]);
+  await p.keyboard.type("Review.");await p.click("#discussion-send");
+  await p.waitForFunction(()=>!document.querySelector("#discussion-draft").value);
+  assert.deepEqual(posts.map(({body})=>[body.body,body.mentions,body.reply_to]),[["@Dara O'Connor Review.",["human-2"],4]]);
 });
 
 test("Owner mentions · an authored name cannot occupy another recipient’s suffix",async t=>{

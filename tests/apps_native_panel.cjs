@@ -2136,6 +2136,44 @@ for(const width of [320,1180])test("Open native member matches track current ros
   assert.deepEqual(await calls(p,"call"),[]);
 });
 
+for(const width of [320,1180])for(const view of ["My receipts","My results","Find an operation"])
+test("App list keyboard retry · "+view+" at "+width,async t=>{
+  const p=await mount(t,width,680),operations=view==="Find an operation";
+  await p.evaluate(native=>{fx.app.native=native;fx.open();},view!=="My results");
+  await text(p,"Reserve equipment").waitFor();
+  if(!operations)await click(p,view);
+  const search=p.getByLabel(operations?view:"Search "+view.toLowerCase());
+  const retry=button(p,"Try again"),action=operations?"tools":"results";
+  await p.evaluate(action=>{
+    let attempts=0;
+    fx.hook=d=>{
+      if(d.action!==action||!d.query)return;
+      if(++attempts<=2)throw Object.assign(Error("Unavailable"),{status:503});
+      return new Promise(resolve=>{fx.finish=resolve;});
+    };
+  },action);
+  await search.fill("reserve");
+  await retry.focus();await p.keyboard.press("Enter");await retry.waitFor();
+  assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");await p.waitForFunction(()=>!!fx.finish);
+  assert.ok(await p.evaluate(()=>document.activeElement.matches('[role="status"]')));
+  await p.evaluate(operations=>{
+    const entry=operations?fx.change:{request_id:"request-1",state:"succeeded",summary:"Reserve equipment"};
+    fx.finish({items:[entry],next:1});fx.finish=null;
+  },operations);
+  const row=p.locator(".ap-list .ap-row");
+  await row.waitFor();assert.ok(await row.evaluate(el=>el===document.activeElement));
+  await button(p,"Show more").press("Enter");await p.waitForFunction(()=>!!fx.finish);
+  assert.ok(await p.evaluate(()=>document.activeElement.matches('[role="status"]')));
+  await search.focus();
+  await p.evaluate(()=>fx.finish({items:[],next:null}));
+  await button(p,"Show more").waitFor({state:"hidden"});
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.equal(await search.inputValue(),"reserve");
+  assert.deepEqual((await calls(p,action)).filter(d=>d.query).map(d=>d.cursor),[0,0,0,1]);
+  assert.ok(await p.evaluate(()=>fx.calls.every(d=>["tools","results"].includes(d.action))));
+});
+
 for(const width of [320,1180])test("Independent passive Shared app metadata · failed list retry retains reader focus at "+width,async t=>{
   const p=await mount(t,width,680);
   await p.evaluate(()=>{

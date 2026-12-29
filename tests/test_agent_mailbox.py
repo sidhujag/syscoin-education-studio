@@ -1736,6 +1736,7 @@ class Mailbox(TestCase):
 
     def test_reclassified_explicit_history_preserves_the_original_paid_checkpoint(self):
         import json
+        from studio.cloud_usage import Usage
         from studio import agent_inference, agent_iterative, agent_models, agent_local, agent_store, agent_recall
         self.configure(recipients=[],daily=0)
         self.f.now+=1
@@ -1745,13 +1746,26 @@ class Mailbox(TestCase):
         self.assertEqual(self.agent.mailbox.poll(),"observed")
         original,=self.agent.observations()["items"]
         self.agent.memory(enabled=True)
-        route="llama:historical-offer"
+        route="openai:synthetic-private-history"
+        self.enterContext(patch.dict(os.environ,{"HISTORY_FIXTURE_KEY":"synthetic-not-a-real-key"}))
         with self.agent.store(write=True) as db:
-            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own",
+                key_env="HISTORY_FIXTURE_KEY",budget_micros=100000,input_rate=1000,output_rate=1000,efforts=["low"])
         self.agent.prefer(route)
-        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=100000,
                          observation_sources=["personal_mail"],observation_wake=True))
-        selector=dict(query="",cursor="",open=[original["id"]])
+        # Both records fit originally, with only ten bytes to spare. The
+        # current classification and pending label later grow the same page.
+        seed=self.agent.remember("Reference note. ")
+        selector=dict(query="",cursor="",open=[original["id"],seed])
+        with self.agent.store() as db:
+            page=agent_recall.model_page(db,self.agent,selector)
+        length=8990-len(agent_store.encode(page).encode())
+        note=self.agent.remember("Reference note. "+("Review material. "*((length+16)//17))[:length])
+        selector["open"][-1]=note
+        with self.agent.store() as db:
+            page,original_pin=agent_recall.capture_page(db,self.agent,selector)
+            self.assertEqual((len(page["items"]),len(agent_store.encode(page).encode())),(2,8990))
         def receipt(goal):
             with self.agent.store() as db:
                 return agent_inference.receipt(db,self.agent.actor,
@@ -1759,19 +1773,19 @@ class Mailbox(TestCase):
         def interrupt():
             goal=self.agent.goal("Review the selected original build excerpt.")
             with patch.object(agent_models,"complete",return_value=(json.dumps(dict(
-                    action="reconsider",text=selector,next="keep")),(40,12))):
+                    action="reconsider",text=selector,next="keep")),Usage((40,12),{},cost_micros=52))):
                 self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
             def answer(route,prompt,**kw):
-                card,=[r for r in json.loads(prompt)["your_memory"]["reminders"] if r.get("kind")=="history"]
-                self.assertEqual(card["record"]["id"],original["id"])
-                self.assertNotIn("source_status",card["record"])
-                return json.dumps(dict(action="answer",text="Reviewed original history.",next="keep")),(40,12)
+                cards=[r["record"] for r in json.loads(prompt)["your_memory"]["reminders"] if r.get("kind")=="history"]
+                self.assertEqual([r["id"] for r in cards],selector["open"])
+                self.assertNotIn("source_status",cards[0])
+                return json.dumps(dict(action="answer",text="Reviewed original history.",next="keep")),Usage((40,12),{},cost_micros=52)
             with patch.object(agent_models,"complete",side_effect=answer),patch.object(
                     agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Lost checkpoint")):
                 with self.assertRaisesRegex(RuntimeError,"Lost checkpoint"):
                     self.agent.run(goal=goal,steps=1)
             saved=receipt(goal)
-            self.assertEqual((saved["state"],saved["text"]),("completed","Reviewed original history."))
+            self.assertEqual((saved["state"],saved["text"],saved["cost_micros"]),("completed","Reviewed original history.",52))
             with self.agent.store() as db:
                 pin=json.loads(agent_iterative.policy(db,goal)["offer"])["history_page"]
             return goal,saved,pin
@@ -1784,8 +1798,25 @@ class Mailbox(TestCase):
         self.agent=type(self.agent)(self.agent.path)
         with self.agent.store() as db:
             current=agent_recall.restore_page(db,self.agent,selector,pin)
-            self.assertEqual(current["items"][0]["source_status"],"reclassified")
-            self.assertEqual(agent_recall.capture_page(db,self.agent,selector)[1],pin)
+            self.assertEqual((len(current["items"]),len(agent_store.encode(current).encode())),(2,9022))
+            self.assertEqual(current["items"][0],dict(page["items"][0],pending=False,source_status="reclassified"))
+            self.assertEqual(current["items"][1],page["items"][1])
+            self.assertEqual(agent_recall.capture_page(db,self.agent,selector),(current,original_pin))
+            self.assertEqual(pin,original_pin)
+        # A fresh ordinary selection still receives the current label and
+        # complete records, under its own explicit model decision/allowance.
+        fresh=self.agent.goal("Review these current historical sources.")
+        def labelled(route,prompt,**kw):
+            if "local_history" not in json.loads(prompt):
+                action,value="reconsider",selector
+            else:
+                cards=[r["record"] for r in json.loads(prompt)["your_memory"]["reminders"] if r.get("kind")=="history"]
+                self.assertEqual(cards,current["items"])
+                action,value="answer","Historical sources reviewed."
+            return json.dumps(dict(action=action,text=value,next="keep")),Usage((40,12),{},cost_micros=52)
+        with patch.object(agent_models,"complete",side_effect=labelled) as model:
+            self.assertEqual(self.agent.run(goal=fresh)["text"],"Historical sources reviewed.")
+            self.assertEqual(model.call_count,2)
         with patch.object(agent_models,"complete",side_effect=AssertionError("Never redispatch a paid answer")) as model:
             self.assertEqual(self.agent.run(goal=good,steps=1)["text"],saved["text"])
             self.assertEqual(receipt(good),saved)
@@ -1803,6 +1834,72 @@ class Mailbox(TestCase):
             self.assertEqual(self.agent.run(goal=bad_body,steps=1)["state"],"held")
             self.assertEqual(receipt(bad_body),bad_body_receipt)
             model.assert_not_called()
+        self.assertFalse(self.sent)
+
+    def test_reclassified_ranked_history_keeps_bound_cursor_and_original_sources(self):
+        import json
+        from studio import agent_inference, agent_models, agent_recall, agent_store
+        self.configure(recipients=[],daily=0)
+        self.f.now+=1
+        self.native=dict(inbox_id=INBOX,message_id="native",timestamp=self.f.now,
+                         labels=["received"],subject="Build excerpt",text="Original private build excerpt.",
+                         **{"from":CONTACT})
+        self.assertEqual(self.agent.mailbox.poll(),"observed")
+        original,=self.agent.observations()["items"]
+        a=self.agent
+        a.memory(enabled=True)
+        route="llama:ranked-history"
+        with a.store(write=True) as db:
+            agent_inference.grant(db,a.actor,route=route,private=True,calls=2,payer="own")
+        def prose(prefix,length):
+            return (prefix+"Ordinary build evidence. "*(length//24+1))[:length]
+        now=self.f.now
+        self.f.now-=100
+        oldest=a.remember("Oldest independent archive note.")
+        self.f.now=now+10
+        for i in range(2):
+            self.f.now+=1
+            goal=a.goal(prose(f"Objective {i}. ",1000),text=prose(f"Brief {i}. ",1000),
+                        loop=dict(route=route,effort="low",steps=1,budget_micros=0))
+            with patch.object(agent_models,"complete",return_value=(json.dumps(dict(action="answer",
+                    text=prose(f"Result {i}. ",1000),next="keep")),(40,12))):
+                self.assertEqual(a.run(goal=goal)["state"],"completed")
+        for length in (700,700,100):
+            self.f.now+=1
+            note=a.remember(prose("Reference note. ",length))
+        selector=dict(query="",cursor="",open=[])
+        def size(page):
+            return len(agent_store.encode(page).encode())
+        with a.store() as db:
+            initial=agent_recall.model_page(db,a,selector)
+        self.assertEqual(len(initial["items"]),6)
+        length=100+8990-size(initial)
+        self.assertTrue(100<=length<=1000)
+        # Set up the exact boundary before capturing any page or receipt.
+        with a.store(write=True) as db:
+            db.execute("UPDATE memories SET text=? WHERE id=?",(prose("Reference note. ",length),note))
+        with a.store() as db:
+            before,pin=agent_recall.capture_page(db,a,selector)
+            self.assertEqual((size(before),len(before["items"])),(8990,6))
+            self.assertEqual(before["items"][-1]["id"],original["id"])
+            following=dict(selector,cursor=before["cursor"])
+            tail,tail_pin=agent_recall.capture_page(db,a,following)
+            self.assertEqual([r["id"] for r in tail["items"]],[oldest])
+        self.native["labels"]=["received","spam"]
+        self.f.now+=121
+        self.assertEqual(a.mailbox.poll(),"idle")
+        a=type(a)(a.path)
+        with a.store() as db:
+            after=agent_recall.restore_page(db,a,selector,pin)
+            self.assertEqual((size(after),len(after["items"])),(9022,6))
+            self.assertEqual(after,dict(before,items=[*before["items"][:-1],
+                dict(before["items"][-1],pending=False,source_status="reclassified")]))
+            self.assertEqual(agent_recall.capture_page(db,a,selector),(after,pin))
+            self.assertEqual(agent_recall.capture_page(db,a,following),(tail,tail_pin))
+            self.assertEqual(agent_recall.restore_page(db,a,following,tail_pin),tail)
+        a.consume_observations([original["id"]],retain=False)
+        with a.store() as db,self.assertRaises(ValueError):
+            agent_recall.restore_page(db,a,selector,pin)
         self.assertFalse(self.sent)
 
     def test_explicit_history_classifier_during_paid_connection_keeps_ordinary_cognition(self):

@@ -14,6 +14,58 @@ N = 2400
 STATES = ("queued", "shared", "withdrawing", "withdrawn", "held")
 
 
+class PageBudget(TestCase):
+    def test_only_bounded_current_presentation_can_extend_the_original_content_budget(self):
+        def size(page):
+            return len(agent_store.encode(page).encode())
+        rows=[dict(id=str(i),source="personal_mail",text="Review evidence.",pending=True) for i in range(6)]
+        page=dict(items=rows,truncated=False,cursor="exact-cursor")
+        rows[0]["text"]+="x"*(9000-size(page))
+        self.assertEqual(size(page),9000)
+        self.assertTrue(agent_recall._page_fits(page))
+        current=dict(page,items=[dict(row,pending=False,source_status="reclassified") for row in rows])
+        self.assertEqual(size(current),9192)
+        self.assertTrue(agent_recall._page_fits(current))
+        for changed in (dict(rows[0],text=rows[0]["text"]+"x"),
+                        dict(rows[0],text=rows[0]["text"]+"x",source_status="reclassified"),
+                        dict(rows[0],source_status="unrecognized"),
+                        dict(rows[0],claimed_sender="Additional attribution"),
+                        dict(rows[0],pending="false")):
+            with self.subTest(field=next(k for k in changed if changed[k]!=rows[0].get(k))):
+                self.assertGreater(size(dict(page,items=[changed,*rows[1:]])),9000)
+                self.assertFalse(agent_recall._page_fits(dict(page,items=[changed,*rows[1:]])))
+        current["items"][0]["text"]+="x"
+        self.assertEqual(size(current),9193)
+        self.assertFalse(agent_recall._page_fits(current))
+        # A larger manual results limit still cannot grow the absolute cap.
+        seven=dict(page,items=[*rows,dict(rows[-1],id="7")])
+        seven["items"][0]=dict(seven["items"][0],text=rows[0]["text"][:-(size(seven)-9000)])
+        self.assertEqual(size(seven),9000)
+        self.assertTrue(agent_recall._page_fits(seven))
+        labelled=dict(seven,items=[dict(row,pending=False,source_status="reclassified") for row in seven["items"]])
+        self.assertEqual(size(labelled),9224)
+        self.assertFalse(agent_recall._page_fits(labelled))
+
+    def test_exact_open_plain_content_still_has_original_byte_limit(self):
+        with TemporaryDirectory() as directory:
+            a=Agent.create(Path(directory)/"budget","Worker")
+            key=a.remember("Original evidence.")
+            selector=dict(query="",cursor="",open=[key])
+            with a.store() as db:
+                seed=agent_recall.model_page(db,a,selector)
+            padding=9000-len(agent_store.encode(seed).encode())
+            content="Original evidence."+("Evidence. "*((padding+9)//10))[:padding]
+            full=a.remember(content)
+            excess=a.remember(content+"x")
+            with a.store() as db:
+                selector["open"]=[full]
+                page,pin=agent_recall.capture_page(db,a,selector)
+                self.assertEqual(len(agent_store.encode(page).encode()),9000)
+                self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
+                selector["open"]=[excess]
+                self.assertEqual(agent_recall.model_page(db,a,selector),dict(items=[],truncated=True))
+
+
 class HistoryScale:
     def seed(self):
         with self.agent.store(write=True) as db:

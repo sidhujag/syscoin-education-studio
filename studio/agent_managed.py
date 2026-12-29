@@ -366,8 +366,13 @@ def _step(agent, job, *, brief=None, current=None):
 
             def receipt_current():
                 with agent.store() as db:
-                    active = current_lease(db)
-                    return bool(active and active["session"]==session)
+                    active = original(db)
+                    if not active or active["session"]!=session:
+                        return False
+                    if active["due"]<=agent_local.now():
+                        receipt["delay"]=0  # A fresh lease can still collect this receipt.
+                        return False
+                    return True
 
             def cooling_now():
                 with agent.store() as db:
@@ -376,12 +381,9 @@ def _step(agent, job, *, brief=None, current=None):
             if remote.status in ("budget_reached","failed"):
                 receipt["state"] = "failed"
             elif remote.status=="idle":
-                if stop or not matched:
-                    receipt["state"] = "failed"
+                helpers=settings["helpers"]
+                if cooling or not matched:
                     return
-                if cooling:
-                    return
-                expected = controls.expected(agent,job)
                 interrupted = False
 
                 def result_current():
@@ -397,9 +399,56 @@ def _step(agent, job, *, brief=None, current=None):
                             return False
                         return True
 
+                def read_pages(resource,key,**kw):
+                    return client_agents.pages(resource,key,current=result_current,**kw)
+
+                def report_allowed():
+                    if result_current():
+                        return True
+                    if interrupted:
+                        receipt["delay"]=0  # A fresh lease can still collect an authorized report.
+                    else:
+                        receipt["state"]="failed"
+                    return False
+
+                # The initial idle meter can change while turns finish, even
+                # without helpers. Accounting survives pause or cancellation;
+                # only optional report text needs still-live report permission.
+                execution=client_agents.terminal_execution(api,session,helpers,
+                    read_pages=lambda resource,key,**kw: client_agents.pages(resource,key,current=receipt_current,**kw))
+                if execution is None or not receipt_current():
+                    return
+                remote=api.retrieve(session)
+                if client_agents._identity(remote,job)!=session:
+                    return
+                latest=client_agents._usage(remote)
+                if latest["spent"] is None or (usage["spent"] is not None and latest["spent"]<usage["spent"]):
+                    return  # Preserve the original observed high-water charge.
+                usage=latest
+                receipt.update(spent=usage["spent"],inputs=usage["inputs"],outputs=usage["outputs"])
+                if remote.status in ("budget_reached","failed"):
+                    receipt["state"]="failed"
+                    return
+                if remote.status!="idle":
+                    return
+                if stop or not client_agents._capped(remote,job):
+                    receipt["state"]="failed"
+                    return
+                if usage["spent"]<=job["cents"] and not report_allowed():
+                    return
+
+                expected = controls.expected(agent,job)
+                if usage["spent"]>job["cents"]:
+                    # Known terminal charge is independent of report text.
+                    receipt["state"]="failed"
+                    if expected:
+                        roots={t.id for t in execution[0] if t.subagent_id is None}
+                        receipt["report"]=client_agents.input_receipt(api,session,roots,read_pages=read_pages)
+                    return
+
                 report = client_agents._result(api,remote,directions=len(expected),expected=expected,
-                    brief=settings["brief"],helpers=settings["helpers"],web=settings["kind"]=="research",
-                    read_pages=lambda resource,key,**kw: client_agents.pages(resource,key,current=result_current,**kw))
+                    brief=settings["brief"],helpers=helpers,web=settings["kind"]=="research",
+                    read_pages=read_pages,execution=execution)
                 if interrupted:
                     receipt["delay"] = 0
                     return

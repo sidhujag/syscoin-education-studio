@@ -32,7 +32,7 @@ _SCHEMA = (
        goal TEXT REFERENCES goals(id), step INTEGER, phase TEXT NOT NULL, value TEXT NOT NULL,
        receipt TEXT NOT NULL, recorded INTEGER NOT NULL, PRIMARY KEY(goal,step))""",
     """CREATE TABLE selected (
-       operation TEXT PRIMARY KEY, kind TEXT NOT NULL, ref TEXT NOT NULL, version INTEGER NOT NULL,
+       operation TEXT PRIMARY KEY, kind TEXT NOT NULL, ref TEXT NOT NULL,
        digest TEXT NOT NULL, workspace TEXT NOT NULL, revision INTEGER NOT NULL,
        state TEXT NOT NULL, reason TEXT NOT NULL, created INTEGER NOT NULL)""",
     # The device's association, permission to call an external route and
@@ -46,7 +46,7 @@ _COLUMNS = {
     "memories": "id,text,provenance,created",
     "goals": "id,objective,brief,memories,context,tool,arguments,step,phase,state,reason,result,created",
     "checkpoints": "goal,step,phase,value,receipt,recorded",
-    "selected": "operation,kind,ref,version,digest,workspace,revision,state,reason,created",
+    "selected": "operation,kind,ref,digest,workspace,revision,state,reason,created",
 }
 _MAX_TRANSFER = 64 * 1024 * 1024
 
@@ -104,15 +104,6 @@ def reserve_goal(db, goal):
 
 def _reservations(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reserved_goals'").fetchone()
-
-
-def reserved_transfer(db, item):
-    """Management of a reserved goal extends to the program it produced."""
-    return (item["kind"] == "tool" and _reservations(db) and db.execute("""
-        SELECT 1 FROM checkpoints JOIN reserved_goals USING (goal)
-        WHERE phase='learn' AND json_extract(value,'$.decision')='author'
-        AND json_extract(value,'$.id')=? AND json_extract(value,'$.version')=? LIMIT 1""",
-        (item["ref"], item["version"])).fetchone() is not None)
 
 
 def restrict_inference(db, goal):

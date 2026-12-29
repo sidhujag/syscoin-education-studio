@@ -238,7 +238,7 @@ class Agent:
             return agent_iterative.standing_settings(db,self.actor,spec)
 
     def goal(self, objective, *, text="", tool="", args=None, memories=(), context="private",
-             examples=None, shared=False, contacts=None, exact=False, operation="", evaluation=None, selection=None,
+             examples=None, contacts=None, exact=False, operation="", evaluation=None, selection=None,
              require_route=False, recover_reply=False, local_only=False, loop=None):
         """Pin selected personal inputs. Unselected memories are never inferred or synchronized."""
         key = uuid4().hex
@@ -263,7 +263,7 @@ class Agent:
             phase = "learn"
         agent_store._check(args)
         selected = list(dict.fromkeys(memories))
-        compatible = (context == "private" and not selected and examples is None and shared is False
+        compatible = (context == "private" and not selected and examples is None
                       and contacts is None and exact is False and not operation and evaluation is None
                       and selection is None and not local_only and not require_route and not recover_reply and not tool)
         if loop is not None and not compatible:
@@ -279,9 +279,9 @@ class Agent:
                 # Device-only. A host can lose the assignment acknowledgment before
                 # it has a goal ID. Never make that a reason to buy a second answer.
                 identifier(operation)
-                binding = getattr(self, "_binding", None) if shared or contacts else None
+                binding = getattr(self, "_binding", None) if contacts else None
                 signature = digest([objective, text, tool, args, selected, context, phase, exact,
-                                    shared, contacts, evaluation, require_route, binding and
+                                    contacts, evaluation, require_route, binding and
                                     [binding.workspace, binding.actor, binding.revision]])
                 if selection is not None:
                     signature = digest([signature, selection])
@@ -316,9 +316,9 @@ class Agent:
                 agent_store.restrict_inference(db, key)
             if operation:
                 db.execute("INSERT INTO goal_operations VALUES(?,?,?)", (operation, signature, key))
-            if shared is not False or contacts is not None or exact is not False:
+            if contacts is not None or exact is not False:
                 from . import agent_discovery
-                agent_discovery.configure(db, self, key, shared=shared, contacts=contacts, exact=exact)
+                agent_discovery.configure(db, self, key, contacts=contacts, exact=exact)
             if evaluation is not None:
                 if not isinstance(evaluation, dict) or set(evaluation) != {"check_id", "expected", "reviewer"}:
                     raise ValueError("Supply one independent check for this assignment.")
@@ -329,7 +329,7 @@ class Agent:
                 agent_store.reserve_goal(db, key)
                 db.execute("UPDATE goals SET state='route_check',reason=? WHERE id=?",
                            ("Waiting for the selected worker route.", key))
-            elif not shared and contacts is None and not selected and evaluation is None:
+            elif contacts is None and not selected and evaluation is None:
                 from . import agent_memory
                 agent_memory.bind_progress(db, key)
             if recover_reply:
@@ -373,7 +373,7 @@ class Agent:
                     and result.get("usage_ref") == ref and agent_wasm.digest(result) == failed["proof"])
         return False
 
-    def replan(self, goal, *, tool, args=None, selection=None, shared=False, contacts=None, observed=None):
+    def replan(self, goal, *, tool, args=None, selection=None, contacts=None, observed=None):
         """Revise held work or reconsider one specific observation before answering."""
         with self.store(write=True) as db:
             row = db.execute("""SELECT * FROM goals WHERE id=? AND (lease='' OR (? AND deadline=0))
@@ -384,7 +384,7 @@ class Agent:
                 # Only the proven failed local method may choose a fresh current
                 # local tool on its original typed argument.
                 if (row["state"] != "help" or observed is not None or args is not None
-                        or selection is not None or shared is not False or contacts is not None
+                        or selection is not None or contacts is not None
                         or tool in ("", "auto") or not self._failed_typed_choice(db, row)):
                     raise ValueError("Choose a held local tool assignment.")
             if observed is None:
@@ -435,7 +435,7 @@ class Agent:
             # still apply, and a timed lease remains ineligible.
             db.execute("""UPDATE goals SET tool=?,arguments=?,step=step+1,state='ready',phase='plan',
                           reason='',lease='' WHERE id=?""", (plain(tool, 300), arguments, goal))
-            agent_discovery.reselect(db, self, goal, shared=shared, contacts=contacts)
+            agent_discovery.reselect(db, self, goal, contacts=contacts)
             from . import agent_relay
             agent_relay.clear_policy(db, goal)
 
@@ -660,7 +660,7 @@ class Agent:
     def disconnect(self):
         self._studio = None
 
-    def _selected(self, db, kind, ref, version):
+    def _selected(self, db, kind, ref):
         if kind == "memory":
             row = db.execute("SELECT text FROM memories WHERE id=?", (ref,)).fetchone()
             if row:
@@ -669,36 +669,30 @@ class Agent:
             row = db.execute("SELECT result,objective FROM goals WHERE id=? AND state='completed'", (ref,)).fetchone()
             if row and row[0]:
                 return {"text": row[0], "objective": client_expenses.objective_id(row[1])}
-        elif kind == "tool":
-            return {"tool": agent_tools.publish(db, self.actor, ref, version)}
-        raise ValueError("Choose one existing personal memory, tested tool version or completed answer.")
+        raise ValueError("Choose an existing personal memory or completed answer.")
 
-    def share(self, kind, ref, *, version=0):
+    def share(self, kind, ref):
         """Queue exactly one snapshot. No provider or Studio request occurs here."""
         from .client_connector import operation_key
         binding = getattr(self, "_binding", None)
         if not binding:
             raise ValueError("Connect to the intended Studio at least once before selecting material.")
         identifier(ref)
-        if type(version) is not int or (kind != "tool" and version != 0):
-            raise ValueError("Supply a version only when selecting a tested tool.")
-        operation = operation_key(binding, kind, ref, version)
+        operation = operation_key(binding, kind, ref)
         with self.store(write=True) as db:
-            if kind == "tool" and not db.execute("SELECT 1 FROM selected WHERE operation=?", (operation,)).fetchone():
-                raise ValueError("Submit new tools through the signed worker review process.")
-            checksum = digest(self._selected(db, kind, ref, version))
-            if not db.execute("""INSERT INTO selected VALUES(?,?,?,?,?,?,?,'queued','',?)
+            checksum = digest(self._selected(db, kind, ref))
+            if not db.execute("""INSERT INTO selected VALUES(?,?,?,?,?,?,'queued','',?)
                 ON CONFLICT(operation) DO UPDATE SET revision=excluded.revision,reason='',
                     state=CASE WHEN selected.state IN ('withdrawing','withdrawn')
                                THEN 'withdrawing' ELSE 'queued' END
                 WHERE selected.digest=excluded.digest""",
-                    (operation, kind, ref, version, checksum, binding.workspace,
+                    (operation, kind, ref, checksum, binding.workspace,
                      binding.revision, agent_local.now())).rowcount:
                 raise ValueError("That operation refers to another revision of the material.")
         return operation
 
     def sync(self, *, only=None):
-        """Reconcile queued work. Reserved transfers require the original assignment."""
+        """Reconcile queued selections and messages."""
         return self._sync(only)
 
     def _sync(self, only, *, assigned=None):
@@ -721,7 +715,7 @@ class Agent:
                 continue
             binding = self._binding
             try:
-                if key != operation_key(binding, item["kind"], item["ref"], item["version"]):
+                if key != operation_key(binding, item["kind"], item["ref"]):
                     raise Unavailable("Reconnect to the original workspace for this selection.")
                 withdrawn = not withdrawing and item["kind"] != "publication" and studio.withdrawn(binding, key)
                 with self.store() as db:
@@ -736,17 +730,7 @@ class Agent:
                                             reason="Resume and reconnect before transferring."))
                         continue
                     if not withdrawing and not withdrawn:
-                        observe_only = assigned is None and agent_store.reserved_transfer(db, item)
-                        if not observe_only:
-                            try:
-                                payload = self._selected(db, item["kind"], item["ref"], item["version"])
-                            except ValueError:
-                                if item["kind"] != "tool":
-                                    raise
-                                # A local rollback cannot authorize another
-                                # transfer, but the original may already have
-                                # committed in Studio. Read its exact receipt.
-                                payload = None
+                        payload = self._selected(db, item["kind"], item["ref"])
                 if withdrawing:
                     if not self._withdraw_selected(item):
                         raise Unavailable("Reconnect to confirm the withdrawal.")
@@ -754,14 +738,6 @@ class Agent:
                     continue
                 if withdrawn:
                     result = dict(operation=key, state="withdrawn")
-                elif observe_only or payload is None:
-                    result = studio.receipt(binding, item)
-                    if not result:
-                        if not observe_only:
-                            raise ValueError("The original local tool is unavailable.")
-                        results.append(dict(operation=key, state=item["state"],
-                                            reason="Resume this transfer on the assignment board."))
-                        continue
                 else:
                     result = studio.send(binding.during(assigned) if assigned else binding, item, payload)
             except WorkspaceOffline as exc:
@@ -771,7 +747,7 @@ class Agent:
                 result = dict(operation=key, state="held", reason=str(exc))
             except ValueError:
                 result = dict(operation=key, state="held",
-                              reason="Check the current version, member and provider receipt.")
+                              reason="Check the selected material, member and provider receipt.")
             except (OSError, sqlite3.OperationalError):
                 result = dict(operation=key, state="unknown", reason="Reconnect to check the receipt.")
             with self.store(write=True) as db:
@@ -830,23 +806,15 @@ class Agent:
     def retrieve(self, entry):
         return self._connected().retrieve(self._binding, entry)
 
-    def use_shared(self, entry, value, *, objective, operation):
-        """Recover a matching historical run. New tool calls belong on the worker."""
-        with self.store() as db:
-            if db.execute("SELECT paused FROM person").fetchone()[0]:
-                raise ValueError("Resume before requesting shared work.")
-        return self._connected().use_shared(self._binding, entry, value,
-                                            objective=objective, operation=operation)
-
     def _withdraw_selected(self, item):
         from .client_connector import Unavailable, operation_key
         key = item["operation"]
         if self._studio is None:
             return False
         if (item["workspace"] != self._binding.workspace or
-                key != operation_key(self._binding, item["kind"], item["ref"], item["version"])):
+                key != operation_key(self._binding, item["kind"], item["ref"])):
             raise Unavailable("Reconnect to the original workspace to withdraw this selection.")
-        selection = {k: item[k] for k in ("kind", "ref", "version", "workspace", "digest")}
+        selection = {k: item[k] for k in ("kind", "ref", "workspace", "digest")}
         if not self._studio.withdraw(self._binding, key, selection):
             return False
         with self.store(write=True) as db:
@@ -859,7 +827,7 @@ class Agent:
         from .client_connector import WorkspaceOffline
         with self.store(write=True) as db:
             item = db.execute("""SELECT * FROM selected WHERE operation=?
-                AND kind IN ('memory','tool','result')""", (operation,)).fetchone()
+                AND kind IN ('memory','result')""", (operation,)).fetchone()
             if item:
                 if item["state"] == "withdrawn":
                     return True

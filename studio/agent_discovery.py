@@ -8,34 +8,31 @@ import sqlite3
 
 from . import agent_relay, agent_synthesis, agent_tools, agent_wasm
 from .agent_store import encode, identifier, task_title, text
-from .client_connector import WorkspaceOffline
 
 
-_QUESTION = "Can you suggest a reviewed tool I can use?"
 _UNAVAILABLE = (ValueError, OSError, sqlite3.OperationalError)
 
 
 def _install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS goal_collaboration(
         goal TEXT PRIMARY KEY REFERENCES goals(id), workspace TEXT NOT NULL, actor TEXT NOT NULL,
-        revision INTEGER NOT NULL, shared INTEGER NOT NULL, questions TEXT NOT NULL, exact INTEGER NOT NULL)""")
+        revision INTEGER NOT NULL, questions TEXT NOT NULL, exact INTEGER NOT NULL)""")
 
 
-def configure(db, agent, goal, *, shared=False, contacts=None, exact=False):
+def configure(db, agent, goal, *, contacts=None, exact=False):
     """Pin sharing to this device and the exact Studio grant the operator selected."""
-    if type(shared) is not bool or type(exact) is not bool or contacts is not None and not isinstance(contacts, dict):
-        raise ValueError("Choose whether to use shared tools and supply a contact mapping.")
+    if type(exact) is not bool or contacts is not None and not isinstance(contacts, dict):
+        raise ValueError("Choose whether to use exact output and supply a contact mapping.")
     phase, = db.execute("SELECT phase FROM goals WHERE id=?", (goal,)).fetchone()
     if exact and phase not in ("learn", "plan"):
         raise ValueError("Exact output requires a tool or practice assignment.")
-    if not shared and not contacts and not exact:
+    if not contacts and not exact:
         return
-    binding = getattr(agent, "_binding", None) if shared or contacts else None
-    if (shared or contacts) and (not binding or binding.identity != agent.identity):
-        raise ValueError("Connect to the intended Studio before choosing shared tools or contacts.")
+    binding = getattr(agent, "_binding", None) if contacts else None
+    if contacts and (not binding or binding.identity != agent.identity):
+        raise ValueError("Connect to the intended Studio before choosing contacts.")
     approved = dict(binding.peers) if binding else {}
-    if contacts is None:
-        contacts = {peer: _QUESTION for peer in list(approved)[:8]}
+    contacts = contacts or {}
     if len(contacts) > 8:
         raise ValueError("Select at most eight collaborators.")
     questions = {}
@@ -45,10 +42,8 @@ def configure(db, agent, goal, *, shared=False, contacts=None, exact=False):
         questions[peer] = (approved[peer], text(question, 1200))
     _install(db)
     issuer = (binding.workspace, binding.actor, binding.revision) if binding else ("", "", 0)
-    # Practice keeps the selected implementation local even after it moves
-    # from learning to planning. A later explicit replan can opt in afresh.
-    db.execute("INSERT INTO goal_collaboration VALUES(?,?,?,?,?,?,?)",
-               (goal, *issuer, shared and phase != "learn", encode(questions), exact))
+    db.execute("INSERT INTO goal_collaboration VALUES(?,?,?,?,?,?)",
+               (goal, *issuer, encode(questions), exact))
 
 
 def exact(db, goal):
@@ -56,16 +51,16 @@ def exact(db, goal):
                 db.execute("SELECT 1 FROM goal_collaboration WHERE goal=? AND exact", (goal,)).fetchone())
 
 
-def reselect(db, agent, goal, *, shared=False, contacts=None):
-    """Retain the requested output format. Old transfer and contact choices do not follow a replan."""
+def reselect(db, agent, goal, *, contacts=None):
+    """Retain the requested output format. Contact choices do not follow a replan."""
     direct = exact(db, goal)
     if agent_relay._present(db, "goal_collaboration"):
         db.execute("DELETE FROM goal_collaboration WHERE goal=?", (goal,))
-    configure(db, agent, goal, shared=shared, contacts=contacts, exact=direct)
+    configure(db, agent, goal, contacts=contacts, exact=direct)
 
 
 def snapshot(db):
-    """Only the output format is portable. Never transfer contact or execution permission."""
+    """Only the output format is portable. Never transfer contact permission."""
     if not agent_relay._present(db, "goal_collaboration"):
         return []
     return [r[0] for r in db.execute("SELECT goal FROM goal_collaboration WHERE exact ORDER BY goal")]
@@ -79,13 +74,13 @@ def restore(db, records):
         for goal in records:
             if not db.execute("SELECT 1 FROM goals WHERE id=? AND phase!='answer'", (goal,)).fetchone():
                 raise ValueError("Choose an existing tool assignment.")
-            db.execute("INSERT INTO goal_collaboration VALUES(?,'','',0,0,'{}',1)", (goal,))
+            db.execute("INSERT INTO goal_collaboration VALUES(?,'','',0,'{}',1)", (goal,))
 
 
 def _selection(db, binding, goal):
     if not binding or not agent_relay._present(db, "goal_collaboration"):
         return None
-    return db.execute("""SELECT shared,questions FROM goal_collaboration
+    return db.execute("""SELECT questions FROM goal_collaboration
         WHERE goal=? AND workspace=? AND actor=? AND revision=?""",
         (goal, binding.workspace, binding.actor, binding.revision)).fetchone()
 
@@ -122,27 +117,6 @@ def questions(db, agent, goal):
     return {peer: (selected[peer][1], role, target)
             for peer, (target, role) in _directory(db, agent).items()
             if binding is agent._binding and peer in selected and selected[peer][0] == target}
-
-
-def _shared(db, agent, row, value, *, pinned=False):
-    # Only an explicit argument or a line of the supplied brief may be used
-    # in Studio. Planning over selected personal memories stays private.
-    if not agent or row["phase"] == "learn" or (value is None and row["memories"] != "[]"):
-        return [], None
-    studio, binding = agent._studio, getattr(agent, "_binding", None)
-    task = _selection(db, binding, row["id"])
-    if not studio or not task or not task["shared"] or not binding.can_use_methods:
-        return [], None
-    try:
-        methods = studio.methods(binding)
-        if studio is agent._studio and binding is agent._binding:
-            return methods, (studio, binding)
-    except _UNAVAILABLE as exc:
-        if isinstance(exc, (WorkspaceOffline, OSError, sqlite3.OperationalError)):
-            reason = ("Reconnect to Studio to recheck the selected method." if pinned else
-                      "Reconnect to Studio to find shared methods.")
-            raise WorkspaceOffline(reason) from exc
-    return [], None
 
 
 def _terms(source):
@@ -407,20 +381,12 @@ def bind_input(row, card, record, scope):
         return {} if area.start is None else dict(input_ref=source_ref.span(record, area.start, area.stop))
 
 
-def ranked(db, actor, row, value, agent=None, *, choosing=False, scope=None):
-    """Show compatible contracts from personal and explicitly selected shared collections."""
+def ranked(db, actor, row, value, *, choosing=False, scope=None):
+    """Show compatible methods from the agent's own inventory."""
     learning = row["phase"] == "learn"
     local = agent_tools.discover(db, actor, row["objective"] if learning else "")
     cards = [card for card in local if card["author"] == actor]
-    try:
-        shared, _ = _shared(db, agent, row, value)
-    except WorkspaceOffline:
-        # A usable personal method needs no Studio. An unavailable catalogue
-        # cannot establish that there is no method for an assignment.
-        if local := rank(cards, row, value, db=db, choosing=choosing, scope=scope):
-            return local
-        raise
-    return rank(cards + shared, row, value, db=db, choosing=choosing, scope=scope)
+    return rank(cards, row, value, db=db, choosing=choosing, scope=scope)
 
 
 def _compatible(cards, row, value):
@@ -501,7 +467,7 @@ def rank(cards, row, value=None, *, db=None, choosing=False, scope=None):
         # A title and word overlap are search signals. Never use them to
         # break a tie between two possible interpretations of a field.
         score = (title.casefold() == goal.casefold() if choosing or learning else False,
-                 overlap if choosing or learning else 0, "operation" not in card)
+                 overlap if choosing or learning else 0)
         matches.append((score, card))
     return sorted(matches, key=lambda item: item[0], reverse=True)
 
@@ -509,8 +475,6 @@ def rank(cards, row, value=None, *, db=None, choosing=False, scope=None):
 def pin(card):
     fields = ("id", "version", "digest", "name")
     fields += tuple(k for k in ("reader", "manual_only") if k in card)
-    if "operation" in card:
-        fields += ("shared", "kind", "actor", "operation", "revision")
     return {key: card[key] for key in fields}
 
 
@@ -546,12 +510,3 @@ def same_operation(card, selected):
     def identity(method):
         return dict(method, reader="reader" in method)
     return identity(pin(card)) == identity(selected)
-
-
-def current(db, agent, row, selected):
-    """Recheck the pinned provider and its record scope in one catalogue read."""
-    value = argument(db, row)
-    methods, connection = _shared(db, agent, row, value, pinned=True)
-    for card in methods:
-        if same_operation(card, selected) and _accepts(card, row["brief"], value, selection(db, row) is not None):
-            return connection, card

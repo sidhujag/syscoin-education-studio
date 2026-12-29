@@ -151,9 +151,7 @@ def _practice(db, local, args=()):
         SELECT t.id,v.version,v.digest FROM agent_tools t JOIN agent_tool_versions v
         ON v.tool=t.id AND v.version=t.personal JOIN person p ON p.actor=t.author
         WHERE t.shared=0 AND v.origin IN ('authored','examples-v1')
-        AND v.state IN ('private','pending','checked') AND NOT EXISTS (
-            SELECT 1 FROM selected s WHERE s.kind='tool' AND s.ref=t.id AND s.version=v.version
-            AND s.state IN ('withdrawing','withdrawn'))""")}
+        AND v.state IN ('private','pending','checked')""")}
     lessons, plans = set(), {}
     if live:
         for goal, phase, action, key, version, digest in db.execute(f"""

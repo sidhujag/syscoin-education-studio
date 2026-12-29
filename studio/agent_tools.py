@@ -28,7 +28,7 @@ _SCHEMA = (
         proof TEXT NOT NULL, created INTEGER NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS agent_tool_runs_by_tool ON agent_tool_runs(tool,version)",
     # Private evaluator data. Never include in manifests, receipts, search,
-    # inspection, personal exports or connector transfers.
+    # inspection, personal exports or shared artifacts.
     """CREATE TABLE IF NOT EXISTS agent_tool_holdouts(
         ref TEXT PRIMARY KEY, cases TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS agent_tool_decisions(
@@ -134,7 +134,7 @@ def _request(actor, objective, request_id, phase, payload):
     _plain(request_id, 512)
     _plain(objective, 4000)
     identity = [actor, request_id]
-    if phase in ("baseline", "regression", "transfer"):
+    if phase in ("baseline", "regression"):
         identity.append(phase)  # Cannot collide with a caller-supplied operation ID.
     ref = "wasm:" + wasm.digest(identity)
     goal = objective if _KEY.fullmatch(objective) else client_expenses.objective_id(objective)
@@ -501,21 +501,8 @@ def evaluate(db, actor, tool_id, version, cases, *, objective, request_id, now):
         seen.update(wasm.digest(t["input"]) for t in json.loads(prior)["tests"])
     if seen.intersection(inputs):
         raise ValueError("Supply previously unseen cases.")
-    if json.loads(row["validation"])["ok"] is None:
-        # Recheck an older untested transfer locally before the blind cases.
-        examples = manifest["tests"]
-        calibration = _measure(manifest, examples)
-        calibration["draft_for"] = row["fallback"]
-        if calibration["ok"] and row["parent"] and not row["fallback"]:
-            _regress(db, actor, now, request, tool_id, version, manifest, row["parent"], calibration)
-        db.execute("UPDATE agent_tool_versions SET validation=? WHERE tool=? AND version=?",
-                   (wasm.canonical(calibration), tool_id, version))
-        replay = (_request(actor, objective, request[0], "transfer", row["digest"])
-                  if calibration["ok"] else request)
-        transfer = _record(db, actor, now, replay, "transfer", [wasm.digest(c["input"]) for c in examples],
-                           dict(calibration, id=tool_id, version=version, digest=row["digest"], phase="transfer"))
-        if not calibration["ok"]:
-            return _reviewed(db, row, actor, now, transfer, None)
+    if json.loads(row["validation"])["ok"] is not True:
+        raise ValueError("Choose a locally tested candidate.")
     check = _measure(manifest, cases)
     if row["fallback"]:
         _regress(db, actor, now, request, tool_id, version, manifest, row["fallback"], check)
@@ -875,7 +862,7 @@ def implementation(db, actor, tool_id, version, *, now=None):
 
 
 def publish(db, actor, tool_id, version, *, now=None):
-    """Select one artifact for the connector. This does not confer shared access."""
+    """Select one tested artifact for sharing. This does not confer shared access."""
     _actor(db, actor)
     row, manifest = _version(db, tool_id, version)
     if row["author"] != actor or not _available(db, actor, row, False, now):

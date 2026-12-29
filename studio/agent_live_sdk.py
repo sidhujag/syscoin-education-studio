@@ -349,6 +349,7 @@ class _Relay:
         self._native_call=None
         self.context_seen={}
         self._chat_inputs=set()
+        self._direct_tail=None
         self._context_tail=None
         self._context_read=None
         self._opening_context=None
@@ -527,25 +528,9 @@ class _Relay:
                     if chat[2]=="more":
                         continue
                     pending=None
-                    for index,part in enumerate(parts):
-                        if not self.grant.media:
-                            if not await self._direct_current(int(chat[1]),ident):
-                                break
-                        elif index:
-                            _require(await asyncio.to_thread(self.grant.current))
-                        if not self._can_deliver():
-                            return
-                        if not index:
-                            # A signed replay may have won the input while the
-                            # exact message was being checked. No double append.
-                            if ident in self.context_seen or ident in self._chat_inputs:
-                                break
-                            self._chat_inputs.add(ident)
-                        if await self.live.send(part) is False:
-                            if not index:
-                                self._chat_inputs.discard(ident)
-                                self.context_seen.pop(ident,None)
-                            break
+                    await self._send_direct(int(chat[1]),ident,parts)
+                    if not self._can_deliver():
+                        return
                     parts.clear()
                     continue
                 sent=await self.live.send(event)
@@ -1328,19 +1313,57 @@ class _Relay:
                 pins[event]=(ident,None)
         return pins
 
-    async def _direct_current(self,event,ident):
-        """A native append is the request boundary for this part of a routed message."""
+    async def _direct_current(self,event,ident,expected):
+        """Recheck each native part. Only a missing proof can pause a send."""
         def current():
             with self.grant._agent.store() as db:
                 if self._current(self.grant.current,db):
                     return self._pending_chat(db,{event}).get(event)
         pin=await asyncio.to_thread(current)
-        if not pin or pin[0]!=ident or not self._can_deliver():
-            return False
-        if pin[1] and not await asyncio.to_thread(self._probe,self.grant.context_fresh,{ident:pin[1]}):
-            return False
-        # A local discard or correction can race the signed read.
-        return self._can_deliver() and current()==pin
+        if (not pin or pin[0]!=ident or expected is not None and pin[1]!=expected
+                or not self._can_deliver()):
+            return False,None
+        fresh=True
+        if pin[1] is not None:
+            fresh=await asyncio.to_thread(self._probe,self.grant.context_fresh,{ident:pin[1]})
+        if fresh is False or not self._can_deliver():
+            return False,None
+        # The signed copy can arrive during this check. Its first stamp
+        # needs a proof too. A changed stamp, discard or correction stops it.
+        now=current()
+        if now==pin:
+            return fresh,pin[1]
+        if pin[1] is None and now and now[0]==ident:
+            return None,now[1]
+        return False,None
+
+    async def _send_direct(self,event,ident,parts,resume=None):
+        stamp=resume
+        for index,part in enumerate(parts):
+            first=not index and resume is None
+            if not self.grant.media:
+                fresh,stamp=await self._direct_current(event,ident,stamp)
+                if not fresh:
+                    # Unstarted messages remain eligible in signed history.
+                    # Keep one unattempted suffix until the next normal wake.
+                    if (fresh is None and index and resume is None
+                            and self._direct_tail is None and self._can_deliver()):
+                        self._direct_tail=event,ident,parts[index:],stamp
+                    return
+            elif index:
+                _require(await asyncio.to_thread(self.grant.current))
+            if not self._can_deliver() or self.context_seen.get(ident)=="withdrawn":
+                return
+            if first:
+                # Signed replay may have won the input during the check.
+                if ident in self.context_seen or ident in self._chat_inputs:
+                    return
+                self._chat_inputs.add(ident)
+            if await self.live.send(part) is False:
+                if first:
+                    self._chat_inputs.discard(ident)
+                    self.context_seen.pop(ident,None)
+                return
 
     def _renderer_context(self,_query,ids):
         from .agent_studio_turn import read_current
@@ -1495,6 +1518,7 @@ class _Relay:
             self._native_call=None
 
     async def _discard_opening_context(self):
+        self._direct_tail=None
         self._context_tail=None
         if self._opening_context:
             task=self._opening_context
@@ -1590,6 +1614,7 @@ class _Relay:
             self._request_close()
 
     def _lose_authority(self):
+        self._direct_tail=None
         self._context_tail=None
         if self.authority_lost:
             return
@@ -1698,6 +1723,9 @@ class _Relay:
                     await asyncio.wait_for(wake.wait(),1)
 
     async def refresh_context(self):
+        direct,self._direct_tail=self._direct_tail,None
+        if direct and self._can_deliver():
+            await self._send_direct(*direct)
         tail,self._context_tail=self._context_tail,None
         if not self._can_deliver() or not hasattr(self.grant,"live_context"):
             return

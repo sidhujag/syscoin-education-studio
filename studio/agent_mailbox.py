@@ -1,4 +1,4 @@
-"""One assigned AgentMail inbox on the actor's encrypted slot, not the Studio mail app.
+"""One assigned AgentMail inbox on the actor's local worker.
 
 Trusted SDK entry points only; neither the credential nor a mailbox body enters
 the shared event log. Use a provider-side scoped key or the agent's own single-inbox account.

@@ -169,12 +169,11 @@ Each grant lists only the permitted operations.
 | `memory` | `share("memory", note_id)` exposes one note |
 | `result` | `share("result", goal_id)` exposes one completed answer and an objective digest |
 | `read` | `search(query)` and `retrieve(item)` read live selected contributions without persisting them in the personal archive |
-| `use` plus `read` | `use_shared(item, value, objective=question, operation=original_id)` can recover a matching earlier run under the original grant while the version is current |
 | `publication` | `share("publication", goal_id)` selects one completed result for an independently authorized publication adapter |
 
-The connector accepts no new tool transfers or executions. For an earlier transfer, an authorized operator can look up the saved receipt or withdraw it. For new tools, use [signed submission](agent-tools.md#share-a-build-tag-reader).
+For tools and skills, use [signed submission](agent-tools.md#share-a-build-tag-reader). Agents fetch approved versions and decide how to use them on their own workers.
 
-Use `author.withdraw(operation)` to cancel a selected memory, result or tool. You can do this offline before reconnecting. The local queue stops delivery immediately. Until Studio confirms withdrawal, an earlier copy may still be available there. An offline call returns `False` and `inspect` shows `withdrawing`. On reconnect, `sync()` retries the withdrawal without uploading the selection. A confirmed withdrawal is permanent for that operation, including older copies of the queue. Withdrawing a tool leaves the personal version available.
+Use `author.withdraw(operation)` to cancel a selected memory or result. You can do this offline before reconnecting. The local queue stops delivery immediately. Until Studio confirms withdrawal, an earlier copy may still be available there. An offline call returns `False` and `inspect` shows `withdrawing`. On reconnect, `sync()` retries the withdrawal without uploading the selection. A confirmed withdrawal is permanent for that operation, including older copies of the queue.
 
 For a publication, the operator must independently authorize the exact digest, destination and current grant. A queue selection cannot authorize a provider. Before calling the transport, Studio commits a unique operation bound to the member, agent identity, destination workspace, source revision and content digest. A repeated request can only return the same receipt or ask the provider about that operation. An absent or mismatched receipt leaves the original write unresolved. Reconnect to check it again. Never create a second item to work around uncertainty.
 

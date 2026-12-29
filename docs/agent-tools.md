@@ -55,16 +55,15 @@ Use the repository root and a Python environment with the project dependencies. 
 ```sh
 python -m pip install --no-index --find-links "$WHEELHOUSE" --only-binary=:all: wasmtime==51.0.0
 python -B -m unittest tests.test_agent_tools tests.test_agent_skill \
-  tests.test_agent_tool_regressions tests.test_agent_tool_recovery.LocalUnavailablePractice \
-  tests.test_agent_tool_recovery.Recovery tests.test_agent_peer_tools tests.test_peer_signed_review.PrivateExamples
+  tests.test_agent_tool_regressions tests.test_agent_tool_recovery \
+  tests.test_agent_peer_tools tests.test_peer_signed_review.PrivateExamples
 ```
 
 For signed integration checks, install the project’s cloud and tools dependencies and set `STUDIO_TEST_PG_URL` to a disposable loopback PostgreSQL test instance.
 
 ```sh
 python -B -m unittest tests.test_peer_signed_review tests.test_peer_skills \
-  tests.test_peer_signoffs tests.test_release_discovery tests.test_app_skills \
-  tests.test_agent_tool_recovery.PostgresUnavailablePractice
+  tests.test_peer_signoffs tests.test_release_discovery tests.test_app_skills
 ```
 
 The checks use synthetic examples and signed test identities. They cannot measure how often a live model recognizes a missing capability.

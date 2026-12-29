@@ -515,7 +515,7 @@ def grant_model(agent, label, route, *, value=None, replace=False, **limits):
 
 
 def grant_pool(agent, label, route, **limits):
-    """Opt just this encrypted agent and route into an operator-defined account pool."""
+    """Opt just this managed agent and route into an operator-defined account pool."""
     from . import agent_inference, agent_model_pool
     _sealed(agent)
     with agent.store(write=True) as db:

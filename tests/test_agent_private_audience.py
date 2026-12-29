@@ -87,9 +87,19 @@ class SharedAudience(TestCase):
             selector=dict(query="",cursor="",open=[*ids,note])
             page,pin=agent_recall.capture_page(db,a,selector)
             self.assertEqual([r["audience"] for r in page["items"]],["direct","group","agent_private"])
-            saved=agent_recall.restore_page(db,a,selector,dict(pin,labels=["direction"]))
+            self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
+            self.assertIn("supersedes",page["items"][1])
+            # Removing only the private note's derived audience must not
+            # change any part of either shared observation.
+            labels=[key for key in pin["labels"] if key!="audience"]
+            saved=agent_recall.restore_page(db,a,selector,dict(pin,labels=labels))
             self.assertEqual(saved["items"][:2],page["items"][:2])
             self.assertNotIn("audience",saved["items"][2])
+            # A page saved before predecessor links keeps both audiences
+            # and its original direction-only display.
+            legacy=agent_recall.restore_page(db,a,selector,dict(pin,labels=["direction"]))
+            self.assertEqual(legacy["items"],[{k:v for k,v in row.items() if k!="supersedes"}
+                                             for row in saved["items"]])
             for row in page["items"][:2]:
                 self.assertNotEqual(agent_recall._record_stamp(row),
                                     agent_recall._record_stamp(dict(row,audience="agent_private")))

@@ -818,6 +818,57 @@ class Reflections(TestCase):
             self.turn("Plan", entry)
             self.assertEqual(self.worker.reflections(), [])
 
+    def test_high_insight_with_no_genuine_summary_retains_bounded_meaning(self):
+        from studio import agent_recall
+        detail=("Enduring careful judgement: preserve qualifications and compare actual evidence "
+                "before changing an important decision. ")*3
+        detail=detail.strip()
+        self.assertGreater(len(detail.encode()),agent_memory.SUMMARY_BYTES)
+        for number,summary in enumerate(("", "An oversized alternative. "*20)):
+            with self.subTest(summary_length=len(summary)):
+                self.at(0)
+                person=self.slot("Enduring"+str(number))
+                note=person.remember("The original decision anchor.")
+                person.memory(core=[note])
+                self.turn("Evidence",lesson("Evidence",detail,summary=summary,importance="high"),person=person)
+                high,=person.reflections()
+                for stage in (1,2):
+                    self.at(stage*agent_memory.INTERVALS[2]*DAY)
+                    self.turn("Unrelated topic",person=person)
+                    row,=person.reflections()
+                    self.assertEqual((row["id"],row["stage"],row["insight"]),(high["id"],stage,detail))
+                    with person.store() as db:
+                        opened=agent_recall.exact_record(db,"reflection:"+high["id"],person)
+                        self.assertIn(detail,opened["text"])
+                        self.assertIn(note,[link["id"] for link in opened["links"]])
+                # The original exact source, not the presence of a compact
+                # alternative, continues to govern validity.
+                with person.store(write=True) as db:
+                    db.execute("UPDATE memories SET text=? WHERE id=?",("Corrected decision anchor.",note))
+                self.assertEqual(person.reflections(),[])
+
+    def test_long_current_identity_does_not_become_an_empty_pointer(self):
+        self.at(0)
+        for topic in ("Orchard","Harbour"):
+            self.turn(topic,lesson(topic,"Run the experiment with a partner.",importance="high"))
+        detail=("My usual approach is to compare the actual evidence with another colleague, "
+                "preserve uncertainty, and revise my judgement when I learn something different. ")*2
+        detail=detail.strip()
+        self.assertGreater(len(detail.encode()),agent_memory.SUMMARY_BYTES)
+        self.turn("Orchard Harbour",lesson("Style",detail,importance="high",aspect="identity",parents=[1,2]))
+        original,=[row for row in self.worker.reflections() if row.get("aspect")=="identity"]
+        for stage in (1,2):
+            self.at(stage*agent_memory.INTERVALS[2]*DAY)
+            self.turn("Unrelated topic")
+            current,=[row for row in self.worker.reflections() if row.get("aspect")=="identity"]
+            self.assertEqual((current["id"],current["stage"],current["insight"]),(original["id"],stage,detail))
+            identity,=self.projection["reminders"]
+            self.assertEqual((identity["aspect"],identity["thought"]),("identity",detail))
+        ancestor,=[row["id"] for row in self.worker.reflections() if row["topic"]=="Orchard"]
+        self.assertGreater(self.worker.forget_reflection(ancestor),1)
+        self.turn("Unrelated topic")
+        self.assertEqual(self.projection["reminders"],[])
+
     def test_cold_worker_can_skip_straight_to_the_high_summary(self):
         original = self.turn("Azalea", lesson("Azalea", "Check the production branch. "*8,
                                              summary="Review the branch.", importance="high"))

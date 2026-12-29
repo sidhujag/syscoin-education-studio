@@ -370,7 +370,10 @@ def compact(db, now):
             body = ""
             if stage == 1 or row["importance"] == 2:
                 body = row["summary"]
-                if row["stage"] or len(row["insight"].encode()) <= SUMMARY_BYTES:
+                if (row["stage"] or len(row["insight"].encode()) <= SUMMARY_BYTES
+                        or row["importance"] == 2 and not body):
+                    # Important knowledge without a genuine shorter form
+                    # keeps its existing bounded words, not an invented summary.
                     body = row["insight"]
             db.execute("""UPDATE agent_insights SET insight=?,summary='',stage=? WHERE id=?""",
                        (body, min(2, stage), key))

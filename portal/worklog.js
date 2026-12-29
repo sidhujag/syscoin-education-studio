@@ -439,7 +439,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     const focused=()=>current()&&document.activeElement===target?target:null;
     // A viewport change can also clamp the old scroll offset. A scrollbar
     // movement in an unchanged layout belongs to the reader instead.
-    const layout=()=>[scroller.clientWidth,scroller.clientHeight,scroller.scrollHeight].join();
+    const section=target.dataset.workControl?.startsWith("detail:section:");
+    const layout=()=>[scroller.clientWidth,scroller.clientHeight,scroller.scrollHeight,
+      ...(section?[innerWidth,innerHeight,window.visualViewport?.width,window.visualViewport?.height]:[])].join();
     // Focus can center the card before the first layout sample. If the
     // reader instead scrolls it out of view, even before the scroll event,
     // neither the first sample nor a replacement should bring it back.
@@ -454,9 +456,14 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       if(!focused()||motion.focused())return false;
       const top=scroller.scrollTop;
       if(top===shown.top||!readingFocus(target).offscreen)return true;
+      const changed=layout()!==shown.layout;
+      // A docked section can scroll with the browser's native anchoring
+      // before resize delivery, even far from the end. Its true reader
+      // motion has already relinquished ownership above.
+      if(section&&changed)return true;
       // Reflow can clamp the offset before the header and wrapping settle.
       // A jump farther from the end than either viewport is a reader move.
-      return top<shown.top&&layout()!==shown.layout&&
+      return top<shown.top&&changed&&
         Math.min(shown.end,scroller.scrollHeight)-top<=Math.max(shown.height,innerHeight);
     };
     function stop(){

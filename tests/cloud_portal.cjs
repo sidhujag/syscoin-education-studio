@@ -22951,6 +22951,51 @@ test("Chats · shrinking keeps Tasks, Retry and the reader’s later return to c
   assert.deepEqual(reads,["","","wallet"]);assert.deepEqual(posts,[]);
 });
 
+for(const [source,width,height] of [["DM",320,640],["channel",390,844],["recent DM",568,300]])
+test("Chats · activating a "+source+" keeps the conversation on resize",async t=>{
+  const {p,start,channel,aster,posts,reads}=await chatDesk(t,320);
+  await p.setViewportSize({width:1180,height:760});await pauseBeforeOpen(p,2);await start();
+  const row=source==="channel"?channel:aster;
+  const message=source==="channel"?"Test on Android":"Hello from coordinator";
+  const draft=p.locator("#draft"),toggle="#rail-toggle";
+  await p.click(source==="recent DM"?'#rail-summary [data-inbox="dm:coordinator"]':row);
+  await p.locator("#messages").getByText(message,{exact:true}).waitFor();
+  await ownedResizeTarget(p,toggle);
+  await resizeViewport(p,width,height);
+  await ownedResizeTarget(p,toggle);
+  assert.ok(await draft.isVisible());assert.ok(await p.isHidden("#chat-rail"));
+  await draft.fill("Continue in this chat.");
+  await resizeViewport(p,1180,760);
+  const prior=reads.slice();
+  await p.locator(row).tap();await ownedResizeTarget(p,toggle);
+  await resizeViewport(p,width,height);
+  assert.equal(await draft.inputValue(),"Continue in this chat.");
+  await ownedResizeTarget(p,toggle);
+  await p.click(toggle);await p.press(row,"Enter");await p.waitForSelector("#draft:focus");
+  assert.equal(await draft.inputValue(),"Continue in this chat.");
+  assert.deepEqual(reads,prior);assert.deepEqual(posts,[]);
+});
+
+test("Chats · canceling a switch keeps the selected result and the original quote",async t=>{
+  const {p,start,channel,aster,posts,reads}=await chatDesk(t,1180);
+  await pauseBeforeOpen(p,2);await start();await p.click(aster);
+  await chooseMessageAction(p,78,"Quote in chat");await p.fill("#draft","Keep my reply.");
+  const prior=reads.slice();
+  let question;
+  p.once("dialog",d=>{question=d.message();return d.dismiss();});
+  await p.press(channel,"Enter");
+  assert.match(question,/Discard the unsent draft/);
+  await resizeViewport(p,320,640);await ownedResizeTarget(p,channel);
+  assert.ok(await p.isHidden("#draft"));assert.deepEqual(reads,prior);
+  await p.getByRole("button",{name:"Resume chat",exact:true}).click();
+  assert.ok(await p.isVisible("#quote"));assert.equal(await p.inputValue("#draft"),"Keep my reply.");
+  await p.click("#rail-toggle");
+  p.once("dialog",d=>d.accept());await p.press(channel,"Enter");
+  await p.waitForSelector("#draft:focus");
+  assert.equal(await p.inputValue("#draft"),"");assert.ok(await p.isHidden("#quote"));
+  assert.match(await p.innerText("#messages"),/Test on Android/);assert.deepEqual(posts,[]);
+});
+
 for(const [mode,width] of [["active search",320],["selected result",859],["draft reader",320],["thread header",859]])test("Chats · preserve current discovery intent across resize "+mode+" "+width,async t=>{
   const {p,start,channel,posts,reads,queries}=await chatDesk(t,320);
   await p.setViewportSize({width:1180,height:760});await pauseBeforeOpen(p,2);await start();

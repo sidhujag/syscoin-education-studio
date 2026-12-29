@@ -4,7 +4,7 @@ import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
 // never reads a conversation or advances a message receipt.
-export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choose,create,close,history,seen,team,switchReason,createReason,identifyChannel,contact}){
+export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choose,focusComposer,create,close,history,seen,team,switchReason,createReason,identifyChannel,contact}){
   const modal=$("detail"),rail=$("chat-rail"),toggle=$("rail-toggle"),start=$("rail-start");
   const query=$("rail-search"),scroller=$("rail-scroll"),phone=matchMedia("(max-width: 859px)");
   const summary=$("rail-summary"),priority=$("rail-priority"),inbox=$("rail-inbox");
@@ -130,6 +130,17 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     mark.dataset.hue=avatarHue(person.id);
     return paintPortrait(mark,person.portrait);
   }
+  function activate(row,keyboard){
+    const same=thread()===row.thread;
+    if(blocked(same?null:switchReason))return;
+    if(same)showChat();
+    else choose(row);
+    if(thread()!==row.thread)return; // The reader kept the current draft.
+    // Keep the chosen conversation when the panes collapse. A pointer
+    // activation should not open a software keyboard.
+    toggle.focus({preventScroll:true});
+    if(keyboard)focusComposer();
+  }
   function button(row,person,detail){
     const b=node("button","rail-link");
     b.type="button";b.dataset.thread=row.thread;
@@ -154,8 +165,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     if(detail||unread)b.ariaLabel=[!person&&detail?b.title:row.title,person?detail:"",unread?count+" unread":""].filter(Boolean).join(", ");
     b.onclick=event=>{
       if(!current()||!b.isConnected)return;
-      if(thread()===row.thread){blocked(null);if(phone.matches)toggleList(false);return;}
-      if(!blocked(switchReason))choose(row,event.detail===0);
+      activate(row,event.detail===0);
     };
     return b;
   }
@@ -221,9 +231,9 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
             name.scrollIntoView({block:"nearest"});
         };
         b.onclick=e=>{
-          if(!current()||thread()||!b.isConnected||blocked(switchReason))return;
-          if(recent)choose(row,!e.detail);
-          else attention.jump(row);
+          if(!current()||thread()||!b.isConnected)return;
+          if(recent)activate(row,!e.detail);
+          else if(!blocked(switchReason))attention.jump(row);
         };
         return b;
       });

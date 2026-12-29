@@ -303,7 +303,7 @@ class Knowledge(TestCase):
         listing = next(t for t in client.tools(profile)["items"] if t["name"] == "publish_method")
         detail = client.describe(profile, listing)
         self.assertEqual(detail["version"], listing["version"])
-        artifact = detail["inputSchema"]["properties"]["item"]["properties"]["artifact"]["properties"]
+        artifact = detail["inputSchema"]["properties"]["item"]["properties"]["artifact"]["oneOf"][0]["properties"]
         for direction in ("input", "output"):
             self.assertEqual(artifact["contract"]["properties"][direction]["enum"], list(agent_wasm.TYPES))
         self.assertEqual(artifact["abi"]["const"], agent_wasm.ABI)

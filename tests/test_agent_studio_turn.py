@@ -1125,9 +1125,26 @@ class AssignedStudio(TestCase):
         assigned.prepare(calls=15,model_calls=15)
         worker=assigned.agent
         worker.continuation(dict(route=base.LOCAL,effort="low",steps=11,budget_micros=0,studio_actions=["apps","channels","changes"]))
-        self.enterContext(patch.object(agent_studio_turn,"transport",return_value=assigned.w.transport))
-        called,checked=[],[]
+        from studio import agent_arrival
+        with worker.store() as db:
+            reference=agent_arrival._link(db)["reference"]
+        called,checked,denied=[],[],[]
         current=[True]
+        def transport(packet):
+            try:
+                return assigned.w.transport(packet)
+            except Exception as error:
+                # TestClient raises its own HTTP status exception. Match the
+                # production HTTPS adapter's exact definitive 403 refusal;
+                # never turn an unrelated error into a source withdrawal.
+                status=getattr(getattr(error,"response",None),"status_code",None)
+                if not (mode=="withdraw" and not current[0] and status==403
+                        and packet["action"]=="apps" and packet["data"].get("action")=="check_source"):
+                    raise
+                denied.append((status,packet["reference"],packet["action"],packet["data"]["action"]))
+                raise agent_arrival.ResponseRejected(agent_arrival._BAD) from None
+        transport.studio_origin=ORIGIN
+        self.enterContext(patch.object(agent_studio_turn,"transport",return_value=transport))
         def read(ctx,args):
             called.append(args)
             return app_native.Reply("A private measurement.",dict(rows=18))
@@ -1209,6 +1226,7 @@ class AssignedStudio(TestCase):
         self.assertEqual(called,[] if mode=="browse" else [{}])
         if mode!="browse":
             self.assertIn(digest({"rows":18}),checked)
+        self.assertEqual(denied,[(403,reference,"apps","check_source")] if mode=="withdraw" else [])
         history=assigned.history()
         shared="submit" if mode in ("browse","submit") else "update" if mode=="update" else ""
         self.assertEqual(history["task"]["state"],"submitted" if shared=="submit" else "working")

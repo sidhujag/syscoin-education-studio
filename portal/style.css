@@ -2037,11 +2037,12 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  margin:0 auto 8px;width:100%;max-width:740px;padding:9px 0 9px 44px;scroll-margin:12px}
 .message-post .post-face{position:absolute;left:0;top:9px}
 .message-post>:not(.post-face){grid-column:1/-1}
-.message-post .message-head{flex-wrap:nowrap;column-gap:8px;min-height:22px}
+/* Let passive byline text use another row when enlarged or localized. */
+.message-post .message-head{flex-wrap:wrap;column-gap:8px;min-height:22px}
 .message-post .message-byline{margin-right:auto}
 .message-post .message-head strong{color:var(--fg);font-weight:600;font-size:14px}
 .message-post .message-head time{font-size:12px}
-.message-post .message-head time:not(.routed){white-space:nowrap;flex:none}
+.message-post .message-head time:not(.routed){white-space:normal;flex:none;max-width:100%;overflow-wrap:anywhere}
 .message-post .message-head small{white-space:nowrap}
 .message-post .message-more{margin-block:-4px}
 #detail #messages .message-post :is(.thread-summary,.linked-task){margin-left:0;justify-self:start}

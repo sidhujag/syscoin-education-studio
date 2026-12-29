@@ -52,8 +52,6 @@ The guest then applies **Keccak-256** to the ordered list of blob digests. For t
 
 The zkSYS team reported these commitment costs for the same nine-blob workload, estimated at roughly 1.1 MiB. The counts cover RISC-V guest work to build the commitment. Execution and the rest of proof production add separate costs. The report does not include the input fixture or benchmark runner. Original cycle counts · Testnet report
 
-![Logarithmic chart of guest cycles. KZG used 540 million cycles, Keccak used 154 million, and BLAKE2s used 300 thousand.](../../static/img/da-proving-cost.png)
-
 | Commitment path | Guest cycles | Relative to BLAKE2s |
 | --- | ---: | ---: |
 | KZG | 540,000,000 | 1,800× |

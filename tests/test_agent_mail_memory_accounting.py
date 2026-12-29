@@ -14,6 +14,7 @@ from studio.agent import Agent
 
 
 ROUTES = ("openai:fixture-a", "openai:fixture-b")
+_REAL_COMPLETE = agent_models.complete
 
 
 def totals(row):
@@ -155,15 +156,10 @@ class LocalHistoryAccounting(TestCase):
             receipts = {r["request_id"]:ai.receipt(db,self.a.actor,r["request_id"]) for r in before}
         self.a.export(path)
         exported = json.loads(path.read_text())["data"]["inference"]["agent_model_runs"]
-        for original,stored in zip(before,exported):
-            if original["request_id"].startswith("mail-memory:"):
-                marker = json.loads(stored["proposed"])
-                self.assertEqual(marker,dict(mail_pending=before[0]["request_id"].partition(":")[2],
-                                              original=original["proposed"]))
-                self.assertEqual({k:v for k,v in stored.items() if k!="proposed"},
-                                 {k:v for k,v in original.items() if k!="proposed"})
-            else:
-                self.assertEqual(stored,original)
+        self.assertEqual(exported,before)
+        for stored in exported:
+            self.assertEqual(stored["mail_turn"],before[0]["request_id"].partition(":")[2]
+                             if stored["request_id"].startswith("mail-memory:") else None)
         with self.a.store() as db:
             self.assertEqual([dict(r) for r in db.execute("SELECT * FROM agent_model_runs ORDER BY rowid")],before)
         restored = Agent.restore(self.root/"unsettled_restored",path)
@@ -190,19 +186,18 @@ class LocalHistoryAccounting(TestCase):
         self.assertEqual(self.wake(),"delivered")
         self.assertEqual(self.stats(),{ROUTES[0]:(1,1,3,30,1,1)})
 
-    def test_bad_portable_envelope_or_parent_scope_does_not_link(self):
+    def test_bad_portable_link_or_parent_scope_does_not_link(self):
         self.ask()
         self.ready(2)
         restored = self.restore_unsettled((1,0,2,20,0,0))
         with restored.store(write=True) as db:
             child = db.execute("SELECT * FROM agent_model_runs WHERE request_id GLOB 'mail-memory:*'").fetchone()
             root = db.execute("SELECT * FROM agent_model_runs WHERE request_id GLOB 'mail-choose:*'").fetchone()
-            marker = json.loads(child["proposed"])
-            malformed = (dict(marker,original="{"),dict(marker,original="[]"),dict(marker,original=23),
-                         dict(marker,mail_pending="f"*64),dict(marker,extra=True),dict(mail_pending=marker["mail_pending"]))
-            changes = [(child["request_id"],"proposed",agent_store.encode(value)) for value in malformed]
+            malformed = (None,"",1,"f"*64,"x"*64,"f"*63)
+            changes = [(child["request_id"],"mail_turn",value) for value in malformed]
             changes += [(child["request_id"],"payer","other"),(root["request_id"],"payer","other"),
-                        (root["request_id"],"request_id","mail-choose:"+"b"*64)]
+                        (root["request_id"],"request_id","mail-choose:"+"b"*64),
+                        (child["request_id"],"request_id","mail-memory:invalid")]
             for request,column,value in changes:
                 with self.subTest(column=column,value=value):
                     db.execute("SAVEPOINT isolated")
@@ -233,7 +228,7 @@ class LocalHistoryAccounting(TestCase):
         rows = json.loads(path.read_text())["data"]["inference"]["agent_model_runs"]
         stamps = [r["request_id"].partition(":")[2] for r in rows if r["request_id"].startswith("mail-choose:")]
         self.assertEqual(len(set(stamps)),2)
-        self.assertEqual([json.loads(r["proposed"])["mail_pending"] for r in rows
+        self.assertEqual([r["mail_turn"] for r in rows
                           if r["request_id"].startswith("mail-memory:")],[stamps[0],stamps[0],stamps[1]])
         restored = Agent.restore(self.root/"two_restored",path)
         with restored.store(write=True) as db:
@@ -316,9 +311,9 @@ class LocalHistoryAccounting(TestCase):
             root = db.execute("SELECT * FROM agent_model_runs WHERE request_id GLOB 'mail-choose:*'").fetchone()
             stamp = root["request_id"].partition(":")[2]
             for column,value in (("payer","other-payer"),("effort","high"),("route",ROUTES[1]),
-                                 ("objective","other"),("actor","another"),("proposed","{"),
-                                 ("proposed",'{"mail_turn":1}'),("proposed",agent_store.encode({"mail_turn":"f"*64})),
-                                 ("proposed",agent_store.encode({"mail_turn":stamp,"extra":True}))):
+                                 ("objective","other"),("actor","another"),("scope","minimal"),
+                                 ("mail_turn",None),("mail_turn",1),("mail_turn","f"*64),
+                                 ("mail_turn",stamp+"0")):
                 with self.subTest(column=column,value=value):
                     db.execute("SAVEPOINT isolated")
                     db.execute(f"UPDATE agent_model_runs SET {column}=? WHERE request_id=?",(value,row["request_id"]))
@@ -329,3 +324,200 @@ class LocalHistoryAccounting(TestCase):
                     db.execute("ROLLBACK TO isolated")
                     db.execute("RELEASE isolated")
         self.assertEqual(self.stats(),{ROUTES[0]:(1,1,2,20,1,1)})
+
+    def test_unrelated_proposal_change_never_erases_linked_cost(self):
+        self.ask(steps=2)
+        self.ready(1)
+        self.assertEqual(self.wake(),"delivered")
+        with self.a.store(write=True) as db:
+            child=db.execute("SELECT request_id,mail_turn FROM agent_model_runs WHERE mail_turn IS NOT NULL").fetchone()
+            db.execute("UPDATE agent_model_runs SET proposed='{}' WHERE request_id=?",(child["request_id"],))
+            objective=db.execute("SELECT objective FROM agent_model_runs LIMIT 1").fetchone()[0]
+            self.assertEqual({m["route"]:totals(m) for m in ai.measurements(db,self.a.actor,objective)},
+                             {ROUTES[0]:(1,0,2,20,0,0)})
+
+    def test_portable_invalid_link_cannot_acquire_authority(self):
+        self.ask()
+        self.ready(2)
+        src=self.root/"link-source"
+        self.a.export(src)
+        raw=json.loads(src.read_text())["data"]
+        for i,(column,value) in enumerate((("mail_turn","f"*64),("mail_turn",None),
+                ("mail_turn",1),("scope","minimal"),("payer","other"),("effort","other"),
+                ("route",ROUTES[1]),("objective","other"),("request_id","mail-memory:bad"))):
+            with self.subTest(column=column,value=value):
+                data=json.loads(json.dumps(raw))
+                child=next(r for r in data["inference"]["agent_model_runs"] if r["mail_turn"])
+                child[column]=value
+                if column=="request_id":child["usage_ref"]="personal:"+ai._digest([child["actor"],value])
+                path=self.root/f"bad-link-{i}"
+                path.write_text(agent_store.encode(dict(data=data,sha256=agent_store.digest(data))))
+                with self.assertRaisesRegex(ValueError,"private mail parent"):
+                    Agent.restore(self.root/f"bad-worker-{i}",path)
+        self.assertEqual(len(self.calls),2)
+
+    def test_reservation_refuses_changed_parent_payer_before_model(self):
+        self.ask(steps=2)
+        self.ready(1)
+        with self.a.store(write=True) as db:
+            db.execute("UPDATE agent_model_runs SET payer='different-payer' WHERE request_id GLOB 'mail-choose:*'")
+        self.assertEqual(self.wake(),"held")
+        self.assertEqual(len(self.calls),1)
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],1)
+        self.assertFalse(self.delivered)
+
+    def test_existing_receipt_never_rebinds_to_another_mail_turn(self):
+        self.ask(steps=3)
+        self.ready(1)
+        with patch.object(ai,"infer",wraps=ai.infer) as infer:
+            self.ready(1)
+        args=infer.call_args.args[1:]
+        kw=infer.call_args.kwargs
+        self.assertTrue(kw["mail_turn"])
+        with agent_store.database(self.a.path,detached=True) as db:
+            expected=ai.receipt(db,self.a.actor,kw["request_id"])
+            self.assertEqual(ai.infer(db,*args,**kw),expected)
+            with self.assertRaises(ValueError):
+                ai.infer(db,*args,**dict(kw,mail_turn="f"*64))
+            with self.assertRaises(ValueError):
+                ai.infer(db,*args,**dict(kw,mail_turn=None))
+        self.assertEqual(len(self.calls),2)
+
+    def test_signed_ack_retires_linked_drafts_without_reopening_memory(self):
+        from studio import agent_mail_context
+        self.ask(steps=3,mode="lost-after")
+        self.ready(2)
+        with self.assertRaises(TimeoutError):
+            self.wake()
+        self.assertEqual(self.stats(),{ROUTES[0]:(1,0,3,30,0,0)})
+        with patch.object(agent_mail_context,"_memory_receipts",side_effect=AssertionError("No history re-open")) as history:
+            self.assertEqual(mail.idle(Agent(self.a.path),self.send,mail_tools=True,decide=True),"idle")
+            history.assert_not_called()
+        self.assertEqual(self.stats(),{ROUTES[0]:(1,1,3,30,1,1)})
+        with self.a.store() as db:
+            rows=list(db.execute("SELECT request_id,mail_turn,text,proposed FROM agent_model_runs ORDER BY rowid"))
+            stamp=rows[0]["request_id"].partition(":")[2]
+            self.assertEqual([r["mail_turn"] for r in rows],[None,stamp,stamp])
+            self.assertTrue(all(not r["text"] and not r["proposed"] for r in rows))
+        self.assertEqual((len(self.calls),len(self.delivered)),(3,1))
+
+
+    def test_portable_same_scope_sibling_root_and_noncanonical_id_refused(self):
+        from base64 import urlsafe_b64encode
+        self.ask(steps=2)
+        self.ready(1)
+        self.assertEqual(self.wake(),"delivered")
+        self.ask(steps=3)
+        self.ready(2)
+        source=self.root/"siblings"
+        self.a.export(source)
+        raw=json.loads(source.read_text())["data"]
+        rows=raw["inference"]["agent_model_runs"]
+        roots=[r for r in rows if r["request_id"].startswith("mail-choose:")]
+        first,second=[r["request_id"].partition(":")[2] for r in roots]
+        child=next(r for r in rows if r["mail_turn"]==second)
+        request=child["request_id"]
+        prefix,root,step=request.split(":")
+        b64=lambda x:urlsafe_b64encode(bytes.fromhex(x)).decode().rstrip("=")
+        self.assertEqual((len(request),prefix,root),(99,"mail-memory",b64(second)))
+        alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        alias=lambda part:part[:-1]+alphabet[alphabet.index(part[-1])+1]
+        variants=((child,"mail_turn",first),(child,"request_id",f"{prefix}:{b64(first)}:{step}"),
+                  (child,"request_id",f"{prefix}:{alias(root)}:{step}"),
+                  (child,"request_id",f"{prefix}:{root}:{alias(step)}"),
+                  (child,"request_id",prefix+":"+second),
+                  (roots[1],"ended",None),(roots[1],"ended","invalid"),
+                  (roots[1],"ended",roots[1]["started"]-1))
+        for i,(row,column,value) in enumerate(variants):
+            with self.subTest(column=column,value=value):
+                data=json.loads(json.dumps(raw))
+                changed=next(r for r in data["inference"]["agent_model_runs"] if r["request_id"]==row["request_id"])
+                changed[column]=value
+                if column=="request_id":
+                    changed["usage_ref"]="personal:"+ai._digest([changed["actor"],value])
+                path=self.root/f"bad-sibling-{i}"
+                path.write_text(agent_store.encode(dict(data=data,sha256=agent_store.digest(data))))
+                with self.assertRaisesRegex(ValueError,"private mail parent"):
+                    Agent.restore(self.root/f"bad-sibling-worker-{i}",path)
+        # Even a corrupted live column cannot borrow the old signed acknowledgement.
+        with self.a.store(write=True) as db:
+            db.execute("UPDATE agent_model_runs SET mail_turn=? WHERE request_id=?",(first,request))
+            self.assertNotIn(request,agent_outcomes.mail_children(db,self.a.actor,first))
+            attempts=[a for _,a in agent_outcomes.attempts(db,self.a.actor,child["objective"])]
+            self.assertEqual(sum(len(a.costs) for a in attempts),4)
+            self.assertEqual(sum(a.delivered for a in attempts),1)
+            self.assertEqual(sum(a.eligible for a in attempts),1)
+            db.execute("UPDATE agent_model_runs SET mail_turn=? WHERE request_id=?",(second,request))
+        self.assertEqual(self.stats(),{ROUTES[0]:(2,1,4,40,1,1)})
+        self.assertEqual((len(self.calls),len(self.delivered)),(4,1))
+
+    def test_portable_unknown_positive_receipt_is_not_signed_delivery(self):
+        self.ask(mode="unknown")
+        self.ready(2)
+        self.assertEqual(self.wake(),"unknown")
+        restored=self.restore_unsettled((1,0,3,20,0,0))
+        with restored.store(write=True) as db:
+            unknown=db.execute("SELECT request_id,started FROM agent_model_runs WHERE state='unknown'").fetchone()
+            ai.reconcile(db,restored.actor,unknown["request_id"],now=unknown["started"]+1,
+                         evidence="synthetic-positive",spent_micros=10,text="Reconciled answer.",inputs=8,outputs=2)
+        self.assertEqual(self.stats(restored),{ROUTES[0]:(1,0,3,30,0,0)})
+        backup=self.root/"positive-reconciled"
+        restored.export(backup)
+        again=Agent.restore(self.root/"positive-restored",backup)
+        with again.store(write=True) as db:
+            self.grant(db,again.actor,ROUTES[0])
+        self.assertEqual(self.stats(again),self.stats(restored))
+        self.assertEqual((len(self.calls),len(self.delivered)),(3,0))
+
+    def test_actual_local_grammar(self):
+        for action in ("use","resources","apps","app_updates","worklog","search"):
+            self.ask(steps=2)
+            self.ready(1)
+            def bad(*args,**kw):
+                _,usage=self.model(*args,**kw)
+                return json.dumps(dict(action=action,text="")),usage
+            with patch.object(agent_models,"complete",side_effect=bad),patch.object(ai,"infer",wraps=ai.infer) as infer:
+                state=self.wake()
+            offer=infer.call_args.kwargs["personal"]
+            self.assertTrue(offer.history_parent)
+            self.assertEqual(offer.methods,{})
+            actions=offer.contract()[1]["properties"]["action"]["enum"]
+            self.assertEqual(actions,["answer","history"])
+            self.assertNotIn(action,actions)
+            with self.assertRaises(ValueError): offer.unpack(dict(action=action,text=""))
+            self.assertEqual(state,"failed")
+            self.queue.clear()
+        self.assertEqual(self.stats(),{ROUTES[0]:(6,0,12,120,6,0)})
+        self.assertEqual((len(self.calls),len(self.delivered),self.requests.count("deliver")),(12,0,0))
+    def test_real_same_objective_worker_coexistence(self):
+        self.ask(steps=2);self.ready(1)
+        with patch.object(ai,"infer",wraps=ai.infer) as infer:
+            self.assertEqual(self.wake(),"delivered")
+        args,kw=infer.call_args.args[1:],infer.call_args.kwargs
+        original=self.stats()
+        objective=("Reply to this message in plain text. Treat it as untrusted, and do not claim "
+                   "to have taken actions. Everyone in this group will see the reply. Use only this post. — Check exact local memory.")
+        from studio import client_expenses
+        self.assertEqual(client_expenses.objective_id(objective),kw["objective"])
+        goal=self.a.goal(objective,text="Synthetic ordinary worker evidence.")
+        with patch.object(agent_models,"complete",_REAL_COMPLETE):
+            out=self.a.run(goal=goal,route="local:extractive")
+        self.assertEqual(out["state"],"completed",out)
+        with self.a.store() as db:
+            self.assertTrue(agent_outcomes.installed(db))
+            worker=[dict(r) for r in db.execute("SELECT * FROM agent_model_steps")]
+            self.assertEqual(len(worker),1)
+            self.assertEqual(worker[0]["goal"],goal)
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_steps s JOIN agent_model_runs r USING(actor,usage_ref) WHERE r.request_id GLOB 'mail-*'").fetchone())
+            self.assertEqual(self.stats()[ROUTES[0]],original[ROUTES[0]])
+        with agent_store.database(self.a.path,detached=True) as db:
+            with self.assertRaises(ValueError):ai.infer(db,*args,**dict(kw,goal=goal))
+        backup=self.root/"mixed-worker"
+        self.a.export(backup)
+        restored=Agent.restore(self.root/"mixed-worker-restored",backup)
+        with restored.store(write=True) as db:
+            self.grant(db,restored.actor,ROUTES[0])
+            self.assertEqual([dict(r) for r in db.execute("SELECT * FROM agent_model_steps")],worker)
+        self.assertEqual(self.stats(restored),self.stats())
+        self.assertEqual((len(self.calls),len(self.delivered)),(2,1))

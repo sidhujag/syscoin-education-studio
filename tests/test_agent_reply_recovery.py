@@ -12,7 +12,7 @@ from unittest.mock import patch
 from studio import agent_inference, agent_local, agent_models, agent_relay, agent_tools, agent_wasm, client_expenses, org_store, org_portable_tools
 from studio.agent import Agent, main
 from studio.agent_connector import Studio
-from tests import test_agent_discovery as discovery
+from tests import portable_history, test_agent_discovery as discovery
 
 
 QUESTION = "Which reviewed method can I use?"
@@ -28,7 +28,10 @@ class _Peers:
         self.t.setUp()
         self.p = self.t.h.root / "peer"
         self.peer = Agent.create(self.p, "Peer", actor="auxpow" if self.peer_tools else None)
-        self.link = Studio(self.t.team, "auxpow", clock=lambda: self.t.now)
+        # Only the historical tool handoff needs a saved transfer. Relay
+        # traffic and the original grant checks still use the real connector.
+        connector = portable_history.Studio if self.peer_tools else Studio
+        self.link = connector(self.t.team, "auxpow", clock=lambda: self.t.now)
         kinds=["relay","tool"] if self.peer_tools else ["relay"]
         binding=self.link.authorize(self.peer, kinds=kinds, peers=["engineering"], expires=discovery.NOW + 60)
         self.assertEqual((binding.actor,binding.identity),("auxpow",self.peer.identity))
@@ -284,6 +287,18 @@ class Recovery(_Peers, TestCase):
         self.agent.sync()
         self.assertEqual(self.record(goal)["state"], "ready")
         return goal, approved
+
+    def test_current_connector_can_read_the_release_without_scheduling_it_on_reply(self):
+        goal, approved = self.available()
+        reader = Studio(self.t.team, "engineering", clock=lambda: self.t.now)
+        worker = Agent(self.agent.path)
+        worker.connect(reader, reconcile=False)
+        with patch.object(agent_wasm, "run", side_effect=AssertionError("Unexpected execution")), \
+                patch.object(reader, "use_shared", side_effect=AssertionError("Unexpected dispatch")):
+            visible, = worker.search("diagnostics")
+            self.assertEqual(visible["id"], approved["id"])
+            self.assertEqual(worker.run(goal=goal, decide=True)["state"], "help")
+            self.assertEqual(worker.run(decide=True)["state"], "idle")
 
     def test_disconnected_owner_can_cancel_recovery_and_choose_local_work(self):
         goal, op = self.ask(shared=False)

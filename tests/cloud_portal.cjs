@@ -835,8 +835,17 @@ for(const width of [320,1180])test("Pass166 passive public receipts · same-labe
   assert.ok(await old.evaluate(el=>el.isConnected));assert.ok(await other.evaluate(el=>el.isConnected));
   assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
   second.destination="Updated second educational folder";await read();
+  assert.ok(await old.evaluate(el=>el.isConnected),"unchanged exact receipt stays connected");
+  assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
   assert.ok(!await other.evaluate(el=>el.isConnected));
   assert.ok(await one.evaluate(el=>el.open));assert.ok(!await two.evaluate(el=>el.open));
+  inventory.public.channels=[second,first];await read();
+  assert.ok(await old.evaluate(el=>el.isConnected&&el.open));
+  assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
+  assert.ok(await rows.nth(1).evaluate(el=>el.open));
+  inventory.public.channels=[first,second];await read();
+  assert.ok(await old.evaluate(el=>el.isConnected&&el.open));
+  assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
   await two.locator("summary").click();assert.match(await two.innerText(),/Updated second educational folder/);
   await two.locator("summary").click();
   inventory.public.channels=[second];await read();
@@ -22224,6 +22233,63 @@ for(const width of [320,1180])test("Chats rail · failed paging retries the requ
   assert.deepEqual(posts,[]);
 });
 
+for(const [width,height,input,selected] of [
+  [320,340,"keyboard",false],[320,340,"pointer",false],[320,340,"touch",false],
+  [568,300,"keyboard",false],[1180,340,"keyboard",false],[1180,340,"pointer",false],
+  [320,340,"keyboard",true],[320,340,"touch",true],[1180,340,"pointer",true]
+])test("Chats rail · local channel expansion "+input+" "+width+" selected="+selected,async t=>{
+  const {p,open,handlers,rail,posts,reads}=await chatDesk(t,width);
+  const ids=Array.from({length:32},(_,i)=>i+1);
+  if(selected){ids.splice(6,1);ids.splice(20,0,7);}
+  const rooms=ids.map((id,i)=>({id,title:id===7?"Wallet beta":"Release discussion "+id,updated_at:now-i}));
+  handlers.conversations=(_m,_before,_job,q)=>({channels:rooms.filter(r=>r.title.includes(q.get("search")||"")),
+    recent:["eng","coordinator"],before:"c".repeat(34)});
+  const rows=p.locator("#rail-channels [data-thread]"),more=p.locator("#rail-expand"),older=p.locator("#rail-more");
+  const values=()=>rows.evaluateAll(els=>els.map(e=>e.dataset.thread));
+  await p.setViewportSize({width,height});await open();await p.click("#show-chats");await rows.first().waitFor();
+  if(selected){
+    await p.fill("#rail-search","Wallet beta");await p.locator("#rail-channels [data-thread='group:7']").waitFor();
+    await p.click("#rail-channels [data-thread='group:7']");await p.waitForSelector("#messages [data-message='44']");
+    await rail();await p.fill("#rail-search","");await p.waitForFunction(()=>document.querySelectorAll("#rail-channels [data-thread]").length===7);
+  }
+  await pauseAfterSetup(p);
+  const expected=ids.map(id=>"group:"+id),initial=expected.slice(0,6).concat(selected?["group:7"]:[]);
+  assert.deepEqual(await values(),initial);assert.ok(await older.isHidden());
+  const first=expected.find(id=>!initial.includes(id)),next=expected[expected.indexOf(first)+1];
+  const measure=()=>p.evaluate(thread=>{
+    const scroller=document.getElementById("rail-scroll"),pager=document.getElementById("rail-expand"),active=document.activeElement,
+      row=document.querySelector('#rail-channels [data-thread="'+thread+'"]'),r=row?.getBoundingClientRect(),b=scroller.getBoundingClientRect();
+    const clip=[Math.max(0,b.top),Math.min(innerHeight,b.bottom)];
+    return {focus:active.dataset.thread||active.id||active.tagName,y:scroller.scrollTop,pagerTop:pager.getBoundingClientRect().top,
+      rowTop:r?.top,visible:!!r&&r.top>=clip[0]-1&&r.bottom<=clip[1]+1&&row.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  },first);
+  if(input==="keyboard"){await rows.last().focus();await p.keyboard.press("Tab");assert.ok(await more.evaluate(e=>e===document.activeElement));}
+  await more.scrollIntoViewIfNeeded();
+  await more.evaluate(e=>e.addEventListener("click",event=>{
+    const a=document.activeElement;window.channelExpandInput={trusted:event.isTrusted,owned:a===e,detail:event.detail,
+      focus:a.dataset.thread||a.id||a.tagName};
+  },{capture:true,once:true}));
+  const before=await measure(),count=reads.length;
+  if(input==="keyboard")await p.keyboard.press("Enter");
+  else if(input==="pointer")await more.click();
+  else{const b=await more.boundingBox();assert.ok(b);await p.touchscreen.tap(b.x+b.width/2,b.y+b.height/2);}
+  await p.waitForFunction(()=>document.querySelectorAll("#rail-channels [data-thread]").length===32);
+  const after=await measure(),activation=await p.evaluate(()=>channelExpandInput);
+  assert.ok(activation.trusted);assert.equal(await more.getAttribute("aria-expanded"),"true");
+  assert.deepEqual(await values(),expected);assert.ok(await older.isVisible());
+  assert.ok(after.visible,JSON.stringify({before,after,activation}));
+  if(input==="keyboard")assert.ok(activation.owned&&activation.detail===0);
+  if(activation.owned)assert.equal(after.focus,first);
+  else assert.equal(after.focus,activation.focus);
+  if(!selected)assert.ok(Math.abs(after.y-before.y)<=1&&Math.abs(after.rowTop-before.pagerTop)<=1,JSON.stringify({before,after}));
+  if(input==="keyboard"){await p.keyboard.press("Tab");assert.equal(await p.locator('#rail-channels [data-thread="'+next+'"]').evaluate(e=>e===document.activeElement),true);}
+  if(selected)assert.equal(await p.getAttribute("#rail-channels [data-thread='group:7']","aria-current"),"true");
+  await more.click();
+  assert.deepEqual(await values(),initial);assert.ok(await older.isHidden());
+  assert.equal(await more.getAttribute("aria-expanded"),"false");
+  assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const total of [45,85])for(const input of width===320?["keyboard","pointer","touch"]:["keyboard","pointer"])test("Pass55 Chats rail local contact expansion "+input+" "+width+" total="+total,async t=>{
  const {p,start,handlers,reads,posts}=await chatDesk(t,width);const roster=handlers.snapshot().members;
  roster.push(...Array.from({length:total-roster.length},(_,i)=>({id:"synthetic-peer-"+i,name:"Synthetic contact "+i,role:"Reviewer",sector:"engineering",manager_id:"eng"})));
@@ -22642,6 +22708,82 @@ test("Chats · shrinking keeps Tasks, Retry and the reader’s later return to c
   await p.locator("#rail-back").press("Enter");await resize(1180);await resize(320);
   assert.ok(await p.isVisible("#rail-search:focus"));assert.ok(await panel.isHidden());
   assert.deepEqual(reads,["","","wallet"]);assert.deepEqual(posts,[]);
+});
+
+for(const [source,width,height] of [["DM",320,640],["channel",390,844],["recent DM",568,300]])
+test("Chats · activating a "+source+" keeps the conversation on resize",async t=>{
+  const {p,start,channel,aster,posts,reads}=await chatDesk(t,320);
+  await p.setViewportSize({width:1180,height:760});await pauseBeforeOpen(p,2);await start();
+  const row=source==="channel"?channel:aster;
+  const message=source==="channel"?"Test on Android":"Hello from coordinator";
+  const draft=p.locator("#draft"),toggle="#rail-toggle";
+  await p.click(source==="recent DM"?'#rail-summary [data-inbox="dm:coordinator"]':row);
+  await p.locator("#messages").getByText(message,{exact:true}).waitFor();
+  await ownedResizeTarget(p,toggle);
+  await resizeViewport(p,width,height);
+  await ownedResizeTarget(p,toggle);
+  assert.ok(await draft.isVisible());assert.ok(await p.isHidden("#chat-rail"));
+  await draft.fill("Continue in this chat.");
+  await resizeViewport(p,1180,760);
+  const prior=reads.slice();
+  await p.locator(row).tap();await ownedResizeTarget(p,toggle);
+  await resizeViewport(p,width,height);
+  assert.equal(await draft.inputValue(),"Continue in this chat.");
+  await ownedResizeTarget(p,toggle);
+  await p.click(toggle);await p.press(row,"Enter");await p.waitForSelector("#draft:focus");
+  assert.equal(await draft.inputValue(),"Continue in this chat.");
+  assert.deepEqual(reads,prior);assert.deepEqual(posts,[]);
+});
+
+test("Chats · canceling a switch keeps the selected result and the original quote",async t=>{
+  const {p,start,channel,aster,posts,reads}=await chatDesk(t,1180);
+  await pauseBeforeOpen(p,2);await start();await p.click(aster);
+  await chooseMessageAction(p,78,"Quote in chat");await p.fill("#draft","Keep my reply.");
+  const prior=reads.slice();
+  let question;
+  p.once("dialog",d=>{question=d.message();return d.dismiss();});
+  await p.press(channel,"Enter");
+  assert.match(question,/Discard the unsent draft/);
+  await resizeViewport(p,320,640);await ownedResizeTarget(p,channel);
+  assert.ok(await p.isHidden("#draft"));assert.deepEqual(reads,prior);
+  await p.getByRole("button",{name:"Resume chat",exact:true}).click();
+  assert.ok(await p.isVisible("#quote"));assert.equal(await p.inputValue("#draft"),"Keep my reply.");
+  await p.click("#rail-toggle");
+  p.once("dialog",d=>d.accept());await p.press(channel,"Enter");
+  await p.waitForSelector("#draft:focus");
+  assert.equal(await p.inputValue("#draft"),"");assert.ok(await p.isHidden("#quote"));
+  assert.match(await p.innerText("#messages"),/Test on Android/);assert.deepEqual(posts,[]);
+});
+
+for(const [source,width] of [["pending search",320],["selected result",1180]])
+test("Chats · Escape respects composition and clears a "+source,async t=>{
+  const {p,start,channel,handlers,queries,reads,posts}=await chatDesk(t,width);
+  const read=handlers.conversations,started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  handlers.conversations=async(...args)=>{
+    const page=read(...args);
+    if(source==="pending search"&&args[3].has("search")){started.resolve();await release.promise;}
+    return page;
+  };
+  await pauseBeforeOpen(p,2);await start();
+  const field=p.locator("#rail-search");
+  await field.fill("Sam");
+  for(const flags of [{isComposing:true},{keyCode:229}]){
+    await field.dispatchEvent("keydown",{key:"Escape",...flags});
+    assert.equal(await field.inputValue(),"Sam");
+  }
+  await p.clock.fastForward(151);
+  if(source==="pending search")await started.promise;
+  else{
+    await p.waitForSelector("#rail-channels:not([aria-busy])");
+    await p.keyboard.press("ArrowDown");await p.waitForSelector('#rail-dms [data-thread="dm:eng"]:focus');
+  }
+  await p.keyboard.down("Escape");await p.keyboard.down("Escape");await p.keyboard.up("Escape");
+  assert.equal(await field.inputValue(),"");assert.ok(await p.isVisible("#rail-search:focus"));
+  release.resolve();await p.clock.fastForward(151);await p.waitForSelector(channel);
+  assert.deepEqual(queries.map(q=>q.search),["","Sam",""]);
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+  await p.keyboard.press("Escape");await p.waitForSelector("#detail",{state:"hidden"});
 });
 
 for(const [mode,width] of [["active search",320],["selected result",859],["draft reader",320],["thread header",859]])test("Chats · preserve current discovery intent across resize "+mode+" "+width,async t=>{
@@ -23379,6 +23521,27 @@ for(const width of [320,1180]){
     await p.keyboard.press("Escape");await p.waitForSelector("#quote");
     await p.click("#post");await p.waitForSelector("#receipt:has-text('Message saved')");
     assert.deepEqual(posts.map(r=>[r.body.member_id,r.body.reply_to,r.body.body]),[["coordinator",78,"Confirm this."]]);
+  });
+
+  for(const dismiss of [false,true])
+  test("Owner composer · a held Escape leaves the quote for "+(dismiss?"a new Escape":"sending")+" at "+width,async t=>{
+    const {p,start,aster,rail,handlers,posts}=await chatDesk(t,width);
+    handlers.snapshot().members.forEach(m=>m.independent=true);
+    handlers.message=()=>({event_id:79});
+    await start();await p.click(aster);await p.waitForSelector("#messages article");
+    await chooseMessageAction(p,78,"Quote in chat");await p.fill("#draft","Confirm this.");
+    await rail();await p.fill("#rail-search","alex");await p.keyboard.press("Escape");
+    assert.equal(await p.inputValue("#rail-search"),"");
+    await p.keyboard.down("Escape");await p.waitForSelector("#rail-toggle:focus");
+    await p.keyboard.down("Escape");await p.keyboard.up("Escape");
+    assert.ok(await p.isVisible("#quote"));assert.deepEqual(posts,[]);
+    if(dismiss){
+      await p.keyboard.press("Escape");await p.waitForSelector("#quote",{state:"hidden"});
+    }
+    assert.equal(await p.inputValue("#draft"),"Confirm this.");
+    await p.click("#post");await p.waitForSelector("#receipt:has-text('Message saved')");
+    assert.deepEqual(posts.map(r=>[r.body.member_id,r.body.reply_to??null,r.body.body]),
+      [["coordinator",dismiss?null:78,"Confirm this."]]);
   });
 
   test("Owner composer · clear a refused draft and preserve an unknown delivery at "+width,async t=>{

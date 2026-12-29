@@ -462,13 +462,10 @@ def _presentation_fields(record):
     return _PRESENTATION_LABELS[:1]
 
 
-def _record_stamp(record,*,lineage=False):
-    derived={"pending",*_presentation_fields(record)}
-    # A recalled page binds the actual status shown to the model. An
-    # immutable historical source pin instead identifies the experience
-    # even when its later provider classification changes.
-    if lineage and record.get("source_status")=="reclassified":
-        derived.add("source_status")
+def _record_stamp(record):
+    # Provider classification is current presentation of already experienced
+    # content, not a change to the immutable record/paging receipt.
+    derived={"pending","source_status",*_presentation_fields(record)}
     return agent_store.digest({k:v for k,v in record.items() if k not in derived})
 
 
@@ -494,33 +491,15 @@ def record_pin(db,ident,agent=None,memo=None):
     if record is not None:
         memo[key]=pin
         memo["local-record-source",ident]=record["source"]
-        status=record.get("source_status")
-        memo["local-record-status",ident]=status
-        memo["local-record-lineage",ident]=_record_stamp(record,lineage=True) if status=="reclassified" else pin
+        memo["local-record-status",ident]=record.get("source_status")
     return memo[key]
 
 
-def record_matches(db,ident,expected,*,historical=False,memo=None):
-    """An old source status can bind historical lineage, not a current read."""
-    if not expected:
-        return False
-    memo={} if memo is None else memo
-    return (record_pin(db,ident,memo=memo)==expected or historical
-            and memo.get(("local-record-lineage",ident))==expected)
-
-
 def record_source(db,ident,expected,memo=None):
-    """Return only the source kind of the same original local experience."""
+    """Return only the source kind of the same current exact local pin."""
     memo={} if memo is None else memo
-    if record_matches(db,ident,expected,historical=True,memo=memo):
+    if expected and record_pin(db,ident,memo=memo)==expected:
         return memo.get(("local-record-source",ident))
-
-
-def record_status(db,ident,expected,memo=None):
-    """Status of the same original local experience, not new authority."""
-    memo={} if memo is None else memo
-    if record_matches(db,ident,expected,historical=True,memo=memo):
-        return memo.get(("local-record-status",ident))
 
 
 def model_page(db,agent,selector):

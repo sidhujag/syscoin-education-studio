@@ -814,7 +814,11 @@ class Iterative(agent_local.Personal):
                         memory_page,memory_page_pin=agent_recall.capture_page(db,self.agent,lookup)
                 except ValueError:
                     raise _Wait("held","Reopen the current private memory history.") from None
-                material.append(digest(memory_page))
+                # A checked history pin already binds the selected contents.
+                # Later pending/classification labels are presentation, not
+                # a new decision identity or revocation of the original thought.
+                material.append(digest(memory_page_pin if memory_page_pin and "view" in memory_page_pin
+                                       else memory_page))
         # Only local same-scope asset previews are available here. Their exact
         # digest is part of the inference identity and the durable offer.
         try:
@@ -1067,10 +1071,28 @@ class Iterative(agent_local.Personal):
             if receipt is None and page and not attention.current(db,self.agent,page,pending=True):
                 raise _Wait("help","The selected local observations were already considered or changed.")
         def authorized(db, destination):
-            page=json.loads(policy(db,self.goal)["offer"]).get("local_observations")
-            return (destination == route and (row["step"]!=0 or not attention.wake_block(db,self.agent,self.goal,config,page))
-                    and (not page or attention.current(db,self.agent,page,pending=True)) and
-                    self._offer(db, step) == (choices, prompt, route, effort, visuals))
+            offered=json.loads(policy(db,self.goal)["offer"])
+            page=offered.get("local_observations")
+            if (destination!=route or (row["step"]==0 and attention.wake_block(db,self.agent,self.goal,config,page))
+                    or page and not attention.current(db,self.agent,page,pending=True)):
+                return False
+            fresh=self._offer(db,step)
+            if fresh==(choices,prompt,route,effort,visuals):
+                return True
+            # The explicit immutable history receipt was revalidated above.
+            # Its current pending and source-status presentation can change
+            # without changing the selected content or other offered inputs.
+            pin=offered.get("history_page")
+            if not pin or "view" not in pin or fresh[0]!=choices or fresh[2:]!=(route,effort,visuals):
+                return False
+            original,current=map(json.loads,(prompt,fresh[1]))
+            for packet in (original,current):
+                if "local_history" not in packet:
+                    return False
+                for item in packet["local_history"]["items"]:
+                    item.pop("pending",None)
+                    item.pop("source_status",None)
+            return original==current
         if receipt is None:
             with database(self.agent.path, detached=True) as db:
                 receipt = ai.infer(db, self.agent.actor, prompt, objective=self.objective, request_id=step.key,

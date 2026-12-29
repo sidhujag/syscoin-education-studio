@@ -309,7 +309,7 @@ def _item(source,scope,key,original,observed):
         sender=original.get("sender")
         body["claimed_sender"]=sender if isinstance(sender,str) and _safe_prose([sender]) else "Unknown sender"
     if reclassified:
-        item["source_status"]=body["source_status"]="reclassified"
+        body["source_status"]="reclassified"
         body.pop("reply_allowed",None)
         body.pop("reply_purpose",None)
     return item
@@ -542,7 +542,7 @@ def _row(db,agent,item):
         (*item["scope"],event)).fetchone() if events._has_observations(db) else None
 
 
-def open_observation(db,agent,item,*,retained=False,pending=False,current_status=False):
+def open_observation(db,agent,item,*,retained=False,pending=False):
     """Reopen exactly one private source pin; neither restore nor lookup fetches the network."""
     if item["source"] not in SOURCES or not _active(db,agent,item["scope"],item["source"]):
         return None
@@ -551,18 +551,11 @@ def open_observation(db,agent,item,*,retained=False,pending=False,current_status
         return None
     original=json.loads(row["payload"])
     if item["source"]=="personal_mail" and row["reclassified"]:
-        if not retained or pending:
-            return None  # Historical experience is not a current source.
         original["_reclassified"]=True
     observed=row["observed"] if "observed" in row.keys() else original.get("observed",original.get("at"))
     fresh=_item(item["source"],item["scope"],item["source_id"],original,observed)
-    proof=pin_item(fresh)
-    if proof!=pin_item(item):
-        # Historical learned lineage can retain its original identity.
-        # A current selection still needs the exact status it presented.
-        if (not retained or current_status or proof.get("source_status")!="reclassified"
-                or {k:v for k,v in proof.items() if k!="source_status"}!=pin_item(item)):
-            return None
+    if pin_item(fresh)!=pin_item(item):
+        return None
     return dict(fresh,pending=bool(row["pending"]))
 
 
@@ -979,25 +972,24 @@ def reflection_pin(db,goal,prompt):
     return dict(page,items=[i for i in page["items"] if i["id"] in visible])
 
 
-def origins_current(db,pages,*,retained=False,current_status=False,classified=None):
+def origins_current(db,pages,*,retained=False,status=None):
     """Validate source lineage using only the current encrypted local store."""
     from types import SimpleNamespace
     from . import agent_messages as events
     if not isinstance(pages,dict) or not 1<=len(pages)<=4:
         return False
     agent=SimpleNamespace(identity=db.execute("SELECT identity FROM person").fetchone()[0],path=None)
-    status=set()
+    reclassified=False
     try:
         for key,page in pages.items():
             if key!=agent_store.digest(page) or not page["items"] or not current(db,agent,page):
                 return False
             for item in page["items"]:
-                if not (fresh:=open_observation(db,agent,item,retained=retained,current_status=current_status)) or fresh["body"].get("withheld"):
+                if not (fresh:=open_observation(db,agent,item,retained=retained)) or fresh["body"].get("withheld"):
                     return False
-                if classified is not None and fresh["body"].get("source_status")=="reclassified":
-                    status.add(item["id"])
-        if classified is not None:
-            classified.update(status)
+                reclassified |= fresh["body"].get("source_status")=="reclassified"
+        if status is not None and reclassified:
+            status["source_status"]="reclassified"
         return True
     except (KeyError,TypeError,ValueError):
         return False

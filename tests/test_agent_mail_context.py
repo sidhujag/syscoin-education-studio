@@ -394,7 +394,7 @@ class Context(TestCase):
         self.assertIn('"ready":true',context)
         self.assertEqual(live_source_fixture.visible(grant,pins),pins)
         self.assertEqual(agent_call_memory.live_context(grant,card["title"],seen),"")
-        # The actual local_recall delivery guard uses the same signed source.
+        # Explicit private history opens the exact local copy of this source.
         recall=agent_live.Grant.local_recall(grant,json.dumps({"query":"","cursor":"","open":[ident]}))
         self.assertTrue(any(i["id"]==ident for i in recall["result"]["items"]))
         verified=agent_live.Grant.current_recall(grant,recall["result"],recall["pins"],recall["shared"])
@@ -421,13 +421,17 @@ class Context(TestCase):
         self.assertNotIn(card["text"],withdrawn)
         self.assertEqual(seen[ident],"withdrawn")
         verified=agent_live.Grant.current_recall(grant,recall["result"],recall["pins"],recall["shared"])
-        self.assertFalse(any(i["id"]==ident for i in verified["items"]))
+        # A signed correction invalidates the original receipt. Losing
+        # group membership affects new reads, not this prior local copy.
+        self.assertEqual(any(i["id"]==ident for i in verified["items"]),group)
         self.assertEqual(len(self.requests("deliver")),2 if manual else 1)
         self.assertEqual(self.model.call_count,0 if manual else 1 if group else 2)
         # No receipt fallback may resurrect a locally discarded body.
         self.actor.consume_observations([ident],retain=False)
         self.assertEqual(live_source_fixture.visible(grant,pins),{})
         self.assertEqual(self.actor.open_observations([ident]),{"items":[]})
+        page=agent_live.Grant.current_recall(grant,recall["result"],recall["pins"],recall["shared"])
+        self.assertFalse(page["items"])
 
     def test_live_own_checked_card_uses_current_signed_receipt(self):
         self.live_authored_card(lost=True)

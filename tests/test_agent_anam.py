@@ -1095,7 +1095,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         f=setup_fixture(self,Context())
         room=f.f.room()
         text="Unique Birch signed source content."
-        f.f.post(room,text)
+        event=f.f.post(room,text)
         retained="Another Birch source in the private owner DM."
         f.f.dm(retained)
         agent_messages.catch_up(f.agent,f.f.team.exchange)
@@ -1113,7 +1113,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertIn(retained,str(raw))
         self.assertEqual(grant.current_recall(raw["result"],raw["pins"],raw["shared"]),raw["result"])
         await self.start()
-        self.replies.extend([[dict(tool(),name="local_recall",arguments=args)],["I checked Birch."],[],[]])
+        self.replies.extend([[dict(tool(),name="local_recall",arguments=args)],["I checked Birch."],[],[],[]])
         browser=AsyncMock()
         relay=agent_live_sdk._Relay(grant,self.live,browser,{"local_recall"},self.session.session_id,
                                    worker=NS(output_pcm=AsyncMock()))
@@ -1130,8 +1130,8 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await request_count(2)
         self.assertIn(text,str(self.requests[1]["input"]))
         self.assertNotIn(text,str(relay.recall_results))
-        # Actual renderer-emitted prior speech remains private call history;
-        # a revoked raw lookup is not mistaken for already spoken words.
+        # Renderer-emitted prior speech remains private call history even
+        # when an original tool page is later discarded.
         self.session.tone()
         await until(lambda:self.live.said)
         await self.session.words("spoken","I checked Birch.",role="persona")
@@ -1140,23 +1140,31 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await self.hear("What else?",key="second")
         await request_count(3)
         self.assertIn(text,str(self.requests[2]["input"]))
-        # Remove the original signed audience, not just a mocked cache bit.
+        # Losing the group prevents a fresh read. The local copy already
+        # consulted in this conversation is still available on the next turn.
         f.f.act("remove_group",members=[f.f.actor],group_id=room,revision=1)
+        self.assertEqual(agent_messages.event_stamps(f.agent,f.f.team.exchange,[event]),{})
         current=grant.current_recall(raw["result"],raw["pins"],raw["shared"])
-        self.assertNotIn(text,str(current))
-        self.assertIn(retained,str(current))
+        self.assertEqual(current,raw["result"])
         await self.hear("A new question.",key="third")
         await request_count(4)
-        self.assertNotIn(text,str(self.requests[3]["input"]))
-        self.assertNotIn(retained,str(self.requests[3]["input"]))
+        self.assertIn(text,str(self.requests[3]["input"]))
+        self.assertIn(retained,str(self.requests[3]["input"]))
+        # Discarding a source on this worker invalidates the old tool page.
+        key,=(i["id"] for i in current["items"] if i["audience"]=="group")
+        f.agent.consume_observations([key],retain=False)
+        await self.hear("Check once more.",key="fourth")
+        await request_count(5)
+        self.assertNotIn(text,str(self.requests[4]["input"]))
+        self.assertNotIn(retained,str(self.requests[4]["input"]))
         # The exact still-current source remains independently available;
         # withholding an old raw result does not delete any valid observation.
         self.assertIn(retained,str(grant.current_recall(raw["result"],raw["pins"],raw["shared"])))
-        self.assertIn("Check Birch.",str(self.requests[3]["input"]))
-        self.assertIn("I checked Birch.",str(self.requests[3]["input"]))
-        self.assertIn("Original private tool result is no longer available.",str(self.requests[3]["input"]))
+        self.assertIn("Check Birch.",str(self.requests[4]["input"]))
+        self.assertIn("I checked Birch.",str(self.requests[4]["input"]))
+        self.assertIn("Original private tool result is no longer available.",str(self.requests[4]["input"]))
         self.assertNotIn(text,str(browser.await_args_list))
-        self.assertEqual(len(self.requests),4)
+        self.assertEqual(len(self.requests),5)
 
     async def test_optional_private_tool_result_cannot_cross_interrupted_turn(self):
         await self.start()

@@ -974,11 +974,16 @@ class ActorAudio(IsolatedAsyncioTestCase):
                     now=self.live_fixture.now)
             return original(packet)
         self.exchange=exchange
-        self.assertEqual(relay.current_tool_results({"a","b"}),{"b"})
+        self.assertEqual(relay.current_tool_results({"a","b"}),{"a","b"})
         self.assertTrue(1<=len(final)<=3)
         self.assertTrue(all(check==final[0] for check in final))
-        self.assertEqual(set(final[0]["events"]),{first,second})
+        self.assertEqual(final[0]["events"],[])
         self.assertEqual(final[0]["native"],[])
+        # The correction changes the local historical source only once it
+        # has entered the actor's own authenticated event stream.
+        self.exchange=original
+        self.catch()
+        self.assertEqual(relay.current_tool_results({"a","b"}),{"b"})
         await self.close()
 
     async def test_mixed_renderer_recall_and_native_share_final_voice_boundary(self):
@@ -1017,14 +1022,18 @@ class ActorAudio(IsolatedAsyncioTestCase):
                          body="Corrected source before the coherent voice snapshot.",supersedes=first),now=self.live_fixture.now)
             return original(packet)
         self.exchange=exchange
-        # Exactly one signed workspace snapshot; the unrelated raw page survives.
-        self.assertEqual(relay.current_tool_results(ids|{"read","retained"}),{"retained"})
+        # Exactly one signed workspace snapshot for the actual native
+        # approval and visit; previously received local memory is not fetched.
+        self.assertEqual(relay.current_tool_results(ids|{"read","retained"}),ids|{"retained"})
         self.assertTrue(1<=len(final)<=3)
         self.assertTrue(all(check==final[0] for check in final))
-        self.assertEqual(set(final[0]["events"]),{first,second})
+        self.assertEqual(final[0]["events"],[])
         self.assertEqual(len(final[0]["native"]),1)
         self.assertEqual(calls,[{}])
         self.assertNotIn("Exact recalled source",str(relay.recall_results))
+        self.exchange=original
+        self.catch()
+        self.assertEqual(relay.current_tool_results(ids|{"read","retained"}),{"retained"})
         await self.close()
 
     async def test_live_native_lost_ack_reads_only_original_receipt(self):
@@ -1272,9 +1281,11 @@ class PostgresActorAudio(ActorAudio):
               patch.object(ws,"org_database",side_effect=checkout),patch.object(self,"exchange",observe)):
             reader=asyncio.create_task(relay._signed(read))
             writer=asyncio.create_task(asyncio.to_thread(withdraw))
-            self.assertEqual(await asyncio.wait_for(reader,10),set() if supersede else {"recall","read"})
+            self.assertEqual(await asyncio.wait_for(reader,10),{"recall"} if supersede else {"recall","read"})
             await asyncio.wait_for(writer,10)
             self.assertEqual(proofs,[1,0] if supersede else [1])
+        self.assertEqual(await asyncio.to_thread(relay.current_tool_results,{"recall","read"}),{"recall"})
+        self.catch()
         self.assertEqual(await asyncio.to_thread(relay.current_tool_results,{"recall","read"}),set())
         cloud_voice.end(NS(swarm=NS(db_path=ws)),self.grant.ticket)
         with self.assertRaisesRegex(ValueError,"Check the current call authority"):

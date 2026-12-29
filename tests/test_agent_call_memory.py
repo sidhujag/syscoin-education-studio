@@ -812,6 +812,7 @@ class CallMemory(IsolatedAsyncioTestCase):
         private.dispatch()
         private.settle({"session_id":"selected-meeting-context"},final=False)
         private.begin_observer("selected-meeting-context")
+        self.f.outside(private.ticket,state="live",seconds=0)
         from studio.agent_store import encode
         with patch.object(agent_live.Grant,"observer_current",return_value=True), \
              patch("studio.agent_arrival.https",return_value=self.f.f.send):

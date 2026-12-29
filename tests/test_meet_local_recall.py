@@ -318,7 +318,7 @@ class Recall(TestCase):
             with self.subTest(mode=mode):
                 requests,completed,proofs=[],[],[]
                 def snapshot(shared,native):
-                    self.assertEqual((shared,native),([{},{}],[]))
+                    self.assertEqual((shared,native),({},[]))
                     proofs.append(shared)
                     return {},set()
                 async def run():
@@ -410,7 +410,7 @@ class Recall(TestCase):
                 db.execute("UPDATE memories SET text=? WHERE id=?",(b,second))
 
         def snapshot(shared,native):
-            self.assertEqual((shared,native),([{}, {}, {}],[]))
+            self.assertEqual((shared,native),({},[]))
             proofs.append(shared)
             return {},set()
 
@@ -555,7 +555,7 @@ class Recall(TestCase):
                 requests,proofs,room,completed=[],[],[],[]
                 def snapshot(shared,native):
                     self.assertEqual(native,[])
-                    self.assertTrue(shared=={} or shared==[{},{}])
+                    self.assertEqual(shared,{})
                     proofs.append(shared)
                     return {},set()
                 async def run():
@@ -627,7 +627,7 @@ class Recall(TestCase):
                     self.restore_read()
                 self.assertEqual(len(completed),1)
                 self.assertEqual(len(requests),1)
-                self.assertEqual(proofs,[{},[{},{}]] if mode=="healthy" else [{}])
+                self.assertEqual(proofs,[{},{}] if mode=="healthy" else [{}])
                 self.assertEqual([event["type"] for event in room],["session.closed"])
                 outputs=[row["output"] for row in requests[0]["input"] if row.get("type")=="function_call_output"]
                 self.assertEqual(len(outputs),1)

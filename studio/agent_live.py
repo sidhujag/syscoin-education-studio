@@ -407,7 +407,7 @@ class Grant:
         return self.context_access()
 
     def local_recall(self,arguments):
-        from . import agent_call_memory,agent_context,agent_observation_turn as attention,agent_recall
+        from . import agent_call_memory,agent_context,agent_recall
         from .agent_studio_turn import read_current
         if not self.current() or not read_current(self.observer_current,self.current):
             # No provider continuation after a known denied visit.
@@ -429,12 +429,9 @@ class Grant:
             pins={item["id"]:agent_context.recall_pin(db,self._agent,approved,item)
                   for item in result["items"]}
             result["items"]=[item for item in result["items"] if pins[item["id"]]]
-            shared_ids=[item["id"] for item in result["items"] if item["source"] in agent_context.SHARED]
-            shared=agent_context.shared({k:v for k,v in pins.items() if isinstance(v,agent_context.LocalPin)})
-            if shared_ids:
-                shared.update((item["id"],item["body_stamp"]) for item in attention.open_ids(db,self._agent,shared_ids))
-        # Local metadata stays in the relay; only the selected result travels.
-        return {"result":result,"pins":pins,"shared":shared}
+        # This is a copy the actor already received. Its local evidence is
+        # pinned above. Only new shared reads require remote source selection.
+        return {"result":result,"pins":pins,"shared":{}}
 
     def source_snapshot(self,shared,native):
         """One signed voice/selected-source proof; all raw content and turn pins remain local."""
@@ -469,12 +466,11 @@ class Grant:
             return None
         try:
             from .agent_studio_turn import read_current
-            # A Meet may have no shared source pins (e.g. a personal note),
-            # but its current signed visit still gates private recall.
-            visible=read_current(lambda:self.source_snapshot(shared,[]),self.current)[0] if shared or self.context=="meet" else {}
+            # Recheck the visit itself without reopening any historical group.
+            read_current(lambda:self.source_snapshot({},[]),self.current)
         except (OSError,ValueError,TypeError,KeyError):
             return None
-        return self.recall_current(value,pins,visible)
+        return self.recall_current(value,pins,{})
 
     def recall_current(self,value,pins,visible,*,db=None):
         """Final local proof, optionally in the caller's coherent read snapshot."""
@@ -489,10 +485,6 @@ class Grant:
             def allowed(item):
                 ident=item["id"]
                 pin=pins.get(ident)
-                if item["source"] in agent_context.SHARED and ident not in visible:
-                    return False
-                if isinstance(pin,agent_context.LocalPin) and not agent_context.visible(ident,pin,visible):
-                    return False
                 return bool(pin and pin==agent_context.recall_pin(db,self._agent,authority[1],item))
             return dict(value,items=[item for item in value["items"] if allowed(item)])
 

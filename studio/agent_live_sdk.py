@@ -1278,9 +1278,7 @@ class _Relay:
         page={"items":[{key:item[key] for key in ("id","source")} for item in value["items"]]}
         ids={item["id"] for item in page["items"]}
         pins={key:pin for key,pin in result["pins"].items() if key in ids}
-        required=agent_context.shared(pins).keys() | ids
-        self.recall_results[call]=(page,pins,{key:pin for key,pin in result["shared"].items() if key in required},
-                                   agent_store.digest(value))
+        self.recall_results[call]=(page,pins,agent_store.digest(value))
         # The renderer's bounded conversation holds at most 96 groups.
         if len(self.recall_results)>96:
             self.recall_results.pop(next(iter(self.recall_results)))
@@ -1406,7 +1404,9 @@ class _Relay:
         for call in sorted(ids & recall.keys()):
             entry=recall[call]
             groups.setdefault(agent_store.encode(entry), (entry,set()))[1].add(call)
-        required=[shared if context else {},*(entry[2] for entry,_ in groups.values())]
+        # Private recall needs the current visit and its exact local pins.
+        # Ambient, direct and native input still require fresh signed checks.
+        required=[shared if context else {}]
         if personal:
             frame,links=personal
             if proofs:=agent_context.shared(links):
@@ -1415,7 +1415,7 @@ class _Relay:
             required.append({key:pin for key,pin in direct.values() if pin is not None})
         records=self.native.selected_results(native) if self.native and native else {}
         visible,valid=({},set())
-        if (self.native and native) or any(required) or (self.grant.context=="meet" and (context or groups or personal)):
+        if (self.native and native) or any(required) or groups or (self.grant.context=="meet" and (context or personal)):
             checks=self.native.source_checks(records) if self.native else []
             batch=required if len(required)>1 else required[0]
             visible,valid=read_current(lambda:self.grant.source_snapshot(batch,checks),self._current)
@@ -1429,9 +1429,8 @@ class _Relay:
                     now=self._pending_chat(db,events)
                     allowed.update(event for event,(key,stamp) in direct.items() & now.items()
                                    if key in self._chat_inputs and (stamp is None or visible.get(key)==stamp))
-                for (page,pins,shared_pins,_),calls in groups.values():
-                    current=self.grant.recall_current(page,pins,
-                         {key:stamp for key,stamp in shared_pins.items() if visible.get(key)==stamp},db=db)
+                for (page,pins,_),calls in groups.values():
+                    current=self.grant.recall_current(page,pins,{},db=db)
                     _require(current is not None)
                     if current==page:
                         allowed.update(calls)

@@ -35,7 +35,7 @@ The feedback depends on demand, operating costs and the usefulness of the reward
 
 For a directly settled batch, the publisher pays a Core transaction fee for the data and the settlement sender pays NEVM gas. Track protocol issuance separately. A fee moves or burns a user’s existing balance. Issuance creates units under the rules of the paying chain.
 
-The diagram shows Core and NEVM mainnet payments and the zkSYS reference contracts. Network status
+The table distinguishes Core and NEVM mainnet payments from the zkSYS reference design. Network status
 
 | Payment path | Who receives value and under what rule |
 | --- | --- |

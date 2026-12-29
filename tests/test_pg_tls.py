@@ -26,26 +26,21 @@ class Selection(TestCase):
                         envelope(host="db.invalid sslmode=disable"), envelope(host=1),
                         envelope(user=[]), envelope(dbname="a=b"), envelope(service="default"),
                         envelope(ca=""), envelope(cert=""), envelope(key="private-test-material")):
-            for personal, prefix in ((False,"STUDIO"), (True,"AGENT")):
-                env = {"DATABASE_URL":"old", "AGENT_DATABASE_URL":"personal",
-                       prefix+"_DATABASE_MTLS":invalid}
-                with self.assertRaisesRegex(ValueError,"^Invalid Postgres client certificate configuration.$"):
-                    pg_tls.settings(env, personal=personal)
+            env = {"DATABASE_URL":"old", "STUDIO_DATABASE_MTLS":invalid}
+            with self.assertRaisesRegex(ValueError,"^Invalid Postgres client certificate configuration.$"):
+                pg_tls.settings(env)
 
-    def test_personal_and_studio_settings_never_cross(self):
+    def test_studio_ignores_retired_personal_settings(self):
         env = {"STUDIO_DATABASE_MTLS":envelope(), "AGENT_DATABASE_MTLS":envelope(dbname="operator"),
                "DATABASE_URL":"old", "AGENT_DATABASE_URL":"personal"}
         self.assertEqual(pg_tls.settings(env).dbname, "studio")
-        self.assertEqual(pg_tls.settings(env, personal=True).dbname, "operator")
-        del env["AGENT_DATABASE_MTLS"]
-        self.assertEqual(pg_tls.settings(env,personal=True), "personal")
-        del env["AGENT_DATABASE_URL"]
-        self.assertIsNone(pg_tls.settings(env,personal=True))
+        with self.assertRaises(KeyError):
+            pg_tls.settings({k:v for k,v in env.items() if k.startswith("AGENT_")})
         self.assertNotIn("private-test-material", repr(pg_tls.settings(env)))
         self.assertEqual(pg_tls.settings({"STUDIO_DATABASE_MTLS":envelope(host="::1")}).host,"::1")
 
     def test_direct_and_pooled_routes_cannot_resolve_storage_or_inbox_settings(self):
-        for name in ("AGENT_DATABASE_MTLS","STUDIO_DATABASE_MTLS","AGENT_DATABASE_URL",
+        for name in ("AGENT_DATA_DIR","AGENT_DATABASE_MTLS","STUDIO_DATABASE_MTLS","AGENT_DATABASE_URL",
                      "DATABASE_URL","CLOUD_VAULT_KEY","AGENT_KEY","AGENT_INVITE_PASSWORD",
                      "CLOUD_INVITE_SMTP_PASSWORD"):
             declaration = json.dumps({"model":{"provider":"openai","keys":[name]}})

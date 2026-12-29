@@ -1,4 +1,4 @@
-"""Real encrypted actor-local snapshots on disposable native PostgreSQL."""
+"""Private account capabilities on disposable, operator-keyed SQLite slots."""
 from contextlib import nullcontext, redirect_stdout, redirect_stderr
 from io import StringIO
 import json
@@ -83,12 +83,8 @@ class Accounts(unittest.TestCase):
         for call in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(call, side_effect=AssertionError("Offline only")))
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        # Import at fixture setup, not module load: provider constants and
-        # environment safety tests are also used without a database.
-        from tests.native_pg_fixture import native_pool
-        self.encrypted = native_pool(self)
         self.key = os.urandom(32)
-        self.fleet = agent_cloud.Fleet(self.encrypted,self.key)
+        self.fleet = agent_cloud.Fleet(self.root,self.key)
         self.agent = Agent.create(self.fleet.slot("one"), "Personal")
         self.other = Agent.create(self.fleet.slot("two"), "Aster", actor="coordinator")
         self.enterContext(patch.dict(os.environ, AGENT_ACCOUNT_SLOT="one", AGENT_GITHUB_CLIENT_ID=CLIENT))
@@ -145,7 +141,7 @@ class Accounts(unittest.TestCase):
     def test_cold_use_and_revoke(self):
         self.assertEqual([],accounts.inventory())
         ref = self.connected()
-        self.fleet = agent_cloud.Fleet(self.encrypted,self.key)
+        self.fleet = agent_cloud.Fleet(self.root,self.key)
         self.provider.responses = [USER]
         reply = self.cli("verify",ref)
         self.assertEqual({"request_id","outcome"},set(reply))
@@ -174,7 +170,7 @@ class Accounts(unittest.TestCase):
             self.cli("verify",ref,code=1)
             self.cli("revoke",ref,"--confirm",code=1)
         self.assertEqual("connected",accounts.inventory()[0]["status"])
-        self.fleet = agent_cloud.Fleet(self.encrypted,os.urandom(32))
+        self.fleet = agent_cloud.Fleet(self.root,os.urandom(32))
         with self.assertRaises(accounts.Held):
             accounts.inventory()
         self.cli("verify",ref,code=1)
@@ -324,7 +320,7 @@ class Accounts(unittest.TestCase):
         with self.agent.store() as db:
             self.clean(db.serialize())
 
-    def test_only_private_terminal_and_independent_encrypted_slot_can_write(self):
+    def test_only_private_terminal_and_independent_operator_slot_can_write(self):
         with patch("sys.stdin",StringIO()):
             self.connect(code=1)
         def unsafe(*args,**kwargs):
@@ -349,13 +345,11 @@ class Accounts(unittest.TestCase):
             record = self.cli("store",kind,"--confirm",secret=(kind+" example",UNSAFE))
             self.cli("verify",record["id"],code=1)
         self.assertEqual(1,len(self.provider.calls))
-        with self.encrypted.connection() as pg:
-            self.assertEqual({"agent_snapshots", "agent_snapshot_blocks"},
-                {row[0] for row in pg.execute("SELECT tablename FROM pg_tables WHERE schemaname=current_schema()")})
-            for row in pg.execute("""SELECT slot,seal FROM agent_snapshots
-                                      UNION ALL SELECT slot,payload FROM agent_snapshot_blocks"""):
-                for value in row:
-                    self.clean(bytes(value))
+        data = self.agent.path.file.read_bytes()
+        self.clean(data)
+        self.assertNotIn(ref.encode(),data)
+        for kind in ("api-key","password","recovery"):
+            self.assertNotIn((kind+" example").encode(), data)
         self.clean(self.agent.inspect())
         self.assertFalse(self.agent.recall("GitHub Build"))
         goal = self.agent.goal("Which package failed?",text="Linking failed.")

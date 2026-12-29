@@ -127,6 +127,40 @@ class Progress(TestCase):
     def test_interleaved_revisions_keep_the_newer_report(self):
         self._revise_both(approve=False)
 
+    def test_withdraw_older_sibling_after_approved_replacement(self):
+        self._withdraw_sibling(before=False)
+
+    def test_withdraw_current_output_before_replacing_older_sibling(self):
+        self._withdraw_sibling(before=True)
+
+    def _withdraw_sibling(self, *, before):
+        # Same clock and final publication states. Only the order tells us
+        # whether the withdrawal ended the assignment or retired an old file.
+        self.key=self.post(self.ada,fixture.need(audience="team"))
+        self.act(self.ada,"offer",self.bob)
+        accepted=self.act(self.bob,"accept")
+        saved=self.update(self.bob,report())
+        first=self.post(self.bob,fixture.recipe(self.key))
+        second=self.post(self.bob,dict(fixture.recipe(self.key),body="Check dependencies."))
+        def withdraw():
+            self.bob.withdraw(second,grant=self.bob.sync()["grant"],operation="withdraw-sibling")
+        if before:
+            withdraw()
+            self.assertFalse(self.view(self.ada)["commitments"])
+        revised=self.post(self.bob,dict(fixture.recipe(self.key,replaces=first),body="Revised sample."))
+        reviewed=self.act(self.ada,"approve",self.bob)
+        if not before:
+            withdraw()
+        self.bob=Client(Agent(self.bob.agent.path),self.p.exchange)
+        item=self.worker(self.bob)
+        self.assertEqual((item["state"],item["output"],item["review_id"]),("approved",revised,reviewed["id"]))
+        self.assertEqual(item.get("accepted_id"),None if before else accepted["id"])
+        for viewer in (self.bob,self.ada,self.aster):
+            current=next(c for c in self.view(viewer)["commitments"] if c["member"]==item["member"])
+            self.assertEqual(current["progress"],tasks.unknown_progress() if before else report())
+            self.assertEqual(current.get("progress_source"),None if before else dict(id=saved["id"],at=self.p.now))
+        self.assertEqual([e["step"] for e in self.history(self.bob)["events"]],["approve","update","accept","offer"])
+
     def test_approved_output_then_revision_of_an_earlier_output(self):
         self._revise_both(approve=True)
 

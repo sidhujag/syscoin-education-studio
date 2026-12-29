@@ -12,6 +12,7 @@ from .agent_store import digest, encode
 
 
 _ASSIGNMENT_STEPS = ("accept", "decline", "submit", "update")
+_PUBLICATION_STEPS = ("release", "withdraw")
 
 
 def lease_event(board,entry,lease,until):
@@ -65,13 +66,13 @@ def install(db):
         ON org_peer_task_events(actor,target) WHERE step='submit'""")
 
 
-def release(db, output, now):
-    """Place a reviewed delivery at publication, even if its draft predates a task update."""
+def publication_event(db, output, now, step):
+    """Order a delivery's release or withdrawal against tasks and other publications."""
     db.execute("""INSERT INTO org_peer_task_events(
             target,actor,seat,name,at,step,member,recipient,body,through,output,submission,reservation)
-        SELECT target,actor,seat,name,%s,'release','','','',
+        SELECT target,actor,seat,name,%s,%s,'','','',
                (SELECT MAX(id) FROM org_peer_entries),id,0,''
-        FROM org_peer_entries WHERE id=%s""",(now,output))
+        FROM org_peer_entries WHERE id=%s""",(now,step,output))
 
 
 def _event(row):
@@ -106,7 +107,7 @@ def attach(board, *, opportunities=None, actions=True):
             rows = scope.db.execute("""SELECT * FROM org_peer_task_events
                 WHERE target = ANY(%s::bigint[]) ORDER BY id""", (roots,))
     for row in rows:
-        if row["step"]=="release" and row["output"] not in board.records:
+        if row["step"] in _PUBLICATION_STEPS and row["output"] not in board.records:
             continue
         if row["target"] in board.records:
             board.task_log[row["target"]].append(row)
@@ -200,6 +201,10 @@ def _project(board,entry,*,actions=True):
     # Reports belong to the current commitment. Replay them in task order,
     # independently of which publication is displayed or under review.
     reports = {}
+    # A withdrawn publication was a submission until its withdrawal, which
+    # may come after a different output took its place in the same second.
+    withdrawals = {row["output"] for row in log
+                   if row["step"]=="withdraw" and scope.current(row["actor"],row["seat"])}
     receipts = board.task_receipts
 
     def touch(member, row):
@@ -273,7 +278,7 @@ def _project(board,entry,*,actions=True):
         actor = row["actor"]
         if "kind" in row.keys():  # Board contribution, no duplicate entry in the task log.
             cancel_transfer(actor)
-            if row["state"]=="active":
+            if row["state"]=="active" or row["state"]=="withdrawn" and row["id"] in withdrawals:
                 last = dict(id=0,target=key,actor=actor,name=row["name"],step="submit",member="",
                             at=row["created"],body=row["body"][:300],output=row["id"],submission=0)
                 put(actor,"submitted",last,contested=row["contested"],truncated=len(row["body"])>300)
@@ -285,6 +290,12 @@ def _project(board,entry,*,actions=True):
                 last = None
             continue
         step, member = row["step"],row["member"]
+        if step=="withdraw":
+            if work.get(actor,{}).get("output")==row["output"]:
+                retire(actor)
+                if last and last["output"]==row["output"]:
+                    last = None
+            continue
         current = scope.current(actor,row["seat"])
         # A valid acceptance ends the sender's commitment permanently. Pair it
         # with the last invitation to that exact seat before applying today's
@@ -432,7 +443,7 @@ def history(board,key,before=0):
     task = summary(board,key)
     before = store.integer(before,0,2**63-1,"event")
     rows = [row for row in reversed(board.task_log[key])
-            if row["step"]!="release" and (not before or row["id"]<before)]
+            if row["step"] not in _PUBLICATION_STEPS and (not before or row["id"]<before)]
     events = [_event(row) for row in rows[:16]]
     return dict(target=key,task=task,events=events,before=events[-1]["id"] if len(rows)>16 else 0,
                 people=board.people([board.records[key]]))

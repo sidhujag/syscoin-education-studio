@@ -277,8 +277,14 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #agent-host .row,#collaboration .row{flex-wrap:wrap}
 #shared-overview{white-space:pre-wrap;max-height:14rem;overflow:auto}
 #work-team-actions{flex-wrap:wrap}
+#service-health>.row{flex-wrap:wrap}
 #service-health>.scope{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:20px;padding-top:18px;border-top:1px solid var(--hair)}
 @media(max-width:760px){#service-health>.scope{grid-template-columns:1fr}}
+/* Preserve whole words at enlarged text sizes, but bound individual long tokens to the row. */
+@media(width > 760px){
+ #service-health>.scope{display:flex;flex-wrap:wrap}
+ #service-health>.scope>div{flex:1 1 0;min-width:auto;max-width:100%;overflow-wrap:break-word}
+}
 #shared-work h3{margin-bottom:12px}
 #shared-work{margin:0;padding:0}
 #shared-work label{margin-top:0;font-weight:600}
@@ -472,6 +478,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox{width:min(470px,95vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
 #chat-inbox .row{justify-content:space-between}
 #chat-inbox h2{margin:0}
+@media(any-pointer:coarse){#inbox-close{min-width:44px;min-height:44px}}
 #inbox-items{margin:18px 0;max-height:44dvh;overflow:auto}
 #inbox-hint{flex:1 1 200px}
 #inbox-notify{white-space:nowrap;flex:none}
@@ -1736,6 +1743,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #rail-pages button,#rail-retry,#rail-contacts,#rail-expand,.rail-empty{font-size:13px;color:#a2b4ac;padding:6px 12px}
 #rail-notice:empty,#rail-outcome:empty{display:none}
 #rail-notice,#rail-stale,#rail-outcome{font-size:13px;max-height:22%;overflow:auto;padding:8px 10px;color:#ffd6a7}
+/* A short fixed reconnecting notice belongs to the outer rail scroll. */
+#rail-stale{flex:none;max-height:none}
 #rail-outcome{color:var(--fg)}
 #rail-shortcuts{display:grid;grid-template-columns:1.15fr 1fr;flex:none;padding:8px 0 12px;
  border-top:1px solid #293632}

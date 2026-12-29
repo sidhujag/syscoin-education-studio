@@ -1077,7 +1077,7 @@ class AssignedStudio(TestCase):
                     self.assertIn("submit",fields["delivery"]["enum"])
                     value=dict(action="answer",text="Private service details retained.",next="keep",delivery="retain")
                 else:
-                    self.assertEqual(observed,dict(kind="services",result=dict(services=[],after="")))
+                    self.assertEqual(observed,dict(source="studio_tool",audience="agent_private",kind="services",result=dict(services=[],after="")))
                     self.assertIn("submit",fields["delivery"]["enum"])
                     value=dict(action="answer",text="Local result verified.",next="keep",delivery="submit")
             return json.dumps(value),(30,8)
@@ -1153,6 +1153,8 @@ class AssignedStudio(TestCase):
                 step=next((n for n in ("catalog","inspect_app","inspect_operation","measure")
                            if n in names),None)
                 observed=packet.get("studio_observations",[])
+                for entry in observed:
+                    self.assertEqual((entry["source"],entry["audience"]),("studio_tool","agent_private"))
                 if mode=="browse" and observed and observed[-1]["kind"]=="describe":
                     self.assertIn("submit",fields["delivery"]["enum"])
                     value=dict(action="answer",text=body,next="keep",delivery="submit")
@@ -1175,10 +1177,29 @@ class AssignedStudio(TestCase):
         for i in range(12):
             assigned.wake()
             if mode=="withdraw" and called:
+                # The handler returning is not the durable observation. Wait
+                # for the exact tool checkpoint and next decision phase.
+                with worker.store() as db:
+                    receipt=db.execute("""SELECT s.value FROM agent_studio_turn s
+                        JOIN checkpoints c ON c.goal=s.goal AND json_extract(c.receipt,'$.studio')=s.step
+                        JOIN goals g ON g.id=s.goal AND g.step=c.step+1 AND g.phase='iterate'
+                        WHERE s.goal=? AND s.state='completed' AND json_extract(s.plan,'$.studio')='call'
+                        AND c.phase='iterate_tool'""",(goal,)).fetchone()
+                if not receipt:
+                    continue
+                self.assertEqual(json.loads(receipt["value"])["data"],{"rows":18})
                 current[0]=False
-                before=assigned.model.call_count
-                assigned.wake()
-                self.assertEqual(assigned.model.call_count,before)
+                before,checks=assigned.model.call_count,len(checked)
+                states=[]
+                for _ in range(4):
+                    wake=assigned.wake()
+                    self.assertEqual(assigned.model.call_count,before)
+                    state_now=worker.inspect()["goals"][0]["state"]
+                    states.append((wake,state_now,len(checked)-checks))
+                    if state_now=="held":
+                        break
+                self.assertGreater(len(checked),checks,states)
+                self.assertEqual(state_now,"held",states)
                 break
             if worker.inspect()["goals"][0]["state"]=="completed":
                 break

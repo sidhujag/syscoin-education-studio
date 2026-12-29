@@ -586,7 +586,8 @@ def projection(records):
         if record["kind"]=="service_preview":
             return {k:v for k,v in value.items() if k!="request"}
         return value
-    return [dict(kind=r["kind"],result={"state":"historical_source"} if superseded(records,i) else visible(r))
+    return [dict(source="studio_tool",audience="agent_private",kind=r["kind"],
+                 result={"state":"historical_source"} if superseded(records,i) else visible(r))
             for i,r in enumerate(records) if i>=len(records)-2]
 
 

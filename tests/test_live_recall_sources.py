@@ -249,6 +249,7 @@ class RemoteConsent(TestCase):
             return organization.act(SimpleNamespace(db_path=f.f.path,model_provider="local"),
                 dict(action=op,version=version,request_id=f"source-{f.now}",**fields),now=f.now)
         room=action("create_group",title="Workshop",members=["coordinator"])["group_id"]
+        self.action,self.room=action,room
         action("group_message",group_id=room,revision=1,body="Group source with remote voice authority.")
         agent_messages.catch_up(f.agent,send)
         self.requests.clear()
@@ -312,6 +313,38 @@ class RemoteConsent(TestCase):
             self.assertEqual(p["data"]["ticket"],grant.ticket)
             self.assertNotIn("Group source",str(p))
 
+    def test_recent_meet_history_pages_keep_dm_and_group_audiences(self):
+        grant,send,_=self.fixture("Meet")
+        for i in range(8):
+            if i%2:
+                self.action("message",member_id="coordinator",body=f"Private update {i}.")
+            else:
+                self.action("group_message",group_id=self.room,revision=1,body=f"Workshop update {i}.")
+        self.assertEqual(agent_messages.catch_up(grant._agent,send),"caught_up")
+        self.requests.clear()
+
+        def recent(cursor=""):
+            args=json.dumps(dict(query="",cursor=cursor,open=[]))
+            with patch.object(agent_arrival,"https",return_value=send):
+                item,continuation=recall_stream(self,grant,args)
+            self.assertEqual(continuation,{"type":"response.create"})
+            return json.loads(item["item"]["output"])
+
+        first=recent()
+        second=recent(first["cursor"])
+        rows=first["items"]+second["items"]
+        self.assertEqual(len(first["items"]),6)
+        self.assertEqual(len({row["id"] for row in rows}),len(rows))
+        for i,row in zip(reversed(range(8)),rows[:8],strict=True):
+            self.assertEqual(row["source"],"studio_chat")
+            self.assertEqual(row["audience"],"direct" if i%2 else "group")
+            self.assertEqual(row["direction"],"incoming")
+            self.assertIn(f"update {i}.",row["text"])
+        self.assertEqual([row["at"] for row in rows],sorted((row["at"] for row in rows),reverse=True))
+        self.assertEqual(recent(),first)
+        self.assertNotIn("Private update",str(self.requests))
+        self.assertNotIn("Workshop update",str(self.requests))
+
     def test_meet_lost_remote_withdrawal_during_signed_read_never_delivers(self):
         grant,send,after=self.fixture("Meet")
         args=json.dumps(dict(query="Group source",cursor="",open=[]))
@@ -322,6 +355,158 @@ class RemoteConsent(TestCase):
             plan.assert_called_once()
             self.assertFalse(grant.observer_current())
         self.assertEqual(output,[])
+
+    def test_meet_receives_a_labelled_burst_from_the_existing_wake_without_lookup(self):
+        from studio import agent_context,agent_stream
+        from tests.test_meet_local_recall import packet
+        grant,send,_=self.fixture("Meet")
+        _,names=agent_live_sdk._profile(grant,packet(),True)
+        async def run():
+            wake=asyncio.Event()
+            refreshed=asyncio.Event()
+            frames=[]
+            async def append(event):
+                self.assertEqual(event["type"],"session.thinking.append")
+                frames.append(event["content"])
+            async def room(_):
+                self.fail("A private observation reached the room")
+            relay=agent_live_sdk._Relay(grant,SimpleNamespace(send=append),room,names,"fixture")
+            refresh=relay.refresh_context
+            async def completed():
+                await refresh()
+                refreshed.set()
+            # Observe completion only. The real watchdog and signed worker do
+            # the selection and delivery, with the interval wake out of reach.
+            relay.refresh_context=completed
+            with patch.object(agent_stream,"context_changed",return_value=wake), \
+                 patch.object(agent_live_sdk,"_CONTEXT_INTERVAL",3600):
+                watching=asyncio.create_task(relay.authorized())
+                try:
+                    await asyncio.wait_for(refreshed.wait(),8)
+                    self.assertIn("Group source with remote voice authority.","".join(frames))
+                    frames.clear()
+                    # One group update followed by a burst of DMs. A global
+                    # last-six list would lose the group before the next turn.
+                    self.action("group_message",group_id=self.room,revision=1,body="Move the review to Tuesday.")
+                    for i in range(11):
+                        self.action("message",member_id="coordinator",body=f"Agenda update {i}.")
+                    refreshed.clear()
+                    wake.set()
+                    await asyncio.wait_for(refreshed.wait(),8)
+                    delivered="".join(frames)
+                    self.assertIn(agent_context.HISTORY_HINT,delivered)
+                    rows=json.loads(delivered[delivered.index("[{"):])
+                    self.assertEqual(rows[0]["text"],"Move the review to Tuesday.")
+                    self.assertEqual(rows[0]["audience"],"group")
+                    self.assertEqual(rows[-1]["text"],"Agenda update 10.")
+                    self.assertEqual(rows[-1]["audience"],"direct")
+                    self.assertLessEqual(len(agent_store.encode(rows).encode()),3600)
+                    self.assertEqual(len({row["id"] for row in rows}),len(rows))
+                    self.assertNotIn("Group source with remote voice authority.",delivered)
+                    self.assertNotIn("Agenda update",str(self.requests))
+                finally:
+                    watching.cancel()
+                    await asyncio.gather(watching,return_exceptions=True)
+        with patch.object(agent_arrival,"https",return_value=send):
+            asyncio.run(run())
+
+    def test_meet_native_current_working_memory(self):
+        self.meet_working_memory(renderer=False)
+
+    def test_meet_renderer_current_working_memory(self):
+        self.meet_working_memory(renderer=True)
+
+    def meet_working_memory(self,*,renderer):
+        from tests.test_meet_local_recall import packet
+        grant,send,_=self.fixture("Meet")
+        opening,names=agent_live_sdk._profile(grant,packet(),True)
+        self.assertIn("local_recall",names)
+        self.assertEqual(opening["input"],[])
+        group="Group source with remote voice authority."
+        direct="Move the launch review to Thursday."
+        amended="Move the launch review to Friday."
+        room,frames=[],[]
+        async def publish(event):
+            room.append(event)
+        async def append(event):
+            self.assertEqual(event["type"],"session.thinking.append")
+            frames.append(event["content"])
+        live=SimpleNamespace(send=append,private_input_context=None)
+        # As in the renderer withdrawal case, change only the provider-facing
+        # adapter. The actual worker grant owns every signed read and proof.
+        endpoint=grant
+        if renderer:
+            endpoint=SimpleNamespace(media=True,context=grant.context,api_key=grant.api_key,
+                current=grant.current,observer_current=grant.observer_current,
+                context_access=grant.context_access,live_context=grant.live_context,
+                source_snapshot=grant.source_snapshot,_agent=grant._agent,_cfg=grant._cfg)
+        relay=agent_live_sdk._Relay(endpoint,live,publish,names,"fixture")
+
+        def read():
+            if renderer:
+                self.assertEqual(frames,[])
+                _,_,admit=live.private_input_context("",set())
+                text,tools=admit()
+                self.assertFalse(tools)
+            else:
+                text="".join(frames)
+                frames.clear()
+            return json.loads(text[text.index("[{"):]) if text else []
+
+        def message(rows,text,audience):
+            row,=[r for r in rows if r.get("text")==text]
+            self.assertEqual((row["source"],row["direction"],row["audience"]),
+                             ("studio_chat","incoming",audience))
+            return row["id"]
+
+        async def run():
+            await relay.prime_context()
+            await relay._opening_context
+            initial=read()
+            group_key=message(initial,group,"group")
+            await relay.refresh_context()
+            self.assertEqual(read(),initial if renderer else [])
+            event=self.action("message",member_id="coordinator",body=direct)["event_id"]
+
+            # Lose an actual signed observation receipt before the new DM
+            # is admitted. A later ordinary refresh must recover the DM.
+            def lost(request):
+                reply=send(request)
+                if request["action"]=="voice" and request["data"].get("observer"):
+                    raise OSError("Synthetic lost visit proof")
+                return reply
+            lost.studio_origin=send.studio_origin
+            with patch.object(agent_arrival,"https",return_value=lost):
+                await relay.refresh_context()
+            self.assertNotIn(direct,str(read()))
+            await relay.refresh_context()
+            updated=read()
+            dm_key=message(updated,direct,"direct")
+            if renderer:
+                self.assertEqual(message(updated,group,"group"),group_key)
+            else:
+                self.assertNotIn(group,str(updated))
+            await relay.refresh_context()
+            self.assertEqual(read(),updated if renderer else [])
+
+            self.action("message",member_id="coordinator",body=amended,supersedes=event)
+            if renderer:
+                self.assertNotIn(direct,str(read()))
+            await relay.refresh_context()
+            changed=read()
+            self.assertNotIn(direct,str(changed))
+            self.assertNotEqual(message(changed,amended,"direct"),dm_key)
+            if not renderer:
+                self.assertTrue(any(dm_key in row.get("unavailable",[]) for row in changed))
+            self.assertEqual(room,[])
+
+        with patch.object(agent_arrival,"https",return_value=send):
+            asyncio.run(run())
+        proofs=[p for p in self.requests if p["action"]=="voice" and "sources" in p["data"]]
+        self.assertTrue(proofs)
+        self.assertTrue(all(p["data"]["ticket"]==grant.ticket for p in proofs))
+        for text in (group,direct,amended):
+            self.assertNotIn(text,str((opening,room,self.requests)))
 
     def test_eof_during_signed_source_read_never_delivers_late_recall(self):
         self.close_during_read(local=False)

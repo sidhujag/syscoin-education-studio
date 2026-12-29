@@ -197,6 +197,10 @@ class UnifiedExperience(TestCase):
         old_record=recall.exact_record
         def old_exact(*args,**kwargs):
             record=old_record(*args,**kwargs)
+            # Before presentation labels, notes lacked a derived private
+            # audience and mail lacked the additional screened sender.
+            if record and record["source"]=="note":
+                return {k:v for k,v in record.items() if k!="audience"}
             return {k:v for k,v in record.items() if k!="claimed_sender"} if record else record
         # Recreate the exact prior bounded projection and persisted pin. Adding
         # optional presentation metadata must never displace a selected source
@@ -240,7 +244,8 @@ class UnifiedExperience(TestCase):
         sources=recall._sources
         def old_sources(*args,**kwargs):
             for key,source,at,order,fields,meta in sources(*args,**kwargs):
-                yield key,source,at,order,fields,{k:v for k,v in meta.items() if k!="claimed_sender"}
+                derived="audience" if source=="note" else "claimed_sender"
+                yield key,source,at,order,fields,{k:v for k,v in meta.items() if k!=derived}
         with self.agent.store() as db,patch.object(recall,"_sources",old_sources):
             old,pin=recall.capture_page(db,self.agent,selector)
             # Make the pre-presentation cursor exact, not a new ranked cursor.

@@ -135,12 +135,12 @@ def _profile(grant,packet,meet,*,native=False):
             parameters=dict(type="object",properties={"screen":{"type":"integer"}},required=["screen"],additionalProperties=False))])
         names.add("view_screen")
     if getattr(grant,"local_recall_allowed",lambda:False)():
+        from . import agent_recall
         # Same actor-local query/page/open primitive used by ordinary Turns.
         # Not a Studio tool, external recipient, or memory mutation.
         backend=dict(backend,tools=[*backend["tools"],dict(type="function",name="local_recall",strict=True,
-            description="Recall your own source-labelled private observations and memories. Search using query/cursor or reopen exact IDs in open, not both.",
-            parameters=dict(type="object",properties=dict(query=dict(type="string"),cursor=dict(type="string"),
-                open=dict(type="array",items=dict(type="string"))),required=["query","cursor","open"],additionalProperties=False))])
+            description="Recall your own source-labelled private observations and memories."+agent_recall.LOOKUP_GUIDE,
+            parameters=agent_recall.SELECTION_SCHEMA)])
         names.add("local_recall")
         if meet:
             # The meeting still opens without any private memory content. This
@@ -1226,6 +1226,10 @@ class _Relay:
                     data["type"]="session.input_transcript.delta"  # Existing Meet relay wire.
             elif kind=="session.thinking.appended" and getattr(event,"client_event_id",None):
                 data["client_event_id"] = _id(event.client_event_id)
+                # Local context acknowledgements belong to this worker.
+                # Only forward acknowledgements for the room's own messages.
+                if data["client_event_id"].startswith("hint-"):
+                    continue
             else:
                 continue
             if self.worker is not None and kind not in ("session.started","session.resumed","session.usage.updated"):
@@ -1276,7 +1280,7 @@ class _Relay:
         required=[shared if context else {},*(entry[2] for entry,_ in groups.values())]
         records=self.native.selected_results(native) if self.native and native else {}
         visible,valid=({},set())
-        if (self.native and native) or any(required) or (self.grant.context=="meet" and groups):
+        if (self.native and native) or any(required) or (self.grant.context=="meet" and (context or groups)):
             checks=self.native.source_checks(records) if self.native else []
             visible,valid=read_current(lambda:self.grant.source_snapshot(required,checks),self._current)
         def local():
@@ -1448,7 +1452,7 @@ class _Relay:
     async def _local_current(self):
         if not await asyncio.to_thread(self._current):
             return False
-        if self.recalled or self.worker is not None and self.context_seen:
+        if self.recalled or self.context_seen:
             sources=self.recall_sources | {ident.partition(":")[0] for ident in self.context_seen}
             if not await asyncio.to_thread(self._current,self.grant.context_access,sources):
                 # This native provider run cannot forget previously exposed
@@ -1501,16 +1505,14 @@ class _Relay:
         deadline=asyncio.get_running_loop().time()+client_live.LENGTH
         if not await self._local_current():
             return
-        if self.grant.context!="private":
+        if self.grant.context!="private" and "local_recall" not in self.names:
             return await self._local_authority(deadline)
         # A stalled remote observer must not postpone checking a locally
         # acknowledged pause, revocation, or provider withdrawal.
         refresh=asyncio.Event()
         watchdogs=[asyncio.create_task(self._watch(self._local_authority,deadline)),
                    asyncio.create_task(self._watch(self._remote_authority,deadline,refresh))]
-        tasks=list(watchdogs)
-        if self.worker is not None:
-            tasks.append(asyncio.create_task(self._context_updates(refresh)))
+        tasks=[*watchdogs,asyncio.create_task(self._context_updates(refresh))]
         try:
             # Optional context may finish normally during terminal drain.
             # Only the local/remote authority watchdogs can stop the call.
@@ -1559,7 +1561,7 @@ class _Relay:
         next_check=0
         failures=0
         from . import agent_stream
-        wake=agent_stream.context_changed(getattr(self.grant,"_connection",None)) if self.worker is not None else None
+        wake=agent_stream.context_changed(getattr(self.grant,"_connection",None))
         while asyncio.get_running_loop().time()<deadline:
             now=asyncio.get_running_loop().time()
             hinted=bool(wake and wake.is_set())
@@ -1577,8 +1579,7 @@ class _Relay:
                         return
                 else:
                     failures=0
-                    if self.worker is not None:
-                        refresh.set()
+                    refresh.set()
             if wake is None:
                 await asyncio.sleep(1)
             else:
@@ -1656,7 +1657,7 @@ class _Relay:
             # The local source pin may survive a remote audience change.
             # Reopen the exact signed source at each dispatch boundary,
             # including the unattempted tail of an admitted opening append.
-            if shared:
+            if shared or self.grant.context=="meet":
                 fresh=await asyncio.to_thread(self._probe,self.grant.context_fresh,shared)
                 if not fresh or not self._can_deliver():
                     self._context_read=None
@@ -1686,6 +1687,10 @@ class _Relay:
             raw=raw[len(part.encode()):]
 
     async def pump(self,receive):
+        # The room transports audio. Only the worker's own reasoning
+        # session receives the same bounded context as a direct call.
+        if "local_recall" in self.names:
+            await self.prime_context()
         from .agent_live_command import _finish
         reader = asyncio.create_task(self.outgoing())
         writer = asyncio.create_task(self.incoming(receive))

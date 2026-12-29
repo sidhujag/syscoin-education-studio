@@ -637,7 +637,7 @@ def review(db, query="", *, limit=10):
                            events=[int(k) for k in origins.get("events", {})]))
         if observed:=origins.get("observations"):
             result[-1].update(tentative=True,observations=_observation_sources(observed))
-        result[-1].update(source="reflection", provenance=_source_labels(origins))
+        result[-1].update(source="reflection", audience="agent_private", provenance=_source_labels(origins))
         if recalled:=_recalled_labels(db,origins):
             result[-1]["recalled_provenance"]=recalled
         if entry := views.get(row["id"]):
@@ -654,7 +654,7 @@ def _reflection_record(db,row,views=None,memo=None):
     body="\n".join(filter(None,(row["topic"],row["insight"])))
     if not body or not agent_recall._safe(row["id"],body):
         return None
-    record=dict(id="reflection:"+row["id"],source="reflection",at=row["created"],text=body,
+    record=dict(id="reflection:"+row["id"],source="reflection",audience="agent_private",at=row["created"],text=body,
                 tentative=True,provenance=_source_labels(origins),
                 importance=LEVELS[row["importance"]],stage=row["stage"])
     if recalled:=_recalled_labels(db,origins,memo):

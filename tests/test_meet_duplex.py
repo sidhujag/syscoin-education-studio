@@ -94,13 +94,18 @@ class Duplex(TestCase):
             observe, send = guide.observe, p.send
 
             def notice(event):
+                if event.type=="session.thinking.appended":
+                    self.assertFalse(event.client_event_id.startswith("hint-"))
                 observe(event)
                 observed.put_nowait(event.type)
 
             async def sent(data):
                 await send(data)
-                if p.commands[-1]["type"] == "session.thinking.append":
-                    frames.put_nowait(p.commands[-1])
+                # Observe only the explicitly addressed delivery receipts here.
+                # The worker receives its local history on a separate private path.
+                cmd=p.commands[-1]
+                if cmd["type"]=="session.thinking.append" and not cmd["event_id"].startswith("hint-"):
+                    frames.put_nowait(cmd)
 
             def record(batch):
                 self.assertNotIn("lines",batch)
@@ -133,8 +138,7 @@ class Duplex(TestCase):
                         poll.set()
                         frame = await frames.get()
                         self.assertTrue(frame["content"].endswith(text))
-                        p.ws.put_nowait(sdk.event("session.thinking.appended",
-                            client_event_id=frame["event_id"], start_ms=1, end_ms=1))
+                        # CrossProvider.send already returns the provider receipt.
                         self.assertEqual(await observed.get(), "session.thinking.appended")
                         await guide.flush()
                         poll = await ticks[1].get()
@@ -161,10 +165,17 @@ class Duplex(TestCase):
                     socket.done.set()
                     await asyncio.gather(control, return_exceptions=True)
                     await relay
-        self.assertEqual([c["type"] for c in p.commands],
+        public=[cmd for cmd in p.commands if not cmd.get("event_id","").startswith("hint-")]
+        self.assertEqual([c["type"] for c in public],
                          ["session.start", "session.thinking.append", "session.thinking.append", "session.close"])
+        local="".join(c["content"] for c in p.commands if c not in public)
+        self.assertIn(workers.QUESTION,local)
+        self.assertNotIn(workers.PROFILE,local)
+        self.assertNotIn(p.call.secret,local)
         for private in (workers.QUESTION, workers.ANSWER, workers.PROFILE, p.call.secret, ordinary):
-            self.assertNotIn(private, str(p.commands))
+            self.assertNotIn(private, str(public))
+        while not observed.empty():
+            self.assertNotEqual(observed.get_nowait(),"session.thinking.appended")
 
 
 class Checkpoint(IsolatedAsyncioTestCase):

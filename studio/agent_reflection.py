@@ -2,7 +2,7 @@
 from dataclasses import replace
 import json
 
-from . import agent_memory as memory, client_dialogue
+from . import agent_context, agent_memory as memory, client_dialogue
 from .agent_store import encode
 
 _TEXT = dict(type="string")
@@ -77,33 +77,29 @@ def _recent(db,route,*,exclude_events=(),exclude=()):
     approval=agent_call_memory.natural_authority(db,agent,route)
     if not approval:
         return None
-    records=[]; pins={}
+    selected=[]; pins={}
     # All currently authorized source adapters feed the same private brain.
     # Include received speech and receipt-qualified own drafts with playback
     # uncertainty. Forwarded context is already a communication source; an
     # external reply draft keeps its stricter separate contract.
-    limit=min(128,memory.RECENT_OBSERVATIONS+len(exclude_events)+len(exclude))
-    rows=attention.observations(db,agent,approval[1],limit=limit,speech_only=True)
-    rows=[item for item in rows if item["id"] not in exclude and not (
-        item["source"] in ("studio_chat","studio_callbacks") and item["source_id"] in exclude_events)]
-    for item in sorted(rows[:memory.RECENT_OBSERVATIONS],key=attention._chronological):
-        body=item["body"]
-        if body.get("withheld") or body.get("superseded"):
+    rows,omitted=agent_context.recent(db,agent,approval[1],limit=memory.RECENT_OBSERVATIONS,
+                                     speech_only=True,exclude_events=exclude_events,exclude=exclude)
+    remaining=3600-2  # JSON array brackets and one comma per additional item.
+    for item in rows:
+        size=len(encode(agent_context.payload(item)).encode())+int(bool(selected))
+        if size>remaining:
+            omitted=True
             continue
         ident=item["id"]
         pin=agent_recall.record_pin(db,ident,agent)
         if not pin:
             continue
-        body={k:v for k,v in body.items() if k not in ("reply_allowed","reply_purpose")}
-        if len(encode([body]).encode())>3600:
-            continue
-        if len(encode([*records,body]).encode())>3600:
-            # Keep latest observations if a prior one would consume the page.
-            while records and len(encode([*records,body]).encode())>3600:
-                pins.pop(records.pop(0)["id"],None)
-        records.append(body); pins[ident]=pin
-    if records:
-        return tuple(records),pins
+        remaining-=size
+        selected.append(item)
+        pins[ident]=pin
+    if selected or omitted:
+        records=tuple(agent_context.payload(item) for item in sorted(selected,key=attention._chronological))
+        return records,pins,omitted
 
 
 def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, preview=False,route=""):
@@ -114,20 +110,29 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         return prompt, instructions, schema, None
     if not preview:
         memory.compact(db, now)
-    recent=None
-    if not preview and not getattr(decision,"local_ids",()):
+    original=prompt
+    def recent_context(frame):
+        if preview or getattr(decision,"local_ids",()):
+            return None
         # A message's exact current receipt (and any signed recalled event
         # page) is already in its original prompt, never another recent item.
-        events=set(frame.recall) if frame else set()
+        events=set()
+        excluded=set()
+        if frame:
+            events.update(frame.recall)
+            if frame.event:
+                events.add(frame.event)
+            excluded.update(card["view"]["source_id"] for card in frame.cards if "source_id" in card["view"])
         if event:=getattr(decision,"event",None):
             events.add(event)
-        excluded=set()
         if decision:
-            body=json.loads(prompt)
+            body=json.loads(original)
+            context=body.get("your_memory",{})
             events.update(line["id"] for name in ("recent_dialogue","your_previous_replies")
-                for line in body.get("your_memory",{}).get(name,()) if type(line.get("id")) is int)
+                for line in context.get(name,()) if type(line.get("id")) is int)
+            excluded.update(item["source_id"] for item in context.get("reminders",()) if "source_id" in item)
             excluded.update(item["id"] for item in body.get("local_history",{}).get("items",()))
-        recent=_recent(db,route,exclude_events=events,exclude=excluded)
+        return _recent(db,route,exclude_events=events,exclude=excluded)
     # Eligibility uses the frozen private goal scope, not this turn's menu.
     if frame is None and goal:
         # Local attention receives a private optional lesson in the same paid
@@ -169,13 +174,16 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         if "your_memory" in body:
             # The exact earlier conversation frame was already reopened by
             # the current receipt path. Never replace or duplicate its proof.
-            if recent:
+            if recent:=recent_context(None):
+                records,pins,omitted=recent
+                if omitted:
+                    instructions+="\n"+agent_context.HISTORY_HINT
                 inherited=memory.conversation(db,body,now)
-                if inherited:
-                    extra=dict(body["your_memory"],recent_observations=list(recent[0]))
+                if inherited and records:
+                    extra=dict(body["your_memory"],recent_observations=list(records))
                     full=encode(dict(body,your_memory=extra))
                     if len(full.encode())<=64000:
-                        return full,instructions+DISCLOSURE,schema,replace(inherited,cards=(),recent_observations=recent[0],recent_pins=recent[1])
+                        return full,instructions+DISCLOSURE,schema,replace(inherited,cards=(),recent_observations=records,recent_pins=pins)
             return prompt,instructions+DISCLOSURE,schema,None
         frame=memory.conversation(db,body,now,opportunities=getattr(decision,"opportunities",""))
     if frame is None and decision:
@@ -185,13 +193,12 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             frame=replace(frame,cards=frame.cards[:7])
     if not frame:
         return prompt, instructions, schema, None
-    if recent:
-        # A relevant source or explicit history page can already be present
-        # in reminders. Keep each exact source only once in this model input.
-        already={card["view"].get("source_id") for card in frame.cards}
-        added=tuple(item for item in recent[0] if item["id"] not in already)
-        if added:
-            frame=replace(frame,recent_observations=added,recent_pins={item["id"]:recent[1][item["id"]] for item in added})
+    if recent:=recent_context(frame):
+        records,pins,omitted=recent
+        if records:
+            frame=replace(frame,recent_observations=records,recent_pins=pins)
+        if omitted:
+            instructions+="\n"+agent_context.HISTORY_HINT
     if frame.draft_context:
         body=json.loads(prompt)
         # Exact scope-labeled cards are model-only. The message action schema

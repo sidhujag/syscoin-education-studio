@@ -248,7 +248,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             continue
         notes.add(key)
         if only is None or key in only:
-            yield key, source, at, order, (text,), {}
+            yield key, source, at, order, (text,), dict(audience="agent_private")
 
     # One source-typed local timeline. The observation adapter rechecks
     # current placement/mailbox ownership and original source projection.
@@ -303,7 +303,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             continue
         if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:
             continue
-        yield key, "work", at, order, (question, "" if brief == result else brief, result), {}
+        yield key, "work", at, order, (question, "" if brief == result else brief, result), dict(audience="agent_private")
 
 
 def _terms(text):
@@ -407,9 +407,10 @@ SELECTION_SCHEMA=dict(type="object",properties=dict(
     query=dict(type="string"),cursor=dict(type="string"),
     open=dict(type="array",items=dict(type="string"))),
     required=["query","cursor","open"],additionalProperties=False)
-READ_GUIDE=(" For local memory, choose a topic (empty means recent timeline), "
-            "a cursor returned for that same topic, or exact source/parent link IDs in open. "
-            "Use empty query/cursor when opening links. This reads only your own current private "
+LOOKUP_GUIDE=(" To catch up, leave query, cursor and open empty for your recent timeline, newest first. "
+              "Use query to search by topic. For older entries, keep the same query and use the "
+              "returned cursor. To reopen exact source or parent IDs, put them in open with empty query and cursor.")
+READ_GUIDE=(LOOKUP_GUIDE+" This reads only your own current private "
             "memory; no network, provider mailbox request, or automatic disclosure.")
 
 
@@ -451,14 +452,18 @@ def exact_record(db,ident,agent=None,memo=None):
 
 # Additive derived labels are not source evidence. A page records which
 # presentation fields it originally used, independently of its source stamps.
-_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance")
+_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance","audience")
 
 
 def _presentation_fields(record):
     if record.get("source")=="personal_mail":
         return _PRESENTATION_LABELS[:2]
+    # Only local records derive their audience. An observation's original
+    # audience stays in its source stamp and in every saved presentation.
     if record.get("source")=="reflection":
-        return ("direction","recalled_provenance")
+        return ("direction","recalled_provenance","audience")
+    if record.get("source") in ("note","transferred note","practice","work"):
+        return ("direction","audience")
     return _PRESENTATION_LABELS[:1]
 
 

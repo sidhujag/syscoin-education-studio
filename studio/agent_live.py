@@ -400,10 +400,6 @@ class Grant:
                 WHERE actor=? AND request_id=?""", (int(time.time()) + seconds + 1, self._agent.actor,
                                                     call["request"])).rowcount)
 
-    @property
-    def worker_media(self):
-        return self.context=="private"
-
     def live_context(self, query="",seen=None):
         """Fresh actor-owned context for an actual worker-owned reasoning turn."""
         from . import agent_call_memory
@@ -411,9 +407,8 @@ class Grant:
 
     def context_access(self,sources=(),*,pins=None,db=None):
         from . import agent_call_memory,agent_observation_turn as attention
-        # A Meet model may explicitly recall its own private experience on
-        # the same operator-approved reasoning route. Ambient context is
-        # separately private-call-only; this does not authorize disclosure.
+        # The same worker-owned reasoning route handles automatic context
+        # and explicit recall. Neither path gives the room access to it.
         if self.context not in ("private","meet"):
             return False
         with (self._agent.store() if db is None else nullcontext(db)) as db:
@@ -428,7 +423,8 @@ class Grant:
             if isinstance(pins,agent_call_memory.ContextPins) and pins.recent is not None:
                 # Reuse this last local check after the signed proof. A new
                 # observation can arrive without changing any original pin.
-                current=attention.observations(db,self._agent,authority[1],limit=12,
+                from . import agent_context
+                current,_=agent_context.recent(db,self._agent,authority[1],
                     exclude_ticket=self._record.get("ticket"))
                 return pins.recent==(authority,{item["id"]:item["body_stamp"] for item in current})
             return True

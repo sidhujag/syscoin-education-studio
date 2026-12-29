@@ -281,7 +281,7 @@ class Recall(TestCase):
         self.assertEqual(len(page["items"]), 3)
         self.assertTrue(page["truncated"])
         self.assertEqual(self.lookup("budget", limit=1)["items"],
-                         [dict(id=new, source="note", at=NOW, text="Correction. Cypress budget is 15 seats.")])
+                         [dict(id=new, source="note", at=NOW, text="Correction. Cypress budget is 15 seats.", audience="agent_private")])
         self.assertEqual(self.lookup("budget", exclude=new)["items"][0]["id"], note)
 
     def test_completed_work_uses_completion_time_and_finds_evidence_outside_answer(self):

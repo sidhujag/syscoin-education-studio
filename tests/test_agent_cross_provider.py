@@ -408,17 +408,26 @@ class CrossProvider(TestCase):
             terminal = await stream.recv()
             self.assertEqual((terminal.type, terminal.usage.seconds), ("session.closed",9))
 
-    def test_same_person_in_meet_gets_no_private_dm_or_personal_hints(self):
+    def test_same_person_in_meet_reopens_history_only_in_its_own_reasoning(self):
         self.open()
         self.finish()
         self.new_peer("meeting_7")
         asyncio.run(self.meeting())
-        self.assertEqual([cmd["type"] for cmd in self.commands], ["session.start","session.close"])
+        start,*hints,stop=self.commands
+        self.assertEqual((start["type"],stop["type"]),("session.start","session.close"))
+        self.assertTrue(hints)
+        self.assertTrue(all(cmd["type"]=="session.thinking.append" and
+                            cmd["event_id"].startswith("hint-") for cmd in hints))
+        private="".join(cmd["content"] for cmd in hints)
+        self.assertIn(QUESTION,private)
+        self.assertIn('"audience":"direct"',private)
+        for secret in (self.call.secret,PROFILE,KEY,*pool.VALUES):
+            self.assertNotIn(secret,private)
         self.assertFalse(self.posts)
         key, = self.live_keys
         self.assertIn(key, ["Bearer "+key for key in pool.VALUES])
         for secret in (self.call.secret, PROFILE, recall.LESSON, "Magnolia", "Juniper", KEY, *pool.VALUES):
-            self.assertNotIn(secret, str((self.commands, self.call.wire)))
+            self.assertNotIn(secret, str((start, stop, self.call.wire)))
         with self.f.agent.store() as db:
             rows = db.execute("SELECT channel,seconds,final FROM agent_live_calls ORDER BY rowid")
             self.assertEqual(list(map(tuple, rows)), [("Studio call",2,1), ("Meet",9,1)])

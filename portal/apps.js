@@ -2224,7 +2224,13 @@ export function createApps(host){
   // Only explicit navigation can ask. Session and access changes still
   // retire the editor immediately.
   function canDiscard(scope){
-    return !hasDraft(host.root)&&(!scope||!hasDraft(scope))||confirm("Discard unsent private responses?");
+    if(!hasDraft(host.root)&&(!scope||!hasDraft(scope)))return true;
+    if(!confirm("Discard unsent private responses?"))return false;
+    // A participant's Back stack can reattach this very pane. Honor the
+    // discard while its editors are still mounted, including on an unchanged read.
+    if(scope)for(const [slot,render] of cards)
+      if(scope.contains(slot)&&render?.hasDraft?.())render.discardDraft();
+    return true;
   }
   const sameReceipt=(r,app,source)=>r.native===true&&r.present===false&&
     r.app===app.id&&r.revision===app.revision&&r.request_id===source;
@@ -3232,7 +3238,10 @@ export function createApps(host){
     if(previous?.question&&previous.question!==projection)votes.delete(c.event);
     render.confirmed=questions.get(c.event);
     render.question=()=>sent&&!c.sent?{...c,sent:true}:c;
-    if(!full)render.hasDraft=()=>editing?.fields.form.isConnected&&filled(editing.draft);
+    if(!full){
+      render.hasDraft=()=>editing?.fields.form.isConnected&&filled(editing.draft);
+      render.discardDraft=clearEditor;
+    }
     render.refresh=next=>{
       if(!mounted()||projection!==responseProjection(next))return false;
       // The full reader may outlive its inline launcher. A successful
@@ -3295,12 +3304,15 @@ export function createApps(host){
       labelAction(fields.form.firstElementChild,action);
       const cancel=button("Cancel",()=>{
         if(editing?.cancel!==cancel||!cancel.isConnected)return;
-        const owned=editor.contains(document.activeElement);dropResponse(view);editing=null;editor.replaceChildren();render();if(owned)focus(trigger);
+        const owned=editor.contains(document.activeElement);clearEditor();if(owned)focus(trigger);
       },"ap-link");
       editing={action:action.id,draft,fields,cancel};
       showEditor();
       if(restoredDraft&&job)render();
       if(document.activeElement===trigger)focus(fields.form.querySelector("input,select,textarea")||fields.run);
+    }
+    function clearEditor(){
+      editing.draft.clear();dropResponse(view);editing=null;editor.replaceChildren();render();
     }
     function showEditor(){
       const {action,draft,fields,cancel}=editing;

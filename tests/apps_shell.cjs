@@ -3092,6 +3092,82 @@ for(const width of [320,1180])test("Private response · exit protects each copy 
   assert.deepEqual(requests.filter(r=>r.action==="respond").map(r=>r.values),[{build:"B"}]);assert.deepEqual(writes,[]);
 });
 
+test("Private response · navigation protects the owner log before paging",async t=>{
+  const {p,dm,card,history,requests,writes}=await mount(t,{width:1180,paged:true});
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  card.destination={thread:"group:8",root:0};card.audience="#Infrastructure · 3 people";
+  await dm();
+  const channel=p.locator('#chat-rail [data-thread="group:8"]');
+  if(!await channel.isVisible())await p.locator("#rail-toggle").click();
+  await channel.click();
+  const row=p.locator('#messages [data-message="39"]'),field=row.getByLabel("Build",{exact:true});
+  const earlier=p.locator("#older"),latest=p.locator("#latest"),warnings=[];
+  let accept=false;
+  p.on("dialog",d=>{warnings.push(d.message());return accept?d.accept():d.dismiss();});
+  await button(row,"Choose build").click();await field.fill("Monday");
+  await earlier.click();
+  assert.deepEqual(warnings,["Discard unsent private responses?"]);
+  assert.equal(await field.inputValue(),"Monday");assert.equal(await latest.isVisible(),false);
+  accept=true;await earlier.click();await p.locator('#messages [data-message="8"]').waitFor();
+  await latest.click();await button(row,"Choose build").click();
+  assert.equal(await field.inputValue(),"");
+  await earlier.click();await p.locator('#messages [data-message="8"]').waitFor();
+  assert.equal(warnings.length,2);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
+async function privateReply(t,width){
+  const data=await mount(t,{role:"participant",width,height:760});
+  const {p,history,card,human,channel}=data,main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  await main.locator('[data-message="39"] .ap-card').waitFor();
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  card.destination={thread:"group:8",root:38};card.audience="#Infrastructure · 3 people";
+  const root=history[37],reply=history[38];
+  root.discussion=reply.discussion={root:root.id,count:1,latest:reply.id,participants:["eng"],
+    member_id:root.member_id,body:root.body,updated_at:reply.created_at};
+  reply.reply={id:root.id,member_id:root.member_id,body:root.body};
+  await p.route("**/api/studio?op=channel-read**",route=>{
+    if(!new URL(route.request().url()).searchParams.has("root"))return route.fallback();
+    return route.fulfill({json:{thread:"group:8",group:{...channel,members:["eng"],people:[human]},
+      names:{[human.id]:human.name},root,items:[reply]}});
+  });
+  channel.app_revision++;await p.clock.fastForward(6100);
+  await main.locator('[data-message="38"] .ph-reply').click();
+  const row=side.locator('[data-message="39"]'),choice=button(row,"Choose build");
+  await choice.waitFor();
+  return {...data,main,side,row,choice,field:row.getByLabel("Build",{exact:true})};
+}
+
+for(const width of [390,1180])for(const transfer of [false,true])
+test("Private response · navigation "+(transfer?"reviews a refused reply":"inspects the thread author")+" at "+width,async t=>{
+  const {p,main,side,row,choice,field,writes,requests}=await privateReply(t,width);
+  const reply=side.locator("textarea"),channel=main.locator("textarea"),sends=[],warnings=[];
+  await p.route("**/api/studio?op=channel-post",route=>{
+    sends.push(route.request().postDataJSON());
+    return route.fulfill({status:409,json:{error:"Reply unavailable",code:"thread_unavailable"}});
+  });
+  const leave=transfer?button(side,"Review as channel post"):row.locator("button.ph-author");
+  await reply.fill("Thread only");
+  if(transfer){await button(side,"Send message").click();await leave.waitFor();}
+  await choice.click();await field.fill("Monday");
+  let accept=false;
+  p.on("dialog",d=>{warnings.push(d.message());return accept?d.accept():d.dismiss();});
+  await leave.click();await p.clock.fastForward(6100);
+  assert.deepEqual(warnings,["Discard unsent private responses?"]);
+  assert.equal(await field.inputValue(),"Monday");assert.equal(await reply.inputValue(),"Thread only");
+  assert.equal(await channel.inputValue(),"");
+  accept=true;await leave.click();await row.waitFor({state:"detached"});
+  if(transfer){
+    await side.waitFor({state:"hidden"});assert.equal(await channel.inputValue(),"Thread only");
+  }else{
+    await button(side,"Back").click();await choice.click();
+    assert.equal(await field.inputValue(),"");assert.equal(await reply.inputValue(),"Thread only");
+    await leave.click();await row.waitFor({state:"detached"});
+  }
+  assert.equal(warnings.length,2);assert.deepEqual(sends.map(r=>r.reply_to),transfer?[38]:[]);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
 test("Private response · changing the guest workspace protects only a current answer",async t=>{
   const {p,card,history,channel,requests,writes}=await mount(t,{role:"participant",width:1180});
   const main=p.locator(".ph-main"),row=main.locator('[data-message="39"]'),warnings=[];

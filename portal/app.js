@@ -110,7 +110,7 @@ function refreshReceipt(){
   else if(label.data!==message)label.data=message;
 }
 let participant,apps,appLoad;
-const privateResponse=()=>apps?.hasDraft($("detail"));
+const privateResponse=(scope=$("detail"))=>apps?.hasDraft(scope);
 // Optional, including its code and stylesheet. Neither a slow asset nor an
 // obsolete account's callback should hold up or replace a working chat.
 function syncApps(){
@@ -304,10 +304,9 @@ function openTaskChat(row){
     tools.collapse();
     if($("detail").dataset.side)return; // Kept a thread draft at the discard prompt.
   }
-  inboxTarget={thread:row.thread,id:row.id};
   const target=$("messages").querySelector('article[data-message="'+row.id+'"]');
   if(target){focusMessage(target);inboxTarget=null;}
-  else openPage(row.id+1);
+  else openPage(row.id+1,[],null,false,{thread:row.thread,id:row.id});
 }
 // A current contact is a navigation action, not a send or a new permission.
 function openMemberContact(id,profile=true,restore,beforeOpen){
@@ -474,8 +473,8 @@ const inbox=inboxPanel({api,name:id=>roster.has(id)?rosterContact(roster.get(id)
     if(conversation()===row.thread){
       if($("detail").dataset.side)tools.collapse();
       rail.showChat();
-      inboxTarget=row;
-      if(messageCursor)openPage(null);else refresh();
+      if(messageCursor)openPage(null,[],null,false,row);
+      else{inboxTarget=row;refresh();}
     }else{
       showConversation({...row,title:row.title||(row.thread.startsWith("group:")?"Channel":memberName(row.sender))});
       inboxTarget=row;
@@ -3066,10 +3065,14 @@ function openQuote(id,reply){
   const offset=reply.getBoundingClientRect().top-top;
   const pageStart=Number(posts.find(row=>row.getBoundingClientRect().bottom>top)?.dataset.message);
   const pageEnd=Number(posts.at(-1)?.dataset.message);
-  inboxTarget={thread:conversation(),id,quote:true};
-  openPage(id+1,[...pageTrail,{cursor:messageCursor,id:Number(reply.dataset.message),offset,pageStart,pageEnd}]);
+  openPage(id+1,[...pageTrail,{cursor:messageCursor,id:Number(reply.dataset.message),offset,pageStart,pageEnd}],
+    null,false,{thread:conversation(),id,quote:true});
 }
-function openPage(cursor,trail=[],preferred=null,keyboard=false){
+function openPage(cursor,trail=[],preferred=null,keyboard=false,target){
+  // The history pager replaces only this log. Ask before changing the return
+  // path or detaching a response, leaving other open readers untouched.
+  if(privateResponse($("messages"))&&!confirm("Discard unsent private responses?"))return false;
+  if(target)inboxTarget=target;
   pageTrail=trail;
   meetRead=null;
   clearSchedule();
@@ -3272,8 +3275,8 @@ function drawMessages(list,auth=session){
   $("older").onclick=e=>openPage(list.before,[...pageTrail,{cursor:messageCursor}],$("older"),e.detail===0);
   $("newer").onclick=e=>{
     if(!previous)return;
-    if(previous.id)inboxTarget={thread:conversation(),...previous};
-    openPage(previous.cursor,pageTrail.slice(0,-1),previous.id?null:$("newer"),e.detail===0);
+    openPage(previous.cursor,pageTrail.slice(0,-1),previous.id?null:$("newer"),e.detail===0,
+      previous.id?{thread:conversation(),...previous}:null);
   };
   $("latest").onclick=e=>openPage(null,[],$("latest"),e.detail===0);
   const last=list.reports?.[0];
@@ -3285,7 +3288,8 @@ function drawMessages(list,auth=session){
     // A busy chat can push even the row above the reply off the latest
     // page. Restore the original page edge to keep room on both sides.
     if(!messageCursor&&list.before&&(inboxTarget.pageStart||id)<list.before){
-      openPage((inboxTarget.pageEnd||id)+1);return;
+      if(openPage((inboxTarget.pageEnd||id)+1)===false)inboxTarget=null;
+      return;
     }
     chat.draw(list,tools.decoratePosts);
     const post=messageAt($("messages"),id);
@@ -3901,7 +3905,7 @@ $("send").onsubmit=e=>{
     }
     if(!valid())return;
     pendingPost=null;draft.saved();
-    if(messageCursor)openPage(null);
+    if(messageCursor&&!privateResponse($("messages")))openPage(null);
     // A paused mailbox delays signed workers, not people or a current Live session.
     if(sharedPaused()&&!voice.active()&&!request.payload.meet_reference&&
        (thread?saved.responders||[]:[member]).some(id=>roster.get(id)?.independent)){

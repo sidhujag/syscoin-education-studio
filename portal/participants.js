@@ -481,12 +481,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     return h;
   }
   function choose(next,event){
-    if(apps()?.leave(next===main?side:space)===false)return;
+    if(apps()?.leave(next===main?side:space)===false)return false;
     menu=false;stack=[];detail=null;
     main=next;directoryVersion=null;layout();
     // Keyboard activation should skip the rest of a long directory. Pointer
     // selection and passive updates leave the reader's focus alone.
     if(event?.detail===0)focusNavigation(base);
+    return true;
   }
   function inspect(next){
     if(detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread)return;
@@ -1593,9 +1594,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
             note.textContent=item.error+" Finish your existing channel draft first.";
             return;
           }
+          // The destination changes only after the reader accepts leaving the thread.
+          if(!choose(main.id===panel.id?main:chat(panel.id),e))return;
           drafts.set(target,{body:item.body,revision:item.revision,mentions:item.mentions,audience:item.audience});
           forget(key);
-          choose(main.id===panel.id?main:chat(panel.id),e);
           main.sync();
         }));
       }else if(size>1200)note.textContent="Shorten your message to 1,200 characters.";

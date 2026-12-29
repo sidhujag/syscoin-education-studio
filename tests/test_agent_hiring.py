@@ -1,6 +1,7 @@
 """One operator, private slots, synthetic BotsInbox and an in-process signed Studio."""
 from concurrent.futures import ThreadPoolExecutor
 from email import message_from_bytes, policy
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -60,8 +61,9 @@ class Hiring(TestCase):
             self.sent.append(packet)
             with self.db() as db:
                 if packet["action"] == "voice":
-                    return org_arrivals.exchange(db, NOW, packet, handler=org_arrival_mail.handle,
-                                                deployment="test-build")
+                    service = SimpleNamespace(config=SimpleNamespace(deployment="test-build"))
+                    return org_arrivals.exchange(db, NOW, packet, deployment="test-build",
+                                                handler=partial(org_arrival_mail.handle, service=service))
                 return org_email_invites.exchange(db, NOW, packet, handler=org_arrival_mail.handle, **self.options)
 
         self.send = exchange

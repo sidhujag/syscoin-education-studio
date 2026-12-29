@@ -413,7 +413,15 @@ class Context(TestCase):
         if group:
             author.remove(author.get(room),client.member,operation="remove-authored-card-reader")
         else:
-            self.f.owner(body="Use the corrected release task.",supersedes=question)
+            replacement=self.f.owner(body="Use the corrected release task.",supersedes=question)["event_id"]
+            def replay():
+                page=agent_messages.events(self.actor,self.p.exchange,after=question-1)["events"]
+                if not manual:
+                    # A checked private lookup keeps the original body and result off the wire.
+                    self.assertNotIn(question,[row["id"] for row in page])
+                    self.assertNotIn(card["title"],str(page))
+                return next(row for row in page if row["id"]==replacement)
+            self.assertEqual(replay().get("supersedes"),question)
         self.assertEqual(live_source_fixture.visible(grant,pins),{})
         withdrawn=agent_call_memory.live_context(grant,card["title"],seen)
         self.assertIn("corrected or withdrawn",withdrawn)
@@ -432,6 +440,13 @@ class Context(TestCase):
         self.assertEqual(self.actor.open_observations([ident]),{"items":[]})
         page=agent_live.Grant.current_recall(grant,recall["result"],recall["pins"],recall["shared"])
         self.assertFalse(page["items"])
+        if not group and not manual:
+            # The correction alone cannot disclose an otherwise hidden ID.
+            with self.p.db() as db:
+                row=db.execute("DELETE FROM org_arrival_mail WHERE operation=%s RETURNING event",
+                               ("reply:"+str(question),)).fetchone()
+                self.assertGreater(row[0],question)
+            self.assertNotIn("supersedes",replay())
 
     def test_live_own_checked_card_uses_current_signed_receipt(self):
         self.live_authored_card(lost=True)

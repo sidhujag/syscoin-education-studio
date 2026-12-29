@@ -549,7 +549,8 @@ def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
                             name=fact.get("name",names.get(sender,sender)),title=fact["title"],text=mail["body"])
         if fact.get("event_subject"):
             visible[key]["event_subject"]=fact["event_subject"]
-    org_chat_sources.annotate(db,now,actor,list(visible.values()),committed=True,retain_authors=True)
+    org_chat_sources.annotate(db,now,actor,list(visible.values()),committed=True,retain_authors=True,
+                              applicant=applicant)
     from . import org_coord_events
     visible.update((item["id"],item) for item in org_coord_events.items(db,now,applicant,after,limit,scope=scope,ids=ids))
     from . import org_interactive

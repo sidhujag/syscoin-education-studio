@@ -49956,3 +49956,96 @@ for(const width of [320,1180])test("History · exact destination binding survive
  assert.equal(await one.evaluate(e=>e.open&&e.querySelector("summary")===document.activeElement),true);
  assert.equal(new Set(after.map(e=>e.key)).size,3);
 });
+
+for(const [width,height] of [[320,240],[1180,340]])for(const mode of ["owned welcome","newer settings"])
+test("Agent2 first-run current founder joins · "+mode+" "+width,async t=>{
+ const {p,team,config,posts,reads}=await firstRun(t,{width});
+ await p.setViewportSize({width,height});
+ const start=p.locator("#setup-coordinator"),goal=p.locator("#team-sharing"),settings=p.locator("#prefs");
+ await start.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await start.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ const state=()=>p.evaluate(()=>{
+   const a=document.activeElement,r=a.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+   return {id:a.id,tag:a.tagName,text:a===document.body?"BODY":a.textContent.slice(0,100),focus:a.matches(":focus-visible"),
+     rect:[r.top,r.bottom],full:r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1&&r.left>=-1&&r.right<=innerWidth+1,
+     hit:a!==document.body&&a.contains(document.elementFromPoint(x,y)),y:scrollY,url:location.hash,viewport:[innerWidth,innerHeight],
+     welcome:!document.querySelector("#welcome").hidden,goal:!document.querySelector("#team-sharing").hidden};
+ });
+ const before=await state();assert.ok(before.full&&before.hit,JSON.stringify(before));
+ if(mode==="newer settings")await settings.focus();
+ const prior=await state(),count=reads.filter(op=>op==="snapshot").length;
+ // The foundership is accepted independently in another current tab.
+ Object.assign(team,{founder_pending:false,founder_revision:3,placed:1,access:{...accessView,explicit:true,enabled:false}});
+ Object.assign(config,{founder_pending:false,shared_work:{enabled:false,explicit:true,goal:"",revision:2}});
+ await p.clock.fastForward(6100);
+ await p.waitForSelector("#directory:visible");await goal.waitFor();
+ assert.match(await p.locator("#remote-chat").textContent(),/Tala Sol/);
+ const after=await state();
+ await p.keyboard.press("Tab");const next=await state();
+ console.log("FIRST_RUN_FOUNDER_READER",JSON.stringify({width,height,mode,before,prior,after,next,posts,reads:reads.filter(op=>op==="snapshot").length-count}));
+ assert.deepEqual(posts,[]);
+ assert.equal(reads.filter(op=>op==="assembly").length,0,"Passive founder join must not issue an invitation/settings read.");
+ assert.ok(!after.welcome&&after.goal&&after.url===prior.url);
+ if(mode==="newer settings")assert.equal(after.id,"prefs");
+ else{
+   assert.equal(after.id,"team-sharing","The current same destination should replace the retired first-run launcher.");
+   assert.ok(after.full&&after.hit,JSON.stringify(after));
+ }
+});
+
+for(const [width,height] of [[320,240],[1180,340]])for(const mode of ["actual motion","canceled motion","unchanged"])
+test("Agent2 first-run founder held reader · "+mode+" "+width,async t=>{
+ const {p,team,config,posts,reads,handlers}=await firstRun(t,{width});
+ await p.setViewportSize({width,height});
+ const start=p.locator("#setup-coordinator"),target=p.locator("#team-sharing");
+ await start.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await start.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const inspect=el=>el.evaluate(e=>{const r=e.getBoundingClientRect();return {focus:e===document.activeElement,
+   visible:e.getClientRects().length>0,full:r.top>=-1&&r.bottom<=innerHeight+1&&r.left>=-1&&r.right<=innerWidth+1&&r.height>0,
+   hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),top:r.top,bottom:r.bottom,y:scrollY,hash:location.hash};});
+ const before=await inspect(start);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ const started=Promise.withResolvers(),release=Promise.withResolvers(),base=handlers.snapshot;
+ let held=false;t.after(()=>release.resolve());
+ handlers.snapshot=async(...args)=>{if(!held){held=true;started.resolve();await release.promise;}return base(...args);};
+ const initial=reads.filter(op=>op==="snapshot").length,response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+ const tick=p.clock.fastForward(5200);await started.promise;
+ if(mode==="actual motion"){
+   // The real native scroll finishes while the current snapshot is held.
+   await p.evaluate(()=>{window.founderScrollEnded=false;document.addEventListener("scrollend",()=>window.founderScrollEnded=true,{once:true});});
+   await p.keyboard.press("ArrowUp");await p.clock.runFor(150);
+   await p.waitForFunction(y=>scrollY<y&&window.founderScrollEnded,before.y);
+ }else if(mode==="canceled motion"){
+   await p.evaluate(()=>document.addEventListener("keydown",e=>{
+     if(e.key==="ArrowUp"){e.preventDefault();window.founderArrowCanceled=e.isTrusted&&e.defaultPrevented;}
+   },{once:true}));
+   await p.keyboard.press("ArrowUp");
+   assert.ok(await p.evaluate(()=>window.founderArrowCanceled));
+ }
+ const chosen=await inspect(start);
+ assert.ok(chosen.focus&&chosen.full&&chosen.hit,JSON.stringify(chosen));
+ if(mode==="actual motion")assert.ok(chosen.y<before.y);
+ else assert.equal(chosen.y,before.y);
+ await p.evaluate(()=>{window.founderReveals=[];const old=Element.prototype.scrollIntoView;
+   Element.prototype.scrollIntoView=function(...args){founderReveals.push(this.id||this.tagName);return old.apply(this,args);};});
+ if(mode!=="unchanged"){
+   Object.assign(team,{founder_pending:false,founder_revision:3,placed:1,access:{...accessView,explicit:true,enabled:false}});
+   Object.assign(config,{founder_pending:false,shared_work:{enabled:false,explicit:true,goal:"",revision:2}});
+ }
+ release.resolve();await tick;await (await response).finished();
+ if(mode!=="unchanged")await target.waitFor();else await start.waitFor();await p.clock.runFor(100);
+ const current=mode==="unchanged"?start:target,after=await inspect(current),reveals=await p.evaluate(()=>founderReveals);
+ console.log("FIRST_RUN_HELD_READER",JSON.stringify({width,height,mode,before,chosen,after,reveals,reads:reads.filter(op=>op==="snapshot").length-initial}));
+ assert.ok(after.focus&&after.visible,JSON.stringify(after));
+ assert.equal(after.hash,before.hash);assert.deepEqual(posts,[]);
+ assert.equal(reads.filter(op=>op==="snapshot").length-initial,1);assert.equal(reads.filter(op=>op==="assembly").length,0);
+ if(mode==="actual motion")assert.ok(!reveals.includes("team-sharing"),"Real newer viewport movement suppresses the launcher's explicit reveal.");
+ else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ if(mode==="canceled motion"){
+   // The transferred launcher is not just focus decoration. Only this
+   // new deliberate trusted activation opens the current authorized goal.
+   await p.keyboard.press("Enter");
+   await setupTarget(p,"#shared-goal");
+   assert.ok(p.url().endsWith("#settings"));
+   assert.equal(reads.filter(op=>op==="assembly").length,1);assert.deepEqual(posts,[]);
+ }
+});

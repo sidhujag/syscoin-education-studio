@@ -304,6 +304,9 @@ def main(factory, argv):
         if args.cloud is not None:
             from .agent_cloud import deployment
             with deployment() as fleet:
+                if find_spec("cryptography") is None:
+                    raise ValueError("Managed slots require cryptography. Run python -m pip install '.[cloud]' "
+                                     "from the exported worker directory.")
                 args.db = fleet.slot(args.cloud)
                 result = _dispatch(factory, args)
         else:

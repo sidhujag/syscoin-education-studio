@@ -195,6 +195,22 @@ class Export(TestCase):
         self.assertEqual((install / license_name).read_bytes(), (ROOT / "LICENSE").read_bytes())
         self.sdk_only(install)
 
+        slots = self.home / "slots"
+        slots.mkdir(mode=0o700)
+        self.env["AGENT_DATA_DIR"] = str(slots)
+        agent = ("-m", "studio.agent")
+        managed = (*agent, "--cloud", "build-1", "init", "Tala Fen")
+        missing = run([sys.executable, "-SB", *managed], cwd=install, env=self.env,
+                      capture_output=True, text=True, timeout=30)
+        self.assertEqual((missing.returncode, missing.stdout), (2, ""))
+        error = json.loads(missing.stderr)
+        self.assertEqual(error["state"], "error")
+        self.assertIn("pip install '.[cloud]'", error["reason"])
+        self.assertFalse(list(slots.iterdir()))
+        local = self.command(sys.executable, "-SB", *agent, "--db", "local.db", "init", "Oren", cwd=install)
+        self.assertEqual(json.loads(local)["name"], "Oren")
+        self.assertEqual(json.loads(self.command(sys.executable, "-B", *managed, cwd=install))["name"], "Tala Fen")
+
     def test_import_all_and_poll_in_isolation(self):
         # Preserve installed extras such as cryptography while keeping this checkout off sys.path.
         deps = [p for p in sys.path if p and not (Path(p) / "studio").exists()]

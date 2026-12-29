@@ -1,4 +1,4 @@
-"""Idle observations never deliver work. Use real signed, sealed personal slots."""
+"""Idle observations never deliver work. Use real signed operator slots."""
 from contextlib import nullcontext, redirect_stdout
 from dataclasses import replace
 from io import StringIO
@@ -46,9 +46,7 @@ class Idle(TestCase):
                 JOIN org_peer_hosts h ON h.provider=a.id""").fetchone())
         with h.provider.store() as db:
             serial = wire._link(db)["serial"]
-        with h.fleet._pool.connection() as pg:
-            revision, = pg.execute("SELECT revision FROM agent_snapshots").fetchone()
-        return state, serial, revision
+        return state, serial, h.provider.path.file.read_bytes()
 
     def test_worker_unchanged_until_early_renewal(self):
         def tick():

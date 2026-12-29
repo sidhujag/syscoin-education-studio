@@ -1,26 +1,14 @@
 """Offline signed appearance revisions; no provider calls and synthetic solid pixel fixtures."""
 import json
 import os
-import struct
-import zlib
 from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_appearance, appearance_bytes as image, cloud_appearance
 from studio import client_live, org_appearance, org_portraits, org_store
 from tests.borrowed_fixture import setup_fixture
+from tests.png_fixture import png
 from tests import test_peer_placement
-
-
-def chunk(kind, body):
-    return struct.pack(">I",len(body))+kind+body+struct.pack(">I",zlib.crc32(kind+body))
-
-
-def png(rgb):
-    return (b"\x89PNG\r\n\x1a\n"
-            +chunk(b"IHDR",struct.pack(">IIBBBBB",image.SIDE,image.SIDE,8,2,0,0,0))
-            +chunk(b"IDAT",zlib.compress((b"\0"+bytes(rgb)*image.SIDE)*image.SIDE))
-            +chunk(b"IEND",b""))
 
 
 class MemoryAssets:
@@ -364,7 +352,17 @@ class Appearance(TestCase):
                       for actor in ids if (code:=org_appearance.portrait(db,actor)) is not None}
             self.assertEqual(org_appearance.portraits(db,ids),expected)
             rows=[{"id":actor} for actor in ids]
-            org_portraits.members(db,rows)
+            with patch.object(org_portraits,"_agents",wraps=org_portraits._agents) as stock:
+                org_portraits.members(db,rows)
+                stock.assert_called_once_with(db)
+            # A current managed seat, including a pending face, cannot use a
+            # stock portrait. Do not read the unrelated full stock roster.
+            managed_rows=[{"id":actor} for actor in ids if actor in expected]
+            with patch.object(org_portraits,"_agents",wraps=org_portraits._agents) as stock:
+                org_portraits.members(db,managed_rows)
+                org_portraits.members(db,[])
+                stock.assert_not_called()
+            self.assertEqual(managed_rows,[row for row in rows if row["id"] in expected])
             for row in rows:
                 if row["id"] in expected:
                     code,status=expected[row["id"]]

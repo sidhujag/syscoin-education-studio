@@ -22,7 +22,7 @@ helpers and hosted brief re-wake scheduler are removed. The portable relay
 send/read/acknowledgment, shared explicit routes, and old receipt/source
 checks are unchanged.
 
-A few mixed modules retain the current assertions but remove only calls to the old clean-start/hosted executor, e.g. `test_studio_apps`, `test_app_native`, `test_org_people`, `test_org_portraits`, `test_agent_postgres`, and `test_peer_participation`. The replacement signed founder, SDK, app receipt, owner scope, payment, history, and local storage tests must pass in the current implementation. The original checks remain exactly in the earlier revision.
+A few mixed modules retain the current assertions but remove only calls to the old clean-start/hosted executor, e.g. `test_studio_apps`, `test_app_native`, `test_org_people`, `test_org_portraits`, the former `test_agent_postgres` and `test_peer_participation`. The replacement signed founder, SDK, app receipt, owner scope, payment, history, and local storage tests must pass in the current implementation. The original checks remain exactly in the earlier revision.
 
 
 `test_org_readers.ReaderTests`: archived old centrally scheduled simulated reader turn, continuation and recall tests: `test_blind_reading_is_one_task_and_retains_its_label`, `test_every_member_has_ordinary_context_and_can_request_tools`, `test_invited_reader_can_inspect_story_update_or_return_responsibility`, `test_passing_on_a_split_review_stops_continuation_until_new_owner_mail`, `test_runtime_recall_acknowledgement_and_disengagement_through_restart`. Pure reaction claims, fictional labeling, historical reader result summaries, project and attachment ACL checks remain.
@@ -39,7 +39,7 @@ The following former hosted-response cases have been archived; current shared ch
 
 - `test_agent_tool_regressions.HostedReplacement`: scripted central demonstration retired, actual local Wasm replacement/evaluation, source contracts, limits, signed review and restart tests remain in `Replacement`.
 - `test_adaptive_developer_pilot.py`, `test_developer_fortnight.py`, `test_developer_outcomes.Cohorts.test_aster_adopts_then_rejects_a_failed_independent_repeat`: removed preset centrally scheduled curriculum/demonstration. The actual local signed sample artifact, consent, receipt verification, denominator, withdrawal and study approval tests remain in `test_developer_outcomes`.
-- `test_team_pilot.py`, `test_team_measurement.py`, `test_team_postgres.py`: removed old fixed demonstration scripts. The actual agent-owned mission/cost, signed cooperation, durable receipt, no retry on ambiguity, and encrypted personal store remain tested in `test_agent_mission`, `test_agent_cooperation`, `test_agent_cooperation_delivery`, and `test_agent_postgres`.
+- `test_team_pilot.py`, `test_team_measurement.py`, `test_team_postgres.py`: removed old fixed demonstration scripts. Current checks cover agent-owned costs, signed cooperation and ambiguous receipts in `test_agent_mission`, `test_agent_cooperation` and `test_agent_cooperation_delivery`. See `test_agent_slots` for personal SQLite recovery.
 
 - `test_org_pods`: explicitly archived central hosted-only method(s): `test_worker_reuses_the_executor_without_reusing_another_members_context`. Pure current/old receipt readers and signed placement tests remain.
 
@@ -67,7 +67,7 @@ The following former hosted-response cases have been archived; current shared ch
 - `test_public_cooldown.py` and prior paid/auto-retry cases in `test_public_measurements.py`: central paid provider posting, timing/backoff and scheduled observations retired. Actual prior unresolved claims remain accounted in `test_service_plane_receipts`; the former central measurement reader is retired; passive distribution receipts retain their recorded counters without promising a retry. Local agent-owned provider budget, cooldown, uncertainty and restart tests remain separate.
 - `test_cloud_understand.py`: old central original-recording provider analysis/upload/cleanup retired. Active signed independent media grant/recipient, per-item exact source, cut-off/revocation, no unknown request replay and historic read-only receipt tests remain in `test_agent_channel_media`, `test_agent_mail_media`, `test_arrival_media`, and `test_thread_files`.
 
-- `test_cloud_perspective.py`: retired centrally hosted mood, step, perspective and reflective turns. Agent-local reflection, private memory and explicit status tests remain in the independent worker suite. The unused central affect and influence writers are removed; no archived rows are dropped. `test_org_voice_window` now checks retained raw delivery/performance and exact historical voice receipts without exposing private mood in current status or renderer choices. Current receipt-bound delivery/performance ordering, invalid optional choices and expiry remain in `test_agent_memory_mail`; historical owner attribution and withdrawal remain in `test_historical_perspective_read` and `test_org_private_focus`.
+- `test_cloud_perspective.py`: retired centrally hosted mood, step, perspective and reflective turns. Agent-local reflection, private memory and explicit status tests remain in the independent worker suite. The unused central affect and influence writers are removed; no archived rows are dropped. `test_org_voice_window` now checks retained raw delivery/performance and exact historical voice receipts without exposing private mood in current status or renderer choices. Current receipt-bound delivery/performance ordering, invalid optional choices and expiry remain in `test_agent_memory_mail`; Current private-focus absence and exact note dependency withdrawal remain in `test_org_private_focus` and `test_org_review_memory`. The unshipped hosted perspective projection, including its historic owner-display adapter, is removed; the fresh-schema assertion remains in `test_historical_perspective_read`.
 - `test_org_contributor.Exchanges` former hosted query opening, moderated followup dispatch and automatic scheduling cases: retired creation and checking→new response. Current normal contributor/owner messages and exact old review/confirm/withdraw, private draft, stale binding and no provider dispatch are tested explicitly.
 - See [retired portal diagnostics](retired-portal-diagnostics.md) for equivalent current signed owner HTTP/auth/receipt and historical reader coverage.
 
@@ -102,6 +102,8 @@ Phase 2 removes the unreachable central speech-to-work/referral writers, old cen
 ### Hosted proposal generator and evaluation polling cleanup
 
 `studio/org_coder.py` generated proposals from centrally supplied model responses; after the hosted executor was retired, its sole production reference was the archived engineering draft reader's text screening predicate. That reader now applies the same three shared text rules directly. `tests/test_org_coder.py` (18 proposal-only tests) remains reproducible from `5a419080e590631be0dea66f1075d2b86d77bc47`. Historical tested patch/receipt projection and draft screening remain in `tests/test_cloud_engineering.py`; the current agent uses its own tools.
+
+The isolated central Git patch planner (`studio/org_patch.py`) and the local checkout/edit helpers in `studio/org_engineering.py` had no remaining runtime or CLI callers. Its 12 planner-specific diagnostics in `tests/test_org_patch.py` (literal source, isolated configuration, rejected edits, path/link guards, alternate commit hashes) remain reproducible from `b482d59704cc0cf276379cc832e11e6dc6c304f9`. The separate real Git bundle verification in `tests/test_git_artifacts.py` still requires the original regression to fail, the exact new commit to pass, and the same parent, patch bytes, blob digest and passing source recovered after deleting the original stores. It operates on trusted local synthetic fixture files only. Historical engineering receipt parsing, pinned repository authorization, exact tested-head evidence and retained owner read paths are unchanged.
 
 The provider snapshot, evaluation listing and usage extraction helpers in `cloud_session_outcomes` had no remaining call sites. The exact historical criteria and linked turn/receipt validation remain available; no saved assessment, expense, session, authorization, or workspace schema changes.
 
@@ -147,12 +149,11 @@ handlers (`org_personal.offer/apply/private_reply` and
 `org_private_notes.offer/apply`) are removed. Their former mutation-only tests
 lived in `test_org_personal` (malformed hosted mutation, duplicate/rollback
 hosted commit, and foreign edit) and `test_org_private_notes` (mixed hosted
-mutation and hosted model output projection). The remaining historical read,
-exact source/revision, private call/DM scope, key/actor isolation, encrypted
-record, and credential boundary tests seed synthetic historical records
-directly and retain their reader checks. No stored data, schema, record
-cryptography, or current signed replay/lineage checks are changed. Current
-agent-owned private memory and account handling remain separate.
+mutation and hosted model output projection). The disconnected historical account and note cognition readers (including
+private-note lookup and English identifier-request parsing) are also removed.
+Current private dialogue admission, signed voice isolation, encrypted credential
+operations, existing stored records and generic shared source lineage remain
+unchanged; independent workers keep their own private notes and accounts.
 
 ### Retired central study offer scheduler
 
@@ -421,3 +422,17 @@ No actor-local application, media, SDK, provider, current Storyboard,
 Team/Work, or current Community source/auth semantics changed. Current
 receipt tests run in synthetic offline Chromium; backend native
 `tests/test_project_distribution.py` remains untouched.
+
+### Retired hosted compute admission and setup lookup
+
+The old central model compute offer, prompt and admission helpers are removed.
+Existing compute records, evidence and exact worker completion/expiry remain
+readable and settle through the original receipt paths. Independent workers
+continue to select the shared peer compute API with current authorization.
+The disconnected central `@setup` model lookup and its recipient pin state are
+also removed; current placement-bound reply contacts and onboarding health
+checks are unchanged.
+
+The unscheduled retired `cloud_operations` rollout lane is also removed; the current daemon queue test still checks exact signed service admission, absence of the retired adapter, and unknown receipt accounting.
+
+The unreachable hosted perspective reader and implicit note-result linker are removed. Reviewed-result extraction remains unchanged in `org_review_links`; historical lookup tests seed explicit source dependencies using the current review-link and knowledge functions. No stored records, current source readers, shared authority or independent-agent memory change.

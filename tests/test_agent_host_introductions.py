@@ -1,4 +1,4 @@
-"""Signed invitations and real sealed slots. All providers and storage backends are synthetic."""
+"""Signed invitations and real operator slots with synthetic providers."""
 import json
 import os
 from unittest import TestCase
@@ -50,7 +50,7 @@ class Personal(TestCase):
         return Agent(self.h.fleet.slot(self.info()["slots"][index]["slot"]))
 
     def team(self, *, send=None, cfg=None, parallel=1):
-        fleet = agent_cloud.Fleet(self.h.fleet._pool,self.h.fleet._key)
+        fleet = agent_cloud.Fleet(self.h.fleet.directory,self.h.fleet._key)
         if not send:
             def send(packet):
                 self.f.sent.append(packet)
@@ -74,7 +74,8 @@ class Personal(TestCase):
 
     def invitation(self, child):
         with child.store() as db:
-            return db.execute("SELECT invitation FROM operator_offer").fetchone()[0]
+            operation = db.execute("SELECT operation FROM operator_offer").fetchone()[0]
+            return hiring._offer(db,operation)["invitation"]
 
     def stamp(self, child):
         with child.store() as db:
@@ -145,11 +146,11 @@ class Personal(TestCase):
             self.assertNotIn(token.encode(),db.serialize())
         self.assertNotIn(token,str(self.info()))
         self.assertNotIn(token,str(self.f.sent))
-        with self.h.fleet._pool.connection() as pg:
-            sealed=pg.execute("SELECT payload FROM agent_snapshot_blocks UNION ALL SELECT seal FROM agent_snapshots").fetchall()
-        self.assertTrue(sealed)
-        for data, in sealed:
-            self.assertNotIn(token.encode(),data)
+        files=set(self.h.fleet.directory.glob("*.sqlite3"))
+        self.assertIn(child.path.file,files)
+        self.assertIn(self.h.provider.path.file,files)
+        for file in files:
+            self.assertNotIn(token.encode(),file.read_bytes())
         self.assertEqual(self.team(),["submitted"])
         self.assertEqual(len(self.actions("join")),1)
         self.assertEqual(self.actions("join")[0]["identity"],child.identity)
@@ -343,7 +344,7 @@ class Personal(TestCase):
         self.assertFalse(self.actions("join"))
         self.model.assert_not_called()
 
-    def test_private_direct_operator_launcher_uses_the_same_sealed_worker(self):
+    def test_private_direct_operator_launcher_uses_the_same_managed_worker(self):
         cfg = self.h.cfg
         child = self.f.private(cfg)
         with self.f.db() as db:

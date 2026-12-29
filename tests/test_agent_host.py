@@ -1,4 +1,4 @@
-"""Encrypted worker service and real signed Studio exchanges, with no network or real accounts."""
+"""Operator-owned worker files and real signed Studio exchanges, with no network or real accounts."""
 from secrets import token_bytes
 from unittest import TestCase
 from unittest.mock import patch
@@ -9,7 +9,7 @@ from studio.agent import Agent
 from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_hiring as fixture
 from tests.test_agent_arrival import PROFILE
-from tests.native_pg_fixture import native_pool
+from tests.agent_fixture import operator_directory
 
 
 class Host(TestCase):
@@ -32,8 +32,7 @@ class Host(TestCase):
         self.client = agent_resources.Client(f.agent, send)
 
     def second_host(self, *, allow=True):
-        pool = native_pool(self)
-        self.fleet = agent_cloud.Fleet(pool, token_bytes(32))
+        self.fleet = agent_cloud.Fleet(operator_directory(self), token_bytes(32))
         self.provider = Agent.create(self.fleet.slot("provider"), "Nova Vale")
         with self.f.db() as db:
             token = org_arrivals.invite(db, fixture.NOW, batch=self.f.batch)
@@ -44,7 +43,7 @@ class Host(TestCase):
         self.cfg = self.f.load(parent="provider", audience=audience)
 
     def sweep(self, *, cfg=None, send=None):
-        fleet = agent_cloud.Fleet(self.fleet._pool, self.fleet._key)
+        fleet = agent_cloud.Fleet(self.fleet.directory, self.fleet._key)
         return host.serve(fleet, cfg or self.cfg, transport=send or self.send)
 
     def hosts(self, client=None):
@@ -241,14 +240,16 @@ class Host(TestCase):
             self.assertIsNone(org_email_invites.take(db, fixture.NOW, **self.f.options))
 
     def test_real_worker_command_serves_only_its_configured_slot(self):
-        from contextlib import nullcontext, redirect_stdout
+        from base64 import b64encode
+        from contextlib import redirect_stdout
         from io import StringIO
         import json
         from studio import agent_worker
 
         def invoke(parent, code):
             output = StringIO()
-            with (patch.object(agent_cloud, "deployment", return_value=nullcontext(self.fleet)),
+            with (patch.dict("os.environ", AGENT_DATA_DIR=str(self.fleet.directory),
+                             AGENT_KEY=b64encode(self.fleet._key).decode()),
                   patch.object(wire, "https", return_value=self.send), redirect_stdout(output)):
                 actual = agent_worker.main([parent, "--serve-resources", str(self.f.root / "team.json")])
             self.assertEqual(actual, code)

@@ -192,6 +192,10 @@ def _result(api, remote, directions=0, helpers=0, *, expected=(), brief="", targ
         return {}
     requests,messages_in=_root_inputs(items,roots)
     received=tuple(text for _,text in messages_in)
+    # Every submitted parent input in this reference adapter is one text
+    # block. A missing initial item is not another input; an unexpected
+    # user item in the observed root is positive contrary evidence.
+    unexpected_shape=any(len(m.content)!=1 or m.content[0].type!="input_text" for m in requests)
     if assessment:
         # Newest-first terminal messages also disambiguate equal turn timestamps.
         ordered=list(reversed(dict.fromkeys(m.turn_id for m in messages)))
@@ -204,16 +208,18 @@ def _result(api, remote, directions=0, helpers=0, *, expected=(), brief="", targ
         positions={id(m):i for i,m in enumerate(items)}
         finals={m.turn_id:positions[id(m)] for m in reversed(messages)}
         if (len(ordered)!=len(mine) or len(messages_in)-len(updates)>1
-                or any(len(m.content)!=1 or m.content[0].type!="input_text" for m in requests)
+                or unexpected_shape
                 or not linked or not linked(assessment,ordered,final,updates,expected)
                 or any(positions[id(msg)]<finals[msg.turn_id] for msg,_ in messages_in)):
             return dict(state="failed",messages=received)
-    elif expected:
+    else:
         # A transport acknowledgement doesn't identify which input a final
         # answers. The list is newest-first, including ties within one second.
-        updates=[(msg,text) for msg,text in messages_in if text!=brief]
-        if (tuple(text for _,text in updates)!=expected or updates[0][0].turn_id!=final.turn_id
-                or any(items.index(msg)<items.index(final) for msg,_ in updates)):
+        # Zero submitted directions is still an exact input history.
+        updates=messages_in[:len(expected)]
+        if (unexpected_shape or received not in (expected, (*expected, brief))
+                or updates and updates[0][0].turn_id!=final.turn_id
+                or any(items.index(msg)<items.index(final) for msg in requests)):
             return dict(state="failed",messages=received)
     children={t.subagent_id for t in turns if t.subagent_id}
     if helpers:

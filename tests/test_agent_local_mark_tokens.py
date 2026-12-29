@@ -1,6 +1,5 @@
 """Built-in routes retain non-precomposable marks in ordinary word tokens."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_models, agent_local, text_rules
@@ -62,12 +61,11 @@ class Marks:
 
 
 class Local(Marks, TestCase):
-    postgres = False
+    hosted = False
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable loopback PostgreSQL")
-class Postgres(Marks, TestCase):
-    postgres = True
+class Hosted(Marks, TestCase):
+    hosted = True
 
 
 class TokenShape(TestCase):

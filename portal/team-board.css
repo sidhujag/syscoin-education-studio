@@ -84,8 +84,24 @@
 }
 #team-board{border-top:1px solid var(--hair);padding-top:14px}
 #team-all{display:flex;align-items:center;gap:4px 12px;border-top:1px solid var(--hair);margin-top:16px;padding-top:10px;flex-wrap:wrap}
-#team-all #workspace-work{display:flex;align-items:center;gap:6px;border:0;color:var(--mint);font-weight:500;white-space:normal}
-#team-all #workspace-work::before{content:"";flex:none;width:13px;height:10px;background:repeating-linear-gradient(var(--mint) 0 1px,transparent 1px 4px);opacity:.9}
+.team-operating #workspace-work{display:flex;align-items:center;gap:4px;border:0;color:var(--mint);font-size:13px;font-weight:500;white-space:normal;padding:6px 4px;min-height:40px;text-align:start;line-height:1.2}
+#directory.team-operating .roster-toolbar:has(>#workspace-work){
+  display:grid;grid-area:2/1;grid-template-columns:minmax(0,1fr) auto;align-items:end;column-gap:4px;min-width:0
+}
+#directory.team-operating .roster-toolbar:has(>#workspace-work) .roster-mode{grid-area:auto;min-width:0}
+@media(max-width:760px){
+  #directory.team-operating .roster-toolbar:has(>#workspace-work){flex:1 1 100%;width:100%}
+}
+@media(max-width:500px){
+  #directory.team-operating .roster-toolbar:has(>#workspace-work) .roster-mode{column-gap:8px}
+  .team-operating .roster-toolbar #workspace-work{max-width:8em}
+}
+@media(max-width:369px){
+  #directory.team-operating .roster-toolbar:has(>#workspace-work) .roster-mode{column-gap:2px}
+  .team-operating .roster-toolbar #workspace-work{padding-inline:0}
+  .team-operating .roster-toolbar #workspace-work::before{display:none}
+}
+.team-operating #workspace-work::before{content:"";flex:none;width:13px;height:10px;background:repeating-linear-gradient(var(--mint) 0 1px,transparent 1px 4px);opacity:.9}
 #team-all .quiet{font-size:13px;padding:6px 4px;min-height:40px}
 #team-all #board-times{margin-inline-start:auto;color:var(--muted);font-size:12px;order:2}
 #team-all:has(#board-times[hidden]) #team-sharing{margin-inline-start:auto}
@@ -488,7 +504,7 @@ html:has(#team-board:focus-within){overflow-anchor:none}
   .team-overview .brand{height:max-content}
   .team-overview :is(.brand,#nav){z-index:0}
   .team-operating :is(#team-working,#ask-aster),
-  #directory.team-operating .roster-mode button,#team-all .quiet,.lane-pages button.quiet,.board-retry{min-width:44px;min-height:44px}
+  #directory.team-operating .roster-mode button,#team-all .quiet,.team-operating #workspace-work,.lane-pages button.quiet,.board-retry{min-width:44px;min-height:44px}
   /* Leave room for touch rounding between adjacent controls, even when the tabs wrap. */
   #directory.team-operating,#directory.team-operating .roster-mode{row-gap:2px}
   #workspace>#work-paused{display:flex;align-items:center;gap:8px}

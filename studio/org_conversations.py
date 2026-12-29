@@ -34,7 +34,7 @@ def _position(before, search):
     raise ValueError("Refresh the channel list.")
 
 
-def _rooms(db, before):
+def _rooms(db, before, *, limit=None):
     # Follow org_groups.groups' current revision and last-post rules. Neither
     # a conclusion nor a historical archive decision hides an active channel.
     if org_discussions.indexed(db):
@@ -85,6 +85,11 @@ def _rooms(db, before):
     # The cursor's compact byte is a 0/1 integer; the SQL sort expression
     # is native boolean. Keep the same ordered key and bind its exact type.
     args=(before[0],bool(before[1]),before[2]) if before else ()
+    # A plain page needs only its exact visible rows and one lookahead.
+    # Search must still inspect the source-masked title before filtering.
+    if limit is not None:
+        query += " LIMIT %s"
+        args += (limit,)
     rows = db.execute(query, args)
     while batch := rows.fetchmany(_SIZE+1):
         rooms = {row["id"]:dict(row) for row in batch}
@@ -99,7 +104,7 @@ def page(db, *, before=None, search=""):
     search = _fold(search)
     position = _position(before, search)
     channels, cursor = [], None
-    for room in _rooms(db, position):
+    for room in _rooms(db, position, limit=None if search else _SIZE+1):
         if search and search not in _fold(room["title"]):
             continue
         if len(channels) == _SIZE:

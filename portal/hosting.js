@@ -1,4 +1,4 @@
-import { $, node, text, ownedReader, elementPlacement, watchReaderScroll } from "./ui.js";
+import { $, node, text, ownedReader, elementPlacement, watchReaderScroll, followFocus } from "./ui.js";
 import { peerCompute } from "./peer-compute.js";
 
 const states={
@@ -14,23 +14,6 @@ const states={
   connected:"Calendar and the two-way audio connection checked in. The meeting host controls admission.",
   stopped:"The worker released the connection."
 };
-
-// A temporarily disabled or replaced control can lose focus to the body.
-// An actual newer interaction cancels the original operation's handoff.
-function followFocus(prior,wheel=false){
-  let moved=false;
-  const interact=()=>{moved=true;};
-  const focused=e=>{if(e.target!==prior&&e.target!==document.body)moved=true;};
-  const events=wheel?["pointerdown","keydown","wheel"]:["pointerdown","keydown"];
-  for(const type of events)document.addEventListener(type,interact,true);
-  document.addEventListener("focusin",focused,true);
-  const finish=()=>{
-    for(const type of events)document.removeEventListener(type,interact,true);
-    document.removeEventListener("focusin",focused,true);
-    return !moved;
-  };
-  return Object.assign(finish,{owns:()=>!moved});
-}
 
 // Reads are explicit. Approval always binds the roster or host shown on screen.
 export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,goalChanged}){
@@ -553,7 +536,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     };
     return Object.assign(finish,{owns});
   }
-  function captureInvitationFocus(kind,body){
+  function capturePanelFocus(kind,body){
     const prior=document.activeElement,action=invitationAction.get(prior);
     const firstRetry=prior===refresh&&(founder()||!team&&settings()?.founder_pending===true);
     if(kind==="read"&&independent()&&(prior===$("sharing-title")||firstRetry)){
@@ -562,6 +545,24 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     }
     if(kind==="assembly"&&panel.contains(prior)&&(body?.founder||["invite","succession_invite"].includes(body?.action)))
       return captureFocus(()=>!team||!recent()?focusSetup():focusOn(secret?reveal:heading,secret?invitation:assembly));
+    if(kind==="pulse"&&[pick,toggle].includes(prior)){
+      // The read lock can blur a still-current Meet action. Never restore
+      // focus to a different host, proof or revision after polling.
+      const stamp=()=>{
+        const option=selected();
+        return JSON.stringify([host?.slot,host?.revision,host?.reader,option?.slot,option?.proof,option?.label]);
+      };
+      const before=stamp(),stayed=followFocus(prior,true);
+      return current=>{
+        const owned=stayed();
+        if(!current)return;
+        // A disabled control can keep native focus through the lock. Retire
+        // that exact stop even if a newer gesture already cancelled restoration.
+        if(!owned||prior.disabled||!prior.getClientRects().length||stamp()!==before){
+          if(document.activeElement===prior)prior.blur();
+        }else if(document.activeElement===document.body)prior.focus({preventScroll:true});
+      };
+    }
     if(kind==="pulse"&&[suggestion,send].includes(prior)){
       // Locking a pending read can blur an unchanged invitation draft action.
       const stamp=()=>{
@@ -575,19 +576,24 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
            prior.getClientRects().length&&stamp()===before)prior.focus({preventScroll:true});
       });
     }
-    if(kind==="pulse"&&action)return captureFocus(()=>{
-      if(!recent()||!settings()||document.activeElement!==document.body)return;
-      const target=[...invitations.querySelectorAll("button:not(:disabled)")].find(b=>{
-        const next=invitationAction.get(b);
-        return next?.ref===action.ref&&next.revision===action.revision&&next.action===action.action;
+    if(kind==="pulse"&&action){
+      const reveal=elementPlacement(prior)?.full;
+      return captureFocus(()=>{
+        if(!recent()||!settings()||document.activeElement!==document.body)return;
+        const target=[...invitations.querySelectorAll("button:not(:disabled)")].find(b=>{
+          const next=invitationAction.get(b);
+          return next?.ref===action.ref&&next.revision===action.revision&&next.action===action.action;
+        });
+        if(!target)return;
+        if(reveal&&!elementPlacement(target)?.full)focusOn(target);
+        else target.focus({preventScroll:true});
       });
-      target?.focus({preventScroll:true});
-    });
+    }
   }
   async function request(kind="read",body=null,beforeInspect){
     if(!active()||inFlight)return;
     const call=++generation, last=selected(), full=kind==="read";
-    const restore=captureInvitationFocus(kind,body);
+    const restore=capturePanelFocus(kind,body);
     const restoreCPU=kind==="pulse"?cpu.captureFocus():null;
     const reader=full&&!restore?ownedReader(refresh,{current:()=>call===generation&&active()}):null;
     const parking=reader&&panel.querySelector(":scope > summary");

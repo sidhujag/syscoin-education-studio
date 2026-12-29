@@ -127,9 +127,12 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     // hide its trigger, closing the menu while the reader is using it.
     const active=focusedControl(),file=mediaControl(active);
     if(active?.closest(":popover-open"))return save();
-    // A replacement status can already be in view. Following the old
-    // bottom here would scroll it out of a short reader.
-    if(active?.matches("[role=status]")&&inView(active))return save();
+    // A visible replacement normally supersedes the old bottom. Widening
+    // the pane can also clamp a reader to the new bottom, exposing a status
+    // they had scrolled past. In that case restore the message they were reading.
+    const clamped=top>box.scrollHeight-box.clientHeight;
+    const reading=anchor&&!end&&!keepFocus&&paneResized()&&clamped;
+    if(!reading&&active?.matches("[role=status]")&&inView(active))return save();
     const row=anchor&&Array.from(box.children).find(n=>id(n)===anchor);
     const rect=(row||(mediaOnly?article:null))?.getBoundingClientRect(),edge=box.getBoundingClientRect().top;
     // A focused message can shrink before its resize notification. If the
@@ -141,7 +144,7 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     // Native anchoring can move the log while keeping the same message
     // in view. Respect a gesture or a direct scroll to another message
     // even if its scroll event hasn't arrived yet.
-    const moved=box.scrollTop!==top&&top<=box.scrollHeight-box.clientHeight&&
+    const moved=box.scrollTop!==top&&!clamped&&
       (motion.snapshot()||!rect||rect.bottom<=edge||rect.top>=edge+box.clientHeight);
     // A refresh can close a menu and then grow its message. Keep the
     // returned trigger in view through that reflow. On an actual pane
@@ -161,7 +164,7 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     if(end){
       // An incoming post can hide the intermediate scroll event. If the
       // saved position no longer fits the new width the browser clamped it.
-      if(box.scrollTop>=top||(width!==box.clientWidth&&top>box.scrollHeight-box.clientHeight))
+      if(box.scrollTop>=top||(width!==box.clientWidth&&clamped))
         box.scrollTop=box.scrollHeight;
     }else if(rect&&!moved){
       // A wider column can make the current reply much shorter. Keep

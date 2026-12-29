@@ -1265,6 +1265,9 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     const follow=retrying||requestedReply?.follow&&document.activeElement===log&&!motion.snapshot();
     requestedReply=restorePage=reload=null;
     const divider=dividerFor(next);
+    // The divider compares page boundaries. Inline cards then bind to the
+    // validated thread they are being drawn in, including on the first read.
+    page=next;
     apps()?.updateQuestion(next);
     const author=id=>Object.hasOwn(next.names||{},id)?next.names[id]:name(id);
     const rows=displayPosts([next.root,...next.items]),entries=rows.map(item=>{
@@ -1288,7 +1291,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       old.remove();
     }
     entries.forEach((entry,i)=>{if(entry!==log.children[i])log.insertBefore(entry,log.children[i]||null);});
-    decorate(log,rows);page=next;readAt=Date.now();controls();
+    decorate(log,rows);readAt=Date.now();controls();
     if(focus){
       const target=messageAt(log,focus);
       if(target)focusMessage(target,follow);

@@ -2130,6 +2130,104 @@ test("An independent text-only DM keeps Apps separate from media and owner contr
   assert.deepEqual(writes,[]);
 });
 
+for(const width of [320,1180])for(const place of ["root","reply"])
+test("Thread cards · first read and private retry from the "+place+" at "+width,async t=>{
+  const {p,dm,history,card,channel,human,requests,writes,state}=await mount(t,{width});
+  signedPrivateCard(card,history);
+  const inReply=place==="reply",root=inReply?38:39;
+  card.destination={thread:"group:8",root:inReply?root:0};
+  card.audience="#Infrastructure · 3 people";
+  const first=history[root-1],items=inReply?[history.at(-1)]:[];
+  if(inReply){
+    first.discussion=items[0].discussion={root,count:1,latest:card.event,participants:["eng"],
+      member_id:first.member_id,body:first.body,updated_at:items[0].created_at};
+    items[0].reply={id:root,member_id:first.member_id,body:first.body};
+  }
+  await p.route("**/api/studio?op=conversation**",route=>{
+    const q=new URL(route.request().url()).searchParams;
+    if(!q.has("root"))return route.fallback();
+    assert.equal(q.get("root"),String(root));
+    return route.fulfill({json:{thread:"group:8",group:{...channel,members:["eng"],people:[human]},
+      names:{[human.id]:human.name},root:first,items}});
+  });
+  const responses=()=>requests.filter(b=>b.action==="respond");
+  state.hook=body=>body.action!=="respond"?undefined:responses().length===1?
+    {error:"lost-receipt"}:{event:card.event,submitted:true};
+  await dm();
+  const channelLink=p.locator('#chat-rail [data-thread="group:8"]');
+  if(!await channelLink.isVisible())await p.locator("#rail-toggle").click();
+  await channelLink.click();
+  const post=p.locator('#messages [data-message="'+root+'"]');
+  if(inReply)await post.locator(".thread-summary").click();
+  else await chooseMessageAction(post,"Reply in thread");
+  const row=p.locator('.discussion-list [data-message="'+card.event+'"]');
+  const choice=button(row,"Choose build");
+  await choice.waitFor();
+  if(width===320)await choice.tap();else await choice.press("Enter");
+  const field=row.getByLabel("Build",{exact:true});
+  assert.equal(await field.count(),1);await field.selectOption({label:"B"});
+  assert.equal(responses().length,0);
+  await button(row,"Send privately").click();
+  await button(row,"Retry same response").press("Enter");
+  await row.getByText("Sent privately.",{exact:true}).waitFor();
+  const sent=responses();assert.equal(sent.length,2);assert.deepEqual(sent[0],sent[1]);
+  assert.equal(sent[0].event,card.event);assert.equal(sent[0].stamp,card.stamp);
+  assert.deepEqual(sent[0].values,{build:"B"});assert.deepEqual(writes,[]);
+});
+
+test("Thread cards · widening the reader restores the earlier reply while a response is pending",async t=>{
+  const {p,dm,history,card,channel,human,requests,writes,state}=await mount(t,{width:1180,height:760});
+  signedPrivateCard(card,history);
+  const root=history.at(-2),items=history.map((post,i)=>({...post,id:40+i}));
+  delete history.at(-1).app_card;
+  card.event=channel.latest=items.at(-1).id;
+  card.destination={thread:"group:8",root:root.id};card.audience="#Infrastructure · 3 people";
+  root.discussion={root:root.id,count:items.length,latest:card.event,participants:["eng"],updated_at:root.created_at,body:root.body,member_id:root.member_id};
+  await p.route("**/api/studio?op=conversation**",route=>{
+    if(!new URL(route.request().url()).searchParams.has("root"))return route.fallback();
+    return route.fulfill({json:{thread:"group:8",group:{...channel,members:["eng"],people:[human]},
+      names:{[human.id]:human.name},root,items}});
+  });
+  const receipt=Promise.withResolvers();
+  state.hook=b=>b.action==="respond"?receipt.promise:undefined;
+  t.after(()=>receipt.resolve({event:card.event,submitted:true}));
+  await dm();await p.locator('#chat-rail [data-thread="group:8"]').click();
+  await p.locator('#messages [data-message="'+root.id+'"] .thread-summary').click();
+  const pane=p.locator(".discussion-list"),row=pane.locator('[data-message="'+card.event+'"]');
+  await button(row,"Choose build").press("Enter");
+  await row.getByLabel("Build",{exact:true}).selectOption({label:"B"});
+  await button(row,"Send privately").press("Enter");
+  const pending=row.getByText("Sending privately…",{exact:true});
+  await pending.waitFor();
+  const position=()=>pane.evaluate(box=>new Promise(resolve=>{
+    const observer=new ResizeObserver(()=>{
+      observer.disconnect();
+      const edge=box.getBoundingClientRect().top;
+      const first=[...box.children].find(r=>r.dataset.message&&r.getBoundingClientRect().bottom>edge);
+      resolve({id:first.dataset.message,offset:first.getBoundingClientRect().top-edge,
+        top:box.scrollTop,max:box.scrollHeight-box.clientHeight});
+    });
+    observer.observe(box);
+  }));
+  await position();
+  await pane.evaluate(el=>el.scrollTop=el.scrollHeight-el.clientHeight-500);
+  const before=await position();
+  assert.ok(before.id!==String(card.event)&&before.top>0);
+  await resizeViewport(p,930,640);
+  const narrow=await position();
+  assert.equal(narrow.id,before.id);
+  await resizeViewport(p,1180,760);
+  const back=await position();
+  assert.ok(narrow.top>back.max);
+  assert.equal(back.id,before.id);assert.ok(Math.abs(back.offset-before.offset)<=1);
+  assert.ok(await pending.evaluate(el=>el===document.activeElement));
+  receipt.resolve({event:card.event,submitted:true});
+  await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.equal((await position()).id,before.id);
+  assert.equal(requests.filter(b=>b.action==="respond").length,1);
+  assert.deepEqual(writes,[]);
+});
+
 test("Owner thread has a separate Apps destination and returns to the original thread",async t=>{
   const {p,dm,pick,run,requests,writes}=await mount(t);
   await dm();await p.locator('#chat-rail [data-thread="group:8"]').click();

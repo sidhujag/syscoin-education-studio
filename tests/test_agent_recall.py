@@ -261,13 +261,22 @@ class Recall(TestCase):
         size = agent_recall._BUDGET-overhead
         content = "界"*(size//3)+"x"*(size%3)
         exact,too_big = a.remember(content),a.remember(content+"x")
-        for key,ids in ((exact,[exact]),(too_big,[])):
-            selector = dict(query="",cursor="",open=[key,sample])
-            with a.store() as db:
-                page,pin = agent_recall.capture_page(db,a,selector)
-                self.assertEqual([row["id"] for row in page["items"]],ids)
+        for key,expected in ((exact,content),(too_big,content+"x")):
+            selector=dict(query="",cursor="",open=[key,sample])
+            recovered=[]
+            for _ in range(3):
+                with a.store() as db:
+                    page,pin=agent_recall.capture_page(db,a,selector)
+                    self.assertLessEqual(len(agent_store.encode(page).encode()),agent_recall._BUDGET)
+                    self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
+                recovered.extend(page["items"])
+                if not page.get("cursor"):
+                    break
                 self.assertTrue(page["truncated"])
-                self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
+                selector["cursor"]=page["cursor"]
+            self.assertFalse(page.get("cursor"))
+            self.assertEqual("".join(row["text"] for row in recovered if row["id"]==key),expected)
+            self.assertEqual([row["text"] for row in recovered if row["id"]==sample],["x"])
 
     def test_old_relevant_evidence_then_newer_correction_same_second(self):
         a = self.agent

@@ -710,7 +710,12 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
         by_id={}
         for key,source,at,_,fields,meta in _sources(db,selector["query"],len(ids),agent,only=set(ids)):
             # Version 4 split note sentences only when the first excerpt was empty.
-            parts,_=_ranked_parts(source,fields,terms,identifiers,soft,meta,legacy_excerpt=pin.get("ranking")==4)
+            if pin.get("ranking")==_RANKING:
+                parts,_=_ranked_parts(source,fields,terms,identifiers,soft,meta)
+            else:
+                # Earlier pins selected this exact source, not a fresh query
+                # match. Reconstruct only their original excerpt rules.
+                parts=_snippets(source,fields,terms,identifiers,soft=soft,legacy_excerpt=pin.get("ranking")==4)
             if not any(parts):
                 raise ValueError("A selected local memory changed.")
             record=_record(key,source,at,parts,meta)

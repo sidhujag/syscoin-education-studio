@@ -1257,6 +1257,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #peer-records .peer-text{unicode-bidi:plaintext}
 .peer-contact{max-width:100%;white-space:normal;overflow-wrap:anywhere}
 @media(any-pointer:coarse){.peer-contact{min-height:44px}}
+@media(any-pointer:coarse){.learn-pages>button{min-width:44px;min-height:44px}}
 .learn summary{cursor:pointer;line-height:1.45}
 .learn>summary{font-size:17px;font-weight:550}
 .learn .buttons{flex-wrap:wrap;margin-top:12px}

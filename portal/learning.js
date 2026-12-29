@@ -745,7 +745,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   auth.append("Recent confirmation is required for changes. ",signIn);
   message.setAttribute("role","status");
   const body=node("div"),actions=node("div","buttons"),access=box.id==="permissions";actions.append(retry,forget);
-  const pages=node("div","buttons"),latest=button("Back to latest experiments",()=>read(true,latest,""),"quiet"),
+  const pages=node("div","buttons learn-pages"),latest=button("Back to latest experiments",()=>read(true,latest,""),"quiet"),
     older=button("Older experiments",()=>read(true,older,olderStudies),"quiet");
   pages.hidden=true;pages.append(latest,older);
   toolbar.append(asOf,refresh);box.append(toolbar,auth,body,pages,message,actions);

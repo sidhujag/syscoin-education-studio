@@ -234,17 +234,58 @@ class Accounting(TestCase):
         self.assertEqual(self.invoke("two")["state"], "held")
         self.assertEqual(self.invoke("owner", peer=False)["state"], "completed")
 
-    def test_old_slots_default_closed_and_regrant_keeps_history(self):
+    def legacy_slot(self):
         self.grant(peer_calls=0)
         db = self.f.db
         db.execute("ALTER TABLE agent_model_runs DROP COLUMN peer_reply")
         db.execute("ALTER TABLE agent_model_grants DROP COLUMN peer_calls")
         db.execute("ALTER TABLE agent_model_grants DROP COLUMN peer_budget")
+        return db
+
+    def test_old_slots_default_closed_and_regrant_keeps_history(self):
+        db = self.legacy_slot()
         self.assertEqual(self.invoke("peer")["state"], "held")
         self.assertEqual(self.invoke("owner", peer=False)["state"], "completed")
         self.grant()
         self.assertEqual(self.invoke("peer")["state"], "completed")
         self.assertEqual([r[0] for r in db.execute("SELECT peer_reply FROM agent_model_runs ORDER BY rowid")], [0, 1])
+
+    def upgrade_during_owner_request(self, *, before_post):
+        self.legacy_slot()
+
+        def provider(*args, **kwargs):
+            if before_post:
+                self.grant("openai:second")
+            kwargs["before_post"]()
+            if not before_post:
+                self.grant("openai:second")
+            return RESULT
+
+        self.model.side_effect = provider
+        reply = self.invoke("owner", peer=False)
+        self.assertEqual((reply["state"], reply["text"], reply["cost_micros"]), ("completed", "Checked.", 10))
+        self.assertEqual(self.invoke("owner", peer=False), reply)
+        self.assertEqual(self.invoke("peer")["state"], "held")
+        self.model.assert_called_once()
+
+    def test_another_grant_upgrades_schema_before_owner_dispatch(self):
+        self.upgrade_during_owner_request(before_post=True)
+
+    def test_another_grant_upgrades_schema_while_owner_answer_is_in_flight(self):
+        self.upgrade_during_owner_request(before_post=False)
+
+    def test_changed_terms_without_new_generation_still_withhold_the_answer(self):
+        db = self.legacy_slot()
+
+        def provider(*args, **kwargs):
+            self.grant("openai:second")
+            db.execute("UPDATE agent_model_grants SET peer_calls=1 WHERE route=?", (ROUTE,))
+            db.commit()
+            return RESULT
+
+        self.model.side_effect = provider
+        reply = self.invoke("owner", peer=False)
+        self.assertEqual((reply["state"], reply["text"], reply["cost_micros"]), ("failed", "", 10))
 
     def test_unknown_stays_reserved_after_expiry_even_when_another_route_is_selected(self):
         self.grant()

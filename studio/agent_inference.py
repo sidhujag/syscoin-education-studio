@@ -237,17 +237,29 @@ def _ready(db, row):
     return bool(pin and hmac.compare_digest(pin, row["pin"]))
 
 
+def _grant_terms(row):
+    # A grant on another route can add columns while this one is in flight.
+    # A legacy grant already has the same restrictions as the schema defaults.
+    return {"peer_calls": 0, "peer_budget": None, **row}
+
+
+def _grant_current(db, row):
+    current = db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",
+                         (row["actor"], row["route"])).fetchone()
+    return current is not None and _grant_terms(current) == _grant_terms(row) and _ready(db, current)
+
+
 def discover(db, actor):
     """No tokens, inference requests, environment names or internet probes."""
     result = []
     for row in db.execute("SELECT * FROM agent_model_grants WHERE actor=? ORDER BY route", (actor,)):
+        row = _grant_terms(row)
         result.append(dict(models.capabilities(row["route"]), efforts=json.loads(row["efforts"]),
                            tools=json.loads(row["tools"]), delegate=bool(row["delegate"]),
                            private=bool(row["private"]), available=_ready(db, row), payer=row["payer"],
                            input_rate=row["input_rate"], output_rate=row["output_rate"],
                            calls=row["calls"], budget_micros=row["budget"],
-                           peer_calls=row["peer_calls"] if "peer_calls" in row.keys() else 0,
-                           peer_budget_micros=row["peer_budget"] if "peer_budget" in row.keys() else None))
+                           peer_calls=row["peer_calls"], peer_budget_micros=row["peer_budget"]))
     return result
 
 
@@ -1064,8 +1076,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 current = before_send(tx, target) if personal is not None else before_send(tx)
                 if current is False:
                     return False
-            return _ready(tx, row) and row == tx.execute(
-                "SELECT * FROM agent_model_grants WHERE actor=? AND route=?", (actor, target)).fetchone()
+            return _grant_current(tx, row)
 
         if (sponsored is not None or before_send is not None or frame) and not authorized(db):
             return _hold(target, "Authorization changed before dispatch.")
@@ -1228,8 +1239,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     with _write(store) as db:
         if delay:
             ticket.cooldown(db, now + (elapsed + 999)//1000 + delay)
-        current = db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?", (actor, target)).fetchone()
-        if state == "completed" and (current != row or not _ready(db, row)):
+        if state == "completed" and not _grant_current(db, row):
             state, reason, text, proposal = "failed", agent_outcomes.GRANT_CHANGED, "", None
         if state == "completed" and frame and not frame.current(db):
             state, reason, text, proposal = "failed", agent_outcomes.CONTEXT_WITHDRAWN, "", None

@@ -1,4 +1,4 @@
-"""Reviewer-local examples and the bounded summary shared with Studio."""
+"""An independent review of a release. Worked examples are an optional local aid."""
 import json
 import re
 
@@ -16,15 +16,33 @@ def _hash(value):
     return type(value) is str and _HASH.fullmatch(value)
 
 
+def assess(selected, *, summary, ok):
+    """Bind a public description of an independent check to the assigned version."""
+    card = selected["record"]["review"]
+    if card["state"] != "pending":
+        raise ValueError("Select the pending review source.")
+    artifact = agent_peer_tools.validate(selected["artifact"])
+    result = dict(stamp=digest(card), artifact_digest=digest(artifact), summary=summary, ok=ok)
+    validate(result, result["stamp"], artifact)
+    return result
+
+
 def validate(report, stamp, artifact=None):
     """Check the exact signed summary without receiving examples or running a tool."""
-    if type(report) is not dict or report.get("assessment") not in ("examples","wasm"):
-        raise ValueError("Provide a private review report.")
+    if (type(report) is not dict or not _hash(stamp) or report.get("stamp") != stamp
+            or not _hash(report.get("artifact_digest")) or type(report.get("ok")) is not bool):
+        raise ValueError("Check the current release and the review outcome.")
+    if artifact is not None and report["artifact_digest"] != digest(artifact):
+        raise ValueError("The exact reviewed implementation changed.")
+    if set(report) == {"stamp", "artifact_digest", "summary", "ok"}:
+        agent_tools._plain(report["summary"], 240)
+        return
+    if report.get("assessment") not in ("examples","wasm"):
+        raise ValueError("Provide a public summary or a local example report.")
     executable = report["assessment"] == "wasm"
     inputs, passed = report.get("inputs"), report.get("passed")
     if (set(report) != (_FIELDS | {"module_sha256"} if executable else _FIELDS)
-            or not all(_hash(report[k]) for k in ("stamp","artifact_digest","suite_sha256","observations_sha256"))
-            or report["stamp"] != stamp
+            or not all(_hash(report[k]) for k in ("suite_sha256","observations_sha256"))
             or type(inputs) is not list or not 2 <= len(inputs) <= _MAX_EXAMPLES
             or not all(map(_hash,inputs)) or len(set(inputs)) != len(inputs)
             or type(report["total"]) is not int or report["total"] != len(inputs)
@@ -32,8 +50,7 @@ def validate(report, stamp, artifact=None):
             or report["ok"] is not (passed == len(inputs))
             or executable and not (_hash(report["module_sha256"]) or not passed and report["module_sha256"]=="")):
         raise ValueError("Check the review counts, digests and distinct inputs.")
-    if artifact is not None and (report["artifact_digest"] != digest(artifact)
-            or executable != (artifact["abi"] == agent_wasm.ABI)):
+    if artifact is not None and executable != (artifact["abi"] == agent_wasm.ABI):
         raise ValueError("The exact reviewed implementation changed.")
 
 

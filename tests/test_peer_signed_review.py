@@ -91,6 +91,38 @@ class SignedReview(TestCase):
         self.card = peers.records(p.b.sync())[p.key]
         self.denied = peers.HTTPStatusError
 
+    def test_independent_review_can_explain_a_check_without_a_run_or_example_inputs(self):
+        p = self.peer
+        from tests.test_peer_signoffs import records
+        selected = p.b.review_source(self.card, grant=p.gb)
+        with patch.object(agent_wasm, "run", side_effect=AssertionError("Inspection is local.")):
+            summary = "Compared the declared inputs with the documented interface."
+            report = reviews.assess(selected, summary=summary, ok=True)
+            self.assertEqual(set(report), {"stamp", "artifact_digest", "summary", "ok"})
+            for bad in (dict(summary=""), dict(summary="x"*241), dict(ok=1),
+                        dict(inputs=[]), dict(summary="\x00"), dict(stamp="e"*64)):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    reviews.validate(dict(report, **bad), report["stamp"], selected["artifact"])
+            args = dict(grant=p.gb, decision="evaluate", operation="manual-check", report=report)
+            result = p.b.review_tool(self.card, **args)
+            self.assertEqual(result, dict(id=p.key, state="checked"))
+            self.assertEqual(p.b.review_tool(self.card, **args), result)
+            self.assertRaises(ValueError, p.b.review_tool, self.card,
+                              **dict(args, report=None, cases=CASES))
+            latest = records(p.b.sync())[p.key]["review"]
+            self.assertEqual(latest["evaluation"], dict(summary=summary, ok=True))
+            self.assertGreaterEqual(latest["reviews_left"], 1)
+
+    def test_nonpassing_inspection_rejects_only_the_exact_submission(self):
+        p = self.peer
+        selected = p.b.review_source(self.card, grant=p.gb)
+        report = reviews.assess(selected, summary="The description omits a required permission.", ok=False)
+        self.assertRaises(ValueError, reviews.validate, dict(report, artifact_digest="1"*64),
+                          report["stamp"], selected["artifact"])
+        result = p.b.review_tool(self.card, grant=p.gb, decision="evaluate",
+                                 operation="inspection", report=report)
+        self.assertEqual(result, dict(id=p.key, state="rejected"))
+
     def test_reply_loss_reconciles_without_another_read_or_execution(self):
         p = self.peer
         actions = []

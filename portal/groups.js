@@ -146,7 +146,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     humans.onclick=openPeople;
     panel.onsubmit=e=>{e.preventDefault();if(e.submitter===$("people-add"))savePerson();};
     confirm.onclick=()=>{
-      if(!saving&&editing()&&allowed()){panel.reset();confirmPeople(group.id);}
+      if(!saving&&editing()&&allowed()&&confirmPeople(group.id,!!(person.value||email.value)))panel.reset();
     };
     copy.onclick=async()=>{
       const here=epoch,room=group,url=location.origin+"/";

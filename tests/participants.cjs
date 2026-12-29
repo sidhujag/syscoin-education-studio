@@ -127,7 +127,7 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false,mouse
       if(f.lost){f.lost=false;throw Error("Receipt lost");}
       return receipt;
     };
-    window.home=participantHome({root:document.querySelector("#participant-home"),api,session:()=>signedIn?fixture.auth:null});
+    window.home=participantHome({root:document.querySelector("#participant-home"),api,session:()=>signedIn?fixture.auth:null,apps:()=>fixture.apps});
     await home.refresh();
   },passiveDirectory);
   return page;
@@ -2758,6 +2758,57 @@ for(const thread of [false,true])test("Participant mentions · Page keys reveal 
   assert.deepEqual((await posts()).map(b=>[b.body,b.mentions,b.reply_to||null]),[["@"+names[1]+" Review",["south"],thread?40:null]]);
 });
 
+test("Participant mentions · apostrophe variants keep the selected identity and caret",async t=>{
+  const p=await mount(t,320),main=p.locator(".ph-main"),draft=main.locator("textarea");
+  await p.evaluate(async()=>{
+    fixture.info.members[0].name="Kai O'Connell";fixture.info.members[1].name="Dára O’Connor";
+    fixture.info.channels[0].revision++;await home.refresh();
+  });
+  const choices=main.locator(".ph-choices"),rows=choices.locator(".ph-pick");
+  await draft.fill("Review, please.");await draft.press(lineStartKey);
+  await p.keyboard.type("@O'Co");
+  assert.deepEqual(await rows.allTextContents(),["@Kai O'Connell","@Dára O’Connor"]);
+  assert.ok(await choices.getAttribute("id"));assert.ok(await rows.first().getAttribute("id"));
+  assert.equal(await draft.getAttribute("aria-controls"),await choices.getAttribute("id"));
+  assert.equal(await draft.getAttribute("aria-activedescendant"),await rows.first().getAttribute("id"));
+  await draft.press("ArrowDown");
+  assert.equal(await draft.getAttribute("aria-activedescendant"),await rows.last().getAttribute("id"));
+  await draft.evaluate(el=>el.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",isComposing:true,bubbles:true})));
+  assert.equal(await draft.inputValue(),"@O'CoReview, please.");
+  await draft.press("Tab");
+  assert.equal(await draft.getAttribute("aria-activedescendant"),null);
+  assert.equal(await draft.getAttribute("aria-controls"),null);
+  assert.equal(await draft.inputValue(),"@Dára O’Connor Review, please.");
+  assert.equal(await draft.evaluate(el=>el.selectionStart),"@Dára O’Connor ".length);
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body.mentions));
+  assert.deepEqual(await posts(),[]);
+  await button(main,"Send message").click();await p.waitForFunction(()=>!home.hasDraft());
+  assert.deepEqual(await posts(),[["kai"]]);
+});
+
+for(const [width,name,spelling,lost] of [[320,"Dára","Da\u0301ra",true],[1180,"Da\u0301ra","Dára",false]])
+test("Participant mentions · completing an accented name preserves the following text at "+width,async t=>{
+  const p=await mount(t,width),draft=typed(p,"Message #Release planning");
+  await p.evaluate(async({name,lost})=>{
+    fixture.info.members[0].name="Dara";fixture.info.members[1].name=name;
+    fixture.lost=lost;fixture.info.channels[0].revision++;await home.refresh();
+  },{name,lost});
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await draft.fill(spelling.slice(1)+", please review.");await draft.press(lineStartKey);
+  await p.keyboard.type("@D");await draft.press("ArrowDown");await draft.press("Tab");
+  const body="@"+name+", please review.";
+  assert.equal(await draft.inputValue(),body);
+  assert.equal(await draft.evaluate(el=>el.selectionStart),1+name.length);
+  assert.deepEqual(await posts(),[]);
+  await button(p,"Send message").click();
+  if(lost)await button(p,"Retry same message").click();
+  await p.waitForFunction(()=>!home.hasDraft());
+  const [sent]=await posts();
+  assert.equal(sent.body,body);assert.deepEqual(sent.mentions,["kai"]);
+  assert.deepEqual(await posts(),lost?[sent,sent]:[sent]);
+  assert.equal(await p.evaluate(()=>fixture.saved.size),1);
+});
+
 test("Participant mentions · an authored name cannot occupy another recipient’s suffix",async t=>{
   const p=await mount(t,1180),draft=typed(p,"Message #Release planning");
   await p.evaluate(async()=>{
@@ -4973,6 +5024,68 @@ for(const [width,height,title] of [[320,310,"Release planning · cross-team curr
  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
 });
 
+for(const width of [320,1180])for(const literal of ["# Channel #1","# · Channel #1"])
+test("Participant channel labels · blank title stays distinct from "+literal+" at "+width,async t=>{
+  const p=await mount(t,width);
+  await p.evaluate(async literal=>{
+    fixture.info.channels[0].title="\u200B";fixture.info.channels[1].title=literal;await home.refresh();
+  },literal);
+  const draft=p.locator(".ph-main textarea");
+  for(const [id,label,expected] of [[1,"Channel #1",""],[2,literal,""],[1,"Channel #1","First draft"]]){
+    await menu(p,width);
+    const row=button(p,label);
+    assert.equal(await row.getAttribute("data-anchor"),"channel:"+id);
+    await row.press("Enter");
+    await p.locator(".ph-main").getByRole("heading",{name:label,exact:true}).waitFor();
+    await draft.waitFor();
+    assert.equal(await draft.inputValue(),expected);
+    if(!expected)await draft.fill(id===1?"First draft":"Second draft");
+  }
+  assert.deepEqual(await p.evaluate(()=>fixture.info.channels.map(g=>g.title)),["\u200B",literal]);
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});
+
+for(const width of [320,1180])test("Participant channel labels · People keeps the exact contact through marker changes at "+width,async t=>{
+  const p=await mount(t,width),side=p.locator(".ph-side"),draft=p.locator(".ph-main textarea");
+  await draft.fill("Keep this channel draft");await p.locator(".ph-main .ph-people").click();
+  const contact=side.locator('[data-anchor="member:ana"]'),caption=side.locator(".ph-heading small");
+  for(const [title,key] of [["#Release planning","Space"],["Design","Space"],["#Release planning","Enter"]]){
+    await caption.evaluate(el=>el.style.fontSize="24px");
+    await contact.focus();const original=await contact.elementHandle();
+    if(key==="Space")await p.keyboard.down(key);
+    await p.evaluate(async title=>{
+      const other=fixture.info.channels[1];other.title=title;other.revision++;await home.refresh();
+    },title);
+    assert.equal(await caption.textContent(),title==="Design"?"#Release planning":"#Release planning · Channel #1");
+    assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+    if(key==="Space")await p.keyboard.up(key);else await p.keyboard.press(key);
+    await side.getByRole("heading",{name:"Ana Cruz",exact:true}).waitFor();
+    await button(side,"Back").press("Enter");
+  }
+  await button(side,"Back").press("Enter");
+  assert.equal(await draft.inputValue(),"Keep this channel draft");
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});
+
+test("Participant channel labels · one prefix and the current marker across People and Tasks",async t=>{
+  const p=await mount(t,320),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  await p.evaluate(async()=>{
+    fixture.info.channels[0].title="#Launch";fixture.info.channels[1].title="Launch";await home.refresh();
+  });
+  assert.equal(await main.locator("h2").getAttribute("aria-label"),"#Launch · Channel #1");
+  assert.equal(await main.locator("textarea").getAttribute("placeholder"),"Message #Launch");
+  await main.locator(".ph-people").click();
+  assert.equal(await side.locator(".ph-heading small").textContent(),"#Launch · Channel #1");
+  await p.evaluate(async()=>{fixture.info.channels[1].title="Design";await home.refresh();});
+  assert.equal(await side.locator(".ph-heading small").textContent(),"#Launch");
+  await button(p,"Back").click();await menu(p,320);
+  assert.equal(await p.locator('[data-anchor="channel:1"]').textContent(),"#Launch");
+  await p.locator('[data-anchor="tasks"]').click();await main.locator(".ph-task").first().click();
+  await button(p,"Discussion in #Launch").click();
+  assert.equal(await side.locator(".ph-thread-title").textContent(),"#Launch");
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});
+
 for(const width of [320,1180])test("Participant channel labels · marked authored graphemes remain exact "+width,async t=>{
  const p=await mount(t,width);
  const values=["👩‍💻 Guide","👩‍💻 Guide","✈️ Flight","✈ Flight","Cafe\u0301","Café","دليلُ الإصدار","دليلُ الإصدار","한글 원문"];
@@ -5160,5 +5273,59 @@ test("Public task directory · dismiss rotated drawer with existing detail "+wid
       el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
   }));
   await p.keyboard.press("Enter");await detail.waitFor({state:"hidden"});
+  assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
+});
+
+for(const width of [320,568])test("Public task directory · guard a draft on compact reselect "+width,async t=>{
+  const p=await mount(t,1180,undefined,{passiveDirectory:true});
+  const side=p.locator(".ph-side"),drawer=p.locator(".ph-sidebar"),search=drawer.locator("input");
+  await p.locator(".ph-main .ph-task").click();
+  const title=await side.locator(".ph-title").elementHandle();
+  await p.evaluate(()=>{
+    // Public task details are read-only. Model a dirty Apps field at the
+    // pane boundary to distinguish dismissal from an actual replacement.
+    const input=document.createElement("input");
+    input.setAttribute("aria-label","Private draft");
+    document.querySelector(".ph-side .ph-content").append(input);
+    fixture.leaves=0;
+    fixture.apps={leave(replacing){
+      if(replacing.contains(input)&&input.value){
+        ++fixture.leaves;
+        if(!fixture.discard)return false;
+        input.value="";
+      }
+    }};
+    fixture.calls.length=0;
+  });
+  const draft=side.getByLabel("Private draft"),back=button(side,"Back");
+  await draft.fill("Check Monday");
+  async function rotate(query){
+    await search.fill(query);
+    await drawer.locator(".ph-list button").focus();
+    await p.setViewportSize({width,height:300});
+    await side.waitFor({state:"hidden"});
+    assert.ok(await drawer.isVisible());
+    await p.keyboard.press("Enter");
+  }
+  await rotate("public educational notes");
+  assert.equal(await p.evaluate(()=>fixture.leaves),0);
+  assert.ok(await title.evaluate(el=>el.isConnected));
+  assert.ok(await back.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),"Check Monday");
+  await p.setViewportSize({width:1180,height:760});
+  await drawer.waitFor();
+  await rotate("Ana Cruz");
+  assert.equal(await p.evaluate(()=>fixture.leaves),1);
+  assert.ok(await drawer.isVisible());
+  assert.equal(await draft.inputValue(),"Check Monday");
+  await p.evaluate(()=>fixture.discard=true);
+  await p.keyboard.press("Enter");
+  await side.getByRole("heading",{name:"Ana Cruz"}).waitFor();
+  assert.equal(await p.evaluate(()=>fixture.leaves),2);
+  await back.press("Enter");
+  assert.ok(await title.evaluate(el=>el.isConnected));
+  assert.equal(await draft.inputValue(),"");
+  await back.press("Enter");
+  await side.waitFor({state:"hidden"});
   assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
 });

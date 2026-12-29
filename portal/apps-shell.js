@@ -642,7 +642,8 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       }
     }
   }
-  function leave(){
+  function leave(replacing){
+    if(replacing&&!panel.canDiscard(replacing))return false;
     ++epoch;leaving=true;dismiss();panel.close();leaving=false;
   }
   function check(){
@@ -776,7 +777,8 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     },
     // A workspace with no preferences yet omits its revision. Keep that
     // first snapshot distinct from a shell that has never had a snapshot.
-    watchContacts:panel.watchContacts,
+    watchContacts:panel.watchContacts,hasDraft:panel.hasDraft,canReplace:panel.canReplace,rememberResponses:panel.rememberResponses,
+    needsResponseCheck:panel.needsResponseCheck,
     updateQuestion(page,retained){panel.updateQuestion(page,retained,orders);},
     changed(value=null,reader){
       const stale=revision!==undefined&&revision!==value;

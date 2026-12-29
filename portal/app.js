@@ -109,6 +109,7 @@ function refreshReceipt(){
   else if(label.data!==message)label.data=message;
 }
 let participant,apps,appLoad;
+const privateResponse=(scope=$("detail"))=>apps?.hasDraft(scope);
 // Optional, including its code and stylesheet. Neither a slow asset nor an
 // obsolete account's callback should hold up or replace a working chat.
 function syncApps(){
@@ -140,10 +141,10 @@ function syncApps(){
       },
       target(inThread){
         if(!owner()||!selected||!$("detail").open||$("detail").classList.contains("former"))return null;
-        if(inThread)return tools.appThread();
+        if(inThread)return tools.appThread(conversationLabel);
         if(thread&&(!thread.startsWith("group:")||!audience||waitingRoster))return null;
         return {destination:{thread:thread||"owner:"+selected,root:0},revision:audience?.revision,
-          label:(thread?"#":"")+$("person").textContent,
+          label:conversationLabel(thread?audience:null),
           readOnly:$("send").hidden||!$("audience").hidden||channelRestricted(audience)};
       }
     });
@@ -238,11 +239,10 @@ const inspection=memberInspection(api,currentMember);
 const meetVideo=meetVideoSettings(api,()=>Date.now()<session?.expires_at*1000?currentMember():null);
 const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,refresh,
   session:()=>session,updated:()=>refresh(),opened:row=>{parkPlain();showConversation(row,true);},
-  confirmPeople(id){
-    if(!owner()||busy||retired||selected!=="group:"+id||pendingPost||!canLeaveChat(false))return;
-    if((learning.hasDraft()||community.hasDraft()||hosting.hasDraft())&&
-      !confirm("Discard other unsaved edits to confirm your account?"))return;
+  confirmPeople(id,editing){
+    if(selected!=="group:"+id||pendingPost||!canConfirmAccount(editing))return false;
     location.assign("/signin.html?confirm=1#channel="+encodeURIComponent(id));
+    return true;
   }
 });
 const voice=voicePanel(api,(id,ended)=>{
@@ -303,10 +303,9 @@ function openTaskChat(row){
     tools.collapse();
     if($("detail").dataset.side)return; // Kept a thread draft at the discard prompt.
   }
-  inboxTarget={thread:row.thread,id:row.id};
   const target=$("messages").querySelector('article[data-message="'+row.id+'"]');
   if(target){focusMessage(target);inboxTarget=null;}
-  else openPage(row.id+1);
+  else openPage(row.id+1,[],null,false,{thread:row.thread,id:row.id});
 }
 // A current contact is a navigation action, not a send or a new permission.
 function openMemberContact(id,profile=true,restore,beforeOpen){
@@ -314,7 +313,7 @@ function openMemberContact(id,profile=true,restore,beforeOpen){
   const reason=switchReason();
   if(reason)return reason;
   if(profileEdits())return "Save or discard your profile changes first.";
-  if(tools.hasDraft()||selected!==id&&chat.hasDraft()&&!parkPlain())
+  if(tools.hasDraft()||selected!==id&&(privateResponse()||chat.hasDraft()&&!parkPlain()))
     return profile?"Finish or clear your draft before opening a profile.":"Finish or clear your draft before opening this chat.";
   const opening=!$("detail").open;
   beforeOpen?.();
@@ -360,7 +359,7 @@ function createReason(){
   const reason=switchReason();
   if(reason)return reason;
   if(profileEdits())return "Save or discard your profile changes first.";
-  if(chat.hasDraft()&&!parkable()||tools.hasDraft())return "Finish or clear your draft before creating a channel.";
+  if(privateResponse()||chat.hasDraft()&&!parkable()||tools.hasDraft())return "Finish or clear your draft before creating a channel.";
 }
 function hasRail(){
   return owner()&&!retired&&session.conversations===true&&state&&!state.founder_pending&&Date.now()<session.expires_at*1000;
@@ -457,7 +456,7 @@ const inbox=inboxPanel({api,name:id=>roster.has(id)?rosterContact(roster.get(id)
     if(retired||!owner()||tools.busy()||tools.hasDraft())return false;
     if(conversation()===key)return !busy;
     if(busy&&key.startsWith("decision:"))return false;
-    if(switchReason()||profileEdits()||document.querySelector("dialog[open]:not(#chat-inbox):not(#detail)")||
+    if(switchReason()||profileEdits()||privateResponse()||document.querySelector("dialog[open]:not(#chat-inbox):not(#detail)")||
        chat.hasDraft()&&(!(key.startsWith("dm:")||key.startsWith("group:"))||!parkPlain())){
       if($("detail").open)text("receipt","New message in your inbox. Finish here to open it.");
       return false;
@@ -470,8 +469,8 @@ const inbox=inboxPanel({api,name:id=>roster.has(id)?rosterContact(roster.get(id)
     if(conversation()===row.thread){
       if($("detail").dataset.side)tools.collapse();
       rail.showChat();
-      inboxTarget=row;
-      if(messageCursor)openPage(null);else refresh();
+      if(messageCursor)openPage(null,[],null,false,row);
+      else{inboxTarget=row;refresh();}
     }else{
       showConversation({...row,title:row.title||(row.thread.startsWith("group:")?"Channel":memberName(row.sender))});
       inboxTarget=row;
@@ -493,6 +492,13 @@ const hosting=hostingPanel({api,visible:()=>!retired&&owner()&&view==="settings"
   fresh:()=>!!session&&Date.now()<expires()&&$("reauth").hidden,
   freshUntil:()=>Math.min(expires(),session?.expires_at*1000),
   settings:()=>config&&!busy&&!$("alert").dataset.offline?config:null});
+function hasWorkspaceDraft({changingSection=false}={}){
+  // Owner section changes retain both pending Learning requests and Apps
+  // inputs. Leaving a guest workspace clears its Apps inputs.
+  return (changingSection?learning.editing():learning.hasDraft())||
+    community.hasDraft()||participant?.hasDraft()||hosting.hasDraft()||
+    (!changingSection||channelsOnly())&&apps?.hasDraft();
+}
 const pool=resourcePanel({api,expires,members:()=>roster,visible:()=>!retired&&owner()&&view==="settings"});
 function updateNotices(){
   $("alert").hidden=!$("workspace-notice").hasChildNodes()&&!$("alert").querySelector(".delivery-notice");
@@ -3021,16 +3027,35 @@ function inspect(id,cursor=null){
   refreshComposer();
   openConversation();
 }
-function canLeaveChat(keepPlain=true){
+function canLeaveChat(){
   if(tools.busy())return false;
-  const draft=chat.hasDraft()||tools.hasDraft();
+  const response=privateResponse(),draft=response||chat.hasDraft()||tools.hasDraft();
   const warning=tools.uncertain()?"Delivery of your thread reply is unconfirmed. ":"";
   if(draft&&busy&&pendingPost?.dispatched)return confirm(warning+"Your message may still be delivered. Close this chat and discard any unsaved edits?");
   if(warning||pendingPost?.uncertain)return confirm(warning+(pendingPost?.uncertain?"Message delivery is unconfirmed. ":"")+
-    (chat.hasDraft()||profileEdits()?"Leave without checking and discard unsaved edits?":"Leave without checking delivery?"));
+    (response||chat.hasDraft()||profileEdits()?"Leave without checking and discard unsaved edits?":"Leave without checking delivery?"));
   if(guidance.editing())return confirm("Leave this chat and discard unsaved profile and message drafts?");
-  return !draft||keepPlain&&parkPlain()||confirm(keepPlain&&plainDrafts.has(conversation())?
+  if(response){
+    if(!confirm("Discard unsent private responses and other unsaved edits in this chat?"))return false;
+    parkPlain();
+    return true;
+  }
+  return !draft||parkPlain()||confirm(plainDrafts.has(conversation())?
     "Discard this draft? Your earlier draft will still be here when you reopen this chat.":"Discard the unsent draft?");
+}
+// Leaving the page also loses edits behind a dialog and parked conversations.
+// Ask once for all of them, keeping the normal unload warning until consent.
+function canLeaveWorkspace(question,formDraft=false){
+  if(tools.busy())return false;
+  const warning=(tools.uncertain()?"Delivery of your thread reply is unconfirmed. ":"")+
+    (pendingPost?.uncertain?"Message delivery is unconfirmed. ":"");
+  if((formDraft||warning||pendingPost||chat.hasDraft()||tools.hasDraft()||profileEdits()||
+      plainDrafts.size||hasWorkspaceDraft())&&!confirm(warning+question))return false;
+  window.removeEventListener("beforeunload",draftWarning);
+  return true;
+}
+function canConfirmAccount(formDraft=false){
+  return owner()&&!retired&&!busy&&canLeaveWorkspace("Discard unsaved edits and drafts to confirm your account?",formDraft);
 }
 function leaveChat(back=true){
   if(!canLeaveChat())return;
@@ -3057,17 +3082,20 @@ function leaveChat(back=true){
 }
 $("close").onclick=leaveChat;
 $("detail").oncancel=e=>{e.preventDefault();if(!rail.back()&&!tools.collapse(true))leaveChat();};
-$("activity").addEventListener("click",event=>{
-  if(!event.target.closest('a[href="/signin.html?confirm=1#activity"]'))return;
-  if(!owner()||retired||busy||view!=="activity"){event.preventDefault();return;}
-  if((chat.hasDraft()||tools.hasDraft()||pendingPost||
-      learning.hasDraft()||community.hasDraft()||hosting.hasDraft())&&
-    !confirm("Discard unsaved edits and drafts to confirm your account?"))event.preventDefault();
+document.addEventListener("click",event=>{
+  if(event.defaultPrevented||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+  const link=event.target.closest?.("a[href]");
+  if(!link||link.target&&link.target!=="_self"||link.origin!==location.origin)return;
+  if(link.pathname==="/signin.html"&&new URLSearchParams(link.search).has("confirm")){
+    if(!$(view)?.contains(link)||!canConfirmAccount())event.preventDefault();
+  }else if(link.matches(".brand")&&!participant?.hasDraft()){
+    // Participant messages already have their own browser unload warning.
+    if(!canLeaveWorkspace("Discard unsaved edits and drafts to reload Studio?"))event.preventDefault();
+  }
 });
 $("meet-video-confirm").onclick=$("call-renew").onclick=e=>{
   e.preventDefault();
-  if(!owner()||!selected||thread||busy||retired)return;
-  if(!canLeaveChat(false))return;
+  if(!selected||thread||!canConfirmAccount())return;
   // Only the roster ID travels through sign-in. Never store a private draft.
   location.assign("/signin.html?confirm=1#member="+encodeURIComponent(selected));
 };
@@ -3081,10 +3109,14 @@ function openQuote(id,reply){
   const offset=reply.getBoundingClientRect().top-top;
   const pageStart=Number(posts.find(row=>row.getBoundingClientRect().bottom>top)?.dataset.message);
   const pageEnd=Number(posts.at(-1)?.dataset.message);
-  inboxTarget={thread:conversation(),id,quote:true};
-  openPage(id+1,[...pageTrail,{cursor:messageCursor,id:Number(reply.dataset.message),offset,pageStart,pageEnd}]);
+  openPage(id+1,[...pageTrail,{cursor:messageCursor,id:Number(reply.dataset.message),offset,pageStart,pageEnd}],
+    null,false,{thread:conversation(),id,quote:true});
 }
-function openPage(cursor,trail=[],preferred=null,keyboard=false){
+function openPage(cursor,trail=[],preferred=null,keyboard=false,target){
+  // The history pager replaces only this log. Ask before changing the return
+  // path or detaching a response, leaving other open readers untouched.
+  if(apps?.canReplace($("messages"))===false)return false;
+  if(target)inboxTarget=target;
   pageTrail=trail;
   meetRead=null;
   clearSchedule();
@@ -3287,8 +3319,8 @@ function drawMessages(list,auth=session){
   $("older").onclick=e=>openPage(list.before,[...pageTrail,{cursor:messageCursor}],$("older"),e.detail===0);
   $("newer").onclick=e=>{
     if(!previous)return;
-    if(previous.id)inboxTarget={thread:conversation(),...previous};
-    openPage(previous.cursor,pageTrail.slice(0,-1),previous.id?null:$("newer"),e.detail===0);
+    openPage(previous.cursor,pageTrail.slice(0,-1),previous.id?null:$("newer"),e.detail===0,
+      previous.id?{thread:conversation(),...previous}:null);
   };
   $("latest").onclick=e=>openPage(null,[],$("latest"),e.detail===0);
   const last=list.reports?.[0];
@@ -3300,7 +3332,8 @@ function drawMessages(list,auth=session){
     // A busy chat can push even the row above the reply off the latest
     // page. Restore the original page edge to keep room on both sides.
     if(!messageCursor&&list.before&&(inboxTarget.pageStart||id)<list.before){
-      openPage((inboxTarget.pageEnd||id)+1);return;
+      if(openPage((inboxTarget.pageEnd||id)+1)===false)inboxTarget=null;
+      return;
     }
     chat.draw(list,tools.decoratePosts);
     const post=messageAt($("messages"),id);
@@ -3663,7 +3696,7 @@ function navigate(verified){
   if(session?.role==="participant"){refresh(session);return;}
   if(!["team","activity"].includes(target)&&!(target==="channels"&&session?.channels)&&
      !(target==="settings"&&owner()))target="team";
-  if(target!==view&&!retired&&(learning.editing()||community.hasDraft()||participant?.hasDraft()||hosting.hasDraft())&&
+  if(target!==view&&!retired&&hasWorkspaceDraft({changingSection:true})&&
      !confirm("Discard unsaved edits and drafts to leave this section?")){
     workIntent=false;workReturning=false;
     if(target==="settings")clearSharing();
@@ -3694,7 +3727,12 @@ function navigate(verified){
   const returningFromWork=workReturning;
   workReturning=false;
   if(target!==view)closeHistory(false);
-  if(target!==view){learning.leave();peers.clear();tools.hide();}
+  if(target!==view){
+    learning.leave();peers.clear();
+    // History can change the section beneath an open conversation. Suspend
+    // its rows only until the same thread and audience have been rechecked.
+    tools.hide($("detail").open);
+  }
   view=target;
   if(view!=="activity")community.clear();
   const heading={team:"The team",activity:"Work",channels:"Channels",settings:"Settings"}[view];
@@ -3909,7 +3947,7 @@ $("send").onsubmit=e=>{
     }
     if(!valid())return;
     pendingPost=null;draft.saved();
-    if(messageCursor)openPage(null);
+    if(messageCursor&&!privateResponse($("messages")))openPage(null);
     // A paused mailbox delays signed workers, not people or a current Live session.
     if(sharedPaused()&&!voice.active()&&!request.payload.meet_reference&&
        (thread?saved.responders||[]:[member]).some(id=>roster.get(id)?.independent)){
@@ -3927,7 +3965,7 @@ $("send").onsubmit=e=>{
   },!draft.fields.media);
 };
 $("logout").onclick=async()=>{
-  if(tools.busy()||((tools.hasDraft()||chat.hasDraft()||plainDrafts.size||participant?.hasDraft()||hosting.hasDraft())&&!confirm("Discard your draft and sign out?")))return;
+  if(!canLeaveWorkspace("Discard your draft and sign out?"))return;
   clean();
   const retry=$("logout"),panel=$("alert");
   if(!signOutReader){

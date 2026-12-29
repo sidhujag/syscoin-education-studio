@@ -640,7 +640,7 @@ def review(db, query="", *, limit=10):
         if observed:=origins.get("observations"):
             result[-1].update(tentative=True,observations=_observation_sources(observed))
         result[-1].update(source="reflection", provenance=_source_labels(origins))
-        if recalled:=_recalled_labels(db,origins):
+        if recalled:=_recalled_labels(db,origins,None,result[-1]["parents"]):
             result[-1]["recalled_provenance"]=recalled
         if entry := views.get(row["id"]):
             result[-1].update(aspect=entry["aspect"], revised=bool(entry["revised"]), replaces=entry["prior"])
@@ -659,7 +659,7 @@ def _reflection_record(db,row,views=None,memo=None):
     record=dict(id="reflection:"+row["id"],source="reflection",at=row["created"],text=body,
                 tentative=True,provenance=_source_labels(origins),
                 importance=LEVELS[row["importance"]],stage=row["stage"])
-    if recalled:=_recalled_labels(db,origins,memo):
+    if recalled:=_recalled_labels(db,origins,memo,json.loads(row["parents"])):
         record["recalled_provenance"]=recalled
     if views is None:
         views=_perspectives(db,"personal",[row["id"]])
@@ -712,11 +712,17 @@ def _source_labels(origins):
                   {entry["source"] for entry in _observation_sources(origins.get("observations",{}))})
 
 
-def _recalled_labels(db,origins,memo=None):
-    """Derived labels for explicitly pinned local records, not another source."""
+def _recalled_labels(db,origins,memo=None,parents=()):
+    """Derived labels of recalled sources and retained reflection ancestry."""
+    from . import agent_observation_turn as attention
     memo={} if memo is None else memo
-    return sorted({source for ident,stamp in origins.get("local_records",{}).items()
-                   if (source:=agent_recall.record_source(db,ident,stamp,memo))})
+    labels={source for ident,stamp in origins.get("local_records",{}).items()
+            if (source:=agent_recall.record_source(db,ident,stamp,memo))}
+    # A normalized internal parent remains a reflection source after its
+    # old exact presentation or cached detail has naturally aged.
+    if any(key.partition(":")[0] not in attention.SOURCES for key in parents):
+        labels.add("reflection")
+    return sorted(labels)
 
 
 def _origin(card):
@@ -1163,11 +1169,12 @@ def _card(db, row):
     if entry := _perspectives(db, row["scope"], [row["id"]]).get(row["id"]):
         view["aspect"] = entry["aspect"]
     origins=json.loads(row["origins"])
-    if json.loads(row["parents"]) or origins.get("observations"):
+    parents=json.loads(row["parents"])
+    if parents or origins.get("observations"):
         view["tentative"] = True
     view.update(source_kind="reflection", origin="internal", source_id="reflection:"+row["id"],
                 who="self", provenance=_source_labels(origins),audience="agent_private")
-    if recalled:=_recalled_labels(db,origins):
+    if recalled:=_recalled_labels(db,origins,None,parents):
         view["recalled_provenance"]=recalled
     return dict(view=view, key=row["id"], scope=row["scope"], origins=origins)
 

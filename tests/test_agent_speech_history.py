@@ -176,6 +176,18 @@ class Speech(TestCase):
         self.assertNotIn("speech", self.history("DM retention", speakers=["Unknown"]))
         self.assertNotIn("speech", self.history("DM retention", speakers=["Nia"], agent=self.p.agent))
 
+    def test_speaker_scope_preserves_normalized_subject_over_later_question_words(self):
+        earlier = "The harbour inspection changed colour."
+        later = "What did we say about the parcel?"
+        for text in (earlier, later):
+            self.say(("user", text), meeting=True, label="Nia")
+        self.say(("user", earlier), meeting=True, label="Pat")
+        for query, expected in (("What did Nia say about the harbour inspection?", earlier),
+                                ("color", earlier), ("parcel", later)):
+            with self.subTest(query=query):
+                row, = self.history(query, speakers=["Nia"], limit=1)["speech"]
+                self.assertEqual((row["display_name"], row["text"]), ("Nia", expected))
+
     def test_explicit_archive_topic_respects_withdrawal_and_source_filters(self):
         query = "mensajes directos"
         public = "El informe incluye los mensajes directos."

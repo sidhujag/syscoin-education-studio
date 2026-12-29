@@ -388,16 +388,14 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     if not rows:
         return []
 
-    def terms(text):
-        return set(client_terms._terms(text)) if speakers else org_episodes._topics(text)
-
-    # The private call archive supplies only exact, presently visible fragments.
-    topics = terms(query)
-    if not speakers:
-        topics -= org_conversation._REFERENCE_FILLER
+    # Keep the archive's normal topic ranking for every speaker. In an
+    # explicitly scoped archive, literal words can break ties (e.g. a
+    # channel name) or supply the entire query when no topic remains.
+    topics = org_episodes._topics(query) - org_conversation._REFERENCE_FILLER
+    literal_query = client_terms._literal_query(query) if speakers else None
     words=client_terms._words(query)
     ids=set()
-    if topics:
+    if topics or literal_query:
         sector = store.member(db, actor)["sector"]
         ids.update(r["id"] for r in org_knowledge.search(db, query, sector=sector, member_id=actor,
                                                          member_only=True, limit=12))
@@ -443,7 +441,8 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             delayed = row["via"] == "Meet" and row["at"] < question["at"]
             if row["at"] > question["at"] or row["after_event"] >= question["id"] and not delayed:
                 continue
-        body_topics, name_topics = terms(row["text"]), terms(name)
+        body_topics, name_topics = org_episodes._topics(row["text"]), org_episodes._topics(name)
+        match = client_terms._match_score(row["text"], *literal_query) if literal_query else 0
         score = len(topics & (body_topics | name_topics))
         # Treat the actual displayed speaker's name as literal text, even
         # if a word elsewhere would have little lexical weight.
@@ -452,6 +451,8 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
         if exact:
             speaker_terms.update(name_topics)
         speaker=(int(exact),len(topics & name_topics))
+        if not topics and literal_query and not match and not exact:
+            continue
         if topics and not score and not exact and row["room_id"] != live:
             if (direct and (scope != "studio" or row["via"] == "Studio call")
                     and (overlap := direct & org_conversation._terms(row["text"]))):
@@ -459,7 +460,7 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             if question and row["via"] == "Studio call":
                 adjacent[key] = row
             continue
-        ranked.append(((*speaker,score), row, body_topics))
+        ranked.append(((*speaker,score,match), row, body_topics))
 
     # A displayed name can also be a subject word. Do not erase literal
     # body evidence because an eligible label happens to contain that word.

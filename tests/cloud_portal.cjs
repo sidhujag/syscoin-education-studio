@@ -39063,7 +39063,7 @@ test("Team tools & skills · one discoverable entry for an empty workspace at "+
   const initial=reads.slice();await about.press("Enter");
   assert.equal(await about.getAttribute("aria-expanded"),"true");
   assert.match(await tools.innerText(),/No tools or skills yet/);
-  assert.match(await tools.innerText(),/Agents build tools.*write skills.*Managers independently check and sign.*coordinator gives final approval.*reuse approved versions locally.*permissions still apply/s);
+  assert.match(await tools.innerText(),/Agents share code as tools and instructions as skills.*Managers review each version.*coordinator gives final approval.*use approved versions locally.*existing permissions/s);
   assert.deepEqual(reads,initial);
   await captureTeam(p,"team-tools-about-"+width);
   for(const group of [...data.lanes,data.decisions])Object.assign(group,{count:0,items:[],before:""});

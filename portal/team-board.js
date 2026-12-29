@@ -342,7 +342,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       list.append(entries);
       if(group.before||more)list.append(controls(key,group,more));
     }
-    if(openTools)list.append(node("p","tools-note","Agents build tools and write skills that can combine them. Managers independently check and sign each version. The coordinator gives final approval. Agents reuse approved versions locally in the runtime they choose. Existing permissions still apply."));
+    if(openTools)list.append(node("p","tools-note","Agents share code as tools and instructions as skills. Managers review each version before the coordinator gives final approval. Agents use approved versions locally with their existing permissions."));
     section.append(bar,list);
     if(!catalog.firstChild?.isEqualNode(section))catalog.replaceChildren(section);
   }

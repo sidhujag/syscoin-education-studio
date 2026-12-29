@@ -122,26 +122,30 @@ class Independence(unittest.TestCase):
         self.assertEqual(self.before["result"]["text"], read(self.first, "work")["expected"])
         self.assertTrue(self.before["correct"])
 
-    def test_two_new_tools_approved_only_after_independent_new_inputs(self):
+    def test_only_selected_examples_transfer_and_recipients_test_private_methods(self):
         joined = read(self.second, "attach")
         self.assertNotEqual(joined["peer_identity"], joined["identity"])
-        for folder, name, author, review in zip(
-                (self.first, self.second), ("local", "peer"), (demo.AUTHOR, demo.PEER), joined["reviews"]):
+        self.assertCountEqual(self.after["examples_from"], [demo.AUTHOR, demo.PEER])
+        for folder, name, author, recipient in (
+                (self.first, "local", demo.AUTHOR, joined["peer_identity"]),
+                (self.second, "peer", demo.PEER, joined["identity"])):
             artifact = read(folder, name)
             manifest = artifact["manifest"]
             self.assertEqual(manifest["source"], (folder / f"{name}.wat").read_text())
             self.assertEqual(manifest["capabilities"], [])
-            self.assertEqual(review["transfer"]["digest"], artifact["digest"])
-            self.assertNotEqual(review["transfer"]["reviewer"], author)
-            self.assertEqual(review["transfer"]["review"], "pending")
-            self.assertEqual(review["observed"]["passed"], 2)
-            self.assertTrue(review["observed"]["ok"])
-            self.assertTrue({c["input"] for c in manifest["tests"]}.isdisjoint(
-                c["input"] for c in review["checks"]))
-        self.assertEqual(joined["peer_use"]["value"], joined["trial"]["output"])
+            lesson = joined["lessons"][author]
+            self.assertEqual(lesson["selection"]["kind"], "memory")
+            self.assertEqual(lesson["selection"]["actor"], author)
+            self.assertEqual(lesson["learned"]["author"], recipient)
+            self.assertNotEqual(lesson["learned"]["digest"], artifact["digest"])
+            self.assertEqual(len(lesson["checks"]), 2)
+            for case in lesson["checks"]:
+                self.assertNotIn(case["trial"]["input"], {r["input"] for r in manifest["tests"]})
+                self.assertEqual(case["receipt"]["value"], case["trial"]["output"])
+                self.assertEqual(case["receipt"]["digest"], lesson["learned"]["digest"])
         dispatch = read(self.second, "dispatch")
         self.assertEqual(dispatch["consumed"]["value"], dispatch["peer_case"]["output"])
-        self.assertEqual(dispatch["consumed"]["digest"], read(self.second, "peer")["digest"])
+        self.assertEqual(dispatch["consumed"]["digest"], joined["lessons"][demo.PEER]["learned"]["digest"])
         self.assertIn("no longer current", self.after["withdrawn_selection"])
 
     def test_blind_matched_workload_and_identical_resource_ceilings(self):
@@ -157,7 +161,7 @@ class Independence(unittest.TestCase):
                 self.assertIsNone(single["plan"])
                 self.assertIsNone(team["plan"])
             elif single["plan"] is None:
-                self.assertEqual(team["source"], "peer")
+                self.assertEqual(team["source"], "peer_examples")
             else:
                 self.assertEqual(single["plan"]["plan"], team["plan"]["plan"])
                 self.assertEqual(single["inferences"][0]["tokens"], team["inferences"][0]["tokens"])
@@ -205,7 +209,7 @@ class Independence(unittest.TestCase):
                     self.assertIn("allowance", held["reason"])
         self.assertEqual(self.after["scores"]["alone"]["exact"], 3)
         self.assertEqual(self.after["scores"]["opted"]["exact"], 6)
-        self.assertEqual(self.after["scores"]["opted"]["peer_uses"], 3)
+        self.assertEqual(self.after["scores"]["opted"]["peer_examples"], 3)
         self.assertEqual(self.after["additional_exact"], 3)
 
     def test_full_summary_control_counts_only_actual_calls_and_attempts(self):

@@ -2,15 +2,14 @@
 
 The trusted host holds the grading inputs. The coordinator sees commitments,
 offers and receipts. A worker receives only its own public assignment and the
-examples its operator has offered to use and distribute with generated tools.
+examples its operator supplied for private practice.
 """
 from dataclasses import asdict, dataclass
 import json
 import sqlite3
 
-from studio import agent_inference, agent_local, agent_models, agent_outcomes, agent_practice, agent_relay, agent_tools, org_expenses, org_portable_tools
+from studio import agent_inference, agent_local, agent_models, agent_outcomes, agent_practice, agent_relay, org_expenses
 from studio.agent_connector import Unavailable
-from tests import portable_review as agent_review
 from studio.agent_mission import Mission
 from studio.agent_store import digest, identifier, text
 
@@ -19,7 +18,6 @@ from studio.agent_store import digest, identifier, text
 class Problem:
     brief: str
     expected: str
-    holdouts: list
     selection: dict | None = None
 
 
@@ -99,7 +97,7 @@ class Challenge:
         self.tasks = {}
         self.witness = witness
         self.commitment = _terms(self.people, problems, witness)
-        training, blind, targets = set(), set(), set()
+        training, targets = set(), set()
         for person in self.people.values():
             if set(person.examples) - problems.keys():
                 raise ValueError("Choose examples only for a registered problem.")
@@ -111,19 +109,13 @@ class Challenge:
             text(problem.expected, 64000)
             targets.update(line.strip() for line in problem.brief.splitlines())
             targets.add(problem.brief.strip())
-            if problem.holdouts or any(case in p.examples for p in self.people.values()):
-                agent_tools._tests(problem.holdouts, dict(input="string", output="string"), minimum=2)
-                for row in problem.holdouts:
-                    if row["input"].strip() in blind:
-                        raise ValueError("Each independent review requires fresh examples.")
-                    blind.add(row["input"].strip())
             for member, person in self.people.items():
                 need = identifier(f"{identifier(case)}:{identifier(member)}")
                 if need in self.tasks:
                     raise ValueError("Give each assignment its own key.")
                 self.tasks[need] = (case, member)
-        if training.intersection(blind) or targets.intersection(training | blind):
-            raise ValueError("Keep demonstration, holdout and target inputs separate.")
+        if targets.intersection(training):
+            raise ValueError("Keep demonstration and target inputs separate.")
         self.board.start(self.objective, goals=self.tasks, limit=limit,
                          participants={m: [k for k, (_, who) in self.tasks.items() if m == who]
                                        for m in self.people},
@@ -157,7 +149,7 @@ class Challenge:
                 offers.append(offer)
         return offers
 
-    def _respond(self, member, case, jobs, assigned, review=None):
+    def _respond(self, member, case, jobs, assigned):
         author = self.people[member].agent
         for job in jobs:
             trace = job.get("trace", {})
@@ -165,17 +157,9 @@ class Challenge:
                 continue
 
             recipient = self.people[job["member"]].agent
-            if review and not recipient._binding.can_use_methods:
-                continue
 
             def requested(workspace=None, *, prior=job["operation"]):
-                if not assigned(workspace, prior=prior):
-                    return False
-                if workspace is not None and review:
-                    recipient._studio._check_method_access(workspace, recipient._binding)
-                    if not org_portable_tools._active(workspace, review["tool"], review["version"], author._studio._now()):
-                        raise Unavailable("The reviewed method is no longer available.")
-                return True
+                return assigned(workspace, prior=prior)
 
             if not requested():
                 continue
@@ -185,8 +169,7 @@ class Challenge:
             try:
                 # The relay checks the original reply checksum on replay.
                 # Never send a different draft already queued by this person.
-                body = ("A reviewed method is available for our assignment." if review
-                        else "I have no new reviewed method to share for this assignment.")
+                body = "My practice is private. I have no reviewed method to share."
                 answer = agent_relay.queue(author, "", body, kind="reply", parent=request, reserved=True)
             except ValueError:
                 raise Unavailable("A separate answer owns the original question.") from None
@@ -225,7 +208,7 @@ class Challenge:
                 selection=problem.selection if method != "answer" else None,
                 examples=person.examples.get(case) if method == "practice" else None,
                 tool="auto" if method == "apply" else "", exact=method != "answer",
-                shared=method == "apply", contacts={}, require_route=True, evaluation=dict(check_id=operation,
+                contacts={}, require_route=True, evaluation=dict(check_id=operation,
                         expected=problem.expected, reviewer=self.board.coordinator.actor))
             if not self.board.bind_goal(operation, goal):
                 raise Unavailable("Recover the original worker's assignment first.")
@@ -256,11 +239,10 @@ class Challenge:
                 return assigned()
 
             # Keep the route fence through practice and the first inference.
-            # A lost shared tool response reuses its exact operation key.
             state = agent_local.run(agent, goal=goal, steps=2 if phase == "learn" else 1,
                                     route=route, effort=effort,
                                     assigned=assigned,
-                                    selection=selected if recover or method in ("apply", "answer") else None)["state"]
+                                    selection=selected)["state"]
         if state not in ("completed", "failed", "help"):
             return dict(state=state, operation=operation, goal=goal)
         def stopped():
@@ -268,38 +250,9 @@ class Challenge:
 
         if not assigned():
             return stopped()
-        review = None
-        learned = None
         if method == "practice":
-            with agent.store() as db:
-                row = db.execute("SELECT value FROM checkpoints WHERE goal=? AND phase='learn'", (goal,)).fetchone()
-                if row:
-                    learned = json.loads(row[0])
-        if learned and learned["decision"] == "author":
-            review = agent_review.inspect_candidate(agent, {k: p.agent for k, p in self.people.items()},
-                      learned, objective=org_expenses.objective_id(self.objective), cases=problem.holdouts,
-                      goal=goal, demonstrations=digest(person.examples[case]), assigned=assigned)
-            if not assigned():
-                return stopped()
-            if "awaiting" in review:
-                return dict(state="review", operation=operation, **review)
-            if not review["passed"]:
-                # Don't supersede the working personal method either. Repeating
-                # the finalization after a crash never rolls back its successor.
-                with agent.store(write=True) as db:
-                    if db.execute("SELECT 1 FROM agent_tools WHERE id=? AND author=? AND personal=?",
-                                  (learned["id"], agent.actor, learned["version"])).fetchone():
-                        agent_tools.rollback(db, agent.actor, learned["id"], learned["version"],
-                                             reason="The shared candidate was rejected.", now=agent_local.now())
-                self._respond(member, case, jobs, assigned)
-                return dict(_delivery(agent, goal), review=review), "rejected", "The independent reviewer rejected the candidate."
-        if method == "practice":
-            self._respond(member, case, jobs, assigned, review)
-        # Read the personal comparison after the handoff on every path, including
-        # recovery. Publication and a current personal result are separate facts.
+            self._respond(member, case, jobs, assigned)
         trace = _delivery(agent, goal)
-        if review:
-            trace["review"] = review
         matched = (trace["state"] == "completed" and trace["answer"].strip() == problem.expected.strip()
                    and any(x["passed"] for x in trace["attempts"]))
         if matched and self.witness:
@@ -359,11 +312,7 @@ class Challenge:
                     return dict(state="busy")
                 raise
         if not job:
-            held = dict(state="held", missing=plan["missing"], available=plan["available"])
-            if any(p["need"] in plan["missing"] and p["method"].startswith("ask:")
-                   and not self.people[p["member"]].agent._binding.can_use_methods for p in plan["jobs"]):
-                held["reason"] = "A requester needs permission to read and use shared methods."
-            return held
+            return dict(state="held", missing=plan["missing"], available=plan["available"])
         if job["state"] == "reserved" and not self.board.begin(job["operation"]):
             return dict(state="busy")
         with self.people[job["member"]].agent.store() as db:

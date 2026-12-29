@@ -223,9 +223,21 @@ class Duplex(TestCase):
                             recent=packet["your_memory"]["recent_observations"]
                             self.assertEqual({(item["source"],item["audience"],item["text"]) for item in recent if item["source"]=="studio_chat"},
                                              {("studio_chat","direct",workers.QUESTION),("studio_chat","direct",workers.ANSWER)})
-                            line, = [item for item in packet["your_memory"]["recent_observations"] if item["source"]=="meet_calls"]
+                            # A matching observation can be ranked as a reminder.
+                            # Both views refer to the same private, original fragment.
+                            projected=[item for item in recent if item["source"]=="meet_calls"]
+                            projected.extend(item for item in packet["your_memory"]["reminders"]
+                                             if item["source_kind"]=="meet_calls")
+                            shown, = projected
+                            with p.f.agent.store() as db:
+                                source, = [item for item in agent_observation_turn.observations(db,p.f.agent,["meet_calls"])
+                                           if item["id"]==shown.get("source_id",shown.get("id"))]
+                            line=source["body"]
                             self.assertEqual((line["source"],line["channel"],line["speech"],line["audience"],line["text"]),
                                              ("meet_calls","Meet","fragment","meeting",speech))
+                            self.assertEqual((shown["speech"],shown["audience"]),("fragment","meeting"))
+                            self.assertEqual(shown.get("text",shown.get("thought")).splitlines()[-1],speech)
+                            self.assertEqual(str(packet["your_memory"]).count(speech),1)
                             self.assertNotIn(speech,str(p.posts))
                         if replay and text==question:
                             await room_turn("And which session follows?",200)

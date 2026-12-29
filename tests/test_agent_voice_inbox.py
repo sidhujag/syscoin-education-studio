@@ -74,9 +74,15 @@ class Inbox(TestCase):
         self.v.dm("What did I say in this call?",reply_to=quoted)
         self.v.pump()
         self.v.reply("Please clarify.")
-        rows=self.w.packet()["your_memory"].get("recent_dialogue",[])
+        memory=self.w.packet()["your_memory"]
+        rows=memory.get("recent_dialogue",[])
         self.assertEqual([(r["id"],r["text"],r.get("quoted")) for r in rows],[(quoted,text,True)])
-        self.assertNotIn(LESSON,str(self.w.packet()["your_memory"]))
+        # The worker still knows its lesson. No earlier DM or private lesson
+        # becomes a quote, a related reminder or a message in this visit.
+        lesson, = [r for r in memory["recent_observations"] if LESSON in r["text"]]
+        self.assertEqual((lesson["source"],lesson["audience"],lesson["tentative"]),
+                         ("reflection","agent_private",True))
+        self.assertNotIn(LESSON,str((rows,memory["reminders"],self.v.frames)))
         from studio import agent_arrival, agent_arrival_mail
         event=self.v.dm("What did I say in this call?",reply_to=self.original)
         self.v.pump()

@@ -1,8 +1,7 @@
 """The automatic typed context on a signed owner mail read is local to this seat."""
 from unittest import TestCase
-from unittest.mock import patch
 
-from studio import agent_arrival, agent_history, org_agent_history, org_chat
+from studio import agent_arrival, agent_history, org_chat
 from studio import org_knowledge, org_meet_chat, org_personal
 from studio import org_review_links, org_store as store
 from studio.agent_store import digest, encode
@@ -314,17 +313,22 @@ class Earlier(TestCase):
                          [(quote, bodies[1]), (latest, bodies[5])])
         self.assertNotIn(first, [i["id"] for i in lines])
 
-    def test_full_page_preserves_explicit_items_speech_and_stamps_before_optional_context(self):
-        events = [self.exchange(str(n)+"茶"*900, "Checked.")[0] for n in range(7)]
-        current = self.ask("8"+"茶"*900)
+    def test_full_page_preserves_explicit_items_and_stamps_before_optional_context(self):
+        # Use complete, visible typed history to fill the page. Private speech
+        # remains on the worker and cannot supply padding for a Studio lookup.
+        bodies = [str(n)+"🌊"*1330 for n in range(7)]
+        with self.p.db() as db:
+            events = [store.event(db, self.p.now, "owner", "message", "🌲"*120,
+                                  body, peer=self.f.b) for body in bodies]
+        question = "8"+"🌊"*1100
+        current = self.ask(question)
         events.append(current["event"])
-        speech = [dict(ref="voice:1", at=self.p.now, via="Studio call", sender="owner", text="海"*1100)]
-        # Size pressure only. The separate speech tests exercise real transcript access.
-        with patch.object(org_agent_history, "speech", return_value=speech):
-            full, _ = self.r.recall(current, events)
-            short, _ = self.r.recall(current, events[-1:])
+        full, _ = self.r.recall(current, events)
+        short, _ = self.r.recall(current, events[-1:])
         self.assertEqual([i["id"] for i in full], events)
+        self.assertEqual([i["text"] for i in full], bodies+[question])
+        self.assertTrue(all("speech" not in i for i in full))
         self.assertLessEqual(len(encode(full).encode()), 54000)
-        self.assertTrue(all(i["speech"] == speech for i in full))
+        self.assertGreater(len(encode(full).encode())+len(encode(short[-1]["earlier"]).encode()), 54000)
         self.assertNotIn("earlier", full[-1])
         self.assertEqual(full[-1]["earlier_check"], digest(short[-1]["earlier"]))

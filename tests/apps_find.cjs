@@ -957,6 +957,35 @@ for(const [width,height] of [[320,340],[568,300],[320,240]])test("Find · enlarg
   assert.ok(!await p.isVisible("#detail"));
 });
 
+for(const [width,height] of [[320,240],[568,300],[1180,340]])test("Find · enlarged reading actions share reachable space at "+width+"x"+height,async t=>{
+  const {p,panel,directory,find,pick,button,calls}=await mount(t,width,height);
+  await p.addStyleTag({content:".ap-panel .ap-reading{font-size:30px!important}.ap-panel .ap-btn{font-size:28px!important;font-family:monospace!important;letter-spacing:.12em!important}"});
+  await directory();await find();await pick("Release helper").press("Enter");
+  await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray"),open=button("Open in Knowledge");
+  const placement=el=>el.evaluate(async e=>(await import("/ui.js")).elementPlacement(e));
+  await contact.focus();
+  await contact.evaluate(e=>{const b=e.closest(".ap-scroll");b.scrollTop+=e.getBoundingClientRect().bottom-b.getBoundingClientRect().bottom+2;});
+  const geometry=await contact.evaluate(e=>{
+    const pane=e.closest(".ap-scroll"),bar=e.closest(".ap-panel").querySelector(".ap-bar");
+    const range=document.createRange();range.selectNodeContents(e);
+    return {wrapped:range.getClientRects().length>1,flow:bar.parentElement===pane,
+      contact:e.getBoundingClientRect().height,pane:pane.clientHeight,footer:bar.clientHeight};
+  });
+  assert.ok((await placement(contact)).full,JSON.stringify(geometry));
+  if(width===320)assert.ok(geometry.wrapped&&geometry.flow,JSON.stringify(geometry));
+  else assert.ok(!geometry.flow,JSON.stringify(geometry));
+  const before=calls.length;
+  await p.keyboard.press("Tab");
+  assert.ok(await open.evaluate(e=>e===document.activeElement));
+  assert.ok((await placement(open)).full,JSON.stringify(await placement(open)));
+  await p.keyboard.press("Shift+Tab");
+  assert.ok(await contact.evaluate(e=>e===document.activeElement));
+  assert.ok((await placement(contact)).full,JSON.stringify(await placement(contact)));
+  assert.equal(calls.length,before);
+  assert.ok(!await p.isVisible("#detail"));
+});
+
 for(const width of [320,1180])for(const move of ["scroll","focus"])test("Find · late author contact error honors deliberate "+move+" at "+width,async t=>{
   const {p,panel,directory,find,pick,button,state,calls}=await mount(t,width,340);
   await p.addStyleTag({content:".ap-panel .ap-reading{font-size:30px!important;min-height:400px}"});

@@ -649,21 +649,27 @@ export function createApps(host){
   let footerFrame;
   function placeFormActions(){
     const box=main.querySelector(".ap-settings");
-    if(!box||!frame.clientHeight||bar.contains(document.activeElement))return;
+    const reading=main.querySelector(":scope>.ap-reading");
+    if((!box&&!reading)||!frame.clientHeight||bar.contains(document.activeElement))return;
+    // A reading view that needed a single scrollport keeps its actions in
+    // reading order until navigation, including after a pending status changes.
+    if(reading&&!box&&bar.parentElement===body)return;
     const room=frame.clientHeight-top.offsetHeight-tabs.offsetHeight-bar.offsetHeight;
     // Measure the reserved row, independent of the space currently
     // available to the scrollable text inside it.
-    const controls=main.querySelectorAll(".ap-settings summary,[role=status]>.ap-setting-copy,.ap-form :is(input,select,textarea,button)");
+    const controls=main.querySelectorAll(box?
+      ".ap-settings summary,[role=status]>.ap-setting-copy,.ap-form :is(input,select,textarea,button)":
+      ":scope>button");
     // A fractional field origin can span one more row than its CSS height.
     // At an exact fit an integral scroll offset can clip either edge.
-    const pane=box.open||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
+    const pane=box?.open||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
     if(bar.parentElement!==pane){
       pane.append(bar);
       settingsReader?.resize();
     }
   }
   function scheduleFormLayout(){
-    if(footerFrame!==undefined||!main.querySelector(".ap-settings"))return;
+    if(footerFrame!==undefined||!main.querySelector(".ap-settings,:scope>.ap-reading"))return;
     footerFrame=requestAnimationFrame(()=>{footerFrame=undefined;placeFormActions();});
   }
   const formSizes=new ResizeObserver(scheduleFormLayout);
@@ -1843,7 +1849,11 @@ export function createApps(host){
       if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
       const author=["method","tool","note"].includes(kind)&&contactMember(item.author);
       if(author)main.append(...contactAction(author.id,token,{source:item,title:"Message "+memberDisplayName(author.name)}));
-      if(host.openReference)action("Open in Knowledge",()=>host.openReference(id));
+      if(host.openReference){
+        action("Open in Knowledge",()=>host.openReference(id));
+        placeFormActions();
+        for(const el of [frame,top,tabs,main,bar])formSizes.observe(el);
+      }
       return;
     }
     if(openNative){

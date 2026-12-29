@@ -326,23 +326,25 @@ async def _read(client, uri, advertised, title):
 
     # Client.read_resource can repeat the request to resolve input challenges.
     result = await client.session.read_resource(uri, allow_input_required=True)
-    if (not isinstance(result, types.ReadResourceResult) or result.result_type != "complete"
-            or len(result.contents) != 1):
-        raise Rejected("Expected a single resource.")
+    if not isinstance(result, types.ReadResourceResult) or result.result_type != "complete":
+        raise Rejected("The app did not complete the resource read.")
+    # The provider confirmed the read. Only the returned body is in question.
+    if len(result.contents) != 1:
+        raise ResultUnavailable("Expected a single resource.")
     part, = result.contents
     if not isinstance(part, types.TextResourceContents) or part.uri != uri:
-        raise Rejected("Expected the requested text resource.")
+        raise ResultUnavailable("Expected the requested text resource.")
     mime = _mime(part.mime_type) if part.mime_type is not None else advertised
     if (advertised and advertised != mime) or mime not in (None, "text/plain", "application/json"):
-        raise Rejected("The resource type changed.")
+        raise ResultUnavailable("The resource type changed.")
     if len(part.text.encode()) > 32 * 1024:
-        raise Rejected("The app result is too large.")
+        raise ResultUnavailable("The app result is too large.")
     data, summary = None, part.text
     if mime == "application/json":
         try:
             data = json.loads(part.text, object_pairs_hook=client_json.unique, parse_float=client_json.number)
         except (ValueError, RecursionError):
-            raise Rejected("Expected JSON resource content.") from None
+            raise ResultUnavailable("Expected JSON resource content.") from None
         if isinstance(data, (dict, list)) and data:
             summary = title
     return {"summary": summary, "data": data}

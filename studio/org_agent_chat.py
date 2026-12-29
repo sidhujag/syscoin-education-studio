@@ -534,7 +534,9 @@ def _receipt_view(db,now,applicant,result,*,action):
     # Durable receipts retain just the original result. These two exact,
     # disjoint views are freshly derived for the current signed placement.
     answer=dict(receipt=result) if action=="receipt" else result
-    if action in ("post","receipt") and isinstance(result,dict) and set(result)=={"event_id"}:
+    # Mentioned posts also carry their original responders on both paths.
+    if (action in ("post","receipt") and isinstance(result,dict)
+            and set(result) in ({"event_id"},{"event_id","responders"})):
         from . import org_agent_history
         if observation:=org_agent_history.own_post(db,now,applicant,result["event_id"],"group"):
             return dict(answer,observation=observation)

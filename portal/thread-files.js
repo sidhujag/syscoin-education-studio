@@ -131,6 +131,10 @@ export function threadFiles({root,api,name,jump}){
   }
   const fileDetailControl=control=>category==="files"&&list.contains(control)&&
     control.matches(".shelf-work > summary,.shelf-work[open] .shelf-save");
+  const entryControl=control=>list.contains(control)&&(
+    category==="links"&&control.matches(".shelf-link,.shelf-entry .shelf-jump")||
+    category==="media"&&control.matches(".preview,.shelf-save,.shelf-jump,audio,video")||
+    fileDetailControl(control));
   const pagerControl=control=>[older,newer,retry].includes(control);
   const paneLimit=()=>Math.max(0,root.scrollHeight-root.clientHeight);
   const panePosition=()=>({scroll:root.scrollTop,limit:paneLimit(),viewport:[innerWidth,innerHeight,root.clientWidth,root.clientHeight].join(":")});
@@ -162,7 +166,7 @@ export function threadFiles({root,api,name,jump}){
   }
   function parkReaderFocus(control,explicitReveal=false){
     if(document.activeElement!==control||
-       !pagerControl(control)&&category!=="links"&&!fileDetailControl(control))return;
+       !pagerControl(control)&&!entryControl(control))return;
     clearReaderFocus();
     const parked={control,category,reveal:explicitReveal||fullyVisible(control),...panePosition(),clampEnd:null,
       moved:()=>{if(readerFocus===parked)clearReaderFocus();},
@@ -345,7 +349,7 @@ export function threadFiles({root,api,name,jump}){
     // An unchanged page needs no layout measurements or DOM edits.
     if(rows.size===entries.size&&[...rows.values()].every((row,i)=>list.children[i]===row))return;
     const active=document.activeElement;
-    if((category==="links"&&active.matches(".shelf-link,.shelf-entry .shelf-jump")||fileDetailControl(active))&&
+    if(entryControl(active)&&
        Array.from(entries).some(([id,row])=>!rows.has(id)&&row.contains(active)))parkReaderFocus(active);
     // Scrolling away from a focused control before or during a poll
     // has the same meaning. Preserve the first visible row that survives.

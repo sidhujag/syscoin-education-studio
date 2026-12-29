@@ -83,7 +83,7 @@ class IdleWorker(TestCase):
             if len(polls)==3:
                 stop.set()
 
-        from studio import cloud_email_invites,cloud_readings
+        from studio import cloud_email_invites
         for target,name,value in (
             (cloud_daemon,"ThreadPoolExecutor",Pool),
             (cloud_daemon,"_wait",poll),
@@ -91,7 +91,6 @@ class IdleWorker(TestCase):
             (cloud_daemon.org_store,"database",lambda *_:nullcontext(None)),
             (cloud_daemon.time,"monotonic",lambda:clock[0]),
             (cloud_email_invites,"due",lambda *_:False),
-            (cloud_readings,"enabled",lambda:False),
         ):
             self.enterContext(patch.object(target,name,value))
         with self.assertLogs(cloud_daemon.LOG,level="ERROR") as logs:

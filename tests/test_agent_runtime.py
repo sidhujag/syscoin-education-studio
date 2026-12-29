@@ -11,6 +11,7 @@ from threading import Event
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from tests.agent_fixture import operator_directory
 from studio import agent, agent_inference, agent_local, agent_models, source_ref
 from studio.agent import Agent
 
@@ -351,23 +352,17 @@ class Personal(TestCase):
 
 
 class ProvideReceiptRecovery(TestCase):
-    postgres=False
+    hosted=False
     route="llama:provide-recovery"
 
     def setUp(self):
-        if self.postgres:
-            from tests.pg_fixture import pg_pool
-            from studio.agent_postgres import Postgres
-            from studio.pg_store import Pool
-            pool=self.enterContext(pg_pool())
-            with pool.connection() as db:
-                schema=db.execute("SELECT current_schema()").fetchone()[0]
+        if self.hosted:
+            from studio.agent_store import Slot
+            directory=operator_directory(self)
             key=os.urandom(32)
-            path=Postgres(pool,"provide-receipt",key)
+            path=Slot(directory,"provide-receipt",key)
             def cold():
-                fresh=Pool(pool.fixture_dsn,schema=schema)
-                self.addCleanup(fresh.close)
-                return Agent(Postgres(fresh,"provide-receipt",key))
+                return Agent(Slot(directory,"provide-receipt",key))
             self.cold=cold
         else:
             for name in ("socket.socket.connect","socket.getaddrinfo"):
@@ -464,6 +459,5 @@ class ProvideReceiptRecovery(TestCase):
             self.assertEqual(agent_inference.receipt(db,self.a.actor,old_key),original)
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresProvideReceiptRecovery(ProvideReceiptRecovery):
-    postgres=True
+class HostedProvideReceiptRecovery(ProvideReceiptRecovery):
+    hosted=True

@@ -10,7 +10,7 @@ from tests.pg_fixture import pg_pool
 class DeferredRevision(TestCase):
     def setUp(self):
         self.pool=self.enterContext(pg_pool(shared=True))
-        self.workspace=pg_workspace.Workspace(self.pool,None)
+        self.workspace=pg_workspace.Workspace(self.pool)
 
     def test_no_revision_row_lock_until_commit_and_ordered_increment(self):
         started, release=Event(), Event()

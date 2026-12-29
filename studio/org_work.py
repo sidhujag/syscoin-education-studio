@@ -1,30 +1,13 @@
-"""Versioned internal work. The browser receives inert text, data and chart points."""
+"""Versioned internal documents and storyboards. Attached code is inert text."""
 
 import json
-import math
 
 from .org_store import clean, compact, event, integer
 
 
-KINDS = ("brief", "proposal", "design", "program", "chart", "storyboard", "funding")
+KINDS = ("brief", "proposal", "design", "storyboard", "funding")
 TITLE_LIMIT = 125
 BODY_LIMIT = 4500
-MAX_WORK_BYTES = 32768
-
-
-def chart(data):
-    if not isinstance(data, dict):
-        raise ValueError("Return chart data as one object.")
-    labels, values = data.get("labels"), data.get("values")
-    if (type(labels) is not list or type(values) is not list or
-            not 1 <= len(values) <= 36 or len(labels) != len(values) or
-            any(type(x) not in (int,float) or not -1e15 <= x <= 1e15 or not math.isfinite(x) for x in values)):
-        raise ValueError("Use 1–36 labels with one finite number per label.")
-    style = data.get("type","bars")
-    if style not in ("bars", "line"):
-        raise ValueError("Choose line or bars.")
-    return {"type":style, "labels":[clean(x,80,"chart label") for x in labels], "values":values,
-            "unit":clean(data.get("unit",""),32,"chart unit",optional=True)}
 
 
 def _story(raw):
@@ -82,17 +65,8 @@ def _required_text(value, limit, label):
     return text
 
 
-def calculation(kind, source, payload):
-    """Validate a local run, including the requested output format."""
-    from . import org_lab
-    checked = org_lab.run(source,payload)
-    output = clean(checked["output"],3000,"computed result")
-    ok = checked["ok"] is True
-    return dict(output=output, ok=ok, chart=chart(json.loads(output)) if ok and kind=="chart" else None)
-
-
 def prepare(spec, observation):
-    """Test an agent's own data program. No SQL writer lock while the child runs."""
+    """Validate a new document."""
     kind = spec["kind"]
     if not kind:
         return None
@@ -101,26 +75,11 @@ def prepare(spec, observation):
     result = {"kind":kind, "title":_required_text(spec["title"],TITLE_LIMIT,"work title"),
               "body":_required_text(spec["body"],BODY_LIMIT,"work description"),
               "revision_of":integer(spec["revision_of"],0,2**63-1,"previous work ID"),
-              "source_code":clean(spec["code"],9000,"program",optional=True),
-              "input_data":"", "ok":None, "chart":None, "output":""}
+              "source_code":clean(spec["code"],9000,"code",optional=True), "ok":None}
     if kind == "funding" and (result["source_code"] or spec.get("fixture","").strip()):
         raise ValueError("Use plain text for a funding plan.")
     if kind == "storyboard":
         result["story"],result["citation_source"] = _story(spec["fixture"])
-    if kind in ("program", "chart"):
-        if not result["source_code"]:
-            raise ValueError("A program or chart needs source code.")
-        payload = observation
-        try:
-            if not payload:
-                payload = json.loads(clean(spec["fixture"] or "{}", 4000, "example data"))
-            encoded = compact(payload)
-            if len(encoded.encode()) > MAX_WORK_BYTES:
-                raise ValueError("Data exceeds 32 KiB.")
-            result["input_data"] = encoded
-            result.update(calculation(kind,result["source_code"],payload))
-        except (ValueError, TypeError, RecursionError, OverflowError):
-            result.update(ok=False, output="Check the input JSON, program limits and chart format.")
     return result
 
 
@@ -144,9 +103,9 @@ def save(db, now, who, spec, links, reader=""):
                 if not db.execute("SELECT 1 FROM org_members WHERE id=%s AND active=1",(person,)).fetchone():
                     raise ValueError("Use current team members in a storyboard.")
     key = db.execute("""INSERT INTO org_work(member_id,root,version,created_at,kind,title,body,
-           source_code,input_data,output,ok,chart,sources,reader,story) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+           source_code,ok,sources,reader,story) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
            (who["id"],root,version,now,spec["kind"],spec["title"],spec["body"],spec["source_code"],
-            spec["input_data"],spec["output"],int(spec["ok"]) if spec["ok"] is not None else None,compact(spec["chart"]),compact(links),reader,compact(story))).fetchone()[0]
+            int(spec["ok"]) if spec["ok"] is not None else None,compact(links),reader,compact(story))).fetchone()[0]
     if not root:
         db.execute("UPDATE org_work SET root=id WHERE id=%s", (key,))
     else:

@@ -4,9 +4,10 @@ import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
+from tests.agent_fixture import operator_directory
 from studio import agent_inference as inference, agent_models, agent_outcomes, agent_store
 from studio.agent import Agent
 
@@ -20,14 +21,13 @@ class ExportProjection(TestCase):
         return {table: [{k: row[k] for k in row.keys() if k != "id"} for row in db.execute(
             f"SELECT * FROM {table} WHERE actor=? ORDER BY rowid", (actor,))] for table in tables}
 
-    def _portable(self, postgres=False, *, legacy=False):
+    def _portable(self, hosted=False, *, legacy=False):
         root = Path(self.enterContext(TemporaryDirectory()))
         path = root / "worker"
-        if postgres:
-            from studio.agent_postgres import Postgres
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            path = Postgres(pool, "worker", os.urandom(32))
+        if hosted:
+            from studio.agent_store import Slot
+            directory = operator_directory(self)
+            path = Slot(directory, "worker", os.urandom(32))
         agent = Agent.create(path, "Synthetic portable worker")
         for transport in ("HTTPConnection", "HTTPSConnection"):
             self.enterContext(patch.object(agent_models, transport, side_effect=AssertionError("Offline only")))
@@ -98,7 +98,7 @@ class ExportProjection(TestCase):
         current = agent.export(after)
         self.assertEqual(reference["sha256"], current["sha256"])
         self.assertEqual(before.read_bytes(), after.read_bytes())
-        target = Postgres(pool, "restored", os.urandom(32)) if postgres else root / "restored"
+        target = Slot(directory, "restored", os.urandom(32)) if hosted else root / "restored"
         restored = Agent.restore(target, after)
         if legacy:
             expected["agent_model_runs"] = [dict(row, plan_digest=None, dispatches=1)
@@ -111,13 +111,11 @@ class ExportProjection(TestCase):
     def test_portable_history(self):
         self._portable()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
-    def test_portable_history_postgres(self):
-        self._portable(postgres=True)
+    def test_portable_history_hosted(self):
+        self._portable(hosted=True)
 
     def test_legacy_portable_history(self):
         self._portable(legacy=True)
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
-    def test_legacy_portable_history_postgres(self):
-        self._portable(postgres=True, legacy=True)
+    def test_legacy_portable_history_hosted(self):
+        self._portable(hosted=True, legacy=True)

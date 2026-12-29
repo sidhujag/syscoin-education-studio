@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
+from studio.agent_store import Slot
 from studio import agent_arrival, agent_cloud, agent_inference, agent_initiative as initiative, agent_models
 from studio import client_provider
 from studio.agent_peers import Client
@@ -30,8 +31,8 @@ class Initiative(TestCase):
         self.remote = self.enterContext(patch.object(client_provider, "HTTPSConnection")).return_value
         self.w = self.enterContext(peer_workspace())
         from tests.activity_fixture import track_activity_reporters
-        track_activity_reporters(self, owns=lambda agent: any(
-            getattr(agent.path, "_pool", None) is pool for pool in self.w.pools))
+        track_activity_reporters(self, owns=lambda agent:
+            isinstance(agent.path, Slot) and agent.path.file.parent in self.w.directories)
         self.a, self.b = [Client(x, self.w.transport) for x in self.w.agents]
 
     def grant(self, index=0, *, paid=False):

@@ -196,7 +196,7 @@ def _project(board,entry,*,actions=True):
     log, outputs = board.task_log[key], board.outputs[key]
     lease = digest(board.claims[key]) if key in board.claims else ""
     work, interests, last, curation = {}, {}, None, None
-    invitations, acceptance = {}, {}
+    invitations, acceptance, before_approval = {}, {}, {}
     receipts = board.task_receipts
 
     def touch(member, row):
@@ -303,11 +303,11 @@ def _project(board,entry,*,actions=True):
         if step in ("duplicate","revise"):
             # A challenge invalidates the old judgment even if the reviewer
             # later leaves. Reopening needs a fresh evaluation of the output.
-            for item in work.values():
+            for contributor, item in work.items():
                 if item["state"]=="approved":
-                    item.update(state="submitted")
-                    item.pop("reviewer",None)
-                    item.pop("review_id",None)
+                    work[contributor], position = before_approval.pop(contributor)
+                    if position:
+                        receipts[key,contributor], board.task_steps[key,contributor] = position
         if not current or member and not scope.current(member,row["recipient"]):
             continue
         if row["reservation"] and row["reservation"]!=lease:
@@ -334,6 +334,11 @@ def _project(board,entry,*,actions=True):
                     or item.get("submission",0)!=row["submission"] or actor==member
                     or step=="approve" and item.get("contested")):
                 continue
+            if step=="approve":
+                # A revoked approval must reveal the submission's own clock
+                # and merged receipt order, including a delayed publication.
+                position = (receipts[key,member],board.task_steps[key,member]) if receipts is not None else None
+                before_approval[member] = item.copy(),position
             item.update(state="approved" if step=="approve" else "changes",reviewer=actor,
                         review_id=row["id"],at=row["at"])
             touch(member,row)

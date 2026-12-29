@@ -59,7 +59,7 @@ def replaced(db, ids):
         WHERE target IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(list(ids)),))}
 
 
-def annotate(db, now, actor, items, *, task=False, committed=False, retain_authors=False):
+def annotate(db, now, actor, items, *, task=False, committed=False, retain_authors=False, read=None):
     """Only expose links between messages the current actor can read."""
     from . import org_task_threads
     if not items or not installed(db):
@@ -71,8 +71,9 @@ def annotate(db, now, actor, items, *, task=False, committed=False, retain_autho
     other={i for pair in rows for i in pair}
     # Recheck both ends under the same history rules as the page.
     # A former author's original must not become current again on replay.
-    visible=org_task_threads._messages(db,now,actor,other,history=None if task else True,
-        wire=not task and actor!="owner",committed=committed,retain_authors=retain_authors)
+    visible=(read(other) if read is not None else
+        org_task_threads._messages(db,now,actor,other,history=None if task else True,
+            wire=not task and actor!="owner",committed=committed,retain_authors=retain_authors))
     for event,target in rows:
         # A retained original is not current authority even if the replacing
         # message later falls outside this particular reader's source ACL.

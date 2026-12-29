@@ -121,8 +121,8 @@ def references(db, job):
 
 
 def sources_current(db,job,now,inputs):
-    from . import cloud_session_services, org_steering, org_skills, org_guides
-    if (not org_skills.session_current(db,job) or not org_guides.session_current(db,job,now,inputs=inputs)
+    from . import cloud_session_services, org_steering, org_guides
+    if (not org_guides.session_current(db,job,now,inputs=inputs)
             or not cloud_session_services.current(db,job,now)):
         return False
     if not org_evidence.current(db,job["id"]) or not org_steering.sources(db,now,job,inputs):

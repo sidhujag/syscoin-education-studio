@@ -214,9 +214,6 @@ class Inputs:
         self.group_titles = set()
         self.project_fields = set()
         self.verified = ()
-        self.skills = []
-        self.skill_choices = {}
-        self.skill_offer = None
         self.guides = set()
         self.reference_sources = set()
         self.people = {}
@@ -308,18 +305,6 @@ class Inputs:
                     db,*self.personal_scope,now,records=self.private_records)
                     or not org_private_notes.current(db,now,self.private_views+self.private_misses,
                                                      records=self.private_records)):
-                return False
-        if self.skills or self.skill_choices or self.skill_offer:
-            from . import org_skills
-            try:
-                for actor,cards in self.skill_choices.items():
-                    if org_skills.lookup_cards(db,actor,cards)!=cards:
-                        return False
-            except ValueError:
-                return False
-            if not all(org_skills.current(db,actor,out) for actor,out in self.skills):
-                return False
-            if self.skill_offer and not org_skills.offer_current(db,now,*self.skill_offer):
                 return False
         if not org_group_sources.current(db,self.group_titles) or not org_project_sources.current(db,self.project_fields):
             return False
@@ -421,13 +406,6 @@ class Inputs:
                 FROM jsonb_array_elements_text(%s::jsonb) shown JOIN org_milestones m ON m.id=shown.value::bigint
                 WHERE m.member_id=%s AND (m.kind IN ('verified','accepted','review','repair')
                     OR m.work_id IS NOT NULL)""",(ids,context["you"]["id"])))
-
-    def observe_skills(self,context):
-        """Capture only the final selection visible on this turn."""
-        shown = {key:context[key] for key in ("skills","skill_review","my_skills","skill_measurements")
-                 if context.get(key)}
-        if shown:
-            self.skill_offer = context["you"]["id"], deepcopy(shown)
 
     def prepare(self, db, now, context, trace):
         from . import org_coordination, org_spoken

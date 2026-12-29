@@ -1,10 +1,9 @@
-"""Withdrawals follow exact reviewed excerpts without revoking independent tools."""
+"""Withdrawals follow exact reviewed excerpts without affecting independent guides."""
 from unittest import TestCase
-from tests import numeric_history as history
 from tests import archived_review_fixture
 
-from studio import cloud_voice, org_guides, org_knowledge, org_lineage, org_skills, org_reference_sources, org_store as store
-from tests import test_org_review_memory as reviews, test_org_skills as tools
+from studio import cloud_voice, org_guides, org_knowledge, org_lineage, org_reference_sources, org_store as store
+from tests import test_org_review_memory as reviews
 
 GUIDE=dict(action="share",id=0,revision=0,source_note=0,title="Samples",summary="Compare two public samples.",
            url="https://docs.example.invalid/samples",example="")
@@ -26,14 +25,6 @@ class GuideSources(TestCase):
             reply=org_guides.apply(db,store.member(db,"auxpow"),self.context,
                                    dict(guide=dict(GUIDE,action=action,**fields)),self.f.now)
             self.assertIn("Shared",reply)
-
-    def skill(self,action):
-        with store.database(self.f.path,write=True) as db:
-            who=store.member(db,"auxpow")
-            context=dict(self.context)
-            history.offer(db,who,context,self.f.now)
-            reply=history.apply(db,who,context,action,self.f.now)
-            self.assertIn("awaits",reply)
 
     def lookup(self,actor="rpc",key=1,inputs=None):
         with store.database(self.f.path) as db:
@@ -136,58 +127,3 @@ class GuideSources(TestCase):
         self.f.restart()
         self.assertFalse(self.t.active(reviews.NOTE))
         self.assertFalse(self.lookup("marketing",2))
-
-    def test_withdrawal_changes_only_private_skill_label_and_preserves_approval(self):
-        proposal=tools.action(**dict(tools.PROPOSE,action="propose_studio",intent=reviews.FACT))
-        self.skill(proposal)
-        now=self.f.now
-        job=dict(id=88,actor="rpc",title="Lookup speedup",brief="Compare two lookup speedups.")
-        with store.database(self.f.path,write=True) as db:
-            self.assertIn("passed",tools.apply(db,"protocol",now,id=1,revision=1,action="test",
-                                               example=[3,10,7],expected=7))
-            for reviewer in ("protocol","engineering","coordinator"):
-                history.adopt(db,reviewer,now,1,1,"promote_studio","Independent test passed.")
-            self.assertEqual(history.session_tools(db,job,start=now)[0]["intent"],reviews.FACT)
-            public=org_skills.discover(db,"marketing","lookup speedup",now)
-            self.assertTrue(public)
-            self.assertNotIn(reviews.FACT,str(public))
-            receipt=history.call(db,"rpc",now,1,1,tools.lookup_refs(db,"rpc"))
-            history.call(db,"marketing",now,1,1,tools.lookup_refs(db,"marketing"))
-            self.assertEqual(org_skills.recent(db,"marketing",now)[0]["scope"],"studio")
-            refs=org_lineage.Inputs()
-            labels=org_guides.discover(db,store.member(db,"rpc"),"@guides:lookup speedup",refs,now)
-            self.assertIn(reviews.FACT,str(labels["approved_skills"]))
-            org_guides.remember(db,job["id"],refs.guides)
-            self.assertTrue(org_guides.session_current(db,job,now))
-            external=org_lineage.Inputs()
-            labels=org_guides.discover(db,store.member(db,"marketing"),"@guides:lookup speedup",external,now)
-            self.assertNotIn(reviews.FACT,str(labels["approved_skills"]))
-            self.assertFalse(external.reference_sources)
-        self.t.withdraw(self.note)
-        self.f.restart()
-        with store.database(self.f.path,write=True) as db:
-            self.assertEqual(org_skills.discover(db,"marketing","lookup speedup",now),public)
-            card,=history.session_tools(db,job)
-            self.assertEqual(card["name"],tools.PROPOSE["name"])
-            self.assertEqual(card["intent"],public[0]["intent"])
-            self.assertFalse(org_guides.session_current(db,job,now))
-            self.assertTrue(external.current(db,now))
-            self.assertTrue(org_skills.current(db,"rpc",receipt))
-            self.assertTrue(history.call(db,"rpc",now,1,1,tools.lookup_refs(db,"rpc"))["ok"])
-
-    def test_pending_skill_review_rechecks_the_team_description(self):
-        proposal=tools.action(**dict(tools.PROPOSE,intent=reviews.FACT))
-        self.skill(proposal)
-        with store.database(self.f.path,write=True) as db:
-            who=store.member(db,"protocol")
-            context={}
-            history.offer(db,who,context,self.f.now)
-            self.assertIn(reviews.FACT,str(context["skill_review"]))
-            self.assertTrue(org_skills.offer_current(db,self.f.now,who["id"],context))
-        self.t.withdraw(self.note)
-        with store.database(self.f.path,write=True) as db:
-            self.assertFalse(org_skills.offer_current(db,self.f.now,who["id"],context))
-            current={}
-            history.offer(db,who,current,self.f.now)
-            self.assertTrue(current["skill_review"])
-            self.assertNotIn(reviews.FACT,str(current["skill_review"]))

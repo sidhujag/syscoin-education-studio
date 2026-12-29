@@ -21,13 +21,16 @@ test('Entry brand whole words '+width+'×'+height+' '+scale+'× '+forcedColors,a
     const gate=document.querySelector('.gate'),brand=gate.querySelector('.brand'),nodes=[...gate.querySelectorAll('*')],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+'px');
     const bounds=brand.getBoundingClientRect(),text=[...brand.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.data.trim()),studio=brand.querySelector('b').firstChild;
     const measure=n=>{
-      const glyphs=[],bands=new Set();
+      const glyphs=[],bands=new Set(),regions=[];
       for(let i=0;i<n.length;i++)if(!/\s/.test(n.data[i])){
         const r=new Range();r.setStart(n,i);r.setEnd(n,i+1);const g=r.getBoundingClientRect();
         glyphs.push(g.width>0&&g.height>0&&g.left>=bounds.left-.6&&g.right<=bounds.right+.6);
         bands.add(Math.round(g.top*4)/4);
+        regions.push(g);
       }
-      return {text:n.data.trim(),count:glyphs.length,contained:glyphs.every(Boolean),lines:bands.size};
+      return {text:n.data.trim(),count:glyphs.length,contained:glyphs.every(Boolean),lines:bands.size,
+        region:{left:Math.ceil(Math.min(...regions.map(g=>g.left))+scrollX),right:Math.floor(Math.max(...regions.map(g=>g.right))+scrollX),
+          top:Math.ceil(Math.min(...regions.map(g=>g.top))+scrollY),bottom:Math.floor(Math.max(...regions.map(g=>g.bottom))+scrollY)}};
     };
     const h=gate.querySelector('h1').getBoundingClientRect(),info=gate.querySelector('p').getBoundingClientRect(),logo=brand.querySelector('img').getBoundingClientRect();
     return {words:[measure(text),measure(studio)],logo:[logo.width,logo.height],separate:bounds.bottom<=h.top+.6&&h.bottom<=info.top+.6,doc:document.documentElement.scrollWidth,viewport:innerWidth};
@@ -38,8 +41,13 @@ test('Entry brand whole words '+width+'×'+height+' '+scale+'× '+forcedColors,a
   if(width===320&&height===340&&scale>1){
     const target=p.locator('.brand'),shot=()=>p.screenshot({fullPage:true,animations:'disabled',scale:'css'}),before=await shot();
     await target.evaluate(e=>e.style.visibility='hidden');
-    const delta=await rasterChange(p,before,await shot());await target.evaluate(e=>e.style.removeProperty('visibility'));
-    assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.changed>30&&delta.maxRGB>32,JSON.stringify(delta));
+    const hidden=await shot();await target.evaluate(e=>e.style.removeProperty('visibility'));
+    const [first,second]=result.words.map(w=>w.region);
+    assert.ok(first.right<=second.left||second.right<=first.left||first.bottom<=second.top||second.bottom<=first.top,'Word paint regions must be disjoint');
+    for(const word of result.words){
+      const delta=await rasterChange(p,before,hidden,word.region);
+      assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.changed>30&&delta.insideMaxRGB>32,JSON.stringify({word,delta}));
+    }
     restoredRaster(await rasterChange(p,before,await shot()));
   }
   assert.deepEqual(requests,[]);
